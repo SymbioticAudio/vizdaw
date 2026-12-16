@@ -8,6 +8,7 @@
 //! `Default`, `Clone`) allocate, on the control thread.
 
 mod arp;
+mod euclid;
 
 use crate::input::on_channel;
 use crate::midi1::{Midi1Msg, note_on_velocity, release_velocity, value7};
@@ -16,6 +17,7 @@ use arp::ArpState;
 use core_model::input_fx::{InputFx, InputFxKind, MAX_CHORD_NOTES, MAX_INPUT_FX, VelocityFx};
 use core_model::lane::QuantizeSpec;
 use core_model::time::Tick;
+use euclid::EuclidState;
 
 /// 32-bit centre (pitch bend, timbre).
 pub const CENTER: u32 = 0x8000_0000;
@@ -302,6 +304,7 @@ enum Stage {
     /// Intervals and how many are used.
     Chord([i8; MAX_CHORD_NOTES], u8),
     Arp(Box<ArpState>),
+    Euclid(Box<EuclidState>),
 }
 
 /// The outputs of one stage for one message.
@@ -384,7 +387,7 @@ impl Stage {
                 None => outs.push(msg),
             },
             // `run` gives the arpeggiator its input (it needs the clock).
-            Stage::Arp(_) | Stage::Empty => outs.push(msg),
+            Stage::Arp(_) | Stage::Euclid(_) | Stage::Empty => outs.push(msg),
         }
     }
 }
@@ -461,6 +464,9 @@ fn run(stages: &mut [Stage], msg: LiveMsg, at: At, cx: &mut Cx<'_>) {
     let mut outs = Outs::new();
     match stage {
         Stage::Arp(arp) => arp.input(msg, at, cx.now, &mut cx.held_dropped, &mut |_, m| {
+            outs.push(m)
+        }),
+        Stage::Euclid(eu) => eu.input(msg, at, cx.now, &mut cx.held_dropped, &mut |_, m| {
             outs.push(m)
         }),
         other => other.map(msg, &mut outs),
@@ -597,8 +603,8 @@ impl InputChain {
                     Some(Stage::Chord(ints, n))
                 }
                 InputFxKind::Arpeggiator(a) => Some(Stage::Arp(ArpState::new(a))),
-                // The Euclidean stage arrives with the engine task.
-                InputFxKind::InputQuantize { .. } | InputFxKind::Euclidean(_) => None,
+                InputFxKind::Euclidean(e) => Some(Stage::Euclid(EuclidState::new(e))),
+                InputFxKind::InputQuantize { .. } => None,
             });
         for (slot, stage) in stages.iter_mut().zip(running) {
             *slot = stage;
@@ -638,16 +644,23 @@ impl InputChain {
             let Some((head, rest)) = stages.split_at_mut_checked(i + 1) else {
                 break;
             };
-            let Some(Stage::Arp(arp)) = head.last_mut() else {
-                continue;
-            };
             let mut events = Events::new(rest, &mut st.counts, now, out);
-            arp.tick(clock, now, &mut |at, m| events.push(at, m));
+            let own_dropped = match head.last_mut() {
+                Some(Stage::Arp(arp)) => {
+                    arp.tick(clock, now, &mut |at, m| events.push(at, m));
+                    arp.take_dropped()
+                }
+                Some(Stage::Euclid(eu)) => {
+                    eu.tick(clock, now, &mut |at, m| events.push(at, m));
+                    eu.take_dropped()
+                }
+                _ => continue,
+            };
             let (dropped, visits) = events.finish();
             st.dropped = st
                 .dropped
                 .saturating_add(dropped)
-                .saturating_add(arp.take_dropped());
+                .saturating_add(own_dropped);
             st.visits = st.visits.saturating_add(visits);
         }
         st.frame = st.frame.wrapping_add(u64::from(clock.frames));
@@ -660,8 +673,10 @@ impl InputChain {
         // was dropped downstream), so the sweep below ends it; the
         // arpeggiators' own offs are not needed.
         for stage in self.state.stages.iter_mut() {
-            if let Stage::Arp(arp) = stage {
-                arp.flush(at, &mut |_, _| {});
+            match stage {
+                Stage::Arp(arp) => arp.flush(at, &mut |_, _| {}),
+                Stage::Euclid(eu) => eu.flush(at, &mut |_, _| {}),
+                _ => {}
             }
         }
         for (pitch, c) in (0u8..=127).zip(self.state.counts.iter_mut()) {
@@ -678,6 +693,16 @@ impl InputChain {
         if self.config == old.config {
             std::mem::swap(&mut self.state, &mut old.state);
         }
+    }
+
+    /// True when a stage plays while the transport is stopped: an
+    /// arpeggiator or a held Euclidean. // RT
+    pub fn wants_ticks_while_stopped(&self) -> bool {
+        self.state.stages.iter().any(|s| match s {
+            Stage::Arp(_) => true,
+            Stage::Euclid(e) => e.is_held(),
+            _ => false,
+        })
     }
 
     /// The first Input Quantize that is not bypassed. // RT
