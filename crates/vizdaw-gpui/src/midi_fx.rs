@@ -43,6 +43,7 @@ use vizdaw_ffi::snapshot::LaneRow;
 
 use crate::control::channel_on;
 use crate::controls::MixerRef;
+use crate::icons;
 use crate::mixer_view::{
     FxDrag, MenuEntry, MixerView, StripMenu, at, drop_mark, heading_lit, popup,
 };
@@ -120,12 +121,20 @@ pub(crate) fn section(
     let lit = x.lane.as_ref().is_some_and(|l| l.lit);
     let gap = RowHeights::PART_GAP;
     let top = |i: usize| RowHeights::HEADING + gap + i as f64 * (RowHeights::SLOT + gap);
+    let acts_on = x.lane.as_ref().map_or(FxActsOnRow::Input, |l| l.acts_on);
     let mut out = div()
         .relative()
         .size_full()
-        .child(heading_lit(
-            heading_title(x.lane.as_ref().map_or(FxActsOnRow::Input, |l| l.acts_on)),
-            lit,
+        .child(heading_lit(heading_title(acts_on), lit).when(
+            acts_on == FxActsOnRow::Playback,
+            |h| {
+                // The chain acts on playback: the transport Play icon.
+                h.child(
+                    div()
+                        .ml(px(4.))
+                        .child(icons::icon(scope, AppIcon::Play, icons::SMALL)),
+                )
+            },
         ))
         .child(scope.control_with(
             "group",

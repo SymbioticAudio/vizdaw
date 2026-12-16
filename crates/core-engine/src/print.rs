@@ -24,8 +24,8 @@ pub enum PrintError {
 impl std::fmt::Display for PrintError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            PrintError::NotPlayback => "the lane's MIDI effects do not act on playback",
-            PrintError::NoLane => "no such lane",
+            PrintError::NotPlayback => "the track's MIDI effects don't act on playback",
+            PrintError::NoLane => "no such track",
         })
     }
 }

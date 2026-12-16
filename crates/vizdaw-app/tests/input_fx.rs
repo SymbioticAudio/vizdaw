@@ -731,10 +731,7 @@ fn the_toggle_sets_acts_on_with_one_undo_step() {
 }
 
 #[test]
-fn the_heading_reads_the_play_mark_only_in_playback_mode() {
+fn the_heading_text_is_the_same_in_both_modes() {
     assert_eq!(input_fx::heading_title(FxActsOnRow::Input), "MIDI FX");
-    assert_eq!(
-        input_fx::heading_title(FxActsOnRow::Playback),
-        "MIDI FX \u{25B6}"
-    );
+    assert_eq!(input_fx::heading_title(FxActsOnRow::Playback), "MIDI FX");
 }

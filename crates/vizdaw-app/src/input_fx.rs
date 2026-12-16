@@ -56,13 +56,10 @@ pub fn shows_section(l: &LaneRow) -> bool {
     l.kind != TrackKindRow::Audio
 }
 
-/// The section heading: "MIDI FX", with a play mark while the chain acts
-/// on playback.
-pub fn heading_title(acts_on: FxActsOnRow) -> &'static str {
-    match acts_on {
-        FxActsOnRow::Input => "MIDI FX",
-        FxActsOnRow::Playback => "MIDI FX \u{25B6}",
-    }
+/// The section heading's text: "MIDI FX" in both modes. The view draws
+/// the transport Play icon after it while the chain acts on playback.
+pub fn heading_title(_acts_on: FxActsOnRow) -> &'static str {
+    "MIDI FX"
 }
 
 /// [`shows_section`], and the chain has an effect that is not bypassed.
