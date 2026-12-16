@@ -758,3 +758,455 @@ fn split_every_one_tick_on_a_long_audio_region_is_refused() {
     let (d, audio, _) = mixed();
     assert_eq!(refusal(&d, split_every(audio, 1)), TOO_MANY_PIECES);
 }
+
+// Task 7: region ids in the generic event commands; Insert and Rename.
+
+/// `d` with a new track "Audio" that takes an audio input; its id.
+fn audio_lane(d: &Document) -> (Document, LaneId) {
+    let (d, audio) = add_lane(d, "Audio");
+    let d = run(
+        &d,
+        Command::Lane(LaneCmd::SetInput {
+            seq: S,
+            lane: audio,
+            input: Some(LaneInput::Audio {
+                channels: InputChannels::Mono(0),
+                return_of: None,
+            }),
+        }),
+    )
+    .doc;
+    (d, audio)
+}
+
+fn pitch_of(d: &Document, id: EventId) -> u8 {
+    match ev(d, id).body {
+        EventBody::Note { pitch, .. } => pitch,
+        b => panic!("{b:?}"),
+    }
+}
+
+fn velocity_of(d: &Document, id: EventId) -> u16 {
+    match ev(d, id).body {
+        EventBody::Note { velocity, .. } => velocity,
+        b => panic!("{b:?}"),
+    }
+}
+
+fn duration_of(d: &Document, id: EventId) -> Tick {
+    match ev(d, id).body {
+        EventBody::Note { duration, .. } => duration,
+        b => panic!("{b:?}"),
+    }
+}
+
+fn region_name(d: &Document, id: EventId) -> Option<String> {
+    match ev(d, id).body {
+        EventBody::MidiRegion { name, .. } | EventBody::AudioRegion { name, .. } => name,
+        b => panic!("{b:?}"),
+    }
+}
+
+#[test]
+fn deleting_a_region_deletes_its_hidden_notes_too() {
+    let (d, region, audible, hidden, auto) = fixture();
+    let mut h = History::new(d.clone());
+    h.execute(
+        &Command::Event(EventCmd::Delete {
+            events: vec![region],
+        }),
+        &ViewFilter::default(),
+    )
+    .unwrap();
+    let after = h.doc().clone();
+    for id in [region, audible, hidden] {
+        assert!(after.event(id).is_err(), "{id:?} is deleted");
+    }
+    assert!(after.event(auto).is_ok(), "automation stays");
+    assert_eq!(h.undo_depth(), 1);
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d, "one undo brings all of it back");
+
+    // Deleting an owned note alone keeps the region and its other notes.
+    let d2 = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![audible],
+        }),
+    )
+    .doc;
+    assert!(d2.event(audible).is_err());
+    assert_eq!(ev(&d2, hidden).region, Some(region));
+    assert!(d2.event(region).is_ok());
+
+    // The report names every event the delete took.
+    let a = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![region, audible],
+        }),
+    );
+    let mut removed = a.report.removed.clone();
+    removed.sort();
+    let mut want = vec![
+        AnyId::Event(region),
+        AnyId::Event(audible),
+        AnyId::Event(hidden),
+    ];
+    want.sort();
+    assert_eq!(removed, want);
+}
+
+#[test]
+fn transpose_on_a_selected_region_skips_hidden_notes() {
+    use core_model::command::{Context, apply_in};
+    use core_model::modify::{Modify, Transpose};
+    use core_model::rule::SelectMode;
+    use core_model::selection::Selection;
+
+    let (d, region, audible, hidden, _auto) = fixture();
+    let sel = Selection {
+        time_range: None,
+        lanes: [(S, L0)].into_iter().collect(),
+        events: [region].into_iter().collect(),
+    };
+    let a = apply_in(
+        &d,
+        Context {
+            selection: &sel,
+            filter: &ViewFilter::default(),
+        },
+        &Command::SelectAndModify {
+            rule: None,
+            mode: SelectMode::Select,
+            modify: Some(Modify::Transpose(Transpose::Interval { semitones: 2 })),
+            to_copy: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(pitch_of(&a.doc, audible), 38, "the audible note moves up");
+    assert_eq!(pitch_of(&a.doc, hidden), 38, "the hidden note stays");
+    assert_eq!(
+        ev(&a.doc, region),
+        ev(&d, region),
+        "the region is unchanged"
+    );
+    let selected: Vec<EventId> = a.selection.unwrap().events.into_iter().collect();
+    assert!(selected.contains(&region), "the region stays selected");
+
+    // The event commands act on owned audible events only.
+    let cmds = [
+        EventCmd::SetPitch {
+            events: vec![region],
+            pitch: 50,
+        },
+        EventCmd::TransposeInScale {
+            events: vec![region],
+            steps: 1,
+            root: 0,
+            mask: 0x0fff,
+        },
+    ];
+    for c in cmds {
+        let d2 = run(&d, Command::Event(c.clone())).doc;
+        assert_ne!(pitch_of(&d2, audible), 36, "{c:?} changes the audible note");
+        assert_eq!(pitch_of(&d2, hidden), 38, "{c:?} skips the hidden note");
+    }
+    let d2 = run(
+        &d,
+        Command::Event(EventCmd::SetVelocity {
+            events: vec![region],
+            velocity: 7,
+        }),
+    )
+    .doc;
+    assert_eq!(velocity_of(&d2, audible), 7);
+    assert_eq!(velocity_of(&d2, hidden), 0x8000);
+    for c in [
+        EventCmd::SetDuration {
+            events: vec![region],
+            duration: Tick(Q / 2),
+        },
+        EventCmd::Resize {
+            events: vec![region],
+            delta: Tick(-Q / 2),
+        },
+    ] {
+        let d2 = run(&d, Command::Event(c.clone())).doc;
+        assert_eq!(duration_of(&d2, audible), Tick(Q / 2), "{c:?}");
+        assert_eq!(duration_of(&d2, hidden), Tick(Q), "{c:?} skips hidden");
+        assert_eq!(window(&ev(&d2, region)), window(&ev(&d, region)));
+    }
+}
+
+#[test]
+fn moving_or_nudging_a_region_by_event_commands_carries_hidden_notes() {
+    let (d, region, audible, hidden, auto) = fixture();
+    for c in [
+        EventCmd::Move {
+            events: vec![region],
+            delta: Tick(BAR),
+            to_lane: None,
+        },
+        EventCmd::Nudge {
+            events: vec![region],
+            ticks: Tick(BAR),
+            semitones: 0,
+        },
+    ] {
+        let d2 = run(&d, Command::Event(c.clone())).doc;
+        assert_eq!(window(&ev(&d2, region)), Some((Tick(BAR), Tick(2 * BAR))));
+        assert_eq!(ev(&d2, audible).tick, Tick(BAR + Q), "{c:?}");
+        assert_eq!(ev(&d2, hidden).tick, Tick(2 * BAR + Q), "{c:?}");
+        assert_eq!(ev(&d2, audible).region, Some(region), "{c:?}");
+        assert_eq!(ev(&d2, hidden).region, Some(region), "{c:?} still hidden");
+        assert_eq!(ev(&d2, auto).tick, Tick(Q), "automation stays");
+        assert_eq!(played(&d2), vec![(BAR + Q, 36, Q)]);
+    }
+    // Onto another track: carried with their owner.
+    let (d, other) = add_lane(&d, "Other");
+    let d2 = run(
+        &d,
+        Command::Event(EventCmd::Move {
+            events: vec![region],
+            delta: Tick(0),
+            to_lane: Some((S, other)),
+        }),
+    )
+    .doc;
+    for id in [region, audible, hidden] {
+        assert_eq!(d2.locate(id).unwrap().lane, other, "{id:?}");
+    }
+    assert_eq!(ev(&d2, hidden).region, Some(region));
+    // Never onto an audio track.
+    let (d, audio) = audio_lane(&d);
+    let c = Command::Event(EventCmd::Move {
+        events: vec![region],
+        delta: Tick(0),
+        to_lane: Some((S, audio)),
+    });
+    assert_eq!(refusal(&d, c), MIDI_ON_AUDIO);
+}
+
+#[test]
+fn duplicate_of_a_region_owns_its_copies() {
+    let (d, region, audible, hidden, _auto) = fixture();
+    let a = run(
+        &d,
+        Command::Event(EventCmd::Duplicate {
+            events: vec![region],
+            ticks: Tick(BAR),
+            semitones: 0,
+        }),
+    );
+    let made = created_events(&a);
+    let d2 = a.doc;
+    assert_eq!(made.len(), 3, "the region and both notes: {made:?}");
+    let copy = made
+        .iter()
+        .copied()
+        .find(|id| window(&ev(&d2, *id)).is_some())
+        .expect("a region copy");
+    assert_eq!(window(&ev(&d2, copy)), Some((Tick(BAR), Tick(2 * BAR))));
+    let mut notes: Vec<(Tick, u8, Option<EventId>)> = made
+        .iter()
+        .filter(|id| **id != copy)
+        .map(|id| (ev(&d2, *id).tick, pitch_of(&d2, *id), ev(&d2, *id).region))
+        .collect();
+    notes.sort();
+    assert_eq!(
+        notes,
+        vec![
+            (Tick(BAR + Q), 36, Some(copy)),
+            (Tick(2 * BAR + Q), 38, Some(copy)),
+        ]
+    );
+    // The sources keep their owner and place.
+    assert_eq!(ev(&d2, audible), ev(&d, audible));
+    assert_eq!(ev(&d2, hidden), ev(&d, hidden));
+    assert_eq!(played(&d2), vec![(Q, 36, Q), (BAR + Q, 36, Q)]);
+}
+
+fn insert_region(
+    lane: LaneId,
+    tick: i64,
+    length: i64,
+    name: Option<&str>,
+    events: Vec<EventSpec>,
+) -> Command {
+    Command::Region(RegionCmd::Insert {
+        seq: S,
+        lane,
+        tick: Tick(tick),
+        length: Tick(length),
+        name: name.map(str::to_owned),
+        events,
+    })
+}
+
+#[test]
+fn insert_region_owns_its_events_and_refuses_events_outside() {
+    let d = song();
+    let c = insert_region(L0, BAR, BAR, Some("  Verse "), vec![note(BAR, 60)]);
+    assert_eq!(c.name(), "Insert Region");
+    let mut h = History::new(d.clone());
+    h.execute(&c, &ViewFilter::default()).unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    let d2 = h.doc().clone();
+    let regions: Vec<(Tick, EventId)> = regions_on(&d2, L0);
+    assert_eq!(regions.len(), 1, "one region and no other");
+    let region = regions[0].1;
+    assert_eq!(window(&ev(&d2, region)), Some((Tick(BAR), Tick(2 * BAR))));
+    assert_eq!(region_name(&d2, region).as_deref(), Some("Verse"));
+    let notes: Vec<Event> = d2
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::Note { .. }))
+        .map(|(_, e)| e.clone())
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].region, Some(region));
+    assert_eq!(played(&d2), vec![(BAR, 60, Q)]);
+
+    // A note ending past the end is cut, not refused; text is owned too.
+    let a = run(
+        &d,
+        insert_region(
+            L0,
+            0,
+            BAR,
+            None,
+            vec![
+                note(BAR - Q / 2, 61),
+                EventSpec::new(
+                    Tick(0),
+                    EventBody::Text {
+                        kind: core_model::event::TextKind::Text,
+                        text: "hi".into(),
+                    },
+                ),
+            ],
+        ),
+    );
+    let ids = created_events(&a);
+    let r = ids
+        .iter()
+        .copied()
+        .find(|id| window(&ev(&a.doc, *id)).is_some())
+        .unwrap();
+    for id in ids.iter().filter(|id| **id != r) {
+        assert_eq!(ev(&a.doc, *id).region, Some(r), "{id:?}");
+    }
+    assert_eq!(region_name(&a.doc, r), None);
+
+    // Outside the window, or not ownable: refused, nothing changes.
+    for events in [
+        vec![note(2 * BAR, 60)],
+        vec![note(BAR - 1, 60)],
+        vec![
+            note(BAR, 60),
+            EventSpec::new(
+                Tick(BAR),
+                EventBody::automation(AutomationTarget::StripFader(StripId(0)), 0.5),
+            ),
+        ],
+    ] {
+        assert!(
+            apply(&d, &insert_region(L0, BAR, BAR, None, events.clone())).is_err(),
+            "{events:?}"
+        );
+    }
+    assert!(apply(&d, &insert_region(L0, 0, 0, None, vec![])).is_err());
+
+    // No events: an empty region.
+    let d3 = run(&d, insert_region(L0, 0, BAR, Some("Empty"), vec![])).doc;
+    let regions = regions_on(&d3, L0);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(region_name(&d3, regions[0].1).as_deref(), Some("Empty"));
+    assert_eq!(d3.all_events().count(), 1);
+
+    // A drum track gains rows for the new notes.
+    let (d4, kit) = add_lane(&d, "Kit");
+    let d4 = run(
+        &d4,
+        Command::Drum(DrumCmd::MarkDrumLane {
+            seq: S,
+            lane: kit,
+            drum: true,
+        }),
+    )
+    .doc;
+    let d4 = run(&d4, insert_region(kit, 0, BAR, None, vec![note(0, 42)])).doc;
+    let rows: Vec<u8> = d4
+        .lane(S, kit)
+        .unwrap()
+        .drum
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r.note)
+        .collect();
+    assert!(rows.contains(&42), "rows {rows:?}");
+
+    // Never onto an audio track.
+    let (d5, audio) = audio_lane(&d);
+    assert_eq!(
+        refusal(&d5, insert_region(audio, 0, BAR, None, vec![])),
+        MIDI_ON_AUDIO
+    );
+}
+
+#[test]
+fn rename_trims_and_clears() {
+    let (d, audio, midi) = mixed();
+    let rename = |region: EventId, name: Option<&str>| {
+        Command::Region(RegionCmd::SetName {
+            region,
+            name: name.map(str::to_owned),
+        })
+    };
+    assert_eq!(rename(midi, None).name(), "Rename Region");
+    for region in [midi, audio] {
+        let d2 = run(&d, rename(region, Some("  Chorus  "))).doc;
+        assert_eq!(region_name(&d2, region).as_deref(), Some("Chorus"));
+        let d3 = run(&d2, rename(region, Some("   "))).doc;
+        assert_eq!(region_name(&d3, region), None, "blank clears");
+        let d3 = run(&d2, rename(region, None)).doc;
+        assert_eq!(region_name(&d3, region), None, "none clears");
+        assert!(
+            apply(&d2, &rename(region, Some("a\u{7}b"))).is_err(),
+            "a control character is refused"
+        );
+    }
+    // Only regions rename.
+    let note = d
+        .all_events()
+        .find(|(_, e)| matches!(e.body, EventBody::Note { .. }))
+        .map(|(_, e)| e.id)
+        .unwrap();
+    assert!(apply(&d, &rename(note, Some("x"))).is_err());
+}
+
+#[test]
+fn mute_on_a_region_silences_it_in_flatten() {
+    let (d, region, audible, hidden, _auto) = fixture();
+    assert_eq!(played(&d), vec![(Q, 36, Q)]);
+    let c = Command::Event(EventCmd::SetMute {
+        events: vec![region],
+        mute: true,
+    });
+    let d2 = run(&d, c).doc;
+    assert!(ev(&d2, region).mute);
+    assert!(!ev(&d2, audible).mute, "the notes keep their own mute");
+    assert!(!ev(&d2, hidden).mute);
+    assert_eq!(played(&d2), vec![], "a muted region plays nothing");
+    let d3 = run(
+        &d2,
+        Command::Event(EventCmd::SetMute {
+            events: vec![region],
+            mute: false,
+        }),
+    )
+    .doc;
+    assert_eq!(played(&d3), vec![(Q, 36, Q)]);
+}

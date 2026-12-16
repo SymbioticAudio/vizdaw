@@ -6,8 +6,9 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
-use crate::midi_region::rehome;
+use crate::midi_region::{copy_events, expand_regions, rehome};
 use crate::modify::scale_step;
+use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
@@ -307,12 +308,119 @@ pub(crate) fn rehome_changed(
     crate::midi_region::rehome_moved(d, &ids, Some(&deltas), r)
 }
 
+/// The events a command acts on when its list names MIDI regions: Delete,
+/// Move, Nudge and Duplicate carry every owned event, hidden ones too;
+/// the note edits act on owned audible events only. Other commands act on
+/// the list as given (a region's mute is its own).
+fn targets(d: &Document, cmd: &EventCmd) -> Option<Vec<EventId>> {
+    match cmd {
+        EventCmd::Delete { events }
+        | EventCmd::Move { events, .. }
+        | EventCmd::Nudge { events, .. }
+        | EventCmd::Duplicate { events, .. } => Some(expand_regions(d, events, false)),
+        EventCmd::SetVelocity { events, .. }
+        | EventCmd::SetPitch { events, .. }
+        | EventCmd::TransposeInScale { events, .. }
+        | EventCmd::Resize { events, .. }
+        | EventCmd::SetDuration { events, .. } => Some(expand_regions(d, events, true)),
+        _ => None,
+    }
+}
+
+/// Moves `events` by `delta`, and onto another track's active take when
+/// `to_lane` names one. Events carried with their own region keep it
+/// (R2); the others are re-homed. A MIDI region onto an audio track is
+/// refused before anything moves.
+fn move_events(
+    d: &mut Document,
+    events: &[EventId],
+    delta: Tick,
+    to_lane: Option<(SeqId, LaneId)>,
+    r: &mut Report,
+) -> Result<()> {
+    let Some((seq, lane)) = to_lane else {
+        let before = spans(d, events)?;
+        edit_events(d, events, r, |e| {
+            e.tick = e.tick + delta;
+            Ok(())
+        })?;
+        return rehome_changed(d, &before, r);
+    };
+    d.lane(seq, lane)?;
+    for id in events {
+        let body = &d.event(*id)?.0.body;
+        if matches!(body, EventBody::MidiRegion { .. })
+            && let Some(why) = region_refusal(d, seq, lane, body)
+        {
+            return Err(ModelError::invalid(why));
+        }
+    }
+    let unique: BTreeSet<EventId> = events.iter().copied().collect();
+    for id in unique {
+        let (mut ev, _) = d.remove_event(id)?;
+        ev.tick = ev.tick + delta;
+        check_event(d, seq, &ev.spec())?;
+        d.insert_event(seq, lane, None, ev)?;
+        r.moved.push(AnyId::Event(id));
+        ensure_drum_row(d, id, r)?;
+    }
+    // On another take the old owner no longer holds them.
+    rehome(d, events, r)
+}
+
+/// Copies of `events` in their own takes, moved by `ticks` and with notes
+/// and poly pressure transposed by `semitones`. A copy owned by a copied
+/// region is owned by that region's copy; the others start in their
+/// source's region and are re-homed like moved events.
+fn duplicate_events(
+    d: &mut Document,
+    events: &[EventId],
+    ticks: Tick,
+    semitones: i8,
+    r: &mut Report,
+) -> Result<()> {
+    let unique: BTreeSet<EventId> = events.iter().copied().collect();
+    let sources: Vec<Event> = unique
+        .iter()
+        .map(|id| d.event(*id).map(|(e, _)| e.clone()))
+        .collect::<Result<_>>()?;
+    let copies = {
+        let counters = d.counters_mut();
+        copy_events(&sources, || counters.alloc_event())
+    };
+    let mut ids = Vec::with_capacity(copies.len());
+    for (src, mut copy) in sources.iter().zip(copies) {
+        let loc = d.locate(src.id)?;
+        if copy.region.is_none() {
+            copy.region = src.region;
+        }
+        copy.tick = copy.tick + ticks;
+        match &mut copy.body {
+            EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
+                *pitch = shift_pitch(*pitch, i32::from(semitones))
+            }
+            _ => {}
+        }
+        check_event(d, loc.seq, &copy.spec())?;
+        let id = copy.id;
+        d.insert_event(loc.seq, loc.lane, Some(loc.take), copy)?;
+        r.created.push(AnyId::Event(id));
+        ensure_drum_row(d, id, r)?;
+        ids.push(id);
+    }
+    // Copies carried with a copied region keep it (R2).
+    rehome(d, &ids, r)
+}
+
 pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<()> {
+    let expanded = targets(d, cmd);
+    let expanded = expanded.as_deref();
     match cmd {
         EventCmd::Insert { seq, lane, events } => {
             insert_specs(d, *seq, *lane, events, r)?;
         }
         EventCmd::Delete { events } => {
+            let events = expanded.unwrap_or(events);
             let unique: BTreeSet<EventId> = events.iter().copied().collect();
             for id in unique {
                 d.remove_event(id)?;
@@ -323,30 +431,10 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             events,
             delta,
             to_lane,
-        } => match to_lane {
-            None => {
-                let before = spans(d, events)?;
-                edit_events(d, events, r, |e| {
-                    e.tick = e.tick + *delta;
-                    Ok(())
-                })?;
-                rehome_changed(d, &before, r)?;
-            }
-            Some((seq, lane)) => {
-                d.lane(*seq, *lane)?;
-                let unique: BTreeSet<EventId> = events.iter().copied().collect();
-                for id in unique {
-                    let (mut ev, _) = d.remove_event(id)?;
-                    ev.tick = ev.tick + *delta;
-                    check_event(d, *seq, &ev.spec())?;
-                    d.insert_event(*seq, *lane, None, ev)?;
-                    r.moved.push(AnyId::Event(id));
-                    ensure_drum_row(d, id, r)?;
-                }
-                // On another take the old owner no longer holds them.
-                rehome(d, events, r)?;
-            }
-        },
+        } => {
+            let events = expanded.unwrap_or(events);
+            move_events(d, events, *delta, *to_lane, r)?
+        }
         EventCmd::Replace { event, spec } => {
             let (kind, loc) = {
                 let (e, l) = d.event(*event)?;
@@ -364,27 +452,33 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             ensure_drum_row(d, *event, r)?;
             rehome_changed(d, &before, r)?;
         }
-        EventCmd::SetPitch { events, pitch } => edit_events(d, events, r, |e| {
-            match &mut e.body {
-                EventBody::Note { pitch: p, .. } | EventBody::PolyPressure { pitch: p, .. } => {
-                    *p = *pitch
+        EventCmd::SetPitch { events, pitch } => {
+            edit_events(d, expanded.unwrap_or(events), r, |e| {
+                match &mut e.body {
+                    EventBody::Note { pitch: p, .. } | EventBody::PolyPressure { pitch: p, .. } => {
+                        *p = *pitch
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            Ok(())
-        })?,
-        EventCmd::SetVelocity { events, velocity } => edit_events(d, events, r, |e| {
-            if let EventBody::Note { velocity: v, .. } = &mut e.body {
-                *v = *velocity;
-            }
-            Ok(())
-        })?,
-        EventCmd::SetDuration { events, duration } => edit_events(d, events, r, |e| {
-            if let EventBody::Note { duration: v, .. } = &mut e.body {
-                *v = *duration;
-            }
-            Ok(())
-        })?,
+                Ok(())
+            })?
+        }
+        EventCmd::SetVelocity { events, velocity } => {
+            edit_events(d, expanded.unwrap_or(events), r, |e| {
+                if let EventBody::Note { velocity: v, .. } = &mut e.body {
+                    *v = *velocity;
+                }
+                Ok(())
+            })?
+        }
+        EventCmd::SetDuration { events, duration } => {
+            edit_events(d, expanded.unwrap_or(events), r, |e| {
+                if let EventBody::Note { duration: v, .. } = &mut e.body {
+                    *v = *duration;
+                }
+                Ok(())
+            })?
+        }
         EventCmd::SetValue { events, value } => edit_events(d, events, r, |e| {
             match &mut e.body {
                 EventBody::Cc { value: v, .. }
@@ -431,6 +525,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             ticks,
             semitones,
         } => {
+            let events = expanded.unwrap_or(events);
             let before = spans(d, events)?;
             edit_events(d, events, r, |e| {
                 e.tick = e.tick + *ticks;
@@ -448,34 +543,9 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             events,
             ticks,
             semitones,
-        } => {
-            let unique: BTreeSet<EventId> = events.iter().copied().collect();
-            let mut copies = Vec::with_capacity(unique.len());
-            for id in unique {
-                let (ev, loc) = d.event(id)?;
-                let owner = ev.region;
-                let mut spec = ev.spec();
-                spec.tick = spec.tick + *ticks;
-                match &mut spec.body {
-                    EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
-                        *pitch = shift_pitch(*pitch, i32::from(*semitones))
-                    }
-                    _ => {}
-                }
-                check_event(d, loc.seq, &spec)?;
-                let new_id = d.counters_mut().alloc_event();
-                // The copy starts in its source's region, then is re-homed
-                // like a moved event.
-                let mut copy = spec.with_id(new_id);
-                copy.region = owner;
-                d.insert_event(loc.seq, loc.lane, Some(loc.take), copy)?;
-                r.created.push(AnyId::Event(new_id));
-                ensure_drum_row(d, new_id, r)?;
-                copies.push(new_id);
-            }
-            rehome(d, &copies, r)?;
-        }
+        } => duplicate_events(d, expanded.unwrap_or(events), *ticks, *semitones, r)?,
         EventCmd::Resize { events, delta } => {
+            let events = expanded.unwrap_or(events);
             let before = spans(d, events)?;
             edit_events(d, events, r, |e| {
                 if let EventBody::Note { duration, .. } = &mut e.body {
@@ -499,7 +569,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             if mask & 0x0fff == 0 {
                 return Err(ModelError::range("scale.mask", mask));
             }
-            edit_events(d, events, r, |e| {
+            edit_events(d, expanded.unwrap_or(events), r, |e| {
                 match &mut e.body {
                     EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                         *pitch = scale_step(*pitch, i32::from(*steps), *root, *mask)

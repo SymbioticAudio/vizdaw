@@ -4,16 +4,17 @@
 //! moves with a region. Trim changes a MIDI region's window and leaves its
 //! events where they are; Split cuts regions in two at a tick.
 
+use super::AudioCmd;
 use super::Report;
 use super::audio::{split_audio, splits_audio};
 use super::event::{edit_events, ensure_drum_row};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{Event, EventBody, LoopCount};
+use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::midi_region::{copy_events, expand_regions, owned, window};
+use crate::midi_region::{copy_events, expand_regions, ownable, owned, window};
 use crate::placement::region_refusal;
-use crate::rules::{check_event, check_event_fields};
+use crate::rules::{check_event, check_event_fields, check_region_name};
 use crate::time::Tick;
 use std::collections::BTreeSet;
 
@@ -82,6 +83,31 @@ pub enum RegionCmd {
         /// The piece length.
         every: Tick,
     },
+    /// Insert a MIDI region `[tick, tick + length)` into a track's active
+    /// take, owning `events` (each ownable, its tick inside the window).
+    /// No events makes an empty region.
+    Insert {
+        /// Sequence.
+        seq: SeqId,
+        /// Track.
+        lane: LaneId,
+        /// The region's start.
+        tick: Tick,
+        /// The region's length (>= 1).
+        length: Tick,
+        /// The region's name.
+        name: Option<String>,
+        /// The events it owns.
+        events: Vec<EventSpec>,
+    },
+    /// Rename a MIDI or audio region with the audio rename rules: the
+    /// name is trimmed; `None` or a blank name clears it.
+    SetName {
+        /// The region.
+        region: EventId,
+        /// The new name.
+        name: Option<String>,
+    },
 }
 
 impl RegionCmd {
@@ -92,6 +118,8 @@ impl RegionCmd {
             RegionCmd::Copy { .. } => "Copy Region",
             RegionCmd::Trim { .. } => "Trim Region",
             RegionCmd::Split { .. } | RegionCmd::SplitEvery { .. } => "Split Region",
+            RegionCmd::Insert { .. } => "Insert Region",
+            RegionCmd::SetName { .. } => "Rename Region",
         }
     }
 }
@@ -115,7 +143,99 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
         } => trim_region(d, *region, *start, *length),
         RegionCmd::Split { regions, at } => split_regions(d, regions, *at, r),
         RegionCmd::SplitEvery { region, every } => split_every(d, *region, *every, r),
+        RegionCmd::Insert {
+            seq,
+            lane,
+            tick,
+            length,
+            name,
+            events,
+        } => insert_region(d, *seq, *lane, *tick, *length, name.as_deref(), events, r),
+        RegionCmd::SetName { region, name } => set_name(d, *region, name.as_deref(), r),
     }
+}
+
+/// `name` trimmed; `None` when it is blank.
+fn trimmed(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_region(
+    d: &mut Document,
+    seq: SeqId,
+    lane: LaneId,
+    tick: Tick,
+    length: Tick,
+    name: Option<&str>,
+    events: &[EventSpec],
+    r: &mut Report,
+) -> Result<()> {
+    d.lane(seq, lane)?;
+    // A name the region name rules refuse leaves the region unnamed.
+    let name = trimmed(name).filter(|n| check_region_name(n).is_ok());
+    let body = EventBody::MidiRegion {
+        length,
+        name,
+        loop_count: LoopCount::Count(1),
+    };
+    if let Some(why) = region_refusal(d, seq, lane, &body) {
+        return Err(ModelError::invalid(why));
+    }
+    let spec = EventSpec::new(tick, body);
+    check_event(d, seq, &spec)?;
+    let end = tick + length;
+    for e in events {
+        if !ownable(&e.body) {
+            return Err(ModelError::invalid(
+                "only MIDI and text events go in a MIDI region",
+            ));
+        }
+        if !(tick <= e.tick && e.tick < end) {
+            return Err(ModelError::invalid(format!(
+                "an event at tick {} lies outside the region",
+                e.tick.0
+            )));
+        }
+        check_event(d, seq, e)?;
+    }
+    let region = d.counters_mut().alloc_event();
+    d.insert_event(seq, lane, None, spec.with_id(region))?;
+    r.created.push(AnyId::Event(region));
+    for e in events {
+        let id = d.counters_mut().alloc_event();
+        let mut ev = e.clone().with_id(id);
+        ev.region = Some(region);
+        d.insert_event(seq, lane, None, ev)?;
+        r.created.push(AnyId::Event(id));
+        ensure_drum_row(d, id, r)?;
+    }
+    Ok(())
+}
+
+/// Renames a MIDI or audio region (the audio rename rules).
+fn set_name(d: &mut Document, region: EventId, name: Option<&str>, r: &mut Report) -> Result<()> {
+    let mut e = d.event(region)?.0.clone();
+    match &mut e.body {
+        EventBody::MidiRegion { name: n, .. } => *n = trimmed(name),
+        EventBody::AudioRegion { .. } => {
+            let cmd = AudioCmd::SetName {
+                event: region,
+                name: name.map(str::to_owned),
+            };
+            return super::audio::apply(d, &cmd, r);
+        }
+        _ => {
+            return Err(ModelError::invalid(format!(
+                "event {region} is not a region"
+            )));
+        }
+    }
+    check_event_fields(d, &e.spec())?;
+    d.replace_event(e)?;
+    Ok(())
 }
 
 /// Each region once, in order; refuses an empty list or an id that is no
