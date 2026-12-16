@@ -676,3 +676,189 @@ fn has_loose_events_turns_false_once_everything_is_owned() {
     assert!(!s.has_loose_events(seq.0));
     assert!(!s.has_loose_events(999));
 }
+
+// Task 9 fix round 1: Select All, then ⌥-drag (or drag) of a box onto
+// another track carries every selected block of its track. A region with
+// a reference (or with loose events, as an old song has them) copies as
+// one Region Copy and moves as one Event Move: every note lands, the
+// original is unchanged (for a copy), and one undo restores it.
+
+/// Track L of S holds region `[0, BAR)` with notes at 0 and Q and a
+/// reference to "Beat" at 2·BAR; with `loose`, also notes at 4·BAR and
+/// 4·BAR + Q that no region owns. Track "Other" is an empty MIDI track.
+fn mixed(loose: bool) -> (Document, SeqId, LaneId, LaneId) {
+    let mut b = Builder::new();
+    let d = b.dest("Piano", "builtin:synth", 0).unwrap();
+    let (beat, _) = b.sequence("Beat", "Drums", Some(d)).unwrap();
+    let (seq, lane) = b.sequence("S", "L", Some(d)).unwrap();
+    let other = b.lane(seq, "Other", Some(d)).unwrap();
+    region(&mut b, seq, lane, 0, BAR, None, vec![note(0), note(Q)]);
+    b.reference(seq, lane, 2 * BAR, beat, 1, 0).unwrap();
+    let (r3, _) = region(
+        &mut b,
+        seq,
+        lane,
+        4 * BAR,
+        BAR,
+        None,
+        vec![note(4 * BAR), note(4 * BAR + Q)],
+    );
+    let doc = b.finish();
+    let doc = if loose {
+        edit_repr(&doc, &[r3], None)
+    } else {
+        edit_repr(&doc, &[], None)
+    };
+    (doc, seq, lane, other)
+}
+
+/// Every event of every block of `lane` (what Select All selects there).
+fn select_all(s: &Session, seq: SeqId, lane: LaneId) -> Vec<u64> {
+    s.blocks(seq.0, lane.0, RULES[0])
+        .unwrap()
+        .into_iter()
+        .flat_map(|b| b.events)
+        .collect()
+}
+
+/// `lane`'s notes as ticks, its references and its MIDI regions.
+fn summary(s: &Session, seq: SeqId, lane: LaneId) -> (Vec<i64>, usize, usize) {
+    let rows = s.lane_events(seq.0, lane.0).unwrap().events;
+    let count = |k| rows.iter().filter(|r| r.kind == k).count();
+    let mut notes: Vec<i64> = rows
+        .iter()
+        .filter(|r| r.kind == EventKindRow::Note)
+        .map(|r| r.tick)
+        .collect();
+    notes.sort_unstable();
+    (
+        notes,
+        count(EventKindRow::Reference),
+        count(EventKindRow::MidiRegion),
+    )
+}
+
+/// Runs `edit` (built from Select All's events of L) through the session:
+/// the target gets `notes` and one reference; one undo restores both
+/// tracks.
+fn carries_everything(
+    loose: bool,
+    edit: impl Fn(Vec<u64>, LaneRef) -> EditCommand,
+    notes: &[i64],
+    source_kept: bool,
+) {
+    let (doc, seq, lane, other) = mixed(loose);
+    let s = Session::from_document(doc).unwrap();
+    let before = (
+        s.lane_events(seq.0, lane.0).unwrap().events,
+        s.lane_events(seq.0, other.0).unwrap().events,
+    );
+    let ids = select_all(&s, seq, lane);
+    let to = LaneRef {
+        seq: seq.0,
+        lane: other.0,
+    };
+    s.edit(edit(ids, to), None).unwrap();
+    let (got, references, _) = summary(&s, seq, other);
+    assert_eq!(got, notes, "loose {loose}: every note lands");
+    assert_eq!(references, 1);
+    let (left, left_refs, _) = summary(&s, seq, lane);
+    if source_kept {
+        assert_eq!(s.lane_events(seq.0, lane.0).unwrap().events, before.0);
+    } else {
+        assert!(left.is_empty() && left_refs == 0, "{left:?}");
+    }
+    s.undo().unwrap();
+    assert_eq!(
+        (
+            s.lane_events(seq.0, lane.0).unwrap().events,
+            s.lane_events(seq.0, other.0).unwrap().events,
+        ),
+        before,
+        "one undo restores both tracks"
+    );
+}
+
+#[test]
+fn select_all_then_option_drag_copies_every_note_of_a_region_and_a_reference() {
+    let copy = |regions: Vec<u64>, to: LaneRef| EditCommand::Region {
+        edit: RegionEdit::Copy {
+            regions,
+            delta: BAR,
+            to_lane: Some(to),
+        },
+    };
+    let notes = [BAR, BAR + Q, 5 * BAR, 5 * BAR + Q];
+    carries_everything(false, copy, &notes, true);
+}
+
+#[test]
+fn select_all_then_drag_moves_every_note_of_a_region_and_a_reference() {
+    let mv = |events: Vec<u64>, to: LaneRef| EditCommand::Event {
+        edit: EventEdit::Move {
+            events,
+            delta: BAR,
+            to_lane: Some(to),
+        },
+    };
+    let notes = [BAR, BAR + Q, 5 * BAR, 5 * BAR + Q];
+    carries_everything(false, mv, &notes, false);
+}
+
+#[test]
+fn a_region_with_loose_notes_copies_and_moves_every_note() {
+    let notes = [BAR, BAR + Q, 5 * BAR, 5 * BAR + Q];
+    carries_everything(
+        true,
+        |regions, to| EditCommand::Region {
+            edit: RegionEdit::Copy {
+                regions,
+                delta: BAR,
+                to_lane: Some(to),
+            },
+        },
+        &notes,
+        true,
+    );
+    carries_everything(
+        true,
+        |events, to| EditCommand::Event {
+            edit: EventEdit::Move {
+                events,
+                delta: BAR,
+                to_lane: Some(to),
+            },
+        },
+        &notes,
+        false,
+    );
+}
+
+/// What the drag sent before the fix (an insert of the carried rows) drops
+/// the region's notes: the case the fix closes.
+#[test]
+fn inserting_the_carried_rows_would_drop_the_regions_notes() {
+    let (doc, seq, lane, other) = mixed(false);
+    let s = Session::from_document(doc).unwrap();
+    let ids = select_all(&s, seq, lane);
+    let rows: Vec<EventRow> = s
+        .lane_events(seq.0, lane.0)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|r| ids.contains(&r.id))
+        .collect();
+    s.edit(
+        EditCommand::Event {
+            edit: EventEdit::Insert {
+                seq: seq.0,
+                lane: other.0,
+                events: rows,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let (notes, _, regions) = summary(&s, seq, other);
+    assert!(regions >= 1 && notes.is_empty(), "{notes:?}");
+}

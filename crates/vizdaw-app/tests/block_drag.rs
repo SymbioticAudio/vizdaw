@@ -10,8 +10,8 @@ use std::sync::Arc;
 use support::{FakeSession, block_row, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Geometry, MachineEvent, Modifiers,
-    Point, TimeAxis, ToolMachine, hit_test,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, Geometry, MachineEvent,
+    Modifiers, Point, TimeAxis, ToolMachine, hit_test,
 };
 use vizdaw_app::editor::Snap;
 use vizdaw_ffi::VizError;
@@ -135,13 +135,16 @@ fn drag_delta_snaps_the_block_start() {
 
 #[test]
 fn moves_stay_in_their_lane_or_merge_into_another() {
-    assert_eq!(BlockDrag::command(&[1], &[], A, A, 0, false, false), None);
     assert_eq!(
-        BlockDrag::command(&[1], &[], A, A, Q, false, false),
+        BlockDrag::command(&[1], &[], A, A, 0, false, Carries::Events),
+        None
+    );
+    assert_eq!(
+        BlockDrag::command(&[1], &[], A, A, Q, false, Carries::Events),
         Some(mv(&[1], Q, None))
     );
     assert_eq!(
-        BlockDrag::command(&[1], &[], A, B, 0, false, false),
+        BlockDrag::command(&[1], &[], A, B, 0, false, Carries::Events),
         Some(mv(&[1], 0, Some(B)))
     );
 }
@@ -149,7 +152,7 @@ fn moves_stay_in_their_lane_or_merge_into_another() {
 #[test]
 fn option_copies_shifted_rows_into_the_target_lane() {
     let rows = [row(1, 0), row(2, Q), row(3, 5 * BAR)];
-    let cmd = BlockDrag::command(&[1, 2], &rows, A, B, BAR, true, false);
+    let cmd = BlockDrag::command(&[1, 2], &rows, A, B, BAR, true, Carries::Events);
     let Some(EditCommand::Event {
         edit: EventEdit::Insert { seq, lane, events },
     }) = cmd
@@ -167,7 +170,7 @@ fn option_copies_shifted_rows_into_the_target_lane() {
 fn option_copies_in_the_same_lane_duplicate_the_shifted_events() {
     let rows = [row(1, 0), row(2, Q), row(3, 5 * BAR)];
     assert_eq!(
-        BlockDrag::command(&[1, 2], &rows, A, A, BAR, true, false),
+        BlockDrag::command(&[1, 2], &rows, A, A, BAR, true, Carries::Events),
         Some(EditCommand::Event {
             edit: EventEdit::Duplicate {
                 events: vec![1, 2],
@@ -177,11 +180,11 @@ fn option_copies_in_the_same_lane_duplicate_the_shifted_events() {
         })
     );
     assert_eq!(
-        BlockDrag::command(&[1, 2], &rows, A, A, 0, true, false),
+        BlockDrag::command(&[1, 2], &rows, A, A, 0, true, Carries::Events),
         None
     );
     assert_eq!(
-        BlockDrag::command(&[9], &rows, A, A, BAR, true, false),
+        BlockDrag::command(&[9], &rows, A, A, BAR, true, Carries::Events),
         None
     );
 }
@@ -900,5 +903,102 @@ fn a_refused_target_says_why_in_the_status_line() {
         assert_eq!(m.status(), None, "{event:?}");
         v.up(&mut m, p(300., 70.), NONE);
         assert_eq!(f.calls().last().unwrap(), "end_edit");
+        // Escape over the refusing track: nothing dropped, no words left.
+        v.down(&mut m, ON_CHORDS, NONE);
+        v.drag(&mut m, p(300., 20.), NONE);
+        assert_eq!(m.status(), Some(words));
+        v.cancel(&mut m);
+        assert_eq!(m.status(), None, "{event:?}: the words go with the drag");
     }
+}
+
+// Task 9 fix round 1: Select All carries a region with a reference on the
+// same track. An ⌥-drag of them onto another track is one Region Copy
+// naming both (the core copies the region's notes and the reference); a
+// plain drag is one Event Move, which carries the region's notes.
+
+/// Chords (31) holding region 5 over bar 1 (owning note 1) and a
+/// reference (9) over bar 3, everything selected.
+fn region_and_reference() -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            midi_region(5, 0, BAR),
+            owned(1, 0, 5),
+            EventRow {
+                duration: BAR,
+                ref_seq: Some(2),
+                ..EventRow::blank(9, 2 * BAR, EventKindRow::Reference)
+            },
+        ],
+    );
+    f.set_blocks(3, 31, vec![reference(2 * BAR, 3 * BAR, &[9])]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.arrangement_select_all());
+    f.clear_calls();
+    (f, m, Canvas::new())
+}
+
+#[test]
+fn select_all_then_option_drag_of_a_region_and_a_reference_is_one_region_copy() {
+    for pressed in [ON_CHORDS, p(330., 70.)] {
+        let (f, mut m, mut v) = region_and_reference();
+        v.down(&mut m, pressed, OPTION);
+        v.drag(&mut m, p(pressed.x, 20.), OPTION);
+        v.up(&mut m, p(pressed.x, 20.), OPTION);
+        assert_eq!(
+            f.calls(),
+            ["begin_edit(Copy Region)", "edit_gesture", "end_edit"],
+            "pressed at {pressed:?}"
+        );
+        assert_eq!(
+            f.gesture_edits(),
+            [EditCommand::Region {
+                edit: RegionEdit::Copy {
+                    regions: vec![5, 9],
+                    delta: 0,
+                    to_lane: Some(A),
+                },
+            }],
+            "pressed at {pressed:?}: no insert of a bare region row"
+        );
+    }
+    // A plain drag is one Event Move of both.
+    let (f, mut m, mut v) = region_and_reference();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(
+        f.calls(),
+        ["begin_edit(Move Block)", "edit_gesture", "end_edit"]
+    );
+    assert_eq!(f.gesture_edits(), [mv(&[5, 9], 0, Some(A))]);
+}
+
+#[test]
+fn what_a_drag_carries_picks_its_command() {
+    use EventKindRow as K;
+    assert_eq!(Carries::of(&[K::Note, K::Reference]), Carries::Events);
+    assert_eq!(
+        Carries::of(&[K::MidiRegion, K::AudioRegion]),
+        Carries::Regions
+    );
+    assert_eq!(Carries::of(&[K::MidiRegion, K::Reference]), Carries::Mixed);
+    assert!(Carries::Mixed.region_command(true));
+    assert!(!Carries::Mixed.region_command(false));
+    assert!(Carries::Regions.region_command(false));
+    assert!(!Carries::Events.region_command(true));
+    let rows = [row(1, 0)];
+    assert_eq!(
+        BlockDrag::command(&[5, 1], &rows, A, B, BAR, true, Carries::Mixed),
+        Some(EditCommand::Region {
+            edit: RegionEdit::Copy {
+                regions: vec![5, 1],
+                delta: BAR,
+                to_lane: Some(B),
+            },
+        })
+    );
 }

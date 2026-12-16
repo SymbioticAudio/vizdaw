@@ -1345,3 +1345,144 @@ fn modify_to_copy_on_a_selected_region_copies_its_audible_notes_only() {
     assert_index_in_sync(&after, "the copy");
     undo_redo_exactly(&mut h, &d, &after, "a to-copy transpose on a region");
 }
+
+// Task 9 fix round 1: a region ⌥-dragged onto another track together with
+// a reference or a loose event on its own track (Select All, then
+// ⌥-drag) is one Region Copy naming them all. The region copies with
+// every note it owns, hidden ones too; the others copy as events.
+
+/// [`fixture`] plus a second sequence "T", a reference to it on lane 0 at
+/// bar 3, a loose note (pitch 40) at bar 5 and an empty lane "Other".
+/// Returns `(doc, region, reference, loose, other)`.
+fn mixed_fixture() -> (Document, EventId, EventId, EventId, LaneId) {
+    let (d, region, _, _, _) = fixture();
+    let a = run(&d, Command::Sequence(SequenceCmd::New { name: "T".into() }));
+    let t = a
+        .report
+        .created
+        .iter()
+        .find_map(|id| match id {
+            AnyId::Seq(s) => Some(*s),
+            _ => None,
+        })
+        .unwrap();
+    let reference = EventSpec::new(
+        Tick(2 * BAR),
+        EventBody::Reference {
+            seq: t,
+            length: Some(Tick(BAR)),
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        },
+    );
+    let (d, ids) = insert(&a.doc, L0, vec![reference]);
+    let reference = ids[0];
+    let (d, loose) = place(&d, note(4 * BAR, 40), None);
+    let (d, other) = add_lane(&d, "Other");
+    (d, region, reference, loose, other)
+}
+
+/// Lane `lane`'s active take of S: its notes as `(tick, pitch, owner is a
+/// MIDI region)`, sorted, and how many references and MIDI regions it has.
+fn lane_summary(d: &Document, lane: LaneId) -> (Vec<(i64, u8, bool)>, usize, usize) {
+    let l = d.lane(S, lane).unwrap();
+    let take = l.takes.iter().find(|t| t.id == l.active_take).unwrap();
+    let events: Vec<&Event> = take.events.values().collect();
+    let is_region = |id: EventId| {
+        events
+            .iter()
+            .any(|e| e.id == id && matches!(e.body, EventBody::MidiRegion { .. }))
+    };
+    let mut notes: Vec<(i64, u8, bool)> = events
+        .iter()
+        .filter_map(|e| match e.body {
+            EventBody::Note { pitch, .. } => {
+                Some((e.tick.0, pitch, e.region.is_some_and(is_region)))
+            }
+            _ => None,
+        })
+        .collect();
+    notes.sort_unstable();
+    let count = |f: fn(&EventBody) -> bool| events.iter().filter(|e| f(&e.body)).count();
+    (
+        notes,
+        count(|b| matches!(b, EventBody::Reference { .. })),
+        count(|b| matches!(b, EventBody::MidiRegion { .. })),
+    )
+}
+
+#[test]
+fn a_region_copied_with_a_reference_and_a_loose_note_onto_another_track_keeps_every_note() {
+    let (d, region, reference, loose, other) = mixed_fixture();
+    let before = lane_summary(&d, L0);
+    let a = apply(
+        &d,
+        &Command::Region(RegionCmd::Copy {
+            regions: vec![region, reference, loose],
+            delta: Tick(BAR),
+            to_lane: Some((S, other)),
+        }),
+    )
+    .expect("a region copied together with other events");
+    assert_eq!(
+        lane_summary(&a.doc, L0),
+        before,
+        "the original is unchanged"
+    );
+    let (notes, references, regions) = lane_summary(&a.doc, other);
+    assert_eq!(
+        notes,
+        [
+            (BAR + Q, 36, true),
+            (2 * BAR + Q, 38, true),
+            (5 * BAR, 40, true),
+        ],
+        "every note, the hidden one too; the loose note gets a region"
+    );
+    assert_eq!(references, 1);
+    assert!(regions >= 1);
+    // The copied region still hides the hidden note.
+    let l = a.doc.lane(S, other).unwrap();
+    let take = l.takes.iter().find(|t| t.id == l.active_take).unwrap();
+    let copy = take
+        .events
+        .values()
+        .find(|e| e.tick == Tick(BAR) && matches!(e.body, EventBody::MidiRegion { .. }))
+        .expect("the region's copy");
+    assert_eq!(window(copy), Some((Tick(BAR), Tick(2 * BAR))));
+    // In its own track: the same, beside the originals.
+    let a = apply(
+        &d,
+        &Command::Region(RegionCmd::Copy {
+            regions: vec![region, reference, loose],
+            delta: Tick(8 * BAR),
+            to_lane: None,
+        }),
+    )
+    .unwrap();
+    let (notes, references, _) = lane_summary(&a.doc, L0);
+    assert_eq!(notes.len(), 6, "{notes:?}");
+    assert_eq!(references, 2);
+}
+
+#[test]
+fn a_region_moved_with_a_reference_and_a_loose_note_onto_another_track_keeps_every_note() {
+    // The move path: one Event Move expands the region.
+    let (d, region, reference, loose, other) = mixed_fixture();
+    let a = run(
+        &d,
+        Command::Event(EventCmd::Move {
+            events: vec![region, reference, loose],
+            delta: Tick(BAR),
+            to_lane: Some((S, other)),
+        }),
+    );
+    let (notes, references, _) = lane_summary(&a.doc, other);
+    assert_eq!(
+        notes.iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(),
+        [(BAR + Q, 36), (2 * BAR + Q, 38), (5 * BAR, 40)]
+    );
+    assert_eq!(references, 1);
+    let (left, references, regions) = lane_summary(&a.doc, L0);
+    assert!(left.is_empty() && references == 0 && regions == 0);
+}

@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::blocks::BlockRow;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
@@ -107,6 +106,41 @@ fn hit_track(
     }
 }
 
+/// What a block drag carries, by the kinds of its events (slice
+/// midi-regions Task 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carries {
+    /// No region: loose events or references.
+    #[default]
+    Events,
+    /// Only MIDI and audio regions.
+    Regions,
+    /// Regions and other events (a reference or loose events on the same
+    /// track, as Select All carries them).
+    Mixed,
+}
+
+impl Carries {
+    /// What events of `kinds` carry.
+    pub fn of(kinds: &[EventKindRow]) -> Carries {
+        let region =
+            |k: &EventKindRow| matches!(k, EventKindRow::MidiRegion | EventKindRow::AudioRegion);
+        match (kinds.iter().any(region), kinds.iter().all(region)) {
+            (false, _) => Carries::Events,
+            (true, true) => Carries::Regions,
+            (true, false) => Carries::Mixed,
+        }
+    }
+
+    /// The drag goes through a region command: regions only, or a copy
+    /// carrying a region (an insert of its row would leave its notes
+    /// behind). A mixed move is one Event Move, which carries a region's
+    /// events.
+    pub fn region_command(self, copy: bool) -> bool {
+        self == Carries::Regions || (copy && self == Carries::Mixed)
+    }
+}
+
 /// Moving, copying and merging blocks (Swift `BlockDrag`).
 pub struct BlockDrag;
 
@@ -149,23 +183,14 @@ impl BlockDrag {
             .collect()
     }
 
-    /// Whether a drag of `pressed` carrying `events` (of `kinds`) moves
-    /// regions: the pressed block is a MIDI or audio region's and every
-    /// event it carries is a region (slice midi-regions Task 9).
-    pub fn carries_regions(pressed: &BlockRow, kinds: &[EventKindRow]) -> bool {
-        matches!(pressed.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
-            && !kinds.is_empty()
-            && kinds
-                .iter()
-                .all(|k| matches!(k, EventKindRow::MidiRegion | EventKindRow::AudioRegion))
-    }
-
     /// The full target of a drag of `events` from lane `from` by `delta`
-    /// into lane `to`. With `region` (the events are regions) one region
-    /// move or copy, each region taking its own events; else a move
-    /// (merging into `to`), or with `copy` shifted copies of the `rows` —
-    /// a duplicate in their own lane, an insert into another. `None` when
-    /// nothing would change.
+    /// into lane `to`. Through a region command
+    /// ([`Carries::region_command`]): one Region Move or Copy, each region
+    /// taking its own events, the others (a reference, loose events) copied
+    /// as events in the same step. Else a move (merging into `to`; it
+    /// carries a region's events too), or with `copy` shifted copies of
+    /// the `rows` — a duplicate in their own lane, an insert into another.
+    /// `None` when nothing would change.
     pub fn command(
         events: &[u64],
         rows: &[EventRow],
@@ -173,12 +198,12 @@ impl BlockDrag {
         to: LaneRef,
         delta: i64,
         copy: bool,
-        region: bool,
+        carries: Carries,
     ) -> Option<EditCommand> {
         if delta == 0 && from == to {
             return None;
         }
-        if region {
+        if carries.region_command(copy) {
             if events.is_empty() {
                 return None;
             }
@@ -277,9 +302,8 @@ pub struct BlockDragState {
     pub kinds: Vec<EventKindRow>,
     /// ⌥ was held when the drag began (pressing it later changes nothing).
     pub copy: bool,
-    /// The drag carries regions only: it sends region moves and copies
-    /// ([`BlockDrag::carries_regions`]).
-    pub region: bool,
+    /// What the drag carries ([`Carries::of`] its kinds).
+    pub carries: Carries,
     /// The tick under the press.
     pub start_tick: i64,
     /// The serial of the gesture the drag opened: it moves and ends only
@@ -337,7 +361,7 @@ impl BlockDragState {
             self.target_lane(frame, lanes, to),
             delta,
             self.copy,
-            self.region,
+            self.carries,
         )
     }
 }

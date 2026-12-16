@@ -16,7 +16,7 @@ mod lanes;
 mod tool_machine;
 
 pub use block_drag::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, hit_test, hit_test_rows,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, hit_test, hit_test_rows,
 };
 pub(crate) use lanes::ArrangeLanes;
 pub use lanes::{
@@ -421,16 +421,20 @@ impl Geometry {
 /// audible ones; hidden (trimmed) notes are left out. None for a block
 /// that is no MIDI region. `events` are the track's rows in time order.
 pub fn region_notes_in(b: &BlockRow, events: &[EventRow]) -> Vec<EventRow> {
-    let Some(region) = b.region.filter(|_| b.kind == BlockKind::MidiRegion) else {
-        return vec![];
-    };
+    owned_notes(b, events).cloned().collect()
+}
+
+/// [`region_notes_in`] by reference: what a frame draws, uncopied.
+fn owned_notes<'a>(b: &BlockRow, events: &'a [EventRow]) -> impl Iterator<Item = &'a EventRow> {
+    let region = b.region.filter(|_| b.kind == BlockKind::MidiRegion);
     let from = events.partition_point(|e| e.tick < b.start);
+    let end = b.end;
     events[from..]
         .iter()
-        .take_while(|e| e.tick < b.end)
-        .filter(|e| e.kind == EventKindRow::Note && e.region == Some(region))
-        .cloned()
-        .collect()
+        .take_while(move |e| region.is_some() && e.tick < end)
+        .filter(move |e| {
+            e.kind == EventKindRow::Note && region.is_some_and(|r| e.region == Some(r))
+        })
 }
 
 /// The mini notes of a block (Swift `ArrangementView.sketch`): one
@@ -440,7 +444,6 @@ pub fn region_notes_in(b: &BlockRow, events: &[EventRow]) -> Vec<EventRow> {
 /// [`region_notes_in`]; other blocks none. `events` are the track's rows
 /// in time order.
 pub fn sketch(b: &BlockRow, r: &Rect, events: &[EventRow], axis: &TimeAxis) -> Vec<Rect> {
-    let owned;
     let notes: Vec<&EventRow> = match b.kind {
         BlockKind::Events => {
             let from = events.partition_point(|e| e.tick < b.start);
@@ -450,10 +453,7 @@ pub fn sketch(b: &BlockRow, r: &Rect, events: &[EventRow], axis: &TimeAxis) -> V
                 .filter(|e| e.kind == EventKindRow::Note && e.region.is_none())
                 .collect()
         }
-        BlockKind::MidiRegion => {
-            owned = region_notes_in(b, events);
-            owned.iter().collect()
-        }
+        BlockKind::MidiRegion => owned_notes(b, events).collect(),
         BlockKind::Reference | BlockKind::AudioRegion => return vec![],
     };
     let (Some(lo), Some(hi)) = (

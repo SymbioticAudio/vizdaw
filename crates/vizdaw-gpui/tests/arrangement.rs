@@ -3685,13 +3685,13 @@ fn assert_region_menu(s: &mut Setup, at: (f32, f32)) {
 }
 
 #[gpui::test]
-fn a_midi_region_boxs_menu_offers_the_editors(cx: &mut TestAppContext) {
+fn a_midi_region_box_menu_offers_the_editors(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_midi_region());
     assert_region_menu(&mut s, ON_CHORDS);
 }
 
 #[gpui::test]
-fn an_audio_region_boxs_menu_offers_the_editors(cx: &mut TestAppContext) {
+fn an_audio_region_box_menu_offers_the_editors(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_region(None));
     assert_region_menu(&mut s, (80., TOP + 24.));
 }

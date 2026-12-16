@@ -4,7 +4,8 @@
 
 use super::DocumentModel;
 use crate::arrangement::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, MachineEvent, Point, ToolMachine,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, MachineEvent, Point,
+    ToolMachine,
 };
 use crate::editor::Tool;
 use crate::select_modify::GestureOrigin;
@@ -115,6 +116,8 @@ impl DocumentModel {
             && self.owns_block_gesture(&d)
         {
             self.cancel_gesture();
+            // Nothing was dropped: a refusal's words go with the drag.
+            self.show_drop_refusal(None);
         }
     }
 
@@ -144,7 +147,8 @@ impl DocumentModel {
             .filter(|e| dragged.contains(&e.id))
             .map(|e| e.kind)
             .collect();
-        let region = BlockDrag::carries_regions(pressed, &kinds);
+        let carries = Carries::of(&kinds);
+        let region = carries.region_command(copy);
         let d = BlockDragState {
             source: LaneRef { seq, lane },
             block_start: pressed.start,
@@ -157,7 +161,7 @@ impl DocumentModel {
                 vec![]
             },
             copy,
-            region,
+            carries,
             start_tick: frame.axis.tick_at(from.x),
             serial: None,
         };

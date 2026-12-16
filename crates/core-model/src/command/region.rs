@@ -46,9 +46,13 @@ pub enum RegionCmd {
         to_lane: Option<(SeqId, LaneId)>,
     },
     /// Copy regions, moved by `delta`: each copy owns copies of its
-    /// source's owned events.
+    /// source's owned events. Other events named with them (a reference
+    /// or loose events dragged with a region) copy as events do, in the
+    /// same step: beside their sources in their own track, inserted into
+    /// the target track otherwise (Task 9 fix round 1).
     Copy {
-        /// The regions (MIDI or audio).
+        /// The regions (MIDI or audio), and any other events copied with
+        /// them; at least one region.
         regions: Vec<EventId>,
         /// Time offset of the copies.
         delta: Tick,
@@ -135,7 +139,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
             regions,
             delta,
             to_lane,
-        } => copy_regions(d, regions, *delta, *to_lane, r),
+        } => copy_carried(d, regions, *delta, *to_lane, r),
         RegionCmd::Trim {
             region,
             start,
@@ -312,6 +316,80 @@ fn move_regions(
             r.moved.push(AnyId::Event(eid));
             ensure_drum_row(d, eid, r)?;
         }
+    }
+    Ok(())
+}
+
+/// Whether `id` is a MIDI or audio region.
+fn is_region(d: &Document, id: EventId) -> Result<bool> {
+    Ok(matches!(
+        d.event(id)?.0.body,
+        EventBody::MidiRegion { .. } | EventBody::AudioRegion { .. }
+    ))
+}
+
+/// Region Copy of `ids`: the regions with their owned events, then the
+/// other events (those no named region owns) as an event copy would copy
+/// them. Refuses a list with no region.
+fn copy_carried(
+    d: &mut Document,
+    ids: &[EventId],
+    delta: Tick,
+    to_lane: Option<(SeqId, LaneId)>,
+    r: &mut Report,
+) -> Result<()> {
+    let mut regions = Vec::new();
+    let mut others = Vec::new();
+    for id in ids {
+        if is_region(d, *id)? {
+            regions.push(*id);
+        } else {
+            others.push(*id);
+        }
+    }
+    if regions.is_empty() {
+        return checked(d, ids).map(|_| ());
+    }
+    let named: BTreeSet<EventId> = regions.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    let mut others_out = Vec::new();
+    for id in others {
+        let owner = d.event(id)?.0.region;
+        if !owner.is_some_and(|o| named.contains(&o)) && seen.insert(id) {
+            others_out.push(id);
+        }
+    }
+    // Read before the regions' copies land, so a copy never copies them.
+    let mut same = Vec::new();
+    let mut into: Vec<(SeqId, LaneId, EventSpec)> = Vec::new();
+    for id in &others_out {
+        let (e, loc) = d.event(*id)?;
+        match to_lane.filter(|t| *t != (loc.seq, loc.lane)) {
+            None => same.push(*id),
+            Some((seq, lane)) => {
+                let mut spec = e.spec();
+                spec.tick = spec.tick + delta;
+                into.push((seq, lane, spec));
+            }
+        }
+    }
+    copy_regions(d, &regions, delta, to_lane, r)?;
+    if !same.is_empty() {
+        let cmd = super::EventCmd::Duplicate {
+            events: same,
+            ticks: delta,
+            semitones: 0,
+        };
+        super::event::apply(d, &cmd, r)?;
+    }
+    if let Some((seq, lane, _)) = into.first() {
+        let (seq, lane) = (*seq, *lane);
+        let cmd = super::EventCmd::Insert {
+            seq,
+            lane,
+            events: into.into_iter().map(|(_, _, spec)| spec).collect(),
+        };
+        super::event::apply(d, &cmd, r)?;
     }
     Ok(())
 }
