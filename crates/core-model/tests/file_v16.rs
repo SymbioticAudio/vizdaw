@@ -10,6 +10,8 @@ use core_model::file::{VERSION, from_json, migrate_v15_to_v16, to_json};
 use core_model::ids::{EventId, LaneId, MediaId, SeqId, TakeId};
 use core_model::lane::Take;
 use core_model::midi_region::ownable;
+use core_model::query::{ResolvedEvent, flatten};
+use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -101,6 +103,13 @@ fn owned_by(t: &Take, region: EventId) -> Vec<EventId> {
         .collect()
 }
 
+/// What sequence 0 plays.
+fn flat(d: &Document) -> Vec<ResolvedEvent> {
+    flatten(d, SeqId(0), None, &ViewFilter::default())
+        .unwrap()
+        .collect()
+}
+
 /// The non-region events of `t` as `(id, tick)`, in take order.
 fn content(t: &Take) -> Vec<(EventId, Tick)> {
     t.events
@@ -147,9 +156,9 @@ fn a_v15_song_opens_with_its_notes_in_regions() {
     assert_eq!(from_json(&text).unwrap(), d);
 }
 
-/// Review Focus 1 (region fields; the playback half is Task 3's): a group
-/// that ends on a CC reaches one tick past it, and one that starts on a
-/// pickup starts at the pickup.
+/// Review Focus 1: a group that ends on a CC reaches one tick past it, and
+/// one that starts on a pickup starts at the pickup; both still play
+/// (playback half, ruling R1).
 #[test]
 fn migration_keeps_a_trailing_point_and_a_pickup_audible() {
     let old = insert(
@@ -185,11 +194,37 @@ fn migration_keeps_a_trailing_point_and_a_pickup_audible() {
             assert!(start <= e.tick && e.tick < start + length, "{e:?}");
         }
     }
+    // Playback: with room for the pickup, the migrated song plays exactly
+    // what the old one did, the pickup and both trailing CCs included.
+    let old = run(
+        &old,
+        Command::Sequence(SequenceCmd::SetStartOffset {
+            seq: SeqId(0),
+            offset: Tick(PPQ),
+        }),
+    );
+    let new = from_json(&as_v15(&old)).unwrap();
+    let played = flat(&new);
+    assert_eq!(played, flat(&old));
+    let ticks: Vec<(Tick, bool)> = played
+        .iter()
+        .map(|r| (r.tick, matches!(r.body, EventBody::Cc { .. })))
+        .collect();
+    assert_eq!(
+        ticks,
+        vec![
+            (Tick(-PPQ), false),
+            (Tick(0), false),
+            (Tick(2 * PPQ), true),
+            (Tick(8 * BAR), false),
+            (Tick(8 * BAR + 3 * PPQ), true),
+        ]
+    );
 }
 
-/// Review Focus 2 (region fields; the take-switch playback is Task 3's):
-/// every take is grouped, not just the active one, each region owning
-/// only events of its own take.
+/// Review Focus 2: every take is grouped, not just the active one, each
+/// region owning only events of its own take, and switching to the old
+/// take plays its notes (playback half, ruling R1).
 #[test]
 fn every_take_is_grouped_and_a_take_switch_plays_its_notes() {
     let d = insert(&song("Lead"), vec![note(0, PPQ), note(PPQ, PPQ)]);
@@ -242,6 +277,29 @@ fn every_take_is_grouped_and_a_take_switch_plays_its_notes() {
             }
         }
     }
+    // Playback: each take plays what it played before migration.
+    let note_ticks = |d: &Document| -> Vec<Tick> {
+        flat(d)
+            .iter()
+            .filter(|r| matches!(r.body, EventBody::Note { .. }))
+            .map(|r| r.tick)
+            .collect()
+    };
+    assert_eq!(flat(&new), flat(&old));
+    assert_eq!(note_ticks(&new), vec![Tick(0), Tick(PPQ)]);
+    let switch = |d: &Document| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetActiveTake {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                take: TakeId(1),
+            }),
+        )
+    };
+    let (old2, new2) = (switch(&old), switch(&new));
+    assert_eq!(flat(&new2), flat(&old2));
+    assert_eq!(note_ticks(&new2), vec![Tick(2 * BAR), Tick(12 * BAR)]);
 }
 
 fn with_media(d: &Document) -> Document {

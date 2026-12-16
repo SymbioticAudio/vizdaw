@@ -1524,3 +1524,66 @@ fn a_render_stops_when_cancelled() {
         to_clip(&d.doc, &c).unwrap()
     );
 }
+
+/// MIDI regions plan Task 3: a MIDI file writes what the regions play. The
+/// region is trimmed (a note past its end is hidden, one sounding over it
+/// is cut) and loops twice.
+#[test]
+fn smf_export_plays_what_the_regions_play() {
+    use core_model::document::DocumentRepr;
+    let (mut d, bass) = small_doc();
+    d.put(
+        bass,
+        vec![ev(
+            BAR,
+            EventBody::MidiRegion {
+                length: Tick(2 * Q),
+                name: None,
+                loop_count: LoopCount::Count(2),
+            },
+        )],
+    );
+    d.put(
+        bass,
+        vec![
+            note(BAR, 64, up7(100), Q / 2),
+            note(BAR + Q, 65, up7(100), 2 * Q),
+            note(BAR + 3 * Q, 67, up7(100), Q),
+        ],
+    );
+    // Own the three new notes by the region (no command sets owners yet).
+    let mut repr = DocumentRepr::from(d.doc.clone());
+    for lane in repr.sequences[0].lanes.iter_mut() {
+        for take in lane.takes.iter_mut() {
+            let region = take
+                .events
+                .values()
+                .find(|e| matches!(e.body, EventBody::MidiRegion { .. }))
+                .map(|e| e.id);
+            let Some(region) = region else { continue };
+            let keys: Vec<_> = take
+                .events
+                .values()
+                .filter(|e| e.tick.0 >= BAR && matches!(e.body, EventBody::Note { .. }))
+                .map(|e| e.key())
+                .collect();
+            for k in keys {
+                take.events.get_mut(&k).unwrap().region = Some(region);
+            }
+        }
+    }
+    d.doc = Document::from_parts(repr).unwrap();
+    let (f, _) = d.smf(960);
+    // 960 ticks a beat: the loose note, then two passes of the window.
+    let (q, bar) = (960u64, 3840u64);
+    assert_eq!(
+        smf_notes(&f, 1),
+        vec![
+            (0, 60, 100, q),
+            (bar, 64, 100, q / 2),
+            (bar + q, 65, 100, q),
+            (bar + 2 * q, 64, 100, q / 2),
+            (bar + 3 * q, 65, 100, q),
+        ]
+    );
+}

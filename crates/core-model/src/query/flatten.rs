@@ -6,18 +6,19 @@
 //! (top-level) sequence's tempo map. A referenced sequence's own tempo and
 //! meter are never consulted here.
 
-use super::length::Lengths;
+use super::length::{Lengths, fill_end};
 use super::routing::resolve;
 use crate::command::event::shift_pitch;
 use crate::document::Document;
 use crate::error::Result;
 use crate::event::{Event, EventBody, LoopCount};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, SeqId};
-use crate::lane::Lane;
+use crate::lane::{Lane, Take};
 use crate::selection::ViewFilter;
 use crate::sequence::Sequence;
 use crate::tempo::TempoMap;
 use crate::time::Tick;
+use std::collections::BTreeMap;
 
 /// Upper bound on loop passes of one lane or one reference use, so a tiny
 /// period inside a huge window can't make flattening pathologically slow.
@@ -51,6 +52,28 @@ pub struct ResolvedEvent {
     pub body: EventBody,
     /// Path from the flattened sequence down to the source event.
     pub path: Vec<PathStep>,
+}
+
+/// One pass of a lane's loop, as [`Walk::lane`] plays it.
+struct LanePass<'l> {
+    seq: SeqId,
+    lane: &'l Lane,
+    offset: Tick,
+    /// The pass's start in the lane's own ticks.
+    base: Tick,
+    /// The pass's playing window (shifted).
+    lw: (Tick, Tick),
+    transpose: i32,
+}
+
+/// A MIDI region as playback sees it.
+struct RegionPlay {
+    start: Tick,
+    length: Tick,
+    mute: bool,
+    loop_count: LoopCount,
+    /// Where a fill loop stops (ruling R15); unused for a count.
+    fill_end: Tick,
 }
 
 pub(crate) struct Walk<'a> {
@@ -126,6 +149,7 @@ impl<'a> Walk<'a> {
             Some(l) => (None, l),
             None => (None, Tick::MAX),
         };
+        let regions = self.regions(seq, lane, take);
         let mut k = 0i64;
         loop {
             let base = period.map_or(Tick::ZERO, |p| p.times(k));
@@ -145,46 +169,150 @@ impl<'a> Walk<'a> {
                 win.0.max(pass_start),
                 win.1.min(base + limit + lane.play_shift),
             );
+            let pass = LanePass {
+                seq,
+                lane,
+                offset,
+                base,
+                lw,
+                transpose,
+            };
             // Events at or after the loop limit never play, so skip them
             // without scanning.
             for (_, e) in take.events.range(..(limit, EventId(0))) {
-                if e.mute || !self.filter.allows(lane.id, e.body.kind()) {
+                // A MIDI region is a window on the take, never an event.
+                if e.mute
+                    || matches!(e.body, EventBody::MidiRegion { .. })
+                    || !self.filter.allows(lane.id, e.body.kind())
+                {
                     continue;
                 }
-                let mut lt = e.tick + base;
-                if let (Some(q), EventBody::Note { .. }) = (&lane.play_quantize, &e.body) {
-                    lt = q.apply(lt);
-                }
-                lt = lt + lane.play_shift;
-                // A reference that starts before the window still plays the
-                // part of it that falls inside.
-                let is_ref = matches!(e.body, EventBody::Reference { .. });
-                // A point on the song's end is its last event and plays;
-                // nothing else at a window's end does.
-                let at_song_end = lt == lw.1
-                    && self.stack.len() == 1
-                    && self.song_end == Some(lt)
-                    && e.body.is_point();
-                if (lt < lw.0 && !is_ref) || (lt >= lw.1 && !at_song_end) {
+                // An owner that is not on this take (checked when commands
+                // run, not on load) leaves the event loose.
+                let Some(r) = e.region.and_then(|id| regions.get(&id)) else {
+                    self.play(&pass, e, e.tick, None, path);
+                    continue;
+                };
+                // The window tests the raw tick, before play quantize and
+                // play shift.
+                if r.mute || e.tick < r.start || e.tick >= r.start + r.length {
                     continue;
                 }
-                path.push(PathStep {
-                    seq,
-                    lane: lane.id,
-                    event: e.id,
-                });
-                if is_ref {
-                    self.reference(e, lt, offset, lw, transpose, path);
-                } else {
-                    self.emit(lane, e, lt, offset, lw.1, transpose, path);
+                let mut j = 0i64;
+                loop {
+                    let p_start = r.start + r.length.times(j);
+                    let t = e.tick + r.length.times(j);
+                    let mut p_end = p_start + r.length;
+                    if j > 0 {
+                        let more = match r.loop_count {
+                            LoopCount::Count(n) => j < i64::from(n.max(1)),
+                            LoopCount::Fill => p_start < r.fill_end,
+                        };
+                        if !more
+                            || j >= MAX_PASSES
+                            || t >= limit
+                            || p_start + base + lane.play_shift >= lw.1
+                        {
+                            break;
+                        }
+                        if r.loop_count == LoopCount::Fill {
+                            if t >= r.fill_end {
+                                break;
+                            }
+                            p_end = p_end.min(r.fill_end);
+                        }
+                    }
+                    self.play(&pass, e, t, Some(p_end), path);
+                    j += 1;
                 }
-                path.pop();
             }
             if period.is_none() {
                 break;
             }
             k += 1;
         }
+    }
+
+    /// The MIDI regions on `take` of `lane`, by id, built once per lane.
+    fn regions(&mut self, seq: SeqId, lane: &Lane, take: &Take) -> BTreeMap<EventId, RegionPlay> {
+        let mut out = BTreeMap::new();
+        for e in take.events.values() {
+            let EventBody::MidiRegion {
+                length, loop_count, ..
+            } = e.body
+            else {
+                continue;
+            };
+            let fill_end = match loop_count {
+                LoopCount::Fill => {
+                    fill_end(lane, take, e).unwrap_or_else(|| self.lengths.of(self.doc, seq))
+                }
+                LoopCount::Count(_) => Tick::MAX,
+            };
+            out.insert(
+                e.id,
+                RegionPlay {
+                    start: e.tick,
+                    length,
+                    mute: e.mute,
+                    loop_count,
+                    fill_end,
+                },
+            );
+        }
+        out
+    }
+
+    /// Plays event `e` of `pass` at local take tick `t` (before the lane's
+    /// loop, quantize and shift). `cut` is the end of the region pass it
+    /// plays in (None for a loose event): a note still sounding there is
+    /// cut.
+    fn play(
+        &mut self,
+        pass: &LanePass<'_>,
+        e: &Event,
+        t: Tick,
+        cut: Option<Tick>,
+        path: &mut Vec<PathStep>,
+    ) {
+        let lane = pass.lane;
+        let lw = pass.lw;
+        let mut lt = t + pass.base;
+        if let (Some(q), EventBody::Note { .. }) = (&lane.play_quantize, &e.body) {
+            lt = q.apply(lt);
+        }
+        lt = lt + lane.play_shift;
+        // A reference that starts before the window still plays the
+        // part of it that falls inside.
+        let is_ref = matches!(e.body, EventBody::Reference { .. });
+        // A point on the song's end is its last event and plays;
+        // nothing else at a window's end does.
+        let at_song_end =
+            lt == lw.1 && self.stack.len() == 1 && self.song_end == Some(lt) && e.body.is_point();
+        if (lt < lw.0 && !is_ref) || (lt >= lw.1 && !at_song_end) {
+            return;
+        }
+        let win_end = match cut {
+            None => lw.1,
+            Some(c) => {
+                let edge = c + pass.base + lane.play_shift;
+                // Quantize may move a note inside the window onto or past
+                // the edge: it keeps the time it sounds inside the region.
+                let edge = if lt >= edge { lt + (c - t) } else { edge };
+                lw.1.min(edge)
+            }
+        };
+        path.push(PathStep {
+            seq: pass.seq,
+            lane: lane.id,
+            event: e.id,
+        });
+        if is_ref {
+            self.reference(e, lt, pass.offset, lw, pass.transpose, path);
+        } else {
+            self.emit(lane, e, lt, pass.offset, win_end, pass.transpose, path);
+        }
+        path.pop();
     }
 
     /// Expands reference `e` placed at local tick `lt` of a sequence playing

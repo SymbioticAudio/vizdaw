@@ -3,10 +3,12 @@
 use crate::document::Document;
 use crate::error::Result;
 use crate::event::{Event, EventBody, LoopCount};
-use crate::ids::SeqId;
+use crate::ids::{EventId, SeqId};
+use crate::lane::{Lane, Take};
 use crate::sequence::{SeqLength, Sequence};
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 /// Total ticks a reference use occupies, given the referenced sequence's
 /// length `seq_len`: `Count(n)` plays the per-use length `n` times; `Fill`
@@ -17,6 +19,49 @@ pub fn reference_span(seq_len: Tick, length: Option<Tick>, loop_count: LoopCount
         LoopCount::Count(n) => use_len.times(i64::from(n.max(1))),
         LoopCount::Fill => use_len,
     }
+}
+
+/// The start of the next MIDI region on `take` after region `e` (a later
+/// start; a region starting at the same tick is not "next").
+pub(crate) fn next_region_start(take: &Take, e: &Event) -> Option<Tick> {
+    take.events
+        .range((
+            Bound::Excluded((e.tick, EventId(u64::MAX))),
+            Bound::Unbounded,
+        ))
+        .map(|(_, n)| n)
+        .find(|n| matches!(n.body, EventBody::MidiRegion { .. }))
+        .map(|n| n.tick)
+}
+
+/// Where a "Until next region" loop of region `e` on `take` of `lane` stops
+/// (ruling R15): the next region's start on the take, else the lane's own
+/// length. `None` when there is neither (the caller then uses the
+/// sequence's end, computed from the other events).
+pub(crate) fn fill_end(lane: &Lane, take: &Take, e: &Event) -> Option<Tick> {
+    next_region_start(take, e).or(lane.length)
+}
+
+/// Where MIDI region `e` (on `take` of `lane` when known) ends: `Count(n)`
+/// after its n passes; `Fill` at its [`fill_end`], never before its first
+/// pass ends, and after one pass when there is no fill end (a fill loop
+/// never lengthens the sequence itself). `None` for any other event.
+pub(crate) fn region_end(place: Option<(&Lane, &Take)>, e: &Event) -> Option<Tick> {
+    let EventBody::MidiRegion {
+        length, loop_count, ..
+    } = e.body
+    else {
+        return None;
+    };
+    Some(match loop_count {
+        LoopCount::Count(n) => e.tick + length.times(i64::from(n.max(1))),
+        LoopCount::Fill => {
+            let one = e.tick + length;
+            place
+                .and_then(|(lane, take)| fill_end(lane, take, e))
+                .map_or(one, |f| f.max(one))
+        }
+    })
 }
 
 /// Memoising length calculator (guards against cycles in corrupt input).
@@ -51,7 +96,10 @@ impl Lengths {
                     .map(|t| {
                         t.events
                             .values()
-                            .map(|e| self.event_end(doc, s, e))
+                            .map(|e| {
+                                region_end(Some((lane, t)), e)
+                                    .unwrap_or_else(|| self.event_end(doc, s, e))
+                            })
                             .max()
                             .unwrap_or(Tick::ZERO)
                     })
@@ -88,14 +136,25 @@ impl Lengths {
                     .tempo
                     .seconds_to_tick(start + *length as f64 / f64::from(rate))
             }
+            EventBody::MidiRegion { .. } => {
+                // Its take decides where a fill loop stops.
+                let place = doc.locate(e.id).ok().and_then(|loc| {
+                    if loc.seq != owner.id {
+                        return None;
+                    }
+                    let lane = owner.lane(loc.lane)?;
+                    Some((lane, lane.take(loc.take)?))
+                });
+                region_end(place, e).unwrap_or(e.tick)
+            }
             _ => e.tick,
         }
     }
 }
 
 /// Where event `e` of sequence `seq` ends: a note after its duration, a
-/// reference after its uses, a region after its audio, any other event at
-/// its tick.
+/// reference after its uses, a region after its audio, a MIDI region after
+/// its loops ([`region_end`]), any other event at its tick.
 pub fn event_end(doc: &Document, seq: SeqId, e: &Event) -> Result<Tick> {
     let owner = doc.sequence(seq)?;
     Ok(Lengths::default().event_end(doc, owner, e))

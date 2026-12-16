@@ -4,8 +4,7 @@ expression: summary(&d)
 ---
 {
   "flattened": [
-    "0 note 60 dest=None gc=None out=None",
-    "0 MidiRegion dest=None gc=None out=None"
+    "0 note 60 dest=None gc=None out=None"
   ],
   "lengths": [
     [
