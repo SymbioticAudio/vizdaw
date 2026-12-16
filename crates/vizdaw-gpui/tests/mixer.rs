@@ -1312,17 +1312,21 @@ fn the_strip_menu_has_the_swift_items(cx: &mut TestAppContext) {
             "Remove Bus",
             "Colour",
             "Group",
+            "Ungroup",
+            "New VCA from Selection",
             "Assign to VCA",
             "Remove from VCA",
             "MIDI Learn Maps\u{2026}"
         ]
     );
     assert!(s.enabled_item("Group"));
+    assert!(!s.enabled_item("Ungroup"), "it is in no group");
+    assert!(s.enabled_item("New VCA from Selection"));
     assert!(!s.enabled_item("Remove from VCA"), "no VCA holds it");
     s.click("menuitem", "Set All Strips to");
     let titles = s.titles();
     assert_eq!(
-        titles[8..],
+        titles[10..],
         ["Off", "Read", "Touch", "Latch", "Write", "Trim"],
         "{titles:?}"
     );
@@ -1343,8 +1347,25 @@ fn the_strip_menu_has_the_swift_items(cx: &mut TestAppContext) {
         ]
     );
     s.close_menus();
-    // A right-click does not select.
-    assert!(s.model(|d| d.selected_strips().is_empty()));
+    // A right-click outside the selection selects the strip.
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [0].into());
+}
+
+/// Design point 1: a right-click on a strip outside the selection
+/// selects it first (the menu then acts on it alone); inside the
+/// selection it keeps the selection.
+#[gpui::test]
+fn a_right_click_outside_the_selection_selects_the_strip(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.click("text", "Audio 1");
+    s.right_click("text", "Audio 2");
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [6].into());
+    s.close_menus();
+    let at = s.element("text", "Audio 1").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [5, 6].into());
+    s.right_click("text", "Audio 1");
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [5, 6].into());
 }
 
 #[gpui::test]
@@ -1353,15 +1374,15 @@ fn the_strip_menu_colours_renames_sets_all_and_removes_a_bus(cx: &mut TestAppCon
     s.right_click("text", "Audio 1");
     s.click("menuitem", "Colour");
     let items = s.items();
-    // Audio 1 is no bus: seven items, then the submenu's.
-    let colours: Vec<&str> = items[7..].iter().map(|i| i.0.as_str()).collect();
+    // Audio 1 is no bus: nine items, then the submenu's.
+    let colours: Vec<&str> = items[9..].iter().map(|i| i.0.as_str()).collect();
     assert_eq!(
         colours,
         [
             "None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"
         ]
     );
-    assert!(items[7].2, "no colour of its own: None is checked");
+    assert!(items[9].2, "no colour of its own: None is checked");
     s.click("menuitem", "Teal");
     assert!(
         s.fake
@@ -1406,7 +1427,7 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     // Not in the selection: the strip alone.
     s.right_click("text", "Audio 1");
     s.click("menuitem", "Assign to VCA");
-    assert_eq!(s.titles()[7..], ["VCA 1", "New VCA"]);
+    assert_eq!(s.titles()[9..], ["VCA 1", "New VCA"]);
     assert!(s.enabled_item("VCA 1"));
     s.click("menuitem", "VCA 1");
     assert_eq!(s.mixer_calls().last().unwrap().0, "mixer.assign_vca");
@@ -1419,6 +1440,11 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     s.click("menuitem", "Group");
     let (id, args) = s.mixer_calls().last().unwrap().clone();
     assert_eq!(id, "mixer.new_group");
+    assert!(args.contains("\"5,6\""), "{args}");
+    s.right_click("text", "Audio 2");
+    s.click("menuitem", "New VCA from Selection");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_vca");
     assert!(args.contains("\"5,6\""), "{args}");
     s.right_click("text", "Audio 2");
     s.click("menuitem", "Assign to VCA");
@@ -1440,6 +1466,28 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     s.right_click("text", "Audio 2");
     s.click("menuitem", "Assign to VCA");
     assert!(!s.enabled_item("VCA 1"));
+}
+
+#[gpui::test]
+fn the_strip_menu_ungroups_the_selections_group(cx: &mut TestAppContext) {
+    let f = vca_fake();
+    f.edit_mixer(|m| {
+        m.groups = vec![vizdaw_app::testing::group_row(7, "Drums", &[5, 6])];
+        for st in m.strips.iter_mut().filter(|st| st.id == 5 || st.id == 6) {
+            st.group = Some(7);
+        }
+    });
+    let mut s = setup(cx, f);
+    s.click("text", "Audio 1");
+    let at = s.element("text", "Audio 2").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    s.right_click("text", "Audio 1");
+    assert!(!s.enabled_item("Group"), "both are grouped already");
+    assert!(s.enabled_item("Ungroup"));
+    s.click("menuitem", "Ungroup");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.delete_group");
+    assert!(args.contains("7"), "{args}");
 }
 
 #[gpui::test]
