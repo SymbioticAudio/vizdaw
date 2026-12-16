@@ -76,7 +76,14 @@ fn a_drawn_controller_line_is_one_undo_step() {
     );
     let snap = s.edit(draw, None).unwrap();
     assert_eq!(snap.undo_label.as_deref(), Some("Draw Controllers"));
-    let rows = s.lane_events(seq.0, lane.0).unwrap().events;
+    // The controller points, not the MIDI region they were drawn into.
+    let rows: Vec<_> = s
+        .lane_events(seq.0, lane.0)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|r| r.kind != vizdaw_ffi::EventKindRow::MidiRegion)
+        .collect();
     assert_eq!(
         rows.iter().map(|r| (r.tick, r.value2)).collect::<Vec<_>>(),
         vec![(0, 7), (Q, 7), (2 * Q, 7)],
@@ -84,7 +91,8 @@ fn a_drawn_controller_line_is_one_undo_step() {
     );
     assert_eq!(rows[2].value, i64::from(u32::MAX));
     s.undo().unwrap();
-    assert_eq!(s.lane_events(seq.0, lane.0).unwrap().events.len(), 1);
+    // The old CC and its MIDI region.
+    assert_eq!(s.lane_events(seq.0, lane.0).unwrap().events.len(), 2);
 }
 
 #[test]

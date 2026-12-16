@@ -194,7 +194,10 @@ pub(crate) fn new_region_for(
     end: Tick,
     r: &mut Report,
 ) -> Result<EventId> {
-    let name = Some(d.lane(seq, lane)?.name.clone()).filter(|n| !n.is_empty());
+    // The track's name, when a region may carry it (a track name may hold
+    // what a region name may not); else none.
+    let name = Some(d.lane(seq, lane)?.name.clone())
+        .filter(|n| crate::rules::check_region_name(n).is_ok());
     let body = EventBody::MidiRegion {
         length: (end - start).max(Tick(1)),
         name,

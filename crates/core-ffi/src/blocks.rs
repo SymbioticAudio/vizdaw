@@ -129,6 +129,10 @@ pub fn blocks(
     for r in &rows {
         if r.kind == EventKindRow::Reference {
             out.push(reference_block(doc, r));
+        } else if r.kind == EventKindRow::MidiRegion {
+            // A MIDI region is a window, not content: the computed blocks
+            // group what it holds (region boxes replace them in Task 8).
+            continue;
         } else {
             rest.push(r);
         }

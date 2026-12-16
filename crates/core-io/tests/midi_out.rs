@@ -1532,6 +1532,16 @@ fn a_render_stops_when_cancelled() {
 fn smf_export_plays_what_the_regions_play() {
     use core_model::document::DocumentRepr;
     let (mut d, bass) = small_doc();
+    // The notes first (they are drawn into a whole bar), then the
+    // trimmed region over them.
+    d.put(
+        bass,
+        vec![
+            note(BAR, 64, up7(100), Q / 2),
+            note(BAR + Q, 65, up7(100), 2 * Q),
+            note(BAR + 3 * Q, 67, up7(100), Q),
+        ],
+    );
     d.put(
         bass,
         vec![ev(
@@ -1543,14 +1553,6 @@ fn smf_export_plays_what_the_regions_play() {
             },
         )],
     );
-    d.put(
-        bass,
-        vec![
-            note(BAR, 64, up7(100), Q / 2),
-            note(BAR + Q, 65, up7(100), 2 * Q),
-            note(BAR + 3 * Q, 67, up7(100), Q),
-        ],
-    );
     // Own the three new notes by the region (no command sets owners yet).
     let mut repr = DocumentRepr::from(d.doc.clone());
     for lane in repr.sequences[0].lanes.iter_mut() {
@@ -1558,7 +1560,11 @@ fn smf_export_plays_what_the_regions_play() {
             let region = take
                 .events
                 .values()
-                .find(|e| matches!(e.body, EventBody::MidiRegion { .. }))
+                // The region put above, not those drawn for the notes.
+                .find(|e| {
+                    e.tick.0 == BAR
+                        && matches!(e.body, EventBody::MidiRegion { length, .. } if length == Tick(2 * Q))
+                })
                 .map(|e| e.id);
             let Some(region) = region else { continue };
             let keys: Vec<_> = take

@@ -284,6 +284,9 @@ fn lane_events(h: &History, seq: SeqId, lane: LaneId) -> Vec<EventSpec> {
         .unwrap()
         .events
         .values()
+        // Not the MIDI regions the events were drawn into (Task 16 makes
+        // the file's own).
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| e.spec())
         .collect()
 }

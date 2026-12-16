@@ -161,12 +161,7 @@ fn a_removed_track_says_what_it_held() {
     );
     assert_eq!(
         describe(&d, &gone),
-        // The "1 event" is the MIDI region the notes were drawn into (the
-        // approval diff learns to name regions in Task 17).
-        vec![item(
-            "Track 2, Lead Vox",
-            "deleted, with 4 notes and 1 event"
-        )]
+        vec![item("Track 2, Lead Vox", "deleted, with 4 notes")]
     );
     // An empty track says only "deleted"; regions and notes both named.
     let empty = run(
@@ -193,11 +188,7 @@ fn a_removed_track_says_what_it_held() {
     assert_eq!(
         describe(&both, &gone),
         vec![
-            // The "1 event" is the note's MIDI region (named in Task 17).
-            item(
-                "Track 1, Kick",
-                "deleted, with 2 regions and 1 note and 1 event",
-            ),
+            item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
             item("Strip Audio 1", "deleted"),
         ]
     );
@@ -487,11 +478,7 @@ fn items_know_co_producers_things() {
     let filled = notes(&d, bass.0, 4);
     assert_eq!(
         describe(&filled, &remove(&filled, bass)),
-        // The "1 event" is the notes' MIDI region (named in Task 17).
-        vec![item(
-            "Track 3, Bass (Co-Producer)",
-            "deleted, with 4 notes and 1 event"
-        )]
+        vec![item("Track 3, Bass (Co-Producer)", "deleted, with 4 notes")]
     );
     // A falling count takes the composer's work away; a rising one does not.
     let twelve = notes(&d, bass.0, 12);

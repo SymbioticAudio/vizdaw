@@ -1252,7 +1252,9 @@ fn settled(
                 _ => None,
             })
             .collect();
-        if made.len() != specs.len() {
+        // The insert reports one event per spec, in order, then the MIDI
+        // regions the drawing rule made for them.
+        if made.len() < specs.len() {
             return Err(ModelError::invalid(
                 "the insert made a different number of events",
             ));

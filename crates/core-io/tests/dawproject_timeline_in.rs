@@ -172,9 +172,17 @@ fn lane(a: &Applied, name: &str) -> Lane {
         .unwrap_or_else(|| panic!("no track {name}"))
 }
 
+/// A lane's active-take events, without the MIDI regions the inserted
+/// events were drawn into (note clips become regions in Task 20).
 fn events_of(l: &Lane) -> Vec<Event> {
     l.active()
-        .map(|t| t.events.values().cloned().collect())
+        .map(|t| {
+            t.events
+                .values()
+                .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 

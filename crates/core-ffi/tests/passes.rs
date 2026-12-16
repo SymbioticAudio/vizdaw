@@ -1805,6 +1805,8 @@ fn take_pitches(doc: &Document, d: &Doc, i: usize) -> Vec<(i64, u8)> {
     lane.takes[i]
         .events
         .values()
+        // Not the MIDI regions the pencilled notes were drawn into.
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| match e.body {
             EventBody::Note { pitch, .. } => (e.tick.0, pitch),
             _ => (e.tick.0, 0),

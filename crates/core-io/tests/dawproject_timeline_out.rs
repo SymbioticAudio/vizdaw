@@ -467,7 +467,9 @@ fn timeline_matches_the_hand_golden() {
             f.looped.0,
             f.muted.0
         ),
-        (0, 1, 1, 2, 8, 9, 6, 7)
+        // Three later than before: the MIDI regions the notes were drawn
+        // into take event ids too.
+        (0, 1, 1, 2, 11, 12, 9, 10)
     );
     assert_eq!(x.audio.len(), 2);
     assert_eq!(x.report.summary.notes, 5);
@@ -1180,7 +1182,7 @@ fn crossfade_writes_matching_fades() {
     let c = clips(&p, &format!("t{}", f.drums.0));
     assert_eq!(c.len(), 2);
     let (a, b) = (&c[0], &c[1]);
-    assert_eq!(a.named.comment.as_deref(), Some("vz:e8"));
+    assert_eq!(a.named.comment.as_deref(), Some("vz:e11"));
     assert_eq!(a.fade_time_unit, Some(DpTimeUnit::Seconds));
     assert_eq!(a.fade_in, Some(0.01));
     assert_eq!(a.fade_out, Some(0.5), "24 000 frames of overlap");

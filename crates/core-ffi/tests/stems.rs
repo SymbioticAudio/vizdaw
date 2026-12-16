@@ -887,9 +887,13 @@ fn lane<'a>(d: &'a Document, name: &str) -> &'a Lane {
 }
 
 /// A track's events, as their ticks and what they are.
+/// A lane's active-take events, without the MIDI regions the inserted
+/// notes were drawn into (stems regions are MIDI regions plan Task 21).
 fn events(l: &Lane) -> Vec<(i64, EventBody)> {
     let of = l.active().unwrap().events.values();
-    of.map(|e| (e.tick.0, e.body.clone())).collect()
+    of.filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+        .map(|e| (e.tick.0, e.body.clone()))
+        .collect()
 }
 
 /// The events the MIDI file at `path` holds, all its tracks' together, in

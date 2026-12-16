@@ -5,7 +5,7 @@
 //! new whole-bar region named after the track.
 
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, Context, EventCmd, SequenceCmd, apply, apply_in};
+use core_model::command::{Command, Context, EventCmd, LaneCmd, SequenceCmd, apply, apply_in};
 use core_model::document::Document;
 use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
@@ -142,6 +142,37 @@ fn a_note_drawn_in_empty_space_gets_whole_bar_region() {
     assert_eq!(regions(&d), vec![(r, 2 * BAR, 5 * BAR)]);
     let track = d.lane(SeqId(0), LaneId(0)).unwrap().name.clone();
     assert_eq!(region_name(&d, r), Some(track));
+}
+
+#[test]
+fn a_track_name_no_region_may_carry_leaves_the_new_region_unnamed() {
+    // Adding a track takes "Tab\there"; a region name may not hold it, so
+    // the drawn region has no name rather than refusing the note.
+    let a = apply(
+        &song(),
+        &Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Tab\there".into(),
+            index: None,
+        }),
+    )
+    .unwrap();
+    let Some(AnyId::Lane(lane)) = a.report.created.first().copied() else {
+        panic!("{:?}", a.report.created)
+    };
+    let a = apply(
+        &a.doc,
+        &Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane,
+            events: vec![note(0, Q)],
+        }),
+    )
+    .unwrap();
+    let Some(AnyId::Event(r)) = a.report.created.get(1).copied() else {
+        panic!("{:?}", a.report.created)
+    };
+    assert_eq!(region_name(&a.doc, r), None);
 }
 
 #[test]

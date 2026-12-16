@@ -145,7 +145,9 @@ fn held(l: &Lane) -> Held {
         match e.body {
             EventBody::AudioRegion { .. } => h.regions += 1,
             EventBody::Note { .. } => h.notes += 1,
-            EventBody::Automation { .. } => {}
+            // MIDI regions only frame the notes counted here (MIDI regions
+            // plan Task 17 names them).
+            EventBody::Automation { .. } | EventBody::MidiRegion { .. } => {}
             EventBody::Reference { .. } => h.references += 1,
             _ if Controller::of(&e.body).is_some() => h.controllers += 1,
             _ => h.others += 1,

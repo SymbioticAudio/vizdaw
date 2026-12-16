@@ -193,6 +193,8 @@ fn events_of(doc: &Document, seq: SeqId, lane: LaneId) -> Vec<(i64, String)> {
         .unwrap()
         .events
         .values()
+        // Not the MIDI regions the events were drawn into.
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| (e.tick.0, format!("{:?}", e.body)))
         .collect();
     out.sort();

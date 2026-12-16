@@ -6108,8 +6108,17 @@ impl Session {
                     edit_all_hook(label, i);
                     crate::tracks::check_placement(inner.history.doc(), c)?;
                     let r = inner.history.execute(c, &ViewFilter::default())?;
+                    // The step's notes, not the MIDI regions they were
+                    // drawn into.
+                    let doc = inner.history.doc();
                     created.extend(r.created.iter().filter_map(|a| match a {
-                        core_model::ids::AnyId::Event(e) => Some(*e),
+                        core_model::ids::AnyId::Event(e)
+                            if !doc.event(*e).is_ok_and(|(x, _)| {
+                                matches!(x.body, core_model::event::EventBody::MidiRegion { .. })
+                            }) =>
+                        {
+                            Some(*e)
+                        }
                         _ => None,
                     }));
                 }
