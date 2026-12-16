@@ -7,6 +7,7 @@ pub(crate) mod delay;
 pub(crate) mod reverb;
 #[cfg(feature = "test-units")]
 pub(crate) mod test_gain;
+pub(crate) mod utility;
 
 /// A new, unprepared instance of the unit `id`.
 pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
@@ -14,6 +15,7 @@ pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
         "channel-eq" => Some(Box::new(channel_eq::ChannelEq::new())),
         "delay" => Some(Box::new(delay::Delay::new())),
         "reverb" => Some(Box::new(reverb::Reverb::new())),
+        "utility" => Some(Box::new(utility::Utility::new())),
         #[cfg(feature = "test-units")]
         "test-gain" => Some(Box::new(test_gain::TestGain::new())),
         _ => None,

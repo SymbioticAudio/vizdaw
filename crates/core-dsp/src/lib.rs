@@ -90,6 +90,7 @@ static REGISTRY: &[&UnitDescriptor] = &[
     &units::reverb::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
+    &units::utility::DESCRIPTOR,
 ];
 
 /// Every unit this build has, ordered by name.
