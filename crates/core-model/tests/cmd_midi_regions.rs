@@ -73,6 +73,12 @@ fn insert(d: &Document, lane: LaneId, specs: Vec<EventSpec>) -> (Document, Vec<E
 /// `d` with `spec` placed on lane 0's active take as it is, owned by
 /// `owner` (no command makes a note its region hides).
 fn place_owned(d: &Document, spec: EventSpec, owner: EventId) -> (Document, EventId) {
+    place(d, spec, Some(owner))
+}
+
+/// `d` with `spec` placed on lane 0's active take as it is, owned by
+/// `owner` or loose.
+fn place(d: &Document, spec: EventSpec, owner: Option<EventId>) -> (Document, EventId) {
     let mut repr = DocumentRepr::from(d.clone());
     let id = EventId(repr.counters.event);
     repr.counters.event += 1;
@@ -80,7 +86,7 @@ fn place_owned(d: &Document, spec: EventSpec, owner: EventId) -> (Document, Even
     let active = lane.active_take;
     let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
     let mut e = spec.with_id(id);
-    e.region = Some(owner);
+    e.region = owner;
     take.events.insert(e.key(), e);
     (Document::from_parts(repr).unwrap(), id)
 }
@@ -1209,4 +1215,133 @@ fn mute_on_a_region_silences_it_in_flatten() {
     )
     .doc;
     assert_eq!(played(&d3), vec![(Q, 36, Q)]);
+}
+
+/// Whether `d`'s derived indexes (event locations, the region index)
+/// match a fresh build from its stored parts.
+fn assert_index_in_sync(d: &Document, what: &str) {
+    let rebuilt = Document::from_parts(DocumentRepr::from(d.clone())).unwrap();
+    assert!(
+        &rebuilt == d,
+        "the derived index is out of sync after {what}"
+    );
+}
+
+/// The fixture plus a second region owning a note at `2 * BAR + Q`
+/// (pitch 40) and a loose note at `4 * BAR` (pitch 41). Returns the doc,
+/// the fixture's ids, and `(other region, its note, loose note)`.
+fn fixture_with_neighbours() -> (Document, [EventId; 4], (EventId, EventId, EventId)) {
+    let (d, region, audible, hidden, auto) = fixture();
+    let (d, ids) = insert(&d, L0, vec![note(2 * BAR + Q, 40)]);
+    let other_note = *ids
+        .iter()
+        .find(|id| matches!(ev(&d, **id).body, EventBody::Note { .. }))
+        .unwrap();
+    let other = ev(&d, other_note).region.expect("the note gets a region");
+    assert_ne!(other, region);
+    let (d, loose) = place(&d, note(4 * BAR, 41), None);
+    (
+        d,
+        [region, audible, hidden, auto],
+        (other, other_note, loose),
+    )
+}
+
+fn select_and_modify(
+    h: &mut History,
+    events: &[EventId],
+    modify: core_model::modify::Modify,
+    to_copy: bool,
+) {
+    use core_model::rule::SelectMode;
+    use core_model::selection::Selection;
+    h.set_selection(Selection {
+        time_range: None,
+        lanes: [(S, L0)].into_iter().collect(),
+        events: events.iter().copied().collect(),
+    });
+    h.execute(
+        &Command::SelectAndModify {
+            rule: None,
+            mode: SelectMode::Select,
+            modify: Some(modify),
+            to_copy,
+        },
+        &ViewFilter::default(),
+    )
+    .unwrap();
+}
+
+/// Undo restores `before` exactly and redo restores `after` exactly, the
+/// derived index in sync each time.
+fn undo_redo_exactly(h: &mut History, before: &Document, after: &Document, what: &str) {
+    h.undo().unwrap();
+    assert!(h.doc() == before, "undo of {what}");
+    assert_index_in_sync(h.doc(), &format!("undo of {what}"));
+    h.redo().unwrap();
+    assert!(h.doc() == after, "redo of {what}");
+    assert_eq!(snapshot(h.doc()), snapshot(after), "redo of {what}");
+    assert_index_in_sync(h.doc(), &format!("redo of {what}"));
+}
+
+#[test]
+fn modify_delete_on_a_selected_region_takes_its_hidden_notes_and_nothing_else() {
+    use core_model::modify::Modify;
+    let (d, [region, audible, hidden, auto], (other, other_note, loose)) =
+        fixture_with_neighbours();
+    let mut h = History::new(d.clone());
+    select_and_modify(&mut h, &[region], Modify::Delete, false);
+    let after = h.doc().clone();
+    for id in [region, audible, hidden] {
+        assert!(after.event(id).is_err(), "{id:?} is deleted");
+    }
+    for id in [auto, other, other_note, loose] {
+        assert_eq!(ev(&after, id), ev(&d, id), "{id:?} is untouched");
+    }
+    assert_eq!(ev(&after, other_note).region, Some(other));
+    assert_eq!(ev(&after, loose).region, None, "the loose note stays loose");
+    assert!(
+        !h.selection().events.contains(&region),
+        "the deleted region is not selected"
+    );
+    assert_eq!(h.undo_depth(), 1);
+    assert_index_in_sync(&after, "the delete");
+    undo_redo_exactly(&mut h, &d, &after, "Modify Delete on a region");
+}
+
+#[test]
+fn modify_to_copy_on_a_selected_region_copies_its_audible_notes_only() {
+    use core_model::modify::{Modify, Transpose};
+    let (d, [region, audible, hidden, auto], (other, other_note, loose)) =
+        fixture_with_neighbours();
+    let mut h = History::new(d.clone());
+    select_and_modify(
+        &mut h,
+        &[region],
+        Modify::Transpose(Transpose::Interval { semitones: 2 }),
+        true,
+    );
+    let after = h.doc().clone();
+    let before_ids: Vec<EventId> = snapshot(&d).iter().map(|(_, e)| e.id).collect();
+    let made: Vec<EventId> = snapshot(&after)
+        .iter()
+        .map(|(_, e)| e.id)
+        .filter(|id| !before_ids.contains(id))
+        .collect();
+    assert_eq!(made.len(), 1, "one copy, of the audible note: {made:?}");
+    let copy = made[0];
+    assert_eq!(ev(&after, copy).tick, Tick(Q));
+    assert_eq!(pitch_of(&after, copy), 38, "the copy is transposed");
+    assert_eq!(
+        ev(&after, copy).region,
+        Some(region),
+        "the copy keeps the region"
+    );
+    for id in [region, audible, hidden, auto, other, other_note, loose] {
+        assert_eq!(ev(&after, id), ev(&d, id), "{id:?} is untouched");
+    }
+    let selected: Vec<EventId> = h.selection().events.iter().copied().collect();
+    assert_eq!(selected, vec![copy], "the selection is the copies alone");
+    assert_index_in_sync(&after, "the copy");
+    undo_redo_exactly(&mut h, &d, &after, "a to-copy transpose on a region");
 }
