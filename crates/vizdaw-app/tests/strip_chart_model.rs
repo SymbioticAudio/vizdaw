@@ -439,6 +439,21 @@ fn an_automation_lane_opens_on_its_target() {
     assert_eq!(only_target(&[]), None);
 }
 
+/// A MIDI region row is the box around events, not one of them: an empty
+/// region beside one target's points still opens on that target (slice
+/// midi-regions Task 8).
+#[test]
+fn a_region_row_does_not_hide_the_only_target() {
+    let pan = T::StripPan { strip: 1 };
+    let region = EventRow {
+        duration: 960,
+        ..EventRow::blank(5, 0, EventKindRow::MidiRegion)
+    };
+    let rows = vec![region.clone(), auto_row(1, 0, pan, 0.5)];
+    assert_eq!(only_target(&rows), Some(pan));
+    assert_eq!(only_target(&[region]), None);
+}
+
 /// Ruling 10 holds only until the chart's rows are saved; then the saved
 /// rows are used as they are.
 #[test]

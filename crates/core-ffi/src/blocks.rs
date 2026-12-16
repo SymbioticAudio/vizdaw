@@ -1,14 +1,17 @@
 //! Arrangement blocks (spec §3.1, Plan Ruling 5): a lane's active take
-//! grouped for the arrangement. A reference event is always its own block;
-//! other events (audio regions included) group by the rule.
+//! grouped for the arrangement. A reference, a MIDI region and an audio
+//! region are each their own block; only loose events (ownable events no
+//! region owns, as in an unmigrated song) group by the rule. Automation
+//! points are in no block (slice midi-regions Task 8).
 
 use crate::error::VizError;
 use crate::events::{EventKindRow, EventRow, lane_events};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId};
 use core_model::meter::MeterMap;
-use core_model::midi_region::gap_groups;
+use core_model::midi_region::{gap_groups, has_loose};
 use core_model::time::{BarBeatUnit, Tick};
+use std::collections::BTreeSet;
 
 /// How a lane's events group into blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -30,10 +33,14 @@ pub enum BlockRule {
 /// What a block holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum BlockKind {
-    /// Ordinary events (and audio regions).
+    /// Loose events, grouped by the block rule.
     Events,
     /// One reference event.
     Reference,
+    /// One MIDI region.
+    MidiRegion,
+    /// One audio region.
+    AudioRegion,
 }
 
 /// One arrangement block.
@@ -53,6 +60,17 @@ pub struct BlockRow {
     pub ref_seq: Option<u64>,
     /// Every event in the block is muted.
     pub muted: bool,
+    /// The region, for MIDI and audio region blocks (their `events` is
+    /// `[region]`, and `start`/`end` are its window).
+    #[uniffi(default = None)]
+    pub region: Option<u64>,
+    /// A MIDI region's repeats: 1 plays once, 0 loops until the next
+    /// region; 1 for every other block.
+    #[uniffi(default = 1)]
+    pub loops: u32,
+    /// A region's name (`None`: unnamed, and for other blocks).
+    #[uniffi(default = None)]
+    pub name: Option<String>,
 }
 
 struct Group {
@@ -75,6 +93,9 @@ impl Group {
             label: None,
             ref_seq: None,
             muted: self.muted,
+            region: None,
+            loops: 1,
+            name: None,
         }
     }
 }
@@ -112,7 +133,36 @@ fn reference_block(doc: &Document, r: &EventRow) -> BlockRow {
         label: Some(label),
         ref_seq: r.ref_seq,
         muted: r.mute,
+        region: None,
+        loops: 1,
+        name: None,
     }
+}
+
+/// A MIDI or audio region's own block: its window, named as it is.
+fn region_block(r: &EventRow, kind: BlockKind) -> BlockRow {
+    BlockRow {
+        start: r.tick,
+        end: r.tick.saturating_add(r.duration.max(0)),
+        kind,
+        events: vec![r.id],
+        label: None,
+        ref_seq: None,
+        muted: r.mute,
+        region: Some(r.id),
+        loops: if kind == BlockKind::MidiRegion {
+            r.ref_loops
+        } else {
+            1
+        },
+        name: r.region_name.clone(),
+    }
+}
+
+/// Whether any track of `seq` holds a loose ownable event, so the block
+/// rule still matters (false for an unknown sequence).
+pub fn has_loose_events(doc: &Document, seq: SeqId) -> bool {
+    has_loose(doc, seq)
 }
 
 /// The blocks of `lane` under `rule`, sorted by start, then end.
@@ -126,15 +176,20 @@ pub fn blocks(
     let rows = lane_events(doc, seq, lane, 0)?.events;
     let mut out = Vec::new();
     let mut rest: Vec<&EventRow> = Vec::new();
+    // An event whose owner is not on this take still shows, as loose.
+    let regions: BTreeSet<u64> = rows
+        .iter()
+        .filter(|r| r.kind == EventKindRow::MidiRegion)
+        .map(|r| r.id)
+        .collect();
     for r in &rows {
-        if r.kind == EventKindRow::Reference {
-            out.push(reference_block(doc, r));
-        } else if r.kind == EventKindRow::MidiRegion {
-            // A MIDI region is a window, not content: the computed blocks
-            // group what it holds (region boxes replace them in Task 8).
-            continue;
-        } else {
-            rest.push(r);
+        match r.kind {
+            EventKindRow::Reference => out.push(reference_block(doc, r)),
+            EventKindRow::MidiRegion => out.push(region_block(r, BlockKind::MidiRegion)),
+            EventKindRow::AudioRegion => out.push(region_block(r, BlockKind::AudioRegion)),
+            EventKindRow::Automation => {}
+            _ if r.region.is_some_and(|o| regions.contains(&o)) => {}
+            _ => rest.push(r),
         }
     }
     let end_of = |r: &EventRow| r.tick.saturating_add(r.duration.max(0));

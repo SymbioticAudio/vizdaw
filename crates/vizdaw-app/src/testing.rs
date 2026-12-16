@@ -3270,6 +3270,20 @@ impl DocSession for FakeSession {
         s.block_rules.push(rule);
         Ok(s.blocks.get(&(seq, lane)).cloned().unwrap_or_default())
     }
+    fn has_loose_events(&self, seq: u64) -> bool {
+        // Scripted rows with no owner, of a kind a region may own.
+        use EventKindRow as K;
+        self.st().events.iter().any(|((s, _), rows)| {
+            *s == seq
+                && rows.iter().any(|r| {
+                    r.region.is_none()
+                        && !matches!(
+                            r.kind,
+                            K::Reference | K::AudioRegion | K::Automation | K::MidiRegion
+                        )
+                })
+        })
+    }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {
         let mut s = self.st();
         s.event_reads += 1;
@@ -5404,6 +5418,9 @@ pub fn block_row(start: i64, end: i64, events: &[u64]) -> BlockRow {
         label: None,
         ref_seq: None,
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 

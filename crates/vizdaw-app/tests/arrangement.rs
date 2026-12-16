@@ -57,6 +57,9 @@ fn block(start: i64, end: i64, ids: &[u64], reference: bool, muted: bool) -> Blo
         label: reference.then(|| "Groove".to_string()),
         ref_seq: reference.then_some(2),
         muted,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -355,6 +358,40 @@ fn accessibility_labels_name_kind_lane_and_bars() {
     assert_eq!(
         a11y_label(&block(0, BAR, &[4], false, false), "Kick", &four_four()),
         "Block on Kick, bar 1, 1 event"
+    );
+}
+
+#[test]
+fn region_blocks_are_named_by_kind_and_name() {
+    let region = |kind, name: Option<&str>, muted| BlockRow {
+        kind,
+        region: Some(7),
+        name: name.map(str::to_owned),
+        ..block(BAR, 3 * BAR, &[7], false, muted)
+    };
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::MidiRegion, Some("Verse"), false),
+            "Chords",
+            &four_four()
+        ),
+        "MIDI region Verse on Chords, bars 2 to 3"
+    );
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::AudioRegion, None, true),
+            "Vox",
+            &four_four()
+        ),
+        "Audio region on Vox, bars 2 to 3, muted"
+    );
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::MidiRegion, Some("  "), false),
+            "Chords",
+            &four_four()
+        ),
+        "MIDI region on Chords, bars 2 to 3"
     );
 }
 

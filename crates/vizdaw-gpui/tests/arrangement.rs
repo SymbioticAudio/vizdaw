@@ -81,6 +81,9 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         label: None,
         ref_seq: None,
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -93,6 +96,9 @@ fn reference_block(start: i64, end: i64, name: &str) -> BlockRow {
         label: Some(name.into()),
         ref_seq: Some(1),
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 

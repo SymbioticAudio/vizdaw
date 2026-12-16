@@ -738,6 +738,18 @@ pub fn a11y_label_in(b: &BlockRow, lane_name: &str, bars: &MeterBars) -> String 
             let s = if n == 1 { "" } else { "s" };
             format!("Block on {lane_name}, {bars}, {n} event{s}{muted}")
         }
+        BlockKind::MidiRegion | BlockKind::AudioRegion => {
+            let kind = if b.kind == BlockKind::MidiRegion {
+                "MIDI"
+            } else {
+                "Audio"
+            };
+            let name = match b.name.as_deref().map(str::trim) {
+                Some(n) if !n.is_empty() => format!(" {n}"),
+                _ => String::new(),
+            };
+            format!("{kind} region{name} on {lane_name}, {bars}{muted}")
+        }
     }
 }
 

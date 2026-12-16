@@ -379,6 +379,10 @@ pub struct EventRow {
     /// still sounds (0: none; filled by `lane_events`).
     #[uniffi(default = 0)]
     pub overlap_frames: u64,
+    /// The MIDI region (of the same take) that owns this event; `None` for
+    /// a loose event and for kinds a region never owns. Inserts ignore it.
+    #[uniffi(default = None)]
+    pub region: Option<u64>,
 }
 
 const NO_FADE: FadeRow = FadeRow {
@@ -424,6 +428,7 @@ impl EventRow {
             crossfade: false,
             overlap_with: None,
             overlap_frames: 0,
+            region: None,
         }
     }
 }
@@ -661,6 +666,7 @@ pub fn row(
 ) -> EventRow {
     let mut r = EventRow::blank(ev.id.0, ev.tick.0, kind_row(&ev.body));
     r.mute = ev.mute;
+    r.region = ev.region.map(|o| o.0);
     r.dest = ev.dest.map(|d| d.0);
     r.group_channel = ev
         .group_channel

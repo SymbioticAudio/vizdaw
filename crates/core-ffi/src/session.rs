@@ -4596,6 +4596,13 @@ impl Session {
     ) -> Result<Vec<crate::blocks::BlockRow>, VizError> {
         ffi_guard(|| crate::blocks::blocks(self.lock_inner().doc(), SeqId(seq), LaneId(lane), rule))
     }
+
+    /// Whether any track of sequence `seq` holds loose events (ones no
+    /// MIDI region owns, as in an unmigrated song), so the block rule
+    /// still groups something; false for an unknown sequence.
+    pub fn has_loose_events(&self, seq: u64) -> bool {
+        crate::blocks::has_loose_events(self.lock_inner().doc(), SeqId(seq))
+    }
 }
 
 /// Test hooks that are not part of the app's interface.
