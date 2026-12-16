@@ -666,6 +666,45 @@ impl InputChain {
         st.frame = st.frame.wrapping_add(u64::from(clock.frames));
     }
 
+    /// Plays the frame-sorted `events` from `*cursor` over the schedule
+    /// frames `span.0..span.1` while the transport rolls: ticks up to each
+    /// due event, feeds it, then ticks the rest of the span. Each output
+    /// goes to `out` with the schedule frame its `At` counts from. Shared
+    /// by playback and Print so both play the same. // RT
+    pub fn play(
+        &mut self,
+        events: &[(u64, LiveMsg)],
+        cursor: &mut usize,
+        tempo: &TempoTable,
+        sample_rate: f64,
+        span: (u64, u64),
+        out: &mut dyn FnMut(u64, At, LiveMsg),
+    ) {
+        let (mut pos, to) = span;
+        loop {
+            let next = events.get(*cursor).copied().filter(|e| e.0 < to);
+            let until = next.map_or(to, |e| e.0.max(pos));
+            if until > pos {
+                let clock = ChainClock {
+                    frames: u32::try_from(until - pos).unwrap_or(u32::MAX),
+                    sample_rate,
+                    bpm: tempo.bpm_at(pos, sample_rate),
+                    transport: Some((tempo, pos)),
+                    record_lead: 0,
+                };
+                let base = pos;
+                self.tick(&clock, &mut |at, m| out(base, at, m));
+                pos = until;
+            }
+            let Some((_, msg)) = next else {
+                break;
+            };
+            let base = pos;
+            self.process(msg, At::NOW, &mut |at, m| out(base, at, m));
+            *cursor += 1;
+        }
+    }
+
     /// Note-offs at `at` for every note the chain sounds (ascending pitch),
     /// then forgets held and latched notes. // RT
     pub fn flush(&mut self, at: At, out: &mut dyn FnMut(At, LiveMsg)) {

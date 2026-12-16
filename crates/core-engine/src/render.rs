@@ -3420,33 +3420,14 @@ fn play_fx(
             ..
         } = r;
         let encoders = std::slice::from_mut(encoder);
-        let mut pos = from;
-        loop {
-            let next = f.events.get(*cursor).copied().filter(|e| e.0 < to);
-            let until = next.map_or(to, |e| e.0.max(pos));
-            if until > pos {
-                let base = off(pos);
-                let clock = crate::input_fx::ChainClock {
-                    frames: u32::try_from(until - pos).unwrap_or(u32::MAX),
-                    sample_rate: s.sample_rate,
-                    bpm: s.tempo.bpm_at(pos, s.sample_rate),
-                    transport: Some((&s.tempo, pos)),
-                    record_lead: 0,
-                };
-                chain.tick(&clock, &mut |at, m| {
-                    live.push(d, shift(at, base), m, o, notes, &mut tap, encoders)
-                });
-                pos = until;
-            }
-            let Some((_, msg)) = next else {
-                break;
-            };
-            let base = off(pos);
-            chain.process(msg, crate::input_fx::At::NOW, &mut |at, m| {
-                live.push(d, shift(at, base), m, o, notes, &mut tap, encoders)
-            });
-            *cursor += 1;
-        }
+        chain.play(
+            &f.events,
+            cursor,
+            &s.tempo,
+            s.sample_rate,
+            (from, to),
+            &mut |base, at, m| live.push(d, shift(at, off(base)), m, o, notes, &mut tap, encoders),
+        );
         live.settle(o, notes, &mut tap, encoders);
         o.shared.count_fx_dropped(chain.take_dropped());
     }
