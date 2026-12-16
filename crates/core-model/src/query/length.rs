@@ -64,6 +64,14 @@ pub(crate) fn region_end(place: Option<(&Lane, &Take)>, e: &Event) -> Option<Tic
     })
 }
 
+/// The one-pass window `[start, end)` of every MIDI region on `take`.
+fn region_windows(take: &Take) -> BTreeMap<EventId, (Tick, Tick)> {
+    take.events
+        .values()
+        .filter_map(|e| crate::midi_region::window(e).map(|w| (e.id, w)))
+        .collect()
+}
+
 /// Memoising length calculator (guards against cycles in corrupt input).
 #[derive(Default)]
 pub(crate) struct Lengths {
@@ -94,11 +102,23 @@ impl Lengths {
                 None => lane
                     .active()
                     .map(|t| {
+                        let windows = region_windows(t);
                         t.events
                             .values()
-                            .map(|e| {
-                                region_end(Some((lane, t)), e)
-                                    .unwrap_or_else(|| self.event_end(doc, s, e))
+                            .filter_map(|e| {
+                                if let Some(end) = region_end(Some((lane, t)), e) {
+                                    return Some(end);
+                                }
+                                let end = self.event_end(doc, s, e);
+                                // An owned event counts only up to its
+                                // region's end (one pass: the region
+                                // supplies its loops), a hidden one not at
+                                // all.
+                                match e.region.and_then(|r| windows.get(&r)) {
+                                    None => Some(end),
+                                    Some(&(a, b)) if a <= e.tick && e.tick < b => Some(end.min(b)),
+                                    Some(_) => None,
+                                }
                             })
                             .max()
                             .unwrap_or(Tick::ZERO)

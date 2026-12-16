@@ -352,3 +352,24 @@ fn region_length_counts_into_the_sequence_length() {
     assert_eq!(event_end(&d, SeqId(0), &e).unwrap(), Tick(Q));
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(bar));
 }
+
+/// Review fix: an owned event counts into the sequence length only up to
+/// its region's end, and a hidden one not at all, so a fill loop never
+/// takes its end from the region's own content (ruling R15).
+#[test]
+fn owned_events_count_into_the_length_only_inside_their_region() {
+    let bar = 4 * Q;
+    // A fill region one beat long owning an eight-bar note and a hidden
+    // note in bar 10: the sequence stays one bar.
+    let (d, _) = with_region(
+        &song(),
+        region(0, Q, LoopCount::Fill),
+        vec![note(0, 60, 8 * bar), note(10 * bar, 62, Q)],
+    );
+    assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(bar));
+    let starts: Vec<i64> = notes(&d).into_iter().map(|n| n.0).collect();
+    assert_eq!(starts, vec![0, Q, 2 * Q, 3 * Q]);
+    // A loose note still counts in full.
+    let (d, _) = insert(&d, vec![note(0, 64, 2 * bar)]);
+    assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(2 * bar));
+}
