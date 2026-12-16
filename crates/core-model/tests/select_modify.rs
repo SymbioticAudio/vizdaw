@@ -151,18 +151,11 @@ fn rules_match_the_right_events() {
                 tolerance: Tick(0)
             }
         ),
-        // The regions start on bar lines too.
-        vec![0, 5, 2, 3, 4, 6]
+        // Not the regions (on bar lines too): a rule never chooses one.
+        vec![0, 2, 3, 4]
     );
-    // In take order: 0, 5 (region), 1, 2, 3, 4, 6 (region).
-    assert_eq!(
-        matching(&d, Rule::EveryNth { n: 2, phase: 1 }),
-        vec![5, 2, 4]
-    );
-    assert_eq!(
-        matching(&d, Rule::Dest { dest: None }),
-        vec![0, 5, 1, 2, 3, 4, 6]
-    );
+    assert_eq!(matching(&d, Rule::EveryNth { n: 2, phase: 1 }), vec![1, 3]);
+    assert_eq!(matching(&d, Rule::Dest { dest: None }), vec![0, 1, 2, 3, 4]);
     let combo = Rule::All(vec![
         Rule::Kind {
             kinds: vec![EventKind::Note],
@@ -546,7 +539,7 @@ fn value_controller_release_and_bracketing_rules() {
         vec![0, 1, 2, 4]
     );
     // ev7: a CC at 5Q, inside ev4 (72, 4Q..6Q); it joins region ev6,
-    // which starts with ev4 and so is bracketed by it too.
+    // which a rule never chooses.
     let d = apply(
         &d,
         &Command::Event(EventCmd::Insert {
@@ -563,15 +556,14 @@ fn value_controller_release_and_bracketing_rules() {
     let under_72 = Rule::Bracketed {
         by: Box::new(Rule::PitchRange { low: 72, high: 72 }),
     };
-    assert_eq!(matching(&d, under_72), vec![6, 7]);
+    assert_eq!(matching(&d, under_72), vec![7]);
     // No note starts inside another note; ev3 at 3Q is at ev2's end (excluded).
     let under_any_note = Rule::Bracketed {
         by: Box::new(Rule::Kind {
             kinds: vec![EventKind::Note],
         }),
     };
-    // And each region starts with a note.
-    assert_eq!(matching(&d, under_any_note), vec![5, 6, 7]);
+    assert_eq!(matching(&d, under_any_note), vec![7]);
     // "Outside" is a negated range.
     let outside = Rule::All(vec![
         Rule::Kind {

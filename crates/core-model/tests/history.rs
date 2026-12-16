@@ -272,8 +272,9 @@ fn selection_changes_are_not_undo_steps_and_modify_again_replays() {
     )
     .unwrap();
     assert_eq!(h.undo_depth(), depth);
-    // The note and the MIDI region it was drawn into.
-    assert_eq!(h.selection().events.len(), 2);
+    // The note, not the MIDI region it was drawn into: a rule never
+    // chooses a region.
+    assert_eq!(h.selection().events.len(), 1);
     let up = Modify::Transpose(Transpose::Interval { semitones: 1 });
     h.execute(
         &Command::SelectAndModify {

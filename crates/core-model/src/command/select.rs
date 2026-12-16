@@ -24,11 +24,17 @@ pub(crate) fn apply(
     r: &mut Report,
 ) -> Result<Selection> {
     let base = ctx.selection.retain_existing(d);
-    let everything = Rule::All(Vec::new());
-    let visible: OrdSet<EventId> =
-        filter_events(d, base.events.iter().copied(), &everything, ctx.filter)
-            .into_iter()
-            .collect();
+    // The selection as chosen, regions too, less what the view hides (a
+    // rule would drop the regions).
+    let visible: OrdSet<EventId> = base
+        .events
+        .iter()
+        .copied()
+        .filter(|id| {
+            d.event(*id)
+                .is_ok_and(|(e, loc)| ctx.filter.allows(loc.lane, e.body.kind()))
+        })
+        .collect();
     let chosen: OrdSet<EventId> = match rule {
         None => visible,
         Some(rule) => match mode {

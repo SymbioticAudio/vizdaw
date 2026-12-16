@@ -291,20 +291,20 @@ pub(crate) fn rehome_changed(
     before: &[(EventId, Tick, Option<Tick>)],
     r: &mut Report,
 ) -> Result<()> {
-    let ids: Vec<EventId> = before
-        .iter()
-        .filter(|(id, tick, dur)| {
-            d.event(*id).is_ok_and(|(e, _)| {
-                let now = match e.body {
-                    EventBody::Note { duration, .. } => Some(duration),
-                    _ => None,
-                };
-                e.tick != *tick || now != *dur
-            })
-        })
-        .map(|(id, _, _)| *id)
-        .collect();
-    rehome(d, &ids, r)
+    let mut deltas = std::collections::BTreeMap::new();
+    for (id, tick, dur) in before {
+        let Ok((e, _)) = d.event(*id) else { continue };
+        let now = match e.body {
+            EventBody::Note { duration, .. } => Some(duration),
+            _ => None,
+        };
+        if e.tick != *tick || now != *dur {
+            deltas.insert(*id, e.tick - *tick);
+        }
+    }
+    let ids: Vec<EventId> = deltas.keys().copied().collect();
+    // A note is carried with its region only when both moved alike.
+    crate::midi_region::rehome_moved(d, &ids, Some(&deltas), r)
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<()> {

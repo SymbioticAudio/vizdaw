@@ -209,7 +209,9 @@ fn bracketed(doc: &Document, by: &Rule, ev: &Event) -> bool {
 }
 
 /// Filters `candidates` (ordered by `(tick, id)` first) to those visible
-/// through `filter` and matching `rule`.
+/// through `filter` and matching `rule`. A rule never chooses a MIDI
+/// region: regions are chosen in the arrangement, and are not counted for
+/// [`Rule::EveryNth`].
 pub fn filter_events(
     doc: &Document,
     candidates: impl IntoIterator<Item = EventId>,
@@ -220,6 +222,9 @@ pub fn filter_events(
         .into_iter()
         .filter_map(|id| {
             let (ev, loc) = doc.event(id).ok()?;
+            if matches!(ev.body, EventBody::MidiRegion { .. }) {
+                return None;
+            }
             let lane = doc.lane(loc.seq, loc.lane).ok()?;
             filter
                 .allows(loc.lane, ev.body.kind())

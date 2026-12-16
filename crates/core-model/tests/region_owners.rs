@@ -6,13 +6,14 @@
 
 use core_model::automation::AutomationTarget;
 use core_model::command::{Command, Context, EventCmd, LaneCmd, SequenceCmd, apply, apply_in};
-use core_model::document::Document;
+use core_model::document::{Document, DocumentRepr};
 use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, EventId, LaneId, SeqId, StripId};
 use core_model::midi_region::window;
 use core_model::modify::{Modify, Quantize};
-use core_model::rule::SelectMode;
+use core_model::query::flatten;
+use core_model::rule::{Rule, SelectMode};
 use core_model::selection::{Selection, ViewFilter};
 use core_model::time::{PPQ, Tick};
 
@@ -432,4 +433,187 @@ fn insert_undoes_in_one_step_with_its_new_region() {
     h.undo().unwrap();
     assert_eq!(h.doc(), &d);
     assert_eq!(h.doc().all_events().count(), 0);
+}
+
+/// `d` with `spec` placed on lane 0's active take as it is, owned by
+/// `owner` (this edits the document's parts; no command makes a note its
+/// region hides). Returns the new event's id.
+fn place_owned(d: &Document, spec: EventSpec, owner: EventId) -> (Document, EventId) {
+    let mut repr = DocumentRepr::from(d.clone());
+    let id = EventId(repr.counters.event);
+    repr.counters.event += 1;
+    let lane = &mut repr.sequences[0].lanes[0];
+    let active = lane.active_take;
+    let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
+    let mut e = spec.with_id(id);
+    e.region = Some(owner);
+    take.events.insert(e.key(), e);
+    (Document::from_parts(repr).unwrap(), id)
+}
+
+/// `(tick, pitch)` of every note that plays, sorted.
+fn audible(d: &Document) -> Vec<(i64, u8)> {
+    let mut out: Vec<(i64, u8)> = flatten(d, SeqId(0), None, &ViewFilter::default())
+        .unwrap()
+        .filter_map(|r| match r.body {
+            EventBody::Note { pitch, .. } => Some((r.tick.0, pitch)),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+fn select_and_modify(
+    d: &Document,
+    sel: &Selection,
+    rule: Option<Rule>,
+    m: Modify,
+) -> (Document, Selection) {
+    let filter = ViewFilter::default();
+    let out = apply_in(
+        d,
+        Context {
+            selection: sel,
+            filter: &filter,
+        },
+        &Command::SelectAndModify {
+            rule,
+            mode: SelectMode::Select,
+            modify: Some(m),
+            to_copy: false,
+        },
+    )
+    .unwrap();
+    (out.doc, out.selection.unwrap())
+}
+
+fn lane0(events: &[EventId]) -> Selection {
+    Selection {
+        time_range: None,
+        lanes: [(SeqId(0), LaneId(0))].into_iter().collect(),
+        events: events.iter().copied().collect(),
+    }
+}
+
+#[test]
+fn a_duplicated_track_keeps_a_hidden_note_hidden() {
+    // A note at 0 draws the region [0, BAR); a note past its end that it
+    // owns is hidden.
+    let (d, ids) = insert(
+        &song(),
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::note(60, 0x8000, Tick(Q)),
+        )],
+    );
+    let r = ids[1];
+    let (d, _hidden) = place_owned(
+        &d,
+        EventSpec::new(Tick(6 * Q), EventBody::note(61, 0x8000, Tick(Q))),
+        r,
+    );
+    assert_eq!(audible(&d), vec![(0, 60)]);
+    let a = apply(
+        &d,
+        &Command::Lane(LaneCmd::Duplicate {
+            seq: SeqId(0),
+            lane: LaneId(0),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        audible(&a.doc),
+        vec![(0, 60), (0, 60)],
+        "the copy hides it too"
+    );
+    // Every copied owned event names a region of the copy.
+    let copy = &a.doc.sequence(SeqId(0)).unwrap().lanes[1];
+    let take = copy.active().unwrap();
+    for e in take.events.values() {
+        if let Some(o) = e.region {
+            assert!(take.events.values().any(|x| x.id == o), "{e:?}");
+        }
+    }
+}
+
+#[test]
+fn select_all_and_scale_time_keeps_every_note_audible() {
+    let notes: Vec<EventSpec> = [0, Q, 3 * Q, BAR + Q, 2 * BAR + 3 * Q]
+        .iter()
+        .map(|t| note(*t, Q / 2))
+        .collect();
+    let (d, _) = insert(&song(), notes);
+    assert_eq!(audible(&d).len(), 5);
+    let (d, sel) = select_and_modify(
+        &d,
+        &lane0(&[]),
+        Some(Rule::All(Vec::new())),
+        Modify::ScaleTime {
+            num: 2,
+            den: 1,
+            anchor: Tick(0),
+        },
+    );
+    assert!(
+        sel.events
+            .iter()
+            .all(|id| !matches!(ev(&d, *id).body, EventBody::MidiRegion { .. })),
+        "a rule never selects a region"
+    );
+    assert_eq!(
+        audible(&d),
+        [0, 2 * Q, 6 * Q, 2 * BAR + 2 * Q, 4 * BAR + 6 * Q]
+            .iter()
+            .map(|t| (*t, 60))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_region_scaled_with_its_notes_rehomes_those_left_outside() {
+    // The region [BAR, 2BAR) and its notes at BAR+Q and BAR+3Q, chosen by
+    // hand, scaled ×2: the region moves by BAR, the notes by more, so they
+    // are not carried; each finds a home and still plays.
+    let (d, ids) = insert(
+        &song(),
+        vec![note(BAR + Q, Q / 2), note(BAR + 3 * Q, Q / 2)],
+    );
+    let (a, b, r) = (ids[0], ids[1], ids[2]);
+    assert_eq!(regions(&d), vec![(r, BAR, 2 * BAR)]);
+    let (d, _) = select_and_modify(
+        &d,
+        &lane0(&[a, b, r]),
+        None,
+        Modify::ScaleTime {
+            num: 2,
+            den: 1,
+            anchor: Tick(0),
+        },
+    );
+    assert_eq!(
+        audible(&d),
+        vec![(2 * BAR + 2 * Q, 60), (3 * BAR + 2 * Q, 60)]
+    );
+    assert_in_owner(&d, a);
+    assert_in_owner(&d, b);
+}
+
+#[test]
+fn a_region_moved_with_its_notes_carries_them_hidden_or_not() {
+    // Same delta: the notes are carried, a hidden one stays hidden.
+    let (d, ids) = insert(&song(), vec![note(Q, Q / 2)]);
+    let (n, r) = (ids[0], ids[1]);
+    let (d, h) = place_owned(&d, note(6 * Q, Q / 2), r);
+    assert_eq!(audible(&d), vec![(Q, 60)]);
+    let d = run(
+        &d,
+        EventCmd::Move {
+            events: vec![n, h, r],
+            delta: Tick(2 * BAR),
+            to_lane: None,
+        },
+    );
+    assert_eq!(audible(&d), vec![(2 * BAR + Q, 60)]);
+    assert_eq!(ev(&d, h).region, Some(r));
 }

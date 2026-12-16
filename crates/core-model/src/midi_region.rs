@@ -211,6 +211,26 @@ pub(crate) fn new_region_for(
     Ok(id)
 }
 
+/// Copies of `events` with new ids from `alloc`, in order. A copied
+/// event owned by a copied region names that region's copy; one whose
+/// region is not among `events` is copied loose.
+pub(crate) fn copy_events<'a>(
+    events: impl IntoIterator<Item = &'a Event>,
+    mut alloc: impl FnMut() -> EventId,
+) -> Vec<Event> {
+    let pairs: Vec<(&Event, EventId)> = events.into_iter().map(|e| (e, alloc())).collect();
+    let ids: BTreeMap<EventId, EventId> = pairs.iter().map(|(e, n)| (e.id, *n)).collect();
+    pairs
+        .into_iter()
+        .map(|(e, n)| {
+            let mut c = e.clone();
+            c.id = n;
+            c.region = e.region.and_then(|o| ids.get(&o).copied());
+            c
+        })
+        .collect()
+}
+
 /// The windows of the MIDI regions on one take, sorted by `(start, id)`,
 /// kept up to date while [`rehome`] runs so each event costs a short scan
 /// instead of a walk over the take.
@@ -325,13 +345,30 @@ fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
 /// In 1 and 2 a note ending past its region's end grows that end to the
 /// bar line when the growth overlaps no other region; otherwise playback
 /// cuts it. Events whose owner is itself in `ids` are carried with their
-/// region and are skipped.
+/// region and are skipped (R2): every event in `ids` moved by the same
+/// delta.
 pub(crate) fn rehome(d: &mut Document, ids: &[EventId], r: &mut Report) -> Result<()> {
+    rehome_moved(d, ids, None, r)
+}
+
+/// [`rehome`] where each event of `ids` moved by its own delta in
+/// `deltas` (`None`: all by the same one). An event is carried with its
+/// region only when both moved by the same delta; else it is re-homed.
+pub(crate) fn rehome_moved(
+    d: &mut Document,
+    ids: &[EventId],
+    deltas: Option<&BTreeMap<EventId, Tick>>,
+    r: &mut Report,
+) -> Result<()> {
     let carried: BTreeSet<EventId> = ids.iter().copied().collect();
+    let same = |a: EventId, b: EventId| deltas.is_none_or(|m| m.get(&a) == m.get(&b));
     let mut order: Vec<(Tick, EventId)> = Vec::with_capacity(ids.len());
     for id in &carried {
         let e = d.event(*id)?.0;
-        if !ownable(&e.body) || e.region.is_some_and(|o| carried.contains(&o)) {
+        if !ownable(&e.body)
+            || e.region
+                .is_some_and(|o| carried.contains(&o) && same(o, *id))
+        {
             continue;
         }
         order.push((e.tick, *id));

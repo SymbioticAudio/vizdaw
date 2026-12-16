@@ -110,11 +110,8 @@ fn a_select_only_command_changes_the_selection_without_an_undo_step() {
     };
     let snap = s.edit(sm(Some(not_67), None), None).unwrap();
     assert_eq!(snap.undo_label, None);
-    // The notes' MIDI region (id 3) has no pitch 67 either: rules see
-    // region events until Task 7/14 settles it.
-    let mut want = ids[..2].to_vec();
-    want.push(3);
-    assert_eq!(s.selection().unwrap().events, want);
+    // Not the notes' MIDI region: a rule never chooses one.
+    assert_eq!(s.selection().unwrap().events, ids[..2].to_vec());
 }
 
 #[test]
