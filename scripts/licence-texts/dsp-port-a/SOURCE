@@ -2,6 +2,7 @@
 # Read by scripts/third-party-notices.sh (commit is required).
 commit=df036095b11eb73f0ba299fdc46c92aa82d93024
 path=LICENSE-MIT
-# ported: crates/dsp/src/biquad.rs -> crates/core-dsp/src/dsp/biquad.rs: coefficients and state moved from f32 to f64; kept the peak, shelf, high-pass and low-pass designs and magnitude_db; state flushed with the f64 flush; Butterworth Q sets for orders 1 to 4
+# ported: crates/dsp/src/biquad.rs -> crates/core-dsp/src/dsp/biquad.rs: coefficients and state moved from f32 to f64; kept the peak, shelf, high-pass and low-pass designs and magnitude_db; state flushed with the f64 flush; Butterworth Q sets for orders 1 to 4; first-order high-pass and low-pass (prewarped bilinear) for the 6 and 18 dB/oct slopes
 # ported: crates/dsp/src/util.rs -> crates/core-dsp/src/dsp/delay_line.rs: DelayLine sized once in new; delay 0 is the newest sample; linear and cubic Hermite reads take an f64 delay, interpolate in f64 and read a whole delay exactly
 # ported: crates/dsp/src/util.rs -> crates/core-dsp/src/dsp/flush.rs: flush moved to f64 with a 1e-15 threshold (spec rule); sanitize_sample added for input and key samples
+# ported: crates/dsp/src/plugins/eq.rs -> crates/core-dsp/src/units/channel_eq.rs: the 7-band EQ's parameter table and pass-filter section layout (6/12/18/24 dB/oct) kept; moved to f64 biquads per side; 20 ms glides (gains and Q linear, frequencies even in octaves) with coefficient updates every 16 frames of a sample counter (was 32-frame chunks of one-pole smoothers); pass on/off and slope changes crossfade over 10 ms; a band at exactly 0 dB, a pass that is off and a 0 dB gain are skipped (bit-exact null); input and key sanitised; factory presets added; EQ 1-Band and the response helpers not ported

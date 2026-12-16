@@ -107,6 +107,18 @@ fn defaults_are_in_range_and_choice_ranges_match_their_texts() {
 }
 
 #[test]
+fn every_unit_declares_its_largest_gain() {
+    for d in registry() {
+        assert!(
+            d.max_gain_db.is_finite() && d.max_gain_db >= 0.0,
+            "{}: max_gain_db {}",
+            d.id,
+            d.max_gain_db
+        );
+    }
+}
+
+#[test]
 fn read_only_and_latency_params_are_never_automatable() {
     for d in registry() {
         for p in d.params {
@@ -402,8 +414,20 @@ proptest! {
             for (i, (a, b)) in l.iter().zip(&r).enumerate() {
                 prop_assert!(a.is_finite() && b.is_finite(), "{}: frame {i} not finite", d.id);
             }
+            // A blow-up is unbounded growth: the output may not exceed the
+            // loudest input (and key) by more than the unit's largest static
+            // gain plus 6 dB of transient margin.
+            let mut input_peak = peak_db(&x).max(peak_db(&xr));
+            if key.is_some() {
+                input_peak = input_peak.max(peak_db(&k));
+            }
+            let bound = input_peak + f64::from(d.max_gain_db) + 6.0;
             let peak = peak_db(&l).max(peak_db(&r));
-            prop_assert!(peak <= 20.0 * 15.85f64.log10(), "{}: peak {peak} dBFS (block {block})", d.id);
+            prop_assert!(
+                peak <= bound,
+                "{}: peak {peak} dBFS over the bound {bound} (block {block})",
+                d.id
+            );
         }
     }
 }

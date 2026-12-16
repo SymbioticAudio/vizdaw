@@ -2,12 +2,14 @@
 
 use crate::Effect;
 
+pub(crate) mod channel_eq;
 #[cfg(feature = "test-units")]
 pub(crate) mod test_gain;
 
 /// A new, unprepared instance of the unit `id`.
 pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
     match id {
+        "channel-eq" => Some(Box::new(channel_eq::ChannelEq::new())),
         #[cfg(feature = "test-units")]
         "test-gain" => Some(Box::new(test_gain::TestGain::new())),
         _ => None,

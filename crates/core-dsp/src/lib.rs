@@ -83,11 +83,18 @@ pub trait Effect: Send {
 
 /// Every registered unit, ordered by name.
 static REGISTRY: &[&UnitDescriptor] = &[
+    &units::channel_eq::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
 ];
 
 /// Every unit this build has, ordered by name.
+///
+/// Each descriptor declares, beside its parameters and presets,
+/// [`UnitDescriptor::max_gain_db`]: the largest static gain the unit can
+/// apply at any setting (stacking boosts added up). A new unit must state
+/// it honestly; the conformance fuzz treats output louder than the input
+/// peak + `max_gain_db` + 6 dB as a blow-up.
 pub fn registry() -> &'static [&'static UnitDescriptor] {
     REGISTRY
 }

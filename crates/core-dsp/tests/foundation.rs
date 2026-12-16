@@ -1,7 +1,7 @@
 //! The foundation of the built-in effects (plug-in suite plan Task 2):
 //! parameter sanitising, the ported biquad and delay line, and the ramp.
 
-use core_dsp::dsp::{Biquad, Coeffs, DelayLine, FilterKind, Ramp, butterworth_qs, flush};
+use core_dsp::dsp::{Biquad, Coeffs, DelayLine, FilterKind, LogRamp, Ramp, butterworth_qs, flush};
 use core_dsp::testing::{goertzel_db, sine};
 use core_dsp::{descriptor, registry, sanitize_param};
 
@@ -142,4 +142,70 @@ fn flush_zeroes_tiny_and_non_finite_values() {
     assert_eq!(core_dsp::dsp::sanitize_sample(f32::NEG_INFINITY), 0.0);
     assert_eq!(core_dsp::dsp::sanitize_sample(1e-40), 0.0);
     assert_eq!(core_dsp::dsp::sanitize_sample(0.25), 0.25);
+}
+
+#[test]
+fn first_order_passes_fall_6db_per_octave() {
+    // Plan Task 8 ruling: first-order sections for the 6 and 18 dB/oct
+    // slopes. −3 dB at the corner, then the theoretical first-order
+    // (bilinear, prewarped) magnitude an octave and two away.
+    let first = |high: bool, f: f64| {
+        let w = (std::f64::consts::PI * f / SR).tan();
+        let wc = (std::f64::consts::PI * 1000.0 / SR).tan();
+        let ratio = if high { wc / w } else { w / wc };
+        -10.0 * (1.0 + ratio * ratio).log10()
+    };
+    for (kind, high) in [(FilterKind::HighPass1, true), (FilterKind::LowPass1, false)] {
+        let c = Coeffs::design(kind, 1000.0, 0.0, 0.0, SR);
+        assert_eq!((c.b2, c.a2), (0.0, 0.0), "{kind:?} is first order");
+        for f in [250.0, 500.0, 1000.0, 2000.0, 4000.0] {
+            let got = c.magnitude_db(f, SR);
+            let want = first(high, f);
+            assert!(
+                (got - want).abs() <= 1e-9,
+                "{kind:?} at {f} Hz: {got}, want {want}"
+            );
+        }
+        assert!((c.magnitude_db(1000.0, SR) + 3.0103).abs() <= 1e-3);
+    }
+    // Order 3: one first-order section and butterworth_qs(3)'s one.
+    let qs = butterworth_qs(3);
+    assert_eq!(qs, &[1.0]);
+    let three = Coeffs::design(FilterKind::HighPass1, 100.0, 0.0, 0.0, SR).magnitude_db(25.0, SR)
+        + Coeffs::design(FilterKind::HighPass, 100.0, qs[0], 0.0, SR).magnitude_db(25.0, SR);
+    assert!(three <= -35.0, "order 3 at 25 Hz: {three}");
+}
+
+#[test]
+fn log_ramp_glides_evenly_in_octaves_and_lands_exactly() {
+    let mut r = LogRamp::new(100.0);
+    assert!(r.is_settled());
+    assert_eq!(r.value(), 100.0);
+    r.set_target(8000.0, 960);
+    assert!(!r.is_settled());
+    let mut prev = 100.0;
+    for i in 1..=960u32 {
+        let v = r.next();
+        assert!(v > prev, "rising at frame {i}");
+        // Every frame moves by the same ratio: 80^(1/960).
+        let ratio = v / prev;
+        let want = 80f64.powf(1.0 / 960.0);
+        assert!((ratio - want).abs() <= 1e-9, "frame {i}: ratio {ratio}");
+        if i == 480 {
+            assert!((v - 894.427_191).abs() <= 1e-3, "midpoint {v}");
+        }
+        prev = v;
+    }
+    assert_eq!(prev, 8000.0, "lands on the target exactly");
+    assert!(r.is_settled());
+    assert_eq!(r.next(), 8000.0);
+    // Hostile targets are ignored; settle jumps.
+    r.set_target(f64::NAN, 10);
+    r.set_target(-1.0, 10);
+    r.set_target(0.0, 10);
+    assert!(r.is_settled());
+    r.set_target(50.0, 100);
+    r.settle();
+    assert_eq!(r.value(), 50.0);
+    assert!(r.is_settled());
 }

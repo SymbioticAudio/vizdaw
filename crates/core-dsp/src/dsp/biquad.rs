@@ -32,6 +32,10 @@ pub enum FilterKind {
     HighPass,
     /// A 12 dB/oct low-pass.
     LowPass,
+    /// A first-order (6 dB/oct) high-pass; `q` and `gain_db` are ignored.
+    HighPass1,
+    /// A first-order (6 dB/oct) low-pass; `q` and `gain_db` are ignored.
+    LowPass1,
 }
 
 /// Normalised biquad coefficients (`a0 = 1`).
@@ -124,6 +128,16 @@ impl Coeffs {
                     -2.0 * ((a - 1.0) + (a + 1.0) * cw),
                     (a + 1.0) + (a - 1.0) * cw - s,
                 )
+            }
+            // First order: the bilinear transform of s/(s+1) or 1/(s+1),
+            // prewarped so the corner is exactly −3 dB.
+            FilterKind::HighPass1 => {
+                let k = (w0 / 2.0).tan();
+                (1.0, -1.0, 0.0, 1.0 + k, k - 1.0, 0.0)
+            }
+            FilterKind::LowPass1 => {
+                let k = (w0 / 2.0).tan();
+                (k, k, 0.0, 1.0 + k, k - 1.0, 0.0)
             }
             FilterKind::HighShelf => {
                 let s = 2.0 * a.sqrt() * alpha;
@@ -222,8 +236,9 @@ impl Biquad {
 
 /// The Q of each second-order section of an `order`-th order Butterworth
 /// filter, for orders 1 to 4 (6 to 24 dB/oct). An odd order also needs one
-/// first-order section, which the list does not include: order 1 gives no
-/// sections and order 3 one. Other orders give order 2's.
+/// first-order section ([`FilterKind::HighPass1`] / [`FilterKind::LowPass1`]),
+/// which the list does not include: order 1 gives no sections and order 3
+/// one. Other orders give order 2's.
 pub fn butterworth_qs(order: usize) -> &'static [f64] {
     match order {
         1 => &[],

@@ -9,4 +9,4 @@ mod ramp;
 pub use biquad::{Biquad, Coeffs, FilterKind, butterworth_qs};
 pub use delay_line::DelayLine;
 pub use flush::{flush, sanitize_sample};
-pub use ramp::Ramp;
+pub use ramp::{LogRamp, Ramp};

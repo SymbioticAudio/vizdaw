@@ -104,6 +104,12 @@ pub struct UnitDescriptor {
     pub key_input: bool,
     /// The version of the unit's saved state.
     pub state_version: u32,
+    /// The largest static gain, in dB, the unit can apply at any parameter
+    /// setting: every gain-like parameter at its maximum, with boosts that
+    /// can stack (an EQ's bands at one frequency) added up. 0 for a unit
+    /// that never boosts. The conformance fuzz allows output up to the
+    /// input's peak + this + 6 dB; more is a blow-up.
+    pub max_gain_db: f32,
 }
 
 /// `v` made safe for `spec`: NaN takes the default, infinities and values

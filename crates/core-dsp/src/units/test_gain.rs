@@ -103,6 +103,8 @@ pub(crate) static DESCRIPTOR: UnitDescriptor = UnitDescriptor {
     presets: &PRESETS,
     key_input: true,
     state_version: 1,
+    // Gain at its +24 dB maximum (a routed key passes at unity).
+    max_gain_db: 24.0,
 };
 
 fn db_to_gain(db: f64) -> f32 {
