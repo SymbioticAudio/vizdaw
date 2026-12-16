@@ -1443,7 +1443,8 @@ fn gpui_touch_writes_a_fader_over_the_channel() {
 /// hostile `ui.pane` calls that change nothing and open no dialog, the
 /// main-view keys, a pane set for the other view, the Markers view (its
 /// note, a marker added and clicked), the mixer in the bottom
-/// pane and in its own window (with its own transport bar), and the
+/// pane and in its own window (with no transport bar: the main window's
+/// is always open; Space there still plays), and the
 /// layout saved per document. Dropped: the bar's Record and Record
 /// Options (the recording slice draws them); the Swift wait on the Mix
 /// view's "Instruments" menu (6b) waits on its "Add Bus" instead.
@@ -1617,14 +1618,20 @@ fn gpui_window_views_and_panes_over_the_channel() {
     assert_eq!(layout_pane(&l, "arrange", "bottom")["view"], "mixer", "{l}");
     wait_for_node(&mut app, &window, "Add Bus");
 
-    // 6. The Mixer window has its own transport bar.
+    // 6. The Mixer window has no transport bar of its own (the main
+    // window's is always open), but Space there still plays.
     app.call(
         "command.run",
         json!({"id": "window.mixer", "window": window}),
     );
     let mixer = wait_for_mixer_window(&mut app);
-    let id = wait_in_tree(&mut app, &mixer, "the Mixer window's Play", play_button);
-    app.call("ui.click", json!({"window": mixer, "element": id}));
+    wait_for_node(&mut app, &mixer, "Add Bus");
+    let tree = app.call("ui.tree", json!({"window": mixer}));
+    assert!(
+        play_button(&tree["nodes"]).is_none(),
+        "the Mixer window drew a transport bar: {tree}"
+    );
+    app.call("ui.key", json!({"window": mixer, "key": "space"}));
     app.wait(&window, json!({"condition": "playing"}));
     app.call(
         "command.run",
