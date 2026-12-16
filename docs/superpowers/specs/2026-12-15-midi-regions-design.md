@@ -162,7 +162,7 @@ All of these are new `RegionCmd` variants, unless they extend `AudioCmd`. Each i
 ### The Split tool
 
 - **`Tool::Split`** comes fourth. Its title is "Split" and its key is the next free tool key.
-- **Icon:** a blade (razor or saw). The owner's glyph artwork is theirs. Until a blade glyph exists, the button uses a plain built-in icon and the title "Split". The design session is asked for the glyph.
+- **Icon:** a blade (razor or saw). The owner's glyph artwork is theirs. Until a blade glyph exists, the button uses a plain built-in icon and the title "Split". The design session has drawn it: role key `tool.split`, standard icon `razor`, label "Split tool" (symbiotic-design 0.2.5, awaiting the owner's approval). Wire the role with the placeholder; switch when 0.2.5 is tagged.
 - **Pointer:** with the Split tool over a region, a vertical line marks where it would cut.
 - **In the piano roll and other editors,** the Split tool isn't offered. The editors' tool pickers keep their three tools.
 
