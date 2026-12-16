@@ -87,6 +87,7 @@ pub trait Effect: Send {
 static REGISTRY: &[&UnitDescriptor] = &[
     &units::channel_eq::DESCRIPTOR,
     &units::delay::DESCRIPTOR,
+    &units::limiter::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
