@@ -4,13 +4,15 @@
 
 use super::DocumentModel;
 use crate::arrangement::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, MachineEvent, Point,
-    ToolMachine,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, Edge, EdgeDragState,
+    MachineEvent, Point, ToolMachine,
 };
-use crate::editor::Tool;
+use crate::editor::{Snap, Tool};
 use crate::select_modify::GestureOrigin;
 use std::collections::HashSet;
+use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
+use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::tracks::{AUDIO_ON_MIDI, MIDI_ON_AUDIO, row_refusal};
 
 impl DocumentModel {
@@ -224,6 +226,171 @@ impl DocumentModel {
                 self.set_status(None);
             }
             None => {}
+        }
+    }
+}
+
+// MARK: Edge trims (slice midi-regions Task 10)
+
+/// A trim's undo step, as the core names both region trims.
+pub const TRIM_REGION: &str = "Trim Region";
+
+impl DocumentModel {
+    /// Runs the edge-drag part of `events` (a begin on a region's edge,
+    /// moves, the end, a cancel); `drag` is the canvas's trim in progress.
+    /// Each move re-sends the full trim inside one gesture; the release
+    /// closes it as one undo step.
+    pub fn edge_drag_events(
+        &mut self,
+        drag: &mut Option<EdgeDragState>,
+        events: &[MachineEvent<ArrangementHit>],
+        frame: &ArrangementFrame,
+    ) {
+        for e in events {
+            match e {
+                MachineEvent::Begin {
+                    hit: ArrangementHit::Edge { lane, index, edge },
+                    from,
+                    ..
+                } => {
+                    *drag = self
+                        .begin_edge_drag(*lane, *index, *edge, *from)
+                        .map(|d| d.anchored(&frame.axis));
+                }
+                MachineEvent::Move { to, .. } => {
+                    let Some(d) = drag.as_ref() else {
+                        continue;
+                    };
+                    if self.edge_goes_on(d) {
+                        let target = self.edge_target(d, frame.axis.tick_at(to.x));
+                        self.update_gesture(target);
+                    } else {
+                        self.cancel_edge_drag(drag);
+                    }
+                }
+                MachineEvent::End { to, .. } => {
+                    let Some(d) = drag.take() else {
+                        continue;
+                    };
+                    if self.edge_goes_on(&d) {
+                        let target = self.edge_target(&d, frame.axis.tick_at(to.x));
+                        self.end_gesture(target);
+                    } else if self.owns_edge_gesture(&d) {
+                        self.cancel_gesture();
+                    }
+                }
+                MachineEvent::Cancel => {
+                    self.cancel_edge_drag(drag);
+                }
+                MachineEvent::Begin { .. } | MachineEvent::Click { .. } => {}
+            }
+        }
+    }
+
+    /// Opens the trim of edge `edge` of block `index` (a MIDI or audio
+    /// region) of track `lane`, pressed at `from`: only with the Arrow.
+    /// The gesture is "Trim Region". `None` when nothing opened.
+    pub fn begin_edge_drag(
+        &mut self,
+        lane: u64,
+        index: usize,
+        edge: Edge,
+        from: Point,
+    ) -> Option<EdgeDragState> {
+        if self.tool() != Tool::Arrow {
+            return None;
+        }
+        let seq = self.selected_seq()?;
+        let block = self.blocks(lane).get(index)?.clone();
+        if !matches!(block.kind, BlockKind::MidiRegion | BlockKind::AudioRegion) {
+            return None;
+        }
+        let region = block.region?;
+        let row = self
+            .shown_lane_events(lane)
+            .iter()
+            .find(|r| r.id == region)?
+            .clone();
+        let media_frames = match row.media {
+            Some(m) if block.kind == BlockKind::AudioRegion => self
+                .media_rows()
+                .into_iter()
+                .find(|r| r.id == m)
+                .map_or(row.source_offset.saturating_add(row.frames), |r| r.frames),
+            _ => 0,
+        };
+        let d = EdgeDragState {
+            source: LaneRef { seq, lane },
+            row,
+            kind: block.kind,
+            edge,
+            from,
+            grab: 0,
+            media_frames,
+            serial: None,
+        };
+        self.begin_gesture_from(TRIM_REGION, vec![(seq, lane)], GestureOrigin::Other)
+            .then(|| EdgeDragState {
+                serial: self.gesture_serial(),
+                ..d
+            })
+    }
+
+    /// Escape: drops the trim in progress with its gesture (nothing is
+    /// sent). Whether there was one.
+    pub fn cancel_edge_drag(&mut self, drag: &mut Option<EdgeDragState>) -> bool {
+        let Some(d) = drag.take() else {
+            return false;
+        };
+        if self.owns_edge_gesture(&d) {
+            self.cancel_gesture();
+        }
+        true
+    }
+
+    /// The window `[start, end)` the trim `d` shows with the pointer at
+    /// body x `x` of `frame`: the canvas's live preview.
+    pub fn edge_preview(&self, d: &EdgeDragState, frame: &ArrangementFrame, x: f32) -> (i64, i64) {
+        let (snap, meter) = self.edge_grid(d);
+        d.window(frame.axis.tick_at(x), &snap, &meter)
+    }
+
+    fn owns_edge_gesture(&self, d: &EdgeDragState) -> bool {
+        d.serial.is_some() && self.gesture_serial() == d.serial
+    }
+
+    fn edge_goes_on(&self, d: &EdgeDragState) -> bool {
+        self.owns_edge_gesture(d) && self.selected_seq() == Some(d.source.seq)
+    }
+
+    /// The layout's snap and the sequence's meter.
+    fn edge_grid(&self, d: &EdgeDragState) -> (Snap, Vec<MeterEntryRow>) {
+        let meter = self
+            .sequence_info(d.source.seq)
+            .map(|i| i.meter.clone())
+            .unwrap_or_default();
+        (self.layout().snap, meter)
+    }
+
+    /// The trim's full target with the pointer at `to_tick`: an audio
+    /// region's frames at its media's rate, through the sequence's tempo
+    /// map, snapped to zero crossings as the audio editor's trim is.
+    fn edge_target(&self, d: &EdgeDragState, to_tick: i64) -> Option<EditCommand> {
+        let (snap, meter) = self.edge_grid(d);
+        let tempo = self.lane_tempo(d.source.seq);
+        let media = d.row.media.filter(|_| d.kind == BlockKind::AudioRegion);
+        let rate = media.map_or(0, |m| {
+            self.media_rows()
+                .into_iter()
+                .find(|r| r.id == m)
+                .map_or(0, |r| r.sample_rate)
+        });
+        match media {
+            Some(m) => {
+                let zero = self.audio_snapper(m);
+                d.command_snapped(to_tick, &snap, &meter, &tempo, rate, &zero)
+            }
+            None => d.command(to_tick, &snap, &meter, &tempo, rate),
         }
     }
 }

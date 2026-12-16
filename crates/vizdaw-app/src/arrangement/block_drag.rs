@@ -9,6 +9,7 @@ use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
 
 use super::lanes::DisplayRow;
+use super::region_edges::Edge;
 use super::{Geometry, Point, TimeAxis};
 use crate::automation_lane::LaneHit;
 use crate::editor::Snap;
@@ -22,6 +23,10 @@ pub enum ArrangementHit {
     Handle(Box<RegionHandleHit>),
     /// Block `index` of track `lane`'s blocks.
     Block { lane: u64, index: usize },
+    /// The edge zone of block `index` (a MIDI or audio region) of track
+    /// `lane`: only [`DocumentModel::arrange_hit`](crate::DocumentModel::arrange_hit)
+    /// returns it, never [`hit_test`].
+    Edge { lane: u64, index: usize, edge: Edge },
     /// No block: the track of the row (none below the last), and the tick.
     Empty { lane: Option<u64>, tick: i64 },
     /// Display row `row`, automation lane `slot` of track `lane`, and what
@@ -34,6 +39,19 @@ pub enum ArrangementHit {
     },
     /// The tempo lane under the ruler, and what the pointer touches on it.
     Tempo { hit: LaneHit },
+}
+
+impl ArrangementHit {
+    /// The block under the hit, on its body or its edge: a click on an
+    /// edge selects, erases and opens as one on the body does.
+    pub fn block(&self) -> Option<(u64, usize)> {
+        match *self {
+            ArrangementHit::Block { lane, index } | ArrangementHit::Edge { lane, index, .. } => {
+                Some((lane, index))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What `point` (body coordinates) lands on; among overlapping blocks the

@@ -13,6 +13,7 @@ use vizdaw_ffi::selection::TickRange;
 
 mod block_drag;
 mod lanes;
+mod region_edges;
 mod tool_machine;
 
 pub use block_drag::{
@@ -23,6 +24,7 @@ pub use lanes::{
     DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup, TempoDrag,
     TempoDragKind, display_rows, tempo_range,
 };
+pub use region_edges::{ArrangeCursor, CORNER_BAND, EDGE_PX, Edge, EdgeDragState, edge_at};
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 
 /// Ticks per quarter note.

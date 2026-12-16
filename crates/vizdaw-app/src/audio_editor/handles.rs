@@ -32,7 +32,7 @@ pub const SIZE: f32 = 7.;
 /// The gain band's height along the top edge (`E/RegionEditing.swift:35`).
 pub const BAND: f32 = 4.;
 /// What a press reaches beyond a handle's rect (`E/RegionEditing.swift:86`).
-const SLACK: f32 = 2.;
+pub(crate) const SLACK: f32 = 2.;
 /// Narrower regions show no handles (`E/RegionEditing.swift:38`).
 pub const MIN_WIDTH: f32 = 24.;
 /// `E/RegionEditing.swift:39`.

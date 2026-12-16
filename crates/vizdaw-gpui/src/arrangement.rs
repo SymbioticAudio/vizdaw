@@ -39,20 +39,20 @@ use std::time::{Duration, Instant};
 use core_model::tempo::TempoMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign,
-    TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
+    ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task,
+    TextAlign, TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
-    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, DisplayRow,
-    Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace, LoopGrab, MachineEvent,
-    MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection, TEMPO_LANE_HEIGHT,
-    TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
-    grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
+    self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
+    DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
+    LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
+    TEMPO_LANE_HEIGHT, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
+    bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
@@ -337,6 +337,12 @@ pub struct Arrangement {
     block_drag: Option<BlockDragState>,
     /// The region handle drag in progress.
     handle_drag: Option<HandleDrag>,
+    /// The region edge trim in progress (slice midi-regions Task 10).
+    edge_drag: Option<EdgeDragState>,
+    /// The trim's live preview: the moved edge's display row and tick.
+    trim_line: Option<(usize, i64)>,
+    /// The pointer's shape over the body.
+    cursor: ArrangeCursor,
     /// The serial of the last gesture this canvas opened: its final edit
     /// may still wait on Busy once the drag is over.
     own_gesture: Option<u64>,
@@ -481,6 +487,9 @@ impl Arrangement {
             machine: ToolMachine::new(),
             block_drag: None,
             handle_drag: None,
+            edge_drag: None,
+            trim_line: None,
+            cursor: ArrangeCursor::Default,
             own_gesture: None,
             pointer: None,
             block_menu: None,
@@ -493,6 +502,16 @@ impl Arrangement {
             light_open: false,
             drew_light: Rc::default(),
         }
+    }
+
+    /// The pointer's shape over the body now.
+    pub fn cursor(&self) -> ArrangeCursor {
+        self.cursor
+    }
+
+    /// The trim's live preview: the moved edge's display row and tick.
+    pub fn trim_line(&self) -> Option<(usize, i64)> {
+        self.trim_line
     }
 
     /// A handle drag's readout and where it shows (body points).
@@ -768,6 +787,7 @@ impl Arrangement {
             range: self.preview().or(state.selection),
             // A brace being dragged is in the accent.
             brace: self.brace_preview().map(|r| (r, true)).or(state.brace),
+            trim: self.trim_line,
         };
         let readout = self.readout();
         let layout = self.layout.clone();
@@ -871,6 +891,12 @@ impl Arrangement {
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| this.block_menu_press(e, cx)),
             )
+            .on_mouse_move(
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    this.arrangement_hover(e.position, cx)
+                }),
+            )
+            .cursor(cursor_style(self.cursor))
             // GPUI's drop listener carries no position: the mouse is where
             // the files were let go.
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -2088,6 +2114,9 @@ struct Scene {
     range: Option<TickRange>,
     /// The loop brace in the ruler's band, and whether it is bright.
     brace: Option<(TickRange, bool)>,
+    /// A region trim's live preview: the moved edge's display row and
+    /// tick.
+    trim: Option<(usize, i64)>,
 }
 
 /// One frame, laid out in canvas points (y = 0 is the ruler's top).
@@ -2109,6 +2138,8 @@ struct Prepared {
     tempo: Option<TempoDraw>,
     /// Outlines only: no fills, sketches, labels or regions.
     light: bool,
+    /// A region trim's edge line, over the blocks.
+    trim: Option<Rect>,
 }
 
 /// The tempo lane laid out for painting, in canvas points: drawn as an
@@ -2478,6 +2509,14 @@ impl Scene {
             let x = axis.x(r.start);
             (x, (axis.x(r.end) - x).max(2.), bright)
         });
+        // A trim in progress: a line where the moved edge lands, as tall
+        // as its row's boxes.
+        let trim = self.trim.map(|(row, tick)| Rect {
+            x: axis.x(tick),
+            y: RULER_HEIGHT + self.geometry.row_top(row) + Geometry::BLOCK_INSET,
+            width: 1.,
+            height: (self.geometry.lane_height - 2. * Geometry::BLOCK_INSET).max(1.),
+        });
         Prepared {
             time,
             separators,
@@ -2489,6 +2528,7 @@ impl Scene {
             band,
             tempo,
             light,
+            trim,
         }
     }
 
@@ -2891,6 +2931,12 @@ impl Prepared {
             }
             for t in &self.takes {
                 paint_take(t, o, window);
+            }
+            if let Some(t) = &self.trim {
+                window.paint_quad(fill(
+                    rect(t.x, t.y, t.width, t.height),
+                    rgb(colors::selection()),
+                ));
             }
             if let Some(t) = &self.tempo {
                 paint_tempo(t, &self.time, o, window);
@@ -3374,24 +3420,39 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
         let mut handle = self.arrangement.handle_drag.take();
+        let mut edge = self.arrangement.edge_drag.take();
         let mut grab = self.arrangement.lane_grab.take();
-        let idle = drag.is_none() && handle.is_none();
-        let opened = self.with_model(cx, |d| {
-            d.handle_drag_events(&mut handle, &events, |h| match h {
-                ArrangementHit::Handle(h) => Some(h),
-                _ => None,
-            });
-            d.block_drag_events(&mut drag, &events, &frame);
-            lane_drag_events(d, &mut grab, &events, &frame);
-            (idle && (drag.is_some() || handle.is_some()))
-                .then(|| d.gesture_serial())
-                .flatten()
+        let idle = drag.is_none() && handle.is_none() && edge.is_none();
+        // The pointer the trim's preview follows: the last move's.
+        let to = events.iter().rev().find_map(|e| match e {
+            MachineEvent::Move { to, .. } | MachineEvent::End { to, .. } => Some(*to),
+            _ => None,
         });
+        let (opened, line) = self
+            .with_model(cx, |d| {
+                d.handle_drag_events(&mut handle, &events, |h| match h {
+                    ArrangementHit::Handle(h) => Some(h),
+                    _ => None,
+                });
+                d.edge_drag_events(&mut edge, &events, &frame);
+                d.block_drag_events(&mut drag, &events, &frame);
+                lane_drag_events(d, &mut grab, &events, &frame);
+                let opened = (idle && (drag.is_some() || handle.is_some() || edge.is_some()))
+                    .then(|| d.gesture_serial())
+                    .flatten();
+                (opened, edge.as_ref().map(|e| trim_line(d, e, &frame, to)))
+            })
+            .unzip();
         let a = &mut self.arrangement;
         a.block_drag = drag;
         a.handle_drag = handle;
+        a.edge_drag = edge;
+        a.trim_line = line.flatten().flatten();
         a.lane_grab = grab;
         a.own_gesture = opened.flatten().or(a.own_gesture);
+        if let Some(e) = &a.edge_drag {
+            a.cursor = ArrangeCursor::Trim(e.edge);
+        }
         for e in events {
             if let MachineEvent::Click {
                 hit,
@@ -3423,7 +3484,9 @@ impl DocumentWindow {
             if tool == Tool::Pencil
                 && let Some(seq) = d.selected_seq()
                 && let Some(lane) = match &hit {
-                    ArrangementHit::Block { lane, .. } => Some(*lane),
+                    ArrangementHit::Block { lane, .. } | ArrangementHit::Edge { lane, .. } => {
+                        Some(*lane)
+                    }
                     ArrangementHit::Empty { lane, .. } => *lane,
                     ArrangementHit::Handle(_)
                     | ArrangementHit::Lane { .. }
@@ -3434,7 +3497,9 @@ impl DocumentWindow {
                 return;
             }
             match hit {
-                ArrangementHit::Block { lane, index } => {
+                // A click on a region's edge is one on its box.
+                ArrangementHit::Block { lane, index }
+                | ArrangementHit::Edge { lane, index, .. } => {
                     let Some(block) = d.blocks(lane).get(index).cloned() else {
                         return;
                     };
@@ -3478,6 +3543,31 @@ impl DocumentWindow {
                 }
             }
         });
+    }
+
+    /// The pointer over the canvas with no press: a trim cursor over a
+    /// region's edge zone with the Arrow (slice midi-regions Task 10).
+    fn arrangement_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.arrangement.pressing() {
+            return;
+        }
+        let at = self.arrangement.body_point(at);
+        let cursor = if at.y < 0. {
+            Some(ArrangeCursor::Default)
+        } else {
+            let s = self.app().read(cx);
+            s.store.document(self.doc()).map(|d| {
+                self.arrangement.set_top_band(d.arrange_top_band());
+                let frame = self.arrangement.frame();
+                d.arrange_cursor(&frame, at, d.tool(), &d.layout().snap)
+            })
+        };
+        if let Some(c) = cursor
+            && c != self.arrangement.cursor
+        {
+            self.arrangement.cursor = c;
+            cx.notify();
+        }
     }
 
     /// The pointer moved to window point `at` during a press below the
@@ -3538,8 +3628,12 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut machine = std::mem::take(&mut self.arrangement.machine);
         let mut drag = self.arrangement.block_drag.take();
+        let mut edge = self.arrangement.edge_drag.take();
+        self.arrangement.trim_line = None;
         let grabbed = self.arrangement.lane_grab.take().is_some();
         self.with_model(cx, |d| {
+            // A trim goes with its gesture: nothing is sent.
+            d.cancel_edge_drag(&mut edge);
             d.cancel_block_drag(&mut machine, &mut drag, own, &frame);
             if grabbed {
                 d.lane_cancel();
@@ -3647,7 +3741,7 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
-        let Some(ArrangementHit::Block { lane, index }) = hit else {
+        let Some((lane, index)) = hit.as_ref().and_then(ArrangementHit::block) else {
             cx.notify();
             return;
         };
@@ -3974,6 +4068,7 @@ impl DocumentWindow {
                 geometry: a.geometry(),
                 range: None,
                 brace: None,
+                trim: None,
             };
             scene.wants(&state, bounds)
         };
@@ -4106,4 +4201,38 @@ fn open_block_detail(d: &mut DocumentModel, lane: u64, block: &BlockRow, kind: D
         end: block.end,
     };
     d.open_detail(target, Some(kind));
+}
+
+/// Where trim `e` puts its moved edge with the pointer at `to`: the
+/// track's display row and the tick (`None` with no pointer, or with its
+/// track out of the rows).
+fn trim_line(
+    d: &DocumentModel,
+    e: &EdgeDragState,
+    frame: &ArrangementFrame,
+    to: Option<model::Point>,
+) -> Option<(usize, i64)> {
+    let to = to?;
+    let row = d.arrange_rows().iter().position(|r| {
+        *r == DisplayRow::Track {
+            lane: e.source.lane,
+        }
+    })?;
+    let (start, end) = d.edge_preview(e, frame, to.x);
+    Some((
+        row,
+        match e.edge {
+            model::Edge::Left => start,
+            model::Edge::Right => end,
+        },
+    ))
+}
+
+/// The arrangement's pointer shapes as GPUI's: a trim is the left-right
+/// resize.
+fn cursor_style(c: ArrangeCursor) -> CursorStyle {
+    match c {
+        ArrangeCursor::Trim(_) => CursorStyle::ResizeLeftRight,
+        ArrangeCursor::Default | ArrangeCursor::SplitAt(_) => CursorStyle::Arrow,
+    }
 }

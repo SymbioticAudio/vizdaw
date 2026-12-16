@@ -18,7 +18,9 @@ use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
 
-use super::{ArrangementFrame, ArrangementHit, Modifiers, Point, hit_test_rows};
+use super::{
+    ArrangeCursor, ArrangementFrame, ArrangementHit, Edge, Modifiers, Point, edge_at, hit_test_rows,
+};
 use crate::automation_lane::{
     LaneHit, LanePoint, LaneView, ShapeMenu, add_point, automation_points, bend_from_drag,
     can_curve, hit, set_shape_command, shape_menu, shift_segment, tempo_map_of,
@@ -665,7 +667,7 @@ impl DocumentModel {
         }
         let rows = self.arrange_rows();
         let seq = self.selected_seq().unwrap_or(0);
-        hit_test_rows(
+        let found = hit_test_rows(
             &frame.geometry,
             &frame.axis,
             &rows,
@@ -676,11 +678,55 @@ impl DocumentModel {
                 hit(&points, &view, &self.lane_tempo(seq), (at.x, at.y))
             },
             at,
+        );
+        // A region's edge zone (slice midi-regions Task 10), after the
+        // handles the canvas looks for first.
+        if let ArrangementHit::Block { lane, index } = found
+            && let Some(edge) = self.block_edge(frame, lane, index, at)
+        {
+            return ArrangementHit::Edge { lane, index, edge };
+        }
+        found
+    }
+
+    /// The edge zone of block `index` of track `lane` under `at`.
+    fn block_edge(
+        &self,
+        frame: &ArrangementFrame,
+        lane: u64,
+        index: usize,
+        at: Point,
+    ) -> Option<Edge> {
+        let g = &frame.geometry;
+        let row = g.row_at(at.y, self.arrange_rows().len())?;
+        let blocks = self.blocks(lane);
+        edge_at(
+            blocks.get(index)?,
+            &frame.axis,
+            g.row_top(row),
+            g.lane_height,
+            at,
         )
     }
 
+    /// The pointer's shape at body point `at` with `tool` (slice
+    /// midi-regions Task 10): a trim over a region's edge zone with the
+    /// Arrow. `snap` places the Split tool's cut (Task 11).
+    pub fn arrange_cursor(
+        &self,
+        frame: &ArrangementFrame,
+        at: Point,
+        tool: Tool,
+        _snap: &Snap,
+    ) -> ArrangeCursor {
+        match (tool, self.arrange_hit(frame, at)) {
+            (Tool::Arrow, ArrangementHit::Edge { edge, .. }) => ArrangeCursor::Trim(edge),
+            _ => ArrangeCursor::Default,
+        }
+    }
+
     /// Sequence `seq`'s tempo map (the default one when it is unknown).
-    fn lane_tempo(&self, seq: u64) -> core_model::tempo::TempoMap {
+    pub(crate) fn lane_tempo(&self, seq: u64) -> core_model::tempo::TempoMap {
         self.sequence_info(seq)
             .map(|i| tempo_map_of(&i.tempo))
             .unwrap_or_default()

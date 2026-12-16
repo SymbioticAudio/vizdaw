@@ -3731,3 +3731,94 @@ fn the_block_rule_shows_while_something_is_loose(cx: &mut TestAppContext) {
     let mut s = setup(cx, editor_fake());
     assert!(shows_block_rule(&mut s), "Chords' note 1 is loose");
 }
+
+// Slice midi-regions Task 10: trimming region edges.
+
+/// On region 5's right edge (x 160), below the corner band.
+const VERSE_RIGHT: (f32, f32) = (158., RULER + 48. + 24.);
+
+impl Setup {
+    fn arrange_cursor(&mut self) -> vizdaw_app::arrangement::ArrangeCursor {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().cursor())
+            .unwrap()
+    }
+
+    fn hover(&mut self, at: (f32, f32)) {
+        let at = self.pt(at);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_pointer_shows_a_trim_over_a_region_edge(cx: &mut TestAppContext) {
+    use vizdaw_app::arrangement::{ArrangeCursor, Edge};
+    let mut s = setup(cx, with_midi_region());
+    s.hover(VERSE_RIGHT);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Trim(Edge::Right));
+    s.hover((2., VERSE_RIGHT.1));
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Trim(Edge::Left));
+    s.hover(ON_CHORDS);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+    // Only the Arrow trims.
+    s.model_mut(|d| d.set_tool(Tool::Pencil));
+    s.hover(VERSE_RIGHT);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+}
+
+#[gpui::test]
+fn dragging_a_region_edge_trims_it_in_one_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.fake.clear_calls();
+    // A quarter (40 points) left: the region ends after three quarters.
+    s.press_and_move(VERSE_RIGHT, (118., VERSE_RIGHT.1), Modifiers::none());
+    let line = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().trim_line())
+        .unwrap();
+    assert_eq!(line, Some((1, 3 * BAR / 4)), "the live preview");
+    s.release_with((118., VERSE_RIGHT.1), Modifiers::none());
+    assert_eq!(
+        s.drag_calls(),
+        ["begin_edit(Trim Region)", "edit_gesture", "end_edit"]
+    );
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Region {
+            edit: vizdaw_ffi::edit::RegionEdit::Trim {
+                region: 5,
+                start: 0,
+                length: 3 * BAR / 4,
+            },
+        })
+    );
+    assert_eq!(s.undo_label().as_deref(), Some("Trim Region"));
+    let line = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().trim_line())
+        .unwrap();
+    assert_eq!(line, None);
+}
+
+#[gpui::test]
+fn escape_cancels_a_trim(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.fake.clear_calls();
+    s.press_and_move(VERSE_RIGHT, (118., VERSE_RIGHT.1), Modifiers::none());
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    s.release_with((118., VERSE_RIGHT.1), Modifiers::none());
+    assert_eq!(
+        s.drag_calls(),
+        ["begin_edit(Trim Region)", "edit_gesture", "abort_edit"]
+    );
+    assert_eq!(s.undo_label(), None);
+}
+
+#[gpui::test]
+fn a_click_on_a_region_edge_selects_the_region(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.click_with(VERSE_RIGHT, Modifiers::none());
+    assert_eq!(s.selection().events, [5]);
+}
