@@ -88,6 +88,7 @@ static REGISTRY: &[&UnitDescriptor] = &[
     &units::channel_eq::DESCRIPTOR,
     &units::compressor::DESCRIPTOR,
     &units::delay::DESCRIPTOR,
+    &units::gate::DESCRIPTOR,
     &units::limiter::DESCRIPTOR,
     &units::modulation::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,
