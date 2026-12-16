@@ -188,29 +188,18 @@ pub struct UnavailableCommand {
     pub id: SharedString,
 }
 
-/// A Mixer menu item (Swift `AppCommands.mixerMenu`): it calls the
-/// mixer model on the selected strips, as Swift's does, not the command
-/// path (a key's `mixer.new_group` or `mixer.new_vca`).
+/// A selection operation on the mixer's selected strips: a pick of the
+/// channel name menu's group and VCA items or of the VCA picker. It runs
+/// `op.command()` through the one implementation
+/// ([`vizdaw_app::mixer::selection::run_op`]) that the keys and the
+/// mixer bar's Add VCA run too.
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = vizdaw, no_json)]
 pub struct MixerMenuItem {
     pub op: MixerOp,
 }
 
-/// What a Mixer menu item does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MixerOp {
-    /// A group of the selected strips.
-    Group,
-    /// Deletes the group every selected strip is in.
-    Ungroup,
-    /// A VCA of the selected strips.
-    NewVca,
-    /// Assigns the selected strips `vca` lacks to it.
-    Assign { vca: u64 },
-    /// Takes `vca`'s members among the selected strips out of it.
-    Unassign { vca: u64 },
-}
+pub use vizdaw_app::mixer::selection::MixerOp;
 
 /// The key context of a document window's root.
 pub const WINDOW_CONTEXT: &str = "DocumentWindow";
@@ -1027,27 +1016,10 @@ fn mixer_items(front: Option<&DocumentModel>) -> Vec<ItemSpec> {
     ]
 }
 
-/// Runs Mixer menu item `op` on `doc`'s mixer and its selected strips.
+/// Runs selection operation `op` on `doc`'s mixer and its selected strips
+/// ([`vizdaw_app::mixer::selection::run_op`]).
 pub fn run_mixer_item(op: MixerOp, doc: &mut DocumentModel) {
-    doc.with_mixer(|m, d| match op {
-        MixerOp::Group => m.group_selection(d),
-        MixerOp::Ungroup => m.ungroup_selection(d),
-        MixerOp::NewVca => m.new_vca_from_selection(d, true),
-        MixerOp::Assign { vca } | MixerOp::Unassign { vca } => {
-            let Some(v) = m.vca(vca).cloned() else { return };
-            let strips = m.selected_members(d);
-            let on = matches!(op, MixerOp::Assign { .. });
-            let which: Vec<u64> = if on {
-                m.assignable(&strips, &v)
-            } else {
-                strips
-                    .into_iter()
-                    .filter(|s| v.members.contains(s))
-                    .collect()
-            };
-            m.assign(d, &which, vca, on);
-        }
-    });
+    vizdaw_app::mixer::selection::run_op(op, doc);
 }
 
 /// The Transport menu: every transport command with a menu item, in

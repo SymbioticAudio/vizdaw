@@ -4409,3 +4409,31 @@ fn slot_modifiers_text_reads_back_into_the_parser() {
         assert_eq!(slot_modifiers(&slot_modifiers_text(bits)), Ok(bits));
     }
 }
+
+/// Mixer channel menu slice, design point 5: the selection's group and
+/// VCA commands are registered, keyless by default (bindable in Settings
+/// › Keys), in the Mixer group, each with help that `commands.list`
+/// gives; a command without help gives none.
+#[test]
+fn the_mixer_selection_commands_have_help() {
+    for id in registry::MIXER_SELECTION_COMMANDS {
+        let c = registry::find(id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(c.menu, "Mixer", "{id}");
+        assert_eq!(c.shortcut, None, "{id}");
+        assert!(!c.help.is_empty(), "{id} has help");
+        assert_eq!(registry::command_json(c)["help"], json!(c.help), "{id}");
+    }
+    assert_eq!(
+        registry::MIXER_SELECTION_COMMANDS,
+        [
+            "mixer.new_group",
+            "mixer.delete_group",
+            "mixer.new_vca",
+            "mixer.assign_vca",
+            "mixer.unassign_vca",
+        ]
+    );
+    let plain = registry::find("mixer.rename_vca").unwrap();
+    assert!(plain.help.is_empty());
+    assert!(registry::command_json(plain).get("help").is_none());
+}

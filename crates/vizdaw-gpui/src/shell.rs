@@ -887,6 +887,12 @@ impl DocumentWindow {
             self.after_transport(window, cx);
         }
         match (result, lane) {
+            // A key's Assign to VCA or Remove from VCA: the VCA picker at
+            // the channel (mixer channel menu slice, design point 5).
+            (Some(Err(e)), _) if Self::vca_picker(&e).is_some() => {
+                let remove = Self::vca_picker(&e) == Some(true);
+                self.open_vca_picker(remove, cx);
+            }
             // The Mixer window shows no track headers.
             (Some(Err(e)), Some(Some(lane)))
                 if e.dialog.as_deref() == Some("Rename Track")
@@ -928,6 +934,45 @@ impl DocumentWindow {
                 }
             }
             _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Which VCA picker refusal `e` asks for: `Some(true)` Remove from
+    /// VCA's, `Some(false)` Assign to VCA's.
+    fn vca_picker(e: &core_control::ControlError) -> Option<bool> {
+        use vizdaw_app::mixer::selection::{ASSIGN_PICKER, REMOVE_PICKER};
+        match e.dialog.as_deref() {
+            Some(ASSIGN_PICKER) => Some(false),
+            Some(REMOVE_PICKER) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The VCA picker under the first selected strip's name in this
+    /// window's mixer (the Mixer window's, else the Mix view's, else the
+    /// bottom pane's); with none shown, or nothing to pick, the status
+    /// line says why.
+    fn open_vca_picker(&mut self, remove: bool, cx: &mut Context<Self>) {
+        use vizdaw_app::mixer::selection::{NO_MIXER_SHOWN, NO_VCA_HOLDS};
+        let views: Vec<Entity<MixerView>> = [
+            MixerPlacement::Window,
+            MixerPlacement::View,
+            MixerPlacement::Pane,
+        ]
+        .into_iter()
+        .filter_map(|p| self.mixer_view(p))
+        .collect();
+        let opened = views
+            .iter()
+            .any(|v| v.update(cx, |v, cx| v.open_vca_picker(remove, cx)));
+        if !opened {
+            let status = if views.is_empty() {
+                NO_MIXER_SHOWN
+            } else {
+                NO_VCA_HOLDS
+            };
+            self.with_model(cx, |d| d.set_status(Some(status.to_owned())));
         }
         cx.notify();
     }

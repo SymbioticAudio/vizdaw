@@ -2028,3 +2028,91 @@ fn a_press_and_a_scroll_in_one_frame_settle_once(cx: &mut TestAppContext) {
     }
     assert_eq!(s.fake.surface_mixers().len(), n + 1);
 }
+
+// ---------------------------------------------------------------------
+// Mixer channel menu slice, design point 5: the selection's group and
+// VCA commands run from keys bound in Settings › Keys.
+
+/// Binds `chord` (as Settings › Keys spells it) to command `id`.
+fn bind(s: &mut Setup, id: &str, chord: &str) {
+    s.cx.update(|_, cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            a.keys.record(id, chord, &mut prefs);
+            a.prefs = prefs;
+        });
+        vizdaw_gpui::menus::rebind(cx);
+    });
+    s.cx.run_until_parked();
+}
+
+fn status(s: &mut Setup) -> Option<String> {
+    s.model(|d| d.status().map(str::to_owned))
+}
+
+#[gpui::test]
+fn a_key_bound_to_group_groups_the_selection(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.new_group", "F9");
+    s.click("text", "Audio 1");
+    let at = s.element("text", "Audio 2").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_group");
+    assert!(args.contains("\"5,6\""), "{args}");
+}
+
+#[gpui::test]
+fn a_key_bound_to_assign_to_vca_opens_the_picker_at_the_channel(cx: &mut TestAppContext) {
+    use vizdaw_app::mixer::selection::NO_VCA_HOLDS;
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.assign_vca", "F9");
+    bind(&mut s, "mixer.unassign_vca", "F10");
+    s.click("text", "Audio 1");
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    assert_eq!(s.titles(), ["VCA 1", "New VCA"]);
+    // It hangs under the selected strip's name.
+    let name = s.element("text", "Audio 1").bounds;
+    let item = s.element("menuitem", "VCA 1").bounds;
+    assert!(
+        item.origin.x >= name.origin.x - px(40.) && item.origin.x <= name.right(),
+        "{item:?} under {name:?}"
+    );
+    assert!(item.origin.y >= name.origin.y, "{item:?} under {name:?}");
+    assert!(s.mixer_calls().is_empty(), "the key alone sends nothing");
+    s.click("menuitem", "VCA 1");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.assign_vca");
+    assert!(args.contains("\"5\""), "{args}");
+    assert!(s.titles().is_empty(), "a pick closes the picker");
+    // Audio 1 is in no VCA: Remove from VCA has nothing to pick.
+    s.cx.simulate_keystrokes("f10");
+    s.cx.run_until_parked();
+    assert!(s.titles().is_empty());
+    assert_eq!(status(&mut s).as_deref(), Some(NO_VCA_HOLDS));
+    // Audio 2 is in VCA 1.
+    s.click("text", "Audio 2");
+    s.cx.simulate_keystrokes("f10");
+    s.cx.run_until_parked();
+    assert_eq!(s.titles(), ["VCA 1"]);
+    s.click("menuitem", "VCA 1");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.unassign_vca");
+    assert!(args.contains("\"6\""), "{args}");
+}
+
+#[gpui::test]
+fn a_vca_key_with_no_mixer_shown_says_so(cx: &mut TestAppContext) {
+    use vizdaw_app::mixer::selection::NO_MIXER_SHOWN;
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.assign_vca", "F9");
+    s.click("text", "Audio 1");
+    s.run_menu("ui.view_arrange");
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    assert_eq!(status(&mut s).as_deref(), Some(NO_MIXER_SHOWN));
+    assert!(s.mixer_calls().is_empty());
+}

@@ -103,6 +103,7 @@ use crate::frame_stats;
 use crate::icons;
 use crate::input_picker;
 use crate::legend::Typed;
+use crate::menus::{MixerMenuItem, MixerOp};
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
@@ -205,6 +206,12 @@ pub enum StripMenu {
     /// destination menu; the key is the strip's (`midi_fx_key`), and
     /// [`DestMenu`] says which track it was opened on.
     MidiDest,
+    /// A key's VCA picker under the first selected strip's name: Assign
+    /// to VCA's (each VCA, then New VCA) or, `remove`, Remove from VCA's
+    /// (the VCAs holding the selection).
+    VcaPicker {
+        remove: bool,
+    },
 }
 
 /// The left strip's destination menu as it opened (read once): the shown
@@ -875,6 +882,26 @@ impl MixerView {
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
+    }
+
+    /// A key's Assign to VCA (`remove` false) or Remove from VCA: the VCA
+    /// picker under the first selected strip's name. False (nothing
+    /// opened) with no selected strip here, or, for Remove, with no VCA
+    /// holding the selection.
+    pub fn open_vca_picker(&mut self, remove: bool, cx: &mut Context<Self>) -> bool {
+        let first = self
+            .mixer
+            .read(cx, |m, d| {
+                let strips = m.selected_members(d);
+                let first = *strips.first()?;
+                (!remove || !m.vcas_holding(&strips).is_empty()).then_some(first)
+            })
+            .flatten();
+        let Some(strip) = first else {
+            return false;
+        };
+        self.open_menu(strip, StripMenu::VcaPicker { remove }, cx);
+        true
     }
 
     /// The bar's open menu.
@@ -3075,6 +3102,15 @@ fn header(
         name_holder =
             name_holder.children(popup(view, "mixer-strip-menu", items, scope, window, cx));
     }
+    if let Some((strip, StripMenu::VcaPicker { remove })) = view.read(cx).menu
+        && strip == s.id
+    {
+        let items = mixer_entries(view, cx, |_, m, d| {
+            vca_entries(m, &m.selected_members(d), remove)
+        });
+        name_holder =
+            name_holder.children(popup(view, "mixer-vca-picker", items, scope, window, cx));
+    }
     let tag = s
         .group
         .as_ref()
@@ -4271,6 +4307,44 @@ fn strip_entries(
     ));
     out
 }
+
+/// A selection operation's menu item: a pick dispatches
+/// [`MixerMenuItem`], which runs `op` on the selected strips.
+fn op_entry(title: impl Into<String>, op: MixerOp) -> MenuEntry {
+    MenuEntry::item(title, move |window, cx| {
+        window.dispatch_action(Box::new(MixerMenuItem { op }), cx);
+    })
+}
+
+/// Assign to VCA's items for `strips` (each VCA, off when it holds them
+/// all; a divider; New VCA), or, `remove`, Remove from VCA's (each VCA
+/// holding any of them): the channel name menu's submenus and the key's
+/// VCA picker alike.
+pub(crate) fn vca_entries(m: &MixerModel, strips: &[u64], remove: bool) -> Vec<MenuEntry> {
+    if remove {
+        return m
+            .vcas_holding(strips)
+            .into_iter()
+            .map(|v| op_entry(v.name.clone(), MixerOp::Unassign { vca: v.id }))
+            .collect();
+    }
+    let mut out: Vec<MenuEntry> = m
+        .vcas()
+        .iter()
+        .map(|v| {
+            let enabled = !m.assignable(strips, v).is_empty();
+            op_entry(v.name.clone(), MixerOp::Assign { vca: v.id }).enabled(enabled)
+        })
+        .collect();
+    if !out.is_empty() {
+        out.push(MenuEntry::Separator);
+    }
+    out.push(op_entry(NEW_VCA, MixerOp::NewVca));
+    out
+}
+
+/// Assign to VCA ▸'s last item.
+pub const NEW_VCA: &str = "New VCA";
 
 /// Group, Assign to VCA ▸ and Remove from VCA ▸ of `strip`'s name menu
 /// (not master's), after a divider.

@@ -95,10 +95,6 @@ pub const STRIP_EDITS: &[&str] = &[
 /// strip: one `run_mixer` call, answered with the new track's name.
 pub const NEW_PLUGIN_INSTRUMENT: &str = "track.new_plugin_instrument";
 
-/// The commands a key (or a menu item) runs with the selected strips as
-/// `strips`: the channel never acts on the selection.
-pub const SELECTION_FILLED: &[&str] = &["mixer.new_group", "mixer.new_vca"];
-
 /// The Automation menu's mode commands.
 pub const MODE_COMMANDS: &[(&str, AutomationModeRow)] = &[
     ("automation.mode.off", AutomationModeRow::Off),
