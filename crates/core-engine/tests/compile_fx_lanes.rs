@@ -146,3 +146,26 @@ fn a_bypassed_only_chain_compiles_as_input() {
     assert!(s.fx_lanes.is_empty());
     assert_eq!(s.entries.len(), 8);
 }
+
+#[test]
+fn nested_notes_on_another_dest_stay_dry() {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let other = b.dest("Other", "builtin:synth", 1).unwrap();
+    let (inner, il) = b.sequence("Inner", "I", Some(other)).unwrap();
+    b.notes(inner, il, &[(0, 70, 0x8000, Q / 2)]).unwrap();
+    let il2 = b.lane(inner, "I2", Some(synth)).unwrap();
+    b.notes(inner, il2, &[(Q, 72, 0x8000, Q / 2)]).unwrap();
+    let (seq, a) = b.sequence("Bar", "A", Some(synth)).unwrap();
+    b.reference(seq, a, 0, inner, 1, 0).unwrap();
+    set_chain(&mut b, seq, a, transpose(false), FxActsOn::Playback);
+    let (s, _) = compile_all(&b.finish(), seq);
+    // The note on the other destination plays dry; the same-dest note
+    // goes to the chain.
+    assert_eq!(s.entries.len(), 2);
+    assert_eq!(s.fx_lanes[0].events.len(), 2);
+    assert!(matches!(
+        s.fx_lanes[0].events[0].1,
+        LiveMsg::NoteOn { pitch: 72, .. }
+    ));
+}
