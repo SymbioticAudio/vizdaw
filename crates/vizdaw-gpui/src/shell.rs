@@ -8,10 +8,10 @@
 //!
 //! A document's Mixer window (Swift `MixerWindow`, Window › Mixer) is a
 //! `DocumentWindow` too, of kind [`WindowKind::Mixer`]: titled "Mixer —
-//! <title>", it draws the menu bar (off macOS), its own
-//! transport bar without the document-only items (Main View, the pane
-//! toggles), and the mixer's Window placement. It has its own focus, bar
-//! fields, shuttle and keyboard token; it closes without asking, and it
+//! <title>", it draws the menu bar (off macOS) and the mixer's Window
+//! placement, and no transport bar (the document window, which cannot
+//! close, has one; the transport keys act in it). It has its own focus,
+//! shuttle and keyboard token; it closes without asking, and it
 //! closes itself when its document goes. Its transport is the document's
 //! (the document window polls it).
 //!
@@ -2568,36 +2568,27 @@ impl DocumentWindow {
         self.follow_dsp(shown.contains(&transport_bar::Piece::DspLoad), window, cx);
     }
 
-    /// The Mixer window: the menu bar (off macOS), the alert, its
-    /// transport bar without the document-only items, then the mixer's
-    /// Window placement.
+    /// The Mixer window: the menu bar (off macOS), the alert, then the
+    /// mixer's Window placement. It draws no transport bar (mixer channel
+    /// menu slice, design point 4): the document window, which cannot
+    /// close while its document is open, has one; the transport keys act
+    /// here as in the document window.
     fn render_mixer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let doc = self.doc;
-        let (title, bar, model, front, layout) = {
+        let (title, shows, model, front) = {
             let s = self.app.read(cx);
             let d = s.store.document(doc);
             (
                 d.map(crate::app_state::mixer_title).unwrap_or_default(),
-                d.and_then(|d| bar_state(s, doc, d, false)),
+                d.is_some(),
                 menus::menu_model(d, s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
-                s.transport_layout(),
             )
         };
-        let plan = Plan::for_window(
-            &layout,
-            f32::from(window.viewport_size().width),
-            false,
-            Self::bar_shows(bar.as_ref(), window),
-        );
-        let other_popover = bar.as_ref().is_some_and(|b| b.record_popover.is_some());
-        self.follow_bar_fields(bar.as_ref().map(|_| &plan), other_popover, window, cx);
-        if plan.folded().is_empty() {
-            self.more_open = false;
-        }
-        self.follow_bar_menus(bar.as_ref().map(|_| &plan), window, cx);
-        let popover = bar.as_ref().and_then(|b| b.record_popover.as_ref());
-        self.follow_record_popover(&plan, popover, window, cx);
+        // No bar: no bar fields, menus or DSP poll of its own.
+        self.follow_bar_fields(None, false, window, cx);
+        self.more_open = false;
+        self.follow_bar_menus(None, window, cx);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -2609,30 +2600,12 @@ impl DocumentWindow {
         if let Some(b) = &mut self.menu_bar {
             b.set_model(model);
         }
-        let shows = bar.is_some();
         let mixer = self.place_mixer(MixerPlacement::Window, shows, window, cx);
         let mut root = RegistryScope::root(&self.registry);
         let menu_bar = self
             .menu_bar
             .as_ref()
             .map(|b| b.render(&mut root.container(), window, cx));
-        let bar = bar.map(|bar| {
-            transport_bar::render(
-                &bar,
-                &plan,
-                transport_bar::BarParts {
-                    fields: &self.transport_fields,
-                    popover: &self.record_popover,
-                    more_open: self.more_open,
-                    click_menu: self.click_menu.as_deref(),
-                    more_click: self.more_click.as_deref(),
-                },
-                &mut root.container(),
-                window,
-                cx,
-            )
-            .into_any_element()
-        });
         let content = mixer.map(|view| {
             let mut scope = root.container();
             let content = mixer_view::render(&view, &mut scope, window, cx);
@@ -2641,8 +2614,6 @@ impl DocumentWindow {
         let content = self
             .root(cx)
             .children(menu_bar)
-            .children(bar)
-            .child(div().h(px(1.)).flex_none().bg(colors::border()))
             .child(
                 div()
                     .flex()

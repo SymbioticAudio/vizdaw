@@ -339,39 +339,22 @@ fn folded_record_options_opens_the_popover_from_more(cx: &mut TestAppContext) {
     assert!(!s.open());
 }
 
-/// The Mixer window's bar has its own chevron: opening there closes the
-/// document window's popover and drops its drafts.
+/// The Mixer window draws no transport bar (mixer channel menu slice):
+/// it has no chevron, so the popover only ever opens in the document
+/// window.
 #[gpui::test]
-fn opening_in_the_mixer_window_closes_the_documents_popover(cx: &mut TestAppContext) {
+fn the_mixer_window_has_no_record_options(cx: &mut TestAppContext) {
     let mut s = setup(cx, armed_fake());
-    s.open_with_punch();
-    s.click("textfield", "Punch In");
-    s.keys("3");
-    assert!(s.draft());
     let doc = s.doc();
     let app = s.app.clone();
     let mixer =
         s.cx.update(|_, cx| DocumentWindow::open_mixer(&app, doc, cx).unwrap());
     s.cx.run_until_parked();
-    let mut mcx = VisualTestContext::from_window(mixer.into(), &s.cx);
+    let mcx = VisualTestContext::from_window(mixer.into(), &s.cx);
     mcx.run_until_parked();
-    let at = bounds_of(mixer, &mcx, "button", OPTIONS).center();
-    mcx.simulate_click(at, Modifiers::none());
-    mcx.run_until_parked();
-    s.cx.run_until_parked();
-    assert!(
-        find(&tree_of(mixer, &mcx), "group", OPTIONS).is_some(),
-        "open in the Mixer window"
-    );
-    assert!(!s.open(), "closed in the document window");
-    assert!(!s.draft(), "its draft dropped");
-    assert_eq!(s.punch_in(), 0);
-    assert!(s.with_doc(|d| d.transport_keys_enabled()));
-    // Its chevron again closes it.
-    let at = bounds_of(mixer, &mcx, "button", OPTIONS).center();
-    mcx.simulate_click(at, Modifiers::none());
-    mcx.run_until_parked();
-    assert!(!s.with_doc(|d| d.record().shows_popover()));
+    let nodes = tree_of(mixer, &mcx);
+    assert!(find(&nodes, "button", OPTIONS).is_none(), "{nodes:?}");
+    assert!(find(&nodes, "textfield", "Punch In").is_none(), "{nodes:?}");
 }
 
 /// Esc, a click outside and the chevron close it, and each drops the
@@ -547,37 +530,4 @@ fn the_note_follows_overdub_and_recording_disables_everything(cx: &mut TestAppCo
     s.click("checkbox", "Loop");
     s.click("button", "Replace");
     assert!(!s.with_doc(|d| d.looping() || d.record_replaces()));
-}
-
-/// The Mixer window closing with its popover open (a draft typed) takes
-/// the popover and its draft with it: Record is not left refusing.
-#[gpui::test]
-fn closing_the_mixer_window_drops_its_popover(cx: &mut TestAppContext) {
-    let mut s = setup(cx, armed_fake());
-    s.click("button", OPTIONS);
-    s.click("checkbox", "Punch");
-    s.click("button", OPTIONS);
-    let doc = s.doc();
-    let app = s.app.clone();
-    let mixer =
-        s.cx.update(|_, cx| DocumentWindow::open_mixer(&app, doc, cx).unwrap());
-    s.cx.run_until_parked();
-    let mut mcx = VisualTestContext::from_window(mixer.into(), &s.cx);
-    mcx.run_until_parked();
-    let at = bounds_of(mixer, &mcx, "button", OPTIONS).center();
-    mcx.simulate_click(at, Modifiers::none());
-    mcx.run_until_parked();
-    let at = bounds_of(mixer, &mcx, "textfield", "Punch In").center();
-    mcx.simulate_click(at, Modifiers::none());
-    mcx.simulate_keystrokes("5");
-    mcx.run_until_parked();
-    assert!(s.draft());
-    mixer
-        .update(&mut mcx, |_, window, _| window.remove_window())
-        .unwrap();
-    s.cx.run_until_parked();
-    assert!(!s.draft());
-    assert!(!s.with_doc(|d| d.record().shows_popover()));
-    s.click("button", "Record");
-    assert_eq!(s.records(), 1);
 }

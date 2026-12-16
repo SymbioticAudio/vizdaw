@@ -1168,36 +1168,18 @@ fn the_mixer_window_opens_and_reports_its_kind(cx: &mut TestAppContext) {
     mcx.dispatch_action(RunCommand::new("window.mixer".to_owned()));
     mcx.run_until_parked();
     assert_eq!(s.kinds(), [WindowKind::Document, WindowKind::Mixer]);
-    // Its own transport bar, without the document-only items, over the
-    // mixer: a short bar, so nothing folds into ».
-    s.app.update(&mut s.cx, |a, cx| {
-        let items = vec![(
-            "items".to_owned(),
-            core_control::registry::ArgValue::Text("cluster,main_view,panes".into()),
-        )];
-        vizdaw_app::commands::run_app("ui.set_transport_bar", &items, &mut a.prefs).unwrap();
-        cx.notify();
-    });
-    s.cx.run_until_parked();
-    assert!(
-        s.find("button", "Left Pane").is_some(),
-        "the document window's"
-    );
+    // No transport bar (design point 4): the document window, which
+    // cannot close, has one; the mixer fills the window.
+    assert!(s.find("button", "Play").is_some(), "the document window's");
     let all = s.mixer_elements();
     let has = |role: &str, label: &str| all.iter().any(|e| e.role == role && e.label == label);
-    assert!(has("button", "Play"), "{all:#?}");
+    for label in ["Play", "Stop", "Record", "Rewind", "Fast Forward"] {
+        assert!(!has("button", label), "{label}: {all:#?}");
+    }
     assert!(has("slider", "Fader of Audio 1"), "{all:#?}");
     assert!(has("button", ADD_BUS));
-    assert!(!all.iter().any(|e| e.label.ends_with(" Pane")), "{all:#?}");
-    assert!(!has("group", "Main View"), "{all:#?}");
-    // Play in the Mixer window plays the document.
-    let play = all
-        .iter()
-        .find(|e| e.role == "button" && e.label == "Play")
-        .unwrap()
-        .bounds
-        .center();
-    mcx.simulate_click(play, Modifiers::none());
+    // The transport keys still work with the Mixer window in front.
+    mcx.simulate_keystrokes("space");
     mcx.run_until_parked();
     assert!(s.model(|d| d.is_playing()));
 }
