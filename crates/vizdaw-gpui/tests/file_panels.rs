@@ -321,7 +321,7 @@ fn fake_panels(s: &mut Setup) -> Rc<FakePanels> {
 fn any_enabled(model: &MenuModel) -> bool {
     fn on(i: &ItemSpec) -> bool {
         match i {
-            ItemSpec::Command { enabled, .. } | ItemSpec::Mixer { enabled, .. } => *enabled,
+            ItemSpec::Command { enabled, .. } => *enabled,
             ItemSpec::Submenu { enabled, items, .. } => *enabled || items.iter().any(on),
             _ => false,
         }

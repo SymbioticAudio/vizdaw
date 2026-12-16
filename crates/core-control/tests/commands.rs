@@ -3774,7 +3774,7 @@ fn group_commands_are_registered() {
             &[("strips", false), ("name", false), ("colour", false)],
             Class::Add,
             "Group",
-            true,
+            false,
         ),
         (
             "mixer.rename_group",
@@ -3816,7 +3816,7 @@ fn group_commands_are_registered() {
             &[("group", true)],
             Class::Remove,
             "Ungroup",
-            true,
+            false,
         ),
     ];
     assert_eq!(&GROUP_IDS[..7], table.map(|t| t.0));
@@ -4008,7 +4008,7 @@ fn vca_commands_are_registered() {
             &[("strips", false), ("name", false), ("colour", false)],
             Class::Add,
             "New VCA",
-            true,
+            false,
         ),
         (
             "mixer.rename_vca",

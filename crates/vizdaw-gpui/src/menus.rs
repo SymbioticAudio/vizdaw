@@ -392,12 +392,6 @@ pub enum ItemSpec {
         enabled: bool,
         checked: Option<bool>,
     },
-    /// A Mixer menu item.
-    Mixer {
-        op: MixerOp,
-        title: String,
-        enabled: bool,
-    },
     /// A submenu: its title, whether it opens, its items.
     Submenu {
         title: String,
@@ -910,7 +904,6 @@ pub fn menu_model_in(
                     cmd("automation.suspend"),
                 ],
             ),
-            menu("Mixer", mixer_items(front)),
             // The Media Pool and Song Notes follow the Plugin Manager
             // (`S/AppCommands.swift:166-172`); macOS adds the window list.
             // The Plugin Manager needs no document (`:161-162`).
@@ -956,63 +949,6 @@ fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec>
         },
         ItemSpec::Separator,
         cmd("modify.exact_mode"),
-    ]
-}
-
-/// The Mixer menu (Swift `AppCommands.mixerMenu`): Group, Ungroup, New
-/// VCA, Assign to VCA ▸ (each VCA, then New VCA) and Remove from VCA ▸,
-/// on the selected strips; each is off where its command would be
-/// refused. None has a key.
-fn mixer_items(front: Option<&DocumentModel>) -> Vec<ItemSpec> {
-    let mixer = front.and_then(|d| d.mixer().map(|m| (m, d)));
-    let strips = mixer.map_or_else(Vec::new, |(m, d)| m.selected_members(d));
-    let item = |op, title: &str, enabled| ItemSpec::Mixer {
-        op,
-        title: title.to_owned(),
-        enabled,
-    };
-    let new_vca = || item(MixerOp::NewVca, "New VCA", mixer.is_some());
-    let vcas = mixer.map_or(&[][..], |(m, _)| m.vcas());
-    let mut assign: Vec<ItemSpec> = vcas
-        .iter()
-        .map(|v| {
-            let add = mixer.map_or_else(Vec::new, |(m, _)| m.assignable(&strips, v));
-            item(MixerOp::Assign { vca: v.id }, &v.name, !add.is_empty())
-        })
-        .collect();
-    if !vcas.is_empty() {
-        assign.push(ItemSpec::Separator);
-    }
-    assign.push(new_vca());
-    let holding: Vec<ItemSpec> = mixer
-        .map(|(m, _)| m.vcas_holding(&strips))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|v| item(MixerOp::Unassign { vca: v.id }, &v.name, true))
-        .collect();
-    vec![
-        item(
-            MixerOp::Group,
-            "Group",
-            mixer.is_some_and(|(m, d)| m.can_group_selection(d)),
-        ),
-        item(
-            MixerOp::Ungroup,
-            "Ungroup",
-            mixer.is_some_and(|(m, d)| m.selection_group(d).is_some()),
-        ),
-        ItemSpec::Separator,
-        new_vca(),
-        ItemSpec::Submenu {
-            title: "Assign to VCA".into(),
-            enabled: !strips.is_empty(),
-            items: assign,
-        },
-        ItemSpec::Submenu {
-            title: "Remove from VCA".into(),
-            enabled: !holding.is_empty(),
-            items: holding,
-        },
     ]
 }
 
@@ -1334,10 +1270,6 @@ fn menu_item(i: &ItemSpec) -> MenuItem {
                 name: name.clone().into(),
             },
         ),
-        ItemSpec::Mixer { title, enabled, .. } if !enabled => unavailable_item(title),
-        ItemSpec::Mixer { op, title, .. } => {
-            MenuItem::action(title.clone(), MixerMenuItem { op: *op })
-        }
         ItemSpec::Command {
             id, title, enabled, ..
         } if !enabled => MenuItem::action(
@@ -1423,11 +1355,6 @@ pub fn blocked_model(model: &MenuModel) -> MenuModel {
                 keys: keys.clone(),
                 enabled: false,
                 checked: *checked,
-            },
-            ItemSpec::Mixer { op, title, .. } => ItemSpec::Mixer {
-                op: *op,
-                title: title.clone(),
-                enabled: false,
             },
             ItemSpec::Template { name, .. } => ItemSpec::Template {
                 name: name.clone(),

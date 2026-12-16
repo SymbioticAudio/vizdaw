@@ -5812,13 +5812,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: MIXER_REMOVE_BUS_PARAMS,
         ..key_only(cmd("mixer.remove_bus", "Mixer", "Remove Bus", None, true))
     },
-    // Groups-vcas-transport: fader groups. Group and Ungroup are menu
-    // items (Ruling 12).
+    // Groups-vcas-transport: fader groups. Group and Ungroup were Mixer
+    // menu items (Ruling 12); the Mixer menu went (mixer channel menu
+    // slice): they live in the channel name menu and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_GROUP_PARAMS,
         help: "Makes a fader group. From a key or the channel menu: of the selected strips.",
-        ..cmd("mixer.new_group", "Mixer", "Group", None, true)
+        ..key_only(cmd("mixer.new_group", "Mixer", "Group", None, true))
     },
     CommandSpec {
         class: Class::Change,
@@ -5879,14 +5880,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Remove,
         params: GROUP_ONLY_PARAMS,
         help: "Deletes a fader group; its strips keep their levels. From a key or the channel menu: the group every selected strip is in.",
-        ..cmd("mixer.delete_group", "Mixer", "Ungroup", None, true)
+        ..key_only(cmd("mixer.delete_group", "Mixer", "Ungroup", None, true))
     },
-    // Groups-vcas-transport: VCAs. New VCA is a menu item (Ruling 12).
+    // Groups-vcas-transport: VCAs. New VCA lives in the channel name menu,
+    // the mixer bar (Add VCA) and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_VCA_PARAMS,
         help: "Makes a VCA. From a key, the channel menu or Add VCA: of the selected strips (none selected: an empty VCA).",
-        ..cmd("mixer.new_vca", "Mixer", "New VCA", None, true)
+        ..key_only(cmd("mixer.new_vca", "Mixer", "New VCA", None, true))
     },
     CommandSpec {
         class: Class::Change,

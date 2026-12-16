@@ -235,23 +235,6 @@ impl MenuBar {
                         })
                         .into_any_element()
                 }
-                ItemSpec::Mixer { op, title, enabled } => {
-                    let op = *op;
-                    let chosen = title.clone();
-                    Self::row(row, title, None, *enabled, None, scope)
-                        .when(*enabled, |d| {
-                            d.on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(bar) = this.menu_bar_mut() {
-                                    bar.close();
-                                }
-                                probe::menu_chose(&chosen, cx);
-                                probe::menu_ended(cx);
-                                window.dispatch_action(Box::new(menus::MixerMenuItem { op }), cx);
-                                cx.notify();
-                            }))
-                        })
-                        .into_any_element()
-                }
                 ItemSpec::Submenu {
                     title,
                     enabled,

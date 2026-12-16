@@ -78,7 +78,6 @@ fn the_menu_model_follows_the_swift_order() {
                 "Transport",
                 "Step",
                 "Automation",
-                "Mixer",
                 "Window"
             ]
         );
@@ -162,7 +161,7 @@ fn the_menu_model_follows_the_swift_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(14),
+        ids(13),
         [
             Some("window.mixer"),
             Some("window.plugin_manager"),
@@ -910,69 +909,21 @@ fn automation_suspended_now() -> bool {
     vizdaw_ffi::automation::automation_suspended()
 }
 
+/// Mixer channel menu slice, design point 3: no Mixer menu on any
+/// platform, with or without a document; its items live in the channel
+/// name menu, the mixer bar and the keys.
 #[test]
-fn the_mixer_menu_follows_the_selection_groups_and_vcas() {
-    use vizdaw_gpui::menus::MixerOp;
+fn there_is_no_mixer_menu() {
     let keymap = Keymap::default();
-    let mut doc = groups_doc();
-    let m = menu_model(Some(&doc), &keymap);
-    let mixer = |op, title: &str, enabled| ItemSpec::Mixer {
-        op,
-        title: title.into(),
-        enabled,
-    };
-    assert_eq!(
-        menu_of(&m, "Mixer"),
-        [
-            // Both are grouped already: Group is off; Ungroup takes Drums.
-            mixer(MixerOp::Group, "Group", false),
-            mixer(MixerOp::Ungroup, "Ungroup", true),
-            ItemSpec::Separator,
-            mixer(MixerOp::NewVca, "New VCA", true),
-            ItemSpec::Submenu {
-                title: "Assign to VCA".into(),
-                enabled: true,
-                items: vec![
-                    mixer(MixerOp::Assign { vca: 9 }, "VCA 1", true),
-                    ItemSpec::Separator,
-                    mixer(MixerOp::NewVca, "New VCA", true),
-                ],
-            },
-            ItemSpec::Submenu {
-                title: "Remove from VCA".into(),
-                enabled: true,
-                items: vec![mixer(MixerOp::Unassign { vca: 9 }, "VCA 1", true)],
-            },
-        ]
-    );
-    // Bass alone: Group on, Ungroup off, VCA 1 takes it, none to remove.
-    doc.set_selected_strips([4].into());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    assert_eq!(m[0], mixer(MixerOp::Group, "Group", true));
-    assert_eq!(m[1], mixer(MixerOp::Ungroup, "Ungroup", false));
-    assert!(matches!(&m[5], ItemSpec::Submenu { enabled: false, items, .. } if items.is_empty()));
-    // Snare alone: VCA 1 holds it, so Assign's VCA 1 is off.
-    doc.set_selected_strips([3].into());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    let ItemSpec::Submenu { items, .. } = &m[4] else {
-        panic!()
-    };
-    assert_eq!(items[0], mixer(MixerOp::Assign { vca: 9 }, "VCA 1", false));
-    // Nothing selected: Assign to VCA ▸ is off; New VCA stays on.
-    doc.set_selected_strips(Default::default());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    assert!(matches!(&m[4], ItemSpec::Submenu { enabled: false, .. }));
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", true));
-    // A document whose mixer was never made: New VCA is off (Swift's
-    // `mixer == nil`).
-    let plain = demo_doc();
-    assert!(plain.mixer().is_none());
-    let m = menu_of(&menu_model(Some(&plain), &keymap), "Mixer").to_vec();
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", false));
-    // No document: all off.
-    let m = menu_of(&menu_model(None, &keymap), "Mixer").to_vec();
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", false));
-    assert_eq!(m[0], mixer(MixerOp::Group, "Group", false));
+    let doc = groups_doc();
+    for front in [None, Some(&doc)] {
+        let m = menu_model(front, &keymap);
+        assert!(
+            m.menus.iter().all(|m| m.title != "Mixer"),
+            "{:?}",
+            titles(&m)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1544,7 +1495,7 @@ mod file_flows {
         fn on(i: &vizdaw_gpui::menus::ItemSpec) -> bool {
             use vizdaw_gpui::menus::ItemSpec;
             match i {
-                ItemSpec::Command { enabled, .. } | ItemSpec::Mixer { enabled, .. } => *enabled,
+                ItemSpec::Command { enabled, .. } => *enabled,
                 ItemSpec::Submenu { enabled, items, .. } => *enabled || items.iter().any(on),
                 _ => false,
             }
