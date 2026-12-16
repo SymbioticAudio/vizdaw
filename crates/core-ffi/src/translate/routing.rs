@@ -13,7 +13,7 @@ use core_control::registry::{ArgValue, NULL_TEXT};
 use core_model::command::{Command, LaneCmd, RoutingCmd};
 use core_model::document::{DestKind, Document, MAX_RETURN_LATENCY_MS, MidiMix};
 use core_model::ids::DestId;
-use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+use core_model::lane::{FxActsOn, InputChannels, LaneInput, MonitorMode};
 use core_model::mpe::{DEFAULT_BEND_RANGE, MAX_BEND_RANGE, MAX_MEMBERS, MpeConfig, MpeZone};
 
 /// The refusal of Track Synth on an audio track or a track that plays no
@@ -132,6 +132,27 @@ pub(crate) fn set_input_fx(
         seq,
         lane,
         chain,
+    })])
+}
+
+/// `lane.set_fx_acts_on`: whether the chain acts on live input or on the
+/// notes the lane plays back.
+pub(crate) fn set_fx_acts_on(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let (seq, lane) = track(id, doc, args)?;
+    let acts_on = match need_text(id, args, "acts_on")? {
+        "input" => FxActsOn::Input,
+        "playback" => FxActsOn::Playback,
+        _ => return Err(model(format!("{id}: `acts_on` must be input or playback"))),
+    };
+    Ok(vec![Command::Lane(LaneCmd::SetFxActsOn {
+        seq,
+        lane,
+        acts_on,
     })])
 }
 

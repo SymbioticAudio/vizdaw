@@ -170,6 +170,7 @@ pub const TABLE: &[Entry] = &[
     entry_of("lane.set_input", routing::set_input),
     entry_of("lane.set_monitor", routing::set_monitor),
     entry_of("lane.set_input_fx", routing::set_input_fx),
+    entry_of("lane.set_fx_acts_on", routing::set_fx_acts_on),
     entry_of("lane.set_mpe", routing::set_lane_mpe),
     entry_of("lane.track_synth", routing::track_synth),
     entry_of(

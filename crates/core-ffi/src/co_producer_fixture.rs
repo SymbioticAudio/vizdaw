@@ -1095,6 +1095,11 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             ));
             a
         }),
+        one("lane.set_fx_acts_on", {
+            let mut a = track(fx.own_midi);
+            a.push(text("acts_on", "playback"));
+            a
+        }),
         one("lane.set_mpe", {
             let mut a = track(fx.own_midi);
             a.extend([text("zone", "lower"), int("members", 8)]);

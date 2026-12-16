@@ -2067,6 +2067,10 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "input": l.input.as_ref().map(lane_input_json),
                 "monitor": monitor_name(l.monitor),
                 "input_fx": crate::input_fx::input_fx_json(&l.input_fx),
+                "fx_acts_on": match l.fx_acts_on {
+                    crate::edit::FxActsOnRow::Input => "input",
+                    crate::edit::FxActsOnRow::Playback => "playback",
+                },
                 "mpe": crate::mpe::mpe_json(l.mpe),
                 "kind": match l.kind {
                     crate::tracks::TrackKindRow::Audio => "audio",

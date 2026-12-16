@@ -34,6 +34,7 @@ pub const IDS: &[&str] = &[
     "midi.move_notes",
     "midi.set_notes",
     "midi.write_controller",
+    "lane.set_fx_acts_on",
     "sequence.rename",
     "sequence.delete",
     "sequence.set_comment",

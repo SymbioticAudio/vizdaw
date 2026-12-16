@@ -153,6 +153,7 @@ pub const TRANSLATED: &[&str] = &[
     "lane.set_input",
     "lane.set_monitor",
     "lane.set_input_fx",
+    "lane.set_fx_acts_on",
     "lane.set_mpe",
     "lane.track_synth",
     "destination.set_return_latency",
@@ -564,6 +565,11 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         id: "lane.set_input_fx",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_fx_acts_on",
         params: TRACK,
         message: TRACK_MESSAGE,
     },
