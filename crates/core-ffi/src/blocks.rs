@@ -7,6 +7,7 @@ use crate::events::{EventKindRow, EventRow, lane_events};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId};
 use core_model::meter::MeterMap;
+use core_model::midi_region::gap_groups;
 use core_model::time::{BarBeatUnit, Tick};
 
 /// How a lane's events group into blocks.
@@ -124,47 +125,71 @@ pub fn blocks(
     let meter = &doc.sequence(seq)?.meter;
     let rows = lane_events(doc, seq, lane, 0)?.events;
     let mut out = Vec::new();
-    let mut group: Option<Group> = None;
+    let mut rest: Vec<&EventRow> = Vec::new();
     for r in &rows {
         if r.kind == EventKindRow::Reference {
             out.push(reference_block(doc, r));
-            continue;
-        }
-        let end = r.tick.saturating_add(r.duration.max(0));
-        let bars = match rule {
-            BlockRule::FixedBars { bars } => Some(bar_span(meter, r.tick, bars)),
-            _ => None,
-        };
-        let joins = match (&group, rule) {
-            (None, _) => false,
-            (Some(g), BlockRule::SilenceGap { ticks }) => {
-                r.tick.saturating_sub(g.end) < ticks.max(1)
-            }
-            (Some(g), BlockRule::FixedBars { .. }) => g.bars == bars,
-            (Some(_), BlockRule::WholeLane) => true,
-        };
-        match group.as_mut() {
-            Some(g) if joins => {
-                g.end = g.end.max(end);
-                g.events.push(r.id);
-                g.muted &= r.mute;
-            }
-            _ => {
-                if let Some(g) = group.take() {
-                    out.push(g.finish());
-                }
-                group = Some(Group {
-                    start: r.tick,
-                    end,
-                    events: vec![r.id],
-                    muted: r.mute,
-                    bars,
-                });
-            }
+        } else {
+            rest.push(r);
         }
     }
-    if let Some(g) = group {
-        out.push(g.finish());
+    let end_of = |r: &EventRow| r.tick.saturating_add(r.duration.max(0));
+    match rule {
+        BlockRule::SilenceGap { ticks } => {
+            let spans: Vec<(Tick, Tick)> = rest
+                .iter()
+                .map(|r| (Tick(r.tick), Tick(end_of(r))))
+                .collect();
+            for g in gap_groups(&spans, Tick(ticks)) {
+                let members: Vec<&EventRow> = g
+                    .members
+                    .iter()
+                    .filter_map(|&i| rest.get(i).copied())
+                    .collect();
+                out.push(
+                    Group {
+                        start: g.start.0,
+                        end: g.end.0,
+                        events: members.iter().map(|r| r.id).collect(),
+                        muted: members.iter().all(|r| r.mute),
+                        bars: None,
+                    }
+                    .finish(),
+                );
+            }
+        }
+        BlockRule::FixedBars { .. } | BlockRule::WholeLane => {
+            let mut group: Option<Group> = None;
+            for r in rest {
+                let end = end_of(r);
+                let bars = match rule {
+                    BlockRule::FixedBars { bars } => Some(bar_span(meter, r.tick, bars)),
+                    _ => None,
+                };
+                match group.as_mut() {
+                    Some(g) if g.bars == bars => {
+                        g.end = g.end.max(end);
+                        g.events.push(r.id);
+                        g.muted &= r.mute;
+                    }
+                    _ => {
+                        if let Some(g) = group.take() {
+                            out.push(g.finish());
+                        }
+                        group = Some(Group {
+                            start: r.tick,
+                            end,
+                            events: vec![r.id],
+                            muted: r.mute,
+                            bars,
+                        });
+                    }
+                }
+            }
+            if let Some(g) = group {
+                out.push(g.finish());
+            }
+        }
     }
     out.sort_by_key(|b| (b.start, b.end));
     Ok(out)

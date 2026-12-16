@@ -237,6 +237,7 @@ pub fn translate(body: &EventBody, channel: u8) -> Translated<'_> {
         EventBody::Text { .. }
         | EventBody::Reference { .. }
         | EventBody::AudioRegion { .. }
+        | EventBody::MidiRegion { .. }
         | EventBody::Automation { .. } => {}
     }
     t

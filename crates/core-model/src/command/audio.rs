@@ -325,6 +325,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &AudioCmd, r: &mut Report) -> Result<
                 dest: ev.dest,
                 group_channel: ev.group_channel,
                 mute: ev.mute,
+                region: None,
                 body: EventBody::AudioRegion {
                     media,
                     source_offset: source_offset + first,

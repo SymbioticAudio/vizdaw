@@ -33,6 +33,7 @@ pub mod lane;
 pub mod learn;
 pub mod marks;
 pub mod meter;
+pub mod midi_region;
 pub mod mixer;
 pub mod mixer_rules;
 pub mod modify;

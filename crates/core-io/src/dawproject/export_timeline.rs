@@ -916,6 +916,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                 | EventBody::Text { .. }
                 | EventBody::Reference { .. }
                 | EventBody::AudioRegion { .. }
+                | EventBody::MidiRegion { .. }
                 | EventBody::Automation { .. } => {}
             }
         }

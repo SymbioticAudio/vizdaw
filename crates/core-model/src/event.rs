@@ -24,6 +24,11 @@ pub struct Event {
     pub mute: bool,
     /// What the event is.
     pub body: EventBody,
+    /// The MIDI region that owns this event (MIDI regions spec): set only on
+    /// ownable events ([`ownable`](crate::midi_region::ownable)). Absent in
+    /// files when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<EventId>,
 }
 
 /// An event without an ID, as passed to insert commands.
@@ -63,12 +68,13 @@ impl EventSpec {
             group_channel: self.group_channel,
             mute: self.mute,
             body: self.body,
+            region: None,
         }
     }
 }
 
 impl Event {
-    /// The event without its ID.
+    /// The event without its ID (and without its owner).
     pub fn spec(&self) -> EventSpec {
         EventSpec {
             tick: self.tick,
@@ -185,6 +191,18 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         crossfade: bool,
     },
+    /// A MIDI region: a window `[tick, tick + length)` on the take that
+    /// plays the events it owns (their `region` field).
+    MidiRegion {
+        /// Length in ticks (>= 1).
+        length: Tick,
+        /// Display name: the audio region name rules. Absent in files when
+        /// unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// How the region repeats; `Count(1)` is off.
+        loop_count: LoopCount,
+    },
     /// An automation point: drives `target` to `value` from here (editors
     /// spec §4d); values between points ramp unless the target is stepped.
     Automation {
@@ -245,6 +263,8 @@ pub enum EventKind {
     AudioRegion,
     /// [`EventBody::Automation`].
     Automation,
+    /// [`EventBody::MidiRegion`].
+    MidiRegion,
 }
 
 impl EventBody {
@@ -262,6 +282,7 @@ impl EventBody {
             EventBody::Reference { .. } => EventKind::Reference,
             EventBody::AudioRegion { .. } => EventKind::AudioRegion,
             EventBody::Automation { .. } => EventKind::Automation,
+            EventBody::MidiRegion { .. } => EventKind::MidiRegion,
         }
     }
 
@@ -287,19 +308,31 @@ impl EventBody {
         }
     }
 
+    /// A MIDI region of `length` with no name and no loop.
+    pub fn midi_region(length: Tick) -> EventBody {
+        EventBody::MidiRegion {
+            length,
+            name: None,
+            loop_count: LoopCount::Count(1),
+        }
+    }
+
     /// Whether this body is a point: it has no length (everything except
-    /// notes, references and audio regions). A point on the song's end
+    /// notes, references, audio regions and MIDI regions). A point on the song's end
     /// still plays (`query::flatten`).
     pub fn is_point(&self) -> bool {
         !matches!(
             self,
-            EventBody::Note { .. } | EventBody::Reference { .. } | EventBody::AudioRegion { .. }
+            EventBody::Note { .. }
+                | EventBody::Reference { .. }
+                | EventBody::AudioRegion { .. }
+                | EventBody::MidiRegion { .. }
         )
     }
 
     /// Whether this body is routed to a MIDI destination (everything except
-    /// references, audio regions, text meta-events and automation, which the
-    /// engine does not route).
+    /// references, audio regions, MIDI regions, text meta-events and
+    /// automation, which the engine does not route).
     pub fn is_midi(&self) -> bool {
         !matches!(
             self,
@@ -307,6 +340,7 @@ impl EventBody {
                 | EventBody::AudioRegion { .. }
                 | EventBody::Text { .. }
                 | EventBody::Automation { .. }
+                | EventBody::MidiRegion { .. }
         )
     }
 }
@@ -361,13 +395,14 @@ pub enum TextKind {
     Copyright,
 }
 
-/// How a reference repeats.
+/// How a reference or a MIDI region repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopCount {
     /// Play the per-use length this many times (>= 1).
     Count(u32),
-    /// Repeat the sequence's own length until the per-use length is filled.
+    /// A reference: repeat the sequence's own length until the per-use
+    /// length is filled. A MIDI region: repeat until the next region.
     Fill,
 }
 
