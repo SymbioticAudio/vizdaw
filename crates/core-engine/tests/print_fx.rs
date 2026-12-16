@@ -370,3 +370,39 @@ fn an_empty_range_prints_nothing() {
     let doc = b.finish();
     assert_eq!(print(&doc, seq, keys, (BAR, 2 * BAR)), vec![]);
 }
+
+fn set_flags(b: &mut Builder, seq: SeqId, lane: LaneId, mute: Option<bool>, solo: Option<bool>) {
+    b.run(Command::Lane(LaneCmd::SetFlags {
+        seq,
+        lane,
+        mute,
+        solo,
+        arm: None,
+    }))
+    .unwrap();
+}
+
+#[test]
+fn a_muted_or_soloed_out_source_still_prints() {
+    let (doc, seq, keys) = euclid_doc();
+    let range = (BAR, 3 * BAR);
+    let audible = print(&doc, seq, keys, range);
+    assert!(!audible.is_empty());
+
+    let mut b = Builder::from_doc(doc.clone());
+    set_flags(&mut b, seq, keys, Some(true), None);
+    let muted = b.finish();
+    assert_eq!(print(&muted, seq, keys, range), audible, "muted source");
+
+    let mut b = Builder::from_doc(doc);
+    let other = b.lane(seq, "Other", None).unwrap();
+    set_flags(&mut b, seq, other, None, Some(true));
+    let soloed_out = b.finish();
+    assert_eq!(
+        print(&soloed_out, seq, keys, range),
+        audible,
+        "source soloed out by another lane"
+    );
+    // Playback is unchanged: the soloed-out source stays silent there.
+    assert!(played(&soloed_out, seq, range).is_empty());
+}

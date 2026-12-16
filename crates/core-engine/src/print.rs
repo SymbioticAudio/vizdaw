@@ -5,6 +5,7 @@
 use crate::backend::MidiPortInfo;
 use crate::input_fx::{At, Expr, InputChain, LiveMsg, up32};
 use crate::schedule::{CompileOptions, TargetIdx, TempoTable, compile};
+use core_model::command::{Command, LaneCmd, apply};
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use core_model::ids::{LaneId, SeqId};
@@ -38,8 +39,8 @@ impl std::error::Error for PrintError {}
 /// Only the lane's events that start in the range feed a fresh chain, and
 /// it is clocked exactly as playback clocks it (from the range start, on the
 /// song grid), so the result is what playback sends there. Notes still
-/// sounding at the range end end there. A muted or soloed-out lane, like
-/// one with nothing in the range, prints nothing.
+/// sounding at the range end end there. The lane's mute and solo, and
+/// other lanes' solo, are ignored. Nothing in the range prints nothing.
 pub fn print_midi_fx(
     doc: &Document,
     seq: SeqId,
@@ -70,14 +71,25 @@ pub fn print_midi_fx(
             });
         }
     }
-    let (schedule, _) =
-        compile(doc, seq, &opts, &mut |_| Ok(Ok(TargetIdx(0)))).map_err(|_| PrintError::NoLane)?;
+    // Print ignores mute and solo (playback does not): the source is
+    // compiled unmuted and soloed, so no other lane's solo silences it.
+    let audible = apply(
+        doc,
+        &Command::Lane(LaneCmd::SetFlags {
+            seq,
+            lane,
+            mute: Some(false),
+            solo: Some(true),
+            arm: None,
+        }),
+    )
+    .map_err(|_| PrintError::NoLane)?
+    .doc;
+    let (schedule, _) = compile(&audible, seq, &opts, &mut |_| Ok(Ok(TargetIdx(0))))
+        .map_err(|_| PrintError::NoLane)?;
     let Some(fx) = schedule.fx_lanes.iter().find(|f| f.lane == lane) else {
         return Ok(Vec::new());
     };
-    if fx.silent {
-        return Ok(Vec::new());
-    }
     let tempo = &schedule.tempo;
     let from = tempo.tick_to_frame(range.0);
     let to = tempo.tick_to_frame(range.1);
