@@ -1,0 +1,91 @@
+---
+title: The Mixer
+topic: mixer
+commands: [window.mixer, mixer.new_bus, mixer.remove_bus, mixer.rename_strip, mixer.set_colour, mixer.make_mine, mixer.set_strip, mixer.set_output, mixer.add_send, mixer.set_send, mixer.remove_send, mixer.add_insert, mixer.remove_insert, mixer.move_insert, mixer.replace_insert, mixer.set_bypass, mixer.set_eq, mixer.set_sidechain, plugins.new_channel_eq, plugins.default_eq]
+---
+
+# The Mixer
+
+## Where the mixer is
+
+The mixer shows one channel strip for each audio path: audio tracks, instruments, buses and the master. External MIDI devices get strips too.
+You can see it in four places:
+- the **Mix view**: choose Mix in the Main View picker, or View ▸ Mix View;
+- the **bottom pane** of the Arrange view: choose Mixer in its picker;
+- its own window: [[cmd:window.mixer]] opens "Mixer — <song>", with a transport bar of its own;
+- the left pane's **Channel Strip**, which shows the focused track's strip alone.
+
+## The mixer bar
+
+The bar above the strips shows the DSP load and has three buttons.
+- **Add Bus** adds an empty bus.
+- **Add Track** offers New Audio Track, New Instrument Track and New MIDI Track.
+- **Instruments** offers New Plugin Instrument…, which makes a new instrument track on a plug-in you choose, and one item per existing instrument destination to change its plug-in.
+
+## A channel strip, top to bottom
+
+- **Header:** a colour bar, the name and the kind. Click to select the strip; Shift-click or Command-click (Ctrl-click) adds or removes strips. Double-click the name to rename it.
+- **Instrument slot** (instrument strips): the Built-in Synth or a plug-in instrument.
+- **EQ slot:** the strip's EQ.
+- **Inserts:** effect plug-ins, in the order they process.
+- **MIDI FX** (MIDI and instrument tracks): see [MIDI Effects](midi-effects.md).
+- **Sends:** level knobs to buses.
+- **Output:** where the strip goes, "→ Master" or a bus.
+- **Pan**, the **fader** with its scale and meter, and the **level box**.
+- **M S R I:** mute, solo, record arm and input monitor.
+- **Automation mode.** See [Automation](automation.md).
+
+The master strip has no sends, output, pan or solo. A strip that is silent because others are soloed is dimmed.
+
+## Faders, knobs and level boxes
+
+Drag a fader up or down. Hold Option (Alt on Linux and Windows) for fine moves. Double-click it for 0 dB.
+Click a level box to type a value, such as "-6.5", and press Return. A value VizDAW cannot read leaves the old one and shows a hint in the status line.
+[[cmd:mixer.set_strip]] sets a strip's level, pan, mute and solo by command.
+
+## The strip name menu
+
+Right-click a strip's name, or click it, for its menu.
+- **Rename…** ([[cmd:mixer.rename_strip]] by command).
+- **Make Mine**, on a strip Co-Producer added ([[cmd:mixer.make_mine]]). Only you can run it.
+- **Set All Strips to ▸** an automation mode.
+- **Remove Bus**, on a bus ([[cmd:mixer.remove_bus]]).
+- **Colour ▸** None or one of eight colours ([[cmd:mixer.set_colour]]). A track and its strip share the colour. Settings ▸ Appearance can hide the colour bars.
+- **Group**, **Assign to VCA ▸** and **Remove from VCA ▸**. See [Groups and VCAs](groups-and-vcas.md).
+- **MIDI Learn Maps…**: the song's MIDI-learned controls. See [MIDI Devices and Setup](midi-devices.md).
+
+## Buses and outputs
+
+A bus is a strip that other strips feed, through their output or through sends. Use one for a shared reverb, or to mix drums together.
+- **Add Bus** on the mixer bar, or **New Bus** in a send menu, makes one. [[cmd:mixer.new_bus]] makes one by command, optionally with a send from a strip.
+- The **output** menu sends a strip to Master or to a bus. [[cmd:mixer.set_output]] does the same by command.
+
+## Sends
+
+A send feeds a copy of a strip's signal to a bus, at its own level.
+- The **Send** menu adds a send to any bus the strip may feed, or makes a New Bus for it.
+- A send's own menu has **Pre-Fader** (the send is taken before the fader, marked PRE), **On**, **MIDI Learn** and **Remove Send**.
+- Turn the send's knob, or type in its level box.
+
+By command: [[cmd:mixer.add_send]], [[cmd:mixer.set_send]] and [[cmd:mixer.remove_send]].
+
+## Inserts
+
+An insert is an effect plug-in on the strip. Signal passes through the inserts from top to bottom.
+- Click **+** to open the effect browser and pick one. The new insert's window opens.
+- Drag an insert up or down to reorder it.
+- Click an insert's dot to bypass it or turn it back on.
+- Double-click an insert, or choose **Open**, to open its window.
+- An insert's menu has **Open**, **Bypass** (or **Turn On**), **Sidechain ▸** for plug-ins with a sidechain input, and **Remove**.
+
+By command: [[cmd:mixer.add_insert]], [[cmd:mixer.remove_insert]], [[cmd:mixer.move_insert]], [[cmd:mixer.replace_insert]] and [[cmd:mixer.set_bypass]]. [[cmd:mixer.set_sidechain]] feeds another strip's post-fader output into an insert's sidechain input.
+
+## The EQ slot
+
+Each strip has one EQ slot, above the inserts. Click it to open the EQ's window.
+Its menu has **Open**, **Replace…**, **Bypass** (or **Turn On**) and **Remove EQ**. An empty slot shows **EQ ＋**: click it to choose an EQ. [[cmd:mixer.set_eq]] sets or removes it by command.
+
+## An EQ on every new channel
+
+New channels, buses and the master of new songs can start with an EQ in their EQ slot.
+Turn this on with **Put an EQ on new channels** in Settings ▸ Plug-ins, and choose which EQ under it. Songs you already have are not changed. [[cmd:plugins.new_channel_eq]] and [[cmd:plugins.default_eq]] set the same two settings by command.
