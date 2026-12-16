@@ -5,9 +5,10 @@ use super::automation::{AutoDest, Automation, MAX_AUTO_LANES};
 use super::mpe::{Collect, MpeItem, MpeNotes, encode};
 use super::targets::{BuiltinRoute, TargetIdx, TargetKind, kinds_for};
 use super::tempo::TempoTable;
-use super::{ChaseIndex, Entry, MAX_TARGETS, Schedule, WireMsg};
+use super::{ChaseIndex, Entry, FxLane, MAX_TARGETS, Schedule, WireMsg};
 use crate::backend::MidiPortInfo;
 use crate::error::EngineError;
+use crate::input_fx::{LiveMsg, NoteExpr};
 use crate::midi1::{Class, Midi1Msg, When, translate};
 use crate::mpe::configuration;
 use core_model::automation::{
@@ -15,7 +16,8 @@ use core_model::automation::{
 };
 use core_model::document::{DestKind, Document, SlotOwner};
 use core_model::event::EventBody;
-use core_model::ids::{DestId, MediaId, PluginInstanceId, SeqId};
+use core_model::ids::{DestId, LaneId, MediaId, PluginInstanceId, SeqId};
+use core_model::lane::FxActsOn;
 use core_model::query::{PathStep, flatten, seq_length};
 use core_model::selection::ViewFilter;
 use core_model::shape::SegmentShape;
@@ -112,6 +114,15 @@ pub struct CompileReport {
     /// MPE notes stolen at compile time: more notes than member channels
     /// (plan 5g-2 Ruling 10).
     pub mpe_stolen: usize,
+}
+
+/// A playback lane's list while it is collected.
+struct FxBuild {
+    targets: Box<[TargetIdx]>,
+    channel: u8,
+    mpe: Option<core_model::mpe::MpeConfig>,
+    silent: bool,
+    events: Vec<(u64, Class, u64, LiveMsg)>,
 }
 
 type Routes = Result<Vec<TargetIdx>, String>;
@@ -233,6 +244,43 @@ pub fn compile(
     let mpe_notes = MpeNotes::scan(&flat, |d| mpe_of(d).is_some());
     let mut mpe_events: BTreeMap<DestId, Vec<MpeItem>> = BTreeMap::new();
 
+    // Lanes whose chain acts on playback: their dry events go to a list of
+    // their own (and a muted or soloed-out one gets an empty list).
+    let mut fx: BTreeMap<LaneId, FxBuild> = BTreeMap::new();
+    let any_solo = s.lanes.iter().any(|l| l.solo);
+    for l in &s.lanes {
+        if l.acts_on != FxActsOn::Playback || l.input_fx.iter().all(|f| f.bypass) {
+            continue;
+        }
+        let Some(dest) = l.midi_dest else { continue };
+        let targets = match routes.get(&dest) {
+            Some(t) => t.clone(),
+            None => {
+                let t0 = Instant::now();
+                let t = route_dest(doc, dest, opts, resolve)?;
+                resolving += t0.elapsed();
+                routes.insert(dest, t.clone());
+                t
+            }
+        };
+        let Ok(targets) = targets else { continue };
+        let channel = match doc.instruments().get(&dest).map(|d| &d.kind) {
+            Some(DestKind::MidiEndpoint { channel, .. }) => channel & 0x0F,
+            _ => 0,
+        };
+        fx.insert(
+            l.id,
+            FxBuild {
+                targets: targets.into_boxed_slice(),
+                channel,
+                mpe: mpe_of(dest),
+                silent: l.mute || (any_solo && !l.solo),
+                events: Vec::new(),
+            },
+        );
+    }
+    let mut fx_order = 0u64;
+
     for r in flat {
         if matches!(r.body, EventBody::AudioRegion { .. }) {
             regions.push(r);
@@ -281,6 +329,70 @@ pub fn compile(
         let scaled = vscale
             .get(&dest)
             .and_then(|pts| scale_velocity(&r.body, pts, r.tick));
+        if let Some(b) = r.path.first().and_then(|p| fx.get_mut(&p.lane)) {
+            let dry = r
+                .path
+                .last()
+                .and_then(|p| doc.event(p.event).ok())
+                .is_some_and(|(e, _)| e.dest.is_some() || e.group_channel.is_some());
+            if !dry && !matches!(r.body, EventBody::SysEx { .. }) {
+                let muted = *mutes.entry(dest).or_insert_with(|| {
+                    doc.instruments()
+                        .get(&dest)
+                        .is_some_and(|d| d.kind.is_external() && d.midi_mix.mute)
+                });
+                let body = scaled.as_ref().unwrap_or(&r.body);
+                let t = translate(body, channel);
+                let (velocity, release) = match body {
+                    EventBody::Note {
+                        velocity,
+                        release_velocity,
+                        ..
+                    } => (*velocity, *release_velocity),
+                    _ => (0, 0),
+                };
+                let end = match body {
+                    EventBody::Note { duration, .. } => r.tick + *duration,
+                    _ => r.tick,
+                };
+                let on = frame(r.tick);
+                let off = frame(end).max(on.saturating_add(1));
+                let mut played = false;
+                let mut silenced = false;
+                for out in t.msgs() {
+                    if muted && is_note(&out.msg) {
+                        silenced = true;
+                        continue;
+                    }
+                    let f = if out.when == When::End { off } else { on };
+                    let live = match (
+                        out.msg.bytes[0] & 0xF0,
+                        matches!(body, EventBody::Note { .. }),
+                    ) {
+                        (0x90, true) => LiveMsg::NoteOn {
+                            pitch: out.msg.bytes[1] & 0x7F,
+                            velocity: velocity.max(1),
+                            expr: NoteExpr::default(),
+                        },
+                        (0x80, true) => LiveMsg::NoteOff {
+                            pitch: out.msg.bytes[1] & 0x7F,
+                            velocity: release,
+                        },
+                        _ => LiveMsg::from_midi1(out.msg),
+                    };
+                    b.events.push((f, out.class, fx_order, live));
+                    fx_order += 1;
+                    played = true;
+                }
+                if played {
+                    report.events += 1;
+                }
+                if played || silenced {
+                    used.insert(dest, ());
+                }
+                continue;
+            }
+        }
         // A muted external destination plays no notes, but its controllers
         // still play (plan 5g-1b Ruling 3).
         let muted = *mutes.entry(dest).or_insert_with(|| {
@@ -485,6 +597,27 @@ pub fn compile(
         &opts.offline_media,
         &mut report,
     );
+    let fx_lanes: Box<[FxLane]> = s
+        .lanes
+        .iter()
+        .filter_map(|l| fx.remove(&l.id).map(|b| (l.id, b)))
+        .map(|(lane, mut b)| {
+            let events = if b.silent {
+                Vec::new()
+            } else {
+                b.events.sort_by_key(|e| (e.0, e.1, e.2));
+                b.events.iter().map(|e| (e.0, e.3)).collect()
+            };
+            FxLane {
+                lane,
+                targets: b.targets,
+                channel: b.channel,
+                mpe: b.mpe,
+                silent: b.silent,
+                events: events.into_boxed_slice(),
+            }
+        })
+        .collect();
     pending.sort_by_key(|p| (p.frame, p.class, p.group, p.order));
     let entries: Box<[Entry]> = pending.iter().map(|p| p.entry).collect();
     report.entries = entries.len();
@@ -494,6 +627,7 @@ pub fn compile(
     let schedule = Schedule {
         sample_rate: sr,
         entries,
+        fx_lanes,
         sysex: arena.into_boxed_slice(),
         tempo: TempoTable::build(&s.tempo, origin, sr),
         length_frames,
