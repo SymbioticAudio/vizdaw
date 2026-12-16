@@ -578,7 +578,9 @@ fn presets_do_what_their_names_say() {
         match preset.name {
             "Mono" => assert!(bit_equal(&yl, &yr)),
             "Swap L/R" => assert!(bit_equal(&yl, &r) && bit_equal(&yr, &l)),
-            "-6 dB Pad" => assert!((f64::from(yl[7]) / f64::from(l[7]) - 0.501_187).abs() < 1e-5),
+            "\u{2212}6 dB Pad" => {
+                assert!((f64::from(yl[7]) / f64::from(l[7]) - 0.501_187).abs() < 1e-5)
+            }
             "Flip Polarity" => assert!(f64::from(yl[7]) == -f64::from(l[7])),
             _ => {}
         }

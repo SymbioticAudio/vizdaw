@@ -112,7 +112,7 @@ static PRESETS: [Preset; 7] = [
         values: &[(5, ON), (6, ON)],
     },
     Preset {
-        name: "-6 dB Pad",
+        name: "\u{2212}6 dB Pad",
         values: &[(1, -6.0)],
     },
     Preset {

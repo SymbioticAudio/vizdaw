@@ -4,8 +4,9 @@
 //!
 //! The input (after Input Gain) goes into a delay line of
 //! `look + 8` frames, `look = round(0.005·sr)`. Each frame, the detector
-//! reads the sample 8 frames back (aligned with the true-peak
-//! interpolator, which estimates the peaks around that sample) and asks
+//! reads the sample 8 frames back; the true-peak interpolator (48 taps
+//! at 4×, fed from 2 frames back) estimates the peaks around that same
+//! sample. The detector asks
 //! for the gain `ceiling / peak` when the peak is over the ceiling. That
 //! request is held for `look + 1` frames by a sliding minimum, released by
 //! a one-pole (Release), and smoothed by a moving average exactly
@@ -53,6 +54,12 @@ const MAX_SAMPLE: f64 = 1.0e30;
 /// rate tone); at 4× the worst case is 0.17 dB. So 4× at every rate, not
 /// only at 44.1/48 kHz, and the 0.6 dB true-peak bound holds at 96 kHz.
 const MIN_TP_FACTOR: usize = 4;
+
+/// How far back, in frames, the detector reads the sample it checks (and
+/// so the latency beyond the look-ahead). The true-peak interpolator is
+/// fed from the delay line `DETECT_DELAY − bank.delay()` frames back, so
+/// its estimates fall around the same sample.
+const DETECT_DELAY: usize = 8;
 
 /// Frames between re-sums of a moving average's running total, to cancel
 /// drift (counted since `reset`).
@@ -418,7 +425,7 @@ impl Effect for Limiter {
         self.ramp_frames = frames(0.02, self.sr);
         self.fade_len = frames(0.01, self.sr);
         self.bank = PolyphaseBank::new(true_peak_factor(self.sr).max(MIN_TP_FACTOR));
-        let dlen = self.look + self.bank.delay() + 1;
+        let dlen = self.look + DETECT_DELAY + 1;
         self.delay = [vec![0.0; dlen], vec![0.0; dlen]];
         self.ceilings = vec![1.0; self.look];
         self.sample_path = GainPath::new(self.look + 1);
@@ -468,13 +475,14 @@ impl Effect for Limiter {
         _transport: &Transport,
     ) {
         let dlen = self.delay[0].len().max(1);
-        let det_delay = self.bank.delay();
+        let tp_lag = DETECT_DELAY.saturating_sub(self.bank.delay()) % dlen;
         let mut deepest: Option<f64> = None;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let g_in = f64::from(self.input_gain.next());
             let c = self.ceiling.next();
             let mix = self.tp_mix.next();
-            let det_pos = (self.wpos + dlen - det_delay % dlen) % dlen;
+            let det_pos = (self.wpos + dlen - DETECT_DELAY % dlen) % dlen;
+            let tp_pos = (self.wpos + dlen - tp_lag) % dlen;
             let out_pos = (self.wpos + 1) % dlen;
             let mut sample_peak = 0.0f32;
             let mut true_peak = 0.0f32;
@@ -489,7 +497,7 @@ impl Effect for Limiter {
                     *slot = x;
                 }
                 let aligned = line.get(det_pos).copied().unwrap_or(0.0).abs();
-                let tp = ip.push_peak(&self.bank, x);
+                let tp = ip.push_peak(&self.bank, line.get(tp_pos).copied().unwrap_or(0.0));
                 sample_peak = sample_peak.max(aligned);
                 true_peak = true_peak.max(aligned).max(tp);
             }
@@ -541,7 +549,7 @@ impl Effect for Limiter {
     }
 
     fn latency(&self) -> u32 {
-        (self.look + self.bank.delay()) as u32
+        (self.look + DETECT_DELAY) as u32
     }
 
     fn gain_reduction_db(&self) -> f32 {

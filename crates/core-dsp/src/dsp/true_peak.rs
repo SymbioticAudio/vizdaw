@@ -1,17 +1,25 @@
 // Ported from MIT-licensed code; see scripts/licence-texts/dsp-port-b/SOURCE.
-//! A polyphase FIR interpolator for true-peak estimation (in the style of
-//! the broadcast loudness standard's true-peak annex). It only measures:
+//! A polyphase FIR interpolator for true-peak estimation, in the style of
+//! the broadcast loudness standard's true-peak meters. It only measures:
 //! it never produces audio.
 //!
-//! The prototype is a Kaiser-windowed sinc low-pass (β 8, cut-off at the
-//! original Nyquist) split into `factor` phases of [`TAPS_PER_PHASE`] taps,
-//! each phase normalised to unity DC gain. The bank is built in `prepare`;
-//! pushing a sample never allocates.
+//! The prototype (new code) is a Kaiser-windowed sinc low-pass of
+//! `factor ×` [`TAPS_PER_PHASE`] taps (48 at 4×) with its cut-off at
+//! [`CUTOFF`] of the original Nyquist, split into `factor` phases, each
+//! normalised to unity DC gain. The history and the phase layout are
+//! ported. The bank is built in `prepare`; pushing a sample never
+//! allocates.
 
 use std::f64::consts::PI;
 
 /// Taps per polyphase branch.
-pub const TAPS_PER_PHASE: usize = 16;
+pub const TAPS_PER_PHASE: usize = 12;
+
+/// The prototype's cut-off, as a fraction of the original Nyquist.
+pub const CUTOFF: f64 = 0.95;
+
+/// The prototype's Kaiser window shape.
+const BETA: f64 = 5.0;
 
 /// The smallest oversampling factor that reaches at least 176.4 kHz: 4× at
 /// 44.1 and 48 kHz, 2× at 88.2 and 96 kHz, 1× from 176.4 kHz. A rate that
@@ -43,13 +51,14 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 /// The Kaiser-windowed sinc prototype of `len` taps for interpolating by
-/// `factor` (cut-off at the original Nyquist), with window shape `beta`.
-pub(crate) fn kaiser_sinc(len: usize, factor: usize, beta: f64) -> Vec<f64> {
+/// `factor`, with its cut-off at `cutoff` of the original Nyquist and
+/// window shape `beta`.
+pub(crate) fn kaiser_sinc(len: usize, factor: usize, cutoff: f64, beta: f64) -> Vec<f64> {
     let center = len.saturating_sub(1) as f64 / 2.0;
     let i0b = bessel_i0(beta);
     (0..len)
         .map(|m| {
-            let t = (m as f64 - center) / factor.max(1) as f64;
+            let t = cutoff * (m as f64 - center) / factor.max(1) as f64;
             let sinc = if t.abs() < 1e-12 {
                 1.0
             } else {
@@ -74,7 +83,7 @@ impl PolyphaseBank {
     /// A bank for `factor`× (at least 1). Allocates; call from `prepare`.
     pub fn new(factor: usize) -> Self {
         let factor = factor.max(1);
-        let proto = kaiser_sinc(factor * TAPS_PER_PHASE, factor, 8.0);
+        let proto = kaiser_sinc(factor * TAPS_PER_PHASE, factor, CUTOFF, BETA);
         let phases = (0..factor)
             .map(|p| {
                 let tap = |j: usize| proto.get(p + factor * j).copied().unwrap_or(0.0);

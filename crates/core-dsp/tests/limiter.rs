@@ -352,6 +352,139 @@ fn true_peak_holds_on_hot_band_limited_material() {
     }
 }
 
+/// A sharp true-peak reference in dBFS: 16× windowed-sinc interpolation
+/// in `f64`, 256 taps either side (a Blackman window), over
+/// `buf[from..len − 256]`.
+fn true_peak_db_16x(buf: &[f32], from: usize) -> f64 {
+    const HALF: usize = 256;
+    const UP: usize = 16;
+    // The kernel at every sub-sample offset, computed once.
+    let kernel: Vec<Vec<f64>> = (1..UP)
+        .map(|k| {
+            (0..2 * HALF)
+                .map(|j| {
+                    // Tap j multiplies buf[i + 1 + j − HALF]; t is the
+                    // point's distance from it.
+                    let d = k as f64 / UP as f64 - (j as f64 + 1.0 - HALF as f64);
+                    let u = (d + HALF as f64) / (2.0 * HALF as f64);
+                    let w = 0.42 - 0.5 * (2.0 * PI * u).cos() + 0.08 * (4.0 * PI * u).cos();
+                    (PI * d).sin() / (PI * d) * w
+                })
+                .collect()
+        })
+        .collect();
+    let mut peak = 0.0f64;
+    for i in from.max(HALF)..buf.len() - HALF {
+        peak = peak.max(f64::from(buf[i]).abs());
+        let win = &buf[i + 1 - HALF..i + 1 + HALF];
+        for k in &kernel {
+            let v: f64 = k.iter().zip(win).map(|(c, &x)| c * f64::from(x)).sum();
+            peak = peak.max(v.abs());
+        }
+    }
+    20.0 * peak.log10()
+}
+
+/// A true-peak meter of the broadcast standard's type, written apart
+/// from the unit's detector: the signal zero-stuffed to 4×, run through
+/// one 48-tap Kaiser-windowed sinc low-pass (cut-off 0.95 of the original
+/// Nyquist, β 5) with a gain of 4, and the largest magnitude read, in
+/// dBTP. Skips the first `from` frames.
+fn standard_meter_dbtp(buf: &[f32], from: usize) -> f64 {
+    const UP: usize = 4;
+    const LEN: usize = 48;
+    fn i0(x: f64) -> f64 {
+        let (mut sum, mut term) = (1.0, 1.0);
+        for k in 1..60 {
+            term *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
+            sum += term;
+        }
+        sum
+    }
+    let centre = (LEN - 1) as f64 / 2.0;
+    let mut h: Vec<f64> = (0..LEN)
+        .map(|m| {
+            let d = m as f64 - centre;
+            let t = 0.95 * d / UP as f64;
+            let sinc = if t == 0.0 {
+                1.0
+            } else {
+                (PI * t).sin() / (PI * t)
+            };
+            let r = d / (centre + 1.0);
+            sinc * i0(5.0 * (1.0 - r * r).sqrt()) / i0(5.0)
+        })
+        .collect();
+    // Unity gain at DC for the 4× stream.
+    let dc: f64 = h.iter().sum();
+    h.iter_mut().for_each(|c| *c *= UP as f64 / dc);
+    let up: Vec<f64> = buf[from..]
+        .iter()
+        .flat_map(|&x| {
+            let mut v = [0.0; UP];
+            v[0] = f64::from(x);
+            v
+        })
+        .collect();
+    let mut peak = 0.0f64;
+    for k in LEN..up.len() {
+        let y: f64 = h.iter().enumerate().map(|(m, c)| c * up[k - m]).sum();
+        peak = peak.max(y.abs());
+    }
+    20.0 * peak.log10()
+}
+
+/// `v` low-passed at 19 kHz (three 12 dB/oct sections).
+fn low_pass_19k(v: &[f32], sr: f64) -> Vec<f32> {
+    use core_dsp::dsp::{Biquad, Coeffs, FilterKind};
+    let c = Coeffs::design(FilterKind::LowPass, 19_000.0, 0.707, 0.0, sr);
+    let mut f = [Biquad::new(c), Biquad::new(c), Biquad::new(c)];
+    v.iter()
+        .map(|&s| f.iter_mut().fold(f64::from(s), |x, b| b.process_sample(x)) as f32)
+        .collect()
+}
+
+#[test]
+fn true_peak_holds_on_full_band_white_noise_by_the_standard_meter() {
+    // Bright material (cymbals, noise synths) reaches up to Nyquist. dBTP
+    // is what a meter of the standard's type reads: within 0.1 dB of the
+    // ceiling on one.
+    for sr in RATES {
+        let n = frames(1.0, sr);
+        let (x, xr) = (noise(21, n), noise(22, n));
+        let mut fx = configured(sr, &[("Input Gain", 12.0), ("Ceiling", -1.0)]);
+        let (l, r) = run(fx.as_mut(), &x, &xr, &[]);
+        let from = fx.latency() as usize;
+        let tp = standard_meter_dbtp(&l, from).max(standard_meter_dbtp(&r, from));
+        assert!(tp <= -0.9, "{sr} Hz: {tp:.3} dBTP");
+        // It limits to near the ceiling, rather than far below it.
+        assert!(tp >= -2.0, "{sr} Hz: {tp:.3} dBTP");
+    }
+}
+
+#[test]
+fn true_peak_holds_on_noise_low_passed_at_19_khz_by_a_sharp_reference() {
+    // Against a 16× reference sharper than any meter: within 0.3 dB of
+    // the ceiling at 48 and 96 kHz, 0.5 dB at 44.1 kHz (the 4× detector
+    // under-reads such material by about 0.25 dB at 48 kHz, more nearer
+    // Nyquist).
+    for sr in RATES {
+        let n = frames(1.0, sr);
+        let x = low_pass_19k(&noise(23, n), sr);
+        let xr = low_pass_19k(&noise(24, n), sr);
+        let mut fx = configured(sr, &[("Input Gain", 12.0), ("Ceiling", -1.0)]);
+        let (l, r) = run(fx.as_mut(), &x, &xr, &[]);
+        let from = fx.latency() as usize;
+        let tp = true_peak_db_16x(&l, from).max(true_peak_db_16x(&r, from));
+        // 19 kHz sits closer to Nyquist at 44.1 kHz (0.86 of it, against
+        // 0.79 at 48 kHz), where the 4× detector under-reads more: measured
+        // −0.59 dBTP there, −0.84 at 48 kHz and −0.98 at 96 kHz.
+        let bound = if sr < 48_000.0 { -0.5 } else { -0.7 };
+        assert!(tp <= bound, "{sr} Hz: {tp:.3} dBTP");
+        assert!(tp >= -2.0, "{sr} Hz: {tp:.3} dBTP");
+    }
+}
+
 #[test]
 fn a_ceiling_move_glides_and_the_output_never_passes_it() {
     for sr in RATES {
