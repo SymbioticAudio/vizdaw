@@ -348,6 +348,11 @@ pub struct MidiInputSpec {
     pub armed: bool,
     /// The lane's input effect chain (spec §6.8; plan 5g-1).
     pub fx: Vec<core_model::input_fx::InputFx>,
+    /// What the chain acts on (MIDI effects plan, Task 5). On playback,
+    /// live input is heard through the lane's one playback chain
+    /// ([`MidiRoute::playback`]) and recorded dry, with `fx`'s Input
+    /// Quantize still applied.
+    pub acts_on: core_model::lane::FxActsOn,
     /// The lane's MPE input (plan 5g-2): its zone's channels are decoded
     /// into per-note messages before the chain, and `channel` is ignored.
     pub mpe: Option<core_model::mpe::MpeConfig>,
@@ -414,6 +419,11 @@ pub struct MidiRoute {
     /// The destination's MPE output (plan 5g-2): thru goes through the
     /// route's encoder in [`InputRoutes::encoders`].
     pub mpe_out: Option<core_model::mpe::MpeConfig>,
+    /// A playback-mode lane's chain in [`InputRoutes::playback`] (MIDI
+    /// effects plan, Task 5): live input is heard through that one chain,
+    /// shared with the lane's recorded notes, and `chain` holds only the
+    /// lane's Input Quantize, so the recorder gets what was played.
+    pub playback: Option<usize>,
 }
 
 impl MidiRoute {
@@ -430,7 +440,8 @@ impl MidiRoute {
     }
 
     /// Whether this new route takes over `old`'s chain state (plan 5g-1
-    /// Ruling 5): the same lane, source, channel, destination, thru,
+    /// Ruling 5): the same lane, what its chain acts on and whether it
+    /// shares a playback chain (MIDI effects plan, Task 5), source, channel, destination, thru,
     /// mute, targets, chain and MPE output; the arm may differ. With MPE
     /// input on both, the new setting must be the old decoder's live one
     /// (an MCM's write-back carries; plan 5g-2 Ruling 4) or its stored one
@@ -448,6 +459,8 @@ impl MidiRoute {
         };
         let (a, b) = (&self.spec, &old.spec);
         a.lane == b.lane
+            && a.acts_on == b.acts_on
+            && self.playback.is_some() == old.playback.is_some()
             && a.port == b.port
             && a.channel == b.channel
             && a.dest == b.dest
@@ -458,6 +471,39 @@ impl MidiRoute {
             && self.chain == old.chain
             && self.mpe_out == old.mpe_out
             && decoders
+    }
+}
+
+/// One lane whose MIDI effects act on playback (MIDI effects plan, Task
+/// 4): its chain, fed the lane's [`crate::schedule::FxLane`] events (matched
+/// by lane id) as the transport plays them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackRoute {
+    /// The lane.
+    pub lane: LaneId,
+    /// The lane's effect chain.
+    pub chain: crate::input_fx::InputChain,
+    /// The encoder of an MPE destination's output, built on the control
+    /// thread like [`InputRoutes::encoders`].
+    pub encoder: Option<crate::mpe::MpeEncoder>,
+    /// The lane's next event in its `FxLane` (the renderer's).
+    pub(crate) cursor: usize,
+}
+
+impl PlaybackRoute {
+    /// A route for `lane` with its cursor at the start. Allocates nothing
+    /// itself; control thread.
+    pub fn new(
+        lane: LaneId,
+        chain: crate::input_fx::InputChain,
+        encoder: Option<crate::mpe::MpeEncoder>,
+    ) -> PlaybackRoute {
+        PlaybackRoute {
+            lane,
+            chain,
+            encoder,
+            cursor: 0,
+        }
     }
 }
 
@@ -472,6 +518,9 @@ pub struct InputRoutes {
     pub encoders: Box<[Option<crate::mpe::MpeEncoder>]>,
     /// Monitored audio lanes.
     pub monitor: Box<[MonitorRoute]>,
+    /// Lanes whose effects act on playback, one per
+    /// [`crate::schedule::Schedule::fx_lanes`] entry, addressed by index.
+    pub playback: Box<[PlaybackRoute]>,
 }
 
 /// `msg` on channel `ch`. // RT

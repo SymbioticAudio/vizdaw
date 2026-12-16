@@ -38,6 +38,7 @@ fn doc(mpe_out: bool) -> (Document, SeqId, LaneId, DestId) {
 
 fn spec(lane: LaneId, dest: DestId, fx: Vec<InputFx>) -> MidiInputSpec {
     MidiInputSpec {
+        acts_on: core_model::lane::FxActsOn::Input,
         lane,
         port: Some(port_key("MPE Keys")),
         channel: Some(0),
@@ -600,6 +601,7 @@ fn an_unrelated_reload_before_the_write_back_carries_the_mcm() {
     // setting is unchanged (its write-back is still owed).
     let other = MidiInputSpec {
         lane: pads,
+        acts_on: core_model::lane::FxActsOn::Input,
         port: Some(port_key("Other Keys")),
         channel: None,
         dest: Some(synth),
@@ -647,6 +649,7 @@ fn a_zone_off_carried_across_a_reload_still_ends_at_the_write_back() {
     let d = bld.finish();
     let other = MidiInputSpec {
         lane: pads,
+        acts_on: core_model::lane::FxActsOn::Input,
         port: Some(port_key("Other Keys")),
         channel: None,
         dest: Some(synth),

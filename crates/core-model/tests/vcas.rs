@@ -644,7 +644,7 @@ fn corrupt_naming(r: core_model::Result<Document>, what: &str) {
 
 #[test]
 fn vcas_save_and_load() {
-    assert_eq!(VERSION, 14);
+    assert_eq!(VERSION, 15);
     let d = base();
     let a = id_of(&d, "A");
     let (d, v) = new_vca(&d, "Kit", vec![a]);
@@ -659,7 +659,7 @@ fn vcas_save_and_load() {
     )
     .unwrap();
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 14"));
+    assert!(text.contains("\"version\": 15"));
     let json: Value = serde_json::from_str(&text).unwrap();
     let vcas = json["document"]["mixer"]["vcas"].as_array().unwrap();
     assert_eq!(vcas.len(), 2);

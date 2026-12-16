@@ -401,13 +401,13 @@ impl ArpState {
 }
 
 /// `frame`'s offset in the block starting at `now`. // RT
-fn block_offset(frame: u64, now: u64) -> u32 {
+pub(super) fn block_offset(frame: u64, now: u64) -> u32 {
     u32::try_from(frame.saturating_sub(now)).unwrap_or(u32::MAX)
 }
 
 /// Where a generated output goes: thru at `offset`, the recorder at
 /// `offset` plus the graph latency (Ruling 11). // RT
-fn generated(offset: u32, clock: &ChainClock<'_>) -> At {
+pub(super) fn generated(offset: u32, clock: &ChainClock<'_>) -> At {
     At {
         block: offset,
         record: i64::from(offset).saturating_add(clock.record_lead),
@@ -416,7 +416,7 @@ fn generated(offset: u32, clock: &ChainClock<'_>) -> At {
 
 /// A free-running step in frames at the clock's tempo,
 /// `step × 60 × rate ÷ (bpm × PPQ)` (Ruling 10), at least one frame. // RT
-fn free_step_frames(step: i64, clock: &ChainClock<'_>) -> f64 {
+pub(super) fn free_step_frames(step: i64, clock: &ChainClock<'_>) -> f64 {
     let bpm = if clock.bpm.is_finite() && clock.bpm >= 1.0 {
         clock.bpm
     } else {

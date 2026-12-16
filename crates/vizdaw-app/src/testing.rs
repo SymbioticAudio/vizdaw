@@ -2962,6 +2962,9 @@ impl DocSession for FakeSession {
             EditCommand::Lane {
                 edit: LaneEdit::SetMonitor { .. },
             } => Some("Set Track Monitor"),
+            EditCommand::Lane {
+                edit: LaneEdit::SetFxActsOn { .. },
+            } => Some("Set MIDI Effects Mode"),
             EditCommand::Reference { edit } => Some(match edit {
                 ReferenceEdit::Insert { .. } => "Insert Reference",
                 ReferenceEdit::FromSelection { .. } => "Make Reference from Selection",
@@ -3007,6 +3010,11 @@ impl DocSession for FakeSession {
                 LaneEdit::SetInputFx { seq, lane, chain } => {
                     if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
                         l.input_fx = chain.clone();
+                    }
+                }
+                LaneEdit::SetFxActsOn { seq, lane, acts_on } => {
+                    if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                        l.fx_acts_on = *acts_on;
                     }
                 }
                 LaneEdit::Rename { seq, lane, name } => {
@@ -6034,6 +6042,7 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         audio_out: None,
         input: None,
         monitor: MonitorModeRow::Auto,
+        fx_acts_on: vizdaw_ffi::FxActsOnRow::Input,
         kind: TrackKindRow::Midi,
         audio_out_name: None,
         input_fx: vec![],

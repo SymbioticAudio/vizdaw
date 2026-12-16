@@ -71,6 +71,7 @@ fn doc() -> Doc {
 
 fn keys_spec(d: &Doc, thru: bool, armed: bool) -> MidiInputSpec {
     MidiInputSpec {
+        acts_on: core_model::lane::FxActsOn::Input,
         lane: d.keys,
         port: Some(port_key("Keys")),
         channel: Some(0),
@@ -238,6 +239,7 @@ fn a_released_targets_thru_note_ends_once() {
     let spec = InputSpec {
         midi: vec![MidiInputSpec {
             lane: keys,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: Some(port_key("Keys")),
             channel: Some(0),
             dest: Some(synth),
@@ -426,6 +428,7 @@ fn external_midi_is_scheduled_at_the_audible_time() {
     engine.set_inputs(InputSpec {
         midi: vec![MidiInputSpec {
             lane: keys,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: None,
             channel: None,
             dest: Some(other),
@@ -632,6 +635,7 @@ fn a_thru_destination_that_cannot_play_is_reported() {
     let spec = |dest| InputSpec {
         midi: vec![MidiInputSpec {
             lane: keys,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: None,
             channel: None,
             dest,
@@ -700,6 +704,7 @@ fn thru_past_the_target_limit_is_reported() {
     engine.set_inputs(InputSpec {
         midi: vec![MidiInputSpec {
             lane: keys,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: None,
             channel: None,
             dest: Some(over),

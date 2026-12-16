@@ -639,9 +639,10 @@ impl Engine {
                     targets,
                     dest_channel,
                     mute_notes: d.is_some_and(|d| d.kind.is_external() && d.midi_mix.mute),
-                    chain: crate::input_fx::InputChain::new(&m.fx),
+                    chain: crate::input_fx::InputChain::new(&route_fx(m)),
                     decoder: m.mpe.map(crate::mpe::MpeDecoder::new),
                     mpe_out,
+                    playback: None,
                 });
             }
             // The synths lanes record the return of (spec §6.7): interned
@@ -728,6 +729,30 @@ impl Engine {
         }
         self.length_frames = schedule.length_frames;
         self.loop_range = schedule.loop_range;
+        // A chain per playback-mode lane, from the lane's effects (MIDI
+        // effects plan, Task 4).
+        let playback: Box<[crate::input::PlaybackRoute]> = schedule
+            .fx_lanes
+            .iter()
+            .map(|f| {
+                let fx: Vec<core_model::input_fx::InputFx> = doc
+                    .lane(seq, f.lane)
+                    .map(|l| l.input_fx.iter().cloned().collect())
+                    .unwrap_or_default();
+                crate::input::PlaybackRoute::new(
+                    f.lane,
+                    crate::input_fx::InputChain::new(&fx),
+                    f.mpe.map(crate::mpe::MpeEncoder::new),
+                )
+            })
+            .collect();
+        // A playback-mode lane's live input shares its playback chain
+        // (MIDI effects plan, Task 5).
+        for r in &mut midi_routes {
+            if r.spec.acts_on == core_model::lane::FxActsOn::Playback {
+                r.playback = playback.iter().position(|p| p.lane == r.spec.lane);
+            }
+        }
         self.push(EngineCmd::SetSchedule(Box::new(schedule)))?;
         let monitor: Box<[crate::input::MonitorRoute]> = spec
             .monitor
@@ -744,6 +769,7 @@ impl Engine {
             midi: midi_routes.into_boxed_slice(),
             encoders,
             monitor,
+            playback,
         };
         if routes != self.inputs_sent {
             self.inputs_sent = routes.clone();
@@ -1666,6 +1692,27 @@ impl Drop for Engine {
         self.collector_stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.collector.take() {
             let _ = h.join();
+        }
+    }
+}
+
+/// The effects a live route runs itself: all of them on an input-mode
+/// lane; on a playback-mode lane only its Input Quantize, so the route
+/// passes what was played to the recorder, quantised, and the lane's
+/// playback chain plays it (MIDI effects plan, Task 5).
+fn route_fx(m: &crate::input::MidiInputSpec) -> Vec<core_model::input_fx::InputFx> {
+    match m.acts_on {
+        core_model::lane::FxActsOn::Input => m.fx.clone(),
+        core_model::lane::FxActsOn::Playback => {
+            m.fx.iter()
+                .filter(|f| {
+                    matches!(
+                        f.kind,
+                        core_model::input_fx::InputFxKind::InputQuantize { .. }
+                    )
+                })
+                .cloned()
+                .collect()
         }
     }
 }

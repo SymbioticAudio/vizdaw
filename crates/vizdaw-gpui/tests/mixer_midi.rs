@@ -317,7 +317,8 @@ fn plus_opens_the_effect_menu_and_adds(cx: &mut TestAppContext) {
             "Transpose",
             "Velocity",
             "Chord",
-            "Input Quantize"
+            "Input Quantize",
+            "Euclidean"
         ]
     );
     s.click("menuitem", "Chord");
@@ -690,4 +691,53 @@ fn a_drag_ends_when_its_strip_shows_another_track(cx: &mut TestAppContext) {
     assert!(fx_drag(&mut s).is_none(), "ended with the strip's track");
     s.up(point(fx.x, fx.y + px(PITCH)), 1);
     assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
+}
+
+#[gpui::test]
+fn the_mode_toggle_flips_acts_on_once_and_shows_the_mode(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::FxActsOnRow;
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    assert_eq!(
+        s.value("button", "MIDI FX mode of Keys").as_deref(),
+        Some("input")
+    );
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn {
+                seq: 3,
+                lane: 31,
+                acts_on: FxActsOnRow::Playback,
+            }
+        }]
+    );
+    assert_eq!(
+        s.value("button", "MIDI FX mode of Keys").as_deref(),
+        Some("playback")
+    );
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(s.fake.edits().len(), 2);
+}
+
+#[gpui::test]
+fn the_heading_draws_the_play_icon_only_in_playback_mode(cx: &mut TestAppContext) {
+    use vizdaw_app::app_icon::AppIcon;
+    fn plays(s: &mut Setup) -> usize {
+        let icons = s
+            .window
+            .read_with(&s.cx, |v, _| v.registry().borrow().icons().to_vec())
+            .unwrap();
+        let heading = s.element("group", "MIDI FX of Keys").bounds;
+        icons
+            .iter()
+            .filter(|i| i.icon == AppIcon::Play && heading.contains(&i.bounds.center()))
+            .count()
+    }
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    assert_eq!(plays(&mut s), 0, "input mode: no icon");
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(plays(&mut s), 1, "playback mode: the Play icon");
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(plays(&mut s), 0, "back to input mode");
 }

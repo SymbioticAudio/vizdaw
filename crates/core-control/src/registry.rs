@@ -2616,7 +2616,18 @@ const SET_INPUT_FX_PARAMS: &[ParamSpec] = &[
         name: "chain",
         kind: ParamKind::Text,
         required: true,
-        help: "The effect chain as JSON, first effect first: [{\"kind\": {\"transpose\": {\"semitones\": 12}}}, …]; [] clears it.",
+        help: "The effect chain as JSON, first effect first: [{\"kind\": {\"transpose\": {\"semitones\": 12}}}, …]; [] clears it. A Euclidean rhythm is {\"kind\": {\"euclidean\": {\"steps\": 8, \"hits\": 3, \"rotation\": 0, \"rate\": {\"division\": 16}, \"gate\": 50, \"velocity\": 100, \"source\": {\"own\": {\"pitch\": 36}}}}}; the source is {\"held\": {\"order\": \"up\", \"latch\": false}} to play the held notes (velocity left out plays as played). Whether the chain acts on live input or on playback is lane.set_fx_acts_on.",
+    },
+];
+
+const SET_FX_ACTS_ON_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "acts_on",
+        kind: ParamKind::Choice(&["input", "playback"]),
+        required: true,
+        help: "What the track's MIDI effects act on: the live input, or the notes the track plays back.",
     },
 ];
 
@@ -4872,6 +4883,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             "lane.set_input_fx",
             "Track",
             "Set Input Effects",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_FX_ACTS_ON_PARAMS,
+        ..key_only(cmd(
+            "lane.set_fx_acts_on",
+            "Track",
+            "Set MIDI Effects Mode",
             None,
             true,
         ))

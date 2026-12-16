@@ -5,7 +5,10 @@
 
 use crate::error::VizError;
 use crate::guard::ffi_guard;
-use core_model::input_fx::{Arp, ArpMode, Feel, InputFx, InputFxKind, NoteValue, VelocityFx};
+use core_model::input_fx::{
+    Arp, ArpMode, Euclid, EuclidOrder, EuclidSource, Feel, InputFx, InputFxKind, NoteValue,
+    VelocityFx,
+};
 use core_model::time::Tick;
 
 /// The most bytes [`input_fx_from_json`] reads.
@@ -28,6 +31,36 @@ pub enum ArpModeRow {
     Random,
     /// All held notes at each step.
     Chord,
+}
+
+/// How the Euclidean effect plays held notes at each hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EuclidOrderRow {
+    /// All held notes at each hit.
+    AllAtOnce,
+    /// One per hit, lowest first.
+    Up,
+    /// One per hit, highest first.
+    Down,
+    /// One per hit, in press order.
+    AsPlayed,
+}
+
+/// Where the Euclidean effect gets its notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EuclidSourceRow {
+    /// The notes held on the lane.
+    Held {
+        /// How the held notes are played at a hit.
+        order: EuclidOrderRow,
+        /// Keep the held set after the keys are released.
+        latch: bool,
+    },
+    /// One note of its own.
+    Own {
+        /// The pitch, 0–127.
+        pitch: u8,
+    },
 }
 
 /// A note value's feel.
@@ -91,6 +124,25 @@ pub enum InputFxKindRow {
         /// Percent, 0–100.
         strength: u8,
     },
+    /// Euclidean rhythm.
+    Euclidean {
+        /// Steps in the pattern, 1–32.
+        steps: u8,
+        /// Hits over the steps, 0–`steps`.
+        hits: u8,
+        /// Pattern shift to the right, 0–`steps` − 1.
+        rotation: u8,
+        /// Rate: 1, 2, 4, 8, 16, 32 or 64.
+        division: u8,
+        /// Rate feel.
+        feel: FeelRow,
+        /// Gate in percent of a step, 5–200.
+        gate: u16,
+        /// None: As Played; Some: Fixed 1–127.
+        velocity: Option<u8>,
+        /// Where the notes come from.
+        source: EuclidSourceRow,
+    },
 }
 
 /// One effect in a lane's chain.
@@ -150,6 +202,52 @@ impl From<FeelRow> for Feel {
     }
 }
 
+impl From<EuclidOrder> for EuclidOrderRow {
+    fn from(o: EuclidOrder) -> Self {
+        match o {
+            EuclidOrder::AllAtOnce => EuclidOrderRow::AllAtOnce,
+            EuclidOrder::Up => EuclidOrderRow::Up,
+            EuclidOrder::Down => EuclidOrderRow::Down,
+            EuclidOrder::AsPlayed => EuclidOrderRow::AsPlayed,
+        }
+    }
+}
+
+impl From<EuclidOrderRow> for EuclidOrder {
+    fn from(o: EuclidOrderRow) -> Self {
+        match o {
+            EuclidOrderRow::AllAtOnce => EuclidOrder::AllAtOnce,
+            EuclidOrderRow::Up => EuclidOrder::Up,
+            EuclidOrderRow::Down => EuclidOrder::Down,
+            EuclidOrderRow::AsPlayed => EuclidOrder::AsPlayed,
+        }
+    }
+}
+
+impl From<EuclidSource> for EuclidSourceRow {
+    fn from(s: EuclidSource) -> Self {
+        match s {
+            EuclidSource::Held { order, latch } => EuclidSourceRow::Held {
+                order: order.into(),
+                latch,
+            },
+            EuclidSource::Own { pitch } => EuclidSourceRow::Own { pitch },
+        }
+    }
+}
+
+impl From<EuclidSourceRow> for EuclidSource {
+    fn from(s: EuclidSourceRow) -> Self {
+        match s {
+            EuclidSourceRow::Held { order, latch } => EuclidSource::Held {
+                order: order.into(),
+                latch,
+            },
+            EuclidSourceRow::Own { pitch } => EuclidSource::Own { pitch },
+        }
+    }
+}
+
 impl From<&InputFxKind> for InputFxKindRow {
     fn from(k: &InputFxKind) -> Self {
         match k {
@@ -178,6 +276,16 @@ impl From<&InputFxKind> for InputFxKindRow {
             InputFxKind::InputQuantize { grid, strength } => InputFxKindRow::InputQuantize {
                 grid: grid.0,
                 strength: *strength,
+            },
+            InputFxKind::Euclidean(e) => InputFxKindRow::Euclidean {
+                steps: e.steps,
+                hits: e.hits,
+                rotation: e.rotation,
+                division: e.rate.division,
+                feel: e.rate.feel.into(),
+                gate: e.gate,
+                velocity: e.velocity,
+                source: e.source.into(),
             },
         }
     }
@@ -228,6 +336,27 @@ impl From<&InputFxKindRow> for InputFxKind {
                 grid: Tick(*grid),
                 strength: *strength,
             },
+            InputFxKindRow::Euclidean {
+                steps,
+                hits,
+                rotation,
+                division,
+                feel,
+                gate,
+                velocity,
+                source,
+            } => InputFxKind::Euclidean(Euclid {
+                steps: *steps,
+                hits: *hits,
+                rotation: *rotation,
+                rate: NoteValue {
+                    division: *division,
+                    feel: (*feel).into(),
+                },
+                gate: *gate,
+                velocity: *velocity,
+                source: (*source).into(),
+            }),
         }
     }
 }

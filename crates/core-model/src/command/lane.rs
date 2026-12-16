@@ -5,7 +5,7 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::EventBody;
 use crate::ids::{AnyId, DestId, LaneId, OutputPathId, SeqId, TakeId};
-use crate::lane::{InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec, Take};
+use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec, Take};
 use crate::rules::check_positive;
 use crate::time::Tick;
 
@@ -199,6 +199,15 @@ pub enum LaneCmd {
         /// The mode.
         monitor: MonitorMode,
     },
+    /// Set whether the lane's MIDI effects act on input or on playback.
+    SetFxActsOn {
+        /// Sequence.
+        seq: SeqId,
+        /// Lane.
+        lane: LaneId,
+        /// What the chain acts on.
+        acts_on: FxActsOn,
+    },
     /// Track Synth (spec §6.7; plan 5c-2 Ruling 5): sets up the audio lane
     /// recording the return of the external synth MIDI lane `lane` plays,
     /// in one step. It reuses the sequence's lane already recording that
@@ -252,6 +261,7 @@ impl LaneCmd {
             LaneCmd::SetInput { .. } => "Set Track Input",
             LaneCmd::SetMonitor { .. } => "Set Track Monitor",
             LaneCmd::SetInputFx { .. } => "Set Input Effects",
+            LaneCmd::SetFxActsOn { .. } => "Set MIDI Effects Mode",
             LaneCmd::SetMpe { .. } => "Set Track MPE",
             LaneCmd::TrackSynth { .. } => "Track Synth",
             LaneCmd::MakeMine { .. } => "Make Mine",
@@ -418,6 +428,9 @@ pub(crate) fn apply(d: &mut Document, cmd: &LaneCmd, r: &mut Report) -> Result<(
         LaneCmd::SetInputFx { seq, lane, chain } => {
             crate::input_fx::check_chain(chain)?;
             d.lane_mut(*seq, *lane)?.input_fx = chain.iter().cloned().collect();
+        }
+        LaneCmd::SetFxActsOn { seq, lane, acts_on } => {
+            d.lane_mut(*seq, *lane)?.acts_on = *acts_on;
         }
         LaneCmd::SetMpe { seq, lane, mpe } => {
             if let Some(m) = mpe {

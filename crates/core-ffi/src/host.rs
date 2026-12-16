@@ -1010,13 +1010,18 @@ pub fn input_spec(doc: &Document, seq: SeqId) -> InputSpec {
         match &l.input {
             Some(LaneInput::Midi { port, channel }) => spec.midi.push(MidiInputSpec {
                 lane: l.id,
+                // A playback-mode lane hears live input through its one
+                // playback chain and records dry (MIDI effects plan, Task 5).
+                acts_on: l.acts_on,
                 port: port.as_deref().map(port_key),
                 channel: *channel,
                 dest: l.midi_dest,
                 thru: l.monitor != MonitorMode::Off,
                 armed: l.arm,
                 // Only listening lanes reach here (the `continue` above):
-                // no chain for the others, none on playback (spec §6.8).
+                // no chain for the others. On a playback-mode lane the
+                // engine runs only its Input Quantize here; the rest is the
+                // lane's playback chain.
                 fx: l.input_fx.iter().cloned().collect(),
                 // The lane's MPE input (plan 5g-2 Ruling 3).
                 mpe: l.mpe,
