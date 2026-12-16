@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes THIRD-PARTY.txt: the licence notices of the third-party code a
 # VizDAW build carries for one target, apart from Multi-Q's (those are in
-# Licences/Multi-Q, written by build-multiq.sh). The Mac package and the Linux
+# Licences/Multi-Q, written by build-multiq.sh; the Windows build has no Multi-Q). The Mac package and the Linux
 # package copy it to their Licences folder, and Help > Licences shows it.
 #
 # Usage: scripts/third-party-notices.sh [--target <triple>] [out-file]
@@ -358,9 +358,12 @@ lines += [
     f"VizDAW {version}: third-party notices ({target})",
     "",
     "VizDAW is free software under the GNU General Public License, version 3",
-    "only (see LICENSE). VizDAW bundles Dusk Audio Multi-Q, which includes",
+    "only (see LICENSE).",
+] + ([] if "windows" in str(target) else [
+    "VizDAW bundles Dusk Audio Multi-Q, which includes",
     "parts under the GNU AGPLv3 (JUCE); its notices and source offer are in",
     "the Multi-Q folder beside this file.",
+]) + [
     "",
     "This file holds the notices of the other third-party code in VizDAW:",
     "the Rust crates compiled into it and data files it carries. A licence",
