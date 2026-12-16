@@ -6,6 +6,7 @@ pub(crate) mod channel_eq;
 pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod limiter;
+pub(crate) mod modulation;
 pub(crate) mod reverb;
 #[cfg(feature = "test-units")]
 pub(crate) mod test_gain;
@@ -18,6 +19,7 @@ pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
         "compressor" => Some(Box::new(compressor::Compressor::new())),
         "delay" => Some(Box::new(delay::Delay::new())),
         "limiter" => Some(Box::new(limiter::Limiter::new())),
+        "modulation" => Some(Box::new(modulation::Modulation::new())),
         "reverb" => Some(Box::new(reverb::Reverb::new())),
         "utility" => Some(Box::new(utility::Utility::new())),
         #[cfg(feature = "test-units")]

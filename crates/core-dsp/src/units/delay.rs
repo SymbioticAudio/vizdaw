@@ -64,8 +64,9 @@ pub const DIVISIONS: [(&str, f64); 14] = [
     ("1/1", 4.0),
 ];
 
-/// The Division parameter's choices: the texts of [`DIVISIONS`].
-const DIVISION_NAMES: &[&str] = &[
+/// The Division parameter's choices: the texts of [`DIVISIONS`] (the
+/// Modulation unit's Division shares them).
+pub(crate) const DIVISION_NAMES: &[&str] = &[
     "1/32",
     "1/16 triplet",
     "1/16",

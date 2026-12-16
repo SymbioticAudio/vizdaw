@@ -89,6 +89,7 @@ static REGISTRY: &[&UnitDescriptor] = &[
     &units::compressor::DESCRIPTOR,
     &units::delay::DESCRIPTOR,
     &units::limiter::DESCRIPTOR,
+    &units::modulation::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
