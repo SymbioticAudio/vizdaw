@@ -6,7 +6,7 @@ use crate::gesture::GestureTap;
 use crate::graph::exec::{Exec, RunResult, SinkTable};
 use crate::graph::regions::InputCopy;
 use crate::graph::{Graph, MAX_INSERTS, MAX_NODES};
-use crate::input::{InputRoutes, MIDI_IN_PER_BLOCK, MidiIn};
+use crate::input::{InputRoutes, MIDI_IN_PER_BLOCK, MidiIn, PlaybackRoute};
 use crate::measure::MeasureTap;
 use crate::metronome::{ClickSpec, Metronome};
 use crate::midi1::Midi1Msg;
@@ -15,7 +15,9 @@ use crate::notes::ActiveNotes;
 use crate::pool::PoolShared;
 use crate::record::RecordTap;
 use crate::schedule::automation::StripParam;
-use crate::schedule::{AutoDest, MAX_AUTO_LANES, MAX_TARGETS, MIN_RUN, Schedule, TargetIdx};
+use crate::schedule::{
+    AutoDest, FxLane, MAX_AUTO_LANES, MAX_TARGETS, MIN_RUN, Schedule, TargetIdx,
+};
 use crate::transport::{PlayEnd, PlayState, Step, Transport};
 use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
@@ -1339,6 +1341,21 @@ impl Renderer {
                                 s.chase
                                     .state_before(from, |t, m| o.send(t, offset, m.as_slice()));
                             }
+                            // Playback chains queue their outputs to meet
+                            // the entries in frame order (MIDI effects
+                            // plan, Task 4).
+                            if let Some(r) = self.inputs.as_deref_mut() {
+                                play_fx(
+                                    &mut r.playback,
+                                    s,
+                                    &mut self.live_out,
+                                    &mut self.notes,
+                                    &mut o,
+                                    from,
+                                    to,
+                                    offset,
+                                );
+                            }
                             while let Some(e) = s.entries.get(self.cursor) {
                                 if e.frame >= to {
                                     break;
@@ -1374,6 +1391,20 @@ impl Renderer {
                         // Live thru before the wrap goes first (frame
                         // order; fix round 2).
                         self.live_out.send_until(&mut o, offset);
+                        // Playback chains end their notes and restart at
+                        // the loop start (no note chase).
+                        if let Some(r) = self.inputs.as_deref_mut() {
+                            for p in r.playback.iter_mut() {
+                                flush_fx(
+                                    p,
+                                    self.schedule.as_deref(),
+                                    &mut o,
+                                    &mut self.notes,
+                                    offset,
+                                );
+                            }
+                            seek_fx(&mut r.playback, self.schedule.as_deref(), to);
+                        }
                         release_all(&mut self.notes, &mut o, offset);
                         if let Some(s) = self.schedule.as_deref() {
                             reset_controllers(s, &mut o, offset);
@@ -1392,6 +1423,17 @@ impl Renderer {
                         }
                         // Live thru before the end goes first (fix round 2).
                         self.live_out.send_until(&mut o, offset);
+                        if let Some(r) = self.inputs.as_deref_mut() {
+                            for p in r.playback.iter_mut() {
+                                flush_fx(
+                                    p,
+                                    self.schedule.as_deref(),
+                                    &mut o,
+                                    &mut self.notes,
+                                    offset,
+                                );
+                            }
+                        }
                         release_all(&mut self.notes, &mut o, offset);
                     }
                     Step::Idle { .. } => {}
@@ -1847,6 +1889,13 @@ impl Renderer {
             late_ns,
             base: 0,
         };
+        // Playback chains end their notes first: the release below then
+        // finds them ended (MIDI effects plan, Task 4).
+        if let Some(r) = self.inputs.as_deref_mut() {
+            for p in r.playback.iter_mut() {
+                flush_fx(p, self.schedule.as_deref(), &mut o, &mut self.notes, 0);
+            }
+        }
         release_all(&mut self.notes, &mut o, 0);
         if auditions {
             release_all(&mut self.audition, &mut o, 0);
@@ -1944,6 +1993,13 @@ impl Renderer {
                 }
                 self.cursor = new.cursor_at(self.transport.pos);
                 self.schedule = Some(new);
+                if let Some(r) = self.inputs.as_deref_mut() {
+                    seek_fx(
+                        &mut r.playback,
+                        self.schedule.as_deref(),
+                        self.transport.pos,
+                    );
+                }
                 if let Some(t) = self.tap.as_deref_mut() {
                     t.resync();
                 }
@@ -2174,14 +2230,50 @@ impl Renderer {
                 // route at most (a second match flushes); past 64 a
                 // route is never carried (its notes end, none hang).
                 let mut carried: u64 = 0;
+                // Carried playback routes as bits, the same way.
+                let mut fx_carried: u64 = 0;
                 let thru = &mut *self.thru;
                 let mut tap = self.tap.as_deref_mut();
                 if let Some(old) = self.inputs.as_deref_mut() {
                     let InputRoutes {
                         midi: old_midi,
                         encoders: old_encoders,
+                        playback: old_playback,
                         ..
                     } = old;
+                    // A playback chain whose lane and effects did not
+                    // change keeps its state and place; the others end
+                    // their notes (MIDI effects plan, Task 4).
+                    let s = self.schedule.as_deref();
+                    for r in old_playback.iter_mut() {
+                        let found = new.playback.iter().enumerate().position(|(j, n)| {
+                            bit(j) != 0
+                                && fx_carried & bit(j) == 0
+                                && n.lane == r.lane
+                                && n.chain == r.chain
+                                && n.encoder == r.encoder
+                        });
+                        if let Some((j, n)) =
+                            found.and_then(|j| Some((j, new.playback.get_mut(j)?)))
+                        {
+                            n.chain.carry_from(&mut r.chain);
+                            std::mem::swap(&mut n.encoder, &mut r.encoder);
+                            n.cursor = r.cursor;
+                            fx_carried |= bit(j);
+                        } else {
+                            flush_fx(r, s, &mut o, &mut self.notes, 0);
+                            // An MPE destination's notes end on their
+                            // member channels.
+                            if let (Some(enc), Some(f)) = (r.encoder.as_mut(), fx_lane(s, r.lane)) {
+                                enc.flush(&mut |m| {
+                                    for t in f.targets.iter() {
+                                        o.send(*t, 0, m.as_slice());
+                                        self.notes.observe(*t, m.as_slice());
+                                    }
+                                });
+                            }
+                        }
+                    }
                     for (i, r) in old_midi.iter_mut().enumerate() {
                         let found = new.midi.iter().enumerate().position(|(j, n)| {
                             bit(j) != 0 && carried & bit(j) == 0 && n.carries(r)
@@ -2237,6 +2329,13 @@ impl Renderer {
                     if kept & bit(t) == 0 {
                         let target = TargetIdx(t as u8);
                         thru.release(target, |m| o.send(target, 0, m.as_slice()));
+                    }
+                }
+                // A new playback chain starts at the transport's place.
+                for (j, n) in new.playback.iter_mut().enumerate() {
+                    if fx_carried & bit(j) == 0 {
+                        n.cursor = fx_lane(self.schedule.as_deref(), n.lane)
+                            .map_or(0, |f| f.cursor_at(self.transport.pos));
                     }
                 }
                 // A new MPE thru route configures its synth (plan 5g-2
@@ -2537,6 +2636,13 @@ impl Renderer {
             .schedule
             .as_ref()
             .map_or(0, |s| s.cursor_at(self.transport.pos));
+        if let Some(r) = self.inputs.as_deref_mut() {
+            seek_fx(
+                &mut r.playback,
+                self.schedule.as_deref(),
+                self.transport.pos,
+            );
+        }
     }
 
     /// Before the first graph: renders instrument sinks and sums them into
@@ -2893,6 +2999,27 @@ impl LiveDest {
         }
     }
 
+    /// A playback lane's destination (MIDI effects plan, Task 4): its first
+    /// two targets, never recorded; an MPE one's encoder is the only slot
+    /// passed with it, so `route` is 0. // RT
+    fn playback(f: &FxLane) -> LiveDest {
+        let mut targets = [None, None];
+        for (slot, t) in targets.iter_mut().zip(f.targets.iter()) {
+            *slot = Some(*t);
+        }
+        LiveDest {
+            lane: f.lane,
+            thru: true,
+            armed: false,
+            targets,
+            channel: f.channel,
+            mute_notes: false,
+            quantize: None,
+            route: 0,
+            mpe: f.mpe.is_some(),
+        }
+    }
+
     /// `m` as thru plays it on this destination's channel: `None` for a
     /// muted destination's note-ons and note-offs (plan 5g-1b). // RT
     fn thru_msg(&self, m: crate::input_fx::LiveMsg) -> Option<Midi1Msg> {
@@ -3053,6 +3180,30 @@ impl LiveOut {
             }
         }
         self.len = 0;
+        self.order_pending();
+    }
+
+    /// Puts the thru messages not yet sent in block-offset order (stable):
+    /// a playback chain's outputs join live thru's mid-block (MIDI effects
+    /// plan, Task 4). Cheap when already in order. // RT
+    fn order_pending(&mut self) {
+        let Some(pending) = self.sends.get_mut(self.sent..self.sends_len) else {
+            return;
+        };
+        let key = |s: &Option<LiveSend>| s.map_or(u32::MAX, |s| s.1);
+        for i in 1..pending.len() {
+            let mut j = i;
+            while j > 0 {
+                let (Some(a), Some(b)) = (pending.get(j - 1), pending.get(j)) else {
+                    break;
+                };
+                if key(a) <= key(b) {
+                    break;
+                }
+                pending.swap(j - 1, j);
+                j -= 1;
+            }
+        }
     }
 
     /// Sends the waiting thru messages at block offsets before `limit`
@@ -3103,6 +3254,140 @@ fn emit_live(
         if let Some(t) = tap.as_deref_mut() {
             t.midi(d.lane, at.record, m, d.quantize);
         }
+    }
+}
+
+/// One playback chain output sent at once (a flush): through the
+/// route's encoder for an MPE destination, else as [`emit_live`] plays
+/// thru. Tracked with the playback notes. // RT
+fn emit_fx(
+    d: &LiveDest,
+    at: crate::input_fx::At,
+    m: crate::input_fx::LiveMsg,
+    o: &mut Out<'_>,
+    notes: &mut ActiveNotes,
+    encoder: &mut Option<MpeEncoder>,
+) {
+    match encoder {
+        Some(enc) if d.mpe => enc.encode(m, &mut |msg| {
+            for t in d.targets.iter().flatten() {
+                o.send(*t, at.block, msg.as_slice());
+                notes.observe(*t, msg.as_slice());
+            }
+        }),
+        _ => emit_live(d, at, m, o, notes, &mut None),
+    }
+}
+
+/// The schedule's events list for `lane`. // RT
+fn fx_lane(s: Option<&Schedule>, lane: core_model::ids::LaneId) -> Option<&FxLane> {
+    s?.fx_lanes.iter().find(|f| f.lane == lane)
+}
+
+/// Ends every note a playback chain sounds, at block offset `offset`,
+/// on its lane's destination in `s` (no note chase follows). // RT
+fn flush_fx(
+    r: &mut PlaybackRoute,
+    s: Option<&Schedule>,
+    o: &mut Out<'_>,
+    notes: &mut ActiveNotes,
+    offset: u32,
+) {
+    let at = crate::input_fx::At {
+        block: offset,
+        record: 0,
+    };
+    let PlaybackRoute {
+        lane,
+        chain,
+        encoder,
+        ..
+    } = r;
+    match fx_lane(s, *lane) {
+        Some(f) => {
+            let d = LiveDest::playback(f);
+            chain.flush(at, &mut |at, m| emit_fx(&d, at, m, o, notes, encoder));
+        }
+        // No destination to end them on (the swap that removed the lane
+        // already did).
+        None => chain.flush(at, &mut |_, _| {}),
+    }
+    o.shared.count_fx_dropped(chain.take_dropped());
+}
+
+/// Every playback chain's cursor at `frame` of `s`. // RT
+fn seek_fx(routes: &mut [PlaybackRoute], s: Option<&Schedule>, frame: u64) {
+    for r in routes.iter_mut() {
+        r.cursor = fx_lane(s, r.lane).map_or(0, |f| f.cursor_at(frame));
+    }
+}
+
+/// Plays schedule frames `from..to` (at block offset `offset`) of every
+/// playback chain that is not silent: each event due is fed to the chain
+/// on its frame, the chain ticked up to it with the song position, and the
+/// outputs queued in `live` to meet the schedule's entries in frame order.
+/// // RT
+#[allow(clippy::too_many_arguments)]
+fn play_fx(
+    routes: &mut [PlaybackRoute],
+    s: &Schedule,
+    live: &mut LiveOut,
+    notes: &mut ActiveNotes,
+    o: &mut Out<'_>,
+    from: u64,
+    to: u64,
+    offset: u32,
+) {
+    let off = |frame: u64| offset.saturating_add(u32::try_from(frame - from).unwrap_or(0));
+    let shift = |at: crate::input_fx::At, base: u32| crate::input_fx::At {
+        block: at.block.saturating_add(base),
+        record: 0,
+    };
+    let mut tap: Option<&mut RecordTap> = None;
+    for r in routes.iter_mut() {
+        let Some(f) = fx_lane(Some(s), r.lane) else {
+            continue;
+        };
+        if f.silent {
+            continue;
+        }
+        let d = LiveDest::playback(f);
+        let PlaybackRoute {
+            chain,
+            encoder,
+            cursor,
+            ..
+        } = r;
+        let encoders = std::slice::from_mut(encoder);
+        let mut pos = from;
+        loop {
+            let next = f.events.get(*cursor).copied().filter(|e| e.0 < to);
+            let until = next.map_or(to, |e| e.0.max(pos));
+            if until > pos {
+                let base = off(pos);
+                let clock = crate::input_fx::ChainClock {
+                    frames: u32::try_from(until - pos).unwrap_or(u32::MAX),
+                    sample_rate: s.sample_rate,
+                    bpm: s.tempo.bpm_at(pos, s.sample_rate),
+                    transport: Some((&s.tempo, pos)),
+                    record_lead: 0,
+                };
+                chain.tick(&clock, &mut |at, m| {
+                    live.push(d, shift(at, base), m, o, notes, &mut tap, encoders)
+                });
+                pos = until;
+            }
+            let Some((_, msg)) = next else {
+                break;
+            };
+            let base = off(pos);
+            chain.process(msg, crate::input_fx::At::NOW, &mut |at, m| {
+                live.push(d, shift(at, base), m, o, notes, &mut tap, encoders)
+            });
+            *cursor += 1;
+        }
+        live.settle(o, notes, &mut tap, encoders);
+        o.shared.count_fx_dropped(chain.take_dropped());
     }
 }
 

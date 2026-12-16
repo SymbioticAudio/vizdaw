@@ -461,6 +461,39 @@ impl MidiRoute {
     }
 }
 
+/// One lane whose MIDI effects act on playback (MIDI effects plan, Task
+/// 4): its chain, fed the lane's [`crate::schedule::FxLane`] events (matched
+/// by lane id) as the transport plays them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackRoute {
+    /// The lane.
+    pub lane: LaneId,
+    /// The lane's effect chain.
+    pub chain: crate::input_fx::InputChain,
+    /// The encoder of an MPE destination's output, built on the control
+    /// thread like [`InputRoutes::encoders`].
+    pub encoder: Option<crate::mpe::MpeEncoder>,
+    /// The lane's next event in its `FxLane` (the renderer's).
+    pub(crate) cursor: usize,
+}
+
+impl PlaybackRoute {
+    /// A route for `lane` with its cursor at the start. Allocates nothing
+    /// itself; control thread.
+    pub fn new(
+        lane: LaneId,
+        chain: crate::input_fx::InputChain,
+        encoder: Option<crate::mpe::MpeEncoder>,
+    ) -> PlaybackRoute {
+        PlaybackRoute {
+            lane,
+            chain,
+            encoder,
+            cursor: 0,
+        }
+    }
+}
+
 /// The renderer's live input routes, published at every load.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputRoutes {
@@ -472,6 +505,9 @@ pub struct InputRoutes {
     pub encoders: Box<[Option<crate::mpe::MpeEncoder>]>,
     /// Monitored audio lanes.
     pub monitor: Box<[MonitorRoute]>,
+    /// Lanes whose effects act on playback, one per
+    /// [`crate::schedule::Schedule::fx_lanes`] entry, addressed by index.
+    pub playback: Box<[PlaybackRoute]>,
 }
 
 /// `msg` on channel `ch`. // RT

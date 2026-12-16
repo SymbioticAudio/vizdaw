@@ -234,3 +234,93 @@ fn euclid_blocks_do_not_allocate() {
         "allocations in the Euclidean stage"
     );
 }
+
+/// MIDI effects plan, Task 4: playback chains (a held Euclidean with a
+/// transpose fed by the lane's notes, and an own Euclidean) never allocate
+/// while they play, wrap, stop, locate, swap schedules and change chains.
+#[test]
+fn playback_chains_do_not_allocate() {
+    use core_engine::fixtures::BAR;
+    use core_model::command::{Command, LaneCmd};
+    use core_model::lane::FxActsOn;
+    let mut bld = Builder::new();
+    let synth = bld.dest("Synth", "builtin:synth", 0).unwrap();
+    let (seq, keys) = bld.sequence("Bar", "Keys", Some(synth)).unwrap();
+    let pads = bld.lane(seq, "Pads", Some(synth)).unwrap();
+    let many: Vec<(i64, u8, u16, i64)> = (0..32)
+        .map(|i| (i * Q / 4, 48 + (i % 12) as u8, 0x8000, Q / 3))
+        .collect();
+    bld.notes(seq, keys, &many).unwrap();
+    bld.notes(seq, pads, &[(4 * BAR, 40, 0x8000, Q)]).unwrap();
+    let held = |semis: i8| {
+        vec![
+            InputFx::new(InputFxKind::Euclidean(Euclid {
+                hits: 5,
+                gate: 150,
+                source: EuclidSource::Held {
+                    order: EuclidOrder::Up,
+                    latch: false,
+                },
+                ..Euclid::default()
+            })),
+            InputFx::new(InputFxKind::Transpose { semitones: semis }),
+        ]
+    };
+    let own = vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        gate: 200,
+        velocity: Some(100),
+        source: EuclidSource::Own { pitch: 36 },
+        ..Euclid::default()
+    }))];
+    let set = |b: &mut Builder, lane, chain| {
+        b.run(Command::Lane(LaneCmd::SetInputFx { seq, lane, chain }))
+            .unwrap();
+        b.run(Command::Lane(LaneCmd::SetFxActsOn {
+            seq,
+            lane,
+            acts_on: FxActsOn::Playback,
+        }))
+        .unwrap();
+    };
+    set(&mut bld, keys, held(0));
+    set(&mut bld, pads, own);
+    let doc = bld.finish();
+    let mut changed = Builder::from_doc(doc.clone());
+    set(&mut changed, keys, held(7));
+    let changed = changed.finish();
+    let sinks = OfflineSinks::new(1 << 20).with_tone();
+    let log = sinks.log();
+    let (mut engine, renderer) = Engine::new(EngineConfig::new(48_000.0), Box::new(sinks)).unwrap();
+    engine.load(&doc, seq).unwrap();
+    let mut b = OfflineBackend::new(48_000.0, 512).with_input(FakeInput::Signals);
+    b.start(renderer).unwrap();
+    b.reserve(4096);
+    engine
+        .set_loop_range(Some((0, 2 * 96_000 + 7_000)))
+        .unwrap();
+    engine.play().unwrap();
+    let before = rt_check::count();
+    let mut heard = false;
+    for i in 0..2_000u32 {
+        armed_block(&mut b, 1 + (i * 37) % 1024);
+        if i % 50 == 0 {
+            heard |= log.drain().iter().any(|r| r.bytes().get(1) == Some(&36));
+        }
+        match i {
+            // The chain changes: a new schedule and routes, flushed.
+            500 => engine.load(&changed, seq).map(|_| ()).unwrap(),
+            // The same document again: the schedule swaps, chains carry.
+            800 => engine.load(&changed, seq).map(|_| ()).unwrap(),
+            1000 => engine.locate_frame(30_000).unwrap(),
+            1200 => engine.stop().unwrap(),
+            1300 => engine.play().unwrap(),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        rt_check::count() - before,
+        0,
+        "allocations in the playback chains"
+    );
+    assert!(heard, "the own Euclidean played");
+}

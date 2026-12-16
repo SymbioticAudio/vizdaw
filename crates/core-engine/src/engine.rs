@@ -728,6 +728,23 @@ impl Engine {
         }
         self.length_frames = schedule.length_frames;
         self.loop_range = schedule.loop_range;
+        // A chain per playback-mode lane, from the lane's effects (MIDI
+        // effects plan, Task 4).
+        let playback: Box<[crate::input::PlaybackRoute]> = schedule
+            .fx_lanes
+            .iter()
+            .map(|f| {
+                let fx: Vec<core_model::input_fx::InputFx> = doc
+                    .lane(seq, f.lane)
+                    .map(|l| l.input_fx.iter().cloned().collect())
+                    .unwrap_or_default();
+                crate::input::PlaybackRoute::new(
+                    f.lane,
+                    crate::input_fx::InputChain::new(&fx),
+                    f.mpe.map(crate::mpe::MpeEncoder::new),
+                )
+            })
+            .collect();
         self.push(EngineCmd::SetSchedule(Box::new(schedule)))?;
         let monitor: Box<[crate::input::MonitorRoute]> = spec
             .monitor
@@ -744,6 +761,7 @@ impl Engine {
             midi: midi_routes.into_boxed_slice(),
             encoders,
             monitor,
+            playback,
         };
         if routes != self.inputs_sent {
             self.inputs_sent = routes.clone();
