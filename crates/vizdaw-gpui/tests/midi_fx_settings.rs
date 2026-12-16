@@ -12,7 +12,9 @@ use mixer_support::{Setup, setup};
 use vizdaw_app::input_fx::{InputFxName, default_kind, summary, title};
 use vizdaw_app::testing::{FakeSession, ext_dest, lane_row, mixer_fake};
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow as K, InputFxRow};
+use vizdaw_ffi::input_fx::{
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow as K, InputFxRow,
+};
 use vizdaw_ffi::mixer::MidiMixRow;
 
 fn row(kind: K) -> InputFxRow {
@@ -152,7 +154,7 @@ fn each_effect_shows_its_controls(cx: &mut TestAppContext) {
     escape(&mut s);
 
     // A fixed velocity shows its stepper.
-    s.click("button", &slot(&kinds[5]));
+    s.click("button", &slot(&kinds[6]));
     assert_eq!(s.value("menu", "Velocity").as_deref(), Some("Fixed"));
     assert!(has(&mut s, "text", "90"));
     assert!(has(&mut s, "button", "Increase Fixed velocity"));
@@ -694,4 +696,112 @@ fn on_gate_or_last(s: &mut Setup, at: Point<Pixels>) -> Point<Pixels> {
     } else {
         point(at.x + px(40.), at.y)
     }
+}
+
+fn euclid() -> K {
+    default_kind(InputFxName::Euclidean)
+}
+
+/// `k` as a Euclidean effect edited by `f`.
+fn edited(k: K, f: impl FnOnce(&mut K)) -> K {
+    let mut k = k;
+    f(&mut k);
+    k
+}
+
+#[gpui::test]
+fn euclidean_shows_its_controls_and_edits_once_each(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![euclid()]));
+    s.click("button", &slot(&euclid()));
+    assert!(has(&mut s, "text", "Steps 8"));
+    assert!(has(&mut s, "text", "Hits 3"));
+    assert!(has(&mut s, "text", "Rotate 0"));
+    assert_eq!(s.value("menu", "Rate").as_deref(), Some("1/16"));
+    assert_eq!(s.value("menu", "Feel").as_deref(), Some("Straight"));
+    assert_eq!(s.value("slider", "Gate").as_deref(), Some("50"));
+    assert_eq!(s.value("menu", "Velocity").as_deref(), Some("As Played"));
+    assert_eq!(s.value("menu", "Plays").as_deref(), Some("Held notes"));
+    assert_eq!(s.value("menu", "Order").as_deref(), Some("All at once"));
+    assert!(!s.element("checkbox", "Latch").selected);
+    assert!(!has(&mut s, "button", "Increase Pitch"), "held");
+    assert!(has(&mut s, "text", "Pattern x..x..x."));
+    assert!(sent(&s).is_empty(), "looking edits nothing");
+
+    // Steppers.
+    s.click("button", "Increase Rotate");
+    assert_eq!(
+        sent(&s).last().unwrap().1[0],
+        edited(euclid(), |k| {
+            if let K::Euclidean { rotation, .. } = k {
+                *rotation = 1;
+            }
+        })
+    );
+    assert!(has(&mut s, "text", "Pattern .x..x..x"));
+    s.click("button", "Decrease Hits");
+    assert!(has(&mut s, "text", "Hits 2"));
+    assert_eq!(sent(&s).len(), 2);
+
+    // Order menu and latch.
+    s.click("menu", "Order");
+    assert_eq!(s.titles(), ["All at once", "Up", "Down", "As played"]);
+    s.click("menuitem", "Down");
+    assert_eq!(sent(&s).len(), 3);
+    s.click("checkbox", "Latch");
+    let K::Euclidean { source, .. } = sent(&s).last().unwrap().1[0].clone() else {
+        unreachable!()
+    };
+    assert_eq!(
+        source,
+        EuclidSourceRow::Held {
+            order: EuclidOrderRow::Down,
+            latch: true
+        }
+    );
+
+    // Plays: On its own.
+    s.click("menu", "Plays");
+    assert_eq!(s.titles(), ["Held notes", "On its own"]);
+    s.click("menuitem", "On its own");
+    let K::Euclidean {
+        source, velocity, ..
+    } = sent(&s).last().unwrap().1[0].clone()
+    else {
+        unreachable!()
+    };
+    assert_eq!(source, EuclidSourceRow::Own { pitch: 36 });
+    assert_eq!(velocity, Some(100));
+    assert!(has(&mut s, "text", "C2 (36)"));
+    assert!(has(&mut s, "button", "Increase Pitch"));
+    assert!(!has(&mut s, "menu", "Order"), "own has no order");
+    assert!(!has(&mut s, "checkbox", "Latch"));
+    assert!(has(&mut s, "button", "Increase Fixed velocity"));
+    s.click("button", "Increase Pitch");
+    let K::Euclidean { source, .. } = sent(&s).last().unwrap().1[0].clone() else {
+        unreachable!()
+    };
+    assert_eq!(source, EuclidSourceRow::Own { pitch: 37 });
+}
+
+#[gpui::test]
+fn euclidean_gate_drag_is_one_edit_and_steps_clamp(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![euclid()]));
+    s.click("button", &slot(&euclid()));
+    let at = on_slider(&mut s, "Gate", 0.2);
+    s.down(at);
+    assert!(has(&mut s, "text", "Gate 44%"));
+    assert!(sent(&s).is_empty());
+    s.up(at, 1);
+    assert_eq!(sent(&s).len(), 1);
+    let K::Euclidean { gate, .. } = sent(&s)[0].1[0].clone() else {
+        unreachable!()
+    };
+    assert_eq!(gate, 44);
+    // Steps shrink: hits follow.
+    for _ in 0..7 {
+        s.click("button", "Decrease Steps");
+    }
+    assert!(has(&mut s, "text", "Steps 1"));
+    assert!(has(&mut s, "text", "Hits 1"));
+    assert!(!s.element("button", "Decrease Steps").enabled);
 }

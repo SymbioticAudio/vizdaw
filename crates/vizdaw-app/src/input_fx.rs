@@ -9,14 +9,16 @@
 pub mod settings;
 
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow};
+use vizdaw_ffi::input_fx::{
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
+};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::document::DocumentModel;
 use crate::mixer::MixerPlacement;
 
-/// The five input effects, in the Add menu's order.
+/// The six input effects, in the Add menu's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFxName {
     Arpeggiator,
@@ -24,15 +26,17 @@ pub enum InputFxName {
     Velocity,
     Chord,
     InputQuantize,
+    Euclidean,
 }
 
 impl InputFxName {
-    pub const ALL: [InputFxName; 5] = [
+    pub const ALL: [InputFxName; 6] = [
         InputFxName::Arpeggiator,
         InputFxName::Transpose,
         InputFxName::Velocity,
         InputFxName::Chord,
         InputFxName::InputQuantize,
+        InputFxName::Euclidean,
     ];
 }
 
@@ -83,6 +87,19 @@ pub fn default_kind(n: InputFxName) -> InputFxKindRow {
         InputFxName::InputQuantize => InputFxKindRow::InputQuantize {
             grid: 3840,
             strength: 100,
+        },
+        InputFxName::Euclidean => InputFxKindRow::Euclidean {
+            steps: 8,
+            hits: 3,
+            rotation: 0,
+            division: 16,
+            feel: FeelRow::Straight,
+            gate: 50,
+            velocity: None,
+            source: EuclidSourceRow::Held {
+                order: EuclidOrderRow::AllAtOnce,
+                latch: false,
+            },
         },
     }
 }
@@ -151,6 +168,14 @@ fn grid_title(ticks: i64) -> String {
         .map_or_else(|| format!("{ticks} ticks"), |(n, _)| n)
 }
 
+fn feel_suffix(f: FeelRow) -> &'static str {
+    match f {
+        FeelRow::Straight => "",
+        FeelRow::Dotted => ".",
+        FeelRow::Triplet => "T",
+    }
+}
+
 /// A row's settings in one line.
 pub fn summary(k: &InputFxKindRow) -> String {
     match k {
@@ -162,11 +187,7 @@ pub fn summary(k: &InputFxKindRow) -> String {
             gate,
             ..
         } => {
-            let suffix = match feel {
-                FeelRow::Straight => "",
-                FeelRow::Dotted => ".",
-                FeelRow::Triplet => "T",
-            };
+            let suffix = feel_suffix(*feel);
             format!(
                 "{} 1/{division}{suffix} \u{B7} {octaves} oct \u{B7} {gate}%",
                 mode_title(*mode)
@@ -202,8 +223,20 @@ pub fn summary(k: &InputFxKindRow) -> String {
             steps,
             hits,
             rotation,
+            division,
+            feel,
             ..
-        } => format!("{hits}/{steps} \u{B7} rot {rotation}"),
+        } => {
+            let shift = if *rotation > 0 {
+                format!("+{rotation}")
+            } else {
+                String::new()
+            };
+            format!(
+                "E({hits},{steps}){shift} 1/{division}{}",
+                feel_suffix(*feel)
+            )
+        }
     }
 }
 

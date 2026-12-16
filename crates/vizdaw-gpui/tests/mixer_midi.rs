@@ -317,7 +317,8 @@ fn plus_opens_the_effect_menu_and_adds(cx: &mut TestAppContext) {
             "Transpose",
             "Velocity",
             "Chord",
-            "Input Quantize"
+            "Input Quantize",
+            "Euclidean"
         ]
     );
     s.click("menuitem", "Chord");
