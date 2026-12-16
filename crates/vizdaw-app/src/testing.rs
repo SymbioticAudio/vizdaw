@@ -3268,7 +3268,9 @@ impl DocSession for FakeSession {
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         let mut s = self.st();
         s.block_rules.push(rule);
-        Ok(s.blocks.get(&(seq, lane)).cloned().unwrap_or_default())
+        let scripted = s.blocks.get(&(seq, lane)).cloned().unwrap_or_default();
+        let rows = s.events.get(&(seq, lane)).map_or(&[][..], Vec::as_slice);
+        Ok(as_core_blocks(scripted, rows))
     }
     fn has_loose_events(&self, seq: u64) -> bool {
         // Scripted rows with no owner, of a kind a region may own.
@@ -5406,6 +5408,69 @@ pub fn ext_dest(id: u64, name: &str, mix: MidiMixRow) -> DestRow {
         midi_mix: mix,
         ..dest_row(id, name)
     }
+}
+
+/// The scripted blocks `scripted` as the core gives them for a track
+/// holding `rows` (slice midi-regions Task 8): each MIDI and audio region
+/// is its own block, events a MIDI region of the track owns are in no
+/// block, and only the rest stay in the scripted events blocks. A region
+/// no scripted block names gets its block too. Scripts with no region
+/// rows come back unchanged.
+fn as_core_blocks(scripted: Vec<BlockRow>, rows: &[EventRow]) -> Vec<BlockRow> {
+    let region_kind = |r: &EventRow| match r.kind {
+        EventKindRow::MidiRegion => Some(BlockKind::MidiRegion),
+        EventKindRow::AudioRegion => Some(BlockKind::AudioRegion),
+        _ => None,
+    };
+    let regions: HashMap<u64, &EventRow> = rows
+        .iter()
+        .filter(|r| region_kind(r).is_some())
+        .map(|r| (r.id, r))
+        .collect();
+    if regions.is_empty() {
+        return scripted;
+    }
+    let owned = |id: u64| {
+        rows.iter().any(|r| {
+            r.id == id
+                && r.region.is_some_and(|o| {
+                    regions
+                        .get(&o)
+                        .is_some_and(|g| g.kind == EventKindRow::MidiRegion)
+                })
+        })
+    };
+    let region_block = |r: &EventRow| {
+        vizdaw_ffi::blocks::region_block(r, region_kind(r).unwrap_or(BlockKind::AudioRegion))
+    };
+    let mut done = std::collections::HashSet::new();
+    let mut out = vec![];
+    for b in scripted {
+        if b.kind != BlockKind::Events {
+            out.push(b);
+            continue;
+        }
+        let mut loose = vec![];
+        for id in &b.events {
+            if let Some(r) = regions.get(id) {
+                if done.insert(*id) {
+                    out.push(region_block(r));
+                }
+            } else if !owned(*id) {
+                loose.push(*id);
+            }
+        }
+        if !loose.is_empty() {
+            out.push(BlockRow { events: loose, ..b });
+        }
+    }
+    for r in rows {
+        if regions.contains_key(&r.id) && done.insert(r.id) {
+            out.push(region_block(r));
+        }
+    }
+    out.sort_by_key(|b| (b.start, b.end));
+    out
 }
 
 /// An events block with everything else defaulted.

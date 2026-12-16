@@ -325,6 +325,8 @@ pub struct Arrangement {
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The waveforms the last frame drew: a test seam.
     drawn: Rc<RefCell<Vec<DrawnWave>>>,
+    /// The blocks the last frame drew: a test seam, kept with `drawn`.
+    drawn_blocks: Rc<RefCell<Vec<DrawnBlock>>>,
     /// Whether frames keep `drawn` (tests only).
     keep_drawn: Rc<Cell<bool>>,
     rows_built: Cell<usize>,
@@ -472,6 +474,7 @@ impl Arrangement {
             playhead: Rc::default(),
             brace: Rc::default(),
             drawn: Rc::default(),
+            drawn_blocks: Rc::default(),
             keep_drawn: Rc::default(),
             rows_built: Cell::new(0),
             _auto_scroll: None,
@@ -630,6 +633,13 @@ impl Arrangement {
         self.drawn.borrow().clone()
     }
 
+    /// The blocks the last frame drew, in canvas points: a test seam
+    /// ([`Self::keep_drawn_waves`] keeps them too).
+    #[doc(hidden)]
+    pub fn drawn_blocks(&self) -> Vec<DrawnBlock> {
+        self.drawn_blocks.borrow().clone()
+    }
+
     /// The rows of `count` tracks the body shows, partly or wholly, for a
     /// body at least `fallback` high (the window's height).
     pub(crate) fn visible_rows(&self, count: usize, fallback: f32) -> std::ops::Range<usize> {
@@ -764,6 +774,7 @@ impl Arrangement {
         let playhead = self.playhead.clone();
         let brace = self.brace.clone();
         let drawn = self.drawn.clone();
+        let drawn_blocks = self.drawn_blocks.clone();
         let keep_drawn = self.keep_drawn.clone();
         let drew_light = self.drew_light.clone();
         let weak = cx.entity().downgrade();
@@ -798,6 +809,7 @@ impl Arrangement {
                 drew_light.set(prepared.light);
                 if keep_drawn.get() {
                     *drawn.borrow_mut() = prepared.drawn_waves();
+                    *drawn_blocks.borrow_mut() = prepared.drawn_blocks();
                 }
                 // The waveforms not held yet are asked for after the
                 // frame, off the UI thread (render reads none).
@@ -1013,6 +1025,9 @@ pub struct ToolbarState {
     pub tool: Tool,
     pub snap: Snap,
     pub block_rule: BlockRuleSetting,
+    /// The block rule picker shows: the shown sequence holds loose events
+    /// ([`DocumentModel::shows_block_rule`]).
+    pub show_block_rule: bool,
     pub light_mode: LightMode,
     pub follow: bool,
     /// The Back button's title: "◀ " and the parent's name.
@@ -1025,6 +1040,7 @@ impl ToolbarState {
             tool: doc.tool(),
             snap: doc.layout().snap,
             block_rule: doc.layout().block_rule,
+            show_block_rule: doc.shows_block_rule(),
             light_mode: doc.layout().light_mode,
             follow: doc.layout().follow,
             back: doc.back_title(),
@@ -1052,7 +1068,9 @@ fn block_menu(
         })
     };
     let mut items = vec![];
-    if menu.block.kind == BlockKind::Events {
+    // Events blocks and region boxes (MIDI and audio) get the detail
+    // editors; only a reference gets the reference items.
+    if menu.block.kind != BlockKind::Reference {
         items.extend([
             choose(OPEN_IN_PIANO_ROLL),
             choose(OPEN_IN_LIST),
@@ -1494,7 +1512,7 @@ pub(crate) fn toolbar(
         .child(picker)
         .child(toggle)
         .child(division)
-        .child(blocks)
+        .children(state.show_block_rule.then_some(blocks))
         .child(light)
         .child(follow)
         .child(div().flex_1())
@@ -1776,6 +1794,15 @@ pub struct DrawnWave {
     pub rows: Arc<OverviewRows>,
 }
 
+/// A block a frame drew: its rect in canvas points, its label and its
+/// mini notes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawnBlock {
+    pub rect: Rect,
+    pub label: Option<String>,
+    pub notes: Vec<Rect>,
+}
+
 /// One track's row.
 pub struct RowState {
     /// Its place among the shown sequence's tracks.
@@ -1887,7 +1914,8 @@ impl ArrangementState {
             .zip(tints)
             .map(|((l, index), tint)| {
                 let blocks = doc.blocks(l.id);
-                let sketched = blocks.iter().any(|b| b.kind == BlockKind::Events);
+                // Mini notes and audio regions are read from the rows.
+                let sketched = blocks.iter().any(|b| b.kind != BlockKind::Reference);
                 let events = if sketched {
                     doc.shown_lane_events(l.id)
                 } else {
@@ -2366,7 +2394,7 @@ impl Scene {
                     true,
                     drawn.selected,
                 );
-                if b.kind == BlockKind::Events {
+                if holds_audio(b) {
                     for r in row.regions.iter().filter(|r| b.events.contains(&r.row.id)) {
                         if let Some(d) = self.region(r, row, &body, state) {
                             regions.push((r, d.rect, d.selected, d.offline));
@@ -2625,7 +2653,7 @@ impl Scene {
             if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
-            for b in row.blocks.iter().filter(|b| b.kind == BlockKind::Events) {
+            for b in row.blocks.iter().filter(|b| holds_audio(b)) {
                 let mut rect = g.block_rect(b, i, &self.axis);
                 rect.y += RULER_HEIGHT;
                 if !rect.intersects(&body) {
@@ -2741,14 +2769,25 @@ impl Scene {
         let selected =
             !b.events.is_empty() && b.events.iter().all(|e| state.selected_events.contains(e));
         let wide = rect.width > 24.;
+        // A MIDI region's box names its region; an audio region's name is
+        // drawn with its region.
+        let label = match b.kind {
+            BlockKind::Reference => Some(format!("\u{21bb} {}", b.label.as_deref().unwrap_or(""))),
+            BlockKind::MidiRegion => b
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
+            BlockKind::Events | BlockKind::AudioRegion => None,
+        };
         BlockDraw {
             rect,
             reference,
             muted: b.muted,
             selected,
             light,
-            label: (reference && wide && !light)
-                .then(|| format!("\u{21bb} {}", b.label.as_deref().unwrap_or(""))),
+            label: label.filter(|_| wide && !light),
             sketch: if !reference && wide && !light {
                 sketch(b, &rect, &row.events, &self.axis)
             } else {
@@ -2760,11 +2799,29 @@ impl Scene {
     }
 }
 
+/// Block `b` draws the audio regions it holds: an audio region's box, or
+/// an events block of an older script.
+fn holds_audio(b: &BlockRow) -> bool {
+    matches!(b.kind, BlockKind::Events | BlockKind::AudioRegion)
+}
+
 pub(crate) fn with_alpha(c: u32, alpha: f32) -> Hsla {
     Hsla::from(rgb(c)).opacity(alpha)
 }
 
 impl Prepared {
+    /// The blocks this frame draws.
+    fn drawn_blocks(&self) -> Vec<DrawnBlock> {
+        self.blocks
+            .iter()
+            .map(|b| DrawnBlock {
+                rect: b.rect,
+                label: b.label.clone(),
+                notes: b.sketch.clone(),
+            })
+            .collect()
+    }
+
     /// The waveforms this frame draws, takes first.
     fn drawn_waves(&self) -> Vec<DrawnWave> {
         let takes = self.takes.iter().flat_map(|t| {
@@ -3384,7 +3441,7 @@ impl DocumentWindow {
                     if tool == Tool::Eraser {
                         d.edit(delete(&block));
                     } else if clicks >= 2 {
-                        if block.kind == BlockKind::Events {
+                        if block.kind != BlockKind::Reference {
                             d.open_block_detail(lane, &block);
                         } else {
                             d.open_reference(&block);

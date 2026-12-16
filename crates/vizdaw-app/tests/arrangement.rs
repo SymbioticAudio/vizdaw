@@ -5,7 +5,7 @@ mod support;
 
 use std::sync::Arc;
 
-use support::demo_fake;
+use support::{demo_fake, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     AutoScroll, Geometry, GridKind, GridLine, LoopBrace, LoopGrab, MeterBars, PageFollow, Rect,
@@ -589,4 +589,128 @@ fn a_new_drag_is_a_ruler_range() {
         LoopBrace::dragged(LoopGrab::New, None, anchor, 11., &a, &snap, &m),
         None
     );
+}
+
+// Slice midi-regions Task 9: region boxes.
+
+fn note(id: u64, tick: i64, region: Option<u64>) -> EventRow {
+    EventRow {
+        pitch: 60,
+        duration: Q,
+        region,
+        ..EventRow::blank(id, tick, EventKindRow::Note)
+    }
+}
+
+fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+    EventRow {
+        duration: length,
+        ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+    }
+}
+
+/// The song with Chords (31) holding region 5 over bar 2, and Groove
+/// (30) audio region 8 over bar 1 beside its reference (7).
+fn region_song() -> Arc<vizdaw_app::testing::FakeSession> {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            midi_region(5, BAR, BAR),
+            note(1, BAR, Some(5)),
+            note(2, BAR + Q, Some(5)),
+        ],
+    );
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            duration: BAR,
+            ..EventRow::blank(8, 0, EventKindRow::AudioRegion)
+        }],
+    );
+    f
+}
+
+#[test]
+fn select_all_selects_every_region() {
+    let f = region_song();
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.arrangement_select_all());
+    let mut events = m.selection().events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [5, 7, 8], "every region and reference, no notes");
+    assert_eq!(
+        m.selection().time_range,
+        Some(TickRange {
+            start: 0,
+            end: 4 * BAR
+        })
+    );
+    for lane in [30, 31] {
+        for b in m.blocks(lane).iter() {
+            assert!(m.is_selected(b), "{b:?}");
+        }
+    }
+    // A click on a region box selects the region event only.
+    let b = m.blocks(31)[0].clone();
+    m.select_block(31, &b, false);
+    assert_eq!(m.selection().events, [5]);
+}
+
+#[test]
+fn block_rule_is_hidden_once_nothing_is_loose() {
+    let f = Arc::new(editor_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.shows_block_rule(), "Chords' note 1 is loose");
+    let f2 = region_song();
+    let m2 = DocumentModel::new(f2.clone()).unwrap();
+    assert!(!m2.shows_block_rule());
+    // Read once per snapshot: the next version reads again.
+    f.set_events(3, 31, vec![midi_region(5, 0, BAR), note(1, 0, Some(5))]);
+    assert!(m.shows_block_rule(), "the same version");
+    let mut s = f.snap();
+    s.version += 1;
+    f.set_idle(Some(s));
+    m.idle();
+    assert!(!m.shows_block_rule());
+    // No sequence shown: nothing to group.
+    m.select(None);
+    assert!(!m.shows_block_rule());
+}
+
+#[test]
+fn region_notes_skip_hidden_notes() {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            note(1, 0, Some(5)),
+            midi_region(5, BAR, BAR),
+            note(2, BAR, Some(5)),
+            note(3, BAR + Q, None),
+            EventRow {
+                region: Some(5),
+                ..EventRow::blank(4, BAR + Q, EventKindRow::Cc)
+            },
+            note(10, BAR + 2 * Q, Some(11)),
+            note(6, 2 * BAR - 1, Some(5)),
+            note(9, 2 * BAR, Some(5)),
+        ],
+    );
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let block = m.blocks(31).iter().find(|b| b.region == Some(5)).cloned();
+    let block = block.expect("a region block");
+    assert_eq!(block.kind, BlockKind::MidiRegion);
+    let ids: Vec<u64> = m.region_notes(31, &block).iter().map(|e| e.id).collect();
+    assert_eq!(ids, [2, 6], "owned notes in the window only");
+    // A block that is no region draws no region notes.
+    let loose = block_row_of(0, BAR, &[3]);
+    assert!(m.region_notes(31, &loose).is_empty());
+}
+
+fn block_row_of(start: i64, end: i64, ids: &[u64]) -> BlockRow {
+    block(start, end, ids, false, false)
 }

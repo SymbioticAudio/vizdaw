@@ -1689,7 +1689,9 @@ fn an_audio_regions_waveform_goes_from_pending_to_ready(cx: &mut TestAppContext)
         .iter()
         .position(|e| e.label == KICK_LABEL)
         .unwrap_or_else(|| panic!("no region in {:#?}", labels(&kids)));
-    assert_eq!(kids[at - 1].label, "Block on Vox, bar 1, 1 event");
+    // Its box comes first: an audio region's own block (midi-regions
+    // Task 9).
+    assert_eq!(kids[at - 1].label, "Audio region on Vox, bar 1");
     assert_eq!(s.value("button", KICK_LABEL).as_deref(), Some("pending"));
     let region = s.element("button", KICK_LABEL);
     let canvas = s.canvas().bounds;
@@ -1747,8 +1749,7 @@ fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
     use vizdaw_gpui::arrangement::colors::region_fill_of;
     use vizdaw_gpui::strip_palette::{Bar, tokens};
     let f = with_region(None);
-    // A block wider than its region, so each is painted apart.
-    f.set_blocks(3, VOX, vec![events_block(0, 2 * BAR, &[KICK])]);
+    // The region's box is the region's window (slice midi-regions Task 9).
     f.edit_mixer(|m| {
         let mut vox =
             vizdaw_app::testing::strip_row(70, "Vox", StripKindRow::AudioPath { path: 7 });
@@ -1768,9 +1769,7 @@ fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
     assert_ne!(tint, Background::from(region_fill_of(None)));
     let has = |quads: &[gpui::Quad], b: Background| quads.iter().any(|q| q.background == b);
     for on in [false, true] {
-        let block = s
-            .element("button", "Block on Vox, bars 1 to 2, 1 event")
-            .bounds;
+        let block = s.element("button", "Audio region on Vox, bar 1").bounds;
         let region = s.element("button", KICK_LABEL).bounds;
         let in_block = painted_in(&mut s, block.dilate(px(1.)));
         let in_region = painted_in(&mut s, region.dilate(px(1.)));
@@ -2626,7 +2625,7 @@ fn light_mode_ignores_the_handles(cx: &mut TestAppContext) {
     s.fake.clear_calls();
     s.press_and_move(BAND_AT, (240., TOP + 1.), Modifiers::none());
     s.release_with((240., TOP + 1.), Modifiers::none());
-    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Region)");
 }
 
 #[gpui::test]
@@ -2635,7 +2634,7 @@ fn the_body_still_moves_the_block(cx: &mut TestAppContext) {
     s.fake.clear_calls();
     s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
     s.release_with((300., TOP + 24.), Modifiers::none());
-    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Region)");
     assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
     assert!(!s.model(|d| d.gesture_open()));
 }
@@ -3613,4 +3612,122 @@ fn the_wash_is_faint_in_every_theme() {
         let a = wash_alpha(id);
         assert!(a > 0.0 && a <= 0.12, "{id}: {a}");
     }
+}
+
+// Slice midi-regions Task 9: region boxes. The scripted session gives
+// every MIDI and audio region its own block, as the core does.
+
+/// The demo with Chords (31) holding MIDI region 5 "Verse" over bar 1:
+/// notes 1 and 2 in its window, note 3 owned but hidden after it.
+fn with_midi_region() -> FakeSession {
+    let f = demo_fake();
+    let note = |id, tick, pitch| EventRow {
+        pitch,
+        duration: BAR / 8,
+        region: Some(5),
+        ..EventRow::blank(id, tick, EventKindRow::Note)
+    };
+    f.set_events(
+        3,
+        31,
+        vec![
+            EventRow {
+                duration: BAR,
+                region_name: Some("Verse".into()),
+                ..EventRow::blank(5, 0, EventKindRow::MidiRegion)
+            },
+            note(1, 0, 60),
+            note(2, BAR / 2, 64),
+            note(3, BAR + BAR / 4, 72),
+        ],
+    );
+    f
+}
+
+#[gpui::test]
+fn a_region_box_draws_its_name(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.window
+        .read_with(&s.cx, |v, _| v.arrangement().keep_drawn_waves())
+        .unwrap();
+    s.redraw(1);
+    assert!(
+        s.find("button", "MIDI region Verse on Chords, bar 1")
+            .is_some(),
+        "{:#?}",
+        labels(&s.children("group", "Arrangement"))
+    );
+    let drawn = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().drawn_blocks())
+        .unwrap();
+    let verse = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Verse"))
+        .unwrap_or_else(|| panic!("no Verse box in {drawn:#?}"));
+    assert_eq!(verse.rect.width, 160.);
+    assert_eq!(verse.notes.len(), 2, "the hidden note is not drawn");
+    assert!(verse.notes.iter().all(|n| n.max_x() <= verse.rect.max_x()));
+}
+
+/// A region box's menu: the detail editors and Make Reference, never the
+/// reference items.
+fn assert_region_menu(s: &mut Setup, at: (f32, f32)) {
+    s.right_click(at);
+    let items = menu_items(s);
+    assert_eq!(
+        items[..3],
+        ["Open in Piano Roll", "Open in List", MAKE_REFERENCE],
+        "{items:?}"
+    );
+    assert!(!items.iter().any(|i| i == RE_POINT_TO), "{items:?}");
+    assert_eq!(items.last().map(String::as_str), Some("Delete"));
+}
+
+#[gpui::test]
+fn a_midi_region_boxs_menu_offers_the_editors(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    assert_region_menu(&mut s, ON_CHORDS);
+}
+
+#[gpui::test]
+fn an_audio_region_boxs_menu_offers_the_editors(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    assert_region_menu(&mut s, (80., TOP + 24.));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_region_box_opens_its_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.double_click(ON_CHORDS);
+    assert_eq!(
+        s.model(|d| d.selected_seq()),
+        Some(3),
+        "no reference opened"
+    );
+    assert_eq!(
+        s.model(|d| d.layout().detail.as_ref().map(|d| d.target)),
+        Some(EditorTarget::Block {
+            seq: 3,
+            lane: 31,
+            start: 0,
+            end: BAR
+        })
+    );
+}
+
+fn shows_block_rule(s: &mut Setup) -> bool {
+    s.find("menu", "Blocks").is_some()
+}
+
+#[gpui::test]
+fn the_block_rule_hides_once_nothing_is_loose(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    assert!(!shows_block_rule(&mut s), "every note is owned");
+}
+
+#[gpui::test]
+fn the_block_rule_shows_while_something_is_loose(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert!(shows_block_rule(&mut s), "Chords' note 1 is loose");
 }

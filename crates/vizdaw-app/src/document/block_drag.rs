@@ -10,7 +10,7 @@ use crate::editor::Tool;
 use crate::select_modify::GestureOrigin;
 use std::collections::HashSet;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
-use vizdaw_ffi::tracks::row_refusal;
+use vizdaw_ffi::tracks::{AUDIO_ON_MIDI, MIDI_ON_AUDIO, row_refusal};
 
 impl DocumentModel {
     /// Runs the block-drag part of `events` (a begin on a block, moves,
@@ -44,10 +44,13 @@ impl DocumentModel {
                     };
                     if self.drag_goes_on(d) {
                         // A track of another kind shows no drop target: the
-                        // blocks stay where they were (slice s88 Task 14a).
+                        // blocks stay where they were (slice s88 Task 14a),
+                        // and the status line says why (midi-regions Task 9).
+                        let refusal = self.drop_refusal(d, frame, *to);
+                        self.show_drop_refusal(refusal);
                         let target = self
                             .drag_target(d, frame, *to)
-                            .filter(|_| self.takes_drop(d, frame, *to));
+                            .filter(|_| refusal.is_none());
                         self.update_gesture(target);
                     } else {
                         self.drop_block_drag(drag);
@@ -136,22 +139,30 @@ impl DocumentModel {
         let events = BlockDrag::events(pressed, &blocks, &self.selected_events);
         let shown = self.shown_lane_events(lane);
         let dragged: HashSet<u64> = events.iter().copied().collect();
+        let kinds: Vec<_> = shown
+            .iter()
+            .filter(|e| dragged.contains(&e.id))
+            .map(|e| e.kind)
+            .collect();
+        let region = BlockDrag::carries_regions(pressed, &kinds);
         let d = BlockDragState {
             source: LaneRef { seq, lane },
             block_start: pressed.start,
-            kinds: shown
-                .iter()
-                .filter(|e| dragged.contains(&e.id))
-                .map(|e| e.kind)
-                .collect(),
+            kinds,
             events,
-            rows: if copy { shown.to_vec() } else { vec![] },
+            // A region copy names its regions; only a block copy sends rows.
+            rows: if copy && !region {
+                shown.to_vec()
+            } else {
+                vec![]
+            },
             copy,
+            region,
             start_tick: frame.axis.tick_at(from.x),
             serial: None,
         };
         let lanes = d.touched(frame, &self.arrange_rows(), to);
-        self.begin_gesture_from(BlockDrag::label(copy), lanes, GestureOrigin::Blocks)
+        self.begin_gesture_from(BlockDrag::label(copy, region), lanes, GestureOrigin::Blocks)
             .then(|| BlockDragState {
                 serial: self.gesture_serial(),
                 ..d
@@ -176,17 +187,39 @@ impl DocumentModel {
         d.target(frame, &lanes, to, &snap, meter)
     }
 
-    /// Whether the track under `to` takes the drag's events: their own
-    /// track does; another when it is blank or of their kind (slice s88
-    /// Task 14a, the rule the core refuses the rest by).
-    fn takes_drop(&self, d: &BlockDragState, frame: &ArrangementFrame, to: Point) -> bool {
+    /// Why the track under `to` does not take the drag's events, in the
+    /// core's words; `None` when it does: their own track does, another
+    /// when it is blank or of their kind (slice s88 Task 14a, the rule the
+    /// core refuses the rest by).
+    fn drop_refusal(
+        &self,
+        d: &BlockDragState,
+        frame: &ArrangementFrame,
+        to: Point,
+    ) -> Option<&'static str> {
         let target = d.target_lane(frame, &self.arrange_rows(), to);
         if target == d.source {
-            return true;
+            return None;
         }
         self.lanes()
             .iter()
             .find(|l| l.id == target.lane)
-            .is_none_or(|row| row_refusal(row, d.kinds.iter().copied()).is_none())
+            .and_then(|row| row_refusal(row, d.kinds.iter().copied()))
+    }
+
+    /// Shows a refused drop's words in the status line (never silent);
+    /// over a track that takes the drop, clears the words a refusal left.
+    fn show_drop_refusal(&mut self, refusal: Option<&'static str>) {
+        match refusal {
+            Some(words) if self.status() != Some(words) => self.say(words.to_owned()),
+            Some(_) => {}
+            None if self
+                .status()
+                .is_some_and(|s| s == MIDI_ON_AUDIO || s == AUDIO_ON_MIDI) =>
+            {
+                self.set_status(None);
+            }
+            None => {}
+        }
     }
 }

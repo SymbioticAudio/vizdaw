@@ -302,6 +302,9 @@ struct LaneReads {
 struct Reads {
     rows: HashMap<u64, Versioned<LaneRow>>,
     events: HashMap<(u64, u64), Versioned<EventRow>>,
+    /// Whether a sequence holds loose events, and the snapshot version
+    /// it was read at.
+    loose: HashMap<u64, (u64, bool)>,
 }
 
 /// Rows and the snapshot version they were read at.
@@ -816,6 +819,31 @@ impl DocumentModel {
         };
         let rule = self.layout().block_rule.rule();
         read_once(&reads.blocks, || self.session.blocks(seq, lane, rule))
+    }
+
+    /// The notes track `lane`'s region box `block` draws: the audible
+    /// notes its MIDI region owns (none for any other block).
+    pub fn region_notes(&self, lane: u64, block: &BlockRow) -> Vec<EventRow> {
+        crate::arrangement::region_notes_in(block, &self.shown_lane_events(lane))
+    }
+
+    /// Whether the arrangement offers the block rule: only while the shown
+    /// sequence holds loose events (MIDI regions spec, "The arrangement").
+    /// Read once per snapshot version.
+    pub fn shows_block_rule(&self) -> bool {
+        let Some(seq) = self.selected_seq else {
+            return false;
+        };
+        let version = self.snapshot.version;
+        let mut reads = lock(&self.reads);
+        match reads.loose.get(&seq) {
+            Some((v, loose)) if *v == version => *loose,
+            _ => {
+                let loose = self.session.has_loose_events(seq);
+                reads.loose.insert(seq, (version, loose));
+                loose
+            }
+        }
     }
 
     /// Track `lane` (of the shown sequence)'s events in time order: see

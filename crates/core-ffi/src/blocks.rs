@@ -140,7 +140,7 @@ fn reference_block(doc: &Document, r: &EventRow) -> BlockRow {
 }
 
 /// A MIDI or audio region's own block: its window, named as it is.
-fn region_block(r: &EventRow, kind: BlockKind) -> BlockRow {
+pub fn region_block(r: &EventRow, kind: BlockKind) -> BlockRow {
     BlockRow {
         start: r.tick,
         end: r.tick.saturating_add(r.duration.max(0)),

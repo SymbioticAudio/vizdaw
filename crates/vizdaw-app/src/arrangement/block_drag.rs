@@ -4,8 +4,9 @@
 
 use std::collections::HashSet;
 
+use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
 
 use super::lanes::DisplayRow;
@@ -148,10 +149,23 @@ impl BlockDrag {
             .collect()
     }
 
+    /// Whether a drag of `pressed` carrying `events` (of `kinds`) moves
+    /// regions: the pressed block is a MIDI or audio region's and every
+    /// event it carries is a region (slice midi-regions Task 9).
+    pub fn carries_regions(pressed: &BlockRow, kinds: &[EventKindRow]) -> bool {
+        matches!(pressed.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
+            && !kinds.is_empty()
+            && kinds
+                .iter()
+                .all(|k| matches!(k, EventKindRow::MidiRegion | EventKindRow::AudioRegion))
+    }
+
     /// The full target of a drag of `events` from lane `from` by `delta`
-    /// into lane `to`: a move (merging into `to`), or with `copy` shifted
-    /// copies of the `rows` — a duplicate in their own lane, an insert
-    /// into another. `None` when nothing would change.
+    /// into lane `to`. With `region` (the events are regions) one region
+    /// move or copy, each region taking its own events; else a move
+    /// (merging into `to`), or with `copy` shifted copies of the `rows` —
+    /// a duplicate in their own lane, an insert into another. `None` when
+    /// nothing would change.
     pub fn command(
         events: &[u64],
         rows: &[EventRow],
@@ -159,9 +173,30 @@ impl BlockDrag {
         to: LaneRef,
         delta: i64,
         copy: bool,
+        region: bool,
     ) -> Option<EditCommand> {
         if delta == 0 && from == to {
             return None;
+        }
+        if region {
+            if events.is_empty() {
+                return None;
+            }
+            let (regions, to_lane) = (events.to_vec(), (from != to).then_some(to));
+            let edit = if copy {
+                RegionEdit::Copy {
+                    regions,
+                    delta,
+                    to_lane,
+                }
+            } else {
+                RegionEdit::Move {
+                    regions,
+                    delta,
+                    to_lane,
+                }
+            };
+            return Some(EditCommand::Region { edit });
         }
         let edit = if copy && from == to {
             let present: HashSet<u64> = rows.iter().map(|r| r.id).collect();
@@ -206,9 +241,14 @@ impl BlockDrag {
         Some(EditCommand::Event { edit })
     }
 
-    /// The drag's undo step.
-    pub fn label(copy: bool) -> &'static str {
-        if copy { "Copy Block" } else { "Move Block" }
+    /// The drag's undo step: of regions (`region`) or of a block.
+    pub fn label(copy: bool, region: bool) -> &'static str {
+        match (copy, region) {
+            (true, true) => "Copy Region",
+            (false, true) => "Move Region",
+            (true, false) => "Copy Block",
+            (false, false) => "Move Block",
+        }
     }
 }
 
@@ -237,6 +277,9 @@ pub struct BlockDragState {
     pub kinds: Vec<EventKindRow>,
     /// ⌥ was held when the drag began (pressing it later changes nothing).
     pub copy: bool,
+    /// The drag carries regions only: it sends region moves and copies
+    /// ([`BlockDrag::carries_regions`]).
+    pub region: bool,
     /// The tick under the press.
     pub start_tick: i64,
     /// The serial of the gesture the drag opened: it moves and ends only
@@ -294,6 +337,7 @@ impl BlockDragState {
             self.target_lane(frame, lanes, to),
             delta,
             self.copy,
+            self.region,
         )
     }
 }
