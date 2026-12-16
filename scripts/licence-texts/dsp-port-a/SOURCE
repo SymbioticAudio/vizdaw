@@ -1,0 +1,5 @@
+# The MIT-licensed code ported into crates/core-dsp (one '# ported:' line per file, added by the task that ports it).
+# Read by scripts/third-party-notices.sh (url and commit are required).
+url=https://github.com/storytold/soundcraft
+commit=df036095b11eb73f0ba299fdc46c92aa82d93024
+path=LICENSE-MIT
