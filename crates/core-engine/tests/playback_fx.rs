@@ -5,13 +5,17 @@
 
 use core_engine::backend::AudioBackend;
 use core_engine::engine::{Engine, EngineConfig};
-use core_engine::fixtures::{BAR, Builder, Q};
+use core_engine::fixtures::{BAR, Builder, Q, cc32};
+use core_engine::input::{InputSpec, MidiIn, MidiInputSpec, port_key};
+use core_engine::midi1::Midi1Msg;
 use core_engine::offline::{EventLog, FakeInput, OfflineBackend, OfflineSinks};
-use core_model::command::{Command, LaneCmd};
-use core_model::document::Document;
-use core_model::ids::{LaneId, SeqId};
+use core_model::command::{Command, LaneCmd, RoutingCmd};
+use core_model::document::{DestKind, Document, MidiMix};
+use core_model::event::EventBody;
+use core_model::ids::{DestId, LaneId, SeqId};
 use core_model::input_fx::{Euclid, EuclidSource, Feel, InputFx, InputFxKind, NoteValue};
 use core_model::lane::FxActsOn;
+use core_model::time::Tick;
 
 const SR: f64 = 48_000.0;
 /// The pitch of the note on "Pads" that gives the sequence its length.
@@ -330,5 +334,203 @@ fn held_euclid_plays_the_lanes_notes_on_the_grid() {
             (72_000, true, 60),
             (80_128, false, 60)
         ]
+    );
+}
+
+// Final review fixes: a playback lane on an external destination honours
+// the strip's mute, and its controllers are chased and reset.
+
+/// An external destination on channel 3 ("virtual:out").
+fn ext(b: &mut Builder) -> DestId {
+    b.dest_kind(
+        "Ext",
+        DestKind::MidiEndpoint {
+            endpoint_ref: "virtual:out".into(),
+            group: 0,
+            channel: 2,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+/// Every message the log holds, as bytes.
+fn sent(log: &EventLog) -> Vec<Vec<u8>> {
+    log.drain().iter().map(|r| r.bytes().to_vec()).collect()
+}
+
+fn is_note(b: &[u8]) -> bool {
+    matches!(b.first().map(|s| s & 0xF0), Some(0x80 | 0x90))
+}
+
+/// Lane "Keys" (an Own Euclidean and a CC 1 at beat 2) and lane "Live" (a
+/// transpose, played from port "Live"), both in playback mode on an
+/// external destination whose strip is muted when `mute`; what it sends
+/// over two bars with a live note in the middle.
+fn muted_strip_run(mute: bool) -> Vec<Vec<u8>> {
+    let mut b = Builder::new();
+    let d = ext(&mut b);
+    let (seq, keys) = b.sequence("Bar", "Keys", Some(d)).unwrap();
+    let live = b.lane(seq, "Live", Some(d)).unwrap();
+    b.notes(seq, live, &[(4 * BAR, PAD, 0x8000, Q)]).unwrap();
+    b.event(
+        seq,
+        keys,
+        Q,
+        EventBody::Cc {
+            index: 1,
+            value: cc32(9),
+        },
+    )
+    .unwrap();
+    set_chain(
+        &mut b,
+        seq,
+        keys,
+        own_euclid(EIGHTH, 50),
+        FxActsOn::Playback,
+    );
+    set_chain(&mut b, seq, live, transpose(12), FxActsOn::Playback);
+    b.run(Command::Routing(RoutingCmd::SetMidiMix {
+        dest: d,
+        mix: MidiMix {
+            mute,
+            ..MidiMix::default()
+        },
+    }))
+    .unwrap();
+    let doc = b.finish();
+    let sinks = OfflineSinks::new(100_000);
+    let log = sinks.log();
+    let (mut engine, renderer) = Engine::new(EngineConfig::new(SR), Box::new(sinks)).unwrap();
+    engine.set_inputs(InputSpec {
+        midi: vec![MidiInputSpec {
+            acts_on: FxActsOn::Playback,
+            lane: live,
+            port: Some(port_key("Live")),
+            channel: None,
+            dest: Some(d),
+            thru: true,
+            armed: false,
+            fx: transpose(12),
+            mpe: None,
+        }],
+        monitor: vec![],
+    });
+    engine.load(&doc, seq).unwrap();
+    let mut be = OfflineBackend::new(SR, 256).with_input(FakeInput::Signals);
+    be.start(renderer).unwrap();
+    engine.play().unwrap();
+    be.run_frames(30_000);
+    for bytes in [[0x90, 60, 100], [0x80, 60, 0]] {
+        assert!(engine.midi_sender().send(MidiIn {
+            port: port_key("Live").into(),
+            host_ns: 0,
+            msg: Midi1Msg::three(bytes[0], bytes[1], bytes[2]),
+        }));
+        be.run_frames(2_048);
+    }
+    be.run_frames(60_000);
+    sent(&log)
+}
+
+#[test]
+fn a_muted_instrument_silences_playback_chain_notes() {
+    let muted = muted_strip_run(true);
+    assert!(
+        !muted.iter().any(|b| is_note(b)),
+        "a muted strip plays no chain note: {muted:?}"
+    );
+    assert!(
+        muted.contains(&vec![0xB2, 1, 9]),
+        "controllers still play: {muted:?}"
+    );
+    let open = muted_strip_run(false);
+    let pitches: Vec<u8> = open
+        .iter()
+        .filter(|b| b.len() == 3 && b[0] == 0x92 && b[2] > 0)
+        .map(|b| b[1])
+        .collect();
+    assert!(pitches.contains(&36), "own Euclid plays: {open:?}");
+    assert!(pitches.contains(&72), "live input plays: {open:?}");
+}
+
+/// Lane "Keys" in playback mode on the external destination, with a
+/// program change and CC 7 at frame 0, a bend at beat 2 and a note at
+/// bar 3; "Pads", on the synth, gives the sequence its length. Nothing
+/// else uses the external destination's channel.
+fn controller_doc() -> (Document, SeqId) {
+    let mut b = Builder::new();
+    let d = ext(&mut b);
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let (seq, keys) = b.sequence("Bar", "Keys", Some(d)).unwrap();
+    let pads = b.lane(seq, "Pads", Some(synth)).unwrap();
+    b.notes(seq, pads, &[(4 * BAR, PAD, 0x8000, Q)]).unwrap();
+    b.event(
+        seq,
+        keys,
+        0,
+        EventBody::Program {
+            program: 5,
+            bank: None,
+        },
+    )
+    .unwrap();
+    b.event(
+        seq,
+        keys,
+        0,
+        EventBody::Cc {
+            index: 7,
+            value: cc32(40),
+        },
+    )
+    .unwrap();
+    b.event(seq, keys, Q, EventBody::PitchBend { value: 0xC000_0000 })
+        .unwrap();
+    b.notes(seq, keys, &[(2 * BAR, 60, 0x8000, Q)]).unwrap();
+    set_chain(&mut b, seq, keys, transpose(12), FxActsOn::Playback);
+    (b.finish(), seq)
+}
+
+#[test]
+fn a_playback_lane_chases_program_and_volume_on_locate() {
+    let (doc, seq) = controller_doc();
+    let sinks = OfflineSinks::new(100_000);
+    let log = sinks.log();
+    let (mut engine, renderer) = Engine::new(EngineConfig::new(SR), Box::new(sinks)).unwrap();
+    engine.load(&doc, seq).unwrap();
+    let mut be = OfflineBackend::new(SR, 256).with_input(FakeInput::Signals);
+    be.start(renderer).unwrap();
+    engine.locate_tick(Tick(BAR)).unwrap();
+    engine.play().unwrap();
+    be.run_frames(1_024);
+    let seen = sent(&log);
+    assert!(seen.contains(&vec![0xC2, 5]), "program chased: {seen:?}");
+    assert!(seen.contains(&vec![0xB2, 7, 40]), "volume chased: {seen:?}");
+    assert!(
+        seen.iter()
+            .any(|b| b.len() == 3 && b[0] == 0xE2 && b[2] == 0x60),
+        "bend chased: {seen:?}"
+    );
+}
+
+#[test]
+fn stop_resets_a_playback_lanes_channel() {
+    let (doc, seq) = controller_doc();
+    let (mut engine, mut be, log) = start(&doc, seq);
+    // Past the bend at beat 2.
+    be.run_frames(30_208);
+    log.drain();
+    engine.stop().unwrap();
+    be.run_frames(1_024);
+    let seen = sent(&log);
+    assert!(
+        seen.contains(&vec![0xE2, 0x00, 0x40]),
+        "bend reset on stop: {seen:?}"
+    );
+    assert!(
+        seen.contains(&vec![0xB2, 121, 0x00]),
+        "CC 121 on stop: {seen:?}"
     );
 }

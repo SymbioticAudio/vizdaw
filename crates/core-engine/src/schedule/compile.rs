@@ -123,6 +123,7 @@ struct FxBuild {
     channel: u8,
     mpe: Option<core_model::mpe::MpeConfig>,
     silent: bool,
+    mute_notes: bool,
     events: Vec<(u64, Class, u64, LiveMsg)>,
 }
 
@@ -277,6 +278,13 @@ pub fn compile(
                 channel,
                 mpe: mpe_of(dest),
                 silent: l.mute || (any_solo && !l.solo),
+                // A muted external strip plays none of the chain's notes,
+                // as for live input (plan 5g-1b).
+                mute_notes: *mutes.entry(dest).or_insert_with(|| {
+                    doc.instruments()
+                        .get(&dest)
+                        .is_some_and(|d| d.kind.is_external() && d.midi_mix.mute)
+                }),
                 events: Vec::new(),
             },
         );
@@ -602,23 +610,51 @@ pub fn compile(
         &opts.offline_media,
         &mut report,
     );
+    // A playback lane's channel messages pass its chain unchanged: they
+    // are chased as the lane's own, and its channels are reset on stop.
+    let mut fx_chase: Vec<Entry> = Vec::new();
     let fx_lanes: Box<[FxLane]> = s
         .lanes
         .iter()
         .filter_map(|l| fx.remove(&l.id).map(|b| (l.id, b)))
         .map(|(lane, mut b)| {
-            let events = if b.silent {
+            let events: Vec<(u64, LiveMsg)> = if b.silent {
                 Vec::new()
             } else {
                 b.events.sort_by_key(|e| (e.0, e.1, e.2));
                 b.events.iter().map(|e| (e.0, e.3)).collect()
             };
+            if !b.silent {
+                let ch = b.mpe.map_or(b.channel, |cfg| cfg.manager());
+                for (f, m) in &events {
+                    let LiveMsg::Channel(_) = m else { continue };
+                    let Some(msg) = m.to_midi1(ch) else { continue };
+                    for target in b.targets.iter() {
+                        fx_chase.push(Entry {
+                            frame: *f,
+                            target: *target,
+                            msg: WireMsg::Midi1(msg),
+                        });
+                    }
+                }
+                let zone = b.mpe.map(|cfg| {
+                    (0..cfg.members)
+                        .filter_map(move |k| cfg.member(k))
+                        .collect::<Vec<u8>>()
+                });
+                for c in std::iter::once(ch).chain(zone.into_iter().flatten()) {
+                    for target in b.targets.iter() {
+                        mark(&mut used_channels, *target, c);
+                    }
+                }
+            }
             FxLane {
                 lane,
                 targets: b.targets,
                 channel: b.channel,
                 mpe: b.mpe,
                 silent: b.silent,
+                mute_notes: b.mute_notes,
                 events: events.into_boxed_slice(),
             }
         })
@@ -628,7 +664,14 @@ pub fn compile(
     report.entries = entries.len();
     let length_frames = frame(len);
     let bar1 = frame(Tick::ZERO);
-    let chase = ChaseIndex::build(&entries);
+    let chase = if fx_chase.is_empty() {
+        ChaseIndex::build(&entries)
+    } else {
+        // Stable by frame: on a shared frame, the schedule's order stays.
+        let mut all: Vec<Entry> = entries.iter().copied().chain(fx_chase).collect();
+        all.sort_by_key(|e| e.frame);
+        ChaseIndex::build(&all)
+    };
     let schedule = Schedule {
         sample_rate: sr,
         entries,

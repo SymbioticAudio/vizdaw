@@ -3074,7 +3074,7 @@ impl LiveDest {
             armed: false,
             targets,
             channel: f.channel,
-            mute_notes: false,
+            mute_notes: f.mute_notes,
             quantize: None,
             route: 0,
             mpe: f.mpe.is_some(),

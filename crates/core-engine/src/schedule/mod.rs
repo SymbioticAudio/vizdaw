@@ -59,6 +59,9 @@ pub struct FxLane {
     pub mpe: Option<core_model::mpe::MpeConfig>,
     /// The lane is muted or soloed out: the chain outputs nothing.
     pub silent: bool,
+    /// The destination is a muted external strip: the chain's note-ons
+    /// and note-offs are dropped, its controllers still play (plan 5g-1b).
+    pub mute_notes: bool,
     /// Frame-sorted events (none when `silent`).
     pub events: Box<[(u64, crate::input_fx::LiveMsg)]>,
 }
