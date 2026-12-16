@@ -84,6 +84,7 @@ pub trait Effect: Send {
 /// Every registered unit, ordered by name.
 static REGISTRY: &[&UnitDescriptor] = &[
     &units::channel_eq::DESCRIPTOR,
+    &units::reverb::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
 ];
