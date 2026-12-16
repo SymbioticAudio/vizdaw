@@ -32,6 +32,8 @@ mod params;
 pub mod testing;
 mod units;
 
+pub use units::delay::DIVISIONS;
+
 pub use params::{
     Category, ParamSpec, Preset, Taper, Unit, UnitDescriptor, preset_values, sanitize_param,
 };
@@ -84,6 +86,7 @@ pub trait Effect: Send {
 /// Every registered unit, ordered by name.
 static REGISTRY: &[&UnitDescriptor] = &[
     &units::channel_eq::DESCRIPTOR,
+    &units::delay::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
