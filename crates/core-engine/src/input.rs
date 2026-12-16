@@ -348,6 +348,11 @@ pub struct MidiInputSpec {
     pub armed: bool,
     /// The lane's input effect chain (spec §6.8; plan 5g-1).
     pub fx: Vec<core_model::input_fx::InputFx>,
+    /// What the chain acts on (MIDI effects plan, Task 5). On playback,
+    /// live input is heard through the lane's one playback chain
+    /// ([`MidiRoute::playback`]) and recorded dry, with `fx`'s Input
+    /// Quantize still applied.
+    pub acts_on: core_model::lane::FxActsOn,
     /// The lane's MPE input (plan 5g-2): its zone's channels are decoded
     /// into per-note messages before the chain, and `channel` is ignored.
     pub mpe: Option<core_model::mpe::MpeConfig>,
@@ -414,6 +419,11 @@ pub struct MidiRoute {
     /// The destination's MPE output (plan 5g-2): thru goes through the
     /// route's encoder in [`InputRoutes::encoders`].
     pub mpe_out: Option<core_model::mpe::MpeConfig>,
+    /// A playback-mode lane's chain in [`InputRoutes::playback`] (MIDI
+    /// effects plan, Task 5): live input is heard through that one chain,
+    /// shared with the lane's recorded notes, and `chain` holds only the
+    /// lane's Input Quantize, so the recorder gets what was played.
+    pub playback: Option<usize>,
 }
 
 impl MidiRoute {
@@ -430,7 +440,8 @@ impl MidiRoute {
     }
 
     /// Whether this new route takes over `old`'s chain state (plan 5g-1
-    /// Ruling 5): the same lane, source, channel, destination, thru,
+    /// Ruling 5): the same lane, what its chain acts on and whether it
+    /// shares a playback chain (MIDI effects plan, Task 5), source, channel, destination, thru,
     /// mute, targets, chain and MPE output; the arm may differ. With MPE
     /// input on both, the new setting must be the old decoder's live one
     /// (an MCM's write-back carries; plan 5g-2 Ruling 4) or its stored one
@@ -448,6 +459,8 @@ impl MidiRoute {
         };
         let (a, b) = (&self.spec, &old.spec);
         a.lane == b.lane
+            && a.acts_on == b.acts_on
+            && self.playback.is_some() == old.playback.is_some()
             && a.port == b.port
             && a.channel == b.channel
             && a.dest == b.dest

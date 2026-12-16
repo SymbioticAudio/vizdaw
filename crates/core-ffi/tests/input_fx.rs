@@ -369,6 +369,59 @@ fn only_a_listening_lane_gets_its_chain() {
     );
 }
 
+/// MIDI effects plan, Task 5: the route says what the lane's chain acts
+/// on, so the engine can share a playback-mode lane's one chain with live
+/// input and record that lane dry.
+#[test]
+fn the_route_says_what_the_chain_acts_on() {
+    use core_engine::fixtures::Builder;
+    use core_model::command::{Command, LaneCmd};
+    use core_model::input_fx::{InputFx, InputFxKind};
+    use core_model::lane::{FxActsOn, LaneInput};
+    use vizdaw_ffi::host::input_spec;
+    let mut b = Builder::new();
+    let (seq, keys) = b.sequence("S", "Keys", None).unwrap();
+    for cmd in [
+        LaneCmd::SetInput {
+            seq,
+            lane: keys,
+            input: Some(LaneInput::Midi {
+                port: Some("Keys".into()),
+                channel: None,
+            }),
+        },
+        LaneCmd::SetInputFx {
+            seq,
+            lane: keys,
+            chain: vec![InputFx::new(InputFxKind::Transpose { semitones: 12 })],
+        },
+        LaneCmd::SetFlags {
+            seq,
+            lane: keys,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        },
+    ] {
+        b.run(Command::Lane(cmd)).unwrap();
+    }
+    let acts_on = |doc: &core_model::document::Document| {
+        input_spec(doc, seq)
+            .midi
+            .iter()
+            .find(|r| r.lane == keys)
+            .map(|r| r.acts_on)
+    };
+    assert_eq!(acts_on(&b.clone().finish()), Some(FxActsOn::Input));
+    b.run(Command::Lane(LaneCmd::SetFxActsOn {
+        seq,
+        lane: keys,
+        acts_on: FxActsOn::Playback,
+    }))
+    .unwrap();
+    assert_eq!(acts_on(&b.finish()), Some(FxActsOn::Playback));
+}
+
 fn euclid(source: EuclidSourceRow) -> InputFxKindRow {
     InputFxKindRow::Euclidean {
         steps: 8,

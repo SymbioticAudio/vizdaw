@@ -2520,15 +2520,25 @@ impl Renderer {
             base: 0,
         };
         let thru = &mut *self.thru;
+        let notes = &mut self.notes;
         let live = &mut *self.live_out;
         let mut tap = self.tap.as_deref_mut();
+        // A playback chain's outputs are never recorded.
+        let mut no_tap: Option<&mut RecordTap> = None;
         let reports = &mut self.mpe_reports;
+        let schedule = self.schedule.as_deref();
         let mut routes = self.inputs.as_deref_mut();
         for _ in 0..MIDI_IN_PER_BLOCK {
             let Ok(ev) = self.midi_in.pop() else {
                 break;
             };
-            let Some(InputRoutes { midi, encoders, .. }) = routes.as_deref_mut() else {
+            let Some(InputRoutes {
+                midi,
+                encoders,
+                playback,
+                ..
+            }) = routes.as_deref_mut()
+            else {
                 continue;
             };
             let offset = if ev.host_ns == 0 {
@@ -2546,31 +2556,63 @@ impl Renderer {
                     record: offset,
                 };
                 let d = LiveDest::of(r, i);
+                // A playback-mode lane's one chain (MIDI effects plan,
+                // Task 5): heard through it when thru plays, unless the
+                // lane is muted or soloed out.
+                let shared = r
+                    .playback
+                    .filter(|_| r.spec.thru)
+                    .and_then(|k| playback.get_mut(k))
+                    .and_then(|p| {
+                        let f = fx_lane(schedule, p.lane).filter(|f| !f.silent)?;
+                        Some((LiveDest::playback(f), p))
+                    });
                 let crate::input::MidiRoute {
                     spec,
                     chain,
                     decoder,
                     ..
                 } = r;
-                let mut emit = |at, m| live.push(d, at, m, &mut o, thru, &mut tap, encoders);
+                let mut shared = shared;
+                // The route's own chain records (a playback-mode lane's
+                // holds only its Input Quantize: what was played), then
+                // the shared chain plays the same message.
+                let mut feed = |m: crate::input_fx::LiveMsg| {
+                    chain.process(m, at, &mut |at, m| {
+                        live.push(d, at, m, &mut o, thru, &mut tap, encoders)
+                    });
+                    if let Some((pd, p)) = shared.as_mut() {
+                        live.settle(&mut o, thru, &mut tap, encoders);
+                        let PlaybackRoute { chain, encoder, .. } = &mut **p;
+                        let enc = std::slice::from_mut(encoder);
+                        chain.process(m, at, &mut |at, m| {
+                            live.push(*pd, at, m, &mut o, notes, &mut no_tap, enc)
+                        });
+                        live.settle(&mut o, notes, &mut no_tap, enc);
+                        o.shared.count_fx_dropped(chain.take_dropped());
+                    }
+                };
                 match decoder {
                     // MPE input is decoded before the chain (plan 5g-2
                     // Ruling 1).
                     Some(dec) => {
-                        dec.decode(ev.msg, &mut |m| chain.process(m, at, &mut emit));
+                        dec.decode(ev.msg, &mut |m| feed(m));
                         if let Some(c) = dec.take_changed() {
                             // A full ring drops it; the next MCM reports.
                             let _ = reports.push((spec.lane, c));
                         }
                     }
-                    None => {
-                        chain.process(crate::input_fx::LiveMsg::from_midi1(ev.msg), at, &mut emit)
-                    }
+                    None => feed(crate::input_fx::LiveMsg::from_midi1(ev.msg)),
                 }
             }
         }
-        let encoders: &mut [Option<MpeEncoder>] = match routes {
-            Some(InputRoutes { midi, encoders, .. }) => {
+        let (encoders, playback): (&mut [Option<MpeEncoder>], &mut [PlaybackRoute]) = match routes {
+            Some(InputRoutes {
+                midi,
+                encoders,
+                playback,
+                ..
+            }) => {
                 for (i, r) in midi.iter_mut().enumerate() {
                     let d = LiveDest::of(r, i);
                     r.chain.tick(&clock, &mut |at, m| {
@@ -2578,11 +2620,29 @@ impl Renderer {
                     });
                     o.shared.count_fx_dropped(r.chain.take_dropped());
                 }
-                encoders
+                (encoders, playback)
             }
-            None => &mut [],
+            None => (&mut [], &mut []),
         };
         live.settle(&mut o, thru, &mut tap, encoders);
+        // Stopped, a playback chain plays what live input holds, free
+        // running (MIDI effects plan, Task 5; spec: "held" plays free, "own"
+        // is silent). Playing, `play_fx` ticks it over the frames played.
+        if !info.playing {
+            for p in playback.iter_mut() {
+                let Some(f) = fx_lane(schedule, p.lane).filter(|f| !f.silent) else {
+                    continue;
+                };
+                let pd = LiveDest::playback(f);
+                let PlaybackRoute { chain, encoder, .. } = p;
+                let enc = std::slice::from_mut(encoder);
+                chain.tick(&clock, &mut |at, m| {
+                    live.push(pd, at, m, &mut o, notes, &mut no_tap, enc)
+                });
+                live.settle(&mut o, notes, &mut no_tap, enc);
+                o.shared.count_fx_dropped(chain.take_dropped());
+            }
+        }
     }
 
     /// Sends what a measurement has due (spec §6.7) at block offset 0,
@@ -2984,11 +3044,12 @@ struct LiveDest {
 
 impl LiveDest {
     /// `r`'s destination and its chain's Input Quantize; `r` is route
-    /// `route`. // RT
+    /// `route`. A route sharing a playback chain plays no thru of its own:
+    /// the playback chain plays it (MIDI effects plan, Task 5). // RT
     fn of(r: &crate::input::MidiRoute, route: usize) -> LiveDest {
         LiveDest {
             lane: r.spec.lane,
-            thru: r.spec.thru,
+            thru: r.spec.thru && r.playback.is_none(),
             armed: r.spec.armed,
             targets: r.targets,
             channel: r.dest_channel,

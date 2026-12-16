@@ -127,6 +127,7 @@ fn recording_never_allocates() {
     let inputs = InputSpec {
         midi: vec![MidiInputSpec {
             lane,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: None,
             channel: None,
             dest: Some(synth),

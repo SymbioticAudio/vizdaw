@@ -73,6 +73,7 @@ fn midi_strips_never_allocate() {
     engine.set_inputs(InputSpec {
         midi: vec![MidiInputSpec {
             lane,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: Some(port_key("Keys")),
             channel: None,
             dest: Some(ext),
