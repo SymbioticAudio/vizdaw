@@ -1,17 +1,22 @@
 //! Region commands (MIDI regions plan Task 5 onward): a region moves and
 //! copies with every event it owns, hidden ones included; automation
-//! never moves with it.
+//! never moves with it. Trim changes the window and leaves the events;
+//! Split cuts a region in two at a tick.
 
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, DrumCmd, EventCmd, LaneCmd, RegionCmd, SequenceCmd, apply};
-use core_model::document::{Document, DocumentRepr};
+use core_model::command::region::{NOTHING_TO_SPLIT, UNLOOP_TO_SPLIT};
+use core_model::command::{
+    AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
+};
+use core_model::document::{Document, DocumentRepr, EventLoc};
 use core_model::error::ModelError;
-use core_model::event::{Event, EventBody, EventSpec};
+use core_model::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use core_model::history::History;
-use core_model::ids::{AnyId, EventId, LaneId, SeqId, StripId};
+use core_model::ids::{AnyId, EventId, LaneId, MediaId, SeqId, StripId};
 use core_model::lane::{InputChannels, LaneInput};
 use core_model::midi_region::window;
 use core_model::placement::MIDI_ON_AUDIO;
+use core_model::query::flatten;
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
 
@@ -322,4 +327,390 @@ fn move_undoes_in_one_step() {
     assert_eq!(h.undo_label(), Some("Move Region"));
     h.undo().unwrap();
     assert_eq!(h.doc(), &d);
+}
+
+/// Every event with its place and owner, in id order.
+fn snapshot(d: &Document) -> Vec<(EventLoc, Event)> {
+    let mut out: Vec<(EventLoc, Event)> = d.all_events().map(|(l, e)| (l, e.clone())).collect();
+    out.sort_by_key(|(_, e)| e.id);
+    out
+}
+
+#[test]
+fn cross_track_move_and_copy_undo_and_redo_exactly() {
+    let (d, region, ..) = fixture();
+    let (d, other) = add_lane(&d, "Other");
+    for c in [
+        RegionCmd::Move {
+            regions: vec![region],
+            delta: Tick(BAR),
+            to_lane: Some((S, other)),
+        },
+        RegionCmd::Copy {
+            regions: vec![region],
+            delta: Tick(BAR),
+            to_lane: Some((S, other)),
+        },
+    ] {
+        let mut h = History::new(d.clone());
+        h.execute(&Command::Region(c.clone()), &ViewFilter::default())
+            .unwrap();
+        let after = snapshot(h.doc());
+        assert_ne!(after, snapshot(&d), "{c:?} changed something");
+        let owners_after: Vec<(EventId, Option<EventId>)> =
+            after.iter().map(|(_, e)| (e.id, e.region)).collect();
+        h.undo().unwrap();
+        assert_eq!(snapshot(h.doc()), snapshot(&d), "undo of {c:?}");
+        assert_eq!(h.doc(), &d);
+        h.redo().unwrap();
+        assert_eq!(snapshot(h.doc()), after, "redo of {c:?}");
+        let owners: Vec<(EventId, Option<EventId>)> = snapshot(h.doc())
+            .iter()
+            .map(|(_, e)| (e.id, e.region))
+            .collect();
+        assert_eq!(owners, owners_after, "owners after redo of {c:?}");
+    }
+}
+
+/// The notes that play in sequence 0: `(tick, pitch, duration)`.
+fn played(d: &Document) -> Vec<(i64, u8, i64)> {
+    let mut out: Vec<(i64, u8, i64)> = flatten(d, S, None, &ViewFilter::default())
+        .unwrap()
+        .filter_map(|r| match r.body {
+            EventBody::Note {
+                pitch, duration, ..
+            } => Some((r.tick.0, pitch, duration.0)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn trim(region: EventId, start: i64, length: i64) -> Command {
+    Command::Region(RegionCmd::Trim {
+        region,
+        start: Tick(start),
+        length: Tick(length),
+    })
+}
+
+fn split(regions: Vec<EventId>, at: i64) -> Command {
+    Command::Region(RegionCmd::Split {
+        regions,
+        at: Tick(at),
+    })
+}
+
+fn split_every(region: EventId, every: i64) -> Command {
+    Command::Region(RegionCmd::SplitEvery {
+        region,
+        every: Tick(every),
+    })
+}
+
+fn refusal(d: &Document, c: Command) -> String {
+    match apply(d, &c) {
+        Err(ModelError::Invalid { reason }) => reason,
+        other => panic!("expected a refusal for {c:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn trim_hides_without_deleting_and_untrim_brings_back() {
+    let (d, region, audible, hidden, _auto) = fixture();
+    assert_eq!(trim(region, 0, 1).name(), "Trim Region");
+    assert_eq!(played(&d), vec![(Q, 36, Q)]);
+
+    let a = run(&d, trim(region, 2 * Q, BAR - 2 * Q));
+    assert!(a.report.created.is_empty() && a.report.removed.is_empty());
+    let d = a.doc;
+    assert_eq!(window(&ev(&d, region)), Some((Tick(2 * Q), Tick(BAR))));
+    assert_eq!(played(&d), vec![], "both notes are hidden");
+    for id in [audible, hidden] {
+        assert_eq!(ev(&d, id).region, Some(region), "{id:?} stays owned");
+    }
+    assert_eq!(ev(&d, audible).tick, Tick(Q), "events stay put");
+    assert_eq!(ev(&d, hidden).tick, Tick(BAR + Q));
+
+    let d = run(&d, trim(region, 0, 2 * BAR)).doc;
+    assert_eq!(window(&ev(&d, region)), Some((Tick(0), Tick(2 * BAR))));
+    assert_eq!(played(&d), vec![(Q, 36, Q), (BAR + Q, 38, Q)]);
+}
+
+#[test]
+fn trim_to_zero_length_is_refused() {
+    let (d, region, audible, ..) = fixture();
+    assert!(apply(&d, &trim(region, 0, 0)).is_err());
+    assert!(apply(&d, &trim(region, Q, -Q)).is_err());
+    // Only a MIDI region trims.
+    assert!(apply(&d, &trim(audible, 0, BAR)).is_err());
+}
+
+/// A two-bar region named "Riff", muted, on lane 0 owning: `a` at 0, `b`
+/// at `BAR - Q` for two beats (it crosses `BAR`), `c` at `BAR`, and a
+/// hidden `h` at `2 * BAR + Q`. Returns `(doc, region, [a, b, c, h])`.
+fn riff() -> (Document, EventId, [EventId; 4]) {
+    let d = song();
+    let mut spec = EventSpec::new(
+        Tick(0),
+        EventBody::MidiRegion {
+            length: Tick(2 * BAR),
+            name: Some("Riff".into()),
+            loop_count: LoopCount::Count(1),
+        },
+    );
+    spec.mute = true;
+    let (d, ids) = insert(&d, L0, vec![spec]);
+    let region = ids[0];
+    let long = EventSpec::new(Tick(BAR - Q), EventBody::note(62, 0x8000, Tick(2 * Q)));
+    let (d, ids) = insert(&d, L0, vec![note(0, 60), long, note(BAR, 64)]);
+    assert_eq!(ids.len(), 3, "no new region: {ids:?}");
+    let (d, h) = place_owned(&d, note(2 * BAR + Q, 67), region);
+    for id in &ids {
+        assert_eq!(ev(&d, *id).region, Some(region));
+    }
+    (d, region, [ids[0], ids[1], ids[2], h])
+}
+
+#[test]
+fn split_moves_later_events_right_and_shortens_crossing_notes() {
+    let (d, region, [a, b, c, h]) = riff();
+    assert_eq!(split(vec![region], BAR).name(), "Split Region");
+    let applied = run(&d, split(vec![region], BAR));
+    let new = created_events(&applied);
+    assert_eq!(new.len(), 1, "only the right region is new: {new:?}");
+    let right = new[0];
+    assert_ne!(right, region);
+    let d = applied.doc;
+    assert_eq!(window(&ev(&d, region)), Some((Tick(0), Tick(BAR))));
+    assert_eq!(window(&ev(&d, right)), Some((Tick(BAR), Tick(2 * BAR))));
+    let r = ev(&d, right);
+    assert!(r.mute, "the right region keeps the mute");
+    assert_eq!(
+        r.body,
+        EventBody::MidiRegion {
+            length: Tick(BAR),
+            name: Some("Riff".into()),
+            loop_count: LoopCount::Count(1),
+        }
+    );
+    assert_eq!(
+        d.locate(right).unwrap().take,
+        d.locate(region).unwrap().take
+    );
+    assert_eq!(ev(&d, a).region, Some(region));
+    assert_eq!(ev(&d, b).region, Some(region));
+    assert_eq!(
+        ev(&d, c).region,
+        Some(right),
+        "at the split point goes right"
+    );
+    assert_eq!(ev(&d, h).region, Some(right), "hidden events go too");
+    assert_eq!(ev(&d, h).tick, Tick(2 * BAR + Q));
+    match ev(&d, b).body {
+        EventBody::Note { duration, .. } => assert_eq!(duration, Tick(Q), "cut at the split"),
+        ref other => panic!("{other:?}"),
+    }
+    let notes = d
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::Note { .. }))
+        .count();
+    assert_eq!(notes, 4, "no note is made on the right");
+}
+
+#[test]
+fn split_outside_the_open_interval_says_nothing_to_split() {
+    let (d, region, ..) = riff();
+    for at in [0, 2 * BAR, 3 * BAR] {
+        assert_eq!(
+            refusal(&d, split(vec![region], at)),
+            NOTHING_TO_SPLIT,
+            "at {at}"
+        );
+    }
+    assert_eq!(NOTHING_TO_SPLIT, "Nothing to split here");
+    // R7: SplitEvery needs a piece of at least one tick, shorter than
+    // the region.
+    for every in [0, -Q, 2 * BAR, 3 * BAR] {
+        assert_eq!(
+            refusal(&d, split_every(region, every)),
+            NOTHING_TO_SPLIT,
+            "every {every}"
+        );
+    }
+}
+
+#[test]
+fn split_of_a_looped_region_is_refused_with_words() {
+    let (d, plain, ..) = riff();
+    let mut looped = Vec::new();
+    let mut d = d;
+    for (i, count) in [LoopCount::Count(2), LoopCount::Fill]
+        .into_iter()
+        .enumerate()
+    {
+        let spec = EventSpec::new(
+            Tick((4 + 2 * i as i64) * BAR),
+            EventBody::MidiRegion {
+                length: Tick(BAR),
+                name: None,
+                loop_count: count,
+            },
+        );
+        let (next, ids) = insert(&d, L0, vec![spec]);
+        d = next;
+        looped.push(ids[0]);
+    }
+    assert_eq!(UNLOOP_TO_SPLIT, "Unloop the region to split it");
+    for l in &looped {
+        let start = ev(&d, *l).tick.0;
+        assert_eq!(refusal(&d, split(vec![*l], start + Q)), UNLOOP_TO_SPLIT);
+        // Even when the cut misses it, a looped region in the list refuses.
+        assert_eq!(refusal(&d, split(vec![plain, *l], BAR)), UNLOOP_TO_SPLIT);
+        assert_eq!(refusal(&d, split_every(*l, Q)), UNLOOP_TO_SPLIT);
+    }
+}
+
+/// A song whose lane 0 holds an audio region `[0, 2 s)` at 120 bpm (two
+/// bars, 48 kHz media) and whose lane "Keys" holds a two-bar MIDI region
+/// with a note in each bar. Returns `(doc, audio region, midi region)`.
+fn mixed() -> (Document, EventId, EventId) {
+    let d = song();
+    let d = run(
+        &d,
+        Command::Media(MediaCmd::Add {
+            path: "Media/a.caf".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 480_000,
+            content_hash: None,
+            name: None,
+            origin: None,
+        }),
+    )
+    .doc;
+    let a = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: S,
+            lane: L0,
+            tick: Tick(0),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 4 * 48_000,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        }),
+    );
+    let audio = created_events(&a)[0];
+    let (d, keys) = add_lane(&a.doc, "Keys");
+    let (d, ids) = insert(
+        &d,
+        keys,
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::midi_region(Tick(2 * BAR)),
+        )],
+    );
+    let midi = ids[0];
+    let (d, notes) = insert(&d, keys, vec![note(0, 60), note(BAR, 62)]);
+    for n in notes {
+        assert_eq!(ev(&d, n).region, Some(midi));
+    }
+    (d, audio, midi)
+}
+
+/// The regions (audio and MIDI) on a lane: `(start, id)` in time order.
+fn regions_on(d: &Document, lane: LaneId) -> Vec<(Tick, EventId)> {
+    let mut out: Vec<(Tick, EventId)> = d
+        .all_events()
+        .filter(|(l, e)| {
+            l.lane == lane
+                && matches!(
+                    e.body,
+                    EventBody::MidiRegion { .. } | EventBody::AudioRegion { .. }
+                )
+        })
+        .map(|(_, e)| (e.tick, e.id))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn split_of_mixed_audio_and_midi_selection_is_one_undo_step() {
+    let (d, audio, midi) = mixed();
+    let keys = d.locate(midi).unwrap().lane;
+    let mut h = History::new(d.clone());
+    let report = h
+        .execute(&split(vec![audio, midi], BAR), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    assert_eq!(h.undo_label(), Some("Split Region"));
+    assert_eq!(report.created.len(), 2, "{report:?}");
+    let after = h.doc().clone();
+    let audio_parts = regions_on(&after, L0);
+    assert_eq!(audio_parts.len(), 2, "{audio_parts:?}");
+    assert_eq!(audio_parts[1].0, Tick(BAR));
+    match &ev(&after, audio).body {
+        EventBody::AudioRegion { length, .. } => assert_eq!(*length, 48_000 * 2),
+        other => panic!("{other:?}"),
+    }
+    let midi_parts = regions_on(&after, keys);
+    assert_eq!(midi_parts.len(), 2, "{midi_parts:?}");
+    assert_eq!(window(&ev(&after, midi)), Some((Tick(0), Tick(BAR))));
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d);
+    h.redo().unwrap();
+    assert_eq!(h.doc(), &after);
+}
+
+#[test]
+fn split_every_makes_equal_pieces() {
+    let d = song();
+    let (d, ids) = insert(
+        &d,
+        L0,
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::midi_region(Tick(4 * BAR)),
+        )],
+    );
+    let region = ids[0];
+    let (d, notes) = insert(
+        &d,
+        L0,
+        (0..4u8).map(|i| note(i64::from(i) * BAR, 60 + i)).collect(),
+    );
+    assert_eq!(split_every(region, BAR).name(), "Split Region");
+    let a = run(&d, split_every(region, BAR));
+    assert_eq!(created_events(&a).len(), 3);
+    let d = a.doc;
+    let parts = regions_on(&d, L0);
+    assert_eq!(parts.len(), 4, "{parts:?}");
+    for (i, (start, id)) in parts.iter().enumerate() {
+        let i = i as i64;
+        assert_eq!(
+            window(&ev(&d, *id)),
+            Some((Tick(i * BAR), Tick((i + 1) * BAR))),
+            "piece {i}"
+        );
+        assert_eq!(*start, Tick(i * BAR));
+    }
+    assert_eq!(parts[0].1, region, "the first piece is the region itself");
+    for (n, (_, id)) in notes.iter().zip(&parts) {
+        assert_eq!(ev(&d, *n).region, Some(*id));
+    }
+    assert_eq!(played(&d).len(), 4);
+}
+
+#[test]
+fn split_every_cuts_audio_regions_too() {
+    let (d, audio, _) = mixed();
+    let a = run(&d, split_every(audio, Q));
+    let parts = regions_on(&a.doc, L0);
+    let starts: Vec<i64> = parts.iter().map(|(t, _)| t.0).collect();
+    assert_eq!(starts, (0..8).map(|i| i * Q).collect::<Vec<_>>());
 }

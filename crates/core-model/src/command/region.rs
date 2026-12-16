@@ -1,19 +1,27 @@
 //! Region commands (MIDI regions spec, "Gestures and commands"): a MIDI
 //! region moves and copies with every event it owns, hidden ones
 //! included. Audio regions are accepted and own nothing. Automation never
-//! moves with a region.
+//! moves with a region. Trim changes a MIDI region's window and leaves its
+//! events where they are; Split cuts regions in two at a tick.
 
 use super::Report;
+use super::audio::{split_audio, splits_audio};
 use super::event::{edit_events, ensure_drum_row};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{Event, EventBody};
+use crate::event::{Event, EventBody, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::midi_region::{copy_events, expand_regions};
+use crate::midi_region::{copy_events, expand_regions, owned, window};
 use crate::placement::region_refusal;
-use crate::rules::check_event;
+use crate::rules::{check_event, check_event_fields};
 use crate::time::Tick;
 use std::collections::BTreeSet;
+
+/// The refusal when no region has the split point strictly inside it.
+pub const NOTHING_TO_SPLIT: &str = "Nothing to split here";
+
+/// The refusal when a looped region would be split.
+pub const UNLOOP_TO_SPLIT: &str = "Unloop the region to split it";
 
 /// Region edits. Each is one undo step.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +48,33 @@ pub enum RegionCmd {
         /// copy in its source's take.
         to_lane: Option<(SeqId, LaneId)>,
     },
+    /// Set a MIDI region's start and length (>= 1). Its owned events stay
+    /// where they are: the ones outside the new window are hidden, not
+    /// deleted.
+    Trim {
+        /// The MIDI region.
+        region: EventId,
+        /// The new start.
+        start: Tick,
+        /// The new length (>= 1).
+        length: Tick,
+    },
+    /// Split each region with `at` strictly inside it in two at `at`.
+    /// Refused when no region splits, or when any region is looped.
+    Split {
+        /// The regions (MIDI or audio).
+        regions: Vec<EventId>,
+        /// The split point.
+        at: Tick,
+    },
+    /// Split a region into pieces of length `every` (>= 1) from its start
+    /// to its end (the last piece may be shorter). Refused as `Split` is.
+    SplitEvery {
+        /// The region (MIDI or audio).
+        region: EventId,
+        /// The piece length.
+        every: Tick,
+    },
 }
 
 impl RegionCmd {
@@ -48,6 +83,8 @@ impl RegionCmd {
         match self {
             RegionCmd::Move { .. } => "Move Region",
             RegionCmd::Copy { .. } => "Copy Region",
+            RegionCmd::Trim { .. } => "Trim Region",
+            RegionCmd::Split { .. } | RegionCmd::SplitEvery { .. } => "Split Region",
         }
     }
 }
@@ -64,6 +101,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
             delta,
             to_lane,
         } => copy_regions(d, regions, *delta, *to_lane, r),
+        RegionCmd::Trim {
+            region,
+            start,
+            length,
+        } => trim_region(d, *region, *start, *length),
+        RegionCmd::Split { regions, at } => split_regions(d, regions, *at, r),
+        RegionCmd::SplitEvery { region, every } => split_every(d, *region, *every, r),
     }
 }
 
@@ -178,4 +222,199 @@ fn copy_regions(
         }
     }
     Ok(())
+}
+
+fn trim_region(d: &mut Document, region: EventId, start: Tick, length: Tick) -> Result<()> {
+    let mut e = d.event(region)?.0.clone();
+    let EventBody::MidiRegion { length: l, .. } = &mut e.body else {
+        return Err(ModelError::invalid(format!(
+            "event {region} is not a MIDI region"
+        )));
+    };
+    *l = length;
+    e.tick = start;
+    check_event_fields(d, &e.spec())?;
+    d.replace_event(e)?;
+    Ok(())
+}
+
+/// Refuses the list when any region in it is looped.
+fn refuse_loops(d: &Document, regions: &[EventId]) -> Result<()> {
+    for id in regions {
+        if let EventBody::MidiRegion { loop_count, .. } = &d.event(*id)?.0.body
+            && *loop_count != LoopCount::Count(1)
+        {
+            return Err(ModelError::invalid(UNLOOP_TO_SPLIT));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `at` lies strictly inside region `id` (MIDI or audio).
+fn splits(d: &Document, id: EventId, at: Tick) -> Result<bool> {
+    match window(d.event(id)?.0) {
+        Some((start, end)) => Ok(start < at && at < end),
+        None => splits_audio(d, id, at),
+    }
+}
+
+fn split_regions(d: &mut Document, regions: &[EventId], at: Tick, r: &mut Report) -> Result<()> {
+    let regions = checked(d, regions)?;
+    refuse_loops(d, &regions)?;
+    let mut any = false;
+    for id in regions {
+        if !splits(d, id, at)? {
+            continue;
+        }
+        any = true;
+        if window(d.event(id)?.0).is_some() {
+            split_midi(d, id, at, r)?;
+        } else {
+            split_audio(d, id, at, r)?;
+        }
+    }
+    if !any {
+        return Err(ModelError::invalid(NOTHING_TO_SPLIT));
+    }
+    Ok(())
+}
+
+fn split_every(d: &mut Document, region: EventId, every: Tick, r: &mut Report) -> Result<()> {
+    let regions = checked(d, &[region])?;
+    refuse_loops(d, &regions)?;
+    let nothing = || ModelError::invalid(NOTHING_TO_SPLIT);
+    if every < Tick(1) {
+        return Err(nothing());
+    }
+    let e = d.event(region)?.0;
+    if let Some((start, end)) = window(e) {
+        let cuts: Vec<Tick> = (1..)
+            .map(|k| start + Tick(every.0.saturating_mul(k)))
+            .take_while(|t| *t < end)
+            .collect();
+        if cuts.is_empty() {
+            return Err(nothing());
+        }
+        split_midi_at(d, region, &cuts, r)?;
+        return Ok(());
+    }
+    // Audio: cut the last piece again until a cut no longer falls inside.
+    let (mut piece, mut at) = (region, e.tick + every);
+    if !splits(d, piece, at)? {
+        return Err(nothing());
+    }
+    while splits(d, piece, at)? {
+        piece = split_audio(d, piece, at, r)?;
+        at = at + every;
+    }
+    Ok(())
+}
+
+/// Splits MIDI region `region` in two at `at` (strictly inside its
+/// window) and returns the new right region (MIDI regions spec, "Split").
+/// There is no loop check here: the command refuses looped regions, other
+/// callers decide for themselves (ruling R6).
+pub(crate) fn split_midi(
+    d: &mut Document,
+    region: EventId,
+    at: Tick,
+    r: &mut Report,
+) -> Result<EventId> {
+    split_midi_at(d, region, &[at], r)?
+        .first()
+        .copied()
+        .ok_or_else(|| ModelError::invalid(NOTHING_TO_SPLIT))
+}
+
+/// Splits MIDI region `region` at each of `cuts` (ascending, strictly
+/// inside its window); returns the new pieces left to right. The region
+/// keeps the part before the first cut. An owned event goes to the piece
+/// its raw tick falls in (events before the region stay with it, events
+/// past its end go to the last piece), and a note crossing the next cut
+/// after its tick is shortened to end there. Each new piece keeps the
+/// region's name, mute and overrides, with a loop count of 1.
+fn split_midi_at(
+    d: &mut Document,
+    region: EventId,
+    cuts: &[Tick],
+    r: &mut Report,
+) -> Result<Vec<EventId>> {
+    let (src, loc) = d.event(region)?;
+    let src = src.clone();
+    let Some((start, end)) = window(&src) else {
+        return Err(ModelError::invalid(format!(
+            "event {region} is not a MIDI region"
+        )));
+    };
+    let EventBody::MidiRegion { name, .. } = &src.body else {
+        return Err(ModelError::invalid(format!(
+            "event {region} is not a MIDI region"
+        )));
+    };
+    let inside = cuts.first().is_some_and(|c| start < *c)
+        && cuts.last().is_some_and(|c| *c < end)
+        && cuts.windows(2).all(|w| w.first() < w.last());
+    if !inside {
+        return Err(ModelError::invalid(NOTHING_TO_SPLIT));
+    }
+    let members = {
+        let take = d
+            .lane(loc.seq, loc.lane)?
+            .takes
+            .iter()
+            .find(|t| t.id == loc.take)
+            .ok_or(ModelError::UnknownId(AnyId::Take(loc.take)))?;
+        owned(take, region)
+    };
+    // The left part.
+    let mut left = src.clone();
+    if let (Some(first), EventBody::MidiRegion { length, .. }) = (cuts.first(), &mut left.body) {
+        *length = *first - start;
+    }
+    check_event_fields(d, &left.spec())?;
+    d.replace_event(left)?;
+    // The new pieces, left to right.
+    let mut pieces = Vec::with_capacity(cuts.len());
+    for (i, cut) in cuts.iter().enumerate() {
+        let stop = cuts.get(i + 1).copied().unwrap_or(end);
+        let id = d.counters_mut().alloc_event();
+        let piece = Event {
+            id,
+            tick: *cut,
+            dest: src.dest,
+            group_channel: src.group_channel,
+            mute: src.mute,
+            region: None,
+            body: EventBody::MidiRegion {
+                length: stop - *cut,
+                name: name.clone(),
+                loop_count: LoopCount::Count(1),
+            },
+        };
+        check_event_fields(d, &piece.spec())?;
+        d.insert_event(loc.seq, loc.lane, Some(loc.take), piece)?;
+        r.created.push(AnyId::Event(id));
+        pieces.push(id);
+    }
+    // The owned events.
+    for id in members {
+        let mut e = d.event(id)?.0.clone();
+        let p = cuts.partition_point(|c| *c <= e.tick);
+        let owner = match p.checked_sub(1) {
+            Some(i) => pieces.get(i).copied(),
+            None => Some(region),
+        };
+        let mut changed = owner != e.region;
+        e.region = owner;
+        if let (Some(next), EventBody::Note { duration, .. }) = (cuts.get(p), &mut e.body)
+            && e.tick + *duration > *next
+        {
+            *duration = *next - e.tick;
+            changed = true;
+        }
+        if changed {
+            d.replace_event(e)?;
+        }
+    }
+    Ok(pieces)
 }
