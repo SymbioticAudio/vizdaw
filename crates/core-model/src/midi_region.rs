@@ -183,6 +183,43 @@ pub(crate) fn check_owner(d: &Document, id: EventId) -> Result<()> {
     Ok(())
 }
 
+/// `ids` with each MIDI region's owned events after it (ruling R4: the one
+/// "region + owned events" expansion), each id once, in order. With
+/// `audible_only` only owned events whose raw tick is in the region's
+/// window come. Unknown ids are kept, for the caller's own refusal.
+pub(crate) fn expand_regions(d: &Document, ids: &[EventId], audible_only: bool) -> Vec<EventId> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(*id) {
+            continue;
+        }
+        out.push(*id);
+        let Ok((e, loc)) = d.event(*id) else {
+            continue;
+        };
+        let Some((start, end)) = window(e) else {
+            continue;
+        };
+        let Some(take) = d
+            .lane(loc.seq, loc.lane)
+            .ok()
+            .and_then(|l| l.takes.iter().find(|t| t.id == loc.take))
+        else {
+            continue;
+        };
+        for o in take.events.values().filter(|o| o.region == Some(*id)) {
+            if audible_only && !(start <= o.tick && o.tick < end) {
+                continue;
+            }
+            if seen.insert(o.id) {
+                out.push(o.id);
+            }
+        }
+    }
+    out
+}
+
 /// Inserts a new MIDI region `[start, end)` on a take, named after the
 /// track (no name when the track's name is empty), and reports it created.
 pub(crate) fn new_region_for(
