@@ -37,7 +37,9 @@ fn no_effect_allocates_while_processing() {
         for b in 0..200 {
             l.copy_from_slice(&src_l);
             r.copy_from_slice(&src_r);
-            let key = d.key_input.then_some((&key_l[..], &key_r[..]));
+            // A keyed unit alternates keyed and unkeyed blocks, so both
+            // paths run under the counter.
+            let key = (d.key_input && b % 2 == 0).then_some((&key_l[..], &key_r[..]));
             let half = BLOCK / 2;
             let (l1, l2) = l.split_at_mut(half);
             let (r1, r2) = r.split_at_mut(half);
