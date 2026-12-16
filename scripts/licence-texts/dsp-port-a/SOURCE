@@ -2,3 +2,6 @@
 # Read by scripts/third-party-notices.sh (commit is required).
 commit=df036095b11eb73f0ba299fdc46c92aa82d93024
 path=LICENSE-MIT
+# ported: crates/dsp/src/biquad.rs -> crates/core-dsp/src/dsp/biquad.rs: coefficients and state moved from f32 to f64; kept the peak, shelf, high-pass and low-pass designs and magnitude_db; state flushed with the f64 flush; Butterworth Q sets for orders 1 to 4
+# ported: crates/dsp/src/util.rs -> crates/core-dsp/src/dsp/delay_line.rs: DelayLine sized once in new; delay 0 is the newest sample; linear and cubic Hermite reads take an f64 delay, interpolate in f64 and read a whole delay exactly
+# ported: crates/dsp/src/util.rs -> crates/core-dsp/src/dsp/flush.rs: flush moved to f64 with a 1e-15 threshold (spec rule); sanitize_sample added for input and key samples

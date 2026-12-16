@@ -1286,6 +1286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-dsp"
+version = "27.2.0"
+dependencies = [
+ "core-dsp",
+ "core-engine",
+ "proptest",
+]
+
+[[package]]
 name = "core-editor"
 version = "27.2.0"
 dependencies = [
