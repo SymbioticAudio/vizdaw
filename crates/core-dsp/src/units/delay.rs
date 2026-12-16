@@ -7,9 +7,12 @@
 //!   Division, clamped to 4.0 s; the tempo comes with each block
 //!   ([`Transport::tempo_bpm`]), and a missing one reads as 120 bpm. With
 //!   Sync off it is the Time parameter. Any change of the time (tempo,
-//!   Division, Time or Sync) glides linearly over 100 ms, like tape: the
-//!   read head moves smoothly, so there is no click, only a short pitch
-//!   bend. The first block after `reset` lands on its time at once.
+//!   Division, Time or Sync) to between half and twice the current time
+//!   glides linearly over 100 ms, like tape: the read head moves smoothly,
+//!   so there is no click, only a short pitch bend. A larger change
+//!   crossfades over 30 ms from the old read position to the new one, so
+//!   the head never races through the memory. The first block after
+//!   `reset` lands on its time at once.
 //! - **The loop.** Each echo is the line's read (cubic Hermite, so a whole
 //!   delay is exact). The feedback path runs it through the Low Cut
 //!   (12 dB/oct Butterworth) and High Cut (one-pole) before it is written
@@ -89,6 +92,9 @@ const MIN_SECS: f64 = 0.001;
 const MOD_DEPTH_MS: f64 = 5.0;
 /// The tempo when the host gives none.
 const DEFAULT_BPM: f64 = 120.0;
+/// A time change to between these times the current one glides; any
+/// other crossfades between the two read positions.
+const GLIDE_RATIO: (f64, f64) = (0.5, 2.0);
 /// The right side's LFO phase lead, in cycles.
 const RIGHT_PHASE: f64 = 0.25;
 
@@ -364,6 +370,17 @@ pub(crate) struct Delay {
     ramp_frames: u32,
     /// Frames in a 100 ms glide (the delay time).
     glide_frames: u32,
+    /// Frames in a time crossfade (30 ms).
+    jump_len: u32,
+    /// Frames of the time crossfade still to run.
+    jump_left: u32,
+    /// The read position fading out in a time crossfade, in frames.
+    old_time: f64,
+    /// The time as it was when the crossfade started (a second change on
+    /// that frame starts over from it).
+    before: Glide,
+    /// A time asked for during a crossfade, taken when it ends.
+    pending: Option<f64>,
     /// Frames since `reset`; cut redesigns fall on its multiples of
     /// [`UPDATE_EVERY`].
     clock: u64,
@@ -383,7 +400,8 @@ pub(crate) struct Delay {
     fade_len: u32,
     /// The LFO's phase, 0..1.
     lfo: f64,
-    /// The base delay time, in frames.
+    /// The base delay time, in frames (the read position fading in
+    /// during a time crossfade).
     time: Glide,
     /// Feedback, 0…0.95.
     feedback: Ramp,
@@ -410,6 +428,11 @@ impl Delay {
             bpm: DEFAULT_BPM,
             ramp_frames: 960,
             glide_frames: 4800,
+            jump_len: 1440,
+            jump_left: 0,
+            old_time: 0.0,
+            before: Glide::new(0.0),
+            pending: None,
             clock: 0,
             fresh: true,
             lines: Default::default(),
@@ -451,10 +474,57 @@ impl Delay {
         secs.clamp(MIN_SECS, MAX_SECS) * self.sr
     }
 
-    /// Glides the time to what the settings ask for.
+    /// Moves the time to what the settings and the tempo ask for.
     fn retime(&mut self) {
         let want = self.wanted_frames();
-        self.time.set_target(want, self.glide_frames);
+        self.move_time(want);
+    }
+
+    /// Moves the time to `want` frames. To between half and twice where
+    /// the read is, it glides over 100 ms (a tempo change, a small tweak):
+    /// a short, musical bend. Further, a glide would race the read head
+    /// through the memory (0.25 s → 4 s in 100 ms reads backwards at 36×),
+    /// so the output crossfades over 30 ms from the old read position to
+    /// the new one instead. A second change on the frame a crossfade
+    /// starts keeps the position that was playing as the old one; a
+    /// change during a crossfade waits for it to end.
+    fn move_time(&mut self, want: f64) {
+        if !want.is_finite() {
+            return;
+        }
+        let glides = |from: f64| {
+            let r = want / from;
+            (GLIDE_RATIO.0..=GLIDE_RATIO.1).contains(&r)
+        };
+        if self.jump_left > 0 {
+            if self.jump_left < self.jump_len {
+                self.pending = (want != self.time.target).then_some(want);
+                return;
+            }
+            // Not a frame of the crossfade has run: the old position still
+            // plays, so decide again as if the first change never came.
+            self.jump_left = 0;
+            self.time = self.before;
+        }
+        if want == self.time.target {
+            return;
+        }
+        let at = self.time.current;
+        if glides(at) {
+            self.time.set_target(want, self.glide_frames);
+        } else {
+            self.before = self.time;
+            self.old_time = at;
+            self.time = Glide::new(want);
+            self.jump_left = self.jump_len;
+        }
+    }
+
+    /// Lands the time on what is asked for at once, ending any crossfade.
+    fn land_time(&mut self) {
+        self.jump_left = 0;
+        self.pending = None;
+        self.time.jump(self.wanted_frames());
     }
 
     fn design_cuts(&mut self) {
@@ -542,11 +612,12 @@ impl Effect for Delay {
         self.sr = sr;
         self.ramp_frames = frames(0.02, sr);
         self.glide_frames = frames(0.1, sr);
+        self.jump_len = frames(0.03, sr);
         self.fade_len = frames(0.01, sr);
         self.fade_left = 0;
         let len = (MAX_SECS * sr + MOD_DEPTH_MS * 0.001 * sr).ceil() as usize + 4;
         self.lines = [DelayLine::new(len), DelayLine::new(len)];
-        self.time.jump(self.wanted_frames());
+        self.land_time();
         self.design_cuts();
     }
 
@@ -564,7 +635,7 @@ impl Effect for Delay {
         self.rate.settle();
         self.low_cut.settle();
         self.high_cut.settle();
-        self.time.jump(self.wanted_frames());
+        self.land_time();
         self.design_cuts();
     }
 
@@ -600,7 +671,7 @@ impl Effect for Delay {
         self.bpm = sane_bpm(transport.tempo_bpm);
         if self.fresh {
             self.fresh = false;
-            self.time.jump(self.wanted_frames());
+            self.land_time();
         } else {
             self.retime();
         }
@@ -616,6 +687,13 @@ impl Effect for Delay {
             }
             // Read before writing: delay d is the sample written d frames
             // ago, d − 1 writes back.
+            // During a time crossfade, the old position's share.
+            let old = if self.jump_left > 0 {
+                self.jump_left -= 1;
+                Some(f64::from(self.jump_left) / f64::from(self.jump_len.max(1)))
+            } else {
+                None
+            };
             let mut y = [0.0f64; 2];
             for (side, (out, line)) in y.iter_mut().zip(&self.lines).enumerate() {
                 let m = if depth == 0.0 {
@@ -624,7 +702,19 @@ impl Effect for Delay {
                     let phase = self.lfo + if side == 1 { RIGHT_PHASE } else { 0.0 };
                     depth * 0.5 * (1.0 + (phase * TAU).sin())
                 };
-                *out = f64::from(line.read_frac_cubic(base + m - 1.0));
+                let new = f64::from(line.read_frac_cubic(base + m - 1.0));
+                *out = match old {
+                    Some(k) => {
+                        let was = f64::from(line.read_frac_cubic(self.old_time + m - 1.0));
+                        new + (was - new) * k
+                    }
+                    None => new,
+                };
+            }
+            if old.is_some() && self.jump_left == 0 {
+                if let Some(p) = self.pending.take() {
+                    self.move_time(p);
+                }
             }
             let g = f64::from(self.feedback.next());
             let pole = self.pole;

@@ -416,11 +416,22 @@ fn synced_time_follows_a_tempo_jump_with_a_glide() {
     // so the impulse is heard there. A slower glide would not reach it.
     let mut x = sine(1000.0, SR, n, -12.0);
     x[28_800] += 1.0;
+    // It glides (half to twice the time), rather than crossfading: on the
+    // way the read runs backwards through the memory, so a second impulse
+    // at 32 400 is heard mid-glide, near frame 50 400. A crossfade would
+    // not play it until 56 400.
+    x[32_400] += 1.0;
     let mut fx = single_echo(SR, &[("Sync", ON), ("Division", EIGHTH)]);
     let (l, r) = across_a_tempo_jump(fx.as_mut(), &x, jump);
     for y in [&l, &r] {
-        assert_eq!(loudest(y, 30_000, jump), 40_800, "0.25 s before the jump");
-        let at = loudest(y, jump + 1000, jump + 12_000);
+        assert_eq!(loudest(y, 30_000, 42_000), 40_800, "0.25 s before the jump");
+        let mid = loudest(y, jump + 1000, jump + 3800);
+        assert!(
+            mid.abs_diff(50_400) <= 3 && y[mid].abs() >= 0.5,
+            "heard backwards mid-glide: {mid} ({})",
+            y[mid]
+        );
+        let at = loudest(y, jump + 4000, jump + 8000);
         assert!(
             at.abs_diff(jump + glide) <= 1,
             "the delay is 0.5 s at frame {} (impulse heard at {at})",
@@ -428,6 +439,126 @@ fn synced_time_follows_a_tempo_jump_with_a_glide() {
         );
         assert!(y[at].abs() >= 0.9, "level {}", y[at]);
     }
+}
+
+/// The number of sign changes in `y[from..to]`.
+fn crossings(y: &[f32], from: usize, to: usize) -> usize {
+    y[from..to]
+        .windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count()
+}
+
+/// Time changes: `(frame, ms)`.
+type Changes<'a> = &'a [(usize, f64)];
+
+/// A tone through a delay set to Sync off, Time `from_ms`, with these
+/// settings, and Time set to each of `to_ms` at its frame.
+fn time_change(x: &[f32], from_ms: f64, values: Settings, to_ms: Changes) -> (Vec<f32>, Vec<f32>) {
+    let mut all = vec![("Sync", OFF), ("Time", from_ms)];
+    all.extend_from_slice(values);
+    let mut fx = configured(SR, &all);
+    let mut ev = Vec::new();
+    for &(frame, ms) in to_ms {
+        ev.extend(at(frame, &[("Time", ms)]));
+    }
+    run(fx.as_mut(), x, x, &ev, 120.0)
+}
+
+#[test]
+fn a_big_time_jump_crossfades_instead_of_racing() {
+    // 0.25 s → 4 s (and back): a 100 ms glide would read backwards at 36×.
+    // Instead the output crossfades over 30 ms from the old read position
+    // to the new one: no step beyond twice the input's, no pitch above
+    // twice the tone's, and then the new time exactly.
+    let n = frames(5.5, SR);
+    let s = frames(4.5, SR);
+    let fade = frames(0.03, SR);
+    let tone = sine(1005.0, SR, n, -6.0);
+    let input_step = worst_step(&tone, 0, n);
+    let tone_crossings = crossings(&tone, s, s + frames(0.1, SR));
+    for (from, to) in [(250.0, 4000.0), (4000.0, 250.0)] {
+        for values in [&[("Mix", 100.0), ("Feedback", 0.0)][..], &[][..]] {
+            let (l, r) = time_change(&tone, from, values, &[(s, to)]);
+            for y in [&l, &r] {
+                let step = worst_step(y, s - 1, s + frames(0.2, SR));
+                assert!(
+                    step <= 2.0 * input_step,
+                    "{from}→{to} ms, {values:?}: step {step} against {input_step}"
+                );
+                let c = crossings(y, s, s + frames(0.1, SR));
+                assert!(
+                    c <= 2 * tone_crossings,
+                    "{from}→{to} ms, {values:?}: {c} crossings against the tone's {tone_crossings}"
+                );
+            }
+        }
+        // All wet, no feedback: the old time before, the new one after.
+        let (l, _) = time_change(
+            &tone,
+            from,
+            &[("Mix", 100.0), ("Feedback", 0.0)],
+            &[(s, to)],
+        );
+        let (d0, d1) = (frames(from / 1000.0, SR), frames(to / 1000.0, SR));
+        for i in [s - 1000, s - 1] {
+            assert_eq!(l[i], tone[i - d0], "{from}→{to} ms: frame {i}");
+        }
+        for i in [s + fade, s + fade + 777, n - 1] {
+            assert_eq!(l[i], tone[i - d1], "{from}→{to} ms: frame {i}");
+        }
+    }
+}
+
+#[test]
+fn two_time_changes_on_one_frame_keep_the_playing_position() {
+    // A preset load or a lane can set the time twice on one frame. The
+    // second decides afresh from the position that was playing.
+    let n = frames(5.5, SR);
+    let s = frames(4.5, SR);
+    let tone = sine(1005.0, SR, n, -6.0);
+    let wet = [("Mix", 100.0), ("Feedback", 0.0)];
+    let cases: [(Changes, Changes); 3] = [
+        // There and back: as if nothing happened.
+        (&[(s, 4000.0), (s, 250.0)], &[]),
+        // Far, then elsewhere far: one crossfade to the second.
+        (&[(s, 4000.0), (s, 3000.0)], &[(s, 3000.0)]),
+        // Far, then near: one glide to the second.
+        (&[(s, 4000.0), (s, 400.0)], &[(s, 400.0)]),
+    ];
+    for (two, one) in cases {
+        let a = time_change(&tone, 250.0, &wet, two);
+        let b = time_change(&tone, 250.0, &wet, one);
+        assert!(bit_equal(&a.0, &b.0) && bit_equal(&a.1, &b.1), "{two:?}");
+    }
+}
+
+#[test]
+fn a_time_change_during_a_crossfade_waits_for_it() {
+    // 0.25 s → 4 s, then → 1 s 10 ms later, mid crossfade: the first
+    // crossfade ends, then the next runs from 4 s. No step on the way, and
+    // then the last time exactly.
+    let n = frames(5.5, SR);
+    let s = frames(4.5, SR);
+    let fade = frames(0.03, SR);
+    let tone = sine(1005.0, SR, n, -6.0);
+    let input_step = worst_step(&tone, 0, n);
+    let (l, _) = time_change(
+        &tone,
+        250.0,
+        &[("Mix", 100.0), ("Feedback", 0.0)],
+        &[(s, 4000.0), (s + frames(0.01, SR), 1000.0)],
+    );
+    let step = worst_step(&l, s - 1, s + frames(0.2, SR));
+    assert!(step <= 2.0 * input_step, "step {step} against {input_step}");
+    let d = frames(1.0, SR);
+    for i in [s + 2 * fade, s + 2 * fade + 500, n - 1] {
+        assert_eq!(l[i], tone[i - d], "frame {i}");
+    }
+    // Mid way, both crossfades are heard in turn: at the end of the first
+    // the output is the 4 s read.
+    let d4 = frames(4.0, SR);
+    assert_eq!(l[s + fade - 1], tone[s + fade - 1 - d4]);
 }
 
 #[test]
