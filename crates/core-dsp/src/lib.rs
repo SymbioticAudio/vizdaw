@@ -92,6 +92,7 @@ static REGISTRY: &[&UnitDescriptor] = &[
     &units::limiter::DESCRIPTOR,
     &units::modulation::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,
+    &units::saturator::DESCRIPTOR,
     #[cfg(feature = "test-units")]
     &units::test_gain::DESCRIPTOR,
     &units::utility::DESCRIPTOR,

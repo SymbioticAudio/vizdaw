@@ -9,6 +9,7 @@ pub(crate) mod gate;
 pub(crate) mod limiter;
 pub(crate) mod modulation;
 pub(crate) mod reverb;
+pub(crate) mod saturator;
 #[cfg(feature = "test-units")]
 pub(crate) mod test_gain;
 pub(crate) mod utility;
@@ -23,6 +24,7 @@ pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
         "limiter" => Some(Box::new(limiter::Limiter::new())),
         "modulation" => Some(Box::new(modulation::Modulation::new())),
         "reverb" => Some(Box::new(reverb::Reverb::new())),
+        "saturator" => Some(Box::new(saturator::Saturator::new())),
         "utility" => Some(Box::new(utility::Utility::new())),
         #[cfg(feature = "test-units")]
         "test-gain" => Some(Box::new(test_gain::TestGain::new())),
