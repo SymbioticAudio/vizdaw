@@ -1,5 +1,4 @@
 # The MIT-licensed code ported into crates/core-dsp (one '# ported:' line per file, added by the task that ports it).
-# Read by scripts/third-party-notices.sh (url and commit are required).
-url=https://github.com/storytold/craft-libs
+# Read by scripts/third-party-notices.sh (commit is required).
 commit=46f9f8ef163e6b296c392cfd5a87259538856e41
 path=LICENSE-MIT

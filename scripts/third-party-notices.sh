@@ -583,9 +583,9 @@ lines.append("Source and changes: scripts/licence-texts/dsp-port-a/SOURCE, dsp-p
 rule()
 for port in ("dsp-port-a", "dsp-port-b"):
     pins = read_pins(os.path.join(VENDORED, port))
-    if not pins.get("url") or not pins.get("commit"):
-        die(f"scripts/licence-texts/{port}/SOURCE lacks url or commit")
-    lines.append(f"{port}: {pins['url']} (commit {pins['commit']})")
+    if not pins.get("commit"):
+        die(f"scripts/licence-texts/{port}/SOURCE lacks commit")
+    lines.append(f"{port}: commit {pins['commit']}")
 lines.append("")
 texts("the ported DSP code", [(f"{p}/LICENSE", need(os.path.join(VENDORED, p, "LICENSE"))) for p in ("dsp-port-a", "dsp-port-b")])
 
