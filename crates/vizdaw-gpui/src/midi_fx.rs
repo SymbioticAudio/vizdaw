@@ -32,9 +32,12 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::input_fx::{InputFxName, MAX_EFFECTS, default_kind, is_lit, summary, title};
+use vizdaw_app::input_fx::{
+    InputFxName, MAX_EFFECTS, default_kind, heading_title, is_lit, summary, title,
+};
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_app::mixer::layout::{RowHeights, StripLayout};
+use vizdaw_ffi::edit::FxActsOnRow;
 use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::snapshot::LaneRow;
 
@@ -66,6 +69,8 @@ pub(crate) struct FxLane {
     pub(crate) chain: Vec<InputFxRow>,
     /// An effect that is not bypassed is in the chain.
     pub(crate) lit: bool,
+    /// What the chain acts on.
+    pub(crate) acts_on: FxActsOnRow,
 }
 
 impl FxLane {
@@ -76,6 +81,7 @@ impl FxLane {
             name: l.name.clone(),
             chain: d.midi_fx_chain(l),
             lit: is_lit(l),
+            acts_on: l.fx_acts_on,
         }
     }
 }
@@ -117,7 +123,10 @@ pub(crate) fn section(
     let mut out = div()
         .relative()
         .size_full()
-        .child(heading_lit("MIDI FX", lit))
+        .child(heading_lit(
+            heading_title(x.lane.as_ref().map_or(FxActsOnRow::Input, |l| l.acts_on)),
+            lit,
+        ))
         .child(scope.control_with(
             "group",
             &label,
@@ -126,6 +135,9 @@ pub(crate) fn section(
             false,
         ));
     let inner = StripLayout::inner();
+    if let Some(lane) = &x.lane {
+        out = out.child(mode_toggle(view, x.key, lane, scope, cx));
+    }
     let Some(lane) = &x.lane else {
         let face = plus_face(
             x.key,
@@ -188,6 +200,57 @@ pub(crate) fn section(
         out = out.child(holder);
     }
     out.into_any_element()
+}
+
+/// The Input/Playback toggle at the heading's right edge: a click flips
+/// what the chain acts on. Its face names the mode the chain has now.
+fn mode_toggle(
+    view: &Entity<MixerView>,
+    key: u64,
+    lane: &FxLane,
+    scope: &mut RegistryScope,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens();
+    let playback = lane.acts_on == FxActsOnRow::Playback;
+    let label = format!("MIDI FX mode of {}", lane.name);
+    let help = if playback {
+        "MIDI effects act on playback: click for live input"
+    } else {
+        "MIDI effects act on live input: click for playback"
+    };
+    let (id, mixer) = (lane.id, view.read(cx).mixer.clone());
+    let next = if playback {
+        FxActsOnRow::Input
+    } else {
+        FxActsOnRow::Playback
+    };
+    let el = div()
+        .id(gpui::ElementId::Name(format!("midi-fx-mode:{key}").into()))
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(px(RowHeights::HEADING as f32))
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .rounded(px(t.radius))
+        .text_size(px(9.))
+        .text_color(rgb(if playback { t.accent } else { t.text_secondary }))
+        .cursor_pointer()
+        .child(if playback { "Playback" } else { "Input" })
+        .child(scope.control_with(
+            "button",
+            &label,
+            true,
+            Some(if playback { "playback" } else { "input" }),
+            false,
+        ))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            mixer.with(cx, |_, d| d.midi_fx_set_acts_on(id, next));
+        });
+    crate::sheet_host::with_help(el, help.to_owned()).into_any_element()
 }
 
 /// The effect menu: one item per effect, each adding its default to the

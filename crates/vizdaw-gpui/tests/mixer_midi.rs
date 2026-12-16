@@ -692,3 +692,30 @@ fn a_drag_ends_when_its_strip_shows_another_track(cx: &mut TestAppContext) {
     s.up(point(fx.x, fx.y + px(PITCH)), 1);
     assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
 }
+
+#[gpui::test]
+fn the_mode_toggle_flips_acts_on_once_and_shows_the_mode(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::FxActsOnRow;
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    assert_eq!(
+        s.value("button", "MIDI FX mode of Keys").as_deref(),
+        Some("input")
+    );
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn {
+                seq: 3,
+                lane: 31,
+                acts_on: FxActsOnRow::Playback,
+            }
+        }]
+    );
+    assert_eq!(
+        s.value("button", "MIDI FX mode of Keys").as_deref(),
+        Some("playback")
+    );
+    s.click("button", "MIDI FX mode of Keys");
+    assert_eq!(s.fake.edits().len(), 2);
+}

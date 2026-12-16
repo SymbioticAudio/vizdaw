@@ -2962,6 +2962,9 @@ impl DocSession for FakeSession {
             EditCommand::Lane {
                 edit: LaneEdit::SetMonitor { .. },
             } => Some("Set Track Monitor"),
+            EditCommand::Lane {
+                edit: LaneEdit::SetFxActsOn { .. },
+            } => Some("Set MIDI Effects Mode"),
             EditCommand::Reference { edit } => Some(match edit {
                 ReferenceEdit::Insert { .. } => "Insert Reference",
                 ReferenceEdit::FromSelection { .. } => "Make Reference from Selection",
@@ -3007,6 +3010,11 @@ impl DocSession for FakeSession {
                 LaneEdit::SetInputFx { seq, lane, chain } => {
                     if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
                         l.input_fx = chain.clone();
+                    }
+                }
+                LaneEdit::SetFxActsOn { seq, lane, acts_on } => {
+                    if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                        l.fx_acts_on = *acts_on;
                     }
                 }
                 LaneEdit::Rename { seq, lane, name } => {

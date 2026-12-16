@@ -8,7 +8,7 @@
 
 pub mod settings;
 
-use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::edit::{EditCommand, FxActsOnRow, LaneEdit};
 use vizdaw_ffi::input_fx::{
     ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
 };
@@ -54,6 +54,15 @@ pub const ONE_QUANTIZE: &str = "A chain holds one Input Quantize.";
 /// ones (Ruling 16).
 pub fn shows_section(l: &LaneRow) -> bool {
     l.kind != TrackKindRow::Audio
+}
+
+/// The section heading: "MIDI FX", with a play mark while the chain acts
+/// on playback.
+pub fn heading_title(acts_on: FxActsOnRow) -> &'static str {
+    match acts_on {
+        FxActsOnRow::Input => "MIDI FX",
+        FxActsOnRow::Playback => "MIDI FX \u{25B6}",
+    }
 }
 
 /// [`shows_section`], and the chain has an effect that is not bypassed.
@@ -421,6 +430,33 @@ impl DocumentModel {
         self.input_fx.sending = true;
         let sent = self.edit(EditCommand::Lane {
             edit: LaneEdit::SetInputFx { seq, lane, chain },
+        });
+        self.input_fx.sending = false;
+        sent
+    }
+
+    /// What `lane`'s chain acts on; live input for a lane not shown.
+    pub fn midi_fx_acts_on(&self, lane: u64) -> FxActsOnRow {
+        self.lanes()
+            .iter()
+            .find(|l| l.id == lane)
+            .map_or(FxActsOnRow::Input, |l| l.fx_acts_on)
+    }
+
+    /// Sets what `lane`'s chain acts on: one edit ("Set MIDI Effects
+    /// Mode"); none, and false, when it is already so or the lane is not
+    /// shown.
+    pub fn midi_fx_set_acts_on(&mut self, lane: u64, acts_on: FxActsOnRow) -> bool {
+        let Some(seq) = self.selected_seq() else {
+            return false;
+        };
+        if !self.lanes().iter().any(|l| l.id == lane) || self.midi_fx_acts_on(lane) == acts_on {
+            return false;
+        }
+        self.midi_fx_focus(lane);
+        self.input_fx.sending = true;
+        let sent = self.edit(EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn { seq, lane, acts_on },
         });
         self.input_fx.sending = false;
         sent

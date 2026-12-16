@@ -17,7 +17,7 @@ use vizdaw_app::input_fx::settings::{
 use vizdaw_app::input_fx::{self, CHAIN_FULL, InputFxName as N, ONE_QUANTIZE};
 use vizdaw_app::mixer::MixerPlacement as P;
 use vizdaw_app::mixer::layout::RowHeights;
-use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::edit::{EditCommand, FxActsOnRow, LaneEdit};
 use vizdaw_ffi::input_fx::{
     ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
 };
@@ -688,4 +688,53 @@ fn the_pattern_row_matches_euclid_pattern() {
         }
     }
     assert!(dots(&InputFxKindRow::Transpose { semitones: 1 }).is_empty());
+}
+
+#[test]
+fn the_toggle_sets_acts_on_with_one_undo_step() {
+    let (f, mut m) = model(vec![up12()]);
+    assert_eq!(m.midi_fx_acts_on(31), FxActsOnRow::Input);
+    assert!(m.midi_fx_set_acts_on(31, FxActsOnRow::Playback));
+    assert_eq!(m.midi_fx_acts_on(31), FxActsOnRow::Playback);
+    let sets: Vec<_> = f
+        .edits()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                EditCommand::Lane {
+                    edit: LaneEdit::SetFxActsOn { .. }
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        [EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn {
+                seq: 3,
+                lane: 31,
+                acts_on: FxActsOnRow::Playback,
+            }
+        }]
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Set MIDI Effects Mode")
+    );
+    // The same mode again is no edit; an unknown lane is refused.
+    assert!(!m.midi_fx_set_acts_on(31, FxActsOnRow::Playback));
+    assert!(!m.midi_fx_set_acts_on(99, FxActsOnRow::Playback));
+    assert_eq!(f.edits().len(), sets.len());
+    // The chain was not touched.
+    assert_eq!(shown(&m), vec![up12()]);
+}
+
+#[test]
+fn the_heading_reads_the_play_mark_only_in_playback_mode() {
+    assert_eq!(input_fx::heading_title(FxActsOnRow::Input), "MIDI FX");
+    assert_eq!(
+        input_fx::heading_title(FxActsOnRow::Playback),
+        "MIDI FX \u{25B6}"
+    );
 }
