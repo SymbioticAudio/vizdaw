@@ -101,6 +101,9 @@ fn ellipsis_marks_a_cut_end() {
             .expect("section");
         let full = sec.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let body = h.excerpt.trim_start_matches('…').trim_end_matches('…');
+        // A title-only match leads with the title that matched.
+        let lead = format!("{}: ", sec.heading);
+        let body = body.strip_prefix(lead.as_str()).unwrap_or(body);
         if !h.excerpt.starts_with('…') {
             assert!(full.starts_with(body) || sec.text.is_empty(), "{h:?}");
         }
