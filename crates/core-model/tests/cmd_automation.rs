@@ -367,6 +367,7 @@ fn a_pass_with_lanes_keeps_its_record_label() {
                 EventBody::note(62, 30_000, Tick(Q)),
             )],
             regions: Vec::new(),
+            window: None,
         },
         takes: Vec::new(),
     });

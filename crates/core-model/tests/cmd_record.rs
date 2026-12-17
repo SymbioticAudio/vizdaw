@@ -9,10 +9,10 @@ use core_model::command::{
     Command, EventCmd, LaneCmd, LaneRecord, RecordPass, RecordedContent, RecordedMedia,
     RecordedRegion, SequenceCmd, apply,
 };
-use core_model::document::{Document, MediaOrigin};
+use core_model::document::{Document, DocumentRepr, MediaOrigin};
 use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
-use core_model::ids::{LaneId, SeqId};
+use core_model::ids::{AnyId, EventId, LaneId, SeqId};
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
 use proptest::prelude::*;
@@ -148,6 +148,7 @@ fn a_pass_adds_its_media_regions_and_takes_and_selects_the_last() {
             RecordedContent {
                 events: vec![],
                 regions: vec![region(1000)],
+                window: None,
             },
         ),
         (
@@ -155,6 +156,7 @@ fn a_pass_adds_its_media_regions_and_takes_and_selects_the_last() {
             RecordedContent {
                 events: vec![],
                 regions: vec![region(49_000)],
+                window: None,
             },
         ),
     ];
@@ -528,6 +530,7 @@ fn pass_of(parts: &[(u64, Part)]) -> RecordPass {
                             length: *n,
                         })
                         .collect(),
+                    window: None,
                 },
             )),
         }
@@ -563,5 +566,405 @@ proptest! {
         }
         prop_assert_eq!(h.doc(), &after);
         prop_assert!(core_model::rules::validate(&after).is_empty());
+    }
+}
+
+// --- MIDI regions (MIDI regions plan Task 15): recorded MIDI lands in
+// regions. ---
+
+/// One 4/4 bar (the default meter).
+const BAR: i64 = 4 * Q;
+
+/// A song "S" with lane 0 and an empty lane 1 ("B").
+fn empty_b() -> Document {
+    let d = apply(
+        &Document::new(),
+        &Command::Sequence(SequenceCmd::New { name: "S".into() }),
+    )
+    .unwrap()
+    .doc;
+    apply(
+        &d,
+        &Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "B".into(),
+            index: None,
+        }),
+    )
+    .unwrap()
+    .doc
+}
+
+/// `d` with `specs` inserted on lane 1's active take; the new ids.
+fn put(d: &Document, specs: Vec<EventSpec>) -> (Document, Vec<EventId>) {
+    let a = apply(
+        d,
+        &Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            events: specs,
+        }),
+    )
+    .unwrap();
+    let ids = a
+        .report
+        .created
+        .iter()
+        .filter_map(|id| match id {
+            AnyId::Event(e) => Some(*e),
+            _ => None,
+        })
+        .collect();
+    (a.doc, ids)
+}
+
+/// `d` with `spec` placed on lane 1's active take as it is, owned by
+/// `owner` (no command makes a note its region hides).
+fn place_owned(d: &Document, spec: EventSpec, owner: EventId) -> (Document, EventId) {
+    let mut repr = DocumentRepr::from(d.clone());
+    let id = EventId(repr.counters.event);
+    repr.counters.event += 1;
+    let lane = &mut repr.sequences[0].lanes[1];
+    let active = lane.active_take;
+    let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
+    let mut e = spec.with_id(id);
+    e.region = Some(owner);
+    take.events.insert(e.key(), e);
+    (Document::from_parts(repr).unwrap(), id)
+}
+
+/// The MIDI regions on a take of lane 1 (the active one when `take` is
+/// `None`): `(id, start, length, name)`, by start.
+fn regions_of(d: &Document, take: Option<usize>) -> Vec<(EventId, i64, i64, Option<String>)> {
+    let lane = d.lane(SeqId(0), LaneId(1)).unwrap();
+    let t = match take {
+        Some(i) => lane.takes.iter().nth(i).unwrap(),
+        None => lane.active().unwrap(),
+    };
+    t.events
+        .values()
+        .filter_map(|e| match &e.body {
+            EventBody::MidiRegion { length, name, .. } => {
+                Some((e.id, e.tick.0, length.0, name.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The notes on lane 1's active take: `(tick, pitch, owner)`, by tick.
+fn owned_notes(d: &Document) -> Vec<(i64, u8, Option<EventId>)> {
+    d.lane(SeqId(0), LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter_map(|e| match e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, pitch, e.region)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tick_note(tick: i64, pitch: u8) -> EventSpec {
+    EventSpec::new(Tick(tick), EventBody::note(pitch, 40_000, Tick(Q / 2)))
+}
+
+fn record(d: &Document, l: LaneRecord) -> Document {
+    let pass = RecordPass {
+        lanes: vec![l],
+        ..RecordPass::default()
+    };
+    apply(d, &Command::Record(pass)).unwrap().doc
+}
+
+#[test]
+fn a_recorded_pass_gets_one_bar_rounded_region() {
+    let mut l = lane_record(1);
+    // Heard from a beat into bar 2 to the start of bar 3's second half.
+    l.active.window = Some((Tick(BAR + Q + 10), Tick(2 * BAR + 2 * Q)));
+    l.active.events = vec![tick_note(BAR + Q + 10, 70), tick_note(2 * BAR + Q, 71)];
+    let d = record(&empty_b(), l);
+    let regions = regions_of(&d, None);
+    assert_eq!(regions.len(), 1, "one region per pass: {regions:?}");
+    let (rid, start, length, name) = regions[0].clone();
+    assert_eq!((start, length), (BAR, 2 * BAR), "rounded out to bar lines");
+    assert_eq!(name.as_deref(), Some("B"), "named after the track");
+    assert_eq!(
+        owned_notes(&d),
+        vec![(BAR + Q + 10, 70, Some(rid)), (2 * BAR + Q, 71, Some(rid))]
+    );
+}
+
+#[test]
+fn a_pass_without_a_window_follows_the_insert_rule() {
+    let mut l = lane_record(1);
+    l.active.events = vec![tick_note(Q, 70), tick_note(2 * Q, 71)];
+    let d = record(&empty_b(), l);
+    let regions = regions_of(&d, None);
+    assert_eq!(regions.len(), 1);
+    assert_eq!((regions[0].1, regions[0].2), (0, BAR));
+    assert!(owned_notes(&d).iter().all(|n| n.2 == Some(regions[0].0)));
+}
+
+#[test]
+fn overdub_joins_the_latest_overlapping_region_and_grows_it() {
+    // R1 [0, 2 bars) holds a note; R2 [1 bar, 2 bars) starts later.
+    let (d, r1) = put(
+        &empty_b(),
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::midi_region(Tick(2 * BAR)),
+        )],
+    );
+    let r1 = r1[0];
+    let (d, old) = put(&d, vec![tick_note(Q, 60)]);
+    assert_eq!(d.event(old[0]).unwrap().0.region, Some(r1));
+    let (d, r2) = put(
+        &d,
+        vec![EventSpec::new(Tick(BAR), EventBody::midi_region(Tick(BAR)))],
+    );
+    let r2 = r2[0];
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(BAR + Q), Tick(3 * BAR - Q)));
+    l.active.events = vec![tick_note(BAR + Q, 70), tick_note(2 * BAR + Q, 71)];
+    let after = record(&d, l);
+    let regions = regions_of(&after, None);
+    assert_eq!(regions.len(), 2, "no new region: {regions:?}");
+    // R1 is untouched; R2 owns the new notes and grows to cover them.
+    assert!(regions.contains(&(r1, 0, 2 * BAR, None)));
+    let r2_now = regions.iter().find(|r| r.0 == r2).unwrap();
+    assert_eq!((r2_now.1, r2_now.2), (BAR, 2 * BAR));
+    // Nothing lost or doubled: the old note stays with R1.
+    assert_eq!(
+        owned_notes(&after),
+        vec![
+            (Q, 60, Some(r1)),
+            (BAR + Q, 70, Some(r2)),
+            (2 * BAR + Q, 71, Some(r2)),
+        ]
+    );
+}
+
+#[test]
+fn overdub_with_no_region_under_it_makes_a_new_one() {
+    let (d, r1) = put(
+        &empty_b(),
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(BAR)))],
+    );
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(2 * BAR), Tick(3 * BAR)));
+    l.active.events = vec![tick_note(2 * BAR + Q, 70)];
+    let after = record(&d, l);
+    let regions = regions_of(&after, None);
+    assert_eq!(regions.len(), 2);
+    assert_eq!(regions[0].0, r1[0]);
+    assert_eq!((regions[1].1, regions[1].2), (2 * BAR, BAR));
+    assert_eq!(
+        owned_notes(&after),
+        vec![(2 * BAR + Q, 70, Some(regions[1].0))]
+    );
+}
+
+/// Lane 1 with region R [0, 4 bars) owning notes just before bar 1 (64),
+/// at bar 1 (65), at bar 2 (66) and at bar 3 (67), and region W
+/// [1 bar + 1 beat, 2 bars) wholly inside bars 1–3 owning a note (68).
+/// Returns `(doc, R, W)`.
+fn replace_fixture() -> (Document, EventId, EventId) {
+    let (d, r) = put(
+        &empty_b(),
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::midi_region(Tick(4 * BAR)),
+        )],
+    );
+    let r = r[0];
+    let (d, _) = put(
+        &d,
+        vec![
+            // Ends before bar 1, so the split leaves it whole.
+            EventSpec::new(Tick(BAR - 10), EventBody::note(64, 40_000, Tick(5))),
+            tick_note(BAR, 65),
+            tick_note(2 * BAR, 66),
+            tick_note(3 * BAR, 67),
+        ],
+    );
+    let (d, w) = put(
+        &d,
+        vec![EventSpec::new(
+            Tick(BAR + Q),
+            EventBody::midi_region(Tick(3 * Q)),
+        )],
+    );
+    let w = w[0];
+    let (d, n) = put(&d, vec![tick_note(BAR + 2 * Q, 68)]);
+    assert_eq!(
+        d.event(n[0]).unwrap().0.region,
+        Some(w),
+        "latest start owns"
+    );
+    for (t, _, o) in owned_notes(&d) {
+        if t != BAR + 2 * Q {
+            assert_eq!(o, Some(r));
+        }
+    }
+    (d, r, w)
+}
+
+fn replace_pass() -> LaneRecord {
+    let mut l = lane_record(1);
+    l.clear = vec![(Tick(BAR), Tick(3 * BAR))];
+    l.active.window = Some((Tick(BAR), Tick(3 * BAR)));
+    l.active.events = vec![tick_note(BAR + Q, 90)];
+    l
+}
+
+#[test]
+fn replace_splits_and_removes_regions_in_the_cleared_range() {
+    let (d, r, w) = replace_fixture();
+    let after = record(&d, replace_pass());
+    let regions = regions_of(&after, None);
+    assert_eq!(regions.len(), 3, "{regions:?}");
+    // R keeps the part before the range; W and R's middle piece are gone.
+    assert_eq!((regions[0].0, regions[0].1, regions[0].2), (r, 0, BAR));
+    assert!(!regions.iter().any(|x| x.0 == w));
+    let new = regions.iter().find(|x| x.1 == BAR).unwrap().0;
+    assert_eq!((regions[1].1, regions[1].2), (BAR, 2 * BAR));
+    let right = regions.iter().find(|x| x.1 == 3 * BAR).unwrap();
+    assert_eq!(right.2, BAR);
+    assert_eq!(right.3, None, "a piece keeps its region's name");
+    // Just outside each edge survives, with its piece; the range's notes
+    // went; the new note is in the new region.
+    assert_eq!(
+        owned_notes(&after),
+        vec![
+            (BAR - 10, 64, Some(r)),
+            (BAR + Q, 90, Some(new)),
+            (3 * BAR, 67, Some(right.0)),
+        ]
+    );
+}
+
+#[test]
+fn replace_leaves_other_takes_alone() {
+    let (d, _, _) = replace_fixture();
+    // A second take on lane 1 with a note inside the range, then back to
+    // the first.
+    let d = apply(
+        &d,
+        &Command::Lane(LaneCmd::AddTake {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            name: "Two".into(),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let (d, other) = put(&d, vec![tick_note(2 * BAR, 50)]);
+    let first = d.lane(SeqId(0), LaneId(1)).unwrap().takes[0].id;
+    let d = apply(
+        &d,
+        &Command::Lane(LaneCmd::SetActiveTake {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            take: first,
+        }),
+    )
+    .unwrap()
+    .doc;
+    let before_other = regions_of(&d, Some(1));
+    let after = record(&d, replace_pass());
+    assert!(after.event(other[0]).is_ok(), "another take's note stays");
+    assert_eq!(regions_of(&after, Some(1)), before_other);
+}
+
+#[test]
+fn replace_keeps_a_region_owning_events_outside_the_range() {
+    // H [1 bar + 1 beat, 2 bars) is wholly inside the range but owns a
+    // hidden note at bar 3 + 1 beat, past the range's end.
+    let (d, h) = put(
+        &empty_b(),
+        vec![EventSpec::new(
+            Tick(BAR + Q),
+            EventBody::midi_region(Tick(3 * Q)),
+        )],
+    );
+    let h = h[0];
+    let (d, inside) = put(&d, vec![tick_note(BAR + 2 * Q, 61)]);
+    let (d, hidden) = place_owned(&d, tick_note(3 * BAR + Q, 62), h);
+    let after = record(&d, replace_pass());
+    assert!(after.event(inside[0]).is_err(), "the range's note goes");
+    assert_eq!(after.event(hidden).unwrap().0.region, Some(h));
+    assert!(after.event(h).is_ok(), "its region stays with it");
+}
+
+#[test]
+fn passes_as_takes_give_one_region_per_take() {
+    let mut l = lane_record(1);
+    let take = |from: i64, notes: Vec<EventSpec>| RecordedContent {
+        events: notes,
+        regions: Vec::new(),
+        window: Some((Tick(from), Tick(from + 2 * BAR - Q))),
+    };
+    l.takes = vec![
+        (
+            "Take 2".into(),
+            take(Q, vec![tick_note(Q, 70), tick_note(BAR + Q, 71)]),
+        ),
+        ("Take 3".into(), take(Q, vec![tick_note(2 * Q, 72)])),
+    ];
+    let d = record(&empty_b(), l);
+    for (i, pitches) in [(1usize, vec![70u8, 71]), (2, vec![72])] {
+        let regions = regions_of(&d, Some(i));
+        assert_eq!(regions.len(), 1, "take {i}: {regions:?}");
+        assert_eq!((regions[0].1, regions[0].2), (0, 2 * BAR));
+        assert_eq!(regions[0].3.as_deref(), Some("B"));
+        let t = d
+            .lane(SeqId(0), LaneId(1))
+            .unwrap()
+            .takes
+            .iter()
+            .nth(i)
+            .unwrap();
+        let got: Vec<u8> = t
+            .events
+            .values()
+            .filter_map(|e| match e.body {
+                EventBody::Note { pitch, .. } => {
+                    assert_eq!(e.region, Some(regions[0].0));
+                    Some(pitch)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, pitches);
+    }
+}
+
+#[test]
+fn record_undoes_in_one_step() {
+    let f = ViewFilter::default();
+    let (d, _, _) = replace_fixture();
+    let mut merge = lane_record(1);
+    merge.active.window = Some((Tick(BAR), Tick(5 * BAR)));
+    merge.active.events = vec![tick_note(4 * BAR + Q, 80)];
+    for l in [replace_pass(), merge] {
+        let mut h = History::new(d.clone());
+        h.begin_group().unwrap();
+        h.execute(
+            &Command::Record(RecordPass {
+                lanes: vec![l],
+                ..RecordPass::default()
+            }),
+            &f,
+        )
+        .unwrap();
+        h.end_group("Record").unwrap();
+        assert_ne!(h.doc(), &d);
+        assert_eq!(h.undo_depth(), 1);
+        h.undo().unwrap();
+        assert_eq!(h.doc(), &d, "the exact regions and events come back");
+        assert_eq!(h.undo_depth(), 0);
     }
 }

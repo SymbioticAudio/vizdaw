@@ -1916,3 +1916,53 @@ fn pencilled_notes_survive_a_merged_loop_run() {
     assert_eq!(lane.active_take, lane.takes[3].id);
     assert_eq!(take_pitches(&doc, &d, 0), pencilled);
 }
+
+/// MIDI regions plan Task 15: each kept pass's content carries the
+/// window it was heard over, so the model can give it one region.
+#[test]
+fn plan_fills_the_pass_window() {
+    let d = doc(None);
+    // One pass, from beat 2 for four beats.
+    let mut c = Case::new(&d, 2 * BEAT);
+    c.midi_lanes = vec![d.keys];
+    c.midi = vec![
+        midi(d.keys, BEAT as i64, on(60, 100)),
+        midi(d.keys, 2 * BEAT as i64, off(60)),
+    ];
+    let p = c.run().unwrap();
+    assert_eq!(p.lanes[0].active.window, Some((Tick(2 * Q), Tick(6 * Q))));
+    // Replace with nothing played still carries it.
+    c.midi.clear();
+    let p = c.run().unwrap();
+    assert_eq!(p.lanes[0].active.window, Some((Tick(2 * Q), Tick(6 * Q))));
+    // Loop passes: each take has its pass's window; merged, the active
+    // content spans every kept pass.
+    let len = 2 * BEAT;
+    let mut c = Case::new(&d, 0);
+    c.looped = true;
+    c.end_run = 2 * len;
+    c.range = RecordRange {
+        start: 0,
+        end: Some(len),
+    };
+    c.marks = vec![mark(0, 0, false), mark(len, 0, true)];
+    c.midi_lanes = vec![d.keys];
+    let half = (BEAT / 2) as i64;
+    c.midi = vec![
+        midi(d.keys, half, on(60, 100)),
+        midi(d.keys, 2 * half, off(60)),
+        midi(d.keys, len as i64 + half, on(64, 100)),
+        midi(d.keys, len as i64 + 2 * half, off(64)),
+    ];
+    let p = c.run().unwrap();
+    let windows: Vec<_> = p.lanes[0].takes.iter().map(|t| t.1.window).collect();
+    assert_eq!(windows, vec![Some((Tick(0), Tick(2 * Q))); 2]);
+    c.takes = false;
+    let p = c.run().unwrap();
+    assert_eq!(p.lanes[0].active.window, Some((Tick(0), Tick(2 * Q))));
+    // Audio content has no MIDI window.
+    let a = audio_case(&d, 0, 4 * BEAT);
+    let p = a.run().unwrap();
+    let l = p.lanes.iter().find(|l| l.lane == d.mic).unwrap();
+    assert_eq!(l.active.window, None);
+}

@@ -330,6 +330,7 @@ mod tests {
         let content = |regions: Vec<RecordedRegion>| RecordedContent {
             events: Vec::new(),
             regions,
+            window: None,
         };
         let lane =
             |l: u64, active: RecordedContent, takes: Vec<(String, RecordedContent)>| LaneRecord {

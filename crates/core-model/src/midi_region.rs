@@ -349,7 +349,7 @@ impl Windows {
 }
 
 /// Sets region `rid`'s window to `[start, end)`.
-fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick) -> Result<()> {
+pub(crate) fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick) -> Result<()> {
     let mut r = d.event(rid)?.0.clone();
     if let EventBody::MidiRegion { length, .. } = &mut r.body {
         *length = end - start;

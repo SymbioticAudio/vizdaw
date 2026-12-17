@@ -4,12 +4,16 @@
 //! and applied in one step, so it applies whole or not at all.
 
 use super::Report;
+use super::region::split_midi;
 use crate::automation::{AutomationTarget, check_value, target_exists};
 use crate::document::{Document, MediaItem, MediaOrigin};
 use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec, Fade};
-use crate::ids::{AnyId, LaneId, MediaId, SeqId, TakeId};
+use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
+use crate::midi_region::{
+    bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
+};
 use crate::rules::{check_event, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
@@ -54,6 +58,11 @@ pub struct RecordedContent {
     pub events: Vec<EventSpec>,
     /// Audio regions.
     pub regions: Vec<RecordedRegion>,
+    /// The pass window `[start, end)` the MIDI was recorded over. Its
+    /// events go into one MIDI region rounded out to bar lines (MIDI
+    /// regions spec, "Recording"); `None` places each event by the
+    /// insert rule.
+    pub window: Option<(Tick, Tick)>,
 }
 
 impl RecordedContent {
@@ -188,12 +197,19 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 }
 
 /// Inserts `content` into take `take` (the active one when `None`).
+/// Its MIDI goes into one region over the pass window (MIDI regions
+/// spec, "Recording"): with `merge`, the latest-starting region the
+/// span overlaps owns it and grows to cover it; otherwise a new region
+/// named after the track does. Without a window each event is placed by
+/// the insert rule.
+#[allow(clippy::too_many_arguments)]
 fn insert_content(
     d: &mut Document,
     seq: SeqId,
     lane: LaneId,
     take: Option<TakeId>,
     content: &RecordedContent,
+    merge: bool,
     files: &Files<'_>,
     r: &mut Report,
 ) -> Result<()> {
@@ -210,12 +226,160 @@ fn insert_content(
         };
         d.lane_mut(seq, lane)?.audio_out = Some(out);
     }
+    for spec in &specs {
+        check_event(d, seq, spec)?;
+    }
+    let owner = match content.window {
+        Some(w) => region_for(d, seq, lane, take, w, &content.events, merge, r)?,
+        None => None,
+    };
+    let mut ids = Vec::with_capacity(specs.len());
     for spec in specs {
-        check_event(d, seq, &spec)?;
         let id = d.counters_mut().alloc_event();
-        d.insert_event(seq, lane, take, spec.with_id(id))?;
+        let mut e = spec.with_id(id);
+        if ownable(&e.body) {
+            e.region = owner;
+        }
+        d.insert_event(seq, lane, take, e)?;
         r.created.push(AnyId::Event(id));
         super::event::ensure_drum_row(d, id, r)?;
+        ids.push(id);
+    }
+    if content.window.is_none() {
+        rehome(d, &ids, r)?;
+    }
+    Ok(())
+}
+
+/// The region a pass's MIDI `events`, recorded over `window`, go into on
+/// `take` (the active one when `None`); `None` when nothing is ownable.
+/// The span is the window rounded out to bar lines, widened to cover the
+/// events.
+#[allow(clippy::too_many_arguments)]
+fn region_for(
+    d: &mut Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: Option<TakeId>,
+    window: (Tick, Tick),
+    events: &[EventSpec],
+    merge: bool,
+    r: &mut Report,
+) -> Result<Option<EventId>> {
+    let mut first: Option<Tick> = None;
+    let mut reach: Option<Tick> = None;
+    for e in events.iter().filter(|e| ownable(&e.body)) {
+        let end = match e.body {
+            EventBody::Note { duration, .. } => e.tick + duration.max(Tick::ZERO),
+            _ => e.tick,
+        };
+        let end = end.max(e.tick + Tick(1));
+        first = Some(first.map_or(e.tick, |f| f.min(e.tick)));
+        reach = Some(reach.map_or(end, |x| x.max(end)));
+    }
+    let (Some(first), Some(reach)) = (first, reach) else {
+        return Ok(None);
+    };
+    let meter = d.sequence(seq)?.meter.clone();
+    let (lo, hi) = (bar_floor(&meter, first), bar_ceil(&meter, reach));
+    let start = bar_floor(&meter, window.0).min(lo);
+    let end = bar_ceil(&meter, window.1).max(hi);
+    // No active take: nothing to own; the insert refuses on its own.
+    let Some(take) = take.or_else(|| d.lane(seq, lane).ok()?.active().map(|t| t.id)) else {
+        return Ok(None);
+    };
+    if merge {
+        // The latest-starting region the span overlaps, then the higher id.
+        let latest = d
+            .regions_on(seq, lane, take)
+            .filter_map(|id| {
+                let (s, x) = d.event(id).ok().and_then(|(e, _)| window_of(e))?;
+                (s < end && start < x).then_some((s, id, x))
+            })
+            .max();
+        if let Some((s, id, x)) = latest {
+            let (s2, x2) = (s.min(lo), x.max(hi));
+            if (s2, x2) != (s, x) {
+                set_window(d, id, s2, x2)?;
+            }
+            return Ok(Some(id));
+        }
+    }
+    new_region_for(d, seq, lane, take, start, end, r).map(Some)
+}
+
+/// Replace on the active take: each MIDI region with an edge of a clear
+/// range strictly inside it is split there, then the MIDI events starting
+/// in a range go (spec §6.4), then the pieces lying wholly inside a range
+/// go with their owned events. A piece still owning events outside the
+/// range (hidden ones) stays, so nothing outside the range is lost.
+fn clear_ranges(
+    d: &mut Document,
+    seq: SeqId,
+    lane: LaneId,
+    clear: &[(Tick, Tick)],
+    r: &mut Report,
+) -> Result<()> {
+    let Some(take) = d.lane(seq, lane)?.active().map(|t| t.id) else {
+        return Ok(());
+    };
+    let windows = |d: &Document| -> Vec<(EventId, Tick, Tick)> {
+        d.regions_on(seq, lane, take)
+            .filter_map(|id| {
+                let (s, x) = d.event(id).ok().and_then(|(e, _)| window_of(e))?;
+                Some((id, s, x))
+            })
+            .collect()
+    };
+    for &(a, b) in clear {
+        for edge in [a, b] {
+            for (id, s, x) in windows(d) {
+                if s < edge && edge < x {
+                    split_midi(d, id, edge, r)?;
+                }
+            }
+        }
+    }
+    let in_range = |t: Tick| clear.iter().any(|(a, b)| t >= *a && t < *b);
+    let gone: Vec<EventId> = d
+        .lane(seq, lane)?
+        .active()
+        .map(|t| {
+            t.events
+                .values()
+                .filter(|e| e.body.is_midi() && in_range(e.tick))
+                .map(|e| e.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in gone {
+        d.remove_event(id)?;
+        r.removed.push(AnyId::Event(id));
+    }
+    for (id, s, x) in windows(d) {
+        let Some(&(a, b)) = clear.iter().find(|(a, b)| *a <= s && x <= *b) else {
+            continue;
+        };
+        let members = {
+            let t = d
+                .lane(seq, lane)?
+                .takes
+                .iter()
+                .find(|t| t.id == take)
+                .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
+            owned(t, id)
+        };
+        let mut ticks = Vec::with_capacity(members.len());
+        for m in &members {
+            ticks.push(d.event(*m)?.0.tick);
+        }
+        if !ticks.iter().all(|t| *t >= a && *t < b) {
+            continue;
+        }
+        for m in members.into_iter().chain([id]) {
+            d.remove_event(m)?;
+            r.removed.push(AnyId::Event(m));
+        }
     }
     Ok(())
 }
@@ -262,33 +426,18 @@ pub(crate) fn apply(d: &mut Document, pass: &RecordPass, r: &mut Report) -> Resu
             }
         }
         if !l.clear.is_empty() {
-            let gone: Vec<_> = d
-                .lane(l.seq, l.lane)?
-                .active()
-                .map(|t| {
-                    t.events
-                        .values()
-                        .filter(|e| {
-                            e.body.is_midi()
-                                && l.clear.iter().any(|(a, b)| e.tick >= *a && e.tick < *b)
-                        })
-                        .map(|e| e.id)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for id in gone {
-                d.remove_event(id)?;
-                r.removed.push(AnyId::Event(id));
-            }
+            clear_ranges(d, l.seq, l.lane, &l.clear, r)?;
         }
-        insert_content(d, l.seq, l.lane, None, &l.active, &files, r)?;
+        // Replace puts in a new region; overdub joins what is there.
+        let merge = l.clear.is_empty();
+        insert_content(d, l.seq, l.lane, None, &l.active, merge, &files, r)?;
         for (name, content) in &l.takes {
             let take = d.counters_mut().alloc_take();
             let lane = d.lane_mut(l.seq, l.lane)?;
             lane.takes.push_back(Take::new(take, name.clone()));
             lane.active_take = take;
             r.created.push(AnyId::Take(take));
-            insert_content(d, l.seq, l.lane, Some(take), content, &files, r)?;
+            insert_content(d, l.seq, l.lane, Some(take), content, false, &files, r)?;
         }
     }
     for w in &pass.automation {
