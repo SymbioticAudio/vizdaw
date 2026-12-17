@@ -64,6 +64,7 @@ pub mod settings_window;
 pub mod sheet_host;
 pub mod sheets;
 pub mod shell;
+pub mod shortcuts_window;
 pub mod song_notes;
 pub mod strip_chart;
 pub mod strip_palette;
@@ -145,8 +146,9 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &menus::OpenManual, cx| {
         cx.defer(|cx| manual_window::open_manual(None, cx));
     });
-    // Keyboard Shortcuts opens nothing until its window exists (Task 10).
-    cx.on_action(|_: &menus::OpenShortcuts, _| {});
+    cx.on_action(|_: &menus::OpenShortcuts, cx| {
+        cx.defer(shortcuts_window::open_shortcuts);
+    });
     state
 }
 

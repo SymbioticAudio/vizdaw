@@ -73,6 +73,7 @@ pub mod report_text;
 pub mod select_modify;
 pub mod sequences;
 pub mod session;
+pub mod shortcuts;
 pub mod song_notes;
 pub mod stems;
 pub mod step_entry;

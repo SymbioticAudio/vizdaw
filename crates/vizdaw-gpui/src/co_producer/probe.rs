@@ -344,7 +344,7 @@ fn window_tag(
             WindowKind::Plugin => MetricsWindow::Plugin,
             WindowKind::Other => MetricsWindow::Other,
             WindowKind::PluginManager => MetricsWindow::PluginManager,
-            WindowKind::Manual => MetricsWindow::Other,
+            WindowKind::Manual | WindowKind::Shortcuts => MetricsWindow::Other,
             WindowKind::ModifyPanel => MetricsWindow::ModifyPanel,
             WindowKind::MediaPool => MetricsWindow::MediaPool,
             WindowKind::Editor(_) => MetricsWindow::Editor,

@@ -410,9 +410,18 @@ fn the_help_search_action_opens_the_manual_with_no_document(cx: &mut TestAppCont
             .map(|w| w.window_id()),
         Some(h.window_id())
     );
-    // The shortcuts stub opens nothing yet.
+    // Keyboard Shortcuts opens its own window, not the Manual.
     cx.update(|cx| cx.dispatch_action(&vizdaw_gpui::menus::OpenShortcuts));
     cx.run_until_parked();
+    assert!(
+        cx.update(|cx| vizdaw_gpui::shortcuts_window::open_window(cx))
+            .is_some()
+    );
+    assert_eq!(
+        cx.update(|cx| manual_window::open_window(cx))
+            .map(|w| w.window_id()),
+        Some(h.window_id())
+    );
 }
 
 #[gpui::test]

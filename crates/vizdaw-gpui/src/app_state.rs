@@ -40,6 +40,9 @@ pub enum WindowKind {
     /// The VizDAW Manual: one per app, of no document
     /// ([`crate::manual_window`]), kept apart like the Plugin Manager.
     Manual,
+    /// The Keyboard Shortcuts window: one per app, of no document
+    /// ([`crate::shortcuts_window`]), kept apart like the Manual.
+    Shortcuts,
     /// A document's Select and Modify panel ([`crate::modify_panel`]): a
     /// floating window, at most one per document, that closes with it.
     ModifyPanel,
@@ -63,6 +66,7 @@ impl WindowKind {
             WindowKind::Other => "other",
             WindowKind::PluginManager => "plugin_manager",
             WindowKind::Manual => "manual",
+            WindowKind::Shortcuts => "shortcuts",
             WindowKind::ModifyPanel => "modify_panel",
             WindowKind::MediaPool => "media_pool",
             WindowKind::Editor(_) => "editor",
@@ -178,6 +182,9 @@ pub struct AppState {
     /// The VizDAW Manual window, while it is open (of no document, so not
     /// one of `windows`).
     pub manual_window: Option<WindowHandle<crate::manual_window::ManualWindow>>,
+    /// The Keyboard Shortcuts window, while it is open (of no document, so
+    /// not one of `windows`).
+    pub shortcuts_window: Option<WindowHandle<crate::shortcuts_window::ShortcutsWindow>>,
     /// What the Plugin Manager's Reveal runs (the system's file manager,
     /// off the UI thread; tests record).
     pub plugin_revealer: std::sync::Arc<dyn vizdaw_app::plugin_manager::Revealer>,
@@ -229,6 +236,7 @@ impl AppState {
             plugin_manager_open: false,
             plugin_manager_window: None,
             manual_window: None,
+            shortcuts_window: None,
             plugin_revealer: std::sync::Arc::new(vizdaw_app::plugin_manager::SystemRevealer),
             co_producer: None,
         }
@@ -406,6 +414,7 @@ impl AppState {
             WindowKind::Plugin | WindowKind::Other => self.plugin_windows.title(w.token),
             WindowKind::PluginManager => Some(vizdaw_app::plugin_manager::TITLE.to_owned()),
             WindowKind::Manual => Some(crate::manual_window::TITLE.to_owned()),
+            WindowKind::Shortcuts => Some(crate::shortcuts_window::TITLE.to_owned()),
             WindowKind::ModifyPanel => self.store.document(w.doc).map(modify_panel_title),
             WindowKind::MediaPool => self.store.document(w.doc).map(media_pool_title),
             WindowKind::Editor(id) => self

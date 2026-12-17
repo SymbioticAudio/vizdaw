@@ -483,6 +483,7 @@ impl DocumentWindow {
                         | WindowKind::Other
                         | WindowKind::PluginManager
                         | WindowKind::Manual
+                        | WindowKind::Shortcuts
                         | WindowKind::ModifyPanel
                         | WindowKind::MediaPool => None,
                     };
@@ -518,6 +519,7 @@ impl DocumentWindow {
                     | WindowKind::Other
                     | WindowKind::PluginManager
                     | WindowKind::Manual
+                    | WindowKind::Shortcuts
                     | WindowKind::ModifyPanel
                     | WindowKind::MediaPool => s.remove_window(token),
                 }

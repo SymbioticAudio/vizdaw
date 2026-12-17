@@ -1139,6 +1139,11 @@ const HELP_MANUAL: &str = "help.manual";
 const HELP_SEARCH: &str = "help.search";
 /// Show › (`help.show {command}`): points at the command, runs nothing.
 const HELP_SHOW: &str = "help.show";
+/// Help › Keyboard Shortcuts, its Edit in Settings › and its Print or Save
+/// as PDF….
+const HELP_SHORTCUTS: &str = "help.shortcuts";
+const KEYS_EDIT: &str = "keys.edit";
+const HELP_PRINT_SHORTCUTS: &str = "help.print_shortcuts";
 
 /// A command that needs no document window: `file.new`, the Plugin
 /// Manager and the app-wide ones (`ui.set_transport_bar`,
@@ -1180,6 +1185,31 @@ fn app_wide(
         } else {
             let query = text("query");
             crate::manual_window::open_search(query.as_deref(), cx);
+        }
+        return Some(Ok(json!({
+            "command": id, "doc": Value::Null, "window": Value::Null,
+            "undo": Value::Null, "status": Value::Null,
+        })));
+    }
+    if matches!(id, HELP_SHORTCUTS | KEYS_EDIT | HELP_PRINT_SHORTCUTS) {
+        // Help slice Task 10: the one Keyboard Shortcuts window, opened or
+        // fronted; Edit in Settings › opens Settings › Keys (the command
+        // selected there from Task 11); printing is refused until Task 12.
+        // None changes a song: answered with no document.
+        match id {
+            HELP_SHORTCUTS => crate::shortcuts_window::open_shortcuts(cx),
+            KEYS_EDIT => {
+                let command = args.iter().find_map(|(n, v)| match v {
+                    ArgValue::Text(t) if n == "command" => Some(t.as_str()),
+                    _ => None,
+                });
+                crate::shortcuts_window::edit_keys(command, cx);
+            }
+            _ => {
+                if let Err(e) = crate::shortcuts_window::print_shortcuts(cx) {
+                    return Some(Err(e));
+                }
+            }
         }
         return Some(Ok(json!({
             "command": id, "doc": Value::Null, "window": Value::Null,
@@ -1618,9 +1648,10 @@ fn windows_state(cx: &mut App) -> Value {
         rows.push(row);
     }
     // The Plugin Manager is no document's (Swift tags it `.pluginManager`
-    // with no doc, `S/ControlChannel.swift:687`); nor is the Manual.
+    // with no doc, `S/ControlChannel.swift:687`); nor are the Manual and
+    // Keyboard Shortcuts.
     let state = app.read(cx);
-    let app_windows: [(Option<AnyWindowHandle>, &str, WindowKind); 2] = [
+    let app_windows: [(Option<AnyWindowHandle>, &str, WindowKind); 3] = [
         (
             state.plugin_manager_window.map(Into::into),
             vizdaw_app::plugin_manager::TITLE,
@@ -1630,6 +1661,11 @@ fn windows_state(cx: &mut App) -> Value {
             state.manual_window.map(Into::into),
             crate::manual_window::TITLE,
             WindowKind::Manual,
+        ),
+        (
+            state.shortcuts_window.map(Into::into),
+            crate::shortcuts_window::TITLE,
+            WindowKind::Shortcuts,
         ),
     ];
     for (h, title, kind) in app_windows {
@@ -2200,7 +2236,7 @@ pub(crate) fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry
 
 /// The window `ui.tree`, `ui.click` and `ui.drag` act in, and its element
 /// registry: as [`target`], or an app window (the Plugin Manager, the
-/// Manual), which is no document's window (so is not in
+/// Manual, Keyboard Shortcuts), which is no document's window (so is not in
 /// [`AppState::windows`]), when `window` is its number.
 fn ui_window(
     window: Option<&WindowRef>,
@@ -2214,8 +2250,8 @@ fn ui_window(
     Ok((entry.handle, registry))
 }
 
-/// The app window `window` numbers (the Plugin Manager or the Manual) and
-/// its registry.
+/// The app window `window` numbers (the Plugin Manager, the Manual or
+/// Keyboard Shortcuts) and its registry.
 fn app_window(
     window: Option<&WindowRef>,
     cx: &App,
@@ -2231,6 +2267,12 @@ fn app_window(
         return Ok(Some((h.into(), registry)));
     }
     if let Some(h) = s.manual_window
+        && number(h) == *n
+    {
+        let registry = h.read(cx).map_err(|_| gone())?.registry().clone();
+        return Ok(Some((h.into(), registry)));
+    }
+    if let Some(h) = s.shortcuts_window
         && number(h) == *n
     {
         let registry = h.read(cx).map_err(|_| gone())?.registry().clone();
