@@ -362,7 +362,7 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
     assert!(!p.needs_yes, "{p:?}");
     assert_eq!(
         p.items[0].change,
-        "4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
+        "1 region → 2 regions, 4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
     );
     // Onto the composer's track: asks.
     assert!(preview(&s, import(&fx, fx.composers_midi, 0)).needs_yes);

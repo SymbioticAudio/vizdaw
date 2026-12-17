@@ -1,23 +1,30 @@
 //! The region edits of the gap slice (Task 7, H2): a region's gain, name,
 //! place, trim, split, fades, and deleting it; Task 14 (M11) adds removing
-//! fades and a crossfade's set and remove. Each names the region by
-//! its `event` id, and its track and sequence are found from it. Each
-//! checks its targets against the song, so a hostile argument is a
-//! `Model` error naming it, never a panic.
+//! fades and a crossfade's set and remove. MIDI regions Task 17 widens the
+//! name, place, trim, split and delete to MIDI regions (a MIDI region
+//! takes every note it holds with it), and adds a region's mute and an
+//! empty MIDI region at a bar. Each names the region by its `event` id,
+//! and its track and sequence are found from it. Each checks its targets
+//! against the song, so a hostile argument is a `Model` error naming it
+//! in plain words, never a panic.
 
 use super::args::{
-    id_list, model, need_id, need_int, need_text, opt_db, opt_id, opt_int, opt_text,
+    id_list, model, need_flag, need_id, need_int, need_text, opt_db, opt_id, opt_int, opt_text,
 };
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
 use crate::tracks::TrackKindRow;
-use core_control::registry::{self, ArgValue, FADE_MS_MAX};
-use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd};
+use core_control::registry::{
+    self, ArgValue, FADE_MS_MAX, REGION_CREATE_MAX_BAR, REGION_CREATE_MAX_BARS,
+};
+use core_model::command::region::UNLOOP_TO_SPLIT;
+use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, RegionCmd};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
-use core_model::event::{Event, EventBody, Fade, FadeShape};
-use core_model::ids::{EventId, LaneId};
+use core_model::event::{Event, EventBody, Fade, FadeShape, LoopCount};
+use core_model::ids::{EventId, LaneId, SeqId};
+use core_model::rules::MAX_TICKS;
 use core_model::tempo::TempoMap;
-use core_model::time::Tick;
+use core_model::time::{BarBeatUnit, Tick};
 
 /// The refusal of a fade in on a region whose start is a crossfade.
 pub const CROSSFADED_START: &str = "region.set_fades: `fade_in_ms` cannot change: this region's start is a crossfade (set it with region.crossfade).";
@@ -68,7 +75,56 @@ impl Region<'_> {
     }
 }
 
+/// The region `event` names, of either kind (MIDI regions Task 17).
+enum Target<'a> {
+    /// An audio region.
+    Audio(Region<'a>),
+    /// A MIDI region.
+    Midi {
+        /// Its id.
+        id: EventId,
+        /// The region event.
+        event: &'a Event,
+        /// Where it is.
+        loc: EventLoc,
+    },
+}
+
+impl Target<'_> {
+    fn id(&self) -> EventId {
+        match self {
+            Target::Audio(r) => r.id,
+            Target::Midi { id, .. } => *id,
+        }
+    }
+}
+
+/// The region `event` names, MIDI or audio, checked against `doc`.
 fn region<'a>(
+    id: &str,
+    doc: &'a Document,
+    args: &[(String, ArgValue)],
+) -> Result<Target<'a>, VizError> {
+    let event = EventId(need_id(id, args, "event")?);
+    let (ev, loc) = doc
+        .event(event)
+        .map_err(|_| model(format!("{id}: `event` names no event")))?;
+    match &ev.body {
+        EventBody::MidiRegion { .. } => Ok(Target::Midi {
+            id: event,
+            event: ev,
+            loc,
+        }),
+        EventBody::AudioRegion { .. } => audio_region(id, doc, args).map(Target::Audio),
+        _ => Err(model(format!(
+            "{id}: `event` must be a MIDI or audio region"
+        ))),
+    }
+}
+
+/// The audio region `event` names, checked against `doc`: the gain,
+/// fades and crossfades are audio's only.
+fn audio_region<'a>(
     id: &str,
     doc: &'a Document,
     args: &[(String, ArgValue)],
@@ -105,7 +161,7 @@ pub(crate) fn set_gain(
     args: &[(String, ArgValue)],
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
-    let r = region(id, doc, args)?;
+    let r = audio_region(id, doc, args)?;
     let gain =
         opt_db(id, args, "gain_db")?.ok_or_else(|| model(format!("{id}: give `gain_db`")))?;
     Ok(vec![Command::Audio(AudioCmd::SetGain {
@@ -115,7 +171,7 @@ pub(crate) fn set_gain(
 }
 
 /// `region.rename`: the region's name, by the track rename rule; empty
-/// clears it.
+/// clears it. Either kind.
 pub(crate) fn rename(
     doc: &Document,
     id: &str,
@@ -127,26 +183,18 @@ pub(crate) fn rename(
     let name = if text.trim().is_empty() {
         None
     } else {
-        let n = core_model::lane::valid_name(text).ok_or_else(|| {
-            model(format!(
-                "{id}: `name` cannot hold control or zero-width characters"
-            ))
-        })?;
-        if n.len() > MAX_INFO_BYTES {
-            return Err(model(format!(
-                "{id}: `name` is longer than {MAX_INFO_BYTES} bytes"
-            )));
-        }
-        Some(n.to_string())
+        Some(region_name_of(id, text)?)
     };
-    Ok(vec![Command::Audio(AudioCmd::SetName {
-        event: r.id,
-        name,
-    })])
+    Ok(vec![match r {
+        Target::Audio(r) => Command::Audio(AudioCmd::SetName { event: r.id, name }),
+        Target::Midi { id, .. } => Command::Region(RegionCmd::SetName { region: id, name }),
+    }])
 }
 
-/// `region.move`: the region starts at `tick`, on `lane` (an audio track
-/// of its sequence) when given.
+/// `region.move`: the region starts at `tick`, on `lane` (a track of
+/// its kind in its sequence: audio for an audio region, MIDI or
+/// instrument for a MIDI region) when given. A MIDI region takes every
+/// note it holds with it, hidden ones too.
 pub(crate) fn move_region(
     doc: &Document,
     id: &str,
@@ -154,38 +202,101 @@ pub(crate) fn move_region(
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
     let r = region(id, doc, args)?;
+    let (event, loc) = match &r {
+        Target::Audio(a) => (a.event, a.loc),
+        Target::Midi { event, loc, .. } => (*event, *loc),
+    };
     let tick = need_int(id, args, "tick")?;
-    if tick < 0 {
-        return Err(model(format!("{id}: `tick` must be 0 or more")));
+    if !(0..MAX_TICKS).contains(&tick) {
+        return Err(model(format!(
+            "{id}: `tick` must be from 0 to {}",
+            MAX_TICKS - 1
+        )));
     }
     let to_lane = match opt_id(id, args, "lane")?.map(LaneId) {
-        Some(lane) if lane != r.loc.lane => {
-            if doc.lane(r.loc.seq, lane).is_err() {
+        Some(lane) if lane != loc.lane => {
+            if doc.lane(loc.seq, lane).is_err() {
                 return Err(model(format!(
                     "{id}: `lane` names no track of the region's sequence"
                 )));
             }
-            if crate::tracks::track_kind(doc, r.loc.seq, lane)? != TrackKindRow::Audio {
-                return Err(model(format!("{id}: `lane` must be an audio track")));
+            let audio = crate::tracks::track_kind(doc, loc.seq, lane)? == TrackKindRow::Audio;
+            match (&r, audio) {
+                (Target::Audio(_), false) => {
+                    return Err(model(format!("{id}: `lane` must be an audio track")));
+                }
+                (Target::Midi { .. }, true) => {
+                    return Err(model(format!(
+                        "{id}: `lane` must be a MIDI or instrument track"
+                    )));
+                }
+                _ => {}
             }
-            Some((r.loc.seq, lane))
+            Some((loc.seq, lane))
         }
         _ => None,
     };
-    let delta = Tick(tick) - r.event.tick;
+    let delta = Tick(tick) - event.tick;
     if delta == Tick(0) && to_lane.is_none() {
         return Ok(Vec::new());
     }
-    Ok(vec![Command::Event(EventCmd::Move {
-        events: vec![r.id],
-        delta,
-        to_lane,
-    })])
+    Ok(vec![match r {
+        Target::Audio(a) => Command::Event(EventCmd::Move {
+            events: vec![a.id],
+            delta,
+            to_lane,
+        }),
+        Target::Midi { id: region, .. } => {
+            // Its hidden notes move by as much: none may leave the timeline.
+            let (lo, hi) = carried_span(doc, region, loc);
+            if lo.0.saturating_add(delta.0) < 0 || hi.0.saturating_add(delta.0) >= MAX_TICKS {
+                return Err(model(format!(
+                    "{id}: `tick` would move the region's notes off the timeline"
+                )));
+            }
+            Command::Region(RegionCmd::Move {
+                regions: vec![region],
+                delta,
+                to_lane,
+            })
+        }
+    }])
 }
 
-/// `region.trim`: the region plays `length_frames` of its media from
+/// The earliest and latest tick of MIDI region `region` and the events it
+/// owns, hidden ones included.
+fn carried_span(doc: &Document, region: EventId, loc: EventLoc) -> (Tick, Tick) {
+    let owned = doc
+        .lane(loc.seq, loc.lane)
+        .ok()
+        .and_then(|l| l.takes.iter().find(|t| t.id == loc.take))
+        .map(|t| {
+            t.events
+                .values()
+                .filter(|e| e.id == region || e.region == Some(region))
+                .map(|e| e.tick)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let lo = owned.iter().copied().min().unwrap_or(Tick(0));
+    let hi = owned.iter().copied().max().unwrap_or(Tick(0));
+    (lo, hi)
+}
+
+/// The refusal of a trim without a MIDI region's pair (MIDI regions
+/// Task 17).
+pub const TRIM_MIDI: &str = "region.trim: give `tick` and `length_ticks` for a MIDI region";
+
+/// The refusal of a trim without an audio region's pair.
+pub const TRIM_AUDIO: &str =
+    "region.trim: give `start_frames` and `length_frames` for an audio region";
+
+/// `region.trim`. An audio region plays `length_frames` of its media from
 /// `start_frames`, both within the media; its start moves with
-/// `start_frames`, so the audio stays where it was.
+/// `start_frames`, so the audio stays where it was. A MIDI region's
+/// window becomes `tick` for `length_ticks`; its notes stay where they
+/// are, those outside hidden, not deleted. Each kind takes only its own
+/// pair, both given.
 pub(crate) fn trim(
     doc: &Document,
     id: &str,
@@ -193,6 +304,70 @@ pub(crate) fn trim(
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
     let r = region(id, doc, args)?;
+    let given = |name: &str| args.iter().any(|(n, _)| n == name);
+    let frames = given("start_frames") || given("length_frames");
+    let ticks = given("tick") || given("length_ticks");
+    match r {
+        Target::Midi {
+            id: region, event, ..
+        } => {
+            if frames || !(given("tick") && given("length_ticks")) {
+                return Err(model(TRIM_MIDI));
+            }
+            trim_midi(id, args, region, event)
+        }
+        Target::Audio(r) => {
+            if ticks || !(given("start_frames") && given("length_frames")) {
+                return Err(model(TRIM_AUDIO));
+            }
+            trim_audio(id, args, &r)
+        }
+    }
+}
+
+/// [`trim`] of a MIDI region: within the timeline.
+fn trim_midi(
+    id: &str,
+    args: &[(String, ArgValue)],
+    region: EventId,
+    event: &Event,
+) -> Result<Vec<Command>, VizError> {
+    let start = need_int(id, args, "tick")?;
+    let length = need_int(id, args, "length_ticks")?;
+    if !(0..MAX_TICKS).contains(&start) {
+        return Err(model(format!(
+            "{id}: `tick` must be from 0 to {}",
+            MAX_TICKS - 1
+        )));
+    }
+    if length < 1 {
+        return Err(model(format!("{id}: `length_ticks` must be at least 1")));
+    }
+    if length > MAX_TICKS - start {
+        return Err(model(format!(
+            "{id}: `length_ticks` runs past the end of the timeline"
+        )));
+    }
+    let old = match event.body {
+        EventBody::MidiRegion { length, .. } => length,
+        _ => Tick(0),
+    };
+    if (event.tick, old) == (Tick(start), Tick(length)) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Command::Region(RegionCmd::Trim {
+        region,
+        start: Tick(start),
+        length: Tick(length),
+    })])
+}
+
+/// [`trim`] of an audio region.
+fn trim_audio(
+    id: &str,
+    args: &[(String, ArgValue)],
+    r: &Region<'_>,
+) -> Result<Vec<Command>, VizError> {
     let start = need_int(id, args, "start_frames")?;
     let length = need_int(id, args, "length_frames")?;
     if start < 0 {
@@ -231,7 +406,8 @@ pub(crate) fn trim(
     })])
 }
 
-/// `region.split`: the region in two at `tick`, strictly inside it.
+/// `region.split`: the region in two at `tick`, strictly inside it. A
+/// looped MIDI region is refused with the Split tool's words.
 pub(crate) fn split(
     doc: &Document,
     id: &str,
@@ -240,17 +416,42 @@ pub(crate) fn split(
 ) -> Result<Vec<Command>, VizError> {
     let r = region(id, doc, args)?;
     let at = Tick(need_int(id, args, "tick")?);
-    let (_, len) = r.span();
-    let first = r.frames_to(at);
-    if at <= r.event.tick || first < 1.0 || first >= len as f64 {
-        return Err(model(format!(
-            "{id}: `tick` must be strictly inside the region"
-        )));
+    let inside = || model(format!("{id}: `tick` must be strictly inside the region"));
+    match r {
+        Target::Audio(r) => {
+            let (_, len) = r.span();
+            let first = r.frames_to(at);
+            if at <= r.event.tick || first < 1.0 || first >= len as f64 {
+                return Err(inside());
+            }
+            Ok(vec![Command::Audio(AudioCmd::Split { event: r.id, at })])
+        }
+        Target::Midi {
+            id: region, event, ..
+        } => {
+            let EventBody::MidiRegion {
+                length, loop_count, ..
+            } = &event.body
+            else {
+                return Err(inside());
+            };
+            if *loop_count != LoopCount::Count(1) {
+                return Err(model(format!("{id}: {UNLOOP_TO_SPLIT}")));
+            }
+            let end = event.tick.0.saturating_add(length.0);
+            if !(event.tick.0 < at.0 && at.0 < end) {
+                return Err(inside());
+            }
+            Ok(vec![Command::Region(RegionCmd::Split {
+                regions: vec![region],
+                at,
+            })])
+        }
     }
-    Ok(vec![Command::Audio(AudioCmd::Split { event: r.id, at })])
 }
 
-/// `region.delete`: the region is removed.
+/// `region.delete`: the region is removed; a MIDI region with every note
+/// it holds, hidden ones too, and nothing another region holds.
 pub(crate) fn delete(
     doc: &Document,
     id: &str,
@@ -259,8 +460,116 @@ pub(crate) fn delete(
 ) -> Result<Vec<Command>, VizError> {
     let r = region(id, doc, args)?;
     Ok(vec![Command::Event(EventCmd::Delete {
-        events: vec![r.id],
+        events: vec![r.id()],
     })])
+}
+
+/// `region.mute` (MIDI regions Task 17): the region's own mute, either
+/// kind; its notes keep theirs.
+pub(crate) fn mute(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = region(id, doc, args)?;
+    let on = need_flag(id, args, "mute")?;
+    let was = match &r {
+        Target::Audio(a) => a.event.mute,
+        Target::Midi { event, .. } => event.mute,
+    };
+    if was == on {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Command::Event(EventCmd::SetMute {
+        events: vec![r.id()],
+        mute: on,
+    })])
+}
+
+/// `region.create` (MIDI regions Task 17): an empty MIDI region on a MIDI
+/// or instrument track, from bar `bar` for `bars` bars (default 1), in
+/// the sequence's meter, named `name` when given.
+pub(crate) fn create(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let (seq, lane) = super::args::track(id, doc, args)?;
+    if crate::tracks::track_kind(doc, seq, lane)? == TrackKindRow::Audio {
+        return Err(model(format!(
+            "{id}: `lane` must be a MIDI or instrument track"
+        )));
+    }
+    let bar = need_int(id, args, "bar")?;
+    if !(1..=REGION_CREATE_MAX_BAR).contains(&bar) {
+        return Err(model(format!(
+            "{id}: `bar` must be from 1 to {REGION_CREATE_MAX_BAR}"
+        )));
+    }
+    let bars = opt_int(id, args, "bars")?.unwrap_or(1);
+    if !(1..=REGION_CREATE_MAX_BARS).contains(&bars) {
+        return Err(model(format!(
+            "{id}: `bars` must be from 1 to {REGION_CREATE_MAX_BARS}"
+        )));
+    }
+    let name = match opt_text(id, args, "name")? {
+        None => None,
+        Some(t) if t.trim().is_empty() => None,
+        Some(t) => Some(region_name_of(id, t)?),
+    };
+    let (start, end) = bar_span(doc, seq, bar, bars);
+    if start.0 < 0 {
+        return Err(model(format!("{id}: `bar` is before the song's start")));
+    }
+    if end.0 > MAX_TICKS || end <= start {
+        return Err(model(format!(
+            "{id}: `bar` is past the end of the timeline"
+        )));
+    }
+    Ok(vec![Command::Region(RegionCmd::Insert {
+        seq,
+        lane,
+        tick: start,
+        length: end - start,
+        name,
+        events: Vec::new(),
+    })])
+}
+
+/// The ticks bar `bar` starts at and bar `bar + bars` starts at, in
+/// `seq`'s meter.
+fn bar_span(doc: &Document, seq: SeqId, bar: i64, bars: i64) -> (Tick, Tick) {
+    let Ok(s) = doc.sequence(seq) else {
+        return (Tick(-1), Tick(-1));
+    };
+    let at = |b: i64| {
+        s.meter.bbu_to_tick(
+            BarBeatUnit {
+                bar: i32::try_from(b).unwrap_or(i32::MAX),
+                beat: 1,
+                unit: 0,
+            },
+            1,
+        )
+    };
+    (at(bar), at(bar.saturating_add(bars)))
+}
+
+/// A region name `text` by the track rename rule, trimmed.
+fn region_name_of(id: &str, text: &str) -> Result<String, VizError> {
+    let n = core_model::lane::valid_name(text).ok_or_else(|| {
+        model(format!(
+            "{id}: `name` cannot hold control or zero-width characters"
+        ))
+    })?;
+    if n.len() > MAX_INFO_BYTES {
+        return Err(model(format!(
+            "{id}: `name` is longer than {MAX_INFO_BYTES} bytes"
+        )));
+    }
+    Ok(n.to_string())
 }
 
 /// `region.set_fades`: the fade in's or fade out's length (at least one),
@@ -271,7 +580,7 @@ pub(crate) fn set_fades(
     args: &[(String, ArgValue)],
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
-    let r = region(id, doc, args)?;
+    let r = audio_region(id, doc, args)?;
     let ms = |name: &str| -> Result<Option<u64>, VizError> {
         opt_int(id, args, name)?
             .map(|v| {
@@ -352,7 +661,7 @@ fn later_region<'a>(
     doc: &'a Document,
     args: &[(String, ArgValue)],
 ) -> Result<Region<'a>, VizError> {
-    let r = region(id, doc, args)?;
+    let r = audio_region(id, doc, args)?;
     let (seq, lane) = super::args::track(id, doc, args)?;
     if (r.loc.seq, r.loc.lane) != (seq, lane) {
         return Err(model(format!("{id}: `event` is not on that track")));

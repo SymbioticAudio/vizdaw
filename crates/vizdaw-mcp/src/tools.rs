@@ -497,7 +497,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             READ_REGIONS,
-            "Read a sequence's audio regions and references: the event ID, track, name, media, start tick, length, gain, fades and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
             &[
                 (
                     "seq",

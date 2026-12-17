@@ -29,6 +29,8 @@ pub const IDS: &[&str] = &[
     "region.split",
     "region.delete",
     "region.set_fades",
+    "region.mute",
+    "region.create",
     "midi.write_notes",
     "midi.delete_notes",
     "midi.move_notes",

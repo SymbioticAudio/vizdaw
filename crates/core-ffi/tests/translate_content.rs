@@ -219,7 +219,7 @@ fn the_sheet_words_rows_and_takes_plainly() {
             "track.delete_take",
             take_args(&fx, fx.own_take, vec![])
         )),
-        "take \"Take 2\" deleted, with 4 notes"
+        "take \"Take 2\" deleted, with 1 region and 4 notes"
     );
 }
 

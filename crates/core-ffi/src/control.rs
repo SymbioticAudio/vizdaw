@@ -1640,7 +1640,8 @@ fn play_of(
 /// One row of `state.get regions`.
 fn region_json(r: &crate::regions_read::RegionReadRow) -> Value {
     json!({
-        "event": r.event, "lane": r.lane, "name": r.name, "media": r.media,
+        "event": r.event, "lane": r.lane, "kind": r.kind, "name": r.name, "media": r.media,
+        "mute": r.mute, "loop_count": r.loop_count, "events": r.events,
         "tick": r.tick, "length": r.length, "source_offset": r.source_offset,
         "gain_db": r.gain_db, "fade_in_ms": r.fade_in_ms, "fade_out_ms": r.fade_out_ms,
         "fade_in_shape": r.fade_in_shape, "fade_out_shape": r.fade_out_shape,

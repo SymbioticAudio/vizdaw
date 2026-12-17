@@ -219,7 +219,7 @@ pub enum StateTarget {
     /// The audio editor: the shown region, its zoom and its typed boxes
     /// (plan 7c Ruling 10).
     AudioEditor,
-    /// A sequence's audio regions and references: `seq`, and `lane` for
+    /// A sequence's audio and MIDI regions and references: `seq`, and `lane` for
     /// one track only (gap slice Task 18).
     Regions {
         /// The sequence.

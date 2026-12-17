@@ -7706,3 +7706,102 @@ fn groups_vcas_and_transport_bar_over_the_channel() {
     assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
     app.quit();
 }
+
+/// MIDI regions Task 17: the region edits reach a MIDI region over the
+/// control channel. Notes written onto a new MIDI track get a region of
+/// their own (the drawing rule); `region.move` carries them, `region.split`
+/// cuts the region in two, `region.mute` and `region.create` act on it,
+/// and `state.get regions` reads each back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn vizctl_moves_and_splits_a_midi_region() {
+    const Q: i64 = 15_360;
+    let mut app = App::start();
+    let made = app.call("command.run", json!({"id": "file.new"}));
+    let w = made["window"].clone();
+    wait_for_label(&mut app, &w, "Track Headers");
+    app.call("command.run", json!({"id": "track.new_midi", "window": w}));
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].clone();
+    let lane = doc["lanes"][0]["id"].clone();
+    app.call(
+        "command.run",
+        json!({"id": "midi.write_notes", "window": w, "params": {
+            "seq": seq, "lane": lane,
+            "notes": format!("0:60:{Q}:100;{}:62:{Q}:100;{}:64:{Q}:100", 2 * Q, 3 * Q)}}),
+    );
+    let regions = |app: &mut App| -> Vec<Value> {
+        app.call(
+            "state.get",
+            json!({"target": "regions", "window": w, "seq": seq, "lane": lane}),
+        )["regions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = regions(&mut app);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "midi", "{rows:?}");
+    assert_eq!(rows[0]["events"], 3, "{rows:?}");
+    assert_eq!(rows[0]["loop_count"], 1, "{rows:?}");
+    let region = rows[0]["event"].clone();
+
+    // Moved two bars on: its notes go with it.
+    app.call(
+        "command.run",
+        json!({"id": "region.move", "window": w,
+            "params": {"event": region, "tick": 8 * Q}}),
+    );
+    let rows = regions(&mut app);
+    assert_eq!(rows[0]["tick"], 8 * Q, "{rows:?}");
+    assert_eq!(rows[0]["events"], 3, "{rows:?}");
+
+    // Split after its first two notes: two regions, the notes shared out.
+    app.call(
+        "command.run",
+        json!({"id": "region.split", "window": w,
+            "params": {"event": region, "tick": 10 * Q}}),
+    );
+    let rows = regions(&mut app);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let events: Vec<i64> = rows.iter().map(|r| r["events"].as_i64().unwrap()).collect();
+    assert_eq!(events, [1, 2], "{rows:?}");
+
+    // Muted, and an empty region made at bar 9.
+    app.call(
+        "command.run",
+        json!({"id": "region.mute", "window": w,
+            "params": {"event": region, "mute": true}}),
+    );
+    app.call(
+        "command.run",
+        json!({"id": "region.create", "window": w,
+            "params": {"seq": seq, "lane": lane, "bar": 9, "name": "Outro"}}),
+    );
+    let rows = regions(&mut app);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r["event"] == region && r["mute"] == true),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "Outro" && r["events"] == 0 && r["tick"] == 32 * Q),
+        "{rows:?}"
+    );
+
+    // Frames on a MIDI region are refused in plain words.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.trim", "window": w,
+            "params": {"event": region, "start_frames": 0, "length_frames": 10}}),
+    );
+    assert!(
+        e.message
+            .contains("give `tick` and `length_ticks` for a MIDI region"),
+        "{e}"
+    );
+    assert!(!e.message.contains("invalid"), "{e}");
+    app.quit();
+}

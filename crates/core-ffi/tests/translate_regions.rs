@@ -319,7 +319,17 @@ fn region_edits_refuse_hostile_input() {
     let ev = fx.own_region;
     let cases: Vec<(Vec<PlannedRow>, &str)> = vec![
         (gain(note, "-3"), "`event` must be an audio region"),
-        (delete(note), "`event` must be an audio region"),
+        (delete(note), "`event` must be a MIDI or audio region"),
+        (rename(note, "x"), "`event` must be a MIDI or audio region"),
+        // MIDI regions have no gain or fades.
+        (
+            gain(fx.own_midi_region, "-3"),
+            "`event` must be an audio region",
+        ),
+        (
+            fades(fx.own_midi_region, 10, 0),
+            "`event` must be an audio region",
+        ),
         (gain(999_999, "-3"), "`event`"),
         (delete(999_999), "`event`"),
         (split(ev, 999 * Q), "`tick`"),
@@ -483,4 +493,588 @@ fn fades_and_crossfades_refuse_hostile_input() {
         }
         assert_eq!(s.debug_document_json(), before, "{row:?} changed the song");
     }
+}
+
+// MIDI regions Task 17: the region edits reach MIDI regions, and
+// `region.mute` and `region.create` are new.
+
+/// The MIDI regions on `lane`.
+fn midi_regions(s: &Session, seq: u64, lane: u64) -> Vec<EventRow> {
+    s.lane_events(seq, lane)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion)
+        .collect()
+}
+
+fn the_midi_region(s: &Session, seq: u64, lane: u64, event: u64) -> EventRow {
+    midi_regions(s, seq, lane)
+        .into_iter()
+        .find(|e| e.id == event)
+        .expect("the MIDI region")
+}
+
+/// The events `region` owns on `lane`, by tick.
+fn owned(s: &Session, seq: u64, lane: u64, region: u64) -> Vec<EventRow> {
+    s.lane_events(seq, lane)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|e| e.region == Some(region))
+        .collect()
+}
+
+fn ticks(rows: &[EventRow]) -> Vec<i64> {
+    rows.iter().map(|e| e.tick).collect()
+}
+
+/// A whole number argument that may be negative.
+fn signed(name: &str, value: i64) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: vizdaw_ffi::control::ControlValue::Int { value },
+    }
+}
+
+fn trim_ticks(event: u64, tick: i64, length: i64) -> Vec<PlannedRow> {
+    planned(
+        "region.trim",
+        vec![
+            int("event", event),
+            signed("tick", tick),
+            signed("length_ticks", length),
+        ],
+    )
+}
+
+fn mute(event: u64, on: bool) -> Vec<PlannedRow> {
+    planned(
+        "region.mute",
+        vec![
+            int("event", event),
+            vizdaw_ffi::co_producer_fixture::flag("mute", on),
+        ],
+    )
+}
+
+fn create(seq: u64, lane: u64, bar: i64, more: Vec<ControlArg>) -> Vec<PlannedRow> {
+    let mut args = vec![int("seq", seq), int("lane", lane), signed("bar", bar)];
+    args.extend(more);
+    planned("region.create", args)
+}
+
+/// `plan` is refused with `words` in plain words (no "invalid: "), and
+/// the song is as it was.
+fn refused(s: &Session, plan: Vec<PlannedRow>, words: &str) {
+    let before = s.debug_document_json();
+    let row = plan.into_iter().next().unwrap();
+    match s.run_translated(row.id.clone(), row.args.clone()) {
+        Err(VizError::Model { message }) => {
+            assert!(message.contains(words), "{row:?}: {message}");
+            assert!(!message.contains("invalid"), "{row:?}: {message}");
+        }
+        other => panic!("{row:?}: {other:?}"),
+    }
+    assert_eq!(s.debug_document_json(), before, "{row:?} changed the song");
+}
+
+/// How the sheet names an unnamed MIDI region: by its track's name.
+fn midi_label(s: &Session, seq: u64, lane: u64, event: u64) -> String {
+    let name = the_midi_region(s, seq, lane, event)
+        .region_name
+        .unwrap_or_else(|| {
+            s.lanes(seq)
+                .unwrap()
+                .into_iter()
+                .find(|l| l.id == lane)
+                .unwrap()
+                .name
+        });
+    format!("region \"{name}\"")
+}
+
+#[test]
+fn region_move_moves_a_midi_region_with_its_notes() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let start = the_midi_region(&s, seq, lane, r).tick;
+    let before = ticks(&owned(&s, seq, lane, r));
+    assert_eq!(before.len(), 4, "the fixture's notes are the region's");
+
+    // On its own track: free, and worded as an audio region's move.
+    let label = midi_label(&s, seq, lane, r);
+    let p = preview(&s, move_to(r, 8 * Q));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items[0].change, format!("{label} moved to 3.1.0"));
+
+    run(&s, move_to(r, 8 * Q));
+    let delta = (8 * Q) as i64 - start;
+    assert_eq!(the_midi_region(&s, seq, lane, r).tick, (8 * Q) as i64);
+    assert_eq!(
+        ticks(&owned(&s, seq, lane, r)),
+        before.iter().map(|t| t + delta).collect::<Vec<_>>()
+    );
+
+    // Onto another MIDI track of the sequence, notes and all.
+    run(&s, move_to_lane(r, 0, fx.own_synth_midi));
+    assert!(midi_regions(&s, seq, lane).is_empty());
+    assert!(
+        s.lane_events(seq, lane)
+            .unwrap()
+            .events
+            .iter()
+            .all(|e| e.kind != EventKindRow::Note),
+        "the notes left with their region"
+    );
+    assert_eq!(the_midi_region(&s, seq, fx.own_synth_midi, r).tick, 0);
+    assert_eq!(
+        ticks(&owned(&s, seq, fx.own_synth_midi, r)),
+        before.iter().map(|t| t - start).collect::<Vec<_>>()
+    );
+
+    // One undo step puts it back.
+    s.undo().unwrap();
+    assert_eq!(the_midi_region(&s, seq, lane, r).tick, (8 * Q) as i64);
+
+    // Never onto an audio track.
+    refused(
+        &s,
+        move_to_lane(r, 0, fx.own_audio),
+        "`lane` must be a MIDI or instrument track",
+    );
+    // An audio region never onto a MIDI track.
+    refused(
+        &s,
+        move_to_lane(fx.own_region, 0, fx.own_midi),
+        "`lane` must be an audio track",
+    );
+}
+
+#[test]
+fn region_trim_on_midi_needs_ticks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let notes = ticks(&owned(&s, seq, lane, r));
+    let midi_words = "region.trim: give `tick` and `length_ticks` for a MIDI region";
+    let audio_words = "region.trim: give `start_frames` and `length_frames` for an audio region";
+    // Frames on a MIDI region, ticks on an audio one, mixed, or missing.
+    refused(&s, trim(r, 0, 2_400), midi_words);
+    refused(
+        &s,
+        planned("region.trim", vec![int("event", r), int("tick", 0)]),
+        midi_words,
+    );
+    refused(
+        &s,
+        planned("region.trim", vec![int("event", r), int("length_ticks", Q)]),
+        midi_words,
+    );
+    refused(
+        &s,
+        planned(
+            "region.trim",
+            vec![
+                int("event", r),
+                int("tick", 0),
+                int("length_ticks", Q),
+                int("start_frames", 0),
+            ],
+        ),
+        midi_words,
+    );
+    refused(
+        &s,
+        planned("region.trim", vec![int("event", r)]),
+        midi_words,
+    );
+    refused(&s, trim_ticks(fx.own_region, 0, Q as i64), audio_words);
+    refused(
+        &s,
+        planned(
+            "region.trim",
+            vec![
+                int("event", fx.own_region),
+                int("start_frames", 0),
+                int("length_frames", 2_400),
+                int("tick", 0),
+            ],
+        ),
+        audio_words,
+    );
+    refused(
+        &s,
+        planned(
+            "region.trim",
+            vec![int("event", fx.own_region), int("start_frames", 0)],
+        ),
+        audio_words,
+    );
+    // Odd values never panic and change nothing.
+    refused(&s, trim_ticks(r, -1, Q as i64), "`tick`");
+    refused(&s, trim_ticks(r, 0, 0), "`length_ticks`");
+    refused(&s, trim_ticks(r, 0, -5), "`length_ticks`");
+    refused(&s, trim_ticks(r, i64::MAX, Q as i64), "`tick`");
+    refused(&s, trim_ticks(r, 0, i64::MAX), "`length_ticks`");
+    refused(&s, trim_ticks(r, i64::MAX / 2, i64::MAX / 2), "`tick`");
+    refused(&s, trim_ticks(r, Q as i64, i64::MAX / 2), "`length_ticks`");
+    refused(&s, trim_ticks(r, i64::MIN, i64::MIN), "`tick`");
+
+    // A trim to two beats: the notes stay where they are, the later ones
+    // hidden but still the region's.
+    let p = preview(&s, trim_ticks(r, 0, 2 * Q as i64));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(
+        p.items[0].change,
+        format!("{} trimmed", midi_label(&s, seq, lane, r))
+    );
+    run(&s, trim_ticks(r, 0, 2 * Q as i64));
+    let region = the_midi_region(&s, seq, lane, r);
+    assert_eq!((region.tick, region.duration), (0, 2 * Q as i64));
+    assert_eq!(ticks(&owned(&s, seq, lane, r)), notes);
+    // The same window again is nothing to do.
+    let row = trim_ticks(r, 0, 2 * Q as i64).remove(0);
+    let before = s.debug_document_json();
+    s.run_translated(row.id, row.args).unwrap();
+    assert_eq!(s.debug_document_json(), before);
+}
+
+#[test]
+fn region_split_on_a_looped_midi_region_is_refused_with_words() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let region = the_midi_region(&s, seq, lane, r);
+    let end = region.tick + region.duration;
+
+    // Only strictly inside.
+    refused(&s, split(r, region.tick as u64), "`tick`");
+    refused(&s, split(r, end as u64), "`tick`");
+    refused(&s, split(r, 999 * Q), "`tick`");
+
+    // A plain split: worded as an audio region's.
+    let label = midi_label(&s, seq, lane, r);
+    let p = preview(&s, split(r, 2 * Q));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(
+        p.items[0].change,
+        format!("1 region → 2 regions, {label} split at 1.3.0")
+    );
+
+    // Looped, it is refused with the Split tool's words.
+    let mut looped = region.clone();
+    looped.ref_loops = 2;
+    s.edit(
+        EditCommand::Event {
+            edit: vizdaw_ffi::edit::EventEdit::Replace {
+                event: r,
+                row: looped,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    refused(
+        &s,
+        split(r, 2 * Q),
+        core_model::command::region::UNLOOP_TO_SPLIT,
+    );
+
+    // Unlooped again, it splits: the notes after the cut go with the new
+    // region.
+    s.undo().unwrap();
+    run(&s, split(r, 2 * Q));
+    let parts = midi_regions(&s, seq, lane);
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    let second = parts.iter().find(|e| e.id != r).unwrap();
+    assert_eq!(second.tick, (2 * Q) as i64);
+    assert_eq!(owned(&s, seq, lane, r).len(), 2);
+    assert_eq!(owned(&s, seq, lane, second.id).len(), 2);
+}
+
+/// A song of one MIDI track: region A `[0, 4Q)` owning a note at `Q` and
+/// a hidden note at `5Q`; region B `[2Q, 6Q)`, overlapping it, owning a
+/// note at `3Q`; and a loose note at `Q + 1`. Returns the session and
+/// `[seq, lane, a, a's note, a's hidden note, b, b's note, loose]`.
+fn overlapping_song() -> (Arc<Session>, [u64; 8]) {
+    use core_model::command::{Command, RegionCmd, SequenceCmd, apply};
+    use core_model::document::{Document, DocumentRepr};
+    use core_model::event::{EventBody, EventSpec};
+    use core_model::ids::{AnyId, EventId, LaneId, SeqId};
+    use core_model::time::Tick;
+    let q = Q as i64;
+    let note = |t: i64, p: u8| EventSpec::new(Tick(t), EventBody::note(p, 0x8000, Tick(q / 2)));
+    let d = apply(
+        &Document::new(),
+        &Command::Sequence(SequenceCmd::New { name: "S".into() }),
+    )
+    .unwrap()
+    .doc;
+    let insert = |d: &Document, tick: i64, len: i64, events: Vec<EventSpec>| {
+        let a = apply(
+            d,
+            &Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                tick: Tick(tick),
+                length: Tick(len),
+                name: None,
+                events,
+            }),
+        )
+        .unwrap();
+        let ids: Vec<u64> = a
+            .report
+            .created
+            .iter()
+            .filter_map(|id| match id {
+                AnyId::Event(e) => Some(e.0),
+                _ => None,
+            })
+            .collect();
+        (a.doc, ids)
+    };
+    let (d, a_ids) = insert(&d, 0, 4 * q, vec![note(q, 60)]);
+    let (d, b_ids) = insert(&d, 2 * q, 4 * q, vec![note(3 * q, 62)]);
+    // Placed as they are: no command makes a hidden or a loose note.
+    let mut repr = DocumentRepr::from(d);
+    let mut place = |t: i64, p: u8, owner: Option<u64>| {
+        let id = EventId(repr.counters.event);
+        repr.counters.event += 1;
+        let lane = &mut repr.sequences[0].lanes[0];
+        let active = lane.active_take;
+        let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
+        let mut e = note(t, p).with_id(id);
+        e.region = owner.map(EventId);
+        take.events.insert(e.key(), e);
+        id.0
+    };
+    let hidden = place(5 * q, 64, Some(a_ids[0]));
+    let loose = place(q + 1, 65, None);
+    let d = Document::from_parts(repr).unwrap();
+    let s = Session::from_document(d).unwrap();
+    (
+        s,
+        [0, 0, a_ids[0], a_ids[1], hidden, b_ids[0], b_ids[1], loose],
+    )
+}
+
+#[test]
+fn region_delete_takes_hidden_notes() {
+    let _g = serial();
+    let (s, [seq, lane, a, a_note, hidden, b, b_note, loose]) = overlapping_song();
+    let all = |s: &Session| -> Vec<u64> {
+        s.lane_events(seq, lane)
+            .unwrap()
+            .events
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    };
+    let owner = |id: u64| {
+        s.lane_events(seq, lane)
+            .unwrap()
+            .events
+            .into_iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .region
+    };
+    assert_eq!(owner(hidden), Some(a), "the hidden note is a's");
+    assert_eq!(owner(b_note), Some(b), "the overlap's note is b's");
+    assert_eq!(owner(loose), None, "the loose note is loose");
+    assert_eq!(all(&s).len(), 6);
+    run(&s, delete(a));
+    let left = all(&s);
+    for gone in [a, a_note, hidden] {
+        assert!(!left.contains(&gone), "{gone} is deleted: {left:?}");
+    }
+    for kept in [b, b_note, loose] {
+        assert!(left.contains(&kept), "{kept} stays: {left:?}");
+    }
+    assert_eq!(left.len(), 3);
+    // One undo step brings all three back.
+    s.undo().unwrap();
+    assert_eq!(all(&s).len(), 6);
+}
+
+#[test]
+fn region_mute_and_create_preview_equals_apply() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let label = midi_label(&s, seq, lane, r);
+    let cases: Vec<(Vec<PlannedRow>, String)> = vec![
+        (mute(r, true), format!("{label} muted")),
+        (mute(fx.own_region, true), "muted".into()),
+        (
+            create(
+                seq,
+                fx.own_synth_midi,
+                3,
+                vec![int("bars", 2), text("name", "Verse")],
+            ),
+            "0 regions → 1 region".into(),
+        ),
+        (create(seq, lane, 5, vec![]), "1 region → 2 regions".into()),
+    ];
+    for (plan, words) in cases {
+        let p = preview(&s, plan.clone());
+        assert!(!p.needs_yes, "{plan:?}: {p:?}");
+        assert!(p.items[0].change.contains(&words), "{plan:?}: {p:?}");
+        let previewed = s.debug_preview_document_json(plan.clone()).unwrap();
+        run(&s, plan.clone());
+        assert_eq!(s.debug_document_json(), previewed, "{plan:?}");
+    }
+    assert!(the_midi_region(&s, seq, lane, r).mute);
+    assert!(the_region(&s, seq, fx.own_audio, fx.own_region).mute);
+    // The new region: bar 3 for two bars, named, empty.
+    let made = midi_regions(&s, seq, fx.own_synth_midi);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].tick, (8 * Q) as i64);
+    assert_eq!(made[0].region_name.as_deref(), Some("Verse"));
+    assert!(owned(&s, seq, fx.own_synth_midi, made[0].id).is_empty());
+    // Bar 5 on the region's own track: one bar long.
+    let fifth = midi_regions(&s, seq, lane)
+        .into_iter()
+        .find(|e| e.id != r)
+        .unwrap();
+    assert!(fifth.duration > 0);
+    // Unmute.
+    run(&s, mute(r, false));
+    assert!(!the_midi_region(&s, seq, lane, r).mute);
+    // Hostile input.
+    refused(&s, mute(999_999, true), "`event`");
+    let note = owned(&s, seq, lane, r)[0].id;
+    refused(
+        &s,
+        mute(note, true),
+        "`event` must be a MIDI or audio region",
+    );
+    refused(&s, planned("region.mute", vec![int("event", r)]), "`mute`");
+    refused(
+        &s,
+        create(seq, fx.own_audio, 3, vec![]),
+        "`lane` must be a MIDI or instrument track",
+    );
+    refused(&s, create(seq, 999_999, 3, vec![]), "`lane`");
+    refused(&s, create(999_999, lane, 3, vec![]), "`seq`");
+    refused(&s, create(seq, lane, 0, vec![]), "`bar`");
+    refused(&s, create(seq, lane, -3, vec![]), "`bar`");
+    refused(&s, create(seq, lane, i64::MAX, vec![]), "`bar`");
+    refused(&s, create(seq, lane, 3, vec![int("bars", 0)]), "`bars`");
+    refused(&s, create(seq, lane, 3, vec![int("bars", 65)]), "`bars`");
+    refused(&s, create(seq, lane, 3, vec![signed("bars", -1)]), "`bars`");
+    refused(
+        &s,
+        create(seq, lane, 3, vec![text("name", "a\u{200B}b")]),
+        "`name`",
+    );
+}
+
+#[test]
+fn state_get_reads_back_midi_regions() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let region = the_midi_region(&s, seq, lane, r);
+    let rows = s.regions(seq, Some(lane)).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.kind, "midi");
+    assert_eq!(row.event, r);
+    assert_eq!(row.tick, region.tick);
+    assert_eq!(row.length, region.duration as u64, "ticks, not frames");
+    assert_eq!(row.media, None);
+    assert!(!row.mute);
+    assert_eq!(row.loop_count, 1);
+    assert_eq!(row.events, 4);
+    assert_eq!(
+        format!("region \"{}\"", row.name),
+        midi_label(&s, seq, lane, r)
+    );
+    // Muted, looped until the next region, and renamed: read back so.
+    run(&s, mute(r, true));
+    run(&s, rename(r, "Hook"));
+    let mut looped = the_midi_region(&s, seq, lane, r);
+    looped.ref_loops = 0;
+    s.edit(
+        EditCommand::Event {
+            edit: vizdaw_ffi::edit::EventEdit::Replace {
+                event: r,
+                row: looped,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let row = &s.regions(seq, Some(lane)).unwrap()[0];
+    assert!(row.mute);
+    assert_eq!(row.loop_count, 0, "0 is until the next region");
+    assert_eq!(row.name, "Hook");
+    // Audio regions and references say their kind.
+    let audio = &s.regions(seq, Some(fx.own_audio)).unwrap()[0];
+    assert_eq!(
+        (audio.kind.as_str(), audio.events, audio.loop_count),
+        ("audio", 0, 1)
+    );
+    let all = s.regions(seq, None).unwrap();
+    let reference = all
+        .iter()
+        .find(|x| x.event == fx.own_reference)
+        .expect("the reference");
+    assert_eq!(reference.kind, "reference");
+}
+
+#[test]
+fn write_notes_follow_the_drawing_rule() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane) = (fx.seq, fx.own_synth_midi);
+    // On an empty track: the notes get a region of their own.
+    run(
+        &s,
+        planned(
+            "midi.write_notes",
+            vec![
+                int("seq", seq),
+                int("lane", lane),
+                text(
+                    "notes",
+                    &format!("{}:72:{Q}:100;{}:74:{Q}:90", 8 * Q, 9 * Q),
+                ),
+            ],
+        ),
+    );
+    let regions = midi_regions(&s, seq, lane);
+    assert_eq!(regions.len(), 1, "{regions:?}");
+    let notes: Vec<EventRow> = s
+        .lane_events(seq, lane)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|e| e.kind == EventKindRow::Note)
+        .collect();
+    assert_eq!(notes.len(), 2);
+    for n in &notes {
+        assert_eq!(n.region, Some(regions[0].id), "{n:?}");
+        assert!(regions[0].tick <= n.tick && n.tick < regions[0].tick + regions[0].duration);
+    }
+    // Inside an existing region: they join it.
+    let r = fx.own_midi_region;
+    run(
+        &s,
+        planned(
+            "midi.write_notes",
+            vec![
+                int("seq", seq),
+                int("lane", fx.own_midi),
+                text("notes", &format!("{}:79:{}:100", Q / 2, Q / 4)),
+            ],
+        ),
+    );
+    assert_eq!(midi_regions(&s, seq, fx.own_midi).len(), 1);
+    assert_eq!(owned(&s, seq, fx.own_midi, r).len(), 5);
 }

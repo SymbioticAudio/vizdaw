@@ -422,6 +422,35 @@ fn every_table_entry_previews_what_it_applies(cx: &mut TestAppContext) {
     }
 }
 
+/// MIDI regions Task 17: the region edits on a MIDI region (move, trim,
+/// split, mute and create) preview what they apply too, beside the table's
+/// one case per id.
+#[gpui::test]
+fn midi_region_edits_preview_what_they_apply(cx: &mut TestAppContext) {
+    let fx = parity(cx).fx;
+    let cases: Vec<(&'static str, Value)> = co_producer_fixture::midi_region_cases(&fx)
+        .into_iter()
+        .map(|(id, plan)| (id, Value::Array(plan.iter().map(json_of).collect())))
+        .collect();
+    let ids: std::collections::BTreeSet<&str> = cases.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        ids,
+        [
+            "region.move",
+            "region.trim",
+            "region.split",
+            "region.mute",
+            "region.create"
+        ]
+        .into_iter()
+        .collect()
+    );
+    for (id, plan) in cases {
+        let p = parity(cx);
+        same(cx, &p, id, plan);
+    }
+}
+
 /// The fade shapes of the region `event` on track `lane`.
 fn fade_shapes(p: &Parity, lane: u64, event: u64) -> (FadeShapeRow, FadeShapeRow) {
     let row = p

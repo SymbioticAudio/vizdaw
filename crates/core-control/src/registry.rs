@@ -3098,11 +3098,19 @@ const SET_PLAY_SHIFT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// The audio region a region edit names (gap slice Task 7, H2): its
-/// track and sequence are found from it.
+/// The region a region edit names (gap slice Task 7, H2; MIDI regions
+/// Task 17 widens it to MIDI regions): its track and sequence are found
+/// from it.
 const REGION_EVENT: ParamSpec = id_param(
     "event",
-    "The audio region's event id (state.get document); its track and sequence are found from it.",
+    "A MIDI or audio region's event id (state.get regions); its track and sequence are found from it.",
+);
+
+/// The audio region the audio-only edits name (`region.set_gain` and
+/// `region.set_fades`).
+const AUDIO_REGION_EVENT: ParamSpec = id_param(
+    "event",
+    "The audio region's event id (state.get regions); its track and sequence are found from it.",
 );
 
 /// The longest fade `region.set_fades` takes: ten minutes.
@@ -3110,7 +3118,7 @@ pub const FADE_MS_MAX: i64 = 600_000;
 
 /// `region.set_gain` (gap slice Task 7, H2).
 const REGION_GAIN_PARAMS: &[ParamSpec] = &[
-    REGION_EVENT,
+    AUDIO_REGION_EVENT,
     ParamSpec {
         name: "gain_db",
         kind: ParamKind::Text,
@@ -3126,7 +3134,7 @@ const REGION_RENAME_PARAMS: &[ParamSpec] = &[
         name: "name",
         kind: ParamKind::Text,
         required: true,
-        help: "The region's new name; empty clears it, so it shows its media's name.",
+        help: "The region's new name; empty clears it, so it shows its media's (audio) or its track's (MIDI) name.",
     },
 ];
 
@@ -3144,11 +3152,13 @@ const REGION_MOVE_PARAMS: &[ParamSpec] = &[
     },
     opt_id_param(
         "lane",
-        "An audio track of the same sequence to move the region to; none keeps its track.",
+        "A track of the region's kind (audio for an audio region, MIDI or instrument for a MIDI region) in the same sequence to move it to; none keeps its track. A MIDI region takes its notes with it.",
     ),
 ];
 
-/// `region.trim` (gap slice Task 7, H2).
+/// `region.trim` (gap slice Task 7, H2): frames for an audio region;
+/// MIDI regions Task 17 adds ticks for a MIDI region. The translator
+/// refuses a pair that does not match the region's kind.
 const REGION_TRIM_PARAMS: &[ParamSpec] = &[
     REGION_EVENT,
     ParamSpec {
@@ -3157,8 +3167,8 @@ const REGION_TRIM_PARAMS: &[ParamSpec] = &[
             min: 0,
             max: i64::MAX / 2,
         },
-        required: true,
-        help: "Where in its media the region starts playing, in frames from the media's start.",
+        required: false,
+        help: "An audio region: where in its media it starts playing, in frames from the media's start (with length_frames).",
     },
     ParamSpec {
         name: "length_frames",
@@ -3166,8 +3176,26 @@ const REGION_TRIM_PARAMS: &[ParamSpec] = &[
             min: 1,
             max: i64::MAX / 2,
         },
-        required: true,
-        help: "How many frames of its media the region plays (at least 1, within the media).",
+        required: false,
+        help: "An audio region: how many frames of its media it plays (at least 1, within the media; with start_frames).",
+    },
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: false,
+        help: "A MIDI region: where it starts, in ticks (15360 per quarter note; with length_ticks). Its notes stay where they are; those outside are hidden, not deleted.",
+    },
+    ParamSpec {
+        name: "length_ticks",
+        kind: ParamKind::Int {
+            min: 1,
+            max: i64::MAX / 2,
+        },
+        required: false,
+        help: "A MIDI region: its length in ticks (at least 1; with tick).",
     },
 ];
 
@@ -3185,12 +3213,60 @@ const REGION_SPLIT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `region.delete` (gap slice Task 7, H2).
+/// `region.delete` (gap slice Task 7, H2): a MIDI region goes with every
+/// note it holds, hidden ones too.
 const REGION_DELETE_PARAMS: &[ParamSpec] = &[REGION_EVENT];
+
+/// `region.mute` (MIDI regions Task 17): either kind.
+const REGION_MUTE_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "mute",
+        kind: ParamKind::Flag,
+        required: true,
+        help: "Whether the region is muted (its notes keep their own mute).",
+    },
+];
+
+/// The most bars `region.create` makes one region.
+pub const REGION_CREATE_MAX_BARS: i64 = 64;
+
+/// The last bar `region.create` starts a region at.
+pub const REGION_CREATE_MAX_BAR: i64 = 99_999;
+
+/// `region.create` (MIDI regions Task 17): an empty MIDI region.
+const REGION_CREATE_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The MIDI or instrument track."),
+    ParamSpec {
+        name: "bar",
+        kind: ParamKind::Int {
+            min: 1,
+            max: REGION_CREATE_MAX_BAR,
+        },
+        required: true,
+        help: "The bar the region starts at (1 is the first).",
+    },
+    ParamSpec {
+        name: "bars",
+        kind: ParamKind::Int {
+            min: 1,
+            max: REGION_CREATE_MAX_BARS,
+        },
+        required: false,
+        help: "How many bars long it is, 1 to 64 (default 1).",
+    },
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The region's name; none shows its track's name.",
+    },
+];
 
 /// `region.set_fades` (gap slice Task 7, H2): the shapes stay.
 const REGION_FADES_PARAMS: &[ParamSpec] = &[
-    REGION_EVENT,
+    AUDIO_REGION_EVENT,
     ParamSpec {
         name: "fade_in_ms",
         kind: ParamKind::Int {
@@ -4853,6 +4929,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             None,
             true,
         ))
+    },
+    // MIDI regions Task 17: a region's mute and an empty MIDI region.
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_MUTE_PARAMS,
+        ..key_only(cmd("region.mute", "Region", "Mute Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_CREATE_PARAMS,
+        ..key_only(cmd("region.create", "Region", "Create Region", None, true))
     },
     // Gap slice Task 8: the MIDI writes (H3).
     CommandSpec {

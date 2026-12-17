@@ -101,6 +101,11 @@ pub struct Fixture {
     pub own_crossfade_audio: u64,
     /// The later of those two regions, whose start is the crossfade.
     pub own_crossfade_region: u64,
+    /// The MIDI region (MIDI regions Task 17) that holds `own_midi`'s 4
+    /// notes, made by the drawing rule.
+    pub own_midi_region: u64,
+    /// The MIDI region that holds `composers_midi`'s 4 notes.
+    pub composers_midi_region: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -329,6 +334,16 @@ fn add_notes(s: &Session, seq: u64, lane: u64) -> Result<(), VizError> {
     Ok(())
 }
 
+/// The one MIDI region on `lane`'s active take (MIDI regions Task 17).
+fn midi_region_on(s: &Session, seq: u64, lane: u64) -> Result<u64, VizError> {
+    s.lane_events(seq, lane)?
+        .events
+        .into_iter()
+        .find(|e| e.kind == EventKindRow::MidiRegion)
+        .map(|e| e.id)
+        .ok_or_else(|| bad("the fixture's notes have no region"))
+}
+
 /// One region of `media` on `lane`, two bars long, with linear fades;
 /// its event ID.
 fn add_region(s: &Session, seq: u64, lane: u64, media: u64) -> Result<u64, VizError> {
@@ -440,6 +455,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     };
     let composers_midi = new_track(&s, seq, TrackKindRow::Midi)?;
     add_notes(&s, seq, composers_midi)?;
+    let composers_midi_region = midi_region_on(&s, seq, composers_midi)?;
     // Gap slice Task 13: an external MIDI destination, so the tracks made
     // from here on play it, and its return latency, mix and MPE edit.
     let ext_dest = s.debug_add_external_destination(
@@ -484,6 +500,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     s.co_producer_enter(STAMP.into())?;
     let own_midi = new_track(&s, seq, TrackKindRow::Instrument)?;
     add_notes(&s, seq, own_midi)?;
+    let own_midi_region = midi_region_on(&s, seq, own_midi)?;
     let own_audio = new_track(&s, seq, TrackKindRow::Audio)?;
     let own_region = add_region(&s, seq, own_audio, own_media)?;
     let buses = new_strips(&s, || s.add_bus("Fixture Bus".into()).map(|_| ()))?;
@@ -682,6 +699,8 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_reference,
             own_crossfade_audio,
             own_crossfade_region,
+            own_midi_region,
+            composers_midi_region,
         },
     ))
 }
@@ -974,6 +993,15 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "region.set_fades",
             vec![region, int("fade_in_ms", 10), int("fade_out_ms", 0)],
         ),
+        one(
+            "region.mute",
+            vec![int("event", fx.own_midi_region), flag("mute", true)],
+        ),
+        one("region.create", {
+            let mut a = track(fx.own_synth_midi);
+            a.extend([int("bar", 3), int("bars", 2), text("name", "Verse")]);
+            a
+        }),
         one("midi.write_notes", {
             let mut a = track(fx.own_midi);
             a.push(text("notes", &format!("0:72:{Q}:100;{Q}:74:{Q}:90")));
@@ -1223,6 +1251,35 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         one(
             "automation.set_mode",
             vec![text("strips", "all"), text("mode", "touch")],
+        ),
+    ]
+}
+
+/// The region edits on a MIDI region (MIDI regions Task 17), beside
+/// [`cases`]' one case per id: a move onto another MIDI track, a trim in
+/// ticks, a split, a mute and an empty region made at a bar. The GPUI
+/// parity harness runs them as it runs [`cases`].
+pub fn midi_region_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
+    let region = || int("event", fx.own_midi_region);
+    let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
+    vec![
+        one(
+            "region.move",
+            vec![
+                region(),
+                int("tick", 8 * Q as u64),
+                int("lane", fx.own_synth_midi),
+            ],
+        ),
+        one(
+            "region.trim",
+            vec![region(), int("tick", 0), int("length_ticks", 2 * Q as u64)],
+        ),
+        one("region.split", vec![region(), int("tick", 2 * Q as u64)]),
+        one("region.mute", vec![region(), flag("mute", true)]),
+        one(
+            "region.create",
+            vec![int("seq", fx.seq), int("lane", fx.own_midi), int("bar", 5)],
         ),
     ]
 }

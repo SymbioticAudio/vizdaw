@@ -161,7 +161,10 @@ fn a_removed_track_says_what_it_held() {
     );
     assert_eq!(
         describe(&d, &gone),
-        vec![item("Track 2, Lead Vox", "deleted, with 4 notes")]
+        vec![item(
+            "Track 2, Lead Vox",
+            "deleted, with 1 region and 4 notes"
+        )]
     );
     // An empty track says only "deleted"; regions and notes both named.
     let empty = run(
@@ -184,11 +187,12 @@ fn a_removed_track_says_what_it_held() {
         }),
     );
     // Its regions gave it an output path of its own, which goes with it
-    // (plan 8e Task 6c, fix round 1).
+    // (plan 8e Task 6c, fix round 1). The note's own MIDI region counts
+    // too (MIDI regions Task 17).
     assert_eq!(
         describe(&both, &gone),
         vec![
-            item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
+            item("Track 1, Kick", "deleted, with 3 regions and 1 note"),
             item("Strip Audio 1", "deleted"),
         ]
     );
@@ -478,7 +482,10 @@ fn items_know_co_producers_things() {
     let filled = notes(&d, bass.0, 4);
     assert_eq!(
         describe(&filled, &remove(&filled, bass)),
-        vec![item("Track 3, Bass (Co-Producer)", "deleted, with 4 notes")]
+        vec![item(
+            "Track 3, Bass (Co-Producer)",
+            "deleted, with 1 region and 4 notes"
+        )]
     );
     // A falling count takes the composer's work away; a rising one does not.
     let twelve = notes(&d, bass.0, 12);
@@ -3817,4 +3824,143 @@ fn a_crossfade_change_still_says_the_fade_out() {
     let said: Vec<&str> = items.iter().map(|i| i.change.as_str()).collect();
     assert!(said.iter().any(|c| c.contains("crossfade on")), "{items:?}");
     assert!(said.iter().any(|c| c.contains("fade out")), "{items:?}");
+}
+
+/// MIDI regions Task 17: lane 1 "Lead Vox" with a region `[0, 2 bars)`
+/// named "Hook" and an unnamed one `[4 bars, 6 bars)`, seven notes each.
+/// Returns the song and the two regions.
+fn midi_regions_song() -> (Document, core_model::ids::EventId, core_model::ids::EventId) {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    let insert = |d: &Document, at: i64, name: Option<&str>| {
+        let a = apply(
+            d,
+            &Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: vox,
+                tick: Tick(at),
+                length: Tick(2 * bar),
+                name: name.map(str::to_owned),
+                events: (0..7)
+                    .map(|i| {
+                        EventSpec::new(
+                            Tick(at + i * PPQ),
+                            EventBody::note(60 + i as u8, 0x8000, Tick(PPQ / 2)),
+                        )
+                    })
+                    .collect(),
+            }),
+        )
+        .unwrap();
+        let region = a
+            .report
+            .created
+            .iter()
+            .find_map(|id| match id {
+                core_model::ids::AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap();
+        (a.doc, region)
+    };
+    let (d, hook) = insert(&d, 0, Some("Hook"));
+    let (d, plain) = insert(&d, 4 * bar, None);
+    (d, hook, plain)
+}
+
+#[test]
+fn the_diff_counts_midi_regions() {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let (d, hook, plain) = midi_regions_song();
+    let vox = lane_id(&d, "Lead Vox");
+    // Made: the regions and their notes are counted.
+    assert_eq!(
+        describe(&song(), &d),
+        vec![item(
+            "Track 2, Lead Vox",
+            "0 regions → 2 regions, 0 notes → 14 notes"
+        )]
+    );
+    // A track deleted says what it held: "2 regions, 14 notes".
+    let gone = run(
+        &d,
+        Command::Lane(LaneCmd::Remove {
+            seq: SeqId(0),
+            lane: vox,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &gone),
+        vec![item(
+            "Track 2, Lead Vox",
+            "deleted, with 2 regions and 14 notes"
+        )]
+    );
+    let region = |c: RegionCmd| run(&d, Command::Region(c));
+    let change = |after: &Document| -> String {
+        let items = describe(&d, after);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].thing, "Track 2, Lead Vox");
+        items[0].change.clone()
+    };
+    // A move is the region's, not its notes'.
+    let moved = region(RegionCmd::Move {
+        regions: vec![hook],
+        delta: Tick(2 * bar),
+        to_lane: None,
+    });
+    assert_eq!(change(&moved), "region \"Hook\" moved to 3.1.0");
+    // An unnamed region is named by its track.
+    let moved = region(RegionCmd::Move {
+        regions: vec![plain],
+        delta: Tick(bar),
+        to_lane: None,
+    });
+    assert_eq!(change(&moved), "region \"Lead Vox\" moved to 6.1.0");
+    let trimmed = region(RegionCmd::Trim {
+        region: hook,
+        start: Tick(0),
+        length: Tick(bar),
+    });
+    assert_eq!(change(&trimmed), "region \"Hook\" trimmed");
+    let split = region(RegionCmd::Split {
+        regions: vec![hook],
+        at: Tick(bar),
+    });
+    assert_eq!(
+        change(&split),
+        "2 regions → 3 regions, region \"Hook\" split at 2.1.0"
+    );
+    let renamed = region(RegionCmd::SetName {
+        region: hook,
+        name: Some("Chorus".into()),
+    });
+    assert_eq!(change(&renamed), "region \"Hook\" renamed to \"Chorus\"");
+    let muted = run(
+        &d,
+        Command::Event(EventCmd::SetMute {
+            events: vec![hook],
+            mute: true,
+        }),
+    );
+    assert_eq!(change(&muted), "region \"Hook\" muted");
+    let unmuted = run(
+        &muted,
+        Command::Event(EventCmd::SetMute {
+            events: vec![hook],
+            mute: false,
+        }),
+    );
+    assert_eq!(
+        describe(&muted, &unmuted)[0].change,
+        "region \"Hook\" unmuted"
+    );
+    let deleted = run(&d, Command::Event(EventCmd::Delete { events: vec![hook] }));
+    assert_eq!(
+        change(&deleted),
+        "2 regions → 1 region, 14 notes → 7 notes, region \"Hook\" deleted"
+    );
 }

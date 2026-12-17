@@ -145,6 +145,8 @@ pub const TABLE: &[Entry] = &[
     entry_of("region.split", regions::split),
     entry_of("region.delete", regions::delete),
     entry_of("region.set_fades", regions::set_fades),
+    entry_of("region.mute", regions::mute),
+    entry_of("region.create", regions::create),
     entry_of("midi.write_notes", midi::write_notes),
     entry_of("midi.delete_notes", midi::delete_notes),
     entry_of("midi.move_notes", midi::move_notes),
