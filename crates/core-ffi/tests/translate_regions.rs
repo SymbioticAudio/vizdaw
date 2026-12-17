@@ -1220,7 +1220,8 @@ fn region_join_preview_equals_apply() {
         .unwrap()
         .id;
     use core_model::command::region::{
-        JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, UNLOOP_TO_JOIN,
+        JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE, UNLOOP_BETWEEN_TO_JOIN,
+        UNLOOP_TO_JOIN,
     };
     refused(&s, join(&r.to_string()), JOIN_NEEDS_TWO);
     refused(&s, join(&format!("{r},{r}")), "`events`");
@@ -1236,6 +1237,18 @@ fn region_join_preview_equals_apply() {
     let many: Vec<String> = (1..=65).map(|i| i.to_string()).collect();
     refused(&s, join(&many.join(",")), "`events`");
     refused(&s, planned("region.join", vec![]), "`events`");
+    // Fix round 1: mutes that differ, and a looped region in between.
+    run(&s, mute(fifth, true));
+    refused(&s, join(&format!("{r},{fifth}")), JOIN_SAME_MUTE);
+    run(&s, mute(fifth, false));
+    run(&s, create(seq, lane, 3, vec![]));
+    let third = midi_regions(&s, seq, lane)
+        .into_iter()
+        .find(|e| e.id != r && e.id != fifth)
+        .unwrap()
+        .id;
+    run(&s, looped(third, "until_next"));
+    refused(&s, join(&format!("{r},{fifth}")), UNLOOP_BETWEEN_TO_JOIN);
     run(&s, looped(fifth, "2"));
     refused(&s, join(&format!("{r},{fifth}")), UNLOOP_TO_JOIN);
 }

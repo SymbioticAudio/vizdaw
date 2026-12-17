@@ -19,7 +19,8 @@ use core_control::registry::{
     self, ArgValue, FADE_MS_MAX, REGION_CREATE_MAX_BAR, REGION_CREATE_MAX_BARS,
 };
 use core_model::command::region::{
-    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, LOOP_MIDI_ONLY, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
+    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE, LOOP_MIDI_ONLY,
+    UNLOOP_BETWEEN_TO_JOIN, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
 };
 use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, RegionCmd};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
@@ -522,7 +523,8 @@ pub(crate) fn loop_(
 }
 
 /// `region.join` (MIDI regions Task 19): two to 64 MIDI regions on one
-/// track and take, none looped, joined into the earliest. Refused in the
+/// track and take, none looped, all muted or none, with no unselected
+/// looped region starting between them, joined into the earliest. Refused in the
 /// Edit menu's words.
 pub(crate) fn join(
     doc: &Document,
@@ -538,14 +540,21 @@ pub(crate) fn join(
     let mut regions = Vec::with_capacity(ids.len());
     let mut place = None;
     let mut looped = false;
+    let mut mutes = std::collections::BTreeSet::new();
+    let mut span: Option<(Tick, Tick)> = None;
     for raw in ids {
         let event = EventId(raw);
         let (ev, loc) = doc
             .event(event)
             .map_err(|_| model(format!("{id}: `events`: {raw} names no event")))?;
         match &ev.body {
-            EventBody::MidiRegion { loop_count, .. } => {
+            EventBody::MidiRegion {
+                loop_count, length, ..
+            } => {
                 looped |= *loop_count != LoopCount::Count(1);
+                let (a, b) = (ev.tick, ev.tick + *length);
+                span = Some(span.map_or((a, b), |(s, t)| (s.min(a), t.max(b))));
+                mutes.insert(ev.mute);
             }
             EventBody::AudioRegion { .. } => return Err(model(format!("{id}: {JOIN_MIDI_ONLY}"))),
             _ => {
@@ -562,6 +571,28 @@ pub(crate) fn join(
     }
     if looped {
         return Err(model(format!("{id}: {UNLOOP_TO_JOIN}")));
+    }
+    if mutes.len() > 1 {
+        return Err(model(format!("{id}: {JOIN_SAME_MUTE}")));
+    }
+    // An unselected looped region starting inside the span (fix round 1).
+    if let (Some((start, end)), Some((seq, lane, take))) = (span, place) {
+        let between = doc
+            .lane(seq, lane)
+            .ok()
+            .and_then(|l| l.take(take))
+            .into_iter()
+            .flat_map(|t| t.events.values())
+            .any(|e| {
+                !regions.contains(&e.id)
+                    && start <= e.tick
+                    && e.tick < end
+                    && matches!(&e.body, EventBody::MidiRegion { loop_count, .. }
+                        if *loop_count != LoopCount::Count(1))
+            });
+        if between {
+            return Err(model(format!("{id}: {UNLOOP_BETWEEN_TO_JOIN}")));
+        }
     }
     Ok(vec![Command::Region(RegionCmd::Join { regions })])
 }

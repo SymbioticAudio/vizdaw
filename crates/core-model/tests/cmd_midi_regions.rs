@@ -5,8 +5,9 @@
 
 use core_model::automation::AutomationTarget;
 use core_model::command::region::{
-    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, LOOP_MIDI_ONLY, NOTHING_TO_SPLIT,
-    SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
+    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE, LOOP_MIDI_ONLY,
+    NOTHING_TO_SPLIT, SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_BETWEEN_TO_JOIN,
+    UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
 };
 use core_model::command::{
     AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
@@ -1973,4 +1974,78 @@ fn unselected_regions_between_are_untouched() {
     assert_eq!(ev(&after, notes[0]), ev(&d, notes[0]), "and its note");
     assert_eq!(window(&ev(&after, a)), Some((Tick(0), Tick(3 * BAR))));
     assert_eq!(played(&after), before);
+}
+
+/// Fix round 1 (I-1): `d` with the regions `ids` muted or unmuted.
+fn muted(d: &Document, ids: Vec<EventId>, mute: bool) -> Document {
+    run(d, Command::Event(EventCmd::SetMute { events: ids, mute })).doc
+}
+
+/// Applies `c` through History: the refusal's words, and nothing changed.
+fn refused_unchanged(d: &Document, c: Command, words: &str) {
+    let mut h = History::new(d.clone());
+    match h.execute(&c, &ViewFilter::default()) {
+        Err(ModelError::Invalid { reason }) => assert_eq!(reason, words, "{c:?}"),
+        other => panic!("{c:?}: expected {words:?}, got {other:?}"),
+    }
+    assert_eq!(h.doc(), d, "nothing changes");
+    assert_eq!(h.undo_depth(), 0);
+}
+
+#[test]
+fn a_mixed_mute_join_is_refused_and_changes_nothing() {
+    assert_eq!(JOIN_SAME_MUTE, "Mute or unmute them all to join");
+    let (d, a, b, _) = two_regions();
+    refused_unchanged(&muted(&d, vec![b], true), join(vec![a, b]), JOIN_SAME_MUTE);
+    refused_unchanged(&muted(&d, vec![a], true), join(vec![a, b]), JOIN_SAME_MUTE);
+}
+
+#[test]
+fn an_all_muted_join_keeps_everything_muted() {
+    let (d, a, b, notes) = two_regions();
+    let d = muted(&d, vec![a, b], true);
+    assert_eq!(played(&d), vec![], "both muted");
+    let after = run(&d, join(vec![a, b])).doc;
+    assert!(ev(&after, a).mute, "the joined region stays muted");
+    assert_eq!(played(&after), vec![], "still silent");
+    for id in notes {
+        assert_eq!(ev(&after, id).region, Some(a));
+    }
+}
+
+/// Fix round 1 (I-2): an unselected looped region starting at `tick`
+/// on lane 0 between A and B, looped `count`.
+fn looped_between(count: LoopCount) -> (Document, EventId, EventId, EventId) {
+    let (d, a, b, _) = two_regions();
+    let (d, ids) = insert(
+        &d,
+        L0,
+        vec![EventSpec::new(
+            Tick(BAR + Q),
+            EventBody::midi_region(Tick(Q)),
+        )],
+    );
+    let between = ids[0];
+    let d = run(&d, set_loop(vec![between], count)).doc;
+    (d, a, b, between)
+}
+
+#[test]
+fn a_fill_loop_in_between_is_refused() {
+    assert_eq!(
+        UNLOOP_BETWEEN_TO_JOIN,
+        "Unloop the region in between to join"
+    );
+    let (d, a, b, _) = looped_between(LoopCount::Fill);
+    refused_unchanged(&d, join(vec![a, b]), UNLOOP_BETWEEN_TO_JOIN);
+}
+
+#[test]
+fn a_count_loop_in_between_is_refused() {
+    let (d, a, b, between) = looped_between(LoopCount::Count(2));
+    refused_unchanged(&d, join(vec![a, b]), UNLOOP_BETWEEN_TO_JOIN);
+    // Unlooped, the join goes through and leaves it alone.
+    let d = run(&d, set_loop(vec![between], LoopCount::Count(1))).doc;
+    let after = run(&d, join(vec![a, b])).doc;
+    assert_eq!(ev(&after, between), ev(&d, between));
 }

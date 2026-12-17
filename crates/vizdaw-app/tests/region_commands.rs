@@ -1334,4 +1334,64 @@ mod join {
         assert!(m.join_selected_regions());
         assert_eq!(m.status(), Some("Join brought back 2 hidden notes"));
     }
+
+    /// Fix round 1: through a real session, the core's warning reaches
+    /// the status line.
+    #[test]
+    fn join_brought_back_hidden_notes_says_so_through_a_real_session() {
+        use vizdaw_app::session::DocSession;
+        use vizdaw_ffi::tracks::TrackKindRow;
+        let session = vizdaw_ffi::Session::new_empty().unwrap();
+        let seq = session.snapshot().unwrap().sequences[0].id;
+        session.new_track(seq, TrackKindRow::Midi, None).unwrap();
+        let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+        let lane = m
+            .lane_rows(seq)
+            .iter()
+            .find(|r| r.kind == TrackKindRow::Midi)
+            .unwrap()
+            .id;
+        let note = |tick: i64| EventRow {
+            pitch: 60,
+            velocity: 0x8000,
+            duration: 960,
+            ..EventRow::blank(0, tick, EventKindRow::Note)
+        };
+        // A: two bars with a note in each; trimmed to one, the second
+        // note is hidden. B: bar 3, empty.
+        for (tick, length, events) in [
+            (0, 2 * BAR, vec![note(0), note(BAR + Q)]),
+            (2 * BAR, BAR, vec![]),
+        ] {
+            assert!(m.edit(EditCommand::Region {
+                edit: RegionEdit::Insert {
+                    seq,
+                    lane,
+                    tick,
+                    length,
+                    name: None,
+                    events,
+                },
+            }));
+        }
+        let region_at = |m: &DocumentModel, tick: i64| {
+            m.blocks(lane)
+                .iter()
+                .find(|b| b.start == tick && b.region.is_some())
+                .and_then(|b| b.region)
+                .unwrap()
+        };
+        let (a, b) = (region_at(&m, 0), region_at(&m, 2 * BAR));
+        assert!(m.edit(EditCommand::Region {
+            edit: RegionEdit::Trim {
+                region: a,
+                start: 0,
+                length: BAR,
+            },
+        }));
+        pick(&mut m, lane, a, false);
+        pick(&mut m, lane, b, true);
+        assert!(m.join_selected_regions(), "{:?}", m.status());
+        assert_eq!(m.status(), Some("Join brought back 1 hidden note"));
+    }
 }

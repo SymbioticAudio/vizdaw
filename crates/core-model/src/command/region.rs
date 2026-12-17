@@ -38,6 +38,15 @@ pub const UNLOOP_TO_JOIN: &str = "Unloop the regions to join them";
 /// (ruling R16).
 pub const JOIN_ONE_TRACK: &str = "Join regions on one track";
 
+/// The refusal when Join names regions whose mutes differ (fix round 1,
+/// I-1): the joined region has one mute.
+pub const JOIN_SAME_MUTE: &str = "Mute or unmute them all to join";
+
+/// The refusal when an unselected looped region on the take starts
+/// inside the joined span (fix round 1, I-2): removing a piece would move
+/// where it stops.
+pub const UNLOOP_BETWEEN_TO_JOIN: &str = "Unloop the region in between to join";
+
 /// The refusal when Join names an audio region.
 pub const JOIN_MIDI_ONLY: &str = "Join works on MIDI regions";
 
@@ -146,8 +155,8 @@ pub enum RegionCmd {
     /// An audible note the old region's end cut keeps that cut, so the
     /// regions play as before; hidden notes inside the new span become
     /// audible, and the report says how many. Refused with
-    /// [`JOIN_NEEDS_TWO`], [`JOIN_MIDI_ONLY`], [`JOIN_ONE_TRACK`] or
-    /// [`UNLOOP_TO_JOIN`].
+    /// [`JOIN_NEEDS_TWO`], [`JOIN_MIDI_ONLY`], [`JOIN_ONE_TRACK`],
+    /// [`UNLOOP_TO_JOIN`], [`JOIN_SAME_MUTE`] or [`UNLOOP_BETWEEN_TO_JOIN`].
     Join {
         /// The MIDI regions.
         regions: Vec<EventId>,
@@ -208,7 +217,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
 
 /// The MIDI regions Join names, each once, earliest first (then by id);
 /// refuses the list in the order: fewer than two, a non-region, audio,
-/// another track or take, a loop.
+/// another track or take, a loop, mixed mutes, a looped region in between.
 fn joined(d: &Document, regions: &[EventId]) -> Result<Vec<EventId>> {
     let distinct: BTreeSet<EventId> = regions.iter().copied().collect();
     if distinct.len() < 2 {
@@ -231,6 +240,36 @@ fn joined(d: &Document, regions: &[EventId]) -> Result<Vec<EventId>> {
             && *loop_count != LoopCount::Count(1)
         {
             return Err(ModelError::invalid(UNLOOP_TO_JOIN));
+        }
+    }
+    let mut mutes = BTreeSet::new();
+    let mut span: Option<(Tick, Tick)> = None;
+    for id in &regions {
+        let e = d.event(*id)?.0;
+        mutes.insert(e.mute);
+        if let Some((a, b)) = window(e) {
+            span = Some(span.map_or((a, b), |(s, t)| (s.min(a), t.max(b))));
+        }
+    }
+    if mutes.len() > 1 {
+        return Err(ModelError::invalid(JOIN_SAME_MUTE));
+    }
+    if let (Some((start, end)), Some((seq, lane, take))) = (span, place) {
+        let named: BTreeSet<EventId> = regions.iter().copied().collect();
+        let looped_between = d
+            .lane(seq, lane)?
+            .take(take)
+            .into_iter()
+            .flat_map(|t| t.events.values())
+            .any(|e| {
+                !named.contains(&e.id)
+                    && start <= e.tick
+                    && e.tick < end
+                    && matches!(&e.body, EventBody::MidiRegion { loop_count, .. }
+                        if *loop_count != LoopCount::Count(1))
+            });
+        if looped_between {
+            return Err(ModelError::invalid(UNLOOP_BETWEEN_TO_JOIN));
         }
     }
     let mut keyed = regions
