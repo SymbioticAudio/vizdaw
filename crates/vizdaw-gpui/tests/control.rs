@@ -2575,7 +2575,8 @@ fn window_mixer_opens_one_mixer_window(cx: &mut TestAppContext) {
         assert_eq!(rows[1].0, mixer, "{rows:?}");
     }
     assert_eq!(documents(cx), 1);
-    // The Mixer window's tree: its own Play, and the strips.
+    // The Mixer window's tree: the strips, and no transport bar (mixer
+    // channel menu slice, design point 4).
     let tree = ok(call(&s, cx, "ui.tree", json!({"window": mixer})));
     assert_eq!(tree["window"], mixer);
     let labels: Vec<&str> = tree["nodes"]
@@ -2584,7 +2585,7 @@ fn window_mixer_opens_one_mixer_window(cx: &mut TestAppContext) {
         .iter()
         .filter_map(|n| n["label"].as_str())
         .collect();
-    assert!(labels.contains(&"Play"), "{labels:?}");
+    assert!(!labels.contains(&"Play"), "{labels:?}");
     assert!(labels.contains(&"Fader of Master"), "{labels:?}");
     // Its document's commands run from it.
     ok(call(

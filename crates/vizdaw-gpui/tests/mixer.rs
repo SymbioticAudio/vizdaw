@@ -1168,36 +1168,18 @@ fn the_mixer_window_opens_and_reports_its_kind(cx: &mut TestAppContext) {
     mcx.dispatch_action(RunCommand::new("window.mixer".to_owned()));
     mcx.run_until_parked();
     assert_eq!(s.kinds(), [WindowKind::Document, WindowKind::Mixer]);
-    // Its own transport bar, without the document-only items, over the
-    // mixer: a short bar, so nothing folds into ».
-    s.app.update(&mut s.cx, |a, cx| {
-        let items = vec![(
-            "items".to_owned(),
-            core_control::registry::ArgValue::Text("cluster,main_view,panes".into()),
-        )];
-        vizdaw_app::commands::run_app("ui.set_transport_bar", &items, &mut a.prefs).unwrap();
-        cx.notify();
-    });
-    s.cx.run_until_parked();
-    assert!(
-        s.find("button", "Left Pane").is_some(),
-        "the document window's"
-    );
+    // No transport bar (design point 4): the document window, which
+    // cannot close, has one; the mixer fills the window.
+    assert!(s.find("button", "Play").is_some(), "the document window's");
     let all = s.mixer_elements();
     let has = |role: &str, label: &str| all.iter().any(|e| e.role == role && e.label == label);
-    assert!(has("button", "Play"), "{all:#?}");
+    for label in ["Play", "Stop", "Record", "Rewind", "Fast Forward"] {
+        assert!(!has("button", label), "{label}: {all:#?}");
+    }
     assert!(has("slider", "Fader of Audio 1"), "{all:#?}");
     assert!(has("button", ADD_BUS));
-    assert!(!all.iter().any(|e| e.label.ends_with(" Pane")), "{all:#?}");
-    assert!(!has("group", "Main View"), "{all:#?}");
-    // Play in the Mixer window plays the document.
-    let play = all
-        .iter()
-        .find(|e| e.role == "button" && e.label == "Play")
-        .unwrap()
-        .bounds
-        .center();
-    mcx.simulate_click(play, Modifiers::none());
+    // The transport keys still work with the Mixer window in front.
+    mcx.simulate_keystrokes("space");
     mcx.run_until_parked();
     assert!(s.model(|d| d.is_playing()));
 }
@@ -1312,17 +1294,21 @@ fn the_strip_menu_has_the_swift_items(cx: &mut TestAppContext) {
             "Remove Bus",
             "Colour",
             "Group",
+            "Ungroup",
+            "New VCA from Selection",
             "Assign to VCA",
             "Remove from VCA",
             "MIDI Learn Maps\u{2026}"
         ]
     );
     assert!(s.enabled_item("Group"));
+    assert!(!s.enabled_item("Ungroup"), "it is in no group");
+    assert!(s.enabled_item("New VCA from Selection"));
     assert!(!s.enabled_item("Remove from VCA"), "no VCA holds it");
     s.click("menuitem", "Set All Strips to");
     let titles = s.titles();
     assert_eq!(
-        titles[8..],
+        titles[10..],
         ["Off", "Read", "Touch", "Latch", "Write", "Trim"],
         "{titles:?}"
     );
@@ -1343,8 +1329,25 @@ fn the_strip_menu_has_the_swift_items(cx: &mut TestAppContext) {
         ]
     );
     s.close_menus();
-    // A right-click does not select.
-    assert!(s.model(|d| d.selected_strips().is_empty()));
+    // A right-click outside the selection selects the strip.
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [0].into());
+}
+
+/// Design point 1: a right-click on a strip outside the selection
+/// selects it first (the menu then acts on it alone); inside the
+/// selection it keeps the selection.
+#[gpui::test]
+fn a_right_click_outside_the_selection_selects_the_strip(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.click("text", "Audio 1");
+    s.right_click("text", "Audio 2");
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [6].into());
+    s.close_menus();
+    let at = s.element("text", "Audio 1").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [5, 6].into());
+    s.right_click("text", "Audio 1");
+    assert_eq!(s.model(|d| d.selected_strips().clone()), [5, 6].into());
 }
 
 #[gpui::test]
@@ -1353,15 +1356,15 @@ fn the_strip_menu_colours_renames_sets_all_and_removes_a_bus(cx: &mut TestAppCon
     s.right_click("text", "Audio 1");
     s.click("menuitem", "Colour");
     let items = s.items();
-    // Audio 1 is no bus: seven items, then the submenu's.
-    let colours: Vec<&str> = items[7..].iter().map(|i| i.0.as_str()).collect();
+    // Audio 1 is no bus: nine items, then the submenu's.
+    let colours: Vec<&str> = items[9..].iter().map(|i| i.0.as_str()).collect();
     assert_eq!(
         colours,
         [
             "None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"
         ]
     );
-    assert!(items[7].2, "no colour of its own: None is checked");
+    assert!(items[9].2, "no colour of its own: None is checked");
     s.click("menuitem", "Teal");
     assert!(
         s.fake
@@ -1406,7 +1409,7 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     // Not in the selection: the strip alone.
     s.right_click("text", "Audio 1");
     s.click("menuitem", "Assign to VCA");
-    assert_eq!(s.titles()[7..], ["VCA 1", "New VCA"]);
+    assert_eq!(s.titles()[9..], ["VCA 1", "New VCA"]);
     assert!(s.enabled_item("VCA 1"));
     s.click("menuitem", "VCA 1");
     assert_eq!(s.mixer_calls().last().unwrap().0, "mixer.assign_vca");
@@ -1419,6 +1422,11 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     s.click("menuitem", "Group");
     let (id, args) = s.mixer_calls().last().unwrap().clone();
     assert_eq!(id, "mixer.new_group");
+    assert!(args.contains("\"5,6\""), "{args}");
+    s.right_click("text", "Audio 2");
+    s.click("menuitem", "New VCA from Selection");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_vca");
     assert!(args.contains("\"5,6\""), "{args}");
     s.right_click("text", "Audio 2");
     s.click("menuitem", "Assign to VCA");
@@ -1440,6 +1448,28 @@ fn the_strip_menu_groups_and_assigns_its_strips(cx: &mut TestAppContext) {
     s.right_click("text", "Audio 2");
     s.click("menuitem", "Assign to VCA");
     assert!(!s.enabled_item("VCA 1"));
+}
+
+#[gpui::test]
+fn the_strip_menu_ungroups_the_selections_group(cx: &mut TestAppContext) {
+    let f = vca_fake();
+    f.edit_mixer(|m| {
+        m.groups = vec![vizdaw_app::testing::group_row(7, "Drums", &[5, 6])];
+        for st in m.strips.iter_mut().filter(|st| st.id == 5 || st.id == 6) {
+            st.group = Some(7);
+        }
+    });
+    let mut s = setup(cx, f);
+    s.click("text", "Audio 1");
+    let at = s.element("text", "Audio 2").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    s.right_click("text", "Audio 1");
+    assert!(!s.enabled_item("Group"), "both are grouped already");
+    assert!(s.enabled_item("Ungroup"));
+    s.click("menuitem", "Ungroup");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.delete_group");
+    assert!(args.contains("7"), "{args}");
 }
 
 #[gpui::test]
@@ -2027,4 +2057,118 @@ fn a_press_and_a_scroll_in_one_frame_settle_once(cx: &mut TestAppContext) {
         s.cx.run_until_parked();
     }
     assert_eq!(s.fake.surface_mixers().len(), n + 1);
+}
+
+// ---------------------------------------------------------------------
+// Mixer channel menu slice, design point 5: the selection's group and
+// VCA commands run from keys bound in Settings › Keys.
+
+/// Binds `chord` (as Settings › Keys spells it) to command `id`.
+fn bind(s: &mut Setup, id: &str, chord: &str) {
+    s.cx.update(|_, cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            a.keys.record(id, chord, &mut prefs);
+            a.prefs = prefs;
+        });
+        vizdaw_gpui::menus::rebind(cx);
+    });
+    s.cx.run_until_parked();
+}
+
+fn status(s: &mut Setup) -> Option<String> {
+    s.model(|d| d.status().map(str::to_owned))
+}
+
+#[gpui::test]
+fn a_key_bound_to_group_groups_the_selection(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.new_group", "F9");
+    s.click("text", "Audio 1");
+    let at = s.element("text", "Audio 2").bounds.center();
+    s.click_at(at, Modifiers::shift());
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_group");
+    assert!(args.contains("\"5,6\""), "{args}");
+}
+
+#[gpui::test]
+fn a_key_bound_to_assign_to_vca_opens_the_picker_at_the_channel(cx: &mut TestAppContext) {
+    use vizdaw_app::mixer::selection::NO_VCA_HOLDS;
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.assign_vca", "F9");
+    bind(&mut s, "mixer.unassign_vca", "F10");
+    s.click("text", "Audio 1");
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    assert_eq!(s.titles(), ["VCA 1", "New VCA"]);
+    // It hangs under the selected strip's name.
+    let name = s.element("text", "Audio 1").bounds;
+    let item = s.element("menuitem", "VCA 1").bounds;
+    assert!(
+        item.origin.x >= name.origin.x - px(40.) && item.origin.x <= name.right(),
+        "{item:?} under {name:?}"
+    );
+    assert!(item.origin.y >= name.origin.y, "{item:?} under {name:?}");
+    assert!(s.mixer_calls().is_empty(), "the key alone sends nothing");
+    s.click("menuitem", "VCA 1");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.assign_vca");
+    assert!(args.contains("\"5\""), "{args}");
+    assert!(s.titles().is_empty(), "a pick closes the picker");
+    // Audio 1 is in no VCA: Remove from VCA has nothing to pick.
+    s.cx.simulate_keystrokes("f10");
+    s.cx.run_until_parked();
+    assert!(s.titles().is_empty());
+    assert_eq!(status(&mut s).as_deref(), Some(NO_VCA_HOLDS));
+    // Audio 2 is in VCA 1.
+    s.click("text", "Audio 2");
+    s.cx.simulate_keystrokes("f10");
+    s.cx.run_until_parked();
+    assert_eq!(s.titles(), ["VCA 1"]);
+    s.click("menuitem", "VCA 1");
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.unassign_vca");
+    assert!(args.contains("\"6\""), "{args}");
+}
+
+#[gpui::test]
+fn a_vca_key_with_no_mixer_shown_says_so(cx: &mut TestAppContext) {
+    use vizdaw_app::mixer::selection::NO_MIXER_SHOWN;
+    let mut s = setup(cx, vca_fake());
+    bind(&mut s, "mixer.assign_vca", "F9");
+    s.click("text", "Audio 1");
+    s.run_menu("ui.view_arrange");
+    s.cx.simulate_keystrokes("f9");
+    s.cx.run_until_parked();
+    assert_eq!(status(&mut s).as_deref(), Some(NO_MIXER_SHOWN));
+    assert!(s.mixer_calls().is_empty());
+}
+
+/// Design point 2: "Add VCA" sits after Add Bus and runs New VCA from
+/// Selection (`mixer.new_vca`): the selected strips, or none.
+#[gpui::test]
+fn add_vca_sits_after_add_bus_and_makes_a_vca(cx: &mut TestAppContext) {
+    use vizdaw_gpui::mixer_bar_menus::ADD_VCA;
+    let mut s = setup(cx, fake());
+    let x = |s: &mut Setup, label: &str| s.element("button", label).bounds.origin.x;
+    let (bus, vca, track) = (
+        x(&mut s, ADD_BUS),
+        x(&mut s, ADD_VCA),
+        x(&mut s, "Add Track"),
+    );
+    assert!(bus < vca && vca < track, "{bus:?} {vca:?} {track:?}");
+    s.click("button", ADD_VCA);
+    assert_eq!(
+        s.mixer_calls().last(),
+        Some(&("mixer.new_vca".to_owned(), "[]".to_owned())),
+        "none selected: an empty VCA"
+    );
+    s.click("text", "Audio 1");
+    s.click("button", ADD_VCA);
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_vca");
+    assert!(args.contains("\"5\""), "{args}");
 }

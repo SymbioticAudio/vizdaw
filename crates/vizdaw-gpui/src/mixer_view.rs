@@ -103,10 +103,11 @@ use crate::frame_stats;
 use crate::icons;
 use crate::input_picker;
 use crate::legend::Typed;
+use crate::menus::{MixerMenuItem, MixerOp};
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
-use crate::registry::RegistryScope;
+use crate::registry::{Does, RegistryScope};
 use crate::strip_palette::{KnobFunction, tokens};
 use crate::text_input::{TextInput, TextInputEvent};
 
@@ -205,6 +206,12 @@ pub enum StripMenu {
     /// destination menu; the key is the strip's (`midi_fx_key`), and
     /// [`DestMenu`] says which track it was opened on.
     MidiDest,
+    /// A key's VCA picker under the first selected strip's name: Assign
+    /// to VCA's (each VCA, then New VCA) or, `remove`, Remove from VCA's
+    /// (the VCAs holding the selection).
+    VcaPicker {
+        remove: bool,
+    },
 }
 
 /// The left strip's destination menu as it opened (read once): the shown
@@ -868,6 +875,19 @@ impl MixerView {
         }
     }
 
+    /// The strip name's menu (a right-click): a strip outside the
+    /// selection is selected first, so the menu acts on it alone; inside
+    /// it, the menu acts on the selection (mixer channel menu slice,
+    /// design point 1).
+    pub(crate) fn open_strip_menu(&mut self, strip: u64, cx: &mut Context<Self>) {
+        self.mixer.with(cx, |m, d| {
+            if !d.selected_strips().contains(&strip) {
+                m.select(d, strip, false);
+            }
+        });
+        self.open_menu(strip, StripMenu::Strip, cx);
+    }
+
     /// Opens a context menu (a right-click).
     pub(crate) fn open_menu(&mut self, strip: u64, which: StripMenu, cx: &mut Context<Self>) {
         self.menu = Some((strip, which));
@@ -875,6 +895,26 @@ impl MixerView {
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
+    }
+
+    /// A key's Assign to VCA (`remove` false) or Remove from VCA: the VCA
+    /// picker under the first selected strip's name. False (nothing
+    /// opened) with no selected strip here, or, for Remove, with no VCA
+    /// holding the selection.
+    pub fn open_vca_picker(&mut self, remove: bool, cx: &mut Context<Self>) -> bool {
+        let first = self
+            .mixer
+            .read(cx, |m, d| {
+                let strips = m.selected_members(d);
+                let first = *strips.first()?;
+                (!remove || !m.vcas_holding(&strips).is_empty()).then_some(first)
+            })
+            .flatten();
+        let Some(strip) = first else {
+            return false;
+        };
+        self.open_menu(strip, StripMenu::VcaPicker { remove }, cx);
+        true
     }
 
     /// The bar's open menu.
@@ -3049,8 +3089,7 @@ fn header(
                 .on_mouse_down(MouseButton::Right, {
                     let weak = weak.clone();
                     move |_, _, cx| {
-                        weak.update(cx, |v, cx| v.open_menu(id, StripMenu::Strip, cx))
-                            .ok();
+                        weak.update(cx, |v, cx| v.open_strip_menu(id, cx)).ok();
                         cx.stop_propagation();
                     }
                 })
@@ -3074,6 +3113,15 @@ fn header(
         let items = mixer_entries(view, cx, |mx, m, d| strip_entries(&weak, mx, m, d, s.id));
         name_holder =
             name_holder.children(popup(view, "mixer-strip-menu", items, scope, window, cx));
+    }
+    if let Some((strip, StripMenu::VcaPicker { remove })) = view.read(cx).menu
+        && strip == s.id
+    {
+        let items = mixer_entries(view, cx, |_, m, d| {
+            vca_entries(m, &m.selected_members(d), remove)
+        });
+        name_holder =
+            name_holder.children(popup(view, "mixer-vca-picker", items, scope, window, cx));
     }
     let tag = s
         .group
@@ -4114,6 +4162,8 @@ pub(crate) enum MenuEntry {
         swatch: Option<Rgba>,
         /// A picture before the title.
         icon: Option<AppIcon>,
+        /// The registered command its pick runs, when it runs one.
+        command: Option<&'static str>,
         pick: Pick,
     },
     Separator,
@@ -4136,8 +4186,17 @@ impl MenuEntry {
             enabled: true,
             swatch: None,
             icon: None,
+            command: None,
             pick: Box::new(pick),
         }
+    }
+
+    /// The same item, saying its pick runs registered command `id`.
+    pub(crate) fn runs(mut self, id: &'static str) -> Self {
+        if let MenuEntry::Item { command, .. } = &mut self {
+            *command = Some(id);
+        }
+        self
     }
 
     /// The same item with `icon` before its title (no effect on a
@@ -4194,9 +4253,9 @@ fn mixer_entries(
 /// `StripColourMenu`): Rename…, Make Mine (a Co-Producer strip), Set All
 /// Strips to ▸, Remove Bus (a bus),
 /// Colour ▸ (None and the eight colours), then, but on master, Group,
-/// Assign to VCA ▸ (each VCA, then New VCA) and Remove from VCA ▸, on
-/// the selection when it holds the strip, else on the strip; then MIDI
-/// Learn Maps….
+/// Ungroup, New VCA from Selection, Assign to VCA ▸ (each VCA, then New
+/// VCA) and Remove from VCA ▸, on the selection (the right-click selected
+/// the strip when it was outside it); then MIDI Learn Maps….
 fn strip_entries(
     view: &WeakEntity<MixerView>,
     mixer: &MixerRef,
@@ -4256,7 +4315,7 @@ fn strip_entries(
         .collect();
     out.push(MenuEntry::submenu("Colour", true, colours));
     if s.kind != StripKindRow::Master {
-        group_entries(mixer, m, d, strip, &mut out);
+        group_entries(m, d, &mut out);
     }
     // Swift `S/ChannelStrip.swift:401-402`: the sheet in the window that
     // holds this mixer.
@@ -4272,62 +4331,75 @@ fn strip_entries(
     out
 }
 
-/// Group, Assign to VCA ▸ and Remove from VCA ▸ of `strip`'s name menu
-/// (not master's), after a divider.
-fn group_entries(
-    mixer: &MixerRef,
-    m: &MixerModel,
-    d: &DocumentModel,
-    strip: u64,
-    out: &mut Vec<MenuEntry>,
-) {
-    let strips = m.menu_strips(d, strip);
-    out.push(MenuEntry::Separator);
-    let (mx, grouped) = (mixer.clone(), strips.clone());
-    out.push(
-        MenuEntry::item("Group", move |_, cx| {
-            mx.with(cx, |m, d| m.new_group(d, &grouped));
-        })
-        .enabled(m.can_group(&strips)),
-    );
-    let mut assign: Vec<MenuEntry> = m
+/// A selection operation's menu item: a pick dispatches
+/// [`MixerMenuItem`], which runs `op` on the selected strips.
+fn op_entry(title: impl Into<String>, op: MixerOp) -> MenuEntry {
+    MenuEntry::item(title, move |window, cx| {
+        window.dispatch_action(Box::new(MixerMenuItem { op }), cx);
+    })
+    .runs(op.command())
+}
+
+/// Assign to VCA's items for `strips` (each VCA, off when it holds them
+/// all; a divider; New VCA), or, `remove`, Remove from VCA's (each VCA
+/// holding any of them): the channel name menu's submenus and the key's
+/// VCA picker alike.
+pub(crate) fn vca_entries(m: &MixerModel, strips: &[u64], remove: bool) -> Vec<MenuEntry> {
+    if remove {
+        return m
+            .vcas_holding(strips)
+            .into_iter()
+            .map(|v| op_entry(v.name.clone(), MixerOp::Unassign { vca: v.id }))
+            .collect();
+    }
+    let mut out: Vec<MenuEntry> = m
         .vcas()
         .iter()
         .map(|v| {
-            let add = m.assignable(&strips, v);
-            let (mx, vca, enabled) = (mixer.clone(), v.id, !add.is_empty());
-            MenuEntry::item(v.name.clone(), move |_, cx| {
-                mx.with(cx, |m, d| m.assign(d, &add, vca, true));
-            })
-            .enabled(enabled)
+            let enabled = !m.assignable(strips, v).is_empty();
+            op_entry(v.name.clone(), MixerOp::Assign { vca: v.id }).enabled(enabled)
         })
         .collect();
-    if !m.vcas().is_empty() {
-        assign.push(MenuEntry::Separator);
+    if !out.is_empty() {
+        out.push(MenuEntry::Separator);
     }
-    let (mx, members) = (mixer.clone(), strips.clone());
-    assign.push(MenuEntry::item("New VCA", move |_, cx| {
-        mx.with(cx, |m, d| m.new_vca(d, &members));
-    }));
-    out.push(MenuEntry::submenu("Assign to VCA", true, assign));
-    let holding: Vec<MenuEntry> = m
-        .vcas_holding(&strips)
-        .into_iter()
-        .map(|v| {
-            let off: Vec<u64> = strips
-                .iter()
-                .copied()
-                .filter(|x| v.members.contains(x))
-                .collect();
-            let (mx, vca) = (mixer.clone(), v.id);
-            MenuEntry::item(v.name.clone(), move |_, cx| {
-                mx.with(cx, |m, d| m.assign(d, &off, vca, false));
-            })
-        })
-        .collect();
-    let any = !holding.is_empty();
-    out.push(MenuEntry::submenu("Remove from VCA", any, holding));
+    out.push(op_entry(NEW_VCA, MixerOp::NewVca));
+    out
 }
+
+/// Assign to VCA ▸'s last item.
+pub const NEW_VCA: &str = "New VCA";
+
+/// The selection's group and VCA items of a strip's name menu (not
+/// master's), after a divider: Group, Ungroup, a divider, New VCA from
+/// Selection, Assign to VCA ▸ and Remove from VCA ▸. The right-click
+/// selected the strip if it was outside the selection, so each acts on
+/// the selection, through the one implementation the keys run
+/// ([`MixerMenuItem`]).
+fn group_entries(m: &MixerModel, d: &DocumentModel, out: &mut Vec<MenuEntry>) {
+    let strips = m.selected_members(d);
+    out.push(MenuEntry::Separator);
+    out.push(op_entry(GROUP, MixerOp::Group).enabled(m.can_group(&strips)));
+    out.push(op_entry(UNGROUP, MixerOp::Ungroup).enabled(m.selection_group(d).is_some()));
+    out.push(MenuEntry::Separator);
+    out.push(op_entry(NEW_VCA_FROM_SELECTION, MixerOp::NewVca));
+    let assign = vca_entries(m, &strips, false);
+    out.push(MenuEntry::submenu(
+        ASSIGN_TO_VCA,
+        !strips.is_empty(),
+        assign,
+    ));
+    let holding = vca_entries(m, &strips, true);
+    let any = !holding.is_empty();
+    out.push(MenuEntry::submenu(REMOVE_FROM_VCA, any, holding));
+}
+
+/// The strip name menu's group and VCA items.
+pub const GROUP: &str = "Group";
+pub const UNGROUP: &str = "Ungroup";
+pub const NEW_VCA_FROM_SELECTION: &str = "New VCA from Selection";
+pub const ASSIGN_TO_VCA: &str = "Assign to VCA";
+pub const REMOVE_FROM_VCA: &str = "Remove from VCA";
 
 /// Slot `slot`'s menu (Swift `SlotView.menu`, `EqSlotView.menu`): Open
 /// (its plug-in window), Load (held), Replace… (the EQ: the effect browser
@@ -4570,6 +4642,7 @@ fn menu_rows(
                 enabled,
                 swatch,
                 icon,
+                command,
                 pick,
             } => {
                 let closing = view.downgrade();
@@ -4583,7 +4656,13 @@ fn menu_rows(
                     .children(icon.map(|i| icons::menu_icon(scope, i)))
                     .children(swatch.map(|c| div().flex_none().size(px(8.)).rounded_full().bg(c)))
                     .child(title.clone())
-                    .child(scope.control_selected("menuitem", &title, enabled, None, checked));
+                    .child(scope.control_doing(
+                        "menuitem",
+                        &title,
+                        enabled,
+                        checked,
+                        command.map(Does::Command),
+                    ));
                 if enabled {
                     el = el.on_click(move |_, window, cx| {
                         closing.update(cx, |v, cx| v.close_menu(cx)).ok();
@@ -4602,7 +4681,13 @@ fn menu_rows(
                     .child(title.clone())
                     .child(div().flex_1())
                     .child(div().text_color(rgb(t.text_secondary)).child("\u{25B8}"))
-                    .child(scope.control("menuitem", &title, enabled));
+                    .child(scope.control_doing(
+                        "menuitem",
+                        &title,
+                        enabled,
+                        false,
+                        Some(Does::Opens),
+                    ));
                 if enabled {
                     let path: Vec<usize> = prefix.iter().copied().chain([row]).collect();
                     let (a, b) = (path.clone(), path);

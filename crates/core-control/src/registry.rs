@@ -173,6 +173,8 @@ pub struct CommandSpec {
     /// Its Co-Producer class (plan 8a Ruling 5); [`Class::Refused`] unless
     /// the entry says otherwise.
     pub class: Class,
+    /// One line on what it does, for `commands.list` (empty: none given).
+    pub help: &'static str,
 }
 
 /// What a null [`ParamKind::IntOrNull`] value reaches the app as.
@@ -209,6 +211,7 @@ const fn cmd(
         dialogs: &[],
         yields: false,
         class: Class::Refused,
+        help: "",
     }
 }
 
@@ -755,6 +758,19 @@ pub const GROUP_IDS: &[&str] = &[
     "mixer.unassign_vca",
     "mixer.set_vca",
     "mixer.delete_vca",
+];
+
+/// The mixer selection's group and VCA commands (mixer channel menu
+/// slice, design point 5): Group, Ungroup, New VCA from Selection, Assign
+/// to VCA and Remove from VCA. A key, the channel name menu and the
+/// mixer bar run them on the selected strips; the channel and Co-Producer
+/// name their strips.
+pub const MIXER_SELECTION_COMMANDS: &[&str] = &[
+    "mixer.new_group",
+    "mixer.delete_group",
+    "mixer.new_vca",
+    "mixer.assign_vca",
+    "mixer.unassign_vca",
 ];
 
 /// The automation modes a VCA takes (groups-vcas-transport Ruling 6):
@@ -5796,12 +5812,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: MIXER_REMOVE_BUS_PARAMS,
         ..key_only(cmd("mixer.remove_bus", "Mixer", "Remove Bus", None, true))
     },
-    // Groups-vcas-transport: fader groups. Group and Ungroup are menu
-    // items (Ruling 12).
+    // Groups-vcas-transport: fader groups. Group and Ungroup were Mixer
+    // menu items (Ruling 12); the Mixer menu went (mixer channel menu
+    // slice): they live in the channel name menu and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_GROUP_PARAMS,
-        ..cmd("mixer.new_group", "Mixer", "Group", None, true)
+        help: "Makes a fader group. From a key or the channel menu: of the selected strips.",
+        ..key_only(cmd("mixer.new_group", "Mixer", "Group", None, true))
     },
     CommandSpec {
         class: Class::Change,
@@ -5861,13 +5879,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Remove,
         params: GROUP_ONLY_PARAMS,
-        ..cmd("mixer.delete_group", "Mixer", "Ungroup", None, true)
+        help: "Deletes a fader group; its strips keep their levels. From a key or the channel menu: the group every selected strip is in.",
+        ..key_only(cmd("mixer.delete_group", "Mixer", "Ungroup", None, true))
     },
-    // Groups-vcas-transport: VCAs. New VCA is a menu item (Ruling 12).
+    // Groups-vcas-transport: VCAs. New VCA lives in the channel name menu,
+    // the mixer bar (Add VCA) and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_VCA_PARAMS,
-        ..cmd("mixer.new_vca", "Mixer", "New VCA", None, true)
+        help: "Makes a VCA. From a key, the channel menu or Add VCA: of the selected strips (none selected: an empty VCA).",
+        ..key_only(cmd("mixer.new_vca", "Mixer", "New VCA", None, true))
     },
     CommandSpec {
         class: Class::Change,
@@ -5888,6 +5909,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: VCA_STRIPS_PARAMS,
+        help: "Assigns strips to a VCA. From a key: the selected strips, the VCA picked from a menu at the channel.",
         ..key_only(cmd(
             "mixer.assign_vca",
             "Mixer",
@@ -5899,6 +5921,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: VCA_STRIPS_PARAMS,
+        help: "Takes strips out of a VCA. From a key: the selected strips, the VCA picked from a menu at the channel.",
         ..key_only(cmd(
             "mixer.unassign_vca",
             "Mixer",
@@ -6525,10 +6548,16 @@ pub fn command_json(c: &CommandSpec) -> Value {
         .iter()
         .map(crate::bindings::Chord::text)
         .collect();
-    json!({
+    let mut out = json!({
         "id": c.id, "menu": c.menu, "title": c.title, "shortcut": c.shortcut,
         "keys": keys, "menu_item": c.menu_item, "context": c.context.name(),
         "document": c.document, "params": params, "dialogs": dialogs,
         "class": c.class.name(),
-    })
+    });
+    if !c.help.is_empty()
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("help".into(), json!(c.help));
+    }
+    out
 }

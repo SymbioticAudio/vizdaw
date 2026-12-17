@@ -31,6 +31,7 @@ const fn spec(
         dialogs: &[],
         yields: false,
         class: Class::Refused,
+        help: "",
     }
 }
 
