@@ -573,3 +573,222 @@ pub fn section_for_command(id: &str) -> Option<(&'static Page, &'static Section)
         .or_else(|| page.sections.first())?;
     Some((page, section))
 }
+
+/// Longest query used, in chars.
+pub const QUERY_MAX: usize = 200;
+/// Longest excerpt body, in chars (a cut end adds `…`).
+pub const EXCERPT_CHARS: usize = 140;
+/// Most hits one search returns.
+pub const LIMIT_MAX: usize = 50;
+
+/// One search result: a section of a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    /// Page slug.
+    pub page: &'static str,
+    /// Page title.
+    pub page_title: &'static str,
+    /// Section heading.
+    pub section: &'static str,
+    /// Section anchor (`""` for the intro).
+    pub anchor: &'static str,
+    /// Plain-text excerpt around the match.
+    pub excerpt: String,
+    /// The command to offer (Show ›), if the section has one.
+    pub command: Option<&'static str>,
+    /// The page describes a feature still being built.
+    pub upcoming: bool,
+}
+
+fn cached_order() -> &'static [&'static Page] {
+    static ORDER: OnceLock<Vec<&'static Page>> = OnceLock::new();
+    ORDER.get_or_init(reading_order)
+}
+
+/// Lowercased chars of `s`, each with the index of the char it came from.
+fn lowered(s: &[char]) -> (Vec<char>, Vec<usize>) {
+    let mut lc = Vec::with_capacity(s.len());
+    let mut at = Vec::with_capacity(s.len());
+    for (i, c) in s.iter().enumerate() {
+        for l in c.to_lowercase() {
+            lc.push(l);
+            at.push(i);
+        }
+    }
+    (lc, at)
+}
+
+/// Char index range `(start, end)` in `text` of the first case-insensitive
+/// match of `term` (already lowercased).
+fn find_in(text: &[char], term: &str) -> Option<(usize, usize)> {
+    let t: Vec<char> = term.chars().collect();
+    if t.is_empty() {
+        return None;
+    }
+    let (lc, at) = lowered(text);
+    let i = lc.windows(t.len()).position(|w| w == t.as_slice())?;
+    let first = *at.get(i)?;
+    let last = *at.get(i + t.len() - 1)?;
+    Some((first, last + 1))
+}
+
+fn collapse(text: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for w in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(w.chars());
+    }
+    out
+}
+
+/// A window of at most `EXCERPT_CHARS` chars of `text` covering
+/// `keep` (when given and it fits), cut on word boundaries, `…` at a cut end.
+fn window(text: &[char], keep: Option<(usize, usize)>) -> String {
+    let len = text.len();
+    let (ks, ke) = keep.map_or((0, 0), |(a, b)| (a.min(len), b.min(len)));
+    let is_space = |i: usize| text.get(i) == Some(&' ');
+    let mut start = if len <= EXCERPT_CHARS {
+        0
+    } else {
+        ks.saturating_sub(EXCERPT_CHARS / 4)
+    };
+    let mut end = (start + EXCERPT_CHARS).min(len);
+    if end < ke && ke - start <= EXCERPT_CHARS {
+        end = ke;
+    }
+    if start > 0 {
+        // Forward to a word start, never past the match.
+        let mut s = start;
+        while s < ks && !is_space(s - 1) {
+            s += 1;
+        }
+        if is_space(s - 1) {
+            start = s;
+        }
+    }
+    if end < len {
+        // Back to a word end, never before the match.
+        let mut e = end;
+        while e > ke.max(start + 1) && !is_space(e) {
+            e -= 1;
+        }
+        if is_space(e) {
+            end = e;
+        }
+    }
+    let body: String = text
+        .iter()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.push_str(body.trim());
+    if end < len {
+        out.push('…');
+    }
+    out
+}
+
+fn excerpt(section: &Section, page_title: &str, terms: &[String]) -> String {
+    let text = collapse(&section.text);
+    for t in terms {
+        if let Some(m) = find_in(&text, t) {
+            return window(&text, Some(m));
+        }
+    }
+    // Heading-only match: the first sentence.
+    let first_end = text
+        .windows(2)
+        .position(|w| w == ['.', ' '])
+        .map_or(text.len(), |i| i + 1);
+    let sentence: String = text.iter().take(first_end).collect();
+    let shown = |s: &str| terms.iter().any(|t| s.to_lowercase().contains(t.as_str()));
+    // The match is in a title: say which, so the excerpt shows it.
+    let lead = [section.heading.as_str(), page_title]
+        .into_iter()
+        .find(|l| shown(l));
+    let line = match lead {
+        Some(l) if !shown(&sentence) => format!("{l}: {sentence}"),
+        _ => sentence,
+    };
+    window(&collapse(&line), None)
+}
+
+/// Searches every section: all whitespace-separated terms must occur
+/// (case-insensitively) in the heading, page title, text or a command
+/// title/id. Best matches first, then reading order.
+pub fn search(query: &str, limit: usize) -> Vec<Hit> {
+    let q: String = query.trim().chars().take(QUERY_MAX).collect();
+    let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, LIMIT_MAX);
+    let mut found: Vec<(u8, Hit)> = Vec::new();
+    for p in cached_order() {
+        let title = p.meta.title.to_lowercase();
+        for s in &p.sections {
+            let heading = s.heading.to_lowercase();
+            let body = s.text.to_lowercase();
+            let cmds: Vec<(String, String)> = s
+                .commands
+                .iter()
+                .map(|id| {
+                    let t = registry::find(id).map_or(String::new(), |c| c.title.to_lowercase());
+                    (id.to_lowercase(), t)
+                })
+                .collect();
+            // An id matches only when the term looks like one (`region.split`),
+            // so `mixer` does not match every `mixer.*` reference.
+            let cmd_has = |t: &str, c: &(String, String)| {
+                c.1.contains(t) || (t.contains('.') && c.0.contains(t))
+            };
+            let ok = terms.iter().all(|t| {
+                heading.contains(t.as_str())
+                    || title.contains(t.as_str())
+                    || body.contains(t.as_str())
+                    || cmds.iter().any(|c| cmd_has(t, c))
+            });
+            if !ok {
+                continue;
+            }
+            let score = if terms
+                .iter()
+                .all(|t| heading.contains(t.as_str()) || title.contains(t.as_str()))
+            {
+                3
+            } else if terms.iter().any(|t| cmds.iter().any(|c| cmd_has(t, c))) {
+                2
+            } else {
+                1
+            };
+            let command = s
+                .commands
+                .iter()
+                .zip(&cmds)
+                .find(|(_, c)| terms.iter().any(|t| cmd_has(t, c)))
+                .map(|(id, _)| id.as_str())
+                .or_else(|| s.commands.first().map(String::as_str))
+                .and_then(|id| registry::find(id).map(|c| c.id));
+            found.push((
+                score,
+                Hit {
+                    page: p.slug,
+                    page_title: p.meta.title.as_str(),
+                    section: s.heading.as_str(),
+                    anchor: s.anchor.as_str(),
+                    excerpt: excerpt(s, p.meta.title.as_str(), &terms),
+                    command,
+                    upcoming: p.meta.status == Status::Upcoming,
+                },
+            ));
+        }
+    }
+    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    found.into_iter().map(|(_, h)| h).take(limit).collect()
+}
