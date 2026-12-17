@@ -6224,10 +6224,8 @@ pub fn validate_args(
     Ok(out)
 }
 
-/// The longest text parameter `name` of command `id` takes, in
-/// characters: [`MAX_STRING`], but a point list's own limit (plan 8e
-/// Ruling 1; [`point_list`] counts its bytes), and [`NOTE_TEXT_MAX`] for
-/// the MIDI writes' note and point lists (gap slice Task 8).
+/// Whether a Help search query is over [`crate::manual::QUERY_MAX`]
+/// characters.
 fn long_query(q: &str) -> bool {
     q.chars().count() > crate::manual::QUERY_MAX
 }
@@ -6271,6 +6269,10 @@ fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), Co
     Ok(())
 }
 
+/// The longest text parameter `name` of command `id` takes, in
+/// characters: [`MAX_STRING`], but a point list's own limit (plan 8e
+/// Ruling 1; [`point_list`] counts its bytes), and [`NOTE_TEXT_MAX`] for
+/// the MIDI writes' note and point lists (gap slice Task 8).
 fn text_limit(id: &str, name: &str) -> usize {
     if matches!(
         (id, name),

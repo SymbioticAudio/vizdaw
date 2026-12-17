@@ -149,6 +149,12 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &menus::OpenShortcuts, cx| {
         cx.defer(shortcuts_window::open_shortcuts);
     });
+    // A key bound to Print Keyboard Shortcuts\u{2026}: the button's own path.
+    cx.on_action(|_: &menus::PrintShortcuts, cx| {
+        cx.defer(|cx| {
+            let _ = shortcuts_window::print_shortcuts(cx);
+        });
+    });
     state
 }
 

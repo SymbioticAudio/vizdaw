@@ -54,6 +54,7 @@ actions!(
         OpenHelpSearch,
         OpenManual,
         OpenShortcuts,
+        PrintShortcuts,
         PlayStop,
         StopAndReturn,
     ]
@@ -479,6 +480,7 @@ const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
 const HELP_SEARCH: &str = "help.search";
 const HELP_MANUAL: &str = "help.manual";
 const HELP_SHORTCUTS: &str = "help.shortcuts";
+const HELP_PRINT_SHORTCUTS: &str = "help.print_shortcuts";
 const FILE_NEW: &str = "file.new";
 const FILE_CREATE_DEMO: &str = "file.create_demo";
 const FILE_OPEN: &str = "file.open";
@@ -531,6 +533,7 @@ pub fn action_for(id: &str) -> Box<dyn Action> {
         HELP_SEARCH => Box::new(OpenHelpSearch),
         HELP_MANUAL => Box::new(OpenManual),
         HELP_SHORTCUTS => Box::new(OpenShortcuts),
+        HELP_PRINT_SHORTCUTS => Box::new(PrintShortcuts),
         FILE_NEW => Box::new(NewDocument),
         FILE_CREATE_DEMO => Box::new(NewDemo),
         FILE_OPEN => Box::new(OpenDocument),
@@ -1191,6 +1194,9 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     fixed_keys(&mut keys, keymap, HELP_SEARCH, None, || OpenHelpSearch);
     fixed_keys(&mut keys, keymap, HELP_MANUAL, None, || OpenManual);
     fixed_keys(&mut keys, keymap, HELP_SHORTCUTS, None, || OpenShortcuts);
+    fixed_keys(&mut keys, keymap, HELP_PRINT_SHORTCUTS, None, || {
+        PrintShortcuts
+    });
     for ctx in [
         SETTINGS_WINDOW_CONTEXT,
         PLUGIN_MANAGER_CONTEXT,

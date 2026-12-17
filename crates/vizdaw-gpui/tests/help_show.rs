@@ -494,6 +494,38 @@ fn the_menu_copy_hangs_under_show_and_closes_on_a_key_or_a_click(cx: &mut TestAp
     }
 }
 
+/// With no document window the click runs inside the Manual's own update;
+/// the command is dispatched on a later turn, so it still runs.
+#[gpui::test]
+fn choosing_the_menu_copys_item_with_no_song_runs_the_command(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let r = show(&s, cx, "help.shortcuts");
+    assert_eq!(r["shown"], "menu_copy", "{r}");
+    assert!(cx.update(|cx| AppState::global(cx).read(cx).store.front().is_none()));
+    assert!(
+        cx.update(|cx| vizdaw_gpui::shortcuts_window::open_window(cx))
+            .is_none()
+    );
+    let title = core_control::registry::find("help.shortcuts")
+        .unwrap()
+        .title;
+    let item = find(&manual_elements(cx), "menuitem", title)
+        .expect("the copy's Keyboard Shortcuts")
+        .clone();
+    let h = cx.update(|cx| manual_window::open_window(cx)).unwrap();
+    let mut mcx = VisualTestContext::from_window(h.into(), cx);
+    // The Manual is the active window, as it is for a user's click.
+    mcx.update(|window, _| window.activate_window());
+    mcx.run_until_parked();
+    mcx.simulate_click(item.bounds.center(), Modifiers::none());
+    mcx.run_until_parked();
+    assert!(
+        cx.update(|cx| vizdaw_gpui::shortcuts_window::open_window(cx))
+            .is_some(),
+        "choosing the item ran Keyboard Shortcuts"
+    );
+}
+
 #[gpui::test]
 fn flash_after_the_window_closed_is_a_no_op(cx: &mut TestAppContext) {
     let (s, w) = setup_demo(cx);

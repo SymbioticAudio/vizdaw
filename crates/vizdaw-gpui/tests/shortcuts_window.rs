@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -544,6 +544,56 @@ fn print_writes_the_sheet_and_opens_it(cx: &mut TestAppContext) {
     let paths = opened.borrow().clone();
     assert_eq!(paths.len(), 2);
     assert_ne!(paths[0], paths[1]);
+}
+
+/// A key bound to Print Keyboard Shortcuts\u{2026} does what the button
+/// does: it writes the sheet and opens it.
+#[gpui::test]
+fn a_bound_print_key_writes_the_sheet_and_opens_it(cx: &mut TestAppContext) {
+    let _s = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let opened = install_opener(cx);
+    cx.update(|cx| cx.set_global(PrintDir(dir.path().to_owned())));
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, cx| {
+            let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            a.keys
+                .record("help.print_shortcuts", "\u{2303}\u{2325}P", &mut prefs);
+            a.prefs = prefs;
+            cx.notify();
+        });
+        vizdaw_gpui::menus::rebind(cx);
+    });
+    let keymap = cx.update(|cx| AppState::global(cx).read(cx).keys.keymap().clone());
+    assert!(
+        vizdaw_gpui::menus::bindings(&keymap)
+            .iter()
+            .any(|b| b.action().partial_eq(&vizdaw_gpui::menus::PrintShortcuts)),
+        "the bound key delivers the print action"
+    );
+    cx.update(|cx| cx.dispatch_action(&vizdaw_gpui::menus::PrintShortcuts));
+    cx.run_until_parked();
+    let paths = opened.borrow().clone();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0].parent().unwrap(), dir.path());
+    let html = std::fs::read_to_string(&paths[0]).unwrap();
+    assert!(
+        html.contains("\u{2303}\u{2325}P"),
+        "the bound key is printed"
+    );
+}
+
+/// The URL of a Windows path: three slashes, the drive and forward
+/// slashes, odd characters percent-encoded (same on every platform).
+#[test]
+fn file_url_has_the_windows_form() {
+    let url = shortcuts_window::file_url(Path::new(
+        "C:\\Users\\me\\AppData\\Local\\Temp\\vizdaw sheet #1.html",
+    ));
+    assert_eq!(
+        url,
+        "file:///C:/Users/me/AppData/Local/Temp/vizdaw%20sheet%20%231.html"
+    );
 }
 
 #[gpui::test]

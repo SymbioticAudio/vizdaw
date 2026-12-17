@@ -930,6 +930,13 @@ fn copy_entries(items: &[ItemSpec], lit: Option<&[usize]>) -> Vec<CascadeEntry> 
         .collect()
 }
 
+/// Dispatches `action` app-wide on a later turn: the pick runs inside the
+/// Manual's own update, and the active window (the Manual) cannot be
+/// updated again until it ends.
+fn defer_dispatch(action: Box<dyn gpui::Action>, cx: &mut App) {
+    cx.defer(move |cx| cx.dispatch_action(action.as_ref()));
+}
+
 /// Runs a menu item's `action` as the app's menu would: in the front
 /// document's window, or app-wide with none.
 fn run_menu_action(action: Box<dyn gpui::Action>, cx: &mut App) {
@@ -946,10 +953,10 @@ fn run_menu_action(action: Box<dyn gpui::Action>, cx: &mut App) {
                 window.dispatch_action(action.boxed_clone(), cx);
             });
             if ran.is_err() {
-                cx.dispatch_action(action.as_ref());
+                defer_dispatch(action, cx);
             }
         }
-        None => cx.dispatch_action(action.as_ref()),
+        None => defer_dispatch(action, cx),
     }
 }
 
