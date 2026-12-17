@@ -776,3 +776,120 @@ fn a_refused_learn_is_midi_learn_failed(cx: &mut TestAppContext) {
     assert!(!s.learning());
     assert!(s.banner().is_none());
 }
+
+// ---- Edit in Settings › (Help slice Task 11) ----
+
+/// Runs `keys.edit` as the control channel does.
+fn keys_edit(s: &mut Setup, command: &str) {
+    use core_control::protocol::{RawRequest, RequestId};
+    let raw = RawRequest {
+        id: RequestId::Num(1),
+        cmd: "command.run".into(),
+        params: serde_json::json!({"id": "keys.edit", "params": {"command": command}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let command = core_control::validate(&raw).expect("keys.edit validates");
+    let handled =
+        s.cx.update(|_, cx| vizdaw_gpui::control::handle(&command, cx));
+    assert!(
+        matches!(handled, vizdaw_gpui::control::Handled::Reply(Ok(_))),
+        "{handled:?}"
+    );
+    s.cx.run_until_parked();
+}
+
+fn selected_key(s: &mut Setup) -> Option<&'static str> {
+    let h = s.handle().unwrap();
+    h.read_with(&s.cx, |v, _| v.selected_key()).unwrap()
+}
+
+fn title_of(id: &str) -> &'static str {
+    COMMANDS.iter().find(|c| c.id == id).unwrap().title
+}
+
+#[gpui::test]
+fn keys_edit_opens_keys_with_the_row_selected(cx: &mut TestAppContext) {
+    let mut s = setup(cx);
+    keys_edit(&mut s, "track.delete");
+    let h = s.handle().unwrap();
+    assert_eq!(
+        h.read_with(&s.cx, |v, _| v.tab()).unwrap(),
+        SettingsTab::Keys
+    );
+    assert_eq!(selected_key(&mut s), Some("track.delete"));
+    let title = title_of("track.delete");
+    let row = s
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "row" && e.label == title)
+        .expect("the row is in the tree");
+    assert!(row.selected);
+    let visible = h
+        .read_with(&s.cx, |v, _| v.registry().borrow().visible_part(&row))
+        .unwrap();
+    assert!(visible.is_some(), "the row is scrolled into view");
+    // No other row is selected.
+    let n = s
+        .elements()
+        .iter()
+        .filter(|e| e.role == "row" && e.selected)
+        .count();
+    assert_eq!(n, 1);
+}
+
+#[gpui::test]
+fn keys_edit_with_settings_open_on_another_tab_switches_to_keys(cx: &mut TestAppContext) {
+    let mut s = setup(cx);
+    s.cx.update(|_, cx| open_settings(Some(SettingsTab::Appearance), cx));
+    s.cx.run_until_parked();
+    let h = s.handle().unwrap();
+    assert_eq!(
+        h.read_with(&s.cx, |v, _| v.tab()).unwrap(),
+        SettingsTab::Appearance
+    );
+    keys_edit(&mut s, "window.mixer");
+    assert_eq!(
+        h.read_with(&s.cx, |v, _| v.tab()).unwrap(),
+        SettingsTab::Keys
+    );
+    assert_eq!(selected_key(&mut s), Some("window.mixer"));
+    let title = title_of("window.mixer");
+    assert!(
+        s.elements()
+            .iter()
+            .any(|e| e.role == "row" && e.label == title && e.selected)
+    );
+}
+
+#[gpui::test]
+fn keys_edit_records_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx);
+    let before = s.app.read_with(&s.cx, |a, _| {
+        (
+            format!("{:?}", a.prefs),
+            COMMANDS
+                .iter()
+                .map(|c| (c.id, s_chords(a, c.id)))
+                .collect::<Vec<_>>(),
+        )
+    });
+    keys_edit(&mut s, "track.delete");
+    let h = s.handle().unwrap();
+    assert!(!h.read_with(&s.cx, |v, _| v.is_recording()).unwrap());
+    let after = s.app.read_with(&s.cx, |a, _| {
+        (
+            format!("{:?}", a.prefs),
+            COMMANDS
+                .iter()
+                .map(|c| (c.id, s_chords(a, c.id)))
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(before, after);
+}
+
+fn s_chords(a: &AppState, id: &str) -> Vec<String> {
+    a.keys.keymap().chords(id).iter().map(Chord::text).collect()
+}

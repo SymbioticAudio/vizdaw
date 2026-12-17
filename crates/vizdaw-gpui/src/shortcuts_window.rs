@@ -168,8 +168,9 @@ impl ShortcutsWindow {
             .child(self.search.clone())
             .child(scope.control_with("textfield", SEARCH, true, Some(&text), focused));
         let edit = button("shortcuts-edit", EDIT, "keys.edit", &mut scope).on_click(cx.listener(
-            |_, _: &ClickEvent, _, cx| {
-                cx.defer(|cx| edit_keys(None, cx));
+            |this, _: &ClickEvent, _, cx| {
+                let command = this.selected;
+                cx.defer(move |cx| edit_keys(command, cx));
             },
         ));
         let print = button("shortcuts-print", PRINT, "help.print_shortcuts", &mut scope).on_click(
@@ -444,11 +445,13 @@ pub fn open_shortcuts(cx: &mut App) {
     }
 }
 
-/// Edit in Settings › (`keys.edit`): opens Settings on Keys. Until the
-/// Keys page can select a command (Help slice Task 11), `_command` is not
-/// selected there.
-pub fn edit_keys(_command: Option<&str>, cx: &mut App) {
-    open_settings(Some(SettingsTab::Keys), cx);
+/// Edit in Settings › (`keys.edit`): opens Settings on Keys with `command`
+/// selected there, or with nothing selected when there is none.
+pub fn edit_keys(command: Option<&str>, cx: &mut App) {
+    match command {
+        Some(id) => crate::settings_window::open_settings_keys_at(id, cx),
+        None => open_settings(Some(SettingsTab::Keys), cx),
+    }
 }
 
 /// Print or Save as PDF… (`help.print_shortcuts`): not built yet (Help

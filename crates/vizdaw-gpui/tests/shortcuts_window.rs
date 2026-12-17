@@ -419,3 +419,67 @@ fn the_buttons_run_their_commands_for_now(cx: &mut TestAppContext) {
     let r = run(&s, cx, "keys.edit", json!({"command": "window.mixer"}));
     assert_eq!(r["command"], "keys.edit");
 }
+
+/// The Settings window's selected Keys command (`Some(None)`: Settings is
+/// open with nothing selected).
+fn selected_key(cx: &mut TestAppContext) -> Option<Option<&'static str>> {
+    cx.update(|cx| {
+        let h = AppState::global(cx).read(cx).settings_window?;
+        h.read(cx).ok().map(|v| v.selected_key())
+    })
+}
+
+fn id_of(nodes: &[Value], role: &str, label: &str) -> String {
+    nodes
+        .iter()
+        .find(|b| b["role"] == role && b["label"] == label)
+        .unwrap_or_else(|| panic!("no {role} {label}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[gpui::test]
+fn edit_in_settings_uses_the_selected_shortcut_row(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    run(&s, cx, "help.shortcuts", json!({}));
+    let n = number(&s, cx);
+    // Found by typing its id, then clicked.
+    ok(call(
+        &s,
+        cx,
+        "ui.key",
+        json!({"window": n, "text": "window.mixer"}),
+    ));
+    let nodes = tree(&s, cx);
+    let title = core_control::registry::find("window.mixer").unwrap().title;
+    let row = id_of(&nodes, "row", &format!("Window \u{203a} {title}"));
+    ok(call(
+        &s,
+        cx,
+        "ui.click",
+        json!({"window": n, "element": row}),
+    ));
+    ok(call(
+        &s,
+        cx,
+        "ui.click",
+        json!({"window": n, "element": id_of(&nodes, "button", EDIT)}),
+    ));
+    assert_eq!(selected_key(cx), Some(Some("window.mixer")));
+}
+
+#[gpui::test]
+fn edit_in_settings_with_no_row_selected_opens_keys_alone(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    run(&s, cx, "help.shortcuts", json!({}));
+    let n = number(&s, cx);
+    let nodes = tree(&s, cx);
+    ok(call(
+        &s,
+        cx,
+        "ui.click",
+        json!({"window": n, "element": id_of(&nodes, "button", EDIT)}),
+    ));
+    assert_eq!(selected_key(cx), Some(None));
+}
