@@ -3591,7 +3591,10 @@ fn reference_edits_and_removed_fades_are_track_parts() {
     let items = describe(&d, &flat);
     assert_eq!(
         items[0],
-        item(KICK, "0 notes → 1 note, reference to \"Verse\" flattened"),
+        item(
+            KICK,
+            "0 regions → 1 region, 0 notes → 1 note, reference to \"Verse\" flattened"
+        ),
         "{items:?}"
     );
 

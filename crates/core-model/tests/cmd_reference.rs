@@ -1,7 +1,7 @@
 use core_model::ModelError;
 use core_model::command::{
-    AudioCmd, Command, Context, DrumCmd, EventCmd, LaneCmd, MediaCmd, ReferenceCmd, RoutingCmd,
-    SequenceCmd, apply, apply_in,
+    AudioCmd, Command, Context, DrumCmd, EventCmd, LaneCmd, MediaCmd, ReferenceCmd, RegionCmd,
+    RoutingCmd, SequenceCmd, apply, apply_in,
 };
 use core_model::document::{DestKind, Destination, Document, DocumentRepr, Settings};
 use core_model::event::{EventBody, EventKind, EventSpec, Fade, LoopCount};
@@ -261,6 +261,8 @@ fn flatten_applies_length_loop_and_transpose() {
         .unwrap()
         .events
         .values()
+        // The notes; the region over them is `flatten_makes_one_region`'s.
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| (e.tick, e.body.clone()))
         .collect();
     assert_eq!(
@@ -534,8 +536,8 @@ fn from_range_equals_from_selection_over_the_same_notes() {
     .unwrap();
     assert_eq!(by_range.doc, by_selection.doc);
     assert_eq!(by_range.report.moved, by_selection.report.moved);
-    // The two notes and the MIDI region each sits in (ev7 and ev13 start
-    // the range's bar; Task 23 settles how regions travel).
+    // The two notes and the MIDI region each sits in (ev7 and ev13 fill
+    // the range's bar, so each moves whole, its id kept).
     let mut moved = by_range.report.moved.clone();
     moved.sort();
     assert_eq!(
@@ -657,7 +659,9 @@ fn flattening_a_muted_reference_inlines_muted_events() {
     assert!(before.is_empty());
     let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
     assert_eq!(played(&f, 0), before);
-    let ev = lane_events(&f, 0, 0);
+    // The notes are muted; the region over them is not.
+    let mut ev = lane_events(&f, 0, 0);
+    ev.retain(|(_, _, b)| !matches!(b, EventBody::MidiRegion { .. }));
     assert_eq!(ev.len(), 2);
     assert!(ev.iter().all(|(_, mute, _)| *mute));
 }
@@ -1029,4 +1033,210 @@ fn flatten_fits_the_fades_of_a_region_the_window_clips() {
         })
         .unwrap();
     assert_eq!(region, (24_000, 24_000, 0));
+}
+
+// ------------------------------------------- MIDI regions (regions Task 23)
+
+/// The MIDI regions on a track's active take: `(id, tick, length, name,
+/// mute)`.
+fn regions_on(d: &Document, seq: u64, lane: u64) -> Vec<(EventId, i64, i64, Option<String>, bool)> {
+    let l = d.lane(SeqId(seq), LaneId(lane)).unwrap();
+    l.active()
+        .unwrap()
+        .events
+        .values()
+        .filter_map(|e| match &e.body {
+            EventBody::MidiRegion { length, name, .. } => {
+                Some((e.id, e.tick.0, length.0, name.clone(), e.mute))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The notes on a track's active take: `(tick, pitch, owner)`.
+fn notes_on(d: &Document, seq: u64, lane: u64) -> Vec<(i64, u8, Option<EventId>)> {
+    let l = d.lane(SeqId(seq), LaneId(lane)).unwrap();
+    l.active()
+        .unwrap()
+        .events
+        .values()
+        .filter_map(|e| match e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, pitch, e.region)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`two_lane_song`] with lane 0's bar-2 region trimmed to its first two
+/// beats, so its note at beat 7 is hidden; gives the region's id.
+fn song_with_a_trimmed_region() -> (Document, EventId) {
+    let d = insert(&two_lane_song(), 0, 0, vec![note(7, 43)]);
+    let region = regions_on(&d, 0, 0)
+        .into_iter()
+        .find(|r| r.1 == 4 * Q)
+        .unwrap()
+        .0;
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::Trim {
+            region,
+            start: Tick(4 * Q),
+            length: Tick(2 * Q),
+        }),
+    )
+    .unwrap();
+    (d, region)
+}
+
+/// Make Reference from the selection with `region` selected over its
+/// window.
+fn reference_from_selected(d: &Document, region: EventId) -> core_model::command::Applied {
+    let mut sel = selection((4 * Q, 6 * Q), &[(0, 0)]);
+    sel.events.insert(region);
+    apply_in(
+        d,
+        Context {
+            selection: &sel,
+            filter: &ViewFilter::default(),
+        },
+        &rc(ReferenceCmd::FromSelection {
+            seq: SeqId(0),
+            per_lane: false,
+            round_to_bars: false,
+            loop_count: LoopCount::Count(1),
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn make_reference_from_a_selected_region_moves_its_notes_into_a_region() {
+    let (d, region) = song_with_a_trimmed_region();
+    let a = reference_from_selected(&d, region);
+    // The region moves whole: its id, its window from the new sequence's
+    // start, and both its notes, the hidden one too.
+    let name = Some("Track 1".to_owned());
+    assert_eq!(
+        regions_on(&a.doc, 3, 4),
+        vec![(region, 0, 2 * Q, name, false)]
+    );
+    assert_eq!(
+        notes_on(&a.doc, 3, 4),
+        vec![(Q, 41, Some(region)), (3 * Q, 43, Some(region))]
+    );
+    // Nothing of it is left on the source track.
+    assert!(regions_on(&a.doc, 0, 0).iter().all(|r| r.0 != region));
+    assert!(notes_on(&a.doc, 0, 0).iter().all(|n| n.2 != Some(region)));
+    assert!(validate(&a.doc).is_empty(), "{:?}", validate(&a.doc));
+}
+
+/// A long region over bars 1 to 3 of lane 0 owning its three notes, named
+/// "Long"; and lane 3's own notes.
+fn song_with_a_long_region() -> Document {
+    let d = run(
+        &base(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "B".into(),
+            index: None,
+        }),
+    )
+    .unwrap();
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            length: Tick(12 * Q),
+            name: Some("Long".into()),
+            events: vec![note(1, 40), note(5, 41), note(9, 42)],
+        }),
+    )
+    .unwrap();
+    insert(&d, 0, 3, vec![note(1, 50), note(5, 51), note(9, 52)])
+}
+
+fn reference_from_bar_two(d: &Document) -> core_model::command::Applied {
+    apply(
+        d,
+        &rc(ReferenceCmd::FromRange {
+            seq: SeqId(0),
+            lanes: vec![LaneId(0), LaneId(3)],
+            range: (Tick(4 * Q), Tick(8 * Q)),
+            per_lane: false,
+            round_to_bars: false,
+            loop_count: LoopCount::Count(1),
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn make_reference_from_range_wraps_the_moved_events() {
+    let d = song_with_a_long_region();
+    let long = regions_on(&d, 0, 0)[0].0;
+    let a = reference_from_bar_two(&d);
+    // The long region stays, with the notes outside the range.
+    assert_eq!(
+        regions_on(&a.doc, 0, 0),
+        vec![(long, 0, 12 * Q, Some("Long".into()), false)]
+    );
+    assert_eq!(
+        notes_on(&a.doc, 0, 0),
+        vec![(Q, 40, Some(long)), (9 * Q, 42, Some(long))]
+    );
+    // The moved note is in a region that mirrors its window, clipped to
+    // the range.
+    let new = regions_on(&a.doc, 3, 4);
+    let [(id, 0, len, name, false)] = &new[..] else {
+        panic!("{new:?}");
+    };
+    assert_eq!((*len, name.as_deref()), (4 * Q, Some("Long")));
+    assert_eq!(notes_on(&a.doc, 3, 4), vec![(Q, 41, Some(*id))]);
+    // Lane 3's bar-2 region moves whole, with its note.
+    let b = regions_on(&a.doc, 3, 5);
+    assert_eq!(b.len(), 1);
+    assert_eq!(notes_on(&a.doc, 3, 5), vec![(Q, 51, Some(b[0].0))]);
+    assert!(regions_on(&a.doc, 0, 3).iter().all(|r| r.1 != 4 * Q));
+    assert!(validate(&a.doc).is_empty(), "{:?}", validate(&a.doc));
+}
+
+fn flattened() -> (Document, core_model::command::Applied) {
+    let d = insert_ref(&base(), 0, 0, 4, 1).unwrap();
+    let f = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
+    (d, f)
+}
+
+#[test]
+fn flatten_makes_one_region() {
+    let (_, f) = flattened();
+    let regions = regions_on(&f.doc, 0, 0);
+    let [(id, tick, len, name, false)] = &regions[..] else {
+        panic!("{regions:?}");
+    };
+    // Over the flattened span (Verse's one bar), named after Verse.
+    assert_eq!(
+        (*tick, *len, name.as_deref()),
+        (4 * Q, 4 * Q, Some("Verse"))
+    );
+    assert_eq!(
+        notes_on(&f.doc, 0, 0),
+        vec![(4 * Q, 60, Some(*id)), (5 * Q, 62, Some(*id))]
+    );
+    assert!(f.report.created.contains(&AnyId::Event(*id)));
+    assert!(validate(&f.doc).is_empty(), "{:?}", validate(&f.doc));
+}
+
+#[test]
+fn reference_playback_is_unchanged() {
+    let (d, region) = song_with_a_trimmed_region();
+    let a = reference_from_selected(&d, region);
+    assert_eq!(played(&a.doc, 0), played(&d, 0), "selected region");
+    let d = song_with_a_long_region();
+    let a = reference_from_bar_two(&d);
+    assert_eq!(played(&a.doc, 0), played(&d, 0), "range");
+    let (d, f) = flattened();
+    assert_eq!(played(&f.doc, 0), played(&d, 0), "flatten");
 }

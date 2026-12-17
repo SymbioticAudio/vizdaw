@@ -6,16 +6,19 @@ use super::sequence::clone_sequence;
 use super::{Context, Report};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{EventBody, EventSpec, LoopCount};
+use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
-use crate::lane::{DrumLayout, Lane};
+use crate::lane::{DrumLayout, Lane, Take};
+use crate::midi_region::{ownable, owned, region_name_for, window};
 use crate::query::flatten::Walk;
+use crate::query::length::reference_span;
 use crate::query::seq_length;
 use crate::rules::{check_event_fields, check_reference};
 use crate::selection::ViewFilter;
 use crate::sequence::{SeqLength, Sequence};
 use crate::time::Tick;
 use im::Vector;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Reference edits.
 #[derive(Debug, Clone, PartialEq)]
@@ -206,12 +209,45 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
         ));
     }
     let old_len = seq_length(d, loc.seq)?;
+    let target = target_of(d, event)?;
+    let use_end = match ev.body {
+        EventBody::Reference {
+            length, loop_count, ..
+        } => ev.tick + reference_span(seq_length(d, target)?, length, loop_count),
+        _ => ev.tick,
+    };
+    let target = d.sequence(target)?.name.clone();
     d.remove_event(event)?;
     r.removed.push(AnyId::Event(event));
-    for spec in specs {
-        check_event_fields(d, &spec)?;
-        let id = d.counters_mut().alloc_event();
-        d.insert_event(loc.seq, loc.lane, Some(loc.take), spec.with_id(id))?;
+    let mut ids = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        check_event_fields(d, spec)?;
+        ids.push(d.counters_mut().alloc_event());
+    }
+    // One MIDI region over the flattened span owns what a region may own,
+    // named after the referenced sequence.
+    let owner_region = match flattened_span(ev.tick, use_end, &specs) {
+        Some((start, end)) => {
+            let body = EventBody::MidiRegion {
+                length: end - start,
+                name: region_name_for(&target),
+                loop_count: LoopCount::Count(1),
+                fill_cap: None,
+            };
+            let spec = EventSpec::new(start, body);
+            check_event_fields(d, &spec)?;
+            let id = d.counters_mut().alloc_event();
+            d.insert_event(loc.seq, loc.lane, Some(loc.take), spec.with_id(id))?;
+            r.created.push(AnyId::Event(id));
+            Some(id)
+        }
+        None => None,
+    };
+    for (spec, id) in specs.into_iter().zip(ids) {
+        let own = ownable(&spec.body);
+        let mut e = spec.with_id(id);
+        e.region = owner_region.filter(|_| own);
+        d.insert_event(loc.seq, loc.lane, Some(loc.take), e)?;
         r.created.push(AnyId::Event(id));
         ensure_drum_row(d, id, r)?;
     }
@@ -225,6 +261,23 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
     Ok(())
 }
 
+/// The span `[start, end)` of a flattened reference whose use ends at
+/// `use_end` and starts at `start`, with events `specs`: the use's span
+/// widened to every ownable event's span, at least one tick past the last
+/// one. `None` when no event is ownable.
+fn flattened_span(start: Tick, use_end: Tick, specs: &[EventSpec]) -> Option<(Tick, Tick)> {
+    let own = || specs.iter().filter(|s| ownable(&s.body));
+    let first = own().map(|s| s.tick).min()?;
+    let last = own()
+        .map(|s| match s.body {
+            EventBody::Note { duration, .. } => (s.tick + duration).max(s.tick + Tick(1)),
+            _ => s.tick + Tick(1),
+        })
+        .max()?;
+    let start = first.min(start);
+    Some((start, last.max(use_end)))
+}
+
 /// Where [`make_reference`] takes its events from: the tracks, the range
 /// and the view filter, and the parameter a bad range is named by.
 struct Source<'a> {
@@ -232,6 +285,9 @@ struct Source<'a> {
     range: (Tick, Tick),
     filter: &'a ViewFilter,
     range_name: &'static str,
+    /// Selected events: a MIDI region among them takes all it owns along,
+    /// hidden events too.
+    selected: Vec<EventId>,
 }
 
 /// [`ReferenceCmd::FromSelection`] with the selection's tracks and range.
@@ -260,6 +316,7 @@ fn from_selection(
         range,
         filter: ctx.filter,
         range_name: "selection.time_range",
+        selected: ctx.selection.events.iter().copied().collect(),
     };
     make_reference(d, seq, &src, per_lane, round_to_bars, loop_count, r)
 }
@@ -289,6 +346,7 @@ fn from_range(
         range,
         filter: &filter,
         range_name: "range",
+        selected: Vec::new(),
     };
     make_reference(d, seq, &src, per_lane, round_to_bars, loop_count, r)
 }
@@ -370,13 +428,7 @@ fn make_reference(
             });
             new_lanes.push_back(nl);
             if let Some(t) = l.active() {
-                for e in t
-                    .events
-                    .values()
-                    .filter(|e| e.tick >= a && e.tick < b && filter.allows(l.id, e.body.kind()))
-                {
-                    moves.push((e.id, nl_id));
-                }
+                moves.push((nl_id, plan_lane(l.id, t, (a, b), filter, &src.selected)));
             }
         }
         let mut s = Sequence::new(
@@ -389,12 +441,8 @@ fn make_reference(
         s.length = SeqLength::Locked(b - a);
         d.put_sequence(s);
         r.created.push(AnyId::Seq(new_seq));
-        for (id, nl) in moves {
-            let (mut ev, _) = d.remove_event(id)?;
-            ev.tick = ev.tick - a;
-            crate::midi_region::uncap(&mut ev.body);
-            d.insert_event(new_seq, nl, None, ev)?;
-            r.moved.push(AnyId::Event(id));
+        for (nl, plan) in moves {
+            move_lane(d, new_seq, nl, a, plan, r)?;
         }
         // Host the reference on a lane that is audible in the parent, so
         // the new lanes' own mute/solo decide what plays; offset it by the
@@ -415,6 +463,147 @@ fn make_reference(
             },
         );
         insert_specs(d, seq, host_id, &[spec], r)?;
+    }
+    Ok(())
+}
+
+/// What Make Reference moves from one source track's active take.
+struct LanePlan {
+    /// The events that move, regions last, in take order.
+    events: Vec<EventId>,
+    /// Each MIDI region the move touches: its source id and its window in
+    /// the new sequence's track, clipped to the range (source ticks).
+    regions: Vec<(EventId, (Tick, Tick))>,
+}
+
+/// The events of `take` (of track `lane`) that move into a reference over
+/// `range`: those that start in it and the view filter shows, plus all the
+/// events of each selected MIDI region (`selected`), hidden ones too.
+/// Every MIDI region that owns a moving event, starts in the range or is
+/// selected is listed with its window clipped to the range; a region whose
+/// window misses the range keeps its events here instead.
+fn plan_lane(
+    lane: LaneId,
+    take: &Take,
+    (a, b): (Tick, Tick),
+    filter: &ViewFilter,
+    selected: &[EventId],
+) -> LanePlan {
+    let by_id: BTreeMap<EventId, &Event> = take.events.values().map(|e| (e.id, e)).collect();
+    let is_region = |e: &Event| matches!(e.body, EventBody::MidiRegion { .. });
+    let chosen: BTreeSet<EventId> = selected
+        .iter()
+        .filter(|id| by_id.get(id).is_some_and(|e| is_region(e)))
+        .copied()
+        .collect();
+    let mut events: BTreeSet<EventId> = take
+        .events
+        .values()
+        .filter(|e| filter.allows(lane, e.body.kind()))
+        .filter(|e| {
+            (!is_region(e) && e.tick >= a && e.tick < b)
+                || e.region.is_some_and(|o| chosen.contains(&o))
+        })
+        .map(|e| e.id)
+        .collect();
+    let mut regions: BTreeSet<EventId> = chosen;
+    for e in take.events.values() {
+        let in_range = is_region(e) && e.tick >= a && e.tick < b;
+        if in_range && filter.allows(lane, e.body.kind()) {
+            regions.insert(e.id);
+        }
+        if events.contains(&e.id)
+            && let Some(o) = e
+                .region
+                .filter(|o| by_id.get(o).is_some_and(|r| is_region(r)))
+        {
+            regions.insert(o);
+        }
+    }
+    let mut clipped = Vec::new();
+    for id in regions {
+        let Some(w) = by_id.get(&id).and_then(|e| window(e)) else {
+            continue;
+        };
+        let (s, x) = (w.0.max(a), w.1.min(b));
+        if s < x {
+            clipped.push((id, (s, x)));
+        } else {
+            events.retain(|e| by_id.get(e).is_none_or(|e| e.region != Some(id)));
+        }
+    }
+    let events = take
+        .events
+        .values()
+        .filter(|e| events.contains(&e.id))
+        .map(|e| e.id)
+        .collect();
+    LanePlan {
+        events,
+        regions: clipped,
+    }
+}
+
+/// Moves one track's [`LanePlan`] into track `nl` of `new_seq`, `a` earlier.
+/// A region left owning nothing on its own track moves itself (its id
+/// kept); else a copy is made, the source keeping what stays. Either way
+/// the new region's window is the plan's clipped one and keeps the loop
+/// only when nothing was clipped. The moved events go with their region's
+/// move or copy; an owner not in the plan is dropped.
+fn move_lane(
+    d: &mut Document,
+    new_seq: SeqId,
+    nl: LaneId,
+    a: Tick,
+    plan: LanePlan,
+    r: &mut Report,
+) -> Result<()> {
+    let moving: BTreeSet<EventId> = plan.events.iter().copied().collect();
+    let mut owners: BTreeMap<EventId, EventId> = BTreeMap::new();
+    for (id, (s, x)) in plan.regions {
+        let (src, loc) = d.event(id)?;
+        let src = src.clone();
+        let take = d
+            .lane(loc.seq, loc.lane)?
+            .take(loc.take)
+            .ok_or(ModelError::UnknownId(AnyId::Take(loc.take)))?;
+        let stays = owned(take, id).iter().any(|e| !moving.contains(e));
+        let mut ev = src.clone();
+        ev.tick = s - a;
+        if let EventBody::MidiRegion {
+            length,
+            loop_count,
+            fill_cap,
+            ..
+        } = &mut ev.body
+        {
+            let whole = window(&src) == Some((s, x));
+            *length = x - s;
+            if !whole {
+                *loop_count = LoopCount::Count(1);
+            }
+            *fill_cap = None;
+        }
+        if stays {
+            ev.id = d.counters_mut().alloc_event();
+            ev.region = None;
+            check_event_fields(d, &ev.spec())?;
+            d.insert_event(new_seq, nl, None, ev.clone())?;
+            r.created.push(AnyId::Event(ev.id));
+        } else {
+            d.remove_event(id)?;
+            d.insert_event(new_seq, nl, None, ev.clone())?;
+            r.moved.push(AnyId::Event(id));
+        }
+        owners.insert(id, ev.id);
+    }
+    for id in plan.events {
+        let (mut ev, _) = d.remove_event(id)?;
+        ev.tick = ev.tick - a;
+        crate::midi_region::uncap(&mut ev.body);
+        ev.region = ev.region.and_then(|o| owners.get(&o).copied());
+        d.insert_event(new_seq, nl, None, ev)?;
+        r.moved.push(AnyId::Event(id));
     }
     Ok(())
 }
