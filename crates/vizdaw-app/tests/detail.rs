@@ -625,3 +625,159 @@ mod regions {
         );
     }
 }
+
+// MARK: A region target survives a failed read (Task 14 fix round 1)
+
+mod region_reads {
+    use std::sync::Arc;
+
+    use vizdaw_app::editor::{DetailSlot, EditorTarget};
+    use vizdaw_app::{DocSession, DocumentModel};
+    use vizdaw_ffi::VizError;
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    use vizdaw_ffi::selection::TickRange;
+
+    use super::{BAR, FakeSession, editor_fake};
+
+    const REGION: u64 = 900;
+    const TARGET: EditorTarget = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region: REGION,
+    };
+
+    /// Track 31 holds region 900 over bar 2 with a note in it and one
+    /// note outside it.
+    fn fake() -> Arc<FakeSession> {
+        let f = Arc::new(editor_fake());
+        let region = EventRow {
+            duration: BAR,
+            ..EventRow::blank(REGION, BAR, EventKindRow::MidiRegion)
+        };
+        let note = |id: u64, tick: i64, owner: Option<u64>| EventRow {
+            pitch: 60,
+            velocity: 0x8000,
+            duration: 960,
+            region: owner,
+            ..EventRow::blank(id, tick, EventKindRow::Note)
+        };
+        f.set_events(
+            3,
+            31,
+            vec![note(901, 0, None), region, note(902, BAR, Some(REGION))],
+        );
+        f
+    }
+
+    fn busy() -> VizError {
+        VizError::Busy {
+            message: "busy".into(),
+        }
+    }
+
+    fn other() -> VizError {
+        VizError::Engine {
+            message: "the read failed".into(),
+        }
+    }
+
+    fn saved() -> String {
+        format!(
+            r#"{{"detail":{{"kind":"pianoRoll","target":{}}}}}"#,
+            serde_json::to_string(&TARGET).unwrap()
+        )
+    }
+
+    fn detail_target(m: &DocumentModel) -> Option<EditorTarget> {
+        m.layout().detail.as_ref().map(|d| d.target)
+    }
+
+    /// A new snapshot version, with the next event reads failing as `e`.
+    fn next_version_failing(f: &FakeSession, m: &mut DocumentModel, e: VizError) {
+        for _ in 0..8 {
+            f.fail_next("lane_events", e.clone());
+        }
+        let mut s = DocSession::snapshot(f).unwrap();
+        s.version += 1;
+        m.apply(s);
+    }
+
+    #[test]
+    fn a_busy_read_keeps_an_open_region() {
+        let f = fake();
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        m.open_detail(TARGET, None);
+        assert_eq!(m.target_range(&TARGET), Some((BAR, 2 * BAR)));
+        next_version_failing(&f, &mut m, busy());
+        assert_eq!(detail_target(&m), Some(TARGET));
+        // The last known window stands meanwhile; ⌘A stays inside it.
+        assert_eq!(m.target_range(&TARGET), Some((BAR, 2 * BAR)));
+        assert!(m.roll_select_all_in(DetailSlot::Pane));
+        assert_eq!(m.selection().events, vec![902]);
+        assert!(!f.layout().unwrap_or_default().contains("\"lane\":{"));
+    }
+
+    #[test]
+    fn another_failed_read_keeps_an_open_region() {
+        let f = fake();
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        m.open_detail(TARGET, None);
+        assert_eq!(m.target_range(&TARGET), Some((BAR, 2 * BAR)));
+        next_version_failing(&f, &mut m, other());
+        assert_eq!(detail_target(&m), Some(TARGET));
+        assert_eq!(m.target_range(&TARGET), Some((BAR, 2 * BAR)));
+        assert_eq!(
+            m.roll_focus_range(),
+            Some(TickRange {
+                start: BAR,
+                end: 2 * BAR
+            })
+        );
+        // The roll reads no notes from a failed read: ⌘A never reaches
+        // outside the window.
+        m.roll_select_all_in(DetailSlot::Pane);
+        assert!(!m.selection().events.contains(&901));
+    }
+
+    #[test]
+    fn a_failed_read_on_open_keeps_a_saved_region() {
+        for e in [busy(), other()] {
+            let f = fake();
+            f.set_layout(Some(&saved()));
+            for _ in 0..8 {
+                f.fail_next("lane_events", e.clone());
+            }
+            let mut m = DocumentModel::new(f.clone()).unwrap();
+            assert_eq!(detail_target(&m), Some(TARGET), "{e:?}");
+            // With no window known yet, ⌘A selects nothing rather than
+            // the whole track.
+            if m.target_range(&TARGET).is_none() {
+                assert!(!m.roll_select_all_in(DetailSlot::Pane), "{e:?}");
+                assert!(m.selection().events.is_empty(), "{e:?}");
+            }
+            // A good read at the next version finds it again (the queued
+            // failures left are drained first).
+            while DocSession::lane_events(f.as_ref(), 3, 31).is_err() {}
+            let mut s = DocSession::snapshot(f.as_ref()).unwrap();
+            s.version += 1;
+            m.apply(s);
+            assert_eq!(detail_target(&m), Some(TARGET), "{e:?}");
+            assert_eq!(m.target_range(&TARGET), Some((BAR, 2 * BAR)), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_good_read_without_the_region_still_falls_back() {
+        let f = fake();
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        m.open_detail(TARGET, None);
+        f.set_events(3, 31, vec![]);
+        let mut s = DocSession::snapshot(f.as_ref()).unwrap();
+        s.version += 1;
+        m.apply(s);
+        assert_eq!(
+            detail_target(&m),
+            Some(EditorTarget::Lane { seq: 3, lane: 31 })
+        );
+    }
+}

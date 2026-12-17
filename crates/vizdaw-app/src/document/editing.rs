@@ -8,12 +8,11 @@ use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, ViewFilterRow};
-use vizdaw_ffi::events::EventKindRow;
 use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
-use super::{DocumentModel, empty_selection};
+use super::{DocumentModel, RegionWindow, empty_selection};
 use crate::alerts::error_message;
 use crate::arrangement::bar_at;
 use crate::editor::{
@@ -399,33 +398,48 @@ impl DocumentModel {
         })
     }
 
-    /// `t`'s ticks `[start, end)`: a region's current window (`None` once
-    /// it is gone), a block's start and end, `None` for a track or a
-    /// sequence.
+    /// `t`'s ticks `[start, end)`: a region's current window, a block's
+    /// start and end, `None` for a track or a sequence. While a read of
+    /// a region's track fails (or the core is busy) its window is the one
+    /// last read; `None` when it is gone or none was ever read.
     pub fn target_range(&self, t: &EditorTarget) -> Option<(i64, i64)> {
         match *t {
             EditorTarget::Block { start, end, .. } => Some((start, end)),
-            EditorTarget::Region { seq, lane, region } => self
-                .lane_events(seq, lane)
-                .iter()
-                .find(|e| e.id == region && e.kind == EventKindRow::MidiRegion)
-                .map(|e| (e.tick, e.tick.saturating_add(e.duration.max(0)))),
+            EditorTarget::Region { seq, lane, region } => {
+                match self.region_window(seq, lane, region) {
+                    RegionWindow::Found(w) => Some(w),
+                    RegionWindow::Unknown(w) => w,
+                    RegionWindow::Gone => None,
+                }
+            }
             EditorTarget::Lane { .. } | EditorTarget::Sequence { .. } => None,
         }
     }
 
-    /// `t`'s range as the editors read it (at least one tick).
+    /// `t`'s range as the editors read it (at least one tick). A region
+    /// with no window known (gone, or never read) is an empty range, so
+    /// nothing in the track counts as in scope (⌘A selects nothing,
+    /// never the whole track).
     pub(crate) fn target_ticks(&self, t: &EditorTarget) -> Option<TickRange> {
-        self.target_range(t).map(|(start, end)| TickRange {
-            start,
-            end: end.max(start.saturating_add(1)),
-        })
+        match self.target_range(t) {
+            Some((start, end)) => Some(TickRange {
+                start,
+                end: end.max(start.saturating_add(1)),
+            }),
+            None if matches!(t, EditorTarget::Region { .. }) => {
+                Some(TickRange { start: 0, end: 0 })
+            }
+            None => None,
+        }
     }
 
-    /// `t`, or its track once its region is gone.
+    /// `t`, or its track once a good read shows its region gone; a failed
+    /// or busy read keeps it.
     pub(crate) fn live_target(&self, t: EditorTarget) -> EditorTarget {
         match t {
-            EditorTarget::Region { seq, lane, .. } if self.target_range(&t).is_none() => {
+            EditorTarget::Region { seq, lane, region }
+                if self.region_window(seq, lane, region) == RegionWindow::Gone =>
+            {
                 EditorTarget::Lane { seq, lane }
             }
             _ => t,

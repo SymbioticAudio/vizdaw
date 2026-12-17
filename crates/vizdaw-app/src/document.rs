@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
 use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef, SequenceEdit};
-use vizdaw_ffi::events::{EventRow, SequenceInfo};
+use vizdaw_ffi::events::{EventKindRow, EventRow, SequenceInfo};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
 
@@ -305,6 +305,22 @@ struct Reads {
     /// Whether a sequence holds loose events, and the snapshot version
     /// it was read at.
     loose: HashMap<u64, (u64, bool)>,
+    /// The tracks whose events read failed (not Busy), by the snapshot
+    /// version: their empty rows say nothing about what they hold.
+    event_failures: HashMap<(u64, u64), u64>,
+    /// Each open region's window as last read (slice midi-regions Task
+    /// 14): the scope while a read fails.
+    region_windows: HashMap<u64, (i64, i64)>,
+}
+
+/// What a read says of a region's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegionWindow {
+    Found((i64, i64)),
+    /// A good read lacks it.
+    Gone,
+    /// The read failed or the core is busy: the window last read, if any.
+    Unknown(Option<(i64, i64)>),
 }
 
 /// Rows and the snapshot version they were read at.
@@ -884,9 +900,46 @@ impl DocumentModel {
     /// [`DocumentModel::lane_events`] with whether it is this version's.
     pub(crate) fn lane_events_read(&self, seq: u64, lane: u64) -> Read<EventRow> {
         let version = self.snapshot.version;
-        read_at(&mut lock(&self.reads).events, (seq, lane), version, || {
-            self.session.lane_events(seq, lane).map(|e| e.events)
-        })
+        let mut failed = false;
+        let mut reads = lock(&self.reads);
+        let read = read_at(&mut reads.events, (seq, lane), version, || {
+            let r = self.session.lane_events(seq, lane).map(|e| e.events);
+            failed = matches!(r, Err(ref e) if !matches!(e, VizError::Busy { .. }));
+            r
+        });
+        if failed {
+            reads.event_failures.insert((seq, lane), version);
+        }
+        read
+    }
+
+    /// The window of region `region` of track `lane` (slice midi-regions
+    /// Task 14): found, gone (a good read lacks it), or unknown while a
+    /// read fails (with the window last read, if any).
+    pub(crate) fn region_window(&self, seq: u64, lane: u64, region: u64) -> RegionWindow {
+        let read = self.lane_events_read(seq, lane);
+        let found = read
+            .rows
+            .iter()
+            .find(|e| e.id == region && e.kind == EventKindRow::MidiRegion)
+            .map(|e| (e.tick, e.tick.saturating_add(e.duration.max(0))));
+        let mut reads = lock(&self.reads);
+        // Fresh, and not this version's failure's empty rows.
+        let trusted =
+            read.fresh && reads.event_failures.get(&(seq, lane)) != Some(&self.snapshot.version);
+        match found {
+            Some(w) if trusted => {
+                reads.region_windows.insert(region, w);
+                RegionWindow::Found(w)
+            }
+            None if trusted => {
+                reads.region_windows.remove(&region);
+                RegionWindow::Gone
+            }
+            // A busy core's older rows, or none: the last window read
+            // stands, else these rows' own.
+            _ => RegionWindow::Unknown(reads.region_windows.get(&region).copied().or(found)),
+        }
     }
 
     fn reads(&self, lane: u64) -> Option<(u64, &LaneReads)> {
