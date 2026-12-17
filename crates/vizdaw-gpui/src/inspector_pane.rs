@@ -139,12 +139,9 @@ impl DocumentWindow {
         self.end_region_name(true, window, cx);
         let Some((own, placeholder)) = self
             .read_model(cx, |d| {
-                d.edited_region().filter(|r| r.row.id == event).map(|r| {
-                    (
-                        d.region_name_text(event),
-                        r.media.map_or_else(|| "Region".to_owned(), |m| m.name),
-                    )
-                })
+                d.inspected_region()
+                    .filter(|(id, _)| *id == event)
+                    .map(|(_, placeholder)| (d.region_name_text(event), placeholder))
             })
             .flatten()
         else {
@@ -223,7 +220,7 @@ impl DocumentWindow {
         let current = self
             .read_model(cx, |d| {
                 panes::shows_inspector(d)
-                    .then(|| d.edited_region().map(|r| r.row.id))
+                    .then(|| d.inspected_region().map(|(id, _)| id))
                     .flatten()
             })
             .flatten();

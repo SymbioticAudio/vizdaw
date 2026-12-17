@@ -102,6 +102,8 @@ fn the_menu_model_follows_the_swift_order() {
             Some("Copy"),
             Some("Paste"),
             Some("Select All"),
+            None,
+            Some("Split at Playhead"),
         ]
     );
     let track: Vec<Option<&str>> = m.menus[7]

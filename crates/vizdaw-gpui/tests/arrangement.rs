@@ -3675,11 +3675,15 @@ fn a_region_box_draws_its_name(cx: &mut TestAppContext) {
 fn assert_region_menu(s: &mut Setup, at: (f32, f32)) {
     s.right_click(at);
     let items = menu_items(s);
+    // Midi-regions Task 12: Rename…, Mute and Split at Playhead sit
+    // between the editors and Make Reference (the full order is
+    // `a_midi_region_menu_lists_its_entries_in_order`).
     assert_eq!(
-        items[..3],
-        ["Open in Piano Roll", "Open in List", MAKE_REFERENCE],
+        items[..2],
+        ["Open in Piano Roll", "Open in List"],
         "{items:?}"
     );
+    assert!(items.iter().any(|i| i == MAKE_REFERENCE), "{items:?}");
     assert!(!items.iter().any(|i| i == RE_POINT_TO), "{items:?}");
     assert_eq!(items.last().map(String::as_str), Some("Delete"));
 }

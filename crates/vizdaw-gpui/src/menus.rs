@@ -798,6 +798,8 @@ pub fn menu_model_in(
                     slice1(EDIT_COPY, "Copy", Some("c"), keymap),
                     slice1(EDIT_PASTE, "Paste", Some("v"), keymap),
                     slice1(EDIT_SELECT_ALL, "Select All", Some("a"), keymap),
+                    ItemSpec::Separator,
+                    cmd("edit.split_at_playhead"),
                 ],
             ),
             menu(

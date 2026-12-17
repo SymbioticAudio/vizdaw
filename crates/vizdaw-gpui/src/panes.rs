@@ -431,13 +431,9 @@ fn inspector_of(d: &DocumentModel) -> (Vec<InspectorRow>, Option<(u64, String, S
         None => (&[][..], &[][..]),
     };
     let rows = d.inspector_rows(dests, strips);
-    let region = d.edited_region().map(|r| {
-        (
-            r.row.id,
-            d.region_name_text(r.row.id),
-            r.media.map_or_else(|| "Region".to_owned(), |m| m.name),
-        )
-    });
+    let region = d
+        .inspected_region()
+        .map(|(id, placeholder)| (id, d.region_name_text(id), placeholder));
     (rows, region)
 }
 

@@ -38,6 +38,39 @@ pub const REMOVE_CROSSFADE: &str = "region.remove_crossfade";
 pub const OPEN_EXTERNAL: &str = "region.open_external";
 pub const RELOAD_EXTERNAL: &str = "region.reload_external";
 
+/// Edit > Split at Playhead (slice midi-regions Task 12): not a Region
+/// menu entry, so it is not in [`REGION_COMMANDS`]; `commands` routes it.
+pub const SPLIT_AT_PLAYHEAD_ID: &str = "edit.split_at_playhead";
+
+// The region block menu's titles (spec: Open in Piano Roll / List / Drum
+// Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference,
+// Takes ▸, Delete). The other entries keep the arrangement's constants.
+pub const OPEN_IN_DRUM_EDITOR: &str = "Open in Drum Editor";
+pub const RENAME: &str = "Rename\u{2026}";
+pub const MUTE: &str = "Mute";
+pub const UNMUTE: &str = "Unmute";
+pub const SPLIT_AT_PLAYHEAD: &str = "Split at Playhead";
+
+/// Split at Playhead for the channel and the menu: the model's split, its
+/// refusal in plain words (the status line says them too).
+pub fn run_split_at_playhead(
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(SPLIT_AT_PLAYHEAD_ID, args)?;
+    if d.gesture_open() {
+        return Err(crate::commands::unavailable(GESTURE_OPEN));
+    }
+    if d.split_at_playhead() {
+        return Ok(ran(d));
+    }
+    let message = d
+        .status()
+        .unwrap_or(core_model::command::region::NOTHING_TO_SPLIT)
+        .to_owned();
+    Err(crate::commands::failed(message))
+}
+
 /// The Region menu's commands, in menu order (`M/RegionCommands.swift:31-33`,
 /// `S/AppCommands.swift:276-310`).
 pub const REGION_COMMANDS: &[&str] = &[

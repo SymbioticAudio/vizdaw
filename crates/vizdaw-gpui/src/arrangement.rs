@@ -64,6 +64,7 @@ use vizdaw_app::editor::{
 };
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
+use vizdaw_app::region_commands::{MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE};
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -398,6 +399,8 @@ struct BlockMenu {
     open: Vec<usize>,
     /// A reference's Re-point To targets: (sequence, name).
     targets: Vec<(u64, String)>,
+    /// The block's track is a drum track (Open in Drum Editor).
+    drum: bool,
 }
 
 /// A right click in the ruler: where it opened, the shown sequence then,
@@ -1106,7 +1109,24 @@ fn block_menu(
     let mut items = vec![];
     // Events blocks and region boxes (MIDI and audio) get the detail
     // editors; only a reference gets the reference items.
-    if menu.block.kind != BlockKind::Reference {
+    if matches!(
+        menu.block.kind,
+        BlockKind::MidiRegion | BlockKind::AudioRegion
+    ) {
+        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Split at
+        // Playhead, Make Reference (Loop and Join come with their tasks),
+        // then Takes and Delete below.
+        items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
+        if menu.drum {
+            items.push(choose(OPEN_IN_DRUM_EDITOR));
+        }
+        items.extend([
+            choose(RENAME),
+            choose(if menu.block.muted { UNMUTE } else { MUTE }),
+            choose(SPLIT_AT_PLAYHEAD),
+            choose(MAKE_REFERENCE),
+        ]);
+    } else if menu.block.kind != BlockKind::Reference {
         items.extend([
             choose(OPEN_IN_PIANO_ROLL),
             choose(OPEN_IN_LIST),
@@ -3791,15 +3811,17 @@ impl DocumentWindow {
                     .into_iter()
                     .map(|q| (q.id, q.name))
                     .collect();
-            Some((block, targets))
+            let drum = d.lanes().iter().any(|l| l.id == lane && l.is_drum);
+            Some((block, targets, drum))
         });
-        if let Some(Some((block, targets))) = block {
+        if let Some(Some((block, targets, drum))) = block {
             self.arrangement.block_menu = Some(BlockMenu {
                 lane,
                 block,
                 at: e.position,
                 open: vec![],
                 targets,
+                drum,
             });
         }
         cx.notify();
@@ -3847,7 +3869,24 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
+        if title == RENAME {
+            if let Some(region) = menu.block.region {
+                let name = menu.block.name.clone().unwrap_or_default();
+                crate::sheets::rename_region::show(self, region, &name, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         self.with_model(cx, |d| match title {
+            OPEN_IN_DRUM_EDITOR => {
+                open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::DrumGrid)
+            }
+            MUTE | UNMUTE => {
+                d.toggle_region_mute(&menu.block);
+            }
+            SPLIT_AT_PLAYHEAD => {
+                d.split_at_playhead();
+            }
             OPEN_IN_PIANO_ROLL => {
                 open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::PianoRoll)
             }

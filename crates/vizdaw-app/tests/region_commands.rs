@@ -1069,3 +1069,151 @@ fn normalize_of_named_regions_ignores_the_selection() {
     }
     assert_eq!(f.normalizations().len(), 1);
 }
+
+// MARK: Split at Playhead (slice midi-regions Task 12)
+
+mod split_at_playhead {
+    use super::*;
+    use vizdaw_app::testing::editor_fake;
+    use vizdaw_ffi::edit::RegionEdit;
+
+    const Q: i64 = 15_360;
+    const BAR: i64 = 4 * Q;
+    const ID: &str = "edit.split_at_playhead";
+
+    fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+        EventRow {
+            duration: length,
+            ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+        }
+    }
+
+    /// Chords (31) holds MIDI regions 5 (bar 1) and 6 (bar 3); Groove (30)
+    /// holds audio region 7 over bar 1. The playhead is at `tick`.
+    fn song(tick: i64) -> (Arc<FakeSession>, DocumentModel) {
+        let f = Arc::new(editor_fake());
+        f.set_blocks(3, 30, vec![]);
+        let mut audio = EventRow::blank(7, 0, EventKindRow::AudioRegion);
+        audio.duration = BAR;
+        audio.media = Some(5);
+        audio.frames = 96_000;
+        f.set_events(3, 30, vec![audio]);
+        f.set_events(
+            3,
+            31,
+            vec![midi_region(5, 0, BAR), midi_region(6, 2 * BAR, BAR)],
+        );
+        f.set_transport(|t| {
+            t.seq = Some(3);
+            t.tick = tick;
+        });
+        let m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        (f, m)
+    }
+
+    fn split(regions: Vec<u64>, at: i64) -> EditCommand {
+        EditCommand::Region {
+            edit: RegionEdit::Split { regions, at },
+        }
+    }
+
+    fn pick(m: &mut DocumentModel, lane: u64, region: u64, adding: bool) {
+        let block = m
+            .blocks(lane)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap();
+        m.select_block(lane, &block, adding);
+    }
+
+    #[test]
+    fn split_at_playhead_splits_selected_regions() {
+        // Playhead in bar 3's region 6; region 5 is not under it.
+        let (f, mut m) = song(2 * BAR + Q);
+        pick(&mut m, 31, 6, false);
+        pick(&mut m, 30, 7, true);
+        f.clear_calls();
+        assert!(m.split_at_playhead());
+        // Only region 6 is under the playhead; one edit, one undo step.
+        assert_eq!(f.edits(), [split(vec![6], 2 * BAR + Q)]);
+        // Two selected regions both under it split together.
+        let (f, mut m) = song(Q);
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 30, 7, true);
+        f.clear_calls();
+        assert!(m.split_at_playhead());
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Split { regions, at },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        assert_eq!((regions, *at), (vec![5, 7], Q));
+    }
+
+    #[test]
+    fn split_at_playhead_with_no_selection_splits_every_region_under_it() {
+        let (f, mut m) = song(Q);
+        assert!(m.selection().events.is_empty());
+        assert!(m.split_at_playhead());
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Split { regions, at },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        assert_eq!((regions, *at), (vec![5, 7], Q), "region 6 is not under it");
+    }
+
+    #[test]
+    fn split_at_playhead_with_nothing_under_it_says_nothing_to_split() {
+        // Between the regions, on an edge, and with a selection none of
+        // whose regions is under the playhead.
+        for tick in [BAR + Q, 0, BAR] {
+            let (f, mut m) = song(tick);
+            assert!(!m.split_at_playhead(), "{tick}");
+            assert_eq!(m.status(), Some("Nothing to split here"), "{tick}");
+            assert!(f.edits().is_empty(), "{tick}");
+        }
+        let (f, mut m) = song(Q);
+        pick(&mut m, 31, 6, false);
+        f.clear_calls();
+        assert!(!m.split_at_playhead());
+        assert_eq!(m.status(), Some("Nothing to split here"));
+        assert!(f.edits().is_empty());
+        // The core's refusal shows in plain words.
+        let (f, mut m) = song(Q);
+        f.set_edit_error(Some(VizError::Model {
+            message: "invalid: too many pieces".into(),
+        }));
+        assert!(!m.split_at_playhead());
+        assert_eq!(m.status(), Some("too many pieces"));
+    }
+
+    #[test]
+    fn the_command_runs_from_the_menu_and_the_channel() {
+        assert!(commands::DOCUMENT_COMMANDS.contains(&ID));
+        let (f, mut m) = song(Q);
+        assert!(commands::enabled(ID, &m));
+        commands::perform_from_menu(ID, &mut m).unwrap();
+        assert_eq!(f.edits().len(), 1);
+        let (f, mut m) = song(Q);
+        commands::run(ID, &[], &mut m).unwrap();
+        assert_eq!(f.edits().len(), 1);
+        let (_, mut m) = song(BAR + Q);
+        let e = commands::run(ID, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Nothing to split here");
+        let e = commands::perform_from_menu(ID, &mut m).unwrap_err();
+        assert_eq!(e.message, "Nothing to split here");
+    }
+}

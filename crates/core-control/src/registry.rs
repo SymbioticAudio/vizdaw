@@ -3995,6 +3995,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         ..cmd("edit.redo", "Edit", "Redo", Some("⇧⌘Z"), true)
     },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "edit.split_at_playhead",
+            "Edit",
+            "Split at Playhead",
+            None,
+            true,
+        )
+    },
     cmd("window.mixer", "Window", "Mixer", Some("⌥⌘M"), true),
     cmd(
         "window.plugin_manager",

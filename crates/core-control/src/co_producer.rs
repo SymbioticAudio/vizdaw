@@ -309,6 +309,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "surface.learn",
         "waits for a hardware message; nothing to preview",
     ),
+    (
+        "edit.split_at_playhead",
+        "acts on the playhead and the selection; Co-Producer names the regions and the tick with region.split",
+    ),
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].

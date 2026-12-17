@@ -493,10 +493,15 @@ impl DocumentModel {
             }
             _ => return self.nothing_to_split(),
         };
+        self.region_edit(edit)
+    }
+
+    /// One region edit, one undo step. The core's refusals read
+    /// "invalid: …": the status shows the words. Whether it applied.
+    fn region_edit(&mut self, edit: RegionEdit) -> bool {
         if self.edit(EditCommand::Region { edit }) {
             return true;
         }
-        // The core's refusals read "invalid: …": the status shows the words.
         if let Some(plain) = self
             .status()
             .and_then(|s| s.strip_prefix(INVALID))
@@ -505,6 +510,71 @@ impl DocumentModel {
             self.say(plain);
         }
         false
+    }
+
+    /// Edit > Split at Playhead (slice midi-regions Task 12): the selected
+    /// regions (MIDI and audio) that the playhead is strictly inside, or
+    /// with none selected every region under it on the shown tracks. The
+    /// playhead is the transport's tick when it stands on the shown
+    /// sequence (else bar 1). Nothing under it says "Nothing to split
+    /// here". One undo step. Whether it applied.
+    pub fn split_at_playhead(&mut self) -> bool {
+        let Some(seq) = self.selected_seq() else {
+            return self.nothing_to_split();
+        };
+        let _ = self.poll_transport();
+        let t = self.last_transport();
+        let at = if t.seq == Some(seq) { t.tick } else { 0 };
+        let regions: Vec<BlockRow> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| self.blocks(l.id).to_vec())
+            .filter(|b| matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion))
+            .collect();
+        let chosen = |b: &BlockRow| b.region.is_some_and(|r| self.selection.events.contains(&r));
+        let any_selected = regions.iter().any(chosen);
+        let hit: Vec<u64> = regions
+            .iter()
+            .filter(|b| !any_selected || chosen(b))
+            .filter(|b| b.start < at && at < b.end)
+            .filter_map(|b| b.region)
+            .collect();
+        if hit.is_empty() {
+            return self.nothing_to_split();
+        }
+        self.region_edit(RegionEdit::Split { regions: hit, at })
+    }
+
+    /// Region menu > Mute or Unmute for region block `block`: its region
+    /// event's mute flips, with every other selected region's when the
+    /// block is one of them (all take the block's new state). One undo
+    /// step. Whether it applied.
+    pub fn toggle_region_mute(&mut self, block: &BlockRow) -> bool {
+        let mut events = block.events.clone();
+        if let Some(region) = block.region.filter(|r| self.selection.events.contains(r)) {
+            events = self
+                .selected_region_blocks(region)
+                .iter()
+                .flat_map(|b| b.events.clone())
+                .collect();
+        }
+        self.edit(EditCommand::Event {
+            edit: EventEdit::SetMute {
+                events,
+                mute: !block.muted,
+            },
+        })
+    }
+
+    /// Region menu > Rename… and the Inspector for a MIDI region: the
+    /// region's name (blank clears it) through `RegionEdit::SetName`. One
+    /// undo step. Whether it applied.
+    pub fn rename_region_block(&mut self, region: u64, name: &str) -> bool {
+        let name = name.trim();
+        self.region_edit(RegionEdit::SetName {
+            region,
+            name: (!name.is_empty()).then(|| name.to_owned()),
+        })
     }
 
     fn nothing_to_split(&mut self) -> bool {
