@@ -496,6 +496,27 @@ impl DocumentModel {
         self.region_edit(edit)
     }
 
+    /// An empty MIDI region `[tick, tick + length)` on track `lane`, named
+    /// `name`: one undo step. The core's refusal is the status line's, in
+    /// plain words. Whether it applied.
+    pub(crate) fn insert_empty_region(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        tick: i64,
+        length: i64,
+        name: &str,
+    ) -> bool {
+        self.region_edit(RegionEdit::Insert {
+            seq,
+            lane,
+            tick,
+            length,
+            name: Some(name.to_owned()).filter(|n| !n.is_empty()),
+            events: vec![],
+        })
+    }
+
     /// One region edit, one undo step. The core's refusals read
     /// "invalid: …": the status shows the words. Whether it applied.
     fn region_edit(&mut self, edit: RegionEdit) -> bool {

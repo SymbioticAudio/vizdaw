@@ -645,7 +645,18 @@ impl DocumentModel {
             .sequence_info(seq)
             .map(|i| i.meter.clone())
             .unwrap_or_default();
-        let start = bar_at(tick.max(0), &meter).start;
+        let bar = bar_at(tick.max(0), &meter);
+        let start = bar.start;
+        // Empty space gets a one-bar region named after the track, as one
+        // undo step; a click on a region only opens the roll. A refusal is
+        // said in plain words and the click is spent.
+        let covered = self
+            .blocks(lane)
+            .iter()
+            .any(|b| b.start <= tick.max(0) && tick.max(0) < b.end);
+        if !covered && !self.insert_empty_region(seq, lane, start, bar.length, &row.name) {
+            return true;
+        }
         self.set_tool(Tool::Pencil);
         self.set_selection(SelectionRow {
             time_range: None,

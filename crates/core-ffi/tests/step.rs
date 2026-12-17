@@ -453,3 +453,50 @@ fn a_tie_records_only_the_notes_it_lengthened() {
     assert_eq!(st.history[2].kind, StepKindRow::Rest, "nothing tied");
     assert_eq!(st.tick, 3 * Q);
 }
+
+/// Step entry draws like the editors: a chord in empty space gets a bar
+/// region, a second chord in the same bar joins it, one undo step each.
+#[test]
+fn step_entry_follows_the_drawing_rule() {
+    let (s, song, lane) = song();
+    let regions = |s: &Session| -> Vec<(i64, i64, u64)> {
+        s.lane_events(song, lane)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::MidiRegion)
+            .map(|e| (e.tick, e.duration, e.id))
+            .collect()
+    };
+    let mut st = step_state_new(2 * BAR + Q);
+    for pitch in [60, 64] {
+        assert!(!step(
+            &s,
+            song,
+            lane,
+            &mut st,
+            StepInputRow::NoteOn { note: note(pitch) }
+        ));
+        assert!(step(
+            &s,
+            song,
+            lane,
+            &mut st,
+            StepInputRow::NoteOff { pitch }
+        ));
+    }
+    let r = regions(&s);
+    assert_eq!(r.len(), 1, "one region for both steps");
+    assert_eq!((r[0].0, r[0].1), (2 * BAR, BAR));
+    let rows = s.lane_events(song, lane).unwrap().events;
+    for n in rows.iter().filter(|e| e.kind == EventKindRow::Note) {
+        assert_eq!(n.region, Some(r[0].2));
+    }
+    assert_eq!(notes(&s, song, lane).len(), 2);
+    s.undo().unwrap();
+    assert_eq!(notes(&s, song, lane).len(), 1);
+    assert_eq!(regions(&s).len(), 1, "the first step's region stays");
+    s.undo().unwrap();
+    assert!(regions(&s).is_empty());
+    assert!(notes(&s, song, lane).is_empty());
+}

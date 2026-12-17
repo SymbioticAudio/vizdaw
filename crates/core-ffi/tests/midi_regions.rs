@@ -862,3 +862,99 @@ fn inserting_the_carried_rows_would_drop_the_regions_notes() {
     let (notes, _, regions) = summary(&s, seq, other);
     assert!(regions >= 1 && notes.is_empty(), "{notes:?}");
 }
+
+// MARK: Drawing makes regions (slice midi-regions Task 13). The editors
+// insert through `EventEdit::Insert`; these pin the drawing rule end to
+// end through a real session.
+
+/// An empty song with one MIDI track: (session, seq, lane).
+fn drawing_song() -> (std::sync::Arc<Session>, u64, u64) {
+    let s = Session::new_empty().unwrap();
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    s.new_track(seq, vizdaw_ffi::tracks::TrackKindRow::Midi, None)
+        .unwrap();
+    let lane = s.lanes(seq).unwrap()[0].id;
+    (s, seq, lane)
+}
+
+fn draw(s: &Session, seq: u64, lane: u64, tick: i64) -> Result<(), VizError> {
+    let n = EventRow {
+        pitch: 60,
+        velocity: 0x8000,
+        duration: Q,
+        ..EventRow::blank(0, tick, EventKindRow::Note)
+    };
+    s.edit(
+        EditCommand::Event {
+            edit: EventEdit::Insert {
+                seq,
+                lane,
+                events: vec![n],
+            },
+        },
+        None,
+    )
+    .map(|_| ())
+}
+
+fn regions_of(s: &Session, seq: u64, lane: u64) -> Vec<(i64, i64, u64)> {
+    s.lane_events(seq, lane)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion)
+        .map(|e| (e.tick, e.duration, e.id))
+        .collect()
+}
+
+#[test]
+fn a_note_drawn_in_the_piano_roll_lands_in_the_region_under_it() {
+    let (s, seq, lane) = drawing_song();
+    s.edit(
+        EditCommand::Region {
+            edit: RegionEdit::Insert {
+                seq,
+                lane,
+                tick: BAR,
+                length: 2 * BAR,
+                name: None,
+                events: vec![],
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let region = regions_of(&s, seq, lane)[0].2;
+    draw(&s, seq, lane, BAR + Q).unwrap();
+    let rows = s.lane_events(seq, lane).unwrap().events;
+    let note = rows.iter().find(|e| e.kind == EventKindRow::Note).unwrap();
+    assert_eq!(note.region, Some(region));
+    assert_eq!(regions_of(&s, seq, lane).len(), 1, "no second region");
+    s.undo().unwrap();
+    assert!(
+        s.lane_events(seq, lane)
+            .unwrap()
+            .events
+            .iter()
+            .all(|e| e.kind != EventKindRow::Note)
+    );
+}
+
+#[test]
+fn a_note_drawn_in_empty_space_gets_a_bar_region() {
+    let (s, seq, lane) = drawing_song();
+    draw(&s, seq, lane, 2 * BAR + Q).unwrap();
+    let regions = regions_of(&s, seq, lane);
+    assert_eq!(regions.len(), 1);
+    assert_eq!((regions[0].0, regions[0].1), (2 * BAR, BAR));
+    let rows = s.lane_events(seq, lane).unwrap().events;
+    let note = rows.iter().find(|e| e.kind == EventKindRow::Note).unwrap();
+    assert_eq!(note.region, Some(regions[0].2));
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some("Insert Events"),
+        "one undo step"
+    );
+    s.undo().unwrap();
+    assert!(regions_of(&s, seq, lane).is_empty(), "the region goes too");
+}
