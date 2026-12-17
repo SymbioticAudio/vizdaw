@@ -28,13 +28,14 @@ use core_media::export::display_name;
 use core_media::import::{Imported, MediaImporter, SourceInfo};
 use core_media::wav::WavReader;
 use core_model::command::lane::LaneCmd;
-use core_model::command::{AudioCmd, Command, EventCmd, MediaCmd, SequenceCmd};
+use core_model::command::{AudioCmd, Command, EventCmd, MediaCmd, RegionCmd, SequenceCmd};
 use core_model::document::{Document, MediaOrigin};
 use core_model::event::{EventBody, EventSpec, Fade};
 use core_model::history::History;
 use core_model::ids::{AnyId, LaneId, SeqId};
 use core_model::lane::valid_name;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
+use core_model::midi_region::{ownable, wrap_groups};
 use core_model::rules::MAX_TICKS;
 use core_model::tempo::{Bpm, TempoMap};
 use core_model::time::Tick;
@@ -1109,6 +1110,44 @@ fn add_region(
     Ok(())
 }
 
+/// A stem's MIDI on `lane`: the ownable events go in as one region per
+/// silence group (as a MIDI file import does), each named after the stem
+/// `stem`; the others as they are.
+fn add_midi(
+    h: &mut History,
+    seq: SeqId,
+    notes: &mut Vec<String>,
+    lane: LaneId,
+    stem: &str,
+    events: Vec<EventSpec>,
+) -> Result<(), VizError> {
+    let (own, rest): (Vec<EventSpec>, Vec<EventSpec>) =
+        events.into_iter().partition(|e| ownable(&e.body));
+    if !rest.is_empty() {
+        let insert = EventCmd::Insert {
+            seq,
+            lane,
+            events: rest,
+        };
+        step(h, notes, Command::Event(insert))?;
+    }
+    for (region, events) in wrap_groups(stem, &own) {
+        let EventBody::MidiRegion { length, name, .. } = region.body else {
+            continue;
+        };
+        let insert = RegionCmd::Insert {
+            seq,
+            lane,
+            tick: region.tick,
+            length,
+            name,
+            events,
+        };
+        step(h, notes, Command::Region(insert))?;
+    }
+    Ok(())
+}
+
 /// Makes the project in `seq`, inside the caller's open transaction. Each
 /// stem's audio gets a track with an output of its own, as a new audio track
 /// does, and one region of the whole file; its MIDI gets a track below, muted
@@ -1144,10 +1183,7 @@ pub(crate) fn apply(
         if let Some(events) = t.midi {
             let name = format!("{} MIDI", t.name);
             let lane = add_lane(h, seq, &mut notes, name, true)?;
-            if !events.is_empty() {
-                let insert = EventCmd::Insert { seq, lane, events };
-                step(h, &mut notes, Command::Event(insert))?;
-            }
+            add_midi(h, seq, &mut notes, lane, &t.name, events)?;
         }
     }
     cover_last_event(h, seq, report)?;
