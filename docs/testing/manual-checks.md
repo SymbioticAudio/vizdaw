@@ -97,6 +97,17 @@ its slice.
 | M72 | A Co-Producer mixer strip and a VCA strip: look at the type line of each | Both show the full "✦ Co-Producer" pill on the type line; long type text is cut with "…" | open |
 | M73 | A selected Co-Producer track header, in classic-light and then studio-dark | It still reads as selected in both themes | open |
 | M74 | The ignored end-to-end test `co_producer_import_midi_forms`: run it by hand with the app open (`cargo test -p vizctl --test e2e co_producer_import_midi_forms -- --ignored`) | The test passes | open |
+| M81 | Open a song saved before 27.2 with MIDI on several tracks and play it | Notes show as named region boxes split at 4-beat gaps. It plays exactly as before. | open |
+| M82 | Arrow-drag a MIDI region along its track, then ⌥-drag it, then drag it onto another MIDI track | It moves, copies, and moves tracks with its notes. Automation stays. Each is one Undo. | open |
+| M83 | Drag a MIDI region onto an audio track | It refuses, and the status line says why. | open |
+| M84 | Trim a MIDI region's left and right edges, then drag them back out | Trimmed notes go silent and come back. The cursor shows trim over the 6 px edges. Audio regions trim the same, and their fade corners still work. | open |
+| M85 | Split tool: click inside a MIDI region, an audio region, and ⌥-click a 4-bar MIDI region one bar in | Each splits at the line shown (snapped with Snap on). ⌥-click makes 4 one-bar regions. A note crossing the cut is shortened. | open |
+| M86 | Edit ▸ Split at Playhead with nothing selected, then Edit ▸ Join on two selected MIDI regions with two trimmed notes between | It splits everything under the playhead. Join makes one region, and the status line says "Join brought back 2 hidden notes". | open |
+| M87 | Region menu: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
+| M88 | Pencil on empty space of a MIDI track, draw notes, and double-click another region | A one-bar region appears and its piano roll opens. Notes drawn outside any region get a bar region. Double-click opens that region only. | open |
+| M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
+| M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
+| M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
 
 ## Linux (your desktop)
 
@@ -173,6 +184,8 @@ its slice.
 | L70 | Old and shared files (Linux, XWayland): open a version-13 song that has tempo ramps (a ramp on, and one off) and play it; save it and reopen it. Export a song with curved lanes and a curved tempo to DAWproject and play the file in another program | The version-13 song plays exactly as it did before: a ramp on is Straight, a ramp off is Hold. The saved song reopens the same. The export plays the same curves elsewhere (any difference beyond what that program supports is a bug to log) | open |
 | L71 | Co-Producer and curves (Linux, XWayland), with Co-Producer on: ask it to change a curve shape (the approval is shown, say yes, then no), to insert a curved tempo change, to show and hide the tempo lane, and to open a track's lanes | Co-Producer changes a curve shape only after the approval sheet (a no leaves it); it inserts a curved tempo change as a named undo step; the tempo lane and a track's lanes show and hide with no approval | open |
 | L72 | As M66–M74 (Linux, XWayland; Ctrl for ⌘ where it differs) | As written there | open |
+| L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
+| L75 | As M89–M91 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 
@@ -229,3 +242,5 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W45 | Old and shared files (Windows): open a version-13 song that has tempo ramps (a ramp on, and one off) and play it; save it and reopen it. Export a song with curved lanes and a curved tempo to DAWproject and play the file in another program | The version-13 song plays exactly as it did before: a ramp on is Straight, a ramp off is Hold. The saved song reopens the same. The export plays the same curves elsewhere (any difference beyond what that program supports is a bug to log) | open |
 | W46 | Co-Producer and curves (Windows), with Co-Producer on: ask it to change a curve shape (the approval is shown, say yes, then no), to insert a curved tempo change, to show and hide the tempo lane, and to open a track's lanes | Co-Producer changes a curve shape only after the approval sheet (a no leaves it); it inserts a curved tempo change as a named undo step; the tempo lane and a track's lanes show and hide with no approval | open |
 | W47 | As M66–M74 (Windows; Ctrl for ⌘ where it differs) | As written there | open |
+| W49 | As M81–M88 | Windows (Ctrl for ⌘). | open |
+| W50 | As M89–M91 | Windows. | open |
