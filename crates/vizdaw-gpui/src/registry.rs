@@ -221,6 +221,15 @@ impl Registry {
         &self.elements
     }
 
+    /// The first control drawn that runs `id` (its `does` is
+    /// `Command(id)`) and shows (Show \u{203a}, Help slice Task 9).
+    pub fn doing(&self, id: &str) -> Option<&Element> {
+        self.elements.iter().find(|e| {
+            matches!(self.does(&e.path), Some(Does::Command(c)) if c == id)
+                && self.visible_part(e).is_some()
+        })
+    }
+
     pub(crate) fn record_icon(&mut self, icon: DrawnIcon) {
         self.icons.push(icon);
     }

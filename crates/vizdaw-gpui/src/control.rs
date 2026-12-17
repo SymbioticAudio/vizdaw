@@ -1137,6 +1137,8 @@ const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
 /// Help › VizDAW Manual and Help › Search… (both open the Manual window).
 const HELP_MANUAL: &str = "help.manual";
 const HELP_SEARCH: &str = "help.search";
+/// Show › (`help.show {command}`): points at the command, runs nothing.
+const HELP_SHOW: &str = "help.show";
 
 /// A command that needs no document window: `file.new`, the Plugin
 /// Manager and the app-wide ones (`ui.set_transport_bar`,
@@ -1183,6 +1185,18 @@ fn app_wide(
             "command": id, "doc": Value::Null, "window": Value::Null,
             "undo": Value::Null, "status": Value::Null,
         })));
+    }
+    if id == HELP_SHOW {
+        // Help slice Task 9 (spec ruling 7): the menu at the item, a copy
+        // of it, a flash or a line; answered with where, no song changed.
+        let command = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == "command" => Some(t.clone()),
+            _ => None,
+        });
+        let Some(command) = command else {
+            return Some(Err(ControlError::params(id, "needs a command")));
+        };
+        return Some(Ok(crate::help_show::show_command(&command, cx).json()));
     }
     if id == vizdaw_app::plugin_manager::SET_ENABLED {
         // Gap slice Task 17 (L3): the Plugin Manager's own switch, so

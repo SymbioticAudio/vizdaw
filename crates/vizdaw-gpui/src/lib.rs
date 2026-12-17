@@ -26,6 +26,7 @@ pub mod fonts;
 pub mod format_panel;
 #[doc(hidden)]
 pub mod frame_stats;
+pub mod help_show;
 pub mod icons;
 pub mod input_picker;
 mod inspector_pane;

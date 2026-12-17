@@ -411,6 +411,55 @@ pub enum ItemSpec {
     Separator,
 }
 
+/// Where a command's item is in a [`MenuModel`] (Show ›, Help slice
+/// Task 9): the menu's index, the item's row at each depth (a submenu's
+/// row, then its item's), and the titles along the way, the menu's first
+/// (`["Window", "Mixer"]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemPath {
+    pub menu: usize,
+    pub rows: Vec<usize>,
+    pub titles: Vec<String>,
+}
+
+impl ItemPath {
+    /// The path as the menu copy heads it: "Window ▸ Mixer".
+    pub fn text(&self) -> String {
+        self.titles.join(" \u{25b8} ")
+    }
+}
+
+/// The first item of `model` that runs `id`, submenus searched where they
+/// stand; `None` when no menu has it (a key-only command).
+pub fn find_item(model: &MenuModel, id: &str) -> Option<ItemPath> {
+    fn walk(items: &[ItemSpec], id: &str, rows: &mut Vec<usize>, titles: &mut Vec<String>) -> bool {
+        for (row, item) in items.iter().enumerate() {
+            match item {
+                ItemSpec::Command { id: it, title, .. } if *it == id => {
+                    rows.push(row);
+                    titles.push(title.clone());
+                    return true;
+                }
+                ItemSpec::Submenu { title, items, .. } => {
+                    rows.push(row);
+                    titles.push(title.clone());
+                    if walk(items, id, rows, titles) {
+                        return true;
+                    }
+                    rows.pop();
+                    titles.pop();
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    model.menus.iter().enumerate().find_map(|(menu, spec)| {
+        let (mut rows, mut titles) = (vec![], vec![spec.title.clone()]);
+        walk(&spec.items, id, &mut rows, &mut titles).then_some(ItemPath { menu, rows, titles })
+    })
+}
+
 // Slice 1's items. Where the registry has the command its ID is used (for
 // the keys shown).
 const APP_QUIT: &str = "app.quit";

@@ -29,8 +29,8 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
     ParentElement, PromptLevel, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, px, rgb,
-    size,
+    Subscription, Task, Window, WindowBounds, WindowHandle, WindowOptions, anchored, canvas,
+    deferred, div, point, px, rgb, size,
 };
 use vizdaw_app::alerts::{AlertItem, error_message};
 use vizdaw_app::app_icon::AppIcon;
@@ -83,6 +83,14 @@ const FIT_LOG_KEPT: usize = 32;
 /// One frame's pane host area and the centre's bounds in it.
 pub type FitFrame = (Bounds<gpui::Pixels>, Option<Bounds<gpui::Pixels>>);
 
+/// Show ›'s outline over a control (Help slice Task 9): the command's
+/// title, the control's bounds, and the timer that ends it.
+struct Flash {
+    title: String,
+    bounds: Bounds<gpui::Pixels>,
+    _timer: Task<()>,
+}
+
 pub struct DocumentWindow {
     app: Entity<AppState>,
     doc: DocId,
@@ -126,6 +134,8 @@ pub struct DocumentWindow {
     _hold: Option<Task<()>>,
     /// The transport bar's » menu is open.
     more_open: bool,
+    /// The control Show › flashes, while it does (Help slice Task 9).
+    flash: Option<Flash>,
     /// Click's own menu, while open: the row of its open submenu at each
     /// depth.
     click_menu: Option<Vec<usize>>,
@@ -565,6 +575,7 @@ impl DocumentWindow {
             shuttle: Shuttle::new(),
             _hold: None,
             more_open: false,
+            flash: None,
             click_menu: None,
             more_click: None,
             _dsp_poll: None,
@@ -826,6 +837,56 @@ impl DocumentWindow {
 
     pub fn menu_bar_mut(&mut self) -> Option<&mut MenuBar> {
         self.menu_bar.as_mut()
+    }
+
+    /// Show › (Help slice Task 9): an outline over `bounds` (a control's,
+    /// as this window last drew it) for [`crate::help_show::FLASH_MS`],
+    /// recorded as a `highlight` labelled `title` while it shows. A new
+    /// flash replaces the last; a window closed first drops its timer
+    /// with it.
+    pub fn flash(&mut self, title: &str, bounds: Bounds<gpui::Pixels>, cx: &mut Context<Self>) {
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(crate::help_show::FLASH_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                this.flash = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.flash = Some(Flash {
+            title: title.to_owned(),
+            bounds,
+            _timer: timer,
+        });
+        cx.notify();
+    }
+
+    /// The flash's outline, over everything but the menus.
+    fn flash_overlay(&self, scope: &mut RegistryScope) -> Option<AnyElement> {
+        let f = self.flash.as_ref()?;
+        // Out from the control by the outline's width, so its edge shows.
+        let pad = px(3.);
+        let at = point(f.bounds.origin.x - pad, f.bounds.origin.y - pad);
+        let (accent, _) = transport_bar::colors::chosen();
+        Some(
+            deferred(
+                anchored().position(at).child(
+                    div()
+                        .relative()
+                        .w(f.bounds.size.width + pad * 2.)
+                        .h(f.bounds.size.height + pad * 2.)
+                        .border_2()
+                        .border_color(rgb(accent))
+                        .rounded(px(5.))
+                        .bg(gpui::Hsla::from(rgb(accent)).opacity(0.12))
+                        .child(scope.control("highlight", &f.title, true)),
+                ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     /// Shows or hides the in-window menu bar. Off macOS it is shown from
@@ -2477,7 +2538,12 @@ impl DocumentWindow {
             // actions before the capture phase, so a waiting MIDI learn,
             // the sheets and a text field's bound keys still see a repeat;
             // those are not in this slice.
-            .capture_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                // Any key ends Show ›'s highlight (Escape then closes the
+                // menu as ever).
+                if this.menu_bar.as_mut().is_some_and(MenuBar::clear_highlight) {
+                    cx.notify();
+                }
                 if e.keystroke.key == "escape" && e.is_held {
                     cx.stop_propagation();
                 }
@@ -2626,6 +2692,7 @@ impl DocumentWindow {
                     .overflow_hidden()
                     .children(content),
             )
+            .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
             .into_any_element();
         self.with_sheet(content, &mut root, window, cx)
@@ -2790,6 +2857,7 @@ impl DocumentWindow {
             .when_some(status, |d, status| {
                 d.child(Self::status_line(status, &mut root.container(), cx))
             })
+            .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
             .into_any_element();
         self.with_sheet(content, &mut root, window, cx)
@@ -3156,6 +3224,7 @@ impl Render for DocumentWindow {
             .when_some(status, |d, status| {
                 d.child(Self::status_line(status, &mut root.container(), cx))
             })
+            .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
             .into_any_element();
         self.with_sheet(content, &mut root, window, cx)

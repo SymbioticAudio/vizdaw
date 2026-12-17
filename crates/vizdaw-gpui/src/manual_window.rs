@@ -7,20 +7,31 @@
 //! for. A `[[cmd:id]]` reference is a link with the command's key as the
 //! live keymap gives it now. Return in the field opens the selected
 //! result; ↑/↓ move the selection. Help changes no song.
+//!
+//! Show › and a command link run `help.show` ([`crate::help_show`]): on
+//! macOS (or with no document window) the window draws a copy of the
+//! command's menu under the button, the item highlighted; any click or
+//! key closes it. The line under the list says when the command has no
+//! place to show.
+
+use std::rc::Rc;
 
 use core_control::bindings::Keymap;
 use core_control::manual::{self, Block, Inline, Status};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, actions, div, px, relative, rgb, size,
+    FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, point, px,
+    relative, rgb, size,
 };
 use vizdaw_app::manual_view::ManualModel;
 
 use crate::app_state::AppState;
-use crate::menus::{self, CloseWindow};
+use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::help_show::CopyAnchor;
+use crate::menus::{self, CloseWindow, ItemPath, ItemSpec, MenuModel};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
 use crate::strip_palette::tokens;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -76,6 +87,23 @@ pub fn open_window(cx: &App) -> Option<WindowHandle<ManualWindow>> {
     AppState::global(cx).read(cx).manual_window
 }
 
+/// The copy of a menu Show › draws (macOS, or no document window).
+struct MenuCopy {
+    /// The item's path in the menus.
+    path: ItemPath,
+    /// The menu's items, as the menus had them.
+    items: Vec<ItemSpec>,
+    /// What it hangs from; `None`: the page's top left.
+    anchor: Option<CopyAnchor>,
+    /// The open submenus, as [`cascade`] takes them (in the copy's rows).
+    open: Vec<usize>,
+}
+
+/// The rows over the menu's own in the copy: its path, a separator.
+const COPY_LEAD: usize = 2;
+/// Where an unanchored copy hangs: over the page, near its top left.
+const COPY_AT: (f32, f32) = (SIDE_WIDTH + 24., 16.);
+
 /// The Manual's view.
 pub struct ManualWindow {
     model: ManualModel,
@@ -92,6 +120,8 @@ pub struct ManualWindow {
     keymap: Keymap,
     /// The line under the list (what Show › found).
     status: Option<String>,
+    /// Show ›'s copy of a menu, while it shows.
+    copy: Option<MenuCopy>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +173,7 @@ impl ManualWindow {
             scroll_pending: true,
             keymap,
             status: None,
+            copy: None,
             _subscriptions: subscriptions,
         }
     }
@@ -206,14 +237,68 @@ impl ManualWindow {
         cx.notify();
     }
 
-    /// Show › for command `id`: points at it in the app (spec ruling 7,
-    /// Task 9); until then the line under the list says so.
-    fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let title = core_control::registry::find(id).map_or(id, |c| c.title);
-        self.status = Some(format!(
-            "Show \u{203a} for \u{201c}{title}\u{201d} is not ready yet."
-        ));
+    /// Show › for command `id` (`help.show`, spec ruling 7) from the
+    /// control `anchor`: after this event, outside this window's update.
+    fn show(&mut self, id: &'static str, anchor: CopyAnchor, cx: &mut Context<Self>) {
+        self.copy = None;
         cx.notify();
+        cx.defer(move |cx| {
+            crate::help_show::show_at(id, Some(anchor), cx);
+        });
+    }
+
+    /// Closes the menu copy; true when one showed.
+    fn close_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self.copy.take().is_some();
+        if had {
+            cx.notify();
+        }
+        had
+    }
+
+    /// The menu copy's elements when it hangs from `anchor`.
+    fn copy_at(
+        &self,
+        anchor: Option<CopyAnchor>,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(c) = self.copy.as_ref().filter(|c| c.anchor == anchor) else {
+            return vec![];
+        };
+        let mut entries = vec![
+            CascadeEntry::Heading(c.path.text()),
+            CascadeEntry::Separator,
+        ];
+        entries.extend(copy_entries(&c.items, Some(&c.path.rows)));
+        let (opening, closing): (WeakEntity<Self>, WeakEntity<Self>) =
+            (cx.weak_entity(), cx.weak_entity());
+        cascade(
+            "help-menu-copy",
+            entries,
+            &c.open,
+            anchor
+                .is_none()
+                .then(|| point(px(COPY_AT.0), px(COPY_AT.1))),
+            Rc::new(move |path, _, cx| {
+                opening
+                    .update(cx, |v, cx| {
+                        if let Some(c) = &mut v.copy {
+                            c.open = path;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            }),
+            Rc::new(move |_, cx| {
+                closing
+                    .update(cx, |v, cx| {
+                        v.close_copy(cx);
+                    })
+                    .ok();
+            }),
+            scope,
+        )
     }
 
     /// The key `id` has now, or the dash.
@@ -396,8 +481,9 @@ impl ManualWindow {
                         ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.show(id, cx);
-                        })),
+                            this.show(id, CopyAnchor::Result(n), cx);
+                        }))
+                        .children(self.copy_at(Some(CopyAnchor::Result(n)), &mut row, cx)),
                 );
         }
         let excerpt = div()
@@ -662,7 +748,10 @@ impl ManualWindow {
                         false,
                         Some(Does::Command("help.show")),
                     ))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(id, cx))),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.show(id, CopyAnchor::Link(n), cx)
+                    }))
+                    .children(self.copy_at(Some(CopyAnchor::Link(n)), scope, cx)),
             )
             .child(key_chip(id, spec.title, &self.key_of(id), scope))
             .into_any_element()
@@ -753,10 +842,17 @@ impl Render for ManualWindow {
         let mut scope = RegistryScope::root(&self.registry);
         let side = self.side(&mut scope, window, cx);
         let page = self.page(&mut scope, cx);
+        let copy = self.copy_at(None, &mut scope.container(), cx);
         crate::co_producer::probe::watch_input(div())
             .id("manual")
             .track_focus(&self.focus)
             .key_context(CONTEXT)
+            // Any key closes Show ›'s menu copy; Escape goes no further.
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if this.close_copy(cx) && e.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(cx.listener(|this, _: &ManualPreviousResult, _, cx| {
                 this.move_selection(-1, cx);
@@ -772,7 +868,136 @@ impl Render for ManualWindow {
             .text_size(px(13.))
             .child(side)
             .child(page)
+            .children(copy)
     }
+}
+
+/// The copy's rows for a menu's `items`; `lit` the highlighted item's
+/// rows from this list down. Choosing an item runs it as its menu would.
+fn copy_entries(items: &[ItemSpec], lit: Option<&[usize]>) -> Vec<CascadeEntry> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(row, item)| match item {
+            ItemSpec::Separator => CascadeEntry::Separator,
+            ItemSpec::Heading(title) => CascadeEntry::Heading(title.clone()),
+            ItemSpec::Command {
+                id,
+                title,
+                keys,
+                enabled,
+                checked,
+            } => {
+                let id = *id;
+                CascadeEntry::Command {
+                    title: title.clone(),
+                    keys: keys.clone(),
+                    checked: *checked,
+                    enabled: *enabled,
+                    lit: lit == Some(&[row][..]),
+                    command: id,
+                    pick: Rc::new(move |_, cx| run_menu_action(menus::action_for(id), cx)),
+                }
+            }
+            ItemSpec::Template { name, enabled } => {
+                let action = menus::RunModifyTemplate {
+                    name: name.clone().into(),
+                };
+                CascadeEntry::Command {
+                    title: name.clone(),
+                    keys: None,
+                    checked: None,
+                    enabled: *enabled,
+                    lit: false,
+                    command: "modify.template",
+                    pick: Rc::new(move |_, cx| run_menu_action(Box::new(action.clone()), cx)),
+                }
+            }
+            ItemSpec::Submenu {
+                title,
+                enabled,
+                items,
+            } => CascadeEntry::Submenu {
+                title: title.clone(),
+                enabled: *enabled,
+                help: None,
+                items: copy_entries(
+                    items,
+                    lit.filter(|l| l.len() > 1 && l[0] == row).map(|l| &l[1..]),
+                ),
+            },
+        })
+        .collect()
+}
+
+/// Runs a menu item's `action` as the app's menu would: in the front
+/// document's window, or app-wide with none.
+fn run_menu_action(action: Box<dyn gpui::Action>, cx: &mut App) {
+    let app = AppState::global(cx).read(cx);
+    let front = app
+        .store
+        .front()
+        .and_then(|d| app.window_of(d))
+        .and_then(|w| w.document_window());
+    match front {
+        Some(w) => {
+            let ran = w.update(cx, |_, window, cx| {
+                window.activate_window();
+                window.dispatch_action(action.boxed_clone(), cx);
+            });
+            if ran.is_err() {
+                cx.dispatch_action(action.as_ref());
+            }
+        }
+        None => cx.dispatch_action(action.as_ref()),
+    }
+}
+
+/// Show › found a menu item (spec ruling 7): the Manual, opened or
+/// fronted, draws a copy of `path`'s menu from `model` with the item
+/// highlighted, under `anchor` (else near the page's top left).
+pub(crate) fn show_menu_copy(
+    model: &MenuModel,
+    path: &ItemPath,
+    anchor: Option<CopyAnchor>,
+    cx: &mut App,
+) {
+    let Some(spec) = model.menus.get(path.menu) else {
+        return;
+    };
+    let Some(h) = front(cx) else { return };
+    // The submenus down to the item's list open (in the copy's rows).
+    let open: Vec<usize> = path
+        .rows
+        .iter()
+        .take(path.rows.len().saturating_sub(1))
+        .enumerate()
+        .map(|(depth, r)| if depth == 0 { r + COPY_LEAD } else { *r })
+        .collect();
+    let copy = MenuCopy {
+        path: path.clone(),
+        items: spec.items.clone(),
+        anchor,
+        open,
+    };
+    h.update(cx, |v, _, cx| {
+        v.copy = Some(copy);
+        cx.notify();
+    })
+    .ok();
+}
+
+/// The Manual's status line, when it is open: `text`, or none.
+pub(crate) fn set_status(text: Option<&str>, cx: &mut App) {
+    let Some(h) = open_window(cx) else { return };
+    h.update(cx, |v, _, cx| {
+        let text = text.map(str::to_owned);
+        if v.status != text {
+            v.status = text;
+            cx.notify();
+        }
+    })
+    .ok();
 }
 
 /// Opens the Manual or brings the open one to the front: its handle, or
