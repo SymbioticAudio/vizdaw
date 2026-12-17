@@ -1,13 +1,14 @@
 use core_model::ModelError;
 use core_model::command::drum::{DrumHit, MAX_PAINT_HITS};
-use core_model::command::{Command, DrumCmd, EventCmd, LaneCmd, SequenceCmd, apply};
+use core_model::command::{Command, DrumCmd, EventCmd, LaneCmd, RegionCmd, SequenceCmd, apply};
 use core_model::document::{DestKind, Destination, Document, DocumentRepr, Settings};
-use core_model::event::{EventBody, EventSpec};
+use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::history::History;
 use core_model::ids::{
     AnyId, Counters, DestId, DrumRowId, EventId, LaneId, PluginInstanceId, SeqId,
 };
 use core_model::mixer::{PluginRef, PluginSlot};
+use core_model::query::flatten;
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
@@ -674,4 +675,182 @@ fn not_a_drum_track_refusal_prints_no_lane_prefix() {
     .to_string();
     assert!(e.contains("is not a drum track"), "{e}");
     assert!(!e.contains("lane"), "{e}");
+}
+
+/// A lane's MIDI regions on its active take: `(id, tick, body, mute)`.
+fn regions_of(d: &Document, lane: u64) -> Vec<(EventId, i64, EventBody, bool)> {
+    let l = d.lane(SeqId(0), LaneId(lane)).unwrap();
+    l.active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::MidiRegion { .. }))
+        .map(|e| (e.id, e.tick.0, e.body.clone(), e.mute))
+        .collect()
+}
+
+/// The region of lane 0 that starts at `tick`.
+fn region_at(d: &Document, tick: i64) -> EventId {
+    regions_of(d, 0)
+        .into_iter()
+        .find(|r| r.1 == tick)
+        .unwrap()
+        .0
+}
+
+/// [`kit`] with more regions on lane 0: an "Until next region" loop of the
+/// row's note at bar 3 that stops at a region of the other row at bar 5,
+/// and a muted, named, trimmed region at bar 7 hiding a note of the row.
+fn kit_with_regions() -> Document {
+    let insert = |tick: i64, length: i64, name: Option<&str>, notes: Vec<EventSpec>| {
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(tick),
+            length: Tick(length),
+            name: name.map(str::to_owned),
+            events: notes,
+        })
+    };
+    let bar = 4 * PPQ;
+    let d = run(&kit(), insert(2 * bar, bar, None, vec![note(2 * bar, 38)])).unwrap();
+    let d = run(&d, insert(4 * bar, bar, None, vec![note(4 * bar, 36)])).unwrap();
+    let fills = vec![note(6 * bar, 38), note(6 * bar + 3 * PPQ, 38)];
+    let d = run(&d, insert(6 * bar, bar, Some("Fills"), fills)).unwrap();
+    let (fill, last) = (region_at(&d, 2 * bar), region_at(&d, 6 * bar));
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![fill],
+            loop_count: LoopCount::Fill,
+        }),
+    )
+    .unwrap();
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::Trim {
+            region: last,
+            start: Tick(6 * bar),
+            length: Tick(2 * PPQ),
+        }),
+    )
+    .unwrap();
+    run(
+        &d,
+        Command::Event(EventCmd::SetMute {
+            events: vec![last],
+            mute: true,
+        }),
+    )
+    .unwrap()
+}
+
+fn split_snare(d: &Document) -> Document {
+    run(
+        d,
+        drum(DrumCmd::SplitRowToLane {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            row: DrumRowId(1),
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn split_row_makes_matching_regions_on_the_new_track() {
+    let before = kit_with_regions();
+    let d = split_snare(&before);
+    // The source regions all stay, the emptied ones too.
+    let source: Vec<_> = regions_of(&before, 0);
+    assert_eq!(regions_of(&d, 0), source);
+    // Each source region owning a moved note has a match on the new track
+    // (same tick, length, name, loop and mute); the bar-5 region the loop
+    // stops at has one too, empty, so the loop stops where it did.
+    let made = regions_of(&d, 2);
+    let want: Vec<_> = source.iter().map(|r| (r.1, r.2.clone(), r.3)).collect();
+    let got: Vec<_> = made.iter().map(|r| (r.1, r.2.clone(), r.3)).collect();
+    assert_eq!(got, want);
+    // Each moved note is owned by the match of its old owner.
+    let take = d.lane(SeqId(0), LaneId(2)).unwrap().active().unwrap();
+    let notes: Vec<_> = take
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::Note { .. }))
+        .collect();
+    assert_eq!(notes.len(), 4);
+    for e in notes {
+        let old = before.event(e.id).unwrap().0.region.unwrap();
+        let old_tick = before.event(old).unwrap().0.tick.0;
+        let new = made.iter().find(|r| r.1 == old_tick).unwrap().0;
+        assert_eq!(e.region, Some(new), "{e:?}");
+    }
+    // The bar-5 match owns nothing.
+    assert!(take.events.values().all(|e| e.region != Some(made[2].0)));
+    assert!(validate(&d).is_empty(), "{:?}", validate(&d));
+}
+
+/// The notes that play in sequence 0: `(tick, pitch, duration, dest)`.
+fn played(d: &Document) -> Vec<(i64, u8, i64, Option<DestId>)> {
+    let mut out: Vec<_> = flatten(d, SeqId(0), None, &ViewFilter::default())
+        .unwrap()
+        .filter_map(|r| match r.body {
+            EventBody::Note {
+                pitch, duration, ..
+            } => Some((r.tick.0, pitch, duration.0, r.dest)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn split_row_plays_the_same() {
+    for before in [kit(), kit_with_regions()] {
+        let d = split_snare(&before);
+        assert!(!played(&before).is_empty());
+        assert_eq!(played(&d), played(&before));
+        // And undo brings the source back.
+        let mut h = History::new(before.clone());
+        h.execute(
+            &drum(DrumCmd::SplitRowToLane {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                row: DrumRowId(1),
+            }),
+            &ViewFilter::default(),
+        )
+        .unwrap();
+        h.undo().unwrap();
+        assert_eq!(h.doc(), &before);
+    }
+}
+
+/// Moving a row onto another track re-homes its notes there (the
+/// moving-notes rule): no note keeps an owner on the track it left.
+#[test]
+fn move_row_rehomes_its_notes_on_the_target() {
+    let before = kit_with_regions();
+    let d = run(
+        &before,
+        drum(DrumCmd::MoveRowToLane {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            row: DrumRowId(1),
+            to_lane: LaneId(1),
+        }),
+    )
+    .unwrap();
+    let take = d.lane(SeqId(0), LaneId(1)).unwrap().active().unwrap();
+    let mut moved = 0;
+    for e in take.events.values() {
+        if matches!(e.body, EventBody::Note { .. }) {
+            moved += 1;
+            let owner = e.region.unwrap();
+            assert_eq!(d.event(owner).unwrap().1.lane, LaneId(1), "{e:?}");
+        }
+    }
+    assert_eq!(moved, 4);
+    assert!(validate(&d).is_empty(), "{:?}", validate(&d));
 }
