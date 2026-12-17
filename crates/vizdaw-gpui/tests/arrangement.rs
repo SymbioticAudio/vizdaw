@@ -3822,3 +3822,60 @@ fn a_click_on_a_region_edge_selects_the_region(cx: &mut TestAppContext) {
     s.click_with(VERSE_RIGHT, Modifiers::none());
     assert_eq!(s.selection().events, [5]);
 }
+
+// Slice midi-regions Task 11: the Split tool.
+
+/// In region 5 (Verse, bar 1 of Chords), at tick 23 808: a quarter and a
+/// half and a bit, which snaps (quarters) to the half bar.
+const IN_VERSE: (f32, f32) = (62., RULER + 48. + 24.);
+
+#[gpui::test]
+fn the_split_tool_marks_and_cuts_the_region_under_a_click(cx: &mut TestAppContext) {
+    use vizdaw_app::arrangement::ArrangeCursor;
+    use vizdaw_app::editor::Snap;
+    use vizdaw_ffi::edit::RegionEdit;
+    let mut s = setup(cx, with_midi_region());
+    s.model_mut(|d| d.update_layout(|l| l.snap = Snap::default()));
+    s.click("button", "Split");
+    assert_eq!(s.model(|d| d.tool()), Tool::Split);
+    // The pointer marks the cut on the region's row.
+    s.hover(IN_VERSE);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::SplitAt(BAR / 2));
+    let line = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.arrangement().split_line())
+            .unwrap()
+    };
+    assert_eq!(line(&mut s), Some((1, BAR / 2)));
+    s.hover(EMPTY_CHORDS);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+    assert_eq!(line(&mut s), None);
+    // A click cuts there: one command.
+    s.fake.clear_calls();
+    s.click_with(IN_VERSE, Modifiers::none());
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::Split {
+                regions: vec![5],
+                at: BAR / 2
+            },
+        }]
+    );
+    // ⌥-click: pieces of half a bar.
+    let mut s = setup(cx, with_midi_region());
+    s.model_mut(|d| {
+        d.update_layout(|l| l.snap = Snap::default());
+        d.set_tool(Tool::Split);
+    });
+    s.click_with(IN_VERSE, alt());
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::SplitEvery {
+                region: 5,
+                every: BAR / 2
+            },
+        }]
+    );
+}

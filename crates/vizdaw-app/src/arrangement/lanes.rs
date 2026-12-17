@@ -10,6 +10,7 @@ mod tempo;
 use std::collections::{BTreeMap, BTreeSet};
 
 use core_model::automation::{fader_norm, pan_norm};
+use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
@@ -711,18 +712,40 @@ impl DocumentModel {
 
     /// The pointer's shape at body point `at` with `tool` (slice
     /// midi-regions Task 10): a trim over a region's edge zone with the
-    /// Arrow. `snap` places the Split tool's cut (Task 11).
+    /// Arrow; with the Split tool over a MIDI or audio region (its edge
+    /// zones too), the cut at the pointer's tick, on `snap` (Task 11).
     pub fn arrange_cursor(
         &self,
         frame: &ArrangementFrame,
         at: Point,
         tool: Tool,
-        _snap: &Snap,
+        snap: &Snap,
     ) -> ArrangeCursor {
-        match (tool, self.arrange_hit(frame, at)) {
-            (Tool::Arrow, ArrangementHit::Edge { edge, .. }) => ArrangeCursor::Trim(edge),
+        let hit = self.arrange_hit(frame, at);
+        match (tool, &hit) {
+            (Tool::Arrow, ArrangementHit::Edge { edge, .. }) => ArrangeCursor::Trim(*edge),
+            (Tool::Split, _) => match hit.block() {
+                Some((lane, index))
+                    if self.blocks(lane).get(index).is_some_and(|b| {
+                        matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
+                    }) =>
+                {
+                    ArrangeCursor::SplitAt(self.split_tick(frame.axis.tick_at(at.x), snap))
+                }
+                _ => ArrangeCursor::Default,
+            },
             _ => ArrangeCursor::Default,
         }
+    }
+
+    /// Where the Split tool cuts at `tick`: on `snap` in the shown
+    /// sequence's meter.
+    pub(crate) fn split_tick(&self, tick: i64, snap: &Snap) -> i64 {
+        let meter = self
+            .selected_seq()
+            .map(|seq| self.lane_meter(seq))
+            .unwrap_or_default();
+        snap.apply(tick, &meter)
     }
 
     /// Sequence `seq`'s tempo map (the default one when it is unknown).
@@ -808,7 +831,7 @@ impl DocumentModel {
         };
         let points = self.stored_points(seq, lane, t);
         let id_at = |i: usize| points.get(i).and_then(|p| p.id);
-        match (tool, hit) {
+        match (tool.in_editor(), hit) {
             (Tool::Arrow, LaneHit::Point(i)) => {
                 let Some(id) = id_at(i) else {
                     return false;
@@ -1056,8 +1079,9 @@ impl DocumentModel {
     ) -> Option<LaneDrag> {
         let t = self.lane_target(seq, lane, slot)?;
         let points = self.stored_points(seq, lane, t);
+        // The Split tool acts as the Arrow on a lane.
         let kind = match (press.tool, press.hit) {
-            (Tool::Arrow, LaneHit::Point(i)) => {
+            (Tool::Arrow | Tool::Split, LaneHit::Point(i)) => {
                 let p = points.get(i)?;
                 let id = p.id?;
                 let sel = &mut self.arrange_lanes.selection;
@@ -1079,7 +1103,7 @@ impl DocumentModel {
                     dv: 0.,
                 }
             }
-            (Tool::Arrow, LaneHit::Segment(i)) => {
+            (Tool::Arrow | Tool::Split, LaneHit::Segment(i)) => {
                 // Both ends must exist.
                 points.get(i + 1)?;
                 let p = points[i];
@@ -1096,7 +1120,7 @@ impl DocumentModel {
                     LaneDragKind::Nothing
                 }
             }
-            (Tool::Arrow, LaneHit::Empty { .. }) => LaneDragKind::Band {
+            (Tool::Arrow | Tool::Split, LaneHit::Empty { .. }) => LaneDragKind::Band {
                 add: press.modifiers.shift,
             },
             (Tool::Pencil, _) => LaneDragKind::Draw { points: vec![] },

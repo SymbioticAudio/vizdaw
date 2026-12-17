@@ -4,9 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ViewFilterRow};
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, ViewFilterRow};
 use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
@@ -19,6 +20,9 @@ use crate::editor::{
     SlotStates, Tool,
 };
 use crate::view::StripFocus;
+
+/// What the core's refusals start with (`ModelError::Invalid`).
+const INVALID: &str = "invalid: ";
 
 impl DocumentModel {
     pub fn editor(&self) -> &EditorModel {
@@ -449,5 +453,78 @@ impl DocumentModel {
         if self.session.set_ui_layout(json.clone()).is_ok() {
             self.editor.ui_json = Some(json);
         }
+    }
+
+    // MARK: The Split tool (slice midi-regions Task 11)
+
+    /// A Split tool click on block `index` of track `lane` at `tick`
+    /// (snapped when Snap is on). With `option` the region is cut into
+    /// pieces of length (tick − its start); otherwise the clicked region
+    /// is cut at the tick, with every selected region when it is among
+    /// them. One undo step. A cut outside a region, or the core's
+    /// refusal, is the status line's, in plain words. Whether it applied.
+    pub fn split_click(&mut self, lane: u64, index: usize, tick: i64, option: bool) -> bool {
+        let Some(block) = self.blocks(lane).get(index).cloned() else {
+            return false;
+        };
+        let region = block
+            .region
+            .filter(|_| matches!(block.kind, BlockKind::MidiRegion | BlockKind::AudioRegion));
+        let at = self.split_tick(tick, &self.layout().snap);
+        let inside = |b: &BlockRow| b.start < at && at < b.end;
+        let edit = match region {
+            Some(region) if option && inside(&block) => RegionEdit::SplitEvery {
+                region,
+                every: at - block.start,
+            },
+            Some(region) if !option => {
+                let regions = if self.selection.events.contains(&region) {
+                    self.selected_region_blocks(region)
+                } else {
+                    vec![block]
+                };
+                if !regions.iter().any(inside) {
+                    return self.nothing_to_split();
+                }
+                RegionEdit::Split {
+                    regions: regions.iter().filter_map(|b| b.region).collect(),
+                    at,
+                }
+            }
+            _ => return self.nothing_to_split(),
+        };
+        if self.edit(EditCommand::Region { edit }) {
+            return true;
+        }
+        // The core's refusals read "invalid: …": the status shows the words.
+        if let Some(plain) = self
+            .status()
+            .and_then(|s| s.strip_prefix(INVALID))
+            .map(str::to_owned)
+        {
+            self.say(plain);
+        }
+        false
+    }
+
+    fn nothing_to_split(&mut self) -> bool {
+        self.say(NOTHING_TO_SPLIT.into());
+        false
+    }
+
+    /// The region blocks of the shown sequence whose region is selected,
+    /// `first`'s block first.
+    fn selected_region_blocks(&self, first: u64) -> Vec<BlockRow> {
+        let mut out: Vec<BlockRow> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| self.blocks(l.id).to_vec())
+            .filter(|b| {
+                matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
+                    && b.region.is_some_and(|r| self.selection.events.contains(&r))
+            })
+            .collect();
+        out.sort_by_key(|b| b.region != Some(first));
+        out
     }
 }

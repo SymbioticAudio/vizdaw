@@ -341,6 +341,9 @@ pub struct Arrangement {
     edge_drag: Option<EdgeDragState>,
     /// The trim's live preview: the moved edge's display row and tick.
     trim_line: Option<(usize, i64)>,
+    /// Where the Split tool would cut under the pointer: the region's
+    /// display row and the tick (slice midi-regions Task 11).
+    split_line: Option<(usize, i64)>,
     /// The pointer's shape over the body.
     cursor: ArrangeCursor,
     /// The serial of the last gesture this canvas opened: its final edit
@@ -489,6 +492,7 @@ impl Arrangement {
             handle_drag: None,
             edge_drag: None,
             trim_line: None,
+            split_line: None,
             cursor: ArrangeCursor::Default,
             own_gesture: None,
             pointer: None,
@@ -512,6 +516,11 @@ impl Arrangement {
     /// The trim's live preview: the moved edge's display row and tick.
     pub fn trim_line(&self) -> Option<(usize, i64)> {
         self.trim_line
+    }
+
+    /// The Split tool's cut under the pointer: display row and tick.
+    pub fn split_line(&self) -> Option<(usize, i64)> {
+        self.split_line
     }
 
     /// A handle drag's readout and where it shows (body points).
@@ -787,7 +796,8 @@ impl Arrangement {
             range: self.preview().or(state.selection),
             // A brace being dragged is in the accent.
             brace: self.brace_preview().map(|r| (r, true)).or(state.brace),
-            trim: self.trim_line,
+            // The Split tool's cut is drawn as a trim's edge is.
+            trim: self.trim_line.or(self.split_line),
         };
         let readout = self.readout();
         let layout = self.layout.clone();
@@ -1366,17 +1376,19 @@ pub(crate) fn bar_icon_text_button(
         .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
-/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 104
-/// points wide): one icon button per tool, the current one selected. The
-/// arrangement's tool bar and the piano roll's bar share the tool.
+/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden): one
+/// icon button per tool of `tools`, the current one selected. The
+/// arrangement's tool bar offers all four ([`Tool::ALL`]), the piano
+/// roll's bar the editors' three ([`Tool::EDITOR`]); they share the tool.
 pub(crate) fn tool_picker(
     id: &'static str,
+    tools: &[Tool],
     current: Tool,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> gpui::Div {
     let mut picker = div().flex().flex_row().flex_none().gap(px(1.));
-    for tool in Tool::ALL {
+    for &tool in tools {
         picker = picker.child(
             bar_icon_button(
                 (id, tool as usize),
@@ -1404,7 +1416,7 @@ pub(crate) fn toolbar(
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let picker = tool_picker("tool", state.tool, scope, cx);
+    let picker = tool_picker("tool", &Tool::ALL, state.tool, scope, cx);
     let back = state.back.as_deref().map(|title| {
         crate::sheet_host::with_help(
             bar_button("back", title, title, 100., false, None, scope),
@@ -3497,6 +3509,17 @@ impl DocumentWindow {
                 return;
             }
             match hit {
+                // The Split tool cuts the region (slice midi-regions Task
+                // 11); ⌥ cuts it into equal pieces. A double click's second
+                // click would land on the cut, so only the first one cuts.
+                ArrangementHit::Block { lane, index }
+                | ArrangementHit::Edge { lane, index, .. }
+                    if tool == Tool::Split =>
+                {
+                    if clicks == 1 {
+                        d.split_click(lane, index, tick, modifiers.option);
+                    }
+                }
                 // A click on a region's edge is one on its box.
                 ArrangementHit::Block { lane, index }
                 | ArrangementHit::Edge { lane, index, .. } => {
@@ -3546,26 +3569,36 @@ impl DocumentWindow {
     }
 
     /// The pointer over the canvas with no press: a trim cursor over a
-    /// region's edge zone with the Arrow (slice midi-regions Task 10).
+    /// region's edge zone with the Arrow (slice midi-regions Task 10); with
+    /// the Split tool over a region, a line where it would cut (Task 11).
     fn arrangement_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.arrangement.pressing() {
             return;
         }
         let at = self.arrangement.body_point(at);
-        let cursor = if at.y < 0. {
-            Some(ArrangeCursor::Default)
+        let found = if at.y < 0. {
+            Some((ArrangeCursor::Default, None))
         } else {
             let s = self.app().read(cx);
             s.store.document(self.doc()).map(|d| {
                 self.arrangement.set_top_band(d.arrange_top_band());
                 let frame = self.arrangement.frame();
-                d.arrange_cursor(&frame, at, d.tool(), &d.layout().snap)
+                let cursor = d.arrange_cursor(&frame, at, d.tool(), &d.layout().snap);
+                let line = match cursor {
+                    ArrangeCursor::SplitAt(tick) => frame
+                        .geometry
+                        .row_at(at.y, d.arrange_rows().len())
+                        .map(|row| (row, tick)),
+                    _ => None,
+                };
+                (cursor, line)
             })
         };
-        if let Some(c) = cursor
-            && c != self.arrangement.cursor
+        if let Some((c, line)) = found
+            && (c != self.arrangement.cursor || line != self.arrangement.split_line)
         {
             self.arrangement.cursor = c;
+            self.arrangement.split_line = line;
             cx.notify();
         }
     }

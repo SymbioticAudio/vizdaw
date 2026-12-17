@@ -687,7 +687,7 @@ pub struct EditorStateRow {
     pub detail: Option<DetailRow>,
     /// Torn-off editor windows.
     pub windows: Vec<TornRow>,
-    /// `arrow`, `pencil` or `eraser`.
+    /// `arrow`, `pencil`, `eraser` or `split`.
     pub tool: String,
     /// Snap on.
     pub snap_enabled: bool,

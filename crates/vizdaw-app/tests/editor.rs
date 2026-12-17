@@ -268,7 +268,7 @@ fn the_tool_starts_as_the_arrow() {
     m.set_tool(Tool::Eraser);
     assert_eq!(m.tool(), Tool::Eraser);
     let titles: Vec<_> = Tool::ALL.iter().map(|t| t.title()).collect();
-    assert_eq!(titles, ["Arrow", "Pencil", "Eraser"]);
+    assert_eq!(titles, ["Arrow", "Pencil", "Eraser", "Split"]);
     assert_eq!(Tool::Pencil.name(), "pencil");
 }
 

@@ -556,7 +556,7 @@ impl RollState {
         Some(RollState {
             strip: StripState::of(doc, slot, axis, &bars),
             expression: ExpressionState::of(doc, slot),
-            tool: doc.tool(),
+            tool: doc.tool().in_editor(),
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
             show_regions: doc.layout().piano_roll.show_regions,
@@ -664,7 +664,8 @@ fn bar(
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let picker = tool_picker("roll-tool", state.tool, scope, cx);
+    // The editors offer three tools; the Split tool is the Arrow here.
+    let picker = tool_picker("roll-tool", &Tool::EDITOR, state.tool, scope, cx);
     let on = state.show_keyboard;
     let keyboard = bar_icon_toggle(
         "roll-keyboard",

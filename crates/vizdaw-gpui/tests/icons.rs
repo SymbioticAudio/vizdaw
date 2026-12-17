@@ -289,6 +289,19 @@ fn the_tools_are_icons(cx: &mut TestAppContext) {
     for button in top_down(&mut s, "Arrow") {
         assert!(!button.selected);
     }
+    // The Split tool is the arrangement's alone (slice midi-regions Task
+    // 11): the roll's bar keeps three tools.
+    let split = top_down(&mut s, "Split");
+    assert_eq!(split.len(), 1, "the arrangement's only");
+    assert_eq!(holds(&icons, &split[0]), vec![AppIcon::SplitTool]);
+    assert_eq!(split[0].bounds.size.width, px(TOOL_SEGMENT));
+    s.click_at(split[0].bounds.center());
+    assert_eq!(s.model(|d| d.tool()), Tool::Split);
+    assert!(top_down(&mut s, "Split")[0].selected);
+    // The roll treats it as the Arrow: its Arrow shows chosen.
+    let arrows = top_down(&mut s, "Arrow");
+    assert!(!arrows[0].selected, "the arrangement's Arrow");
+    assert!(arrows[1].selected, "the roll's Arrow");
     // The arrangement alone has them too.
     let mut s = scenes::arrangement(cx);
     let icons = s.icons();
@@ -1799,11 +1812,12 @@ fn no_source_file_draws_a_stand_in_glyph() {
 /// `of_wave`, `of_record_mode` and `of_monitor` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 23] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 24] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
     (AppIcon::Arrow, "AppIcon::of_tool"),
+    (AppIcon::SplitTool, "AppIcon::of_tool"),
     (AppIcon::ShapeStraight, "AppIcon::of_shape"),
     (AppIcon::ShapeCurved, "AppIcon::of_shape"),
     (AppIcon::ShapeFlat, "AppIcon::of_shape"),
@@ -1883,9 +1897,7 @@ fn every_icon_is_drawn_somewhere() {
                     .map(AppIcon::of_monitor)
                     .contains(&icon)
             }
-            _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
-                .map(AppIcon::of_tool)
-                .contains(&icon),
+            _ => Tool::ALL.map(AppIcon::of_tool).contains(&icon),
         };
         assert!(drawn, "{icon:?} is not drawn by {by}");
     }
