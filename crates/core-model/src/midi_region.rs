@@ -108,9 +108,15 @@ pub fn bar_ceil(meter: &MeterMap, t: Tick) -> Tick {
 /// An event's span `(tick, end)` for grouping: a note runs for its
 /// duration, everything else is a point.
 fn span(e: &Event) -> (Tick, Tick) {
-    match e.body {
-        EventBody::Note { duration, .. } => (e.tick, e.tick + duration.max(Tick::ZERO)),
-        _ => (e.tick, e.tick),
+    span_of(e.tick, &e.body)
+}
+
+/// An event's `(tick, end)`: a note ends after its duration, any other
+/// event where it starts.
+fn span_of(tick: Tick, body: &EventBody) -> (Tick, Tick) {
+    match body {
+        EventBody::Note { duration, .. } => (tick, tick + (*duration).max(Tick::ZERO)),
+        _ => (tick, tick),
     }
 }
 
@@ -150,6 +156,52 @@ pub fn wrap_loose(
         };
         events.push(EventSpec::new(start, body).with_id(id));
     }
+}
+
+/// The region name a track's name gives: the name, when region name rules
+/// accept it, else none.
+pub fn region_name_for(track: &str) -> Option<String> {
+    Some(track.to_owned()).filter(|n| crate::rules::check_region_name(n).is_ok())
+}
+
+/// The shared "gap-grouping to inserts" rule (ruling R13): the ownable
+/// events of `events` are sorted by tick and split by [`gap_groups`] with
+/// [`SILENCE_GAP`]; each group is returned as one region spec (a
+/// `MidiRegion` at the group's [`region_span`] start and length, named by
+/// [`region_name_for`] of `track_name`, one loop) with the group's events
+/// in tick order. Events that are not ownable are not returned: the caller
+/// places them as it does today. Every ownable event comes back exactly
+/// once. The specs carry no ids and the events no owner: an insert gives
+/// both. Used by import; later tasks (export, stems, Co-Producer writes)
+/// reuse it.
+pub fn wrap_groups(track_name: &str, events: &[EventSpec]) -> Vec<(EventSpec, Vec<EventSpec>)> {
+    let mut idx: Vec<usize> = (0..events.len())
+        .filter(|&i| events.get(i).is_some_and(|e| ownable(&e.body)))
+        .collect();
+    // Stable: events at one tick keep their input order.
+    idx.sort_by_key(|&i| events.get(i).map(|e| e.tick));
+    let spans: Vec<(Tick, Tick)> = idx
+        .iter()
+        .filter_map(|&i| events.get(i).map(|e| span_of(e.tick, &e.body)))
+        .collect();
+    let name = region_name_for(track_name);
+    gap_groups(&spans, SILENCE_GAP)
+        .iter()
+        .map(|g| {
+            let (start, length) = region_span(g);
+            let body = EventBody::MidiRegion {
+                length,
+                name: name.clone(),
+                loop_count: LoopCount::Count(1),
+            };
+            let owned = g
+                .members
+                .iter()
+                .filter_map(|m| idx.get(*m).and_then(|&i| events.get(i)).cloned())
+                .collect();
+            (EventSpec::new(start, body), owned)
+        })
+        .collect()
 }
 
 /// Whether any take of `seq` holds a loose ownable event (false for an
@@ -233,8 +285,7 @@ pub(crate) fn new_region_for(
 ) -> Result<EventId> {
     // The track's name, when a region may carry it (a track name may hold
     // what a region name may not); else none.
-    let name = Some(d.lane(seq, lane)?.name.clone())
-        .filter(|n| crate::rules::check_region_name(n).is_ok());
+    let name = region_name_for(&d.lane(seq, lane)?.name);
     let body = EventBody::MidiRegion {
         length: (end - start).max(Tick(1)),
         name,
