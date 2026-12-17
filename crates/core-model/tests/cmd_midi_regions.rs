@@ -1678,3 +1678,49 @@ fn loop_ghosts_stop_at_the_next_region() {
     // Only a MIDI region has ghosts.
     assert!(loop_ghosts(&d6, audible).unwrap().is_empty());
 }
+
+/// Task 18 fix round 1 (the R15 ruling): a Fill loop's end never comes
+/// from the region itself. Alone on an empty song it has none, so it
+/// plays its first pass only; with other events ending at or before its
+/// first pass's end, too.
+#[test]
+fn a_fill_region_alone_on_an_empty_song_plays_once() {
+    let (d, ids) = insert(
+        &song(),
+        L0,
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(Q)))],
+    );
+    let region = ids[0];
+    let (d, _) = insert(&d, L0, vec![note(0, 60)]);
+    let d = run(&d, set_loop(vec![region], LoopCount::Fill)).doc;
+    assert_eq!(played(&d), vec![(0, 60, Q)]);
+    assert!(ghosts(&d, region).is_empty());
+    assert_eq!(
+        core_model::query::seq_length(&d, S).unwrap(),
+        Tick(BAR),
+        "the song is as long as before"
+    );
+    // A region whose first pass ends mid-bar after everything else: the
+    // others end at bar 1, so no repeat up to its own bar line.
+    let (d2, other) = add_lane(&song(), "Other");
+    let (d2, _) = insert(&d2, other, vec![note(0, 40)]);
+    let (d2, ids) = insert(
+        &d2,
+        L0,
+        vec![EventSpec::new(
+            Tick(BAR - Q),
+            EventBody::midi_region(Tick(2 * Q)),
+        )],
+    );
+    let r2 = ids[0];
+    let (d2, _) = insert(&d2, L0, vec![note(BAR - Q, 60)]);
+    let d2 = run(&d2, set_loop(vec![r2], LoopCount::Fill)).doc;
+    assert!(ghosts(&d2, r2).is_empty());
+    assert_eq!(
+        played(&d2)
+            .into_iter()
+            .filter(|n| n.1 == 60)
+            .collect::<Vec<_>>(),
+        vec![(BAR - Q, 60, Q)]
+    );
+}

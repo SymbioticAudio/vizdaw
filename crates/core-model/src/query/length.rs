@@ -42,6 +42,21 @@ pub(crate) fn fill_end(lane: &Lane, take: &Take, e: &Event) -> Option<Tick> {
     next_region_start(take, e).or(lane.length)
 }
 
+/// Where a Fill loop of MIDI region `e` on `take` of `lane` in `seq`
+/// stops (ruling R15): [`fill_end`], else the sequence end from the other
+/// events ([`Lengths::without`]). `None` when there is none: the loop
+/// then plays its first pass only, as it does when the stop is at or
+/// before that pass's end.
+pub(crate) fn fill_stop(
+    lengths: &mut Lengths,
+    doc: &Document,
+    seq: SeqId,
+    (lane, take): (&Lane, &Take),
+    e: &Event,
+) -> Option<Tick> {
+    fill_end(lane, take, e).or_else(|| lengths.without(doc, seq, e.id))
+}
+
 /// Where MIDI region `e` (on `take` of `lane` when known) ends: `Count(n)`
 /// after its n passes; `Fill` at its [`fill_end`], never before its first
 /// pass ends, and after one pass when there is no fill end (a fill loop
@@ -69,11 +84,12 @@ pub const MAX_GHOSTS: usize = 65_536;
 
 /// Each repeat's span `[start, end)` after MIDI region `region`'s first
 /// pass, in time order, as playback repeats it: `Count(n)` gives n - 1
-/// repeats; `Fill` repeats until its [`fill_end`] (the next region's start
-/// on its take, else its lane's own length, else the sequence's end), the
-/// last one cut there (ruling R15). Nothing plays past an explicit lane
-/// length, so no repeat reaches past it either. Empty for a region that
-/// plays once and for any other event; at most [`MAX_GHOSTS`].
+/// repeats; `Fill` repeats until its [`fill_stop`] (the next region's
+/// start on its take, else its lane's own length, else the sequence's end
+/// from the other events; with none it plays once), the last one cut
+/// there (ruling R15). Nothing plays past an explicit lane length, so no
+/// repeat reaches past it either. Empty for a region that plays once and
+/// for any other event; at most [`MAX_GHOSTS`].
 pub fn loop_ghosts(doc: &Document, region: EventId) -> Result<Vec<(Tick, Tick)>> {
     let (e, loc) = doc.event(region)?;
     let EventBody::MidiRegion {
@@ -91,9 +107,8 @@ pub fn loop_ghosts(doc: &Document, region: EventId) -> Result<Vec<(Tick, Tick)>>
     };
     let stop = match loop_count {
         LoopCount::Count(n) => e.tick + length.times(i64::from(n.max(1))),
-        LoopCount::Fill => {
-            fill_end(lane, take, e).unwrap_or_else(|| Lengths::default().of(doc, loc.seq))
-        }
+        LoopCount::Fill => fill_stop(&mut Lengths::default(), doc, loc.seq, (lane, take), e)
+            .unwrap_or(e.tick + length),
     };
     let stop = lane.length.map_or(stop, |l| stop.min(l));
     let mut out = Vec::new();
@@ -137,42 +152,61 @@ impl Lengths {
         if !self.visiting.insert(seq) {
             return Tick::ZERO;
         }
-        let mut end = Tick::ZERO;
-        for lane in &s.lanes {
-            let lane_end = match lane.length {
-                Some(l) => l,
-                None => lane
-                    .active()
-                    .map(|t| {
-                        let windows = region_windows(t);
-                        t.events
-                            .values()
-                            .filter_map(|e| {
-                                if let Some(end) = region_end(Some((lane, t)), e) {
-                                    return Some(end);
-                                }
-                                let end = self.event_end(doc, s, e);
-                                // An owned event counts only up to its
-                                // region's end (one pass: the region
-                                // supplies its loops), a hidden one not at
-                                // all.
-                                match e.region.and_then(|r| windows.get(&r)) {
-                                    None => Some(end),
-                                    Some(&(a, b)) if a <= e.tick && e.tick < b => Some(end.min(b)),
-                                    Some(_) => None,
-                                }
-                            })
-                            .max()
-                            .unwrap_or(Tick::ZERO)
-                    })
-                    .unwrap_or(Tick::ZERO),
-            };
-            end = end.max(lane_end);
-        }
+        let end = self.lanes_end(doc, s, None).unwrap_or(Tick::ZERO);
         self.visiting.remove(&seq);
         let len = s.meter.barline_at_or_after(end.max(Tick(1)));
         self.memo.insert(seq, len);
         len
+    }
+
+    /// The end of what `s`'s tracks hold, as [`Lengths::of`] counts it,
+    /// leaving out MIDI region `skip` and the events it owns; `None` when
+    /// nothing counts (no event and no track length).
+    fn lanes_end(&mut self, doc: &Document, s: &Sequence, skip: Option<EventId>) -> Option<Tick> {
+        let mut end: Option<Tick> = None;
+        for lane in &s.lanes {
+            let lane_end = match lane.length {
+                Some(l) => Some(l),
+                None => lane.active().and_then(|t| {
+                    let windows = region_windows(t);
+                    t.events
+                        .values()
+                        .filter(|e| skip.is_none_or(|k| e.id != k && e.region != Some(k)))
+                        .filter_map(|e| {
+                            if let Some(end) = region_end(Some((lane, t)), e) {
+                                return Some(end);
+                            }
+                            let end = self.event_end(doc, s, e);
+                            // An owned event counts only up to its
+                            // region's end (one pass: the region
+                            // supplies its loops), a hidden one not at
+                            // all.
+                            match e.region.and_then(|r| windows.get(&r)) {
+                                None => Some(end),
+                                Some(&(a, b)) if a <= e.tick && e.tick < b => Some(end.min(b)),
+                                Some(_) => None,
+                            }
+                        })
+                        .max()
+                }),
+            };
+            end = end.max(lane_end);
+        }
+        end
+    }
+
+    /// The sequence end a Fill loop of MIDI region `region` in `seq` stops
+    /// at when it has no next region and no track length (ruling R15, as
+    /// ruled in Task 18 fix round 1): the sequence's length computed from
+    /// the other events, never from the region or what it owns; a locked
+    /// length as it is. `None` when nothing else counts.
+    pub(crate) fn without(&mut self, doc: &Document, seq: SeqId, region: EventId) -> Option<Tick> {
+        let s = doc.sequence(seq).ok()?;
+        if let SeqLength::Locked(t) = s.length {
+            return Some(t);
+        }
+        let end = self.lanes_end(doc, s, Some(region))?;
+        Some(s.meter.barline_at_or_after(end.max(Tick(1))))
     }
 
     /// Where an event in `owner` ends.

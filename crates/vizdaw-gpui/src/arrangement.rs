@@ -2483,14 +2483,16 @@ impl Scene {
                 // A looped region's repeats draw lighter after it, under
                 // whatever follows; they are no blocks of their own.
                 let spans = row.ghosts.iter().find(|(x, _)| *x == at);
+                let mut drawn = None;
                 if let Some((_, spans)) = spans {
-                    let drawn = self.block(b, rect, row, state, light);
-                    blocks.extend(self.ghosts(&drawn, spans, (b, i), &body));
+                    let d = self.block(b, rect, row, state, light);
+                    blocks.extend(self.ghosts(&d, spans, (b, i), &body));
+                    drawn = Some(d);
                 }
                 if !rect.intersects(&body) {
                     continue;
                 }
-                let mut drawn = self.block(b, rect, row, state, light);
+                let mut drawn = drawn.unwrap_or_else(|| self.block(b, rect, row, state, light));
                 recorder.record(
                     "button",
                     &a11y_label_in(b, &row.name, &state.bars),

@@ -1043,3 +1043,96 @@ fn replace_over_a_looped_region_clears_its_repeats_in_the_range_only() {
         assert!(!want.iter().any(|(_, p)| *p == 63));
     }
 }
+
+/// What the whole song plays: `(tick, pitch)`, by tick.
+fn played_all(d: &Document) -> Vec<(i64, u8)> {
+    let mut out: Vec<(i64, u8)> =
+        core_model::query::flatten(d, SeqId(0), None, &ViewFilter::default())
+            .unwrap()
+            .filter_map(|r| match r.body {
+                EventBody::Note { pitch, .. } => Some((r.tick.0, pitch)),
+                _ => None,
+            })
+            .collect();
+    out.sort();
+    out
+}
+
+/// Task 18 fix round 1 (review I-1): Replace over an Until next region
+/// loop with no next region and no lane length, so it fills to the song's
+/// end from the other events: a 3-bar loop in an 8-bar song, its last pass
+/// cut at bar 8. What plays outside the range and the song's length stay
+/// exactly as they were, for one range and for two.
+#[test]
+fn replace_over_a_fill_loop_to_the_song_end_keeps_the_rest_and_the_length() {
+    use core_model::command::RegionCmd;
+    use core_model::event::LoopCount;
+    let ranges: [&[(i64, i64)]; 3] = [
+        &[(4 * BAR, 5 * BAR)],
+        &[(Q, 2 * BAR), (3 * BAR + Q, 4 * BAR)],
+        &[(7 * BAR + Q, 8 * BAR)],
+    ];
+    for clear in ranges {
+        let (d, r) = put(
+            &empty_b(),
+            vec![EventSpec::new(
+                Tick(0),
+                EventBody::midi_region(Tick(3 * BAR)),
+            )],
+        );
+        let r = r[0];
+        let (d, _) = put(&d, vec![tick_note(0, 60), tick_note(2 * BAR, 62)]);
+        // Lane 0 ("S"'s first track): a note in bar 8 makes the song 8 bars.
+        let d = apply(
+            &d,
+            &Command::Event(EventCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                events: vec![tick_note(7 * BAR, 50)],
+            }),
+        )
+        .unwrap()
+        .doc;
+        let d = apply(
+            &d,
+            &Command::Region(RegionCmd::SetLoop {
+                regions: vec![r],
+                loop_count: LoopCount::Fill,
+            }),
+        )
+        .unwrap()
+        .doc;
+        let len = core_model::query::seq_length(&d, SeqId(0)).unwrap();
+        assert_eq!(len, Tick(8 * BAR));
+        let before = played_all(&d);
+        assert_eq!(
+            before,
+            [
+                (0, 60),
+                (2 * BAR, 62),
+                (3 * BAR, 60),
+                (5 * BAR, 62),
+                (6 * BAR, 60),
+                (7 * BAR, 50)
+            ]
+        );
+        let mut l = lane_record(1);
+        l.clear = clear.iter().map(|(a, b)| (Tick(*a), Tick(*b))).collect();
+        l.active.window = clear
+            .first()
+            .map(|(a, _)| (Tick(*a), Tick(clear.last().unwrap().1)));
+        let after = record(&d, l);
+        let inside = |t: i64| clear.iter().any(|(a, b)| *a <= t && t < *b);
+        let want: Vec<(i64, u8)> = before
+            .iter()
+            .copied()
+            .filter(|(t, _)| !inside(*t))
+            .collect();
+        assert_eq!(played_all(&after), want, "{clear:?}");
+        assert_eq!(
+            core_model::query::seq_length(&after, SeqId(0)).unwrap(),
+            len,
+            "{clear:?}"
+        );
+    }
+}

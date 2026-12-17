@@ -795,15 +795,13 @@ fn loop_ghosts_stop_at_the_next_region() {
         m.loop_ghosts(lane, &b).to_vec(),
         [(BAR, 2 * BAR), (2 * BAR, 3 * BAR), (3 * BAR, 4 * BAR)]
     );
-    // The last region, looped until the next, has no next: it fills to
-    // the song's end, the bar line after its own first pass.
+    // The last region, looped until the next, has no next: the song's
+    // end from the other events is bar 4's end, before its first pass
+    // ends, so it plays once (ruling R15, fix round 1).
     let last = block_of(&m, lane, second);
     assert!(m.set_region_loop(&last, 0));
     catch_up(&mut m);
-    assert_eq!(
-        m.loop_ghosts(lane, &block_of(&m, lane, second)).to_vec(),
-        [(4 * BAR + 2 * Q, 5 * BAR)]
-    );
+    assert!(m.loop_ghosts(lane, &block_of(&m, lane, second)).is_empty());
     // Off: none.
     assert!(m.set_region_loop(&b, 1));
     catch_up(&mut m);

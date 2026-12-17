@@ -6,7 +6,7 @@
 //! (top-level) sequence's tempo map. A referenced sequence's own tempo and
 //! meter are never consulted here.
 
-use super::length::{Lengths, fill_end};
+use super::length::{Lengths, fill_stop};
 use super::routing::resolve;
 use crate::command::event::shift_pitch;
 use crate::document::Document;
@@ -244,9 +244,8 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let fill_end = match loop_count {
-                LoopCount::Fill => {
-                    fill_end(lane, take, e).unwrap_or_else(|| self.lengths.of(self.doc, seq))
-                }
+                LoopCount::Fill => fill_stop(&mut self.lengths, self.doc, seq, (lane, take), e)
+                    .unwrap_or(e.tick + length),
                 LoopCount::Count(_) => Tick::MAX,
             };
             out.insert(

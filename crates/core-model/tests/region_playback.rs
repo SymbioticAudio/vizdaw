@@ -364,8 +364,10 @@ fn owned_events_count_into_the_length_only_inside_their_region() {
         vec![note(0, 60, 8 * bar), note(10 * bar, 62, Q)],
     );
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(bar));
+    // Nothing else in the song: the loop has no end, so it plays its
+    // first pass only (Task 18 fix round 1, the R15 ruling).
     let starts: Vec<i64> = notes(&d).into_iter().map(|n| n.0).collect();
-    assert_eq!(starts, vec![0, Q, 2 * Q, 3 * Q]);
+    assert_eq!(starts, vec![0]);
     // A loose note still counts in full.
     let (d, _) = insert(&d, vec![note(0, 64, 2 * bar)]);
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(2 * bar));

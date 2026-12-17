@@ -14,8 +14,7 @@ use crate::lane::{Lane, Take};
 use crate::midi_region::{
     bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
 };
-use crate::query::length::fill_end;
-use crate::query::seq_length;
+use crate::query::length::{Lengths, fill_stop};
 use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
@@ -316,10 +315,11 @@ fn region_for(
 /// the range (at least its first, its own events and hidden ones with it),
 /// the passes the range meets become one plain region owning a copy of
 /// the window's events per pass (each note cut at its pass's end, as it
-/// played), and the passes after them become a region looping as the rest
-/// did. What plays does not change; the plain region is then split and
-/// cleared as any region is. Nothing for a region that plays once or that
-/// the range misses.
+/// played), and the passes after them become a region looping as many
+/// times as the whole ones that played, and a last pass cut short by the
+/// stop a plain region cut there. What plays and the song's length do
+/// not change; the plain region is then split and cleared as any region
+/// is. Nothing for a region that plays once or that the range misses.
 fn unroll_loop(
     d: &mut Document,
     seq: SeqId,
@@ -351,8 +351,8 @@ fn unroll_loop(
             let t = lane_ref
                 .take(take)
                 .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
-            fill_end(lane_ref, t, &src)
-                .unwrap_or_else(|| seq_length(d, seq).unwrap_or(Tick::ZERO))
+            fill_stop(&mut Lengths::default(), d, seq, (lane_ref, t), &src)
+                .unwrap_or(s + l)
                 .max(s + l)
         }
     };
@@ -428,17 +428,22 @@ fn unroll_loop(
             made.extend(copy(d, m, l.times(j), Some(p_end))?);
         }
     }
-    // The passes after them, looping as the rest did.
-    if last + 1 < passes {
-        let lc = match loop_count {
-            LoopCount::Count(_) => {
-                LoopCount::Count(u32::try_from(passes - 1 - last).unwrap_or(u32::MAX))
-            }
-            LoopCount::Fill => LoopCount::Fill,
-        };
-        let x = region(d, s + l.times(last + 1), l, lc)?;
+    // The whole passes after them, as a region looping that many times,
+    // then a last pass cut short by the loop's stop as a plain region cut
+    // there: exactly what played, however the stop moves later (a Fill
+    // loop never keeps looping here, so nothing grows the song).
+    let whole = (stop - s).0 / l.0;
+    if last + 1 < whole {
+        let n = u32::try_from(whole - 1 - last).unwrap_or(u32::MAX);
+        let x = region(d, s + l.times(last + 1), l, LoopCount::Count(n))?;
         made.push(x);
         made.extend(copy(d, x, l.times(last + 1), None)?);
+    }
+    let tail = s + l.times(whole.max(last + 1));
+    if tail < stop {
+        let x = region(d, tail, stop - tail, LoopCount::Count(1))?;
+        made.push(x);
+        made.extend(copy(d, x, tail - s, Some(stop))?);
     }
     // The region keeps the passes before the range.
     let mut kept = src.clone();
