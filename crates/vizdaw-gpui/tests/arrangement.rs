@@ -3890,3 +3890,57 @@ fn the_split_tool_marks_and_cuts_the_region_under_a_click(cx: &mut TestAppContex
         }]
     );
 }
+
+/// MIDI regions Task 18: a looped region draws its repeats as lighter
+/// copies after its box, its mini notes moved along; they are no buttons.
+#[gpui::test]
+fn a_looped_region_draws_lighter_repeats_after_its_box(cx: &mut TestAppContext) {
+    let f = with_midi_region();
+    let mut rows = {
+        use vizdaw_app::session::DocSession;
+        f.lane_events(3, 31).unwrap().events
+    };
+    for r in rows.iter_mut().filter(|r| r.id == 5) {
+        r.ref_loops = 3;
+    }
+    f.set_events(3, 31, rows);
+    let mut s = setup(cx, f);
+    s.window
+        .read_with(&s.cx, |v, _| v.arrangement().keep_drawn_waves())
+        .unwrap();
+    s.redraw(1);
+    let drawn = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().drawn_blocks())
+        .unwrap();
+    let verse = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Verse"))
+        .unwrap_or_else(|| panic!("no Verse box in {drawn:#?}"));
+    assert!(!verse.ghost);
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    assert_eq!(ghosts.len(), 2, "two repeats: {drawn:#?}");
+    for (k, g) in ghosts.iter().enumerate() {
+        let shift = verse.rect.width * (k + 1) as f32;
+        assert_eq!(g.rect.x, verse.rect.x + shift, "{k}");
+        assert_eq!(g.rect.width, verse.rect.width);
+        assert_eq!((g.rect.y, g.rect.height), (verse.rect.y, verse.rect.height));
+        assert_eq!(g.label, None, "no name on a repeat");
+        let notes: Vec<f32> = g.notes.iter().map(|n| n.x - shift).collect();
+        assert_eq!(
+            notes,
+            verse.notes.iter().map(|n| n.x).collect::<Vec<_>>(),
+            "{k}"
+        );
+    }
+    // One button for the region, none for its repeats.
+    let buttons = labels(&s.children("group", "Arrangement"));
+    assert_eq!(
+        buttons
+            .iter()
+            .filter(|(_, l)| l.starts_with("MIDI region Verse"))
+            .count(),
+        1,
+        "{buttons:#?}"
+    );
+}

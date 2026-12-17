@@ -24,6 +24,9 @@ pub const NOTHING_TO_SPLIT: &str = "Nothing to split here";
 /// The refusal when a looped region would be split.
 pub const UNLOOP_TO_SPLIT: &str = "Unloop the region to split it";
 
+/// The refusal when Loop names an audio region (ruling R16).
+pub const LOOP_MIDI_ONLY: &str = "Loop works on MIDI regions";
+
 /// The most pieces SplitEvery makes of one region.
 pub const SPLIT_EVERY_MAX_PIECES: usize = 256;
 
@@ -112,6 +115,15 @@ pub enum RegionCmd {
         /// The new name.
         name: Option<String>,
     },
+    /// Set how MIDI regions repeat: `Count(1)` plays once (Loop Off),
+    /// `Count(n)` n times, `Fill` until the next region (ruling R15).
+    /// Refused with [`LOOP_MIDI_ONLY`] when any region is audio.
+    SetLoop {
+        /// The MIDI regions.
+        regions: Vec<EventId>,
+        /// How each repeats.
+        loop_count: LoopCount,
+    },
 }
 
 impl RegionCmd {
@@ -124,6 +136,7 @@ impl RegionCmd {
             RegionCmd::Split { .. } | RegionCmd::SplitEvery { .. } => "Split Region",
             RegionCmd::Insert { .. } => "Insert Region",
             RegionCmd::SetName { .. } => "Rename Region",
+            RegionCmd::SetLoop { .. } => "Loop Region",
         }
     }
 }
@@ -156,7 +169,31 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
             events,
         } => insert_region(d, *seq, *lane, *tick, *length, name.as_deref(), events, r),
         RegionCmd::SetName { region, name } => set_name(d, *region, name.as_deref(), r),
+        RegionCmd::SetLoop {
+            regions,
+            loop_count,
+        } => set_loop(d, regions, *loop_count),
     }
+}
+
+/// Sets each MIDI region's loop count; refuses the list when any region
+/// in it is audio, before anything changes.
+fn set_loop(d: &mut Document, regions: &[EventId], loop_count: LoopCount) -> Result<()> {
+    let regions = checked(d, regions)?;
+    for id in &regions {
+        if matches!(d.event(*id)?.0.body, EventBody::AudioRegion { .. }) {
+            return Err(ModelError::invalid(LOOP_MIDI_ONLY));
+        }
+    }
+    for id in regions {
+        let mut e = d.event(id)?.0.clone();
+        if let EventBody::MidiRegion { loop_count: l, .. } = &mut e.body {
+            *l = loop_count;
+        }
+        check_event_fields(d, &e.spec())?;
+        d.replace_event(e)?;
+    }
+    Ok(())
 }
 
 /// `name` trimmed; `None` when it is blank.

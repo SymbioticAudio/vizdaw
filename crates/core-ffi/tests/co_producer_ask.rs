@@ -1034,6 +1034,7 @@ fn midi_region_edits(r: u64, seq: u64, lane: u64) -> Vec<Vec<PlannedRow>> {
         ),
         planned("region.split", vec![int("event", r), int("tick", 2 * Q)]),
         planned("region.mute", vec![int("event", r), flag("mute", true)]),
+        planned("region.loop", vec![int("event", r), text("loop", "4")]),
         planned(
             "region.create",
             vec![int("seq", seq), int("lane", lane), int("bar", 5)],

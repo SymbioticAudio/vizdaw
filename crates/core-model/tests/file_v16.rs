@@ -3,7 +3,9 @@
 
 use core_model::ModelError;
 use core_model::automation::AutomationTarget;
-use core_model::command::{AudioCmd, Command, EventCmd, LaneCmd, MediaCmd, SequenceCmd, apply};
+use core_model::command::{
+    AudioCmd, Command, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
+};
 use core_model::document::Document;
 use core_model::event::{Event, EventBody, EventSpec, LoopCount};
 use core_model::file::{VERSION, from_json, migrate_v15_to_v16, to_json};
@@ -496,4 +498,74 @@ fn the_v12_demo_opens_with_every_midi_event_in_a_region() {
     }
     assert!(n_regions > 0);
     assert!(d.counters().event > max_id);
+}
+
+/// MIDI regions Task 18 (Review Focus 5): a looped region trimmed so a
+/// note is hidden, with a Fill region after it, saves and opens as the
+/// same song that plays the same.
+#[test]
+fn a_trimmed_looped_region_saves_and_reopens_the_same() {
+    let d = insert(
+        &song("Keys"),
+        vec![note(0, PPQ), note(PPQ, PPQ), note(3 * PPQ, 2 * PPQ)],
+    );
+    let t = takes(&d);
+    let [(region, ..)] = regions(&t[0])[..] else {
+        panic!("one region: {:?}", regions(&t[0]))
+    };
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![region],
+            loop_count: LoopCount::Count(3),
+        }),
+    );
+    // The window drops the first note and cuts the last one.
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::Trim {
+            region,
+            start: Tick(PPQ),
+            length: Tick(3 * PPQ + PPQ / 2),
+        }),
+    );
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(8 * BAR),
+            length: Tick(BAR),
+            name: Some("Tail".into()),
+            events: vec![note(8 * BAR, PPQ)],
+        }),
+    );
+    let tail = regions(&takes(&d)[0])
+        .into_iter()
+        .find(|r| r.3.as_deref() == Some("Tail"))
+        .unwrap()
+        .0;
+    let d = run(
+        &d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![tail],
+            loop_count: LoopCount::Fill,
+        }),
+    );
+    let before = flat(&d);
+    assert!(
+        before.len() > 3,
+        "three passes of two notes and the tail: {before:?}"
+    );
+    let back = from_json(&to_json(&d).unwrap()).unwrap();
+    assert_eq!(back, d);
+    assert_eq!(flat(&back), before);
+    let rs = regions(&takes(&back)[0]);
+    assert_eq!(
+        rs.iter().map(|r| (r.1, r.2, r.4)).collect::<Vec<_>>(),
+        [
+            (Tick(PPQ), Tick(3 * PPQ + PPQ / 2), LoopCount::Count(3)),
+            (Tick(8 * BAR), Tick(BAR), LoopCount::Fill),
+        ]
+    );
 }

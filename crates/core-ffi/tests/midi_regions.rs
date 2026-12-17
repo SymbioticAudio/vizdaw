@@ -499,6 +499,23 @@ fn region_edit_round_trips_to_region_cmd() {
             name: None,
         })
     );
+    // Loop: 0 is until the next region, 1 is off.
+    for (loops, loop_count) in [
+        (0, LoopCount::Fill),
+        (1, LoopCount::Count(1)),
+        (4, LoopCount::Count(4)),
+    ] {
+        assert_eq!(
+            region_cmd(RegionEdit::SetLoop {
+                regions: vec![7, 8],
+                loops,
+            }),
+            Command::Region(RegionCmd::SetLoop {
+                regions: vec![EventId(7), EventId(8)],
+                loop_count,
+            })
+        );
+    }
     // A row that is no event refuses the insert.
     let bad = EventRow {
         value: i64::MAX,

@@ -8,13 +8,15 @@ use super::region::split_midi;
 use crate::automation::{AutomationTarget, check_value, target_exists};
 use crate::document::{Document, MediaItem, MediaOrigin};
 use crate::error::{ModelError, Result};
-use crate::event::{EventBody, EventSpec, Fade};
+use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
 use crate::midi_region::{
     bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
 };
-use crate::rules::{check_event, check_media_path, check_ticks};
+use crate::query::length::fill_end;
+use crate::query::seq_length;
+use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
 
@@ -308,6 +310,147 @@ fn region_for(
     new_region_for(d, seq, lane, take, start, end, r).map(Some)
 }
 
+/// A looped MIDI region whose playing span meets the clear range
+/// `[a, b)` (MIDI regions Task 18), so Replace silences exactly the
+/// repeats inside the range: the region keeps the passes wholly before
+/// the range (at least its first, its own events and hidden ones with it),
+/// the passes the range meets become one plain region owning a copy of
+/// the window's events per pass (each note cut at its pass's end, as it
+/// played), and the passes after them become a region looping as the rest
+/// did. What plays does not change; the plain region is then split and
+/// cleared as any region is. Nothing for a region that plays once or that
+/// the range misses.
+fn unroll_loop(
+    d: &mut Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: TakeId,
+    id: EventId,
+    (a, b): (Tick, Tick),
+    r: &mut Report,
+) -> Result<()> {
+    let (src, _) = d.event(id)?;
+    let src = src.clone();
+    let EventBody::MidiRegion {
+        length,
+        name,
+        loop_count,
+    } = &src.body
+    else {
+        return Ok(());
+    };
+    let (s, l) = (src.tick, *length);
+    if *loop_count == LoopCount::Count(1) || l <= Tick::ZERO {
+        return Ok(());
+    }
+    // Where its passes stop, and how many there are.
+    let stop = match loop_count {
+        LoopCount::Count(n) => s + l.times(i64::from((*n).max(1))),
+        LoopCount::Fill => {
+            let lane_ref = d.lane(seq, lane)?;
+            let t = lane_ref
+                .take(take)
+                .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
+            fill_end(lane_ref, t, &src)
+                .unwrap_or_else(|| seq_length(d, seq).unwrap_or(Tick::ZERO))
+                .max(s + l)
+        }
+    };
+    if a >= stop || b <= s {
+        return Ok(());
+    }
+    let passes = (stop - s).0.saturating_add(l.0 - 1) / l.0;
+    let first = ((a - s).0.max(0) / l.0).max(1);
+    let last = ((b - s).0.saturating_add(l.0 - 1) / l.0 - 1).min(passes - 1);
+    // The window's events, the ones every pass plays.
+    let members = {
+        let t = d
+            .lane(seq, lane)?
+            .take(take)
+            .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
+        owned(t, id)
+    };
+    let mut played: Vec<Event> = Vec::with_capacity(members.len());
+    for m in members {
+        let e = d.event(m)?.0;
+        if s <= e.tick && e.tick < s + l {
+            played.push(e.clone());
+        }
+    }
+    let region = |d: &mut Document, at: Tick, length: Tick, lc: LoopCount| {
+        let rid = d.counters_mut().alloc_event();
+        let e = Event {
+            id: rid,
+            tick: at,
+            dest: src.dest,
+            group_channel: src.group_channel,
+            mute: src.mute,
+            region: None,
+            body: EventBody::MidiRegion {
+                length,
+                name: name.clone(),
+                loop_count: lc,
+            },
+        };
+        check_event_fields(d, &e.spec())?;
+        d.insert_event(seq, lane, Some(take), e)?;
+        Ok::<EventId, ModelError>(rid)
+    };
+    let copy = |d: &mut Document, owner: EventId, shift: Tick, end: Option<Tick>| {
+        let mut ids = Vec::new();
+        for e in &played {
+            let mut c = e.clone();
+            c.id = d.counters_mut().alloc_event();
+            c.tick = e.tick + shift;
+            c.region = Some(owner);
+            if let Some(end) = end {
+                if c.tick >= end {
+                    continue;
+                }
+                if let EventBody::Note { duration, .. } = &mut c.body {
+                    *duration = (*duration).min(end - c.tick);
+                }
+            }
+            ids.push(c.id);
+            d.insert_event(seq, lane, Some(take), c)?;
+        }
+        Ok::<Vec<EventId>, ModelError>(ids)
+    };
+    let mut made = Vec::new();
+    // The passes the range meets, as one plain region.
+    if last >= first {
+        let at = s + l.times(first);
+        let end = (s + l.times(last + 1)).min(stop);
+        let m = region(d, at, end - at, LoopCount::Count(1))?;
+        made.push(m);
+        for j in first..=last {
+            let p_end = (s + l.times(j + 1)).min(stop);
+            made.extend(copy(d, m, l.times(j), Some(p_end))?);
+        }
+    }
+    // The passes after them, looping as the rest did.
+    if last + 1 < passes {
+        let lc = match loop_count {
+            LoopCount::Count(_) => {
+                LoopCount::Count(u32::try_from(passes - 1 - last).unwrap_or(u32::MAX))
+            }
+            LoopCount::Fill => LoopCount::Fill,
+        };
+        let x = region(d, s + l.times(last + 1), l, lc)?;
+        made.push(x);
+        made.extend(copy(d, x, l.times(last + 1), None)?);
+    }
+    // The region keeps the passes before the range.
+    let mut kept = src.clone();
+    if let EventBody::MidiRegion { loop_count, .. } = &mut kept.body {
+        *loop_count = LoopCount::Count(u32::try_from(first).unwrap_or(u32::MAX));
+    }
+    check_event_fields(d, &kept.spec())?;
+    d.replace_event(kept)?;
+    r.created.extend(made.into_iter().map(AnyId::Event));
+    Ok(())
+}
+
 /// Replace on the active take: each MIDI region with an edge of a clear
 /// range strictly inside it is split there, then the MIDI events starting
 /// in a range go (spec §6.4), then the pieces lying wholly inside a range
@@ -331,6 +474,11 @@ fn clear_ranges(
             })
             .collect()
     };
+    for &(a, b) in clear {
+        for id in d.regions_on(seq, lane, take).collect::<Vec<_>>() {
+            unroll_loop(d, seq, lane, take, id, (a, b), r)?;
+        }
+    }
     for &(a, b) in clear {
         for edge in [a, b] {
             for (id, s, x) in windows(d) {

@@ -968,3 +968,78 @@ fn record_undoes_in_one_step() {
         assert_eq!(h.undo_depth(), 0);
     }
 }
+
+/// What lane 1 plays: `(tick, pitch)`, by tick.
+fn played_b(d: &Document) -> Vec<(i64, u8)> {
+    let filter = ViewFilter {
+        hidden_lanes: [LaneId(0)].into_iter().collect(),
+        ..ViewFilter::default()
+    };
+    let mut out: Vec<(i64, u8)> = core_model::query::flatten(d, SeqId(0), None, &filter)
+        .unwrap()
+        .filter_map(|r| match r.body {
+            EventBody::Note { pitch, .. } => Some((r.tick.0, pitch)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// MIDI regions Task 18: a Replace range over a looped region's repeats
+/// silences the repeats inside the range and keeps every pass outside it
+/// playing as it did (the repeats inside are unrolled into a plain region
+/// first, then split and cleared as any region is). The region's own
+/// notes, a hidden one included, are kept.
+#[test]
+fn replace_over_a_looped_region_clears_its_repeats_in_the_range_only() {
+    use core_model::command::RegionCmd;
+    use core_model::event::LoopCount;
+    for loop_count in [LoopCount::Count(4), LoopCount::Fill] {
+        let (d, r) = put(
+            &empty_b(),
+            vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(BAR)))],
+        );
+        let r = r[0];
+        let (d, notes) = put(&d, vec![tick_note(0, 60), tick_note(2 * Q, 62)]);
+        let (d, hidden) = place_owned(&d, tick_note(5 * BAR, 63), r);
+        // The Fill loop stops at the next region, four bars on.
+        let (d, _) = put(
+            &d,
+            vec![EventSpec::new(
+                Tick(4 * BAR),
+                EventBody::midi_region(Tick(BAR)),
+            )],
+        );
+        let d = apply(
+            &d,
+            &Command::Region(RegionCmd::SetLoop {
+                regions: vec![r],
+                loop_count,
+            }),
+        )
+        .unwrap()
+        .doc;
+        let before = played_b(&d);
+        assert_eq!(before.len(), 8, "{loop_count:?}: four passes: {before:?}");
+        let (a, b) = (BAR + Q, 2 * BAR + Q);
+        let mut l = lane_record(1);
+        l.clear = vec![(Tick(a), Tick(b))];
+        l.active.window = Some((Tick(a), Tick(b)));
+        l.active.events = vec![tick_note(BAR + 2 * Q, 90)];
+        let after = record(&d, l);
+        let mut want: Vec<(i64, u8)> = before
+            .iter()
+            .copied()
+            .filter(|(t, _)| !(a <= *t && *t < b))
+            .collect();
+        want.push((BAR + 2 * Q, 90));
+        want.sort();
+        assert_eq!(played_b(&after), want, "{loop_count:?}");
+        // The region's own notes stay with it, the hidden one hidden.
+        for id in notes.iter().chain([&hidden]) {
+            assert_eq!(after.event(*id).unwrap().0.region, Some(r), "{id:?}");
+        }
+        assert!(!want.iter().any(|(_, p)| *p == 63));
+    }
+}

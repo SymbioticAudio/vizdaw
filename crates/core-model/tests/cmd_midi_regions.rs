@@ -5,7 +5,7 @@
 
 use core_model::automation::AutomationTarget;
 use core_model::command::region::{
-    NOTHING_TO_SPLIT, SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_SPLIT,
+    LOOP_MIDI_ONLY, NOTHING_TO_SPLIT, SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_SPLIT,
 };
 use core_model::command::{
     AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
@@ -18,7 +18,7 @@ use core_model::ids::{AnyId, EventId, LaneId, MediaId, SeqId, StripId};
 use core_model::lane::{InputChannels, LaneInput};
 use core_model::midi_region::window;
 use core_model::placement::MIDI_ON_AUDIO;
-use core_model::query::flatten;
+use core_model::query::{flatten, loop_ghosts};
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
 
@@ -1485,4 +1485,196 @@ fn a_region_moved_with_a_reference_and_a_loose_note_onto_another_track_keeps_eve
     assert_eq!(references, 1);
     let (left, references, regions) = lane_summary(&a.doc, L0);
     assert!(left.is_empty() && references == 0 && regions == 0);
+}
+
+// Task 18: Loop.
+
+fn set_loop(regions: Vec<EventId>, loop_count: LoopCount) -> Command {
+    Command::Region(RegionCmd::SetLoop {
+        regions,
+        loop_count,
+    })
+}
+
+fn loop_of(d: &Document, id: EventId) -> LoopCount {
+    match ev(d, id).body {
+        EventBody::MidiRegion { loop_count, .. } => loop_count,
+        b => panic!("{b:?}"),
+    }
+}
+
+#[test]
+fn set_loop_repeats_and_off_restores() {
+    let (d, region, audible, hidden, _auto) = fixture();
+    assert_eq!(
+        set_loop(vec![region], LoopCount::Count(2)).name(),
+        "Loop Region"
+    );
+    let mut h = History::new(d.clone());
+    h.execute(
+        &set_loop(vec![region], LoopCount::Count(3)),
+        &ViewFilter::default(),
+    )
+    .unwrap();
+    let looped = h.doc().clone();
+    assert_eq!(loop_of(&looped, region), LoopCount::Count(3));
+    assert_eq!(
+        played(&looped),
+        vec![(Q, 36, Q), (BAR + Q, 36, Q), (2 * BAR + Q, 36, Q)],
+        "three passes; the hidden note stays hidden"
+    );
+    for id in [audible, hidden] {
+        assert_eq!(ev(&looped, id), ev(&d, id), "the notes are untouched");
+    }
+    // Off is a count of one: the song plays as before.
+    h.execute(
+        &set_loop(vec![region], LoopCount::Count(1)),
+        &ViewFilter::default(),
+    )
+    .unwrap();
+    assert_eq!(h.doc(), &d);
+    // One undo step each.
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &looped);
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d);
+    // A zero or an over-large count is refused.
+    assert!(apply(&d, &set_loop(vec![region], LoopCount::Count(0))).is_err());
+    assert!(
+        apply(
+            &d,
+            &set_loop(
+                vec![region],
+                LoopCount::Count(core_model::rules::MAX_LOOPS + 1)
+            )
+        )
+        .is_err()
+    );
+    assert!(apply(&d, &set_loop(vec![], LoopCount::Count(2))).is_err());
+    // A note is no region.
+    assert!(apply(&d, &set_loop(vec![audible], LoopCount::Count(2))).is_err());
+}
+
+#[test]
+fn a_fill_loop_repeats_until_the_next_region() {
+    let (d, region, ..) = fixture();
+    let (d, ids) = insert(
+        &d,
+        L0,
+        vec![EventSpec::new(
+            Tick(3 * BAR + 2 * Q),
+            EventBody::midi_region(Tick(BAR)),
+        )],
+    );
+    let next = ids[0];
+    let d = run(&d, set_loop(vec![region], LoopCount::Fill)).doc;
+    assert_eq!(loop_of(&d, region), LoopCount::Fill);
+    assert_eq!(loop_of(&d, next), LoopCount::Count(1));
+    assert_eq!(
+        played(&d),
+        vec![
+            (Q, 36, Q),
+            (BAR + Q, 36, Q),
+            (2 * BAR + Q, 36, Q),
+            (3 * BAR + Q, 36, Q)
+        ]
+    );
+}
+
+#[test]
+fn loop_on_an_audio_region_is_refused() {
+    let (d, audio, midi) = mixed();
+    assert_eq!(LOOP_MIDI_ONLY, "Loop works on MIDI regions");
+    for regions in [vec![audio], vec![midi, audio]] {
+        let mut h = History::new(d.clone());
+        match h.execute(
+            &set_loop(regions.clone(), LoopCount::Count(2)),
+            &ViewFilter::default(),
+        ) {
+            Err(ModelError::Invalid { reason }) => assert_eq!(reason, LOOP_MIDI_ONLY),
+            other => panic!("{regions:?}: expected the refusal, got {other:?}"),
+        }
+        assert_eq!(h.doc(), &d, "nothing changes");
+        assert_eq!(h.undo_depth(), 0);
+    }
+}
+
+#[test]
+fn trimming_a_looped_region_keeps_its_loop() {
+    let (d, region, ..) = fixture();
+    let d = run(&d, set_loop(vec![region], LoopCount::Count(2))).doc;
+    let d = run(&d, trim(region, 0, 2 * Q)).doc;
+    assert_eq!(loop_of(&d, region), LoopCount::Count(2));
+    assert_eq!(played(&d), vec![(Q, 36, Q), (3 * Q, 36, Q)]);
+}
+
+fn ghosts(d: &Document, region: EventId) -> Vec<(i64, i64)> {
+    loop_ghosts(d, region)
+        .unwrap()
+        .into_iter()
+        .map(|(a, b)| (a.0, b.0))
+        .collect()
+}
+
+#[test]
+fn loop_ghosts_stop_at_the_next_region() {
+    let (d, region, audible, ..) = fixture();
+    assert!(ghosts(&d, region).is_empty(), "a region that plays once");
+    let d2 = run(&d, set_loop(vec![region], LoopCount::Count(3))).doc;
+    assert_eq!(
+        ghosts(&d2, region),
+        [(BAR, 2 * BAR), (2 * BAR, 3 * BAR)],
+        "each repeat's span"
+    );
+    // Fill: up to the next region's start, the last repeat cut there.
+    let (d3, ids) = insert(
+        &d,
+        L0,
+        vec![EventSpec::new(
+            Tick(3 * BAR + 2 * Q),
+            EventBody::midi_region(Tick(BAR)),
+        )],
+    );
+    let next = ids[0];
+    let d3 = run(&d3, set_loop(vec![region], LoopCount::Fill)).doc;
+    assert_eq!(
+        ghosts(&d3, region),
+        [
+            (BAR, 2 * BAR),
+            (2 * BAR, 3 * BAR),
+            (3 * BAR, 3 * BAR + 2 * Q)
+        ]
+    );
+    assert!(ghosts(&d3, next).is_empty());
+    // With no next region: the lane's own length (ruling R15).
+    let d4 = run(&d, set_loop(vec![region], LoopCount::Fill)).doc;
+    assert!(
+        ghosts(&d4, region).is_empty(),
+        "a one-bar song: the region itself never lengthens it"
+    );
+    let d5 = run(
+        &d4,
+        Command::Lane(LaneCmd::SetLength {
+            seq: S,
+            lane: L0,
+            length: Some(Tick(2 * BAR + Q)),
+            looped: false,
+            locked: false,
+        }),
+    )
+    .doc;
+    assert_eq!(
+        ghosts(&d5, region),
+        [(BAR, 2 * BAR), (2 * BAR, 2 * BAR + Q)]
+    );
+    // Else the sequence's end, from the other events: a note on another
+    // track ending in bar 4 makes it four bars.
+    let (d6, other) = add_lane(&d4, "Other");
+    let (d6, _) = insert(&d6, other, vec![note(3 * BAR, 40)]);
+    assert_eq!(
+        ghosts(&d6, region),
+        [(BAR, 2 * BAR), (2 * BAR, 3 * BAR), (3 * BAR, 4 * BAR)]
+    );
+    // Only a MIDI region has ghosts.
+    assert!(loop_ghosts(&d6, audible).unwrap().is_empty());
 }

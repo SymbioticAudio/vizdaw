@@ -423,8 +423,8 @@ fn every_table_entry_previews_what_it_applies(cx: &mut TestAppContext) {
 }
 
 /// MIDI regions Task 17: the region edits on a MIDI region (move, trim,
-/// split, mute and create) preview what they apply too, beside the table's
-/// one case per id.
+/// split, mute and create; Task 18 adds loop) preview what they apply too,
+/// beside the table's one case per id.
 #[gpui::test]
 fn midi_region_edits_preview_what_they_apply(cx: &mut TestAppContext) {
     let fx = parity(cx).fx;
@@ -440,7 +440,8 @@ fn midi_region_edits_preview_what_they_apply(cx: &mut TestAppContext) {
             "region.trim",
             "region.split",
             "region.mute",
-            "region.create"
+            "region.create",
+            "region.loop"
         ]
         .into_iter()
         .collect()

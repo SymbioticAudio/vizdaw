@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::blocks::BlockRow;
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow, SequenceInfo};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -293,7 +293,12 @@ pub struct DocumentModel {
 #[derive(Default)]
 struct LaneReads {
     blocks: OnceLock<Arc<[BlockRow]>>,
+    /// Each looped MIDI region's repeats, by region.
+    ghosts: Mutex<HashMap<u64, Spans>>,
 }
+
+/// Tick spans `[start, end)`, shared.
+type Spans = Arc<[(i64, i64)]>;
 
 /// The `(seq, lane)` reads, each with the snapshot version it was read
 /// at: an older one is read again, and is the answer while the core is
@@ -845,6 +850,35 @@ impl DocumentModel {
     /// notes its MIDI region owns (none for any other block).
     pub fn region_notes(&self, lane: u64, block: &BlockRow) -> Vec<EventRow> {
         crate::arrangement::region_notes_in(block, &self.shown_lane_events(lane))
+    }
+
+    /// The lighter copies track `lane`'s block `block` draws after itself:
+    /// each repeat's span `[start, end)` of a looped MIDI region, the
+    /// last of an "until next region" loop cut at the next region (MIDI
+    /// regions Task 18). None for a region that plays once or any other
+    /// block. Read once per snapshot; none while the core cannot answer.
+    pub fn loop_ghosts(&self, lane: u64, block: &BlockRow) -> Arc<[(i64, i64)]> {
+        let Some(region) = block
+            .region
+            .filter(|_| block.kind == BlockKind::MidiRegion && block.loops != 1)
+        else {
+            return Arc::from([]);
+        };
+        let Some((seq, reads)) = self.reads(lane) else {
+            return Arc::from([]);
+        };
+        let mut ghosts = lock(&reads.ghosts);
+        if let Some(spans) = ghosts.get(&region) {
+            return spans.clone();
+        }
+        match self.session.loop_ghosts(seq, lane, region) {
+            Ok(rows) => {
+                let spans: Arc<[(i64, i64)]> = rows.iter().map(|g| (g.start, g.end)).collect();
+                ghosts.insert(region, spans.clone());
+                spans
+            }
+            Err(_) => Arc::from([]),
+        }
     }
 
     /// Whether the arrangement offers the block rule: only while the shown

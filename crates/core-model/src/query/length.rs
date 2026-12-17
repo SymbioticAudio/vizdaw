@@ -64,6 +64,48 @@ pub(crate) fn region_end(place: Option<(&Lane, &Take)>, e: &Event) -> Option<Tic
     })
 }
 
+/// The most repeats [`loop_ghosts`] gives for one region.
+pub const MAX_GHOSTS: usize = 65_536;
+
+/// Each repeat's span `[start, end)` after MIDI region `region`'s first
+/// pass, in time order, as playback repeats it: `Count(n)` gives n - 1
+/// repeats; `Fill` repeats until its [`fill_end`] (the next region's start
+/// on its take, else its lane's own length, else the sequence's end), the
+/// last one cut there (ruling R15). Nothing plays past an explicit lane
+/// length, so no repeat reaches past it either. Empty for a region that
+/// plays once and for any other event; at most [`MAX_GHOSTS`].
+pub fn loop_ghosts(doc: &Document, region: EventId) -> Result<Vec<(Tick, Tick)>> {
+    let (e, loc) = doc.event(region)?;
+    let EventBody::MidiRegion {
+        length, loop_count, ..
+    } = e.body
+    else {
+        return Ok(Vec::new());
+    };
+    if length <= Tick::ZERO {
+        return Ok(Vec::new());
+    }
+    let lane = doc.lane(loc.seq, loc.lane)?;
+    let Some(take) = lane.take(loc.take) else {
+        return Ok(Vec::new());
+    };
+    let stop = match loop_count {
+        LoopCount::Count(n) => e.tick + length.times(i64::from(n.max(1))),
+        LoopCount::Fill => {
+            fill_end(lane, take, e).unwrap_or_else(|| Lengths::default().of(doc, loc.seq))
+        }
+    };
+    let stop = lane.length.map_or(stop, |l| stop.min(l));
+    let mut out = Vec::new();
+    let mut at = e.tick + length;
+    while at < stop && out.len() < MAX_GHOSTS {
+        let end = (at + length).min(stop);
+        out.push((at, end));
+        at = at + length;
+    }
+    Ok(out)
+}
+
 /// The one-pass window `[start, end)` of every MIDI region on `take`.
 fn region_windows(take: &Take) -> BTreeMap<EventId, (Tick, Tick)> {
     take.events

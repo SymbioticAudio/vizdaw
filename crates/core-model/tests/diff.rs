@@ -3964,3 +3964,35 @@ fn the_diff_counts_midi_regions() {
         "2 regions → 1 region, 14 notes → 7 notes, region \"Hook\" deleted"
     );
 }
+
+/// MIDI regions Task 18: a region's loop is worded as the menu names it.
+#[test]
+fn the_diff_words_a_region_loop() {
+    use core_model::command::RegionCmd;
+    use core_model::event::LoopCount;
+    let (d, hook, _) = midi_regions_song();
+    let looped = |d: &Document, loop_count| {
+        run(
+            d,
+            Command::Region(RegionCmd::SetLoop {
+                regions: vec![hook],
+                loop_count,
+            }),
+        )
+    };
+    let change = |a: &Document, b: &Document| -> String {
+        let items = describe(a, b);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].thing, "Track 2, Lead Vox");
+        items[0].change.clone()
+    };
+    let four = looped(&d, LoopCount::Count(4));
+    assert_eq!(change(&d, &four), "region \"Hook\" loops 4 times");
+    let fill = looped(&four, LoopCount::Fill);
+    assert_eq!(
+        change(&four, &fill),
+        "region \"Hook\" loops until the next region"
+    );
+    let off = looped(&fill, LoopCount::Count(1));
+    assert_eq!(change(&fill, &off), "region \"Hook\" loop off");
+}

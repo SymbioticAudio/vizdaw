@@ -688,6 +688,27 @@ impl DocumentModel {
         })
     }
 
+    /// Region menu > Loop ▸ (MIDI regions Task 18): MIDI region `block`
+    /// plays `loops` times (1 once, 0 until the next region), with every
+    /// other selected MIDI region when the block is one of them. An audio
+    /// region is refused in words. One undo step. Whether it applied.
+    pub fn set_region_loop(&mut self, block: &BlockRow, loops: u32) -> bool {
+        let Some(region) = block.region.filter(|_| block.kind == BlockKind::MidiRegion) else {
+            self.say(core_model::command::region::LOOP_MIDI_ONLY.to_owned());
+            return false;
+        };
+        let mut regions = vec![region];
+        if self.selection.events.contains(&region) {
+            regions = self
+                .selected_region_blocks(region)
+                .iter()
+                .filter(|b| b.kind == BlockKind::MidiRegion)
+                .filter_map(|b| b.region)
+                .collect();
+        }
+        self.region_edit(RegionEdit::SetLoop { regions, loops })
+    }
+
     /// Region menu > Rename… and the Inspector for a MIDI region: the
     /// region's name (blank clears it) through `RegionEdit::SetName`. One
     /// undo step. Whether it applied.

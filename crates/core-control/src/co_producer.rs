@@ -67,7 +67,7 @@ use std::path::{Component, Path, PathBuf};
 /// slice Task 16 adds the mixer extras (`mixer.set_sidechain`,
 /// `mixer.replace_insert` and `automation.set_mode`); MIDI regions Task 17
 /// widens the region edits to MIDI regions and adds `region.mute` and
-/// `region.create`.
+/// `region.create`; Task 18 adds `region.loop`.
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -132,6 +132,7 @@ pub const TRANSLATED: &[&str] = &[
     "region.set_fades",
     "region.mute",
     "region.create",
+    "region.loop",
     "midi.write_notes",
     "midi.delete_notes",
     "midi.move_notes",
@@ -481,6 +482,12 @@ pub const TARGETS: &[Target] = &[
         id: "region.create",
         params: NEW_REGION,
         message: NEW_REGION_MESSAGE,
+    },
+    // MIDI regions Task 18: a MIDI region's loop.
+    Target {
+        id: "region.loop",
+        params: REGION,
+        message: REGION_MESSAGE,
     },
     // Gap slice Task 8: the MIDI writes, on a named track.
     Target {

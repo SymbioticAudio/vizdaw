@@ -3228,6 +3228,39 @@ const REGION_MUTE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `region.loop`'s choices, in the region menu's order (MIDI regions Task
+/// 18): off, 2 to 16 times, or until the next region.
+pub const REGION_LOOPS: &[&str] = &[
+    "off",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15",
+    "16",
+    "until_next",
+];
+
+/// `region.loop` (MIDI regions Task 18): a MIDI region only.
+const REGION_LOOP_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "loop",
+        kind: ParamKind::Choice(REGION_LOOPS),
+        required: true,
+        help: "How a MIDI region repeats: off plays it once, 2 to 16 that many times, until_next until the next region on its track (else its track's or the song's end). An audio region is refused.",
+    },
+];
+
 /// The most bars `region.create` makes one region.
 pub const REGION_CREATE_MAX_BARS: i64 = 64;
 
@@ -4940,6 +4973,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: REGION_CREATE_PARAMS,
         ..key_only(cmd("region.create", "Region", "Create Region", None, true))
+    },
+    // MIDI regions Task 18: a MIDI region's loop.
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_LOOP_PARAMS,
+        ..key_only(cmd("region.loop", "Region", "Loop Region", None, true))
     },
     // Gap slice Task 8: the MIDI writes (H3).
     CommandSpec {

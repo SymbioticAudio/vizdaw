@@ -38,7 +38,7 @@ use core_model::document::DestKind;
 use core_model::document::Document;
 use core_model::file;
 use core_model::history::{History, Timestamp};
-use core_model::ids::{DestId, LaneId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -4602,6 +4602,25 @@ impl Session {
     /// still groups something; false for an unknown sequence.
     pub fn has_loose_events(&self, seq: u64) -> bool {
         crate::blocks::has_loose_events(self.lock_inner().doc(), SeqId(seq))
+    }
+
+    /// Each repeat's span after MIDI region `region` on track `lane` of
+    /// `seq`, in time order: the lighter copies drawn after a looped
+    /// region (MIDI regions Task 18). None for a region that plays once.
+    pub fn loop_ghosts(
+        &self,
+        seq: u64,
+        lane: u64,
+        region: u64,
+    ) -> Result<Vec<crate::selection::TickRange>, VizError> {
+        ffi_guard(|| {
+            crate::blocks::loop_ghosts(
+                self.lock_inner().doc(),
+                SeqId(seq),
+                LaneId(lane),
+                EventId(region),
+            )
+        })
     }
 }
 

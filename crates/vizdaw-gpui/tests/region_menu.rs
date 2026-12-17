@@ -19,8 +19,9 @@ use vizdaw_app::external::opener::FakeOpener;
 use vizdaw_app::external::watcher::{FakeClock, FakeProbe};
 use vizdaw_app::panels::PanelSpec;
 use vizdaw_app::region_commands::{
-    CROSSFADE, FADE_IN, MUTE, NO_EDITOR, NORMALIZE, NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL,
-    OPEN_EXTERNAL, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE,
+    CROSSFADE, FADE_IN, LOOP, LOOP_OFF, LOOP_UNTIL_NEXT, MUTE, NO_EDITOR, NORMALIZE,
+    NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL, OPEN_IN_DRUM_EDITOR, RENAME,
+    SPLIT_AT_PLAYHEAD, UNMUTE,
 };
 use vizdaw_app::testing::{FakeSession, crossfade_fake, editor_fake, region_fake};
 use vizdaw_app::{DocId, DocumentModel, DocumentStore};
@@ -550,9 +551,11 @@ fn regions_fake(drum: bool) -> FakeSession {
     let mut a = EventRow::blank(5, 0, EventKindRow::MidiRegion);
     a.duration = BAR;
     a.region_name = Some("Verse".into());
+    a.ref_loops = 1;
     let mut b = EventRow::blank(6, 2 * BAR, EventKindRow::MidiRegion);
     b.duration = BAR;
     b.mute = true;
+    b.ref_loops = 1;
     f.set_events(3, 31, vec![a, b]);
     if drum {
         use vizdaw_app::session::DocSession;
@@ -641,6 +644,7 @@ fn a_midi_region_menu_lists_its_entries_in_order(cx: &mut TestAppContext) {
             "Open in List",
             RENAME,
             MUTE,
+            LOOP,
             SPLIT_AT_PLAYHEAD,
             "Make Reference",
             "Takes",
@@ -780,4 +784,64 @@ fn split_at_playhead_from_the_menus_splits_the_region(cx: &mut TestAppContext) {
     let mut regions = regions.clone();
     regions.sort_unstable();
     assert_eq!((regions, *at), (vec![5, 7], BAR / 2));
+}
+
+fn set_loop(regions: Vec<u64>, loops: u32) -> EditCommand {
+    EditCommand::Region {
+        edit: RegionEdit::SetLoop { regions, loops },
+    }
+}
+
+/// The open menu's checked items.
+fn checked(w: &mut Win) -> Vec<String> {
+    w.nodes()
+        .into_iter()
+        .filter(|n| n["role"] == "menuitem" && n["selected"] == true)
+        .map(|n| n["label"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// MIDI regions Task 18: Loop ▸ lists Off, 2 to 16 and Until next region
+/// with the region's own loop checked, and an entry loops the region in
+/// one edit. An audio region's menu has no Loop.
+#[gpui::test]
+fn the_loop_submenu_checks_the_current_count(cx: &mut TestAppContext) {
+    for (loops, current) in [(1, LOOP_OFF), (4, "4"), (0, LOOP_UNTIL_NEXT)] {
+        let f = regions_fake(false);
+        let mut rows = {
+            use vizdaw_app::session::DocSession;
+            f.lane_events(3, 31).unwrap().events
+        };
+        for r in rows.iter_mut().filter(|r| r.id == 5) {
+            r.ref_loops = loops;
+        }
+        f.set_events(3, 31, rows);
+        let mut s = setup(cx, vec![f]);
+        let w = &mut s.wins[0];
+        w.right_click_block("MIDI region Verse");
+        w.choose(LOOP);
+        let titles = w.titles();
+        let at = titles.iter().position(|t| t == LOOP_OFF).expect("Off");
+        let mut want = vec![LOOP_OFF.to_owned()];
+        want.extend((2..=16).map(|n| n.to_string()));
+        want.push(LOOP_UNTIL_NEXT.to_owned());
+        assert_eq!(titles[at..at + 17], want[..], "{titles:?}");
+        assert_eq!(checked(w), [current], "loops {loops}");
+        // An entry loops the region; the menu closes.
+        w.choose("8");
+        assert!(w.titles().is_empty(), "the menu closes");
+        assert_eq!(w.fake.edits(), [set_loop(vec![5], 8)]);
+        w.right_click_block("MIDI region Verse");
+        w.choose(LOOP);
+        w.choose(LOOP_UNTIL_NEXT);
+        assert_eq!(w.fake.edits().last(), Some(&set_loop(vec![5], 0)));
+    }
+    assert_eq!(LOOP_UNTIL_NEXT, "Until next region");
+    // An audio region's box offers no Loop.
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let w = &mut s.wins[0];
+    w.right_click_block("Audio region on Groove");
+    let titles = w.titles();
+    assert!(titles.contains(&RENAME.to_owned()), "{titles:?}");
+    assert!(!titles.contains(&LOOP.to_owned()), "{titles:?}");
 }

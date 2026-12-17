@@ -5,9 +5,10 @@
 //! points are in no block (slice midi-regions Task 8).
 
 use crate::error::VizError;
-use crate::events::{EventKindRow, EventRow, lane_events};
+use crate::events::{EventKindRow, EventRow, bad, lane_events};
+use crate::selection::TickRange;
 use core_model::document::Document;
-use core_model::ids::{LaneId, SeqId};
+use core_model::ids::{EventId, LaneId, SeqId};
 use core_model::meter::MeterMap;
 use core_model::midi_region::{gap_groups, has_loose};
 use core_model::time::{BarBeatUnit, Tick};
@@ -157,6 +158,30 @@ pub fn region_block(r: &EventRow, kind: BlockKind) -> BlockRow {
         },
         name: r.region_name.clone(),
     }
+}
+
+/// Each repeat's span after MIDI region `region` on track `lane` of
+/// `seq`, in time order (`core_model::query::loop_ghosts`): the lighter
+/// copies the arrangement draws after a looped region's box. Refuses a
+/// region that is not on that track.
+pub fn loop_ghosts(
+    doc: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    region: EventId,
+) -> Result<Vec<TickRange>, VizError> {
+    let loc = doc.locate(region).map_err(|e| bad(&e.to_string()))?;
+    if (loc.seq, loc.lane) != (seq, lane) {
+        return Err(bad(&format!("event {region} is not on that track")));
+    }
+    Ok(core_model::query::loop_ghosts(doc, region)
+        .map_err(|e| bad(&e.to_string()))?
+        .into_iter()
+        .map(|(a, b)| TickRange {
+            start: a.0,
+            end: b.0,
+        })
+        .collect())
 }
 
 /// Whether any track of `seq` holds a loose ownable event, so the block

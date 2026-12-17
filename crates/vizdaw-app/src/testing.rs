@@ -3286,6 +3286,40 @@ impl DocSession for FakeSession {
                 })
         })
     }
+    fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError> {
+        // The scripted rows: a count repeats the window, an until-next loop
+        // stops at the next MIDI region (none without one).
+        let s = self.st();
+        let rows = s.events.get(&(seq, lane)).map_or(&[][..], Vec::as_slice);
+        let Some(r) = rows
+            .iter()
+            .find(|r| r.id == region && r.kind == EventKindRow::MidiRegion)
+        else {
+            return Err(VizError::Model {
+                message: format!("event {region} is no MIDI region on that track"),
+            });
+        };
+        let len = r.duration.max(1);
+        let stop = match r.ref_loops {
+            0 => rows
+                .iter()
+                .filter(|n| n.kind == EventKindRow::MidiRegion && n.tick > r.tick)
+                .map(|n| n.tick)
+                .min()
+                .unwrap_or(r.tick + len),
+            n => r.tick + len * i64::from(n),
+        };
+        let mut out = vec![];
+        let mut at = r.tick + len;
+        while at < stop {
+            out.push(TickRange {
+                start: at,
+                end: (at + len).min(stop),
+            });
+            at += len;
+        }
+        Ok(out)
+    }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {
         let mut s = self.st();
         s.event_reads += 1;

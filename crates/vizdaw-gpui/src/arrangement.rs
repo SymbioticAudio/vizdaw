@@ -62,7 +62,9 @@ use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
-use vizdaw_app::region_commands::{MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE};
+use vizdaw_app::region_commands::{
+    LOOP, MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE, loop_entries,
+};
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -281,6 +283,9 @@ pub mod colors {
     pub const BODY_SHADE: f32 = 0.10;
     /// The mini notes' alpha.
     pub const SKETCH_ALPHA: f32 = 0.55;
+    /// A looped region's repeats: its fill, outline and mini notes at
+    /// this much of their alpha (MIDI regions Task 18).
+    pub const GHOST_ALPHA: f32 = 0.45;
     /// An audio region's waveform: `region_line` at this alpha (Swift
     /// `RegionPalette.waveform`).
     pub const WAVEFORM_ALPHA: f32 = 0.65;
@@ -1111,9 +1116,9 @@ fn block_menu(
         menu.block.kind,
         BlockKind::MidiRegion | BlockKind::AudioRegion
     ) {
-        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Split at
-        // Playhead, Make Reference (Loop and Join come with their tasks),
-        // then Takes and Delete below.
+        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Loop ▸
+        // (a MIDI region's), Split at Playhead, Make Reference (Join
+        // comes with its task), then Takes and Delete below.
         items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
         if menu.drum {
             items.push(choose(OPEN_IN_DRUM_EDITOR));
@@ -1121,9 +1126,22 @@ fn block_menu(
         items.extend([
             choose(RENAME),
             choose(if menu.block.muted { UNMUTE } else { MUTE }),
-            choose(SPLIT_AT_PLAYHEAD),
-            choose(MAKE_REFERENCE),
         ]);
+        if menu.block.kind == BlockKind::MidiRegion {
+            // Off, 2 to 16, Until next region; the current one checked.
+            let entries = loop_entries()
+                .into_iter()
+                .map(|(title, loops)| {
+                    let view = view.clone();
+                    CascadeEntry::item(title, move |_, cx| {
+                        view.update(cx, |v, cx| v.block_menu_loop(loops, cx)).ok();
+                    })
+                    .checked(menu.block.loops == loops)
+                })
+                .collect();
+            items.push(CascadeEntry::submenu(LOOP, entries));
+        }
+        items.extend([choose(SPLIT_AT_PLAYHEAD), choose(MAKE_REFERENCE)]);
     } else if menu.block.kind != BlockKind::Reference {
         items.extend([
             choose(OPEN_IN_PIANO_ROLL),
@@ -1850,14 +1868,19 @@ pub struct DrawnWave {
     pub rows: Arc<OverviewRows>,
 }
 
-/// A block a frame drew: its rect in canvas points, its label and its
-/// mini notes.
+/// A block a frame drew: its rect in canvas points, its label, its mini
+/// notes, and whether it is a looped region's repeat.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawnBlock {
     pub rect: Rect,
     pub label: Option<String>,
     pub notes: Vec<Rect>,
+    /// A looped region's lighter repeat (MIDI regions Task 18).
+    pub ghost: bool,
 }
+
+/// A looped region's repeat spans `[start, end)` in ticks.
+pub type GhostSpans = Arc<[(i64, i64)]>;
 
 /// One track's row.
 pub struct RowState {
@@ -1865,6 +1888,9 @@ pub struct RowState {
     pub index: usize,
     pub name: String,
     pub blocks: Arc<[BlockRow]>,
+    /// The lighter repeats after each looped MIDI region's box: the
+    /// block's index and each repeat's span (MIDI regions Task 18).
+    pub ghosts: Vec<(usize, GhostSpans)>,
     pub events: Arc<[EventRow]>,
     /// Its audio regions near the view, with their names and waveforms
     /// as held.
@@ -1999,10 +2025,18 @@ impl ArrangementState {
                         }
                     })
                     .collect();
+                let ghosts = blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.kind == BlockKind::MidiRegion && b.loops != 1)
+                    .map(|(at, b)| (at, doc.loop_ghosts(l.id, b)))
+                    .filter(|(_, g)| !g.is_empty())
+                    .collect();
                 RowState {
                     index,
                     name: l.name.clone(),
                     events,
+                    ghosts,
                     blocks,
                     regions,
                     tint,
@@ -2387,6 +2421,8 @@ struct BlockDraw {
     regions: Vec<RegionDraw>,
     /// Its track's strip colour.
     tint: Option<Bar>,
+    /// A looped region's repeat: drawn lighter, its outline dashed.
+    ghost: bool,
 }
 
 impl Scene {
@@ -2441,9 +2477,16 @@ impl Scene {
             // The row's blocks, then its regions (Swift
             // `ArrangementView.accessibilityItems`).
             let mut regions = vec![];
-            for b in row.blocks.iter() {
+            for (at, b) in row.blocks.iter().enumerate() {
                 let mut rect = g.block_rect(b, i, axis);
                 rect.y += RULER_HEIGHT;
+                // A looped region's repeats draw lighter after it, under
+                // whatever follows; they are no blocks of their own.
+                let spans = row.ghosts.iter().find(|(x, _)| *x == at);
+                if let Some((_, spans)) = spans {
+                    let drawn = self.block(b, rect, row, state, light);
+                    blocks.extend(self.ghosts(&drawn, spans, (b, i), &body));
+                }
                 if !rect.intersects(&body) {
                     continue;
                 }
@@ -2865,7 +2908,59 @@ impl Scene {
             },
             regions: vec![],
             tint: row.tint,
+            ghost: false,
         }
+    }
+
+    /// The lighter copies of block `b` (drawn as `drawn`) over each repeat
+    /// span in `spans` on display row `row`, in `body`: its fill and mini
+    /// notes moved along, each cut at its repeat's end.
+    fn ghosts(
+        &self,
+        drawn: &BlockDraw,
+        spans: &[(i64, i64)],
+        (b, row): (&BlockRow, usize),
+        body: &Rect,
+    ) -> Vec<BlockDraw> {
+        let g = &self.geometry;
+        spans
+            .iter()
+            .filter_map(|&(start, end)| {
+                let span = BlockRow {
+                    start,
+                    end,
+                    ..b.clone()
+                };
+                let mut rect = g.block_rect(&span, row, &self.axis);
+                rect.y += RULER_HEIGHT;
+                if !rect.intersects(body) {
+                    return None;
+                }
+                let dx = rect.x - drawn.rect.x;
+                let sketch = drawn
+                    .sketch
+                    .iter()
+                    .map(|n| Rect { x: n.x + dx, ..*n })
+                    .filter(|n| n.x < rect.x + rect.width)
+                    .map(|n| Rect {
+                        width: n.width.min(rect.x + rect.width - n.x),
+                        ..n
+                    })
+                    .collect();
+                Some(BlockDraw {
+                    rect,
+                    reference: false,
+                    muted: drawn.muted,
+                    selected: false,
+                    label: None,
+                    sketch,
+                    light: drawn.light,
+                    regions: vec![],
+                    tint: drawn.tint,
+                    ghost: true,
+                })
+            })
+            .collect()
     }
 }
 
@@ -2888,6 +2983,7 @@ impl Prepared {
                 rect: b.rect,
                 label: b.label.clone(),
                 notes: b.sketch.clone(),
+                ghost: b.ghost,
             })
             .collect()
     }
@@ -3141,7 +3237,10 @@ fn paint_block(
     cx: &mut App,
 ) {
     let r = b.rect;
-    let fill_colour = colors::block_fill(b.reference, b.muted, b.tint);
+    let mut fill_colour = colors::block_fill(b.reference, b.muted, b.tint);
+    if b.ghost {
+        fill_colour = fill_colour.opacity(colors::GHOST_ALPHA);
+    }
     let line = if b.reference {
         colors::reference()
     } else {
@@ -3152,6 +3251,11 @@ fn paint_block(
     } else {
         (line, 1.)
     };
+    let line = if b.ghost {
+        with_alpha(line, colors::GHOST_ALPHA)
+    } else {
+        rgb(line).into()
+    };
     window.paint_quad(quad(
         rect(r.x + 0.5, r.y + 0.5, r.width - 1., r.height - 1.),
         px(crate::appearance::corner(colors::RADIUS)),
@@ -3161,18 +3265,23 @@ fn paint_block(
             fill_colour
         },
         px(width),
-        rgb(line),
-        if b.muted {
+        line,
+        if b.muted || b.ghost {
             BorderStyle::Dashed
         } else {
             BorderStyle::Solid
         },
     ));
     let inside = rect(r.x, r.y, r.width, r.height);
+    let sketch_alpha = if b.ghost {
+        colors::SKETCH_ALPHA * colors::GHOST_ALPHA
+    } else {
+        colors::SKETCH_ALPHA
+    };
     for n in &b.sketch {
         window.paint_quad(fill(
             rect(n.x, n.y, n.width, n.height),
-            with_alpha(colors::label(), colors::SKETCH_ALPHA),
+            with_alpha(colors::label(), sketch_alpha),
         ));
     }
     if let Some(text) = &b.label {
@@ -3906,6 +4015,16 @@ impl DocumentWindow {
                 d.edit(delete(&menu.block));
             }
         });
+        cx.notify();
+    }
+
+    /// A Loop ▸ entry of the open block menu: its region plays `loops`
+    /// times (1 once, 0 until the next region).
+    fn block_menu_loop(&mut self, loops: u32, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.block_menu.take() else {
+            return;
+        };
+        self.with_model(cx, |d| d.set_region_loop(&menu.block, loops));
         cx.notify();
     }
 

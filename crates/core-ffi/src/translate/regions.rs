@@ -3,10 +3,10 @@
 //! fades and a crossfade's set and remove. MIDI regions Task 17 widens the
 //! name, place, trim, split and delete to MIDI regions (a MIDI region
 //! takes every note it holds with it), and adds a region's mute and an
-//! empty MIDI region at a bar. Each names the region by its `event` id,
-//! and its track and sequence are found from it. Each checks its targets
-//! against the song, so a hostile argument is a `Model` error naming it
-//! in plain words, never a panic.
+//! empty MIDI region at a bar; Task 18 adds a MIDI region's loop. Each
+//! names the region by its `event` id, and its track and sequence are
+//! found from it. Each checks its targets against the song, so a hostile
+//! argument is a `Model` error naming it in plain words, never a panic.
 
 use super::args::{
     id_list, model, need_flag, need_id, need_int, need_text, opt_db, opt_id, opt_int, opt_text,
@@ -17,7 +17,7 @@ use crate::tracks::TrackKindRow;
 use core_control::registry::{
     self, ArgValue, FADE_MS_MAX, REGION_CREATE_MAX_BAR, REGION_CREATE_MAX_BARS,
 };
-use core_model::command::region::UNLOOP_TO_SPLIT;
+use core_model::command::region::{LOOP_MIDI_ONLY, UNLOOP_TO_SPLIT};
 use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, RegionCmd};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
 use core_model::event::{Event, EventBody, Fade, FadeShape, LoopCount};
@@ -485,6 +485,51 @@ pub(crate) fn mute(
         events: vec![r.id()],
         mute: on,
     })])
+}
+
+/// `region.loop` (MIDI regions Task 18): how a MIDI region repeats: `off`
+/// plays it once, `2` to `16` that many times, `until_next` until the next
+/// region on its track. An audio region is refused in the menu's words.
+pub(crate) fn loop_(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = region(id, doc, args)?;
+    let choice = need_text(id, args, "loop")?;
+    let Some(loop_count) = loop_choice(choice) else {
+        return Err(model(format!(
+            "{id}: `loop` must be off, 2 to 16, or until_next"
+        )));
+    };
+    let Target::Midi {
+        id: region, event, ..
+    } = r
+    else {
+        return Err(model(format!("{id}: {LOOP_MIDI_ONLY}")));
+    };
+    if matches!(&event.body, EventBody::MidiRegion { loop_count: was, .. } if *was == loop_count) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Command::Region(RegionCmd::SetLoop {
+        regions: vec![region],
+        loop_count,
+    })])
+}
+
+/// The loop a `region.loop` choice names: `off`, `2`–`16` or
+/// `until_next`.
+fn loop_choice(choice: &str) -> Option<LoopCount> {
+    match choice {
+        "off" => Some(LoopCount::Count(1)),
+        "until_next" => Some(LoopCount::Fill),
+        n => n
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (2..=16).contains(n) && n.to_string() == choice)
+            .map(LoopCount::Count),
+    }
 }
 
 /// `region.create` (MIDI regions Task 17): an empty MIDI region on a MIDI

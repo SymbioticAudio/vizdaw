@@ -1078,3 +1078,94 @@ fn write_notes_follow_the_drawing_rule() {
     assert_eq!(midi_regions(&s, seq, fx.own_midi).len(), 1);
     assert_eq!(owned(&s, seq, fx.own_midi, r).len(), 5);
 }
+
+fn looped(event: u64, choice: &str) -> Vec<PlannedRow> {
+    planned(
+        "region.loop",
+        vec![int("event", event), text("loop", choice)],
+    )
+}
+
+/// MIDI regions Task 18: `region.loop` previews what it applies, worded
+/// as the menu names it, and refuses an audio region in the menu's words.
+#[test]
+fn region_loop_preview_equals_apply() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let label = midi_label(&s, seq, lane, r);
+    let cases = [
+        ("4", 4, format!("{label} loops 4 times")),
+        (
+            "until_next",
+            0,
+            format!("{label} loops until the next region"),
+        ),
+        ("16", 16, format!("{label} loops 16 times")),
+        ("off", 1, format!("{label} loop off")),
+    ];
+    for (choice, loops, words) in cases {
+        let plan = looped(r, choice);
+        let p = preview(&s, plan.clone());
+        assert!(!p.needs_yes, "{choice}: {p:?}");
+        assert!(p.items[0].change.contains(&words), "{choice}: {p:?}");
+        let previewed = s.debug_preview_document_json(plan.clone()).unwrap();
+        run(&s, plan);
+        assert_eq!(s.debug_document_json(), previewed, "{choice}");
+        assert_eq!(
+            the_midi_region(&s, seq, lane, r).ref_loops,
+            loops,
+            "{choice}"
+        );
+    }
+    // The same loop again changes nothing.
+    let before = s.debug_document_json();
+    run(&s, looped(r, "off"));
+    assert_eq!(s.debug_document_json(), before);
+    // An audio region is refused in the menu's words; hostile input too.
+    refused(
+        &s,
+        looped(fx.own_region, "4"),
+        "region.loop: Loop works on MIDI regions",
+    );
+    refused(&s, looped(999_999, "4"), "`event`");
+    let note = owned(&s, seq, lane, r)[0].id;
+    refused(
+        &s,
+        looped(note, "4"),
+        "`event` must be a MIDI or audio region",
+    );
+    for bad in ["1", "17", "0", "02", "fill", ""] {
+        refused(&s, looped(r, bad), "`loop`");
+    }
+    refused(&s, planned("region.loop", vec![int("event", r)]), "`loop`");
+}
+
+/// MIDI regions Task 18: the lighter copies after a looped region, read
+/// through the session, stop at the next region on its track.
+#[test]
+fn loop_ghosts_read_through_the_session() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    assert!(s.loop_ghosts(seq, lane, r).unwrap().is_empty());
+    let region = the_midi_region(&s, seq, lane, r);
+    let (start, len) = (region.tick, region.duration);
+    run(&s, looped(r, "3"));
+    let spans: Vec<(i64, i64)> = s
+        .loop_ghosts(seq, lane, r)
+        .unwrap()
+        .iter()
+        .map(|g| (g.start, g.end))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (start + len, start + 2 * len),
+            (start + 2 * len, start + 3 * len)
+        ]
+    );
+    // Another track's id, or no region, is refused.
+    assert!(s.loop_ghosts(seq, fx.own_synth_midi, r).is_err());
+    assert!(s.loop_ghosts(seq, lane, 999_999).is_err());
+}

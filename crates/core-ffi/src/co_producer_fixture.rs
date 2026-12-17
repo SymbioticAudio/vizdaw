@@ -1002,6 +1002,10 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             a.extend([int("bar", 3), int("bars", 2), text("name", "Verse")]);
             a
         }),
+        one(
+            "region.loop",
+            vec![int("event", fx.own_midi_region), text("loop", "4")],
+        ),
         one("midi.write_notes", {
             let mut a = track(fx.own_midi);
             a.push(text("notes", &format!("0:72:{Q}:100;{Q}:74:{Q}:90")));
@@ -1257,8 +1261,9 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
 
 /// The region edits on a MIDI region (MIDI regions Task 17), beside
 /// [`cases`]' one case per id: a move onto another MIDI track, a trim in
-/// ticks, a split, a mute and an empty region made at a bar. The GPUI
-/// parity harness runs them as it runs [`cases`].
+/// ticks, a split, a mute, an empty region made at a bar and a loop
+/// until the next region (Task 18). The GPUI parity harness runs them as
+/// it runs [`cases`].
 pub fn midi_region_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
     let region = || int("event", fx.own_midi_region);
     let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
@@ -1281,5 +1286,6 @@ pub fn midi_region_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "region.create",
             vec![int("seq", fx.seq), int("lane", fx.own_midi), int("bar", 5)],
         ),
+        one("region.loop", vec![region(), text("loop", "until_next")]),
     ]
 }

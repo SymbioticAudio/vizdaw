@@ -1019,6 +1019,14 @@ pub enum RegionEdit {
         /// The new name.
         name: Option<String>,
     },
+    /// Set how MIDI regions repeat (an audio region refuses the edit).
+    SetLoop {
+        /// The MIDI regions.
+        regions: Vec<u64>,
+        /// How many times each plays: 1 once (Loop Off), 0 until the next
+        /// region.
+        loops: u32,
+    },
 }
 
 /// How long an [`AudioEdit::Crossfade`] is (mirrors
@@ -1635,6 +1643,13 @@ fn region_cmd(e: &RegionEdit) -> Result<RegionCmd, VizError> {
         RegionEdit::SetName { region, name } => RegionCmd::SetName {
             region: EventId(*region),
             name: name.clone(),
+        },
+        RegionEdit::SetLoop {
+            regions,
+            loops: n_loops,
+        } => RegionCmd::SetLoop {
+            regions: ids(regions),
+            loop_count: loops(*n_loops),
         },
     })
 }

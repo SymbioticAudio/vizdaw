@@ -510,8 +510,9 @@ fn mute_part(label: &str, o: &Event, e: &Event) -> Option<String> {
 
 /// The parts of a MIDI region kept from `o` to `e` (MIDI regions Task
 /// 17), worded as an audio region's: renamed, muted, split, trimmed or
-/// moved. A split keeps the first part's ID and gives the second a new
-/// one that starts where the first now ends and ends where it ended.
+/// moved; Task 18 adds its loop. A split keeps the first part's ID and
+/// gives the second a new one that starts where the first now ends and
+/// ends where it ended.
 fn changed_midi_region(
     seq: &Sequence,
     label: &str,
@@ -534,6 +535,17 @@ fn changed_midi_region(
     }
     if let Some(m) = mute_part(label, o, e) {
         parts.push(m);
+    }
+    let looped = |e: &Event| match &e.body {
+        EventBody::MidiRegion { loop_count, .. } => *loop_count,
+        _ => LoopCount::Count(1),
+    };
+    if looped(o) != looped(e) {
+        parts.push(match looped(e) {
+            LoopCount::Count(1) => format!("{label} loop off"),
+            LoopCount::Count(n) => format!("{label} loops {n} times"),
+            LoopCount::Fill => format!("{label} loops until the next region"),
+        });
     }
     let old_end = s0 + l0;
     let split = now.values().find(|y| {

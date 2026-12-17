@@ -164,6 +164,9 @@ pub trait DocSession: Send + Sync {
     /// Whether any track of `seq` holds loose events (ones no MIDI region
     /// owns), so the block rule still groups something.
     fn has_loose_events(&self, seq: u64) -> bool;
+    /// Each repeat's span after looped MIDI region `region` on track
+    /// `lane` of `seq` (MIDI regions Task 18).
+    fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError>;
     /// One track's events, in time order (the arrangement's note sketch).
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError>;
     /// Sequence `seq`'s markers, in order.
@@ -893,6 +896,9 @@ impl DocSession for Session {
     }
     fn has_loose_events(&self, seq: u64) -> bool {
         Session::has_loose_events(self, seq)
+    }
+    fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError> {
+        Session::loop_ghosts(self, seq, lane, region)
     }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {
         Session::lane_events(self, seq, lane)

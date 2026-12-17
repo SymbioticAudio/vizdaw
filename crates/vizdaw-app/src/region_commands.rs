@@ -50,6 +50,20 @@ pub const RENAME: &str = "Rename\u{2026}";
 pub const MUTE: &str = "Mute";
 pub const UNMUTE: &str = "Unmute";
 pub const SPLIT_AT_PLAYHEAD: &str = "Split at Playhead";
+/// Loop ▸ and its entries (MIDI regions Task 18): Off, 2 to 16, Until
+/// next region.
+pub const LOOP: &str = "Loop";
+pub const LOOP_OFF: &str = "Off";
+pub const LOOP_UNTIL_NEXT: &str = "Until next region";
+
+/// Loop ▸'s entries in order: each title and the loop count it sets (1
+/// plays once, 0 until the next region).
+pub fn loop_entries() -> Vec<(String, u32)> {
+    std::iter::once((LOOP_OFF.to_owned(), 1))
+        .chain((2..=16).map(|n| (n.to_string(), n)))
+        .chain(std::iter::once((LOOP_UNTIL_NEXT.to_owned(), 0)))
+        .collect()
+}
 
 /// Split at Playhead for the channel and the menu: the model's split, its
 /// refusal in plain words (the status line says them too).
