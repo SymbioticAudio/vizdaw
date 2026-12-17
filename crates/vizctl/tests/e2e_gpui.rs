@@ -12074,3 +12074,179 @@ fn gpui_the_loop_brace_drags_on_the_ruler() {
     wait_for_role_value(&mut app, &w, "button", "Loop", "on");
     app.quit();
 }
+
+// ---- Help slice, Task 13: the Manual and Shortcuts windows ----
+
+/// The `state.get windows` rows of kind `kind`.
+fn windows_of_kind(app: &mut App, kind: &str) -> Vec<Value> {
+    let w = app.call("state.get", json!({"target": "windows"}));
+    w["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == kind)
+        .cloned()
+        .collect()
+}
+
+/// Waits for the one window of kind `kind`; returns its row.
+fn wait_for_window_kind(app: &mut App, kind: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    loop {
+        let rows = windows_of_kind(app, kind);
+        if let Some(row) = rows.first() {
+            return row.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {kind} window within {WAIT_MS} ms"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Help slice: `help.manual`, `help.search` and `help.shortcuts` open the
+/// Manual and the Shortcuts window, with their titles.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_help_windows_open_from_their_commands() {
+    let home = temp_home();
+    let (mut app, _w) = start_demo(home.path());
+    app.command("help.manual", json!({}));
+    app.command("help.search", json!({}));
+    app.command("help.shortcuts", json!({}));
+    let manual = wait_for_window_kind(&mut app, "manual");
+    let shortcuts = wait_for_window_kind(&mut app, "shortcuts");
+    assert_eq!(manual["title"], "VizDAW Manual", "{manual}");
+    assert_eq!(shortcuts["title"], "Keyboard Shortcuts", "{shortcuts}");
+    // help.search reused the one Manual window.
+    assert_eq!(windows_of_kind(&mut app, "manual").len(), 1);
+    assert_eq!(windows_of_kind(&mut app, "shortcuts").len(), 1);
+    app.quit();
+}
+
+/// Typing in the search field lists "The Mixer › Sends"; Return opens it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_help_search_types_and_opens_a_section() {
+    let home = temp_home();
+    let (mut app, _w) = start_demo(home.path());
+    app.command("help.search", json!({}));
+    let manual = wait_for_window_kind(&mut app, "manual");
+    let mw = manual["number"].clone();
+    app.call("ui.key", json!({"window": mw, "text": "sends"}));
+    wait_in_tree(&mut app, &mw, "the Sends result", |n| {
+        find_node(n, "The Mixer \u{203a} Sends")
+    });
+    app.call("ui.key", json!({"window": mw, "key": "return"}));
+    wait_in_tree(&mut app, &mw, "the Sends heading", |n| {
+        find_role(n, "heading", "Sends")
+    });
+    app.quit();
+}
+
+/// A result's Show › points at the Mixer menu item: the Manual window's
+/// own menu copy on macOS, the document window's menu elsewhere.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_help_show_points_at_the_mixer_item() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    app.command("help.search", json!({"query": "mixer window"}));
+    let manual = wait_for_window_kind(&mut app, "manual");
+    let mw = manual["number"].clone();
+    // The Show › button on the result that carries the Mixer command: it
+    // lies in the same row as the "Mixer" key chip.
+    let show = wait_in_tree(&mut app, &mw, "Show › on the Mixer result", |nodes| {
+        let all = nodes.as_array()?;
+        let chip = all
+            .iter()
+            .find(|n| n["role"] == "key" && n["label"] == "Mixer")?;
+        let row_path = {
+            let p = path_of(chip)?;
+            p.rsplit_once('.')?.0.to_owned()
+        };
+        all.iter()
+            .find(|n| n["role"] == "button" && n["label"] == "Show \u{203a}" && under(n, &row_path))
+            .cloned()
+    });
+    app.call("ui.click", json!({"window": mw, "element": show["id"]}));
+    if cfg!(target_os = "macos") {
+        wait_in_tree(&mut app, &mw, "the copy's selected Mixer item", |n| {
+            find_role(n, "menuitem", "Mixer").filter(|i| i["selected"] == true)
+        });
+    } else {
+        wait_in_tree(&mut app, &w, "the Window menu open", |n| {
+            find_role(n, "menu", "Window").filter(|m| m["selected"] == true)
+        });
+        wait_in_tree(&mut app, &w, "the selected Mixer item", |n| {
+            find_role(n, "menuitem", "Mixer").filter(|i| i["selected"] == true)
+        });
+    }
+    app.quit();
+}
+
+/// The Shortcuts window filters as you type; Edit in Settings › opens
+/// Settings at the selected command.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_shortcuts_filter_and_edit_in_settings() {
+    let home = temp_home();
+    let (mut app, _w) = start_demo(home.path());
+    app.command("help.shortcuts", json!({}));
+    let sw = wait_for_window_kind(&mut app, "shortcuts")["number"].clone();
+    app.call("ui.key", json!({"window": sw, "text": "mixer"}));
+    let row = wait_in_tree(&mut app, &sw, "the Mixer row", |n| {
+        find_role(n, "row", "Window \u{203a} Mixer")
+    });
+    // Every row left holds "Mixer".
+    let tree = app.call("ui.tree", json!({"window": sw}));
+    let mut rows = Vec::new();
+    collect_role(&tree["nodes"], "row", &mut rows);
+    assert!(!rows.is_empty(), "{tree}");
+    for r in &rows {
+        let label = r["label"].as_str().unwrap_or("");
+        assert!(label.to_lowercase().contains("mixer"), "{label}");
+    }
+    app.call("ui.click", json!({"window": sw, "element": row["id"]}));
+    let edit = wait_in_tree(&mut app, &sw, "Edit in Settings", |n| {
+        find_role(n, "button", "Edit in Settings \u{203a}")
+    });
+    // Settings is kept out of `state.get windows` (it is not a
+    // WindowKind), so the click must answer without an error and the app keep answering;
+    // that Keys opens at the row is pinned by vizdaw-gpui's settings_keys.
+    app.call("ui.click", json!({"window": sw, "element": edit["id"]}));
+    assert!(
+        window_numbers(&mut app)
+            .iter()
+            .any(|(_, k)| k == "shortcuts"),
+        "the Shortcuts window stays open"
+    );
+    app.quit();
+}
+
+/// Every node of role `role`, flat or nested.
+fn collect_role(nodes: &Value, role: &str, out: &mut Vec<Value>) {
+    for n in nodes.as_array().into_iter().flatten() {
+        if n["role"] == role {
+            out.push(n.clone());
+        }
+        collect_role(&n["children"], role, out);
+    }
+}
+
+/// `manual.search` answers over the channel with pages and excerpts.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_manual_search_over_the_channel() {
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let r = app.call("manual.search", json!({"query": "split"}));
+    let results = r["results"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert!(!results.is_empty(), "{r}");
+    for hit in results {
+        assert!(hit["page"].as_str().is_some_and(|p| !p.is_empty()), "{hit}");
+        assert!(hit["excerpt"].is_string(), "{hit}");
+    }
+    app.quit();
+}

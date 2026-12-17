@@ -352,3 +352,72 @@ fn the_mixer_selection_controls_say_their_commands(cx: &mut TestAppContext) {
         Some(Does::Command("mixer.assign_vca"))
     );
 }
+
+/// The Manual window's buttons and rows run registered commands (or are
+/// audited exceptions): Show \u{203a} runs `help.show`, the page list and
+/// results open pages.
+#[gpui::test]
+fn every_manual_window_control_runs_a_registered_command(cx: &mut TestAppContext) {
+    let _s = setup(cx);
+    cx.update(|cx| vizdaw_gpui::manual_window::open_search(Some("split"), cx));
+    cx.run_until_parked();
+    let h = cx
+        .update(|cx| vizdaw_gpui::manual_window::open_window(cx))
+        .expect("the Manual is open");
+    let mut mcx = VisualTestContext::from_window(h.into(), cx);
+    mcx.update(|w, _| w.refresh());
+    mcx.run_until_parked();
+    let controls: Vec<(Element, Option<Does>)> = h
+        .read_with(&mcx, |v, _| {
+            let r = v.registry().borrow();
+            r.elements()
+                .iter()
+                .filter(|e| e.role == "button" || e.role == "menuitem")
+                .map(|e| (e.clone(), r.does(&e.path)))
+                .collect()
+        })
+        .unwrap();
+    assert!(!controls.is_empty(), "the Manual drew no controls");
+    let mut bad = vec![];
+    check("Manual window", controls, &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The Keyboard Shortcuts window's buttons and links run registered
+/// commands: Edit in Settings \u{203a} `keys.edit`, Print or Save as PDF\u{2026}
+/// `help.print_shortcuts`, each line's Manual `help.manual`.
+#[gpui::test]
+fn every_shortcuts_window_control_runs_a_registered_command(cx: &mut TestAppContext) {
+    let _s = setup(cx);
+    cx.update(vizdaw_gpui::shortcuts_window::open_shortcuts);
+    cx.run_until_parked();
+    let h = cx
+        .update(|cx| vizdaw_gpui::shortcuts_window::open_window(cx))
+        .expect("the Shortcuts window is open");
+    let mut scx = VisualTestContext::from_window(h.into(), cx);
+    scx.update(|w, _| w.refresh());
+    scx.run_until_parked();
+    let controls: Vec<(Element, Option<Does>)> = h
+        .read_with(&scx, |v, _| {
+            let r = v.registry().borrow();
+            r.elements()
+                .iter()
+                .filter(|e| matches!(e.role.as_str(), "button" | "menuitem" | "link"))
+                .map(|e| (e.clone(), r.does(&e.path)))
+                .collect()
+        })
+        .unwrap();
+    let ran = |label: &str| {
+        controls
+            .iter()
+            .find(|(e, _)| e.label == label)
+            .and_then(|(_, d)| *d)
+    };
+    use vizdaw_gpui::shortcuts_window::{EDIT, MANUAL, PRINT};
+    assert_eq!(ran(EDIT), Some(Does::Command("keys.edit")));
+    assert_eq!(ran(PRINT), Some(Does::Command("help.print_shortcuts")));
+    assert_eq!(ran(MANUAL), Some(Does::Command("help.manual")));
+    let mut bad = vec![];
+    check("Keyboard Shortcuts window", controls, &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

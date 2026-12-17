@@ -269,6 +269,12 @@ pub struct SettingsWindow {
     eq_open: Vec<usize>,
     /// The command whose key the Keys tab awaits.
     recording: Option<&'static str>,
+    /// The command the Keys tab has selected (Edit in Settings ›).
+    selected_key: Option<&'static str>,
+    /// The Keys list's scroll, and how many frames still scroll the
+    /// selected row into view.
+    keys_scroll: gpui::ScrollHandle,
+    scroll_to_key: u8,
     /// What gives the recorder its keys, and what ends it when the
     /// window loses the keyboard.
     capture: Option<gpui::Subscription>,
@@ -321,6 +327,9 @@ impl SettingsWindow {
             menu: None,
             eq_open: vec![],
             recording: None,
+            selected_key: None,
+            keys_scroll: gpui::ScrollHandle::new(),
+            scroll_to_key: 0,
             capture: None,
             activation: None,
             eq_gen: 0,
@@ -341,6 +350,11 @@ impl SettingsWindow {
         self.tab
     }
 
+    /// The command the Keys tab has selected, if any.
+    pub fn selected_key(&self) -> Option<&'static str> {
+        self.selected_key
+    }
+
     /// The elements this window drew last.
     pub fn registry(&self) -> &SharedRegistry {
         &self.registry
@@ -350,6 +364,8 @@ impl SettingsWindow {
         self.tab = tab;
         self.menu = None;
         self.recording = None;
+        self.selected_key = None;
+        self.scroll_to_key = 0;
         window.resize(size(px(tab.width()), px(tab.height() + STRIP_HEIGHT)));
         self.shown(cx);
         cx.notify();
@@ -1540,6 +1556,25 @@ trait Selected: Styled + Sized {
 }
 
 impl<T: Styled + Sized> Selected for T {}
+
+/// Opens Settings on Keys with command `id` selected and scrolled into
+/// view (`keys.edit`); an id no command has selects nothing. It records
+/// nothing and changes no binding. Call it outside `AppState::update`.
+pub fn open_settings_keys_at(id: &str, cx: &mut App) {
+    let key = core_control::registry::COMMANDS
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| c.id);
+    open_settings(Some(SettingsTab::Keys), cx);
+    if let Some(h) = AppState::global(cx).read(cx).settings_window {
+        h.update(cx, |this, _, cx| {
+            this.selected_key = key;
+            this.scroll_to_key = if key.is_some() { 4 } else { 0 };
+            cx.notify();
+        })
+        .ok();
+    }
+}
 
 /// Opens the Settings window on `tab` (`None`: the tab it was on, else
 /// Appearance), or brings the open one to the front. Call it outside

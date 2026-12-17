@@ -551,6 +551,7 @@ impl Server {
             tools::SHOW_MIXER => done(self.show_mixer(args, views)),
             tools::LIST_PLUGINS => done(self.list_plugins(args)),
             tools::TIME_REPORT => done(self.time_report(args, views)),
+            tools::SEARCH_MANUAL => done(self.search_manual(args)),
             tools::PLUGIN_PARAMS => done(self.plugin_params(args)),
             tools::SCREENSHOT => done(self.screenshot(args)),
             tools::STARTER_PROJECT => done(self.starter_project(args)),
@@ -1074,6 +1075,21 @@ impl Server {
         match self.pass("co_producer.plugins", args, &["kind"]) {
             Ok(r) => tool_text(tools::plugins_answer(&r), false),
             Err(e) => e,
+        }
+    }
+
+    /// The manual shipped with this version, searched by the app.
+    fn search_manual(&mut self, args: &Map<String, Value>) -> Value {
+        let (query, limit) = match tools::search_manual_args(args) {
+            Ok(a) => a,
+            Err(m) => return tool_error(m),
+        };
+        match self
+            .app
+            .call("manual.search", json!({"query": query, "limit": limit}))
+        {
+            Ok(r) => tool_text(tools::manual_text(&r, &query), false),
+            Err(e) => self.failed(&e),
         }
     }
 
