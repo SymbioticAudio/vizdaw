@@ -121,6 +121,33 @@ pub fn media(b: &mut Builder, name: &str, frames: u64, channels: u16) -> MediaId
         .unwrap()
 }
 
+/// `doc` as a song from before MIDI regions: every MIDI region removed and
+/// the events they owned loose, so an export groups them by its clip rule
+/// (MIDI regions spec: loose events come only from old files and test
+/// fixtures).
+pub fn loose(doc: &Document) -> Document {
+    use core_model::document::DocumentRepr;
+    let mut repr = DocumentRepr::from(doc.clone());
+    for s in &mut repr.sequences {
+        for l in s.lanes.iter_mut() {
+            for t in l.takes.iter_mut() {
+                let kept: Vec<_> = t
+                    .events
+                    .values()
+                    .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+                    .cloned()
+                    .collect();
+                t.events = Default::default();
+                for mut e in kept {
+                    e.region = None;
+                    t.events.insert(e.key(), e);
+                }
+            }
+        }
+    }
+    Document::from_parts(repr).expect("a loose document")
+}
+
 pub fn lock(b: &mut Builder, seq: SeqId, ticks: i64) {
     b.run(Command::Sequence(SequenceCmd::SetLength {
         seq,

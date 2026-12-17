@@ -3,9 +3,9 @@
 use super::timeline::{AutoAt, Body, CROSSFADES_PLAIN, MediaPlan, SlotAt, StripAt, UNPLACED};
 use super::*;
 use core_model::automation::{AutomationTarget, SendIndex, target_exists};
-use core_model::command::{EventCmd, MediaCmd};
+use core_model::command::{EventCmd, MediaCmd, RegionCmd};
 use core_model::document::{Document, MediaOrigin};
-use core_model::event::{EventBody, EventSpec, Fade, FadeShape};
+use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
 use core_model::ids::{MediaId, VcaId};
 use core_model::sequence::SeqLength;
 use std::collections::BTreeSet;
@@ -1135,8 +1135,13 @@ fn apply_arranged(
         }
         let mut specs = Vec::with_capacity(items.len());
         let mut tags: Vec<Option<u64>> = Vec::with_capacity(items.len());
+        let mut midi_regions = Vec::new();
         for it in items {
             let (body, group_channel) = match &it.body {
+                Body::MidiRegion { .. } => {
+                    midi_regions.push(it);
+                    continue;
+                }
                 Body::Midi(b, gc) => (b.clone(), *gc),
                 Body::Use {
                     seq: k,
@@ -1204,24 +1209,33 @@ fn apply_arranged(
             tags.push(it.tag);
         }
         notes = notes.saturating_add(count_notes(specs.iter().map(|e| &e.body)));
-        let r = run(
-            h,
-            Command::Event(EventCmd::Insert {
-                seq,
-                lane,
-                events: specs.clone(),
-            }),
-        )?;
-        settled(&r, &specs, arrange, report)?;
-        let made = r.created.iter().filter_map(|id| match id {
-            AnyId::Event(e) => Some(*e),
-            _ => None,
-        });
-        for (e, tag) in made.zip(tags) {
-            if let Some(tag) = tag {
-                origins.events.insert(e, tag);
+        if !specs.is_empty() {
+            let r = run(
+                h,
+                Command::Event(EventCmd::Insert {
+                    seq,
+                    lane,
+                    events: specs.clone(),
+                }),
+            )?;
+            settled(&r, &specs, arrange, report)?;
+            let made = r.created.iter().filter_map(|id| match id {
+                AnyId::Event(e) => Some(*e),
+                _ => None,
+            });
+            for (e, tag) in made.zip(tags) {
+                if let Some(tag) = tag {
+                    origins.events.insert(e, tag);
+                }
             }
         }
+        notes = notes.saturating_add(midi_regions_in(
+            h,
+            (seq, lane),
+            &midi_regions,
+            arrange.shift,
+            origins,
+        )?);
     }
     let s = &mut report.summary;
     s.notes = s.notes.saturating_add(notes);
@@ -1229,6 +1243,108 @@ fn apply_arranged(
     s.automation_points = s.automation_points.saturating_add(points);
     s.audio_files = s.audio_files.saturating_add(made_media);
     Ok(())
+}
+
+/// Inserts a track's MIDI regions (Task 20), each owning its events
+/// (`RegionCmd::Insert`), then sets their loops and mutes, one command for
+/// each loop count and one for the mutes; each owned event's origin is its
+/// item's tag. Returns how many notes they hold.
+fn midi_regions_in(
+    h: &mut History,
+    (seq, lane): (SeqId, LaneId),
+    regions: &[&super::timeline::Item],
+    shift: i64,
+    origins: &mut Origins,
+) -> Result<u64, ModelError> {
+    let run = |h: &mut History, cmd: Command| h.execute(&cmd, &ViewFilter::default());
+    let at = |t: Tick| Tick(t.0.saturating_add(shift));
+    let mut notes = 0u64;
+    let mut loops: BTreeMap<u32, (LoopCount, Vec<EventId>)> = BTreeMap::new();
+    let mut muted = Vec::new();
+    for it in regions {
+        let Body::MidiRegion {
+            length,
+            name,
+            loop_count,
+            events,
+        } = &it.body
+        else {
+            continue;
+        };
+        let mut specs = Vec::with_capacity(events.len());
+        let mut tags = Vec::with_capacity(events.len());
+        for e in events {
+            let Body::Midi(body, group_channel) = &e.body else {
+                continue;
+            };
+            specs.push(EventSpec {
+                tick: at(e.tick),
+                dest: None,
+                group_channel: *group_channel,
+                mute: e.mute,
+                body: body.clone(),
+            });
+            tags.push(e.tag);
+        }
+        notes = notes.saturating_add(count_notes(specs.iter().map(|e| &e.body)));
+        let r = run(
+            h,
+            Command::Region(RegionCmd::Insert {
+                seq,
+                lane,
+                tick: at(it.tick),
+                length: *length,
+                name: name.clone(),
+                events: specs,
+            }),
+        )?;
+        // The region, then its events in order.
+        let mut made = r.created.iter().filter_map(|id| match id {
+            AnyId::Event(e) => Some(*e),
+            _ => None,
+        });
+        let Some(region) = made.next() else {
+            return Err(ModelError::invalid("no MIDI region was created"));
+        };
+        for (e, tag) in made.zip(tags) {
+            if let Some(tag) = tag {
+                origins.events.insert(e, tag);
+            }
+        }
+        if *loop_count != LoopCount::Count(1) {
+            let key = match loop_count {
+                LoopCount::Count(n) => *n,
+                LoopCount::Fill => 0,
+            };
+            loops
+                .entry(key)
+                .or_insert_with(|| (*loop_count, Vec::new()))
+                .1
+                .push(region);
+        }
+        if it.mute {
+            muted.push(region);
+        }
+    }
+    for (_, (loop_count, regions)) in loops {
+        run(
+            h,
+            Command::Region(RegionCmd::SetLoop {
+                regions,
+                loop_count,
+            }),
+        )?;
+    }
+    if !muted.is_empty() {
+        run(
+            h,
+            Command::Event(EventCmd::SetMute {
+                events: muted,
+                mute: true,
+            }),
+        )?;
+    }
+    Ok(notes)
 }
 
 /// Lists what the model's crossfade rules changed in an insert. The

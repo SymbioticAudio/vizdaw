@@ -7,6 +7,7 @@
 
 mod common;
 
+use common::generators::loose;
 use common::merge::{
     Strip, Trip, fixture, return_file, stripped_package, theirs_of, trip, vizdaw_only,
 };
@@ -5270,21 +5271,14 @@ fn a_use_on_an_inactive_take_counts_as_elsewhere() {
 /// two-bar passes. Editing Riff would shrink it to one bar and move every
 /// pass, so Riff is left as it is: each use gets a private copy, locked to
 /// the two bars its use played, and Bass plays exactly as theirs.
+///
+/// The song is from before MIDI regions ([`loose`]): a region holds a
+/// derived length to its end, so deleting notes inside one changes no
+/// length (see the next test).
 #[test]
 fn an_edit_that_would_change_a_sequence_length_makes_private_copies() {
     let (doc, seq) = fixture();
-    let doc = changed(&doc, |h| {
-        let riff = seq_named(h.doc(), "Riff");
-        let rl = h.doc().sequence(riff).unwrap().lanes[0].id;
-        add_note(h, riff, rl, BAR + Q, 45);
-        run(
-            h,
-            Command::Sequence(SequenceCmd::SetLength {
-                seq: riff,
-                length: SeqLength::Derived,
-            }),
-        );
-    });
+    let doc = loose(&third_riff_note(&doc));
     let t = trip(&doc, seq);
     let riff = seq_named(&t.base_doc, "Riff");
     assert_eq!(
@@ -5330,6 +5324,69 @@ fn an_edit_that_would_change_a_sequence_length_makes_private_copies() {
     );
     assert!(!has(&report, text::SHARED_ELSEWHERE));
     preview_lists_them(&p, &report);
+    merges_twice_to_nothing(&t, &theirs_doc_, h);
+}
+
+/// `doc` with a third note in Riff, in bar 2 (pitch 45), and Riff's length
+/// derived: two bars.
+fn third_riff_note(doc: &Document) -> Document {
+    changed(doc, |h| {
+        let riff = seq_named(h.doc(), "Riff");
+        let rl = h.doc().sequence(riff).unwrap().lanes[0].id;
+        add_note(h, riff, rl, BAR + Q, 45);
+        run(
+            h,
+            Command::Sequence(SequenceCmd::SetLength {
+                seq: riff,
+                length: SeqLength::Derived,
+            }),
+        );
+    })
+}
+
+/// Task 20: the previous test's edit on a song with MIDI regions. Riff's
+/// third note is in its own region, which holds Riff's derived length at
+/// two bars when the note goes: the edit changes no length, so it goes
+/// into Riff itself, and Bass plays exactly as theirs.
+#[test]
+fn deleting_notes_inside_a_region_changes_no_sequence_length() {
+    let (doc, seq) = fixture();
+    let doc = third_riff_note(&doc);
+    let t = trip(&doc, seq);
+    let riff = seq_named(&t.base_doc, "Riff");
+    let two_bars = Tick(2 * BAR);
+    assert_eq!(
+        core_model::query::seq_length(&t.base_doc, riff).unwrap(),
+        two_bars
+    );
+    let theirs_doc_ = changed(&t.base_doc, |h| {
+        let third = seq_notes(h.doc(), riff)[2].0;
+        run(
+            h,
+            Command::Event(EventCmd::Delete {
+                events: vec![third],
+            }),
+        );
+    });
+    let th = theirs_doc(&t, &theirs_doc_);
+    let want = played_on(&th.projection, 0);
+    let p = plan(t.snapshot.clone(), th, &t.base_doc, chosen(), &never()).expect("plans");
+    let (h, report) = apply_on(&t.base_doc, &p);
+
+    assert_eq!(seq_keys(h.doc(), riff), vec![(0, 40), (Q, 43)]);
+    assert_eq!(h.doc().sequence(riff).unwrap().length, SeqLength::Derived);
+    assert_eq!(
+        core_model::query::seq_length(h.doc(), riff).unwrap(),
+        two_bars
+    );
+    assert_eq!(h.doc().sequences().len(), t.base_doc.sequences().len());
+    let uses = uses_on(h.doc(), seq, "Bass");
+    assert_eq!(uses.len(), 2);
+    assert!(uses.iter().all(|(_, _, s)| *s == riff));
+    assert_eq!(played_on(&projection(h.doc(), seq).unwrap(), 0), want);
+    assert!(!has(&report, text::PRIVATE_COPIES));
+    // No Ruling 8 lines here; the preview still matches what was applied.
+    assert_eq!(applied_lines(&p.report), applied_lines(&report));
     merges_twice_to_nothing(&t, &theirs_doc_, h);
 }
 
@@ -5450,6 +5507,7 @@ stripped!(
     a_sequence_played_inside_another_use_is_not_edited_itself,
     a_use_on_an_inactive_take_counts_as_elsewhere,
     an_edit_that_would_change_a_sequence_length_makes_private_copies,
+    deleting_notes_inside_a_region_changes_no_sequence_length,
     the_demo_songs_own_export_merges_nothing,
     a_drum_tracks_main_channel_theirs_changes_lands,
     a_drum_tracks_note_channel_and_program_theirs_changes_land,

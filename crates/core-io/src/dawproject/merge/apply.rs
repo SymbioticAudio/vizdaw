@@ -68,6 +68,7 @@ use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::meter::{Meter, MeterEntry, MeterMap};
+use core_model::midi_region::window;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
@@ -1722,9 +1723,25 @@ fn conflict_take(
         && let Ok(l) = h.doc().lane(cx.seq, LaneId(lane))
     {
         let found = l.takes.iter().filter(|tk| tk.id != active).find(|tk| {
+            // What the take plays: its MIDI regions are where its notes
+            // lie (an insert draws them), and a note a region's window
+            // hides plays nothing.
+            let windows: BTreeMap<EventId, (Tick, Tick)> = tk
+                .events
+                .values()
+                .filter_map(|e| window(e).map(|w| (e.id, w)))
+                .collect();
             let events: Vec<EventSpec> = tk
                 .events
                 .values()
+                .filter(|e| !windows.contains_key(&e.id))
+                .filter(|e| {
+                    e.region.is_none_or(|r| {
+                        windows
+                            .get(&r)
+                            .is_some_and(|(s, x)| *s <= e.tick && e.tick < *x)
+                    })
+                })
                 .map(|e| EventSpec {
                     tick: e.tick,
                     dest: e.dest,
@@ -2296,12 +2313,19 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             )?;
             continue;
         }
-        let events: BTreeSet<EventId> = parts
+        let mut events: BTreeSet<EventId> = parts
             .iter()
             .filter_map(|(o, _)| cx.ids.tracks.get(*o))
             .flat_map(carried)
             .map(|at| EventId(at.top))
             .collect();
+        // With their MIDI regions, which take every event they own (the
+        // hidden ones too): the part is gone, not its notes alone.
+        let owners: Vec<EventId> = events
+            .iter()
+            .filter_map(|e| h.doc().event(*e).ok().and_then(|(e, _)| e.region))
+            .collect();
+        events.extend(owners);
         if !events.is_empty() {
             run(
                 h,

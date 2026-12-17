@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::generators::loose;
 use common::xmllint::schema_check;
 use core_engine::fixtures::{BAR, Builder, Q};
 use core_io::IoError;
@@ -24,11 +25,12 @@ use core_model::automation::AutomationTarget;
 use core_model::automation::SendIndex;
 use core_model::command::MixerCmd;
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, MediaCmd, RoutingCmd, SequenceCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, MediaCmd, RegionCmd, RoutingCmd, SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MidiMix, Patch};
 use core_model::event::{
-    EventBody, EventSpec, Fade, FadeShape, NoteAttribute, PerNoteCtl, PerNoteKind, TextKind,
+    EventBody, EventSpec, Fade, FadeShape, LoopCount, NoteAttribute, PerNoteCtl, PerNoteKind,
+    TextKind,
 };
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, StripId};
 use core_model::mixer::{AuxSend, ParamId, PluginFormat, PluginRef};
@@ -314,6 +316,9 @@ struct Timeline {
 ///   48 000 frames at −6 dB, crossfading into A over 4 800 frames (Linear);
 ///   fader automation 0.0, 0.631 and 1.0 at beats 0, 1 and 2 and mute on at
 ///   beat 3.
+///
+/// Its MIDI is loose ([`loose`]: a song from before MIDI regions), so the
+/// clip rule groups its notes; MIDI regions have tests of their own below.
 fn timeline_fixture() -> Timeline {
     let mut b = Builder::new();
     let synth = b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
@@ -435,7 +440,7 @@ fn timeline_fixture() -> Timeline {
     )
     .unwrap();
     Timeline {
-        doc: b.finish(),
+        doc: loose(&b.finish()),
         seq,
         keys,
         drums,
@@ -1532,7 +1537,8 @@ fn a_last_point_is_inside_its_clip() {
         },
     )
     .unwrap();
-    let doc = b.finish();
+    // Loose MIDI (a song from before MIDI regions), which the rule groups.
+    let doc = loose(&b.finish());
     let p = read_back(&run(&doc, seq));
     let c = rule_clips(&p, &format!("t{}", keys.0));
     assert_eq!(c.len(), 1);
@@ -1554,7 +1560,7 @@ fn a_last_point_is_inside_its_clip() {
         },
     )
     .unwrap();
-    let doc = b.finish();
+    let doc = loose(&b.finish());
     let p = read_back(&run(&doc, seq));
     let c = rule_clips(&p, &format!("t{}", keys.0));
     assert_eq!(
@@ -1666,4 +1672,168 @@ fn play_quantize_is_written_as_played() {
     });
     let doc = core_model::command::apply(&plain, &set).unwrap().doc;
     assert_eq!(times(&read_back(&run(&doc, seq))), [q(Q / 4 + 5), q(Q - 4)]);
+}
+
+// ---------------------------------------------------------------- MIDI regions (Task 20)
+
+/// Inserts MIDI region `[tick, tick + length)` named `name` on `lane`
+/// owning `notes` (`(tick, pitch, duration)`); its ID.
+fn midi_region(
+    b: &mut Builder,
+    seq: SeqId,
+    lane: LaneId,
+    (tick, length): (i64, i64),
+    name: Option<&str>,
+    notes: &[(i64, u8, i64)],
+) -> EventId {
+    let r = b
+        .run(Command::Region(RegionCmd::Insert {
+            seq,
+            lane,
+            tick: Tick(tick),
+            length: Tick(length),
+            name: name.map(str::to_owned),
+            events: notes
+                .iter()
+                .map(|(t, p, d)| spec(*t, EventBody::note(*p, 0x8000, Tick(*d))))
+                .collect(),
+        }))
+        .unwrap();
+    r.created
+        .iter()
+        .find_map(|i| match i {
+            AnyId::Event(e) => Some(*e),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn set_loop(b: &mut Builder, region: EventId, loop_count: LoopCount) {
+    b.run(Command::Region(RegionCmd::SetLoop {
+        regions: vec![region],
+        loop_count,
+    }))
+    .unwrap();
+}
+
+/// `(time, duration, name, enable, loop)` of a clip.
+type ClipRow = (
+    f64,
+    Option<f64>,
+    Option<String>,
+    Option<bool>,
+    Option<(f64, f64)>,
+);
+
+fn clip_row(c: &DpClip) -> ClipRow {
+    (
+        c.time,
+        c.duration,
+        c.named.name.clone(),
+        c.enable,
+        c.loop_start.zip(c.loop_end),
+    )
+}
+
+/// `(time, key, duration)` of each note of a clip.
+fn note_rows(c: &DpClip) -> Vec<(f64, i32, f64)> {
+    notes_of(c)
+        .iter()
+        .map(|n| (n.time, n.key, n.duration))
+        .collect()
+}
+
+#[test]
+fn each_region_exports_as_one_note_clip_with_hidden_notes_left_out() {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(synth)).unwrap();
+    // "A": a bar with notes at beats 0, 1 (two beats long) and 3, trimmed
+    // to two beats: the note at beat 3 is hidden, the one at beat 1 cut.
+    let a = midi_region(
+        &mut b,
+        seq,
+        keys,
+        (0, BAR),
+        Some("A"),
+        &[(0, 60, Q), (Q, 64, 2 * Q), (3 * Q, 62, Q)],
+    );
+    b.run(Command::Region(RegionCmd::Trim {
+        region: a,
+        start: Tick(0),
+        length: Tick(2 * Q),
+    }))
+    .unwrap();
+    // An unnamed muted region right after "A", close enough that a
+    // silence-gap rule would have joined their notes.
+    let m = midi_region(&mut b, seq, keys, (2 * Q, BAR), None, &[(3 * Q, 65, Q)]);
+    mute(&mut b, m);
+    let doc = b.finish();
+    let x = run(&doc, seq);
+    validates(&x);
+    let p = read_back(&x);
+    let c = clips(&p, &format!("t{}", keys.0));
+    assert_eq!(
+        c.iter().map(clip_row).collect::<Vec<_>>(),
+        vec![
+            (0.0, Some(2.0), Some("A".into()), None, None),
+            (2.0, Some(4.0), None, Some(false), None),
+        ],
+        "one clip per region: {c:#?}"
+    );
+    assert_eq!(
+        note_rows(&c[0]),
+        vec![(0.0, 60, 1.0), (1.0, 64, 1.0)],
+        "the hidden note is left out, the sounding one cut at the end"
+    );
+    assert_eq!(note_rows(&c[1]), vec![(1.0, 65, 1.0)]);
+    assert_eq!(count(&x.report, ItemKind::LeftOut, MUTED_NOTES), 0);
+}
+
+#[test]
+fn a_looped_region_exports_a_looped_clip() {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(synth)).unwrap();
+    // Three passes of a bar at bar 2.
+    let counted = midi_region(
+        &mut b,
+        seq,
+        keys,
+        (BAR, BAR),
+        Some("Riff"),
+        &[(BAR, 60, Q), (BAR + 2 * Q, 62, Q)],
+    );
+    set_loop(&mut b, counted, LoopCount::Count(3));
+    // Filling from bar 9 until the region at bar 12 (R17: a plain clip of
+    // what plays).
+    let fill = midi_region(&mut b, seq, keys, (8 * BAR, BAR), None, &[(8 * BAR, 67, Q)]);
+    set_loop(&mut b, fill, LoopCount::Fill);
+    midi_region(
+        &mut b,
+        seq,
+        keys,
+        (11 * BAR, BAR),
+        None,
+        &[(11 * BAR, 69, Q)],
+    );
+    let doc = b.finish();
+    let x = run(&doc, seq);
+    validates(&x);
+    let p = read_back(&x);
+    let c = clips(&p, &format!("t{}", keys.0));
+    assert_eq!(
+        c.iter().map(clip_row).collect::<Vec<_>>(),
+        vec![
+            (4.0, Some(12.0), Some("Riff".into()), None, Some((0.0, 4.0))),
+            (32.0, Some(12.0), None, None, None),
+            (44.0, Some(4.0), None, None, None),
+        ],
+        "{c:#?}"
+    );
+    assert_eq!(note_rows(&c[0]), vec![(0.0, 60, 1.0), (2.0, 62, 1.0)]);
+    assert_eq!(
+        note_rows(&c[1]),
+        vec![(0.0, 67, 1.0), (4.0, 67, 1.0), (8.0, 67, 1.0)]
+    );
 }

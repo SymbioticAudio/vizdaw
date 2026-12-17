@@ -3,9 +3,13 @@
 //!
 //! What is written is what plays: the layout's events come from
 //! `midi_out::source` over a copy of the document whose top-level reference
-//! uses and regions are unmuted (the muted ones are written with
-//! `enable="false"`). Events group by the top step of their path:
-//! - top-level MIDI events go into note clips by the [`ClipRule`];
+//! uses and regions (audio and MIDI) are unmuted (the muted ones are
+//! written with `enable="false"`). Events group by the top step of their path:
+//! - each top-level MIDI region is a note clip of its own (its name, start,
+//!   length and mute; looped when it repeats a counted number of times,
+//!   plain with what plays when it fills, R17), holding the events it plays
+//!   (hidden ones are left out, cut notes are cut); loose top-level MIDI
+//!   events go into note clips by the [`ClipRule`];
 //! - events inside a reference use make that use's clip, looped when every
 //!   pass is the same, else unrolled;
 //! - every region is an audio clip of its own (one inside a use too);
@@ -29,7 +33,7 @@ use core_model::document::{DestKind, Destination, Document};
 use core_model::event::{Event, EventBody, FadeShape, LoopCount, PerNoteKind};
 use core_model::ids::{DestId, EventId, MediaId, VcaId};
 use core_model::meter::MeterMap;
-use core_model::query::{PathStep, ResolvedEvent, seq_length};
+use core_model::query::{PathStep, ResolvedEvent, loop_ghosts, seq_length};
 use core_model::shape::SegmentShape;
 use core_model::time::{BarBeatUnit, Tick};
 use std::collections::{BTreeMap, BTreeSet};
@@ -469,6 +473,19 @@ impl Arr<'_, '_, '_, '_, '_> {
         let mut use_at: BTreeMap<EventId, usize> = BTreeMap::new();
         let mut regions: Vec<Ev<'_>> = Vec::new();
         let mut autos: Vec<Ev<'_>> = Vec::new();
+        // The MIDI region that owns each owned event of the track's take,
+        // and the top-level events each region plays.
+        let owners: BTreeMap<EventId, EventId> = if midi_here {
+            p.lane
+                .active()
+                .into_iter()
+                .flat_map(|t| t.events.values())
+                .filter_map(|e| e.region.map(|r| (e.id, r)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let mut owned: BTreeMap<EventId, Vec<Ev<'_>>> = BTreeMap::new();
         // The played notes carry the play quantize of the track (or used
         // sequence's track) they are on, as `flatten` applies it.
         let mut quantized = false;
@@ -513,7 +530,10 @@ impl Arr<'_, '_, '_, '_, '_> {
                                 v.push(r);
                             }
                         }
-                        _ => top.push(r),
+                        _ => match r.path.last().and_then(|s| owners.get(&s.event)) {
+                            Some(region) => owned.entry(*region).or_default().push(r),
+                            None => top.push(r),
+                        },
                     }
                 }
             }
@@ -526,6 +546,9 @@ impl Arr<'_, '_, '_, '_, '_> {
         }
         let mut clips: Vec<(i64, DpClip)> = Vec::new();
         self.rule_clips(&top, &mut clips)?;
+        if midi_here {
+            self.region_clips(p, &owned, &mut clips)?;
+        }
         // The track's reference events, looked up once.
         let refs: BTreeMap<EventId, &Event> = if uses.is_empty() {
             BTreeMap::new()
@@ -606,7 +629,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                             }
                             todo.push(seq);
                         }
-                        EventBody::AudioRegion { .. } if e.mute => {
+                        EventBody::AudioRegion { .. } | EventBody::MidiRegion { .. } if e.mute => {
                             self.report
                                 .add(ItemKind::Note, NESTED_MUTED, Some(s.name.clone()));
                         }
@@ -684,6 +707,140 @@ impl Arr<'_, '_, '_, '_, '_> {
             let content = self.content(&g.evs, start)?;
             let duration = beats(Tick(end.saturating_sub(start).max(1)));
             out.push((start, note_clip(self.rel(start), duration, content)));
+        }
+        Ok(())
+    }
+
+    /// The note clips of track `p`'s MIDI regions: one per region (and per
+    /// pass of the track's loop), at its start, named as it is, disabled
+    /// when it is muted and tagged [`TagKind::Region`] so an import keeps it
+    /// a region of its own. A region played `Count(n)` times is one looped
+    /// clip when every pass plays the same and all of them play; otherwise
+    /// (and for a `Fill` loop, R17) the clip is plain and holds every event
+    /// that plays. `owned` holds each region's played top-level events: the
+    /// events its window hides are not among them. A region that plays
+    /// nothing is an empty note clip, so its place comes back.
+    fn region_clips(
+        &mut self,
+        p: &Part<'_>,
+        owned: &BTreeMap<EventId, Vec<Ev<'_>>>,
+        out: &mut Vec<(i64, DpClip)>,
+    ) -> Result<(), IoError> {
+        let l = self.l;
+        let lane = p.lane;
+        let Some(take) = lane.active() else {
+            return Ok(());
+        };
+        let period = match lane.length {
+            Some(t) if lane.looped && t.0 > 0 => Some(t.0),
+            _ => None,
+        };
+        for e in take.events.values() {
+            self.ticker.tick()?;
+            let EventBody::MidiRegion {
+                length,
+                name,
+                loop_count,
+                ..
+            } = &e.body
+            else {
+                continue;
+            };
+            let evs = owned.get(&e.id).map_or(&[][..], Vec::as_slice);
+            let len = length.0.max(1);
+            // How long it plays from its start, and how many passes a
+            // looped clip may hold.
+            let (count, total) = match loop_count {
+                LoopCount::Count(n) => {
+                    let n = i64::from((*n).max(1));
+                    (n, len.saturating_mul(n))
+                }
+                LoopCount::Fill => {
+                    let end = loop_ghosts(l.doc, e.id)
+                        .ok()
+                        .and_then(|g| g.last().map(|g| g.1.0))
+                        .unwrap_or_else(|| e.tick.0.saturating_add(len));
+                    (1, end.saturating_sub(e.tick.0).max(len))
+                }
+            };
+            let first = e.tick.0.saturating_add(lane.play_shift.0);
+            let mut passes: BTreeMap<i64, Vec<Ev<'_>>> = BTreeMap::new();
+            for r in evs {
+                let k = period.map_or(0, |per| {
+                    r.tick.0.saturating_sub(first).div_euclid(per).max(0)
+                });
+                passes.entry(k).or_default().push(r);
+            }
+            if passes.is_empty() {
+                // Nothing plays: an empty clip where it lies, when that is
+                // inside the file.
+                let end = first.saturating_add(total).min(self.seq_len);
+                if end <= l.origin || first >= self.seq_len {
+                    continue;
+                }
+                passes.insert(0, Vec::new());
+            }
+            let muted = l.muted.contains(&e.id);
+            for (k, evs) in passes {
+                let base = period.map_or(0, |per| per.saturating_mul(k));
+                let lt = first.saturating_add(base);
+                let lane_end = lane.length.map_or(i64::MAX, |t| {
+                    base.saturating_add(t.0).saturating_add(lane.play_shift.0)
+                });
+                let full = lt.saturating_add(total);
+                let end_play = full.min(self.seq_len).min(lane_end);
+                let looped = count > 1
+                    && lt >= l.origin
+                    && end_play == full
+                    && same_passes(&evs, lt, len, count);
+                let (start, mut clip) = if looped {
+                    let pass0: Vec<Ev<'_>> = evs
+                        .iter()
+                        .copied()
+                        .filter(|r| r.tick.0 < lt.saturating_add(len))
+                        .collect();
+                    let content = self.content(&pass0, lt)?;
+                    let mut c = note_clip(self.rel(lt), beats(Tick(total)), content);
+                    c.loop_start = Some(0.0);
+                    c.loop_end = Some(beats(Tick(len)));
+                    (lt, c)
+                } else {
+                    let lo = evs.iter().map(|r| r.tick.0).min().unwrap_or(lt);
+                    let start = lt.min(lo).max(l.origin);
+                    let end = evs
+                        .iter()
+                        .map(|r| end_of(r))
+                        .max()
+                        .unwrap_or(end_play)
+                        .max(end_play)
+                        .max(points_end(&evs));
+                    let content = self.content(&evs, start)?;
+                    (
+                        start,
+                        note_clip(
+                            self.rel(start),
+                            beats(Tick(end.saturating_sub(start).max(1))),
+                            content,
+                        ),
+                    )
+                };
+                if clip.content.is_none() {
+                    clip.content = Some(Box::new(DpTimeline::Notes(DpNotes {
+                        head: DpHead::default(),
+                        notes: Vec::new(),
+                    })));
+                }
+                clip.named = DpNamed {
+                    id: None,
+                    name: name.clone(),
+                    color: None,
+                    comment: Some(tag(TagKind::Region, e.id.0)),
+                };
+                if muted {
+                    clip.enable = Some(false);
+                }
+                out.push((start, clip));
+            }
         }
         Ok(())
     }

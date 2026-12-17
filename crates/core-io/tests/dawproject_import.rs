@@ -2218,6 +2218,7 @@ mod origins {
             .unwrap()
             .events
             .values()
+            .filter(|e| matches!(e.body, EventBody::Note { .. }))
             .min_by_key(|e| e.tick)
             .unwrap();
         assert_eq!(firstclip.tick, Tick(0));
