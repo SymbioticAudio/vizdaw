@@ -136,6 +136,16 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &OpenPluginManager, cx| {
         cx.defer(plugin_manager_window::open_plugin_manager);
     });
+    // Help: on a later turn, never inside the key's or the menu's own
+    // dispatch; none needs a document.
+    cx.on_action(|_: &menus::OpenHelpSearch, cx| {
+        cx.defer(|cx| manual_window::open_search(None, cx));
+    });
+    cx.on_action(|_: &menus::OpenManual, cx| {
+        cx.defer(|cx| manual_window::open_manual(None, cx));
+    });
+    // Keyboard Shortcuts opens nothing until its window exists (Task 10).
+    cx.on_action(|_: &menus::OpenShortcuts, _| {});
     state
 }
 

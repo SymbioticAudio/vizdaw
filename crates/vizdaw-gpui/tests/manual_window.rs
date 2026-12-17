@@ -389,3 +389,46 @@ fn help_changes_no_song(cx: &mut TestAppContext) {
     assert_eq!(doc(&s, cx), before);
     assert_eq!(manual_rows(&s, cx).len(), 1);
 }
+
+#[gpui::test]
+fn the_help_search_action_opens_the_manual_with_no_document(cx: &mut TestAppContext) {
+    let _s = setup(cx);
+    assert!(cx.update(|cx| manual_window::open_window(cx)).is_none());
+    cx.update(|cx| cx.dispatch_action(&vizdaw_gpui::menus::OpenHelpSearch));
+    cx.run_until_parked();
+    let h = cx
+        .update(|cx| manual_window::open_window(cx))
+        .expect("the Manual opened");
+    let mut vcx = VisualTestContext::from_window(h.into(), cx);
+    // The same action from inside the Manual reuses it.
+    vcx.dispatch_action(vizdaw_gpui::menus::OpenHelpSearch);
+    vcx.run_until_parked();
+    vcx.dispatch_action(vizdaw_gpui::menus::OpenManual);
+    vcx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| manual_window::open_window(cx))
+            .map(|w| w.window_id()),
+        Some(h.window_id())
+    );
+    // The shortcuts stub opens nothing yet.
+    cx.update(|cx| cx.dispatch_action(&vizdaw_gpui::menus::OpenShortcuts));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_delivered_help_search_key_reaches_the_manual(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| manual_window::open_manual(None, cx));
+    cx.run_until_parked();
+    let h = cx.update(|cx| manual_window::open_window(cx)).unwrap();
+    let mut vcx = VisualTestContext::from_window(h.into(), cx);
+    let key = if cfg!(target_os = "macos") {
+        "cmd-?"
+    } else {
+        "ctrl-?"
+    };
+    vcx.simulate_keystrokes(key);
+    vcx.run_until_parked();
+    let f = field(&tree(&s, cx));
+    assert_eq!(f["focused"], true, "{f}");
+}

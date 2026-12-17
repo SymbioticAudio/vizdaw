@@ -352,3 +352,33 @@ fn the_mixer_selection_controls_say_their_commands(cx: &mut TestAppContext) {
         Some(Does::Command("mixer.assign_vca"))
     );
 }
+
+/// The Manual window's buttons and rows run registered commands (or are
+/// audited exceptions): Show \u{203a} runs `help.show`, the page list and
+/// results open pages.
+#[gpui::test]
+fn every_manual_window_control_runs_a_registered_command(cx: &mut TestAppContext) {
+    let _s = setup(cx);
+    cx.update(|cx| vizdaw_gpui::manual_window::open_search(Some("split"), cx));
+    cx.run_until_parked();
+    let h = cx
+        .update(|cx| vizdaw_gpui::manual_window::open_window(cx))
+        .expect("the Manual is open");
+    let mut mcx = VisualTestContext::from_window(h.into(), cx);
+    mcx.update(|w, _| w.refresh());
+    mcx.run_until_parked();
+    let controls: Vec<(Element, Option<Does>)> = h
+        .read_with(&mcx, |v, _| {
+            let r = v.registry().borrow();
+            r.elements()
+                .iter()
+                .filter(|e| e.role == "button" || e.role == "menuitem")
+                .map(|e| (e.clone(), r.does(&e.path)))
+                .collect()
+        })
+        .unwrap();
+    assert!(!controls.is_empty(), "the Manual drew no controls");
+    let mut bad = vec![];
+    check("Manual window", controls, &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

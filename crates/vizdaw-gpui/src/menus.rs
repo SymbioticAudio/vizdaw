@@ -51,6 +51,9 @@ actions!(
         OpenSettings,
         OpenAbout,
         OpenPluginManager,
+        OpenHelpSearch,
+        OpenManual,
+        OpenShortcuts,
         PlayStop,
         StopAndReturn,
     ]
@@ -422,6 +425,11 @@ const APP_LICENCES: &str = "app.licences";
 /// Window › Plugin Manager: app-wide, it needs no document
 /// ([`OpenPluginManager`]).
 const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
+/// Help › Search\u{2026}, VizDAW Manual and Keyboard Shortcuts: app-wide,
+/// they need no document.
+const HELP_SEARCH: &str = "help.search";
+const HELP_MANUAL: &str = "help.manual";
+const HELP_SHORTCUTS: &str = "help.shortcuts";
 const FILE_NEW: &str = "file.new";
 const FILE_CREATE_DEMO: &str = "file.create_demo";
 const FILE_OPEN: &str = "file.open";
@@ -471,6 +479,9 @@ pub fn action_for(id: &str) -> Box<dyn Action> {
         APP_ABOUT => Box::new(OpenAbout),
         APP_LICENCES => Box::new(crate::licences_window::OpenLicences),
         WINDOW_PLUGIN_MANAGER => Box::new(OpenPluginManager),
+        HELP_SEARCH => Box::new(OpenHelpSearch),
+        HELP_MANUAL => Box::new(OpenManual),
+        HELP_SHORTCUTS => Box::new(OpenShortcuts),
         FILE_NEW => Box::new(NewDocument),
         FILE_CREATE_DEMO => Box::new(NewDemo),
         FILE_OPEN => Box::new(OpenDocument),
@@ -660,6 +671,12 @@ fn slice1(id: &'static str, title: &str, key: Option<&str>, keymap: &Keymap) -> 
         enabled: true,
         checked: None,
     }
+}
+
+/// A Help item: the registry's title and the user's keys, always enabled.
+fn help_item(id: &'static str, keymap: &Keymap) -> ItemSpec {
+    let title = registry::find(id).map_or(id, |c| c.title);
+    slice1(id, title, None, keymap)
 }
 
 /// A document command: the registry's title (Undo and Redo: the
@@ -916,6 +933,17 @@ pub fn menu_model_in(
                     cmd("window.song_notes"),
                 ],
             ),
+            // Last, as the platforms put it. The Help items run with no
+            // document, and from the Manual window itself.
+            menu(
+                "Help",
+                vec![
+                    help_item(HELP_SEARCH, keymap),
+                    help_item(HELP_MANUAL, keymap),
+                    ItemSpec::Separator,
+                    help_item(HELP_SHORTCUTS, keymap),
+                ],
+            ),
         ],
     }
 }
@@ -1077,8 +1105,22 @@ fn fixed_keys<A: Action>(
         let Some(context) = fixed_context(&chord, base) else {
             continue;
         };
+        if let Some(alias) = shifted_punctuation(&k, &chord) {
+            keys.push(KeyBinding::new(interned(alias), action(), context));
+        }
         keys.push(KeyBinding::new(interned(k), action(), context));
     }
+}
+
+/// `keystroke` (`cmd-shift-/`) as the platforms may deliver it with ⇧:
+/// the shifted character, `cmd-?` (macOS reports shifted punctuation
+/// that way when a command key is down).
+fn shifted_punctuation(keystroke: &str, chord: &Chord) -> Option<String> {
+    if chord.mods & SHIFT == 0 {
+        return None;
+    }
+    let head = keystroke.strip_suffix("shift-/")?;
+    Some(format!("{head}?"))
 }
 
 /// Slice 1's bindings (New, Open, Save, Save As, Close, Play/Stop and
@@ -1096,6 +1138,10 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     fixed_keys(&mut keys, keymap, WINDOW_PLUGIN_MANAGER, None, || {
         OpenPluginManager
     });
+    // Help: no context, so it reaches VizDAW from any window.
+    fixed_keys(&mut keys, keymap, HELP_SEARCH, None, || OpenHelpSearch);
+    fixed_keys(&mut keys, keymap, HELP_MANUAL, None, || OpenManual);
+    fixed_keys(&mut keys, keymap, HELP_SHORTCUTS, None, || OpenShortcuts);
     for ctx in [
         SETTINGS_WINDOW_CONTEXT,
         PLUGIN_MANAGER_CONTEXT,
