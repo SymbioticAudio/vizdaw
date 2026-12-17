@@ -557,8 +557,10 @@ fn a_bound_print_key_writes_the_sheet_and_opens_it(cx: &mut TestAppContext) {
     cx.update(|cx| {
         AppState::global(cx).update(cx, |a, cx| {
             let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            // ⌃⌥K: no ⌘ twin. Off the Mac ⌘ folds to Ctrl, so ⌃⌥P would be
+            // shadowed by the Plug-in Manager's ⌥⌘P and left off the sheet.
             a.keys
-                .record("help.print_shortcuts", "\u{2303}\u{2325}P", &mut prefs);
+                .record("help.print_shortcuts", "\u{2303}\u{2325}K", &mut prefs);
             a.prefs = prefs;
             cx.notify();
         });
@@ -578,7 +580,7 @@ fn a_bound_print_key_writes_the_sheet_and_opens_it(cx: &mut TestAppContext) {
     assert_eq!(paths[0].parent().unwrap(), dir.path());
     let html = std::fs::read_to_string(&paths[0]).unwrap();
     assert!(
-        html.contains("\u{2303}\u{2325}P"),
+        html.contains("\u{2303}\u{2325}K"),
         "the bound key is printed"
     );
 }
