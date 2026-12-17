@@ -9,7 +9,7 @@ mod common;
 
 use common::generators::loose;
 use common::merge::{
-    Strip, Trip, fixture, return_file, stripped_package, theirs_of, trip, vizdaw_only,
+    Strip, Trip, clap, fixture, return_file, stripped_package, theirs_of, trip, vizdaw_only,
 };
 use common::package::{TestPlist, media_of};
 use core_engine::fixtures::{BAR, Builder, Q};
@@ -29,8 +29,8 @@ use core_io::limits::PackageLimits;
 use core_io::report::{ItemKind, Report};
 use core_model::automation::{AutomationMode, AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, MixerCmd, ReferenceCmd, RoutingCmd,
-    SequenceCmd, SettingsCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, MixerCmd, ReferenceCmd, RegionCmd,
+    RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
@@ -5390,6 +5390,195 @@ fn deleting_notes_inside_a_region_changes_no_sequence_length() {
     merges_twice_to_nothing(&t, &theirs_doc_, h);
 }
 
+/// Sequence "Song" with one instrument track "Lead": key 60 at 0 in
+/// region A `[0, BAR)` and key 62 at `BAR` in region B `[BAR, 2·BAR)`,
+/// both drawn by the insert.
+fn two_regions() -> (Document, SeqId) {
+    let mut b = Builder::new();
+    let (dest, _) = b
+        .plugin_dest("Lead Synth", clap("org.example.Lead"))
+        .unwrap();
+    let (seq, lead) = b.sequence("Song", "Lead", Some(dest)).unwrap();
+    b.notes(seq, lead, &[(0, 60, 0x8000, Q), (BAR, 62, 0x8000, Q)])
+        .unwrap();
+    (b.finish(), seq)
+}
+
+/// Lane `lead`'s MIDI regions in `doc`: (event, start, length).
+fn midi_regions(doc: &Document, seq: SeqId, name: &str) -> Vec<(EventId, i64, i64)> {
+    lane(doc, seq, name)
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter_map(|e| match e.body {
+            EventBody::MidiRegion { length, .. } => Some((e.id, e.tick.0, length.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Track `track`'s played notes in `p` with their played lengths:
+/// (tick, key, duration), sorted.
+fn played_lengths(p: &Projection, track: usize) -> Vec<(i64, u8, i64)> {
+    let mut n: Vec<(i64, u8, i64)> = p.tracks[track]
+        .notes_played
+        .iter()
+        .map(|n| (n.tick, n.pitch, n.duration))
+        .collect();
+    n.sort();
+    n
+}
+
+/// The note of key `pitch` on track `name` of `seq`, with its owner.
+#[track_caller]
+fn note_owner(doc: &Document, seq: SeqId, name: &str, pitch: u8) -> Option<EventId> {
+    lane(doc, seq, name)
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find(|e| matches!(e.body, EventBody::Note { pitch: p, .. } if p == pitch))
+        .unwrap_or_else(|| panic!("no note {pitch}"))
+        .region
+}
+
+/// Task 20 follow-up (the fuzz case of a region of ours blocking a
+/// merged note's region): theirs lengthens clip A over B to two bars and
+/// adds a bar-long note at Q in it, and a note in B. Drawn into ours' A,
+/// the long note would be cut at the bar line, since A cannot grow over
+/// B. It goes in a region with theirs' clip window instead and plays
+/// uncut; the note in B joins ours' B (same window). One undo restores
+/// ours, and the same file merges twice to nothing.
+#[test]
+fn a_merged_note_keeps_theirs_clip_and_plays_uncut() {
+    let (doc, seq) = two_regions();
+    let t = trip(&doc, seq);
+    let [(a, _, _), (b, _, _)] = midi_regions(&t.base_doc, seq, "Lead")[..] else {
+        panic!("two regions");
+    };
+    let theirs_doc_ = changed(&t.base_doc, |h| {
+        run(
+            h,
+            Command::Region(RegionCmd::Trim {
+                region: a,
+                start: Tick(0),
+                length: Tick(2 * BAR),
+            }),
+        );
+        let lead = lane(h.doc(), seq, "Lead").id;
+        let note = |tick: i64, pitch: u8, duration: i64| {
+            EventSpec::new(
+                Tick(tick),
+                EventBody::Note {
+                    pitch,
+                    velocity: 0x8000,
+                    release_velocity: 0x8000,
+                    duration: Tick(duration),
+                    per_note: Default::default(),
+                    attribute: None,
+                },
+            )
+        };
+        run(
+            h,
+            Command::Event(EventCmd::Insert {
+                seq,
+                lane: lead,
+                events: vec![note(Q, 64, BAR), note(BAR + Q, 65, Q)],
+            }),
+        );
+    });
+    let th = theirs_doc(&t, &theirs_doc_);
+    let want = played_lengths(&th.projection, 0);
+    assert!(
+        want.contains(&(Q, 64, BAR)),
+        "theirs plays it uncut: {want:?}"
+    );
+    let ours = t.base_doc.clone();
+    let p = plan(t.snapshot.clone(), th, &ours, chosen(), &never()).expect("plans");
+    let (mut h, _) = apply_on(&ours, &p);
+
+    assert_eq!(played_lengths(&projection(h.doc(), seq).unwrap(), 0), want);
+    let regions = midi_regions(h.doc(), seq, "Lead");
+    let long = note_owner(h.doc(), seq, "Lead", 64).expect("owned");
+    assert!(
+        regions.contains(&(long, 0, 2 * BAR)),
+        "theirs' clip window: {regions:?}"
+    );
+    assert_eq!(note_owner(h.doc(), seq, "Lead", 65), Some(b), "ours' B");
+    assert_eq!(note_owner(h.doc(), seq, "Lead", 60), Some(a), "untouched");
+    assert!(rules::validate(h.doc()).is_empty());
+
+    let merged = h.clone();
+    h.undo().expect("undoes");
+    assert_eq!(to_json(h.doc()).unwrap(), to_json(&ours).unwrap());
+    merges_twice_to_nothing(&t, &theirs_doc_, merged);
+}
+
+/// Task 20 follow-up: theirs deletes region B and its note. The merge
+/// deletes the note, and B with it, now that it owns nothing; a region
+/// ours left empty before the merge (C) stays. One undo restores ours.
+#[test]
+fn a_region_the_merge_empties_goes_with_its_notes() {
+    let (doc, seq) = two_regions();
+    let t = trip(&doc, seq);
+    let [(a, _, _), (b, _, _)] = midi_regions(&t.base_doc, seq, "Lead")[..] else {
+        panic!("two regions");
+    };
+    let theirs_doc_ = changed(&t.base_doc, |h| {
+        run(h, Command::Event(EventCmd::Delete { events: vec![b] }));
+    });
+    let ours = changed(&t.base_doc, |h| {
+        let lead = lane(h.doc(), seq, "Lead").id;
+        run(
+            h,
+            Command::Region(RegionCmd::Insert {
+                seq,
+                lane: lead,
+                tick: Tick(4 * BAR),
+                length: Tick(BAR),
+                name: Some("C".into()),
+                events: Vec::new(),
+            }),
+        );
+    });
+    let c = midi_regions(&ours, seq, "Lead")
+        .into_iter()
+        .find(|r| r.1 == 4 * BAR)
+        .expect("C")
+        .0;
+    let th = theirs_doc(&t, &theirs_doc_);
+    let want = played_on(&th.projection, 0);
+    let p = plan(t.snapshot.clone(), th, &ours, chosen(), &never()).expect("plans");
+    let (mut h, _) = apply_on(&ours, &p);
+
+    assert_eq!(played_on(&projection(h.doc(), seq).unwrap(), 0), want);
+    assert_eq!(
+        midi_regions(h.doc(), seq, "Lead"),
+        vec![(a, 0, BAR), (c, 4 * BAR, BAR)],
+        "B goes, C stays"
+    );
+    assert!(rules::validate(h.doc()).is_empty());
+
+    let merged = h.clone();
+    h.undo().expect("undoes");
+    assert_eq!(to_json(h.doc()).unwrap(), to_json(&ours).unwrap());
+    let label = merged.undo_label().map(str::to_owned);
+    let json = to_json(merged.doc()).unwrap();
+    let again = plan(
+        t.snapshot.clone(),
+        theirs_doc(&t, &theirs_doc_),
+        merged.doc(),
+        chosen(),
+        &never(),
+    )
+    .expect("plans");
+    let (h2, _) = apply_history(merged, &again, DATE);
+    assert_eq!(h2.undo_label().map(str::to_owned), label);
+    assert_eq!(to_json(h2.doc()).unwrap(), json);
+}
+
 // ---------------------------------------------------------------- stripped variants (Task 7)
 
 thread_local! {
@@ -5508,6 +5697,8 @@ stripped!(
     a_use_on_an_inactive_take_counts_as_elsewhere,
     an_edit_that_would_change_a_sequence_length_makes_private_copies,
     deleting_notes_inside_a_region_changes_no_sequence_length,
+    a_merged_note_keeps_theirs_clip_and_plays_uncut,
+    a_region_the_merge_empties_goes_with_its_notes,
     the_demo_songs_own_export_merges_nothing,
     a_drum_tracks_main_channel_theirs_changes_lands,
     a_drum_tracks_note_channel_and_program_theirs_changes_land,

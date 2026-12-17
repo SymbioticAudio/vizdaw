@@ -35,6 +35,11 @@
 //! together. **Devices:** a strip's bypass and state units after a device
 //! list change name the slots the change left.
 //!
+//! **MIDI regions ([`homes`]).** Theirs' notes and MIDI events go in owned
+//! by a region with the window of the clip theirs plays them in, so they
+//! play as theirs does; a MIDI region of ours the merge leaves owning
+//! nothing goes, unless theirs has its window.
+//!
 //! **Shared sequences (Ruling 8, Task 6b; [`shared`]).** With a format-2
 //! snapshot, theirs' changes to what plays through one of ours' reference
 //! uses are gathered per use and go into the used sequence, or a private
@@ -78,6 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod homes;
 mod shared;
 
 /// The merge's one undo step.
@@ -443,6 +449,13 @@ struct LaneEdit {
     /// [`text::LOOPS_UNROLLED`]; the others under [`text::USES_AS_NOTES`]).
     looped: BTreeSet<u64>,
     insert: Vec<EventSpec>,
+    /// Theirs' events going in owned by a region with their clip's window
+    /// ([`homes`]).
+    homed: Vec<(EventSpec, homes::Home)>,
+    /// The windows (start, length) of theirs' MIDI regions on the track:
+    /// a region of ours the merge empties stays when theirs has its
+    /// window ([`homes::emptied`]).
+    theirs_windows: BTreeSet<(Tick, Tick)>,
     /// Top-level regions edited in place (`EventCmd::Replace`), so they
     /// keep their events (Task 6 fix round 2).
     replace: Vec<(EventId, EventSpec)>,
@@ -459,6 +472,17 @@ impl LaneEdit {
         } else {
             self.gone_in_uses.insert((at.event, at.top, tick));
             self.unroll.insert(at.top);
+        }
+    }
+
+    /// Theirs' events to insert: in a region with their clip's window
+    /// when theirs plays them in one, else by the drawing rule.
+    fn place(&mut self, specs: Vec<(EventSpec, Option<homes::Home>)>) {
+        for (spec, home) in specs {
+            match home {
+                Some(home) => self.homed.push((spec, home)),
+                None => self.insert.push(spec),
+            }
         }
     }
 }
@@ -650,14 +674,15 @@ fn theirs_spec(
 }
 
 /// Theirs track `t`'s notes `which` picks, as ours' specs, flattened as
-/// they play; `home` is [`home_channel`]'s.
+/// they play, each with the region of theirs it plays in
+/// ([`homes::theirs_home`]); `home` is [`home_channel`]'s.
 fn theirs_notes(
     cx: &Cx<'_>,
     t: usize,
     shift: i64,
     home: u8,
     which: impl Fn(usize) -> bool,
-) -> Vec<EventSpec> {
+) -> Vec<(EventSpec, Option<homes::Home>)> {
     let (Some(tt), Some(ti)) = (cx.th.projection.tracks.get(t), cx.th.identity.tracks.get(t))
     else {
         return Vec::new();
@@ -668,19 +693,21 @@ fn theirs_notes(
         .enumerate()
         .filter(|(j, _)| which(*j))
         .filter_map(|(_, (n, at))| {
-            theirs_spec(
+            let spec = theirs_spec(
                 cx,
                 at,
                 n.tick,
                 Some(n.pitch),
                 shift,
                 Some((n.channel, home)),
-            )
+            )?;
+            Some((spec, homes::theirs_home(cx, at, n.tick, shift)))
         })
         .collect()
 }
 
-/// Theirs track `t`'s MIDI events `which` picks, as ours' specs; `home`
+/// Theirs track `t`'s MIDI events `which` picks, as ours' specs, each
+/// with the region of theirs it plays in ([`homes::theirs_home`]); `home`
 /// is [`home_channel`]'s.
 fn theirs_midi(
     cx: &Cx<'_>,
@@ -688,7 +715,7 @@ fn theirs_midi(
     shift: i64,
     home: u8,
     which: impl Fn(usize) -> bool,
-) -> Vec<EventSpec> {
+) -> Vec<(EventSpec, Option<homes::Home>)> {
     let (Some(tt), Some(ti)) = (cx.th.projection.tracks.get(t), cx.th.identity.tracks.get(t))
     else {
         return Vec::new();
@@ -700,7 +727,8 @@ fn theirs_midi(
         .filter(|(j, _)| which(*j))
         .filter_map(|(_, (m, at))| {
             let ch = midi_channel(&m.1).map(|c| (c, home));
-            theirs_spec(cx, at, m.0, None, shift, ch)
+            let spec = theirs_spec(cx, at, m.0, None, shift, ch)?;
+            Some((spec, homes::theirs_home(cx, at, m.0, shift)))
         })
         .collect()
 }
@@ -817,8 +845,9 @@ fn edit_notes(
             _ => {}
         }
     }
-    edit.insert
-        .extend(theirs_notes(cx, t, shift, home, |j| add.contains(&j)));
+    edit.theirs_windows
+        .extend(homes::theirs_windows(cx, t, shift));
+    edit.place(theirs_notes(cx, t, shift, home, |j| add.contains(&j)));
     let (lone_o, lone_t) = midi_unpaired(&ot.midi, &tt.midi);
     for i in lone_o {
         let (Some(at), Some(m)) = (oi.midi.get(i), ot.midi.get(i)) else {
@@ -862,8 +891,7 @@ fn edit_notes(
             }
         }
     }
-    edit.insert
-        .extend(theirs_midi(cx, t, shift, home, |j| top.contains(&j)));
+    edit.place(theirs_midi(cx, t, shift, home, |j| top.contains(&j)));
 }
 
 /// Ours' media for theirs' scratch media item `m`: ours' item of the same
@@ -1450,12 +1478,24 @@ fn apply_edit(
         }
     }
     if !edit.delete.is_empty() {
+        // The MIDI regions that own what goes: one left owning nothing
+        // goes too ([`homes::emptied`]).
+        let owners = homes::owners_of(h.doc(), &edit.delete);
         run(
             h,
             Command::Event(EventCmd::Delete {
                 events: edit.delete.into_iter().collect(),
             }),
         )?;
+        let gone = homes::emptied(h.doc(), &owners, &edit.theirs_windows);
+        homes::delete_regions(h, gone)?;
+    }
+    // Theirs' events in theirs' clips, as regions with their windows; any
+    // that cannot go in so join the drawing rule's inserts below.
+    let homed = std::mem::take(&mut edit.homed);
+    if !homed.is_empty() {
+        let rest = homes::insert_homed(h, cx.seq, LaneId(lane), homed)?;
+        edit.insert.extend(rest);
     }
     // Regions edited in place: partners first, crossfaded ones after, so
     // each crossfade is checked against its partner's new place; then the
@@ -1693,7 +1733,8 @@ fn conflict_take(
             .find(|r| r.ours == Some(o))
             .and_then(|r| r.theirs)
     };
-    let build = |h: &mut History, add: bool| -> Result<Option<Vec<EventSpec>>, ModelError> {
+    type Built = Vec<(EventSpec, Option<homes::Home>)>;
+    let build = |h: &mut History, add: bool| -> Result<Option<Built>, ModelError> {
         let mut specs = Vec::new();
         for (o, unit) in parts {
             let Some(t) = theirs_of(*o) else { continue };
@@ -1704,7 +1745,7 @@ fn conflict_take(
                     specs.extend(theirs_midi(cx, t, shift, home, |_| true));
                 }
                 Unit::Regions => match theirs_regions(h, cx, (*o, t), shift, add, |_| true)? {
-                    Some(r) => specs.extend(r),
+                    Some(r) => specs.extend(r.into_iter().map(|s| (s, None))),
                     None => return Ok(None),
                 },
                 _ => {}
@@ -1724,8 +1765,8 @@ fn conflict_take(
     {
         let found = l.takes.iter().filter(|tk| tk.id != active).find(|tk| {
             // What the take plays: its MIDI regions are where its notes
-            // lie (an insert draws them), and a note a region's window
-            // hides plays nothing.
+            // lie (theirs' clips, else an insert draws them), and a note
+            // a region's window hides plays nothing.
             let windows: BTreeMap<EventId, (Tick, Tick)> = tk
                 .events
                 .values()
@@ -1750,6 +1791,7 @@ fn conflict_take(
                     body: e.body.clone(),
                 })
                 .collect();
+            let specs: Vec<EventSpec> = specs.iter().map(|(s, _)| s.clone()).collect();
             same_events(&events, &specs)
         });
         if let Some(tk) = found {
@@ -1757,9 +1799,11 @@ fn conflict_take(
             return Ok(());
         }
     }
-    let Some(specs) = build(h, true)? else {
+    let Some(built) = build(h, true)? else {
         return Ok(());
     };
+    let mut placed = LaneEdit::default();
+    placed.place(built);
     let name = take_name(h.doc(), cx.seq, lane, date);
     let (seq, lane) = (cx.seq, LaneId(lane));
     run(
@@ -1770,6 +1814,9 @@ fn conflict_take(
             name: name.clone(),
         }),
     )?;
+    // Theirs' clips first, as regions; then the rest by the drawing rule.
+    let mut specs = homes::insert_homed(h, seq, lane, placed.homed)?;
+    specs.splice(0..0, placed.insert);
     if !specs.is_empty() {
         let r = run(
             h,
