@@ -12208,21 +12208,20 @@ fn gpui_shortcuts_filter_and_edit_in_settings() {
         let label = r["label"].as_str().unwrap_or("");
         assert!(label.to_lowercase().contains("mixer"), "{label}");
     }
-    let before = window_numbers(&mut app).len();
     app.call("ui.click", json!({"window": sw, "element": row["id"]}));
     let edit = wait_in_tree(&mut app, &sw, "Edit in Settings", |n| {
         find_role(n, "button", "Edit in Settings \u{203a}")
     });
+    // Settings is kept out of `state.get windows` (it is not a
+    // WindowKind), so the click must answer without an error and the app keep answering;
+    // that Keys opens at the row is pinned by vizdaw-gpui's settings_keys.
     app.call("ui.click", json!({"window": sw, "element": edit["id"]}));
-    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
-    while window_numbers(&mut app).len() != before + 1 {
-        assert!(
-            Instant::now() < deadline,
-            "Settings did not open: {:?}",
-            window_numbers(&mut app)
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    assert!(
+        window_numbers(&mut app)
+            .iter()
+            .any(|(_, k)| k == "shortcuts"),
+        "the Shortcuts window stays open"
+    );
     app.quit();
 }
 
