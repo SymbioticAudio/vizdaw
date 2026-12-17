@@ -721,8 +721,41 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             scale,
             live,
         } => screenshot(window.as_ref(), path.clone(), *scale, *live, cx),
+        Command::ManualSearch { query, limit } => Ok(manual_search(query, *limit, cx)),
         _ => Err(not_yet("this command")),
     }
+}
+
+/// `manual.search` (Help slice Task 5): the embedded manual's hits for
+/// `query`, each with its command's title and the key the live keymap
+/// (the user's keys file and Settings > Keys edits included) gives it now,
+/// `null` when the command is unbound. Reads only; no song is needed or
+/// touched.
+fn manual_search(query: &str, limit: u32, cx: &App) -> Value {
+    let app = AppState::global(cx).read(cx);
+    let keymap = app.keys.keymap();
+    let results: Vec<Value> = core_control::manual::search(query, limit as usize)
+        .into_iter()
+        .map(|h| {
+            let command = h.command.map(|id| {
+                json!({
+                    "id": id,
+                    "title": core_control::registry::find(id).map_or(id, |c| c.title),
+                    "keys": menus::key_text(id, keymap, cfg!(target_os = "macos")),
+                })
+            });
+            json!({
+                "page": h.page,
+                "title": h.page_title,
+                "section": h.section,
+                "anchor": h.anchor,
+                "excerpt": h.excerpt,
+                "upcoming": h.upcoming,
+                "command": command,
+            })
+        })
+        .collect();
+    json!({ "results": results })
 }
 
 /// `app.quit`: never loses an unsaved song unasked. Without `discard`,

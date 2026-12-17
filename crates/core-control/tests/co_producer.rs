@@ -4773,3 +4773,26 @@ fn the_new_reads_are_let_through() {
         assert!(m.contains(name), "{id} {params}: {m}");
     }
 }
+
+/// Help slice Task 5: `manual.search` only reads the embedded manual, so
+/// the gate admits it whether or not a request is open (`admit` holds no
+/// request state), and a hostile call is still `invalid_params`.
+#[test]
+fn the_gate_admits_manual_search() {
+    for params in [
+        json!({"query": "split"}),
+        json!({"query": "", "limit": 1}),
+        json!({"query": "mixer window", "limit": 50}),
+    ] {
+        assert_eq!(gate("manual.search", params.clone()), Ok(()), "{params}");
+        let c = validate(&req("manual.search", params)).unwrap();
+        assert!(!c.is_co_producer() && !c.is_local());
+        // With a request open (begin was validated first): the same.
+        let _ = validate(&req("co_producer.begin", json!({"name": "x"}))).unwrap();
+        assert_eq!(admit(&c), Ok(()));
+    }
+    assert_eq!(
+        refused("manual.search", json!({"query": "x", "extra": 1})).code,
+        ErrorCode::InvalidParams
+    );
+}

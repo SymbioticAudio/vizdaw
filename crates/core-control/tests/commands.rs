@@ -84,12 +84,13 @@ fn every_command_validates_its_minimal_form() {
             json!({"seq": 1, "target": "fader:3", "start": 0, "end": 3840}),
         ),
         ("co_producer.metrics", json!({})),
+        ("manual.search", json!({"query": "split"})),
     ];
     assert_eq!(minimal.len(), COMMAND_NAMES.len());
     assert_eq!(
         COMMAND_NAMES.len(),
-        28,
-        "plan 8c adds co_producer.export; 8d adds co_producer.plugins and co_producer.params; 8e adds co_producer.starter, co_producer.midi_notes and co_producer.automation; 8f adds co_producer.metrics"
+        29,
+        "Help slice Task 5 adds manual.search; plan 8c adds co_producer.export; 8d adds co_producer.plugins and co_producer.params; 8e adds co_producer.starter, co_producer.midi_notes and co_producer.automation; 8f adds co_producer.metrics"
     );
     for (cmd, params) in minimal {
         assert!(

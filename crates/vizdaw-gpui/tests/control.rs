@@ -4126,3 +4126,61 @@ fn the_new_reads_answer_on_the_channel(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), json!(1));
     assert_eq!(s.fake.edits().len(), edits, "no read edits the song");
 }
+
+/// Help slice Task 5: `manual.search` reads the app's live keymap, so a
+/// rebound key shows, and an empty query finds nothing. No document needed.
+#[gpui::test]
+fn manual_search_answers_with_current_keys(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    // The precondition: nothing has the key by default.
+    cx.update(|cx| {
+        let app = AppState::global(cx).read(cx);
+        let want = core_control::bindings::Chord::parse("\u{2303}\u{2325}M").unwrap();
+        for c in core_control::registry::COMMANDS {
+            assert!(
+                !app.keys.keymap().chords(c.id).contains(&want),
+                "{} already has it",
+                c.id
+            );
+        }
+    });
+    let by_default = ok(call(
+        &s,
+        cx,
+        "manual.search",
+        json!({"query": "mixer window"}),
+    ));
+    let row = |v: &Value| {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["command"]["id"] == "window.mixer")
+            .cloned()
+    };
+    let r = row(&by_default).unwrap_or_else(|| panic!("{by_default}"));
+    assert_eq!(r["command"]["keys"], "\u{2325}\u{2318}M", "{r}");
+    for k in ["page", "title", "section", "anchor", "excerpt", "upcoming"] {
+        assert!(r.get(k).is_some(), "{k} in {r}");
+    }
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            a.keys
+                .record("window.mixer", "\u{2303}\u{2325}M", &mut prefs);
+            a.prefs = prefs;
+        });
+    });
+    let v = ok(call(
+        &s,
+        cx,
+        "manual.search",
+        json!({"query": "mixer window", "limit": 50}),
+    ));
+    let r = row(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(r["command"]["keys"], "\u{2303}\u{2325}M", "{r}");
+    let v = ok(call(&s, cx, "manual.search", json!({"query": ""})));
+    assert_eq!(v, json!({"results": []}));
+    // Read-only: no song was made.
+    assert_eq!(documents(cx), 0);
+}

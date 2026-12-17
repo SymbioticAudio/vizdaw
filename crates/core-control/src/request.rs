@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use std::path::PathBuf;
 
 /// Every command name.
-pub const COMMAND_NAMES: [&str; 28] = [
+pub const COMMAND_NAMES: [&str; 29] = [
     "commands.list",
     "command.run",
     "state.get",
@@ -43,6 +43,7 @@ pub const COMMAND_NAMES: [&str; 28] = [
     "co_producer.midi_notes",
     "co_producer.automation",
     "co_producer.metrics",
+    "manual.search",
 ];
 
 /// What `co_producer.midi_notes` reads (gap slice Task 19, H3): the
@@ -511,6 +512,14 @@ pub enum Command {
         /// Whose document is "this song".
         window: Option<WindowRef>,
     },
+    /// Searches the embedded manual (Help slice Task 5): a read of the app,
+    /// needing no document.
+    ManualSearch {
+        /// What to look for, at most [`crate::manual::QUERY_MAX`] characters.
+        query: String,
+        /// The most results, 1 to [`crate::manual::LIMIT_MAX`].
+        limit: u32,
+    },
 }
 
 impl Command {
@@ -875,6 +884,14 @@ pub fn validate(raw: &RawRequest) -> Result<Command, ControlError> {
                 days,
                 window: p.window()?,
             })
+        }
+        "manual.search" => {
+            p.only(&["query", "limit"])?;
+            let query = p.str("query", crate::manual::QUERY_MAX)?;
+            let limit = p
+                .opt_int("limit", 1, crate::manual::LIMIT_MAX as i64)?
+                .map_or(10, |n| n as u32);
+            Ok(Command::ManualSearch { query, limit })
         }
         other => Err(ControlError::new(
             ErrorCode::UnknownCommand,
