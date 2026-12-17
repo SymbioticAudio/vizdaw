@@ -1136,3 +1136,137 @@ fn replace_over_a_fill_loop_to_the_song_end_keeps_the_rest_and_the_length() {
         );
     }
 }
+
+/// Fix round 2: two "Until next region" loops on two tracks, nothing
+/// else: lane 1's one-beat loop (pitch 60) and lane 0's six-beat loop
+/// (pitch 70), whose first pass ends mid-bar.
+fn two_fill_loops() -> (Document, EventId, EventId) {
+    use core_model::command::RegionCmd;
+    use core_model::event::LoopCount;
+    let (d, a) = put(
+        &empty_b(),
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(Q)))],
+    );
+    let a = a[0];
+    let (d, _) = put(&d, vec![tick_note(0, 60)]);
+    let insert0 = |d: &Document, events: Vec<EventSpec>| {
+        let x = apply(
+            d,
+            &Command::Event(EventCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                events,
+            }),
+        )
+        .unwrap();
+        let ids: Vec<EventId> = x
+            .report
+            .created
+            .iter()
+            .filter_map(|id| match id {
+                AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        (x.doc, ids)
+    };
+    let (d, b) = insert0(
+        &d,
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(6 * Q)))],
+    );
+    let b = b[0];
+    let (d, _) = insert0(&d, vec![tick_note(0, 70)]);
+    let d = apply(
+        &d,
+        &Command::Region(RegionCmd::SetLoop {
+            regions: vec![a, b],
+            loop_count: LoopCount::Fill,
+        }),
+    )
+    .unwrap()
+    .doc;
+    (d, a, b)
+}
+
+fn ghost_spans(d: &Document, region: EventId) -> Vec<(i64, i64)> {
+    core_model::query::loop_ghosts(d, region)
+        .unwrap()
+        .into_iter()
+        .map(|(a, b)| (a.0, b.0))
+        .collect()
+}
+
+/// Fix round 2 (re-review): a Replace on one "Until next region" loop
+/// never changes what another track's loop plays or draws: the pieces
+/// the Replace makes count toward the other loop's end only as far as
+/// the loop they came from did (its first pass).
+#[test]
+fn replace_on_one_fill_loop_leaves_another_tracks_loop_alone() {
+    let (d, _, b) = two_fill_loops();
+    let before = played_all(&d);
+    assert_eq!(
+        before,
+        (0..8)
+            .map(|k| (k * Q, 60))
+            .chain([(0, 70)])
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "lane 1 fills 8 beats; lane 0 plays once"
+    );
+    assert!(ghost_spans(&d, b).is_empty());
+    let len = core_model::query::seq_length(&d, SeqId(0)).unwrap();
+    let mut l = lane_record(1);
+    l.clear = vec![(Tick(2 * Q), Tick(3 * Q))];
+    l.active.window = Some((Tick(2 * Q), Tick(3 * Q)));
+    let after = record(&d, l);
+    let want: Vec<(i64, u8)> = before
+        .iter()
+        .copied()
+        .filter(|(t, _)| !(2 * Q <= *t && *t < 3 * Q))
+        .collect();
+    assert_eq!(played_all(&after), want);
+    assert!(ghost_spans(&after, b).is_empty(), "lane 0 still plays once");
+    assert_eq!(
+        core_model::query::seq_length(&after, SeqId(0)).unwrap(),
+        len
+    );
+    // The pieces keep how far they count through a save and reopen.
+    let back = core_model::file::from_json(&core_model::file::to_json(&after).unwrap()).unwrap();
+    assert_eq!(back, after);
+    assert_eq!(played_all(&back), want);
+    assert!(ghost_spans(&back, b).is_empty());
+}
+
+/// Fix round 2: the same with both tracks in one Replace pass, lane 1
+/// first: lane 0's loop is judged as it was before the pass, so it is
+/// split and cleared as the single pass it plays.
+#[test]
+fn a_multi_lane_replace_leaves_each_loops_end_as_it_was() {
+    let (d, _, b) = two_fill_loops();
+    let before = played_all(&d);
+    let len = core_model::query::seq_length(&d, SeqId(0)).unwrap();
+    let range = (Tick(2 * Q), Tick(3 * Q));
+    let lanes = [1, 0].map(|lane| {
+        let mut l = lane_record(lane);
+        l.clear = vec![range];
+        l.active.window = Some(range);
+        l
+    });
+    let pass = RecordPass {
+        lanes: lanes.to_vec(),
+        ..RecordPass::default()
+    };
+    let after = apply(&d, &Command::Record(pass)).unwrap().doc;
+    let want: Vec<(i64, u8)> = before
+        .iter()
+        .copied()
+        .filter(|(t, _)| !(2 * Q <= *t && *t < 3 * Q))
+        .collect();
+    assert_eq!(played_all(&after), want);
+    assert!(ghost_spans(&after, b).is_empty());
+    assert_eq!(
+        core_model::query::seq_length(&after, SeqId(0)).unwrap(),
+        len
+    );
+}

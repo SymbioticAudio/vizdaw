@@ -14,7 +14,7 @@ use crate::lane::{Lane, Take};
 use crate::midi_region::{
     bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
 };
-use crate::query::length::{Lengths, fill_stop};
+use crate::query::length::{Lengths, fill_stop, region_end};
 use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
@@ -335,6 +335,7 @@ fn unroll_loop(
         length,
         name,
         loop_count,
+        fill_cap,
     } = &src.body
     else {
         return Ok(());
@@ -359,6 +360,17 @@ fn unroll_loop(
     if a >= stop || b <= s {
         return Ok(());
     }
+    // How far it counted when another "Until next region" loop took its
+    // end from the other events: its end as a loop (its first pass for a
+    // Fill loop with neither a next region nor a track length), as far as
+    // its own cap. Each piece counts no further, so no other loop's end
+    // moves (fix round 2).
+    let counted = {
+        let lane_ref = d.lane(seq, lane)?;
+        let end = region_end(lane_ref.take(take).map(|t| (lane_ref, t)), &src).unwrap_or(stop);
+        fill_cap.map_or(end, |c| end.min(s + c))
+    };
+    let cap_at = (counted < stop).then_some(counted);
     let passes = (stop - s).0.saturating_add(l.0 - 1) / l.0;
     let first = ((a - s).0.max(0) / l.0).max(1);
     let last = ((b - s).0.saturating_add(l.0 - 1) / l.0 - 1).min(passes - 1);
@@ -390,6 +402,7 @@ fn unroll_loop(
                 length,
                 name: name.clone(),
                 loop_count: lc,
+                fill_cap: cap_at.map(|c| c - at),
             },
         };
         check_event_fields(d, &e.spec())?;
@@ -447,8 +460,14 @@ fn unroll_loop(
     }
     // The region keeps the passes before the range.
     let mut kept = src.clone();
-    if let EventBody::MidiRegion { loop_count, .. } = &mut kept.body {
+    if let EventBody::MidiRegion {
+        loop_count,
+        fill_cap,
+        ..
+    } = &mut kept.body
+    {
         *loop_count = LoopCount::Count(u32::try_from(first).unwrap_or(u32::MAX));
+        *fill_cap = cap_at.map(|c| c - s);
     }
     check_event_fields(d, &kept.spec())?;
     d.replace_event(kept)?;

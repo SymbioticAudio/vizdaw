@@ -282,6 +282,7 @@ pub fn check_event_fields(doc: &Document, ev: &EventSpec) -> Result<()> {
             length,
             name,
             loop_count,
+            ..
         } => {
             need(length.0 >= 1, "region.length", length.0)?;
             check_ticks("region.length", length.0)?;

@@ -112,6 +112,7 @@ fn regions(t: &Take) -> Vec<(EventId, Tick, Tick, Option<String>, LoopCount)> {
                 length,
                 name,
                 loop_count,
+                ..
             } => Some((e.id, e.tick, *length, name.clone(), *loop_count)),
             _ => None,
         })

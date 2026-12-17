@@ -153,6 +153,7 @@ pub fn wrap_loose(
             length,
             name: name.clone(),
             loop_count: LoopCount::Count(1),
+            fill_cap: None,
         };
         events.push(EventSpec::new(start, body).with_id(id));
     }
@@ -193,6 +194,7 @@ pub fn wrap_groups(track_name: &str, events: &[EventSpec]) -> Vec<(EventSpec, Ve
                 length,
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
+                fill_cap: None,
             };
             let owned = g
                 .members
@@ -290,6 +292,7 @@ pub(crate) fn new_region_for(
         length: (end - start).max(Tick(1)),
         name,
         loop_count: LoopCount::Count(1),
+        fill_cap: None,
     };
     let spec = EventSpec::new(start, body);
     check_event_fields(d, &spec)?;

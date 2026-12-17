@@ -81,6 +81,7 @@ fn region(tick: i64, length: i64, loop_count: LoopCount) -> EventSpec {
             length: Tick(length),
             name: None,
             loop_count,
+            fill_cap: None,
         },
     )
 }

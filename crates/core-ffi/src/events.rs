@@ -755,6 +755,7 @@ pub fn row(
             length,
             name,
             loop_count,
+            ..
         } => {
             r.duration = length.0;
             r.region_name = name.clone();
@@ -856,6 +857,7 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
             length: Tick(row.duration),
             name: row.region_name.clone(),
             loop_count: loops(row.ref_loops),
+            fill_cap: None,
         },
     };
     Ok(EventSpec {

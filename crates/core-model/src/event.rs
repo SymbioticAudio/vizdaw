@@ -202,6 +202,14 @@ pub enum EventBody {
         name: Option<String>,
         /// How the region repeats; `Count(1)` is off.
         loop_count: LoopCount,
+        /// A region Replace made from an "Until next region" loop's passes
+        /// (MIDI regions Task 18): how far past its own start it counts
+        /// when another such loop takes its end from the other events, as
+        /// far as the loop it came from counted (its first pass), so a
+        /// Replace never moves another loop's end. `None`: its whole end.
+        /// Absent in files when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_cap: Option<Tick>,
     },
     /// An automation point: drives `target` to `value` from here (editors
     /// spec §4d); values between points ramp unless the target is stepped.
@@ -314,6 +322,7 @@ impl EventBody {
             length,
             name: None,
             loop_count: LoopCount::Count(1),
+            fill_cap: None,
         }
     }
 

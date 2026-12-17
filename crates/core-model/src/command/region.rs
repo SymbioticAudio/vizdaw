@@ -187,8 +187,15 @@ fn set_loop(d: &mut Document, regions: &[EventId], loop_count: LoopCount) -> Res
     }
     for id in regions {
         let mut e = d.event(id)?.0.clone();
-        if let EventBody::MidiRegion { loop_count: l, .. } = &mut e.body {
+        // The user's own loop: the region counts in full from now on.
+        if let EventBody::MidiRegion {
+            loop_count: l,
+            fill_cap,
+            ..
+        } = &mut e.body
+        {
             *l = loop_count;
+            *fill_cap = None;
         }
         check_event_fields(d, &e.spec())?;
         d.replace_event(e)?;
@@ -221,6 +228,7 @@ fn insert_region(
         length,
         name,
         loop_count: LoopCount::Count(1),
+        fill_cap: None,
     };
     if let Some(why) = region_refusal(d, seq, lane, &body) {
         return Err(ModelError::invalid(why));
@@ -597,11 +605,13 @@ fn split_midi_at(
             "event {region} is not a MIDI region"
         )));
     };
-    let EventBody::MidiRegion { name, .. } = &src.body else {
+    let EventBody::MidiRegion { name, fill_cap, .. } = &src.body else {
         return Err(ModelError::invalid(format!(
             "event {region} is not a MIDI region"
         )));
     };
+    // A capped region's pieces count as far as it did.
+    let cap_at = fill_cap.map(|c| start + c);
     let inside = cuts.first().is_some_and(|c| start < *c)
         && cuts.last().is_some_and(|c| *c < end)
         && cuts.windows(2).all(|w| w.first() < w.last());
@@ -640,6 +650,7 @@ fn split_midi_at(
                 length: stop - *cut,
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
+                fill_cap: cap_at.map(|c| c - *cut),
             },
         };
         check_event_fields(d, &piece.spec())?;

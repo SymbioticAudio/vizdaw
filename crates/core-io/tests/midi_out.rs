@@ -1550,6 +1550,7 @@ fn smf_export_plays_what_the_regions_play() {
                 length: Tick(2 * Q),
                 name: None,
                 loop_count: LoopCount::Count(2),
+                fill_cap: None,
             },
         )],
     );

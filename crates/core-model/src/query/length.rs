@@ -121,6 +121,20 @@ pub fn loop_ghosts(doc: &Document, region: EventId) -> Result<Vec<(Tick, Tick)>>
     Ok(out)
 }
 
+/// Where each capped MIDI region on `take` stops counting toward another
+/// loop's end (its start plus its `fill_cap`).
+fn region_caps(take: &Take) -> BTreeMap<EventId, Tick> {
+    take.events
+        .values()
+        .filter_map(|e| match &e.body {
+            EventBody::MidiRegion {
+                fill_cap: Some(c), ..
+            } => Some((e.id, e.tick + *c)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The one-pass window `[start, end)` of every MIDI region on `take`.
 fn region_windows(take: &Take) -> BTreeMap<EventId, (Tick, Tick)> {
     take.events
@@ -169,21 +183,32 @@ impl Lengths {
                 Some(l) => Some(l),
                 None => lane.active().and_then(|t| {
                     let windows = region_windows(t);
+                    // For another loop's end only: a region Replace made
+                    // from a loop's passes counts as far as its cap.
+                    let caps = if skip.is_some() {
+                        region_caps(t)
+                    } else {
+                        BTreeMap::new()
+                    };
+                    let capped =
+                        |owner: EventId, end: Tick| caps.get(&owner).map_or(end, |c| end.min(*c));
                     t.events
                         .values()
                         .filter(|e| skip.is_none_or(|k| e.id != k && e.region != Some(k)))
                         .filter_map(|e| {
                             if let Some(end) = region_end(Some((lane, t)), e) {
-                                return Some(end);
+                                return Some(capped(e.id, end));
                             }
                             let end = self.event_end(doc, s, e);
                             // An owned event counts only up to its
                             // region's end (one pass: the region
                             // supplies its loops), a hidden one not at
                             // all.
-                            match e.region.and_then(|r| windows.get(&r)) {
+                            match e.region.and_then(|r| windows.get(&r).map(|w| (r, w))) {
                                 None => Some(end),
-                                Some(&(a, b)) if a <= e.tick && e.tick < b => Some(end.min(b)),
+                                Some((r, &(a, b))) if a <= e.tick && e.tick < b => {
+                                    Some(capped(r, end.min(b)))
+                                }
                                 Some(_) => None,
                             }
                         })

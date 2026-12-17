@@ -466,6 +466,7 @@ fn riff() -> (Document, EventId, [EventId; 4]) {
             length: Tick(2 * BAR),
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
+            fill_cap: None,
         },
     );
     spec.mute = true;
@@ -501,6 +502,7 @@ fn split_moves_later_events_right_and_shortens_crossing_notes() {
             length: Tick(BAR),
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
+            fill_cap: None,
         }
     );
     assert_eq!(
@@ -564,6 +566,7 @@ fn split_of_a_looped_region_is_refused_with_words() {
                 length: Tick(BAR),
                 name: None,
                 loop_count: count,
+                fill_cap: None,
             },
         );
         let (next, ids) = insert(&d, L0, vec![spec]);
