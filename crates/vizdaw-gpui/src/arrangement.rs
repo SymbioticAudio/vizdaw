@@ -63,7 +63,7 @@ use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
 use vizdaw_app::region_commands::{
-    LOOP, MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE, loop_entries,
+    JOIN, JOIN_ID, LOOP, MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE, loop_entries,
 };
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
@@ -404,6 +404,8 @@ struct BlockMenu {
     targets: Vec<(u64, String)>,
     /// The block's track is a drum track (Open in Drum Editor).
     drum: bool,
+    /// Two or more regions were selected when it opened (Join).
+    joinable: bool,
 }
 
 /// A right click in the ruler: where it opened, the shown sequence then,
@@ -1117,8 +1119,8 @@ fn block_menu(
         BlockKind::MidiRegion | BlockKind::AudioRegion
     ) {
         // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Loop ▸
-        // (a MIDI region's), Split at Playhead, Make Reference (Join
-        // comes with its task), then Takes and Delete below.
+        // (a MIDI region's), Split at Playhead, Join (with two or more
+        // regions selected), Make Reference, then Takes and Delete below.
         items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
         if menu.drum {
             items.push(choose(OPEN_IN_DRUM_EDITOR));
@@ -1141,7 +1143,11 @@ fn block_menu(
                 .collect();
             items.push(CascadeEntry::submenu(LOOP, entries));
         }
-        items.extend([choose(SPLIT_AT_PLAYHEAD), choose(MAKE_REFERENCE)]);
+        items.extend([
+            choose(SPLIT_AT_PLAYHEAD),
+            choose(JOIN).enabled(menu.joinable),
+            choose(MAKE_REFERENCE),
+        ]);
     } else if menu.block.kind != BlockKind::Reference {
         items.extend([
             choose(OPEN_IN_PIANO_ROLL),
@@ -3921,9 +3927,10 @@ impl DocumentWindow {
                     .map(|q| (q.id, q.name))
                     .collect();
             let drum = d.lanes().iter().any(|l| l.id == lane && l.is_drum);
-            Some((block, targets, drum))
+            let joinable = vizdaw_app::commands::enabled(JOIN_ID, d);
+            Some((block, targets, drum, joinable))
         });
-        if let Some(Some((block, targets, drum))) = block {
+        if let Some(Some((block, targets, drum, joinable))) = block {
             self.arrangement.block_menu = Some(BlockMenu {
                 lane,
                 block,
@@ -3931,6 +3938,7 @@ impl DocumentWindow {
                 open: vec![],
                 targets,
                 drum,
+                joinable,
             });
         }
         cx.notify();
@@ -3995,6 +4003,9 @@ impl DocumentWindow {
             }
             SPLIT_AT_PLAYHEAD => {
                 d.split_at_playhead();
+            }
+            JOIN => {
+                d.join_selected_regions();
             }
             OPEN_IN_PIANO_ROLL => {
                 open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::PianoRoll)

@@ -1083,3 +1083,56 @@ fn region_edits_on_its_own_track_are_free() {
     );
     assert!(p.needs_yes, "{p:?}");
 }
+
+/// MIDI regions Task 19: joining Co-Producer's own regions takes nothing
+/// away, so it needs no yes; joining the composer's asks.
+#[test]
+fn a_join_is_free_on_its_own_track_and_asks_on_the_composers() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let [a, b] = fx.own_take_regions;
+    let p = preview(
+        &s,
+        planned("region.join", vec![text("events", &format!("{a},{b}"))]),
+    );
+    assert!(!p.needs_yes, "{p:?}");
+    assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+    assert!(p.items[0].change.contains("joined with"), "{p:?}");
+    // A second region on the composer's track, made by the composer.
+    s.edit(
+        vizdaw_ffi::edit::EditCommand::Region {
+            edit: vizdaw_ffi::edit::RegionEdit::Insert {
+                seq: fx.seq,
+                lane: fx.composers_midi,
+                tick: 16 * Q as i64,
+                length: 4 * Q as i64,
+                name: None,
+                events: vec![],
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let second = s
+        .lane_events(fx.seq, fx.composers_midi)
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|e| {
+            e.kind == vizdaw_ffi::events::EventKindRow::MidiRegion
+                && e.id != fx.composers_midi_region
+        })
+        .unwrap()
+        .id;
+    let p = preview(
+        &s,
+        planned(
+            "region.join",
+            vec![text(
+                "events",
+                &format!("{},{second}", fx.composers_midi_region),
+            )],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
+}

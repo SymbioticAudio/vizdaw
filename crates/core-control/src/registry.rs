@@ -3261,6 +3261,17 @@ const REGION_LOOP_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The most regions `region.join` joins at once.
+pub const REGION_JOIN_MAX: usize = 64;
+
+/// `region.join` (MIDI regions Task 19): MIDI regions on one track.
+const REGION_JOIN_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "events",
+    kind: ParamKind::Text,
+    required: true,
+    help: "MIDI region event ids (state.get regions), comma-separated: 2 to 64, each once, all on one track and take and none looped. They become one region, the earliest, from the earliest start to the latest end; regions between them that are not named stay as they are.",
+}];
+
 /// The most bars `region.create` makes one region.
 pub const REGION_CREATE_MAX_BARS: i64 = 64;
 
@@ -4113,6 +4124,11 @@ pub const COMMANDS: &[CommandSpec] = &[
             None,
             true,
         )
+    },
+    // MIDI regions Task 19: the selected regions joined.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.join", "Edit", "Join", None, true)
     },
     cmd("window.mixer", "Window", "Mixer", Some("⌥⌘M"), true),
     cmd(
@@ -4979,6 +4995,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: REGION_LOOP_PARAMS,
         ..key_only(cmd("region.loop", "Region", "Loop Region", None, true))
+    },
+    // MIDI regions Task 19: MIDI regions joined into one.
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_JOIN_PARAMS,
+        ..key_only(cmd("region.join", "Region", "Join Regions", None, true))
     },
     // Gap slice Task 8: the MIDI writes (H3).
     CommandSpec {

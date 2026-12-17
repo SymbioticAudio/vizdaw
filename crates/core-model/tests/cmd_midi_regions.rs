@@ -5,7 +5,8 @@
 
 use core_model::automation::AutomationTarget;
 use core_model::command::region::{
-    LOOP_MIDI_ONLY, NOTHING_TO_SPLIT, SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_SPLIT,
+    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, LOOP_MIDI_ONLY, NOTHING_TO_SPLIT,
+    SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
 };
 use core_model::command::{
     AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
@@ -1726,4 +1727,250 @@ fn a_fill_region_alone_on_an_empty_song_plays_once() {
             .collect::<Vec<_>>(),
         vec![(BAR - Q, 60, Q)]
     );
+}
+
+fn join(regions: Vec<EventId>) -> Command {
+    Command::Region(RegionCmd::Join { regions })
+}
+
+/// A MIDI region spec `[tick, tick + length)` named `name`, its fill cap
+/// `cap`.
+fn named_region(tick: i64, length: i64, name: &str, cap: Option<i64>) -> EventSpec {
+    EventSpec::new(
+        Tick(tick),
+        EventBody::MidiRegion {
+            length: Tick(length),
+            name: Some(name.into()),
+            loop_count: LoopCount::Count(1),
+            fill_cap: cap.map(Tick),
+        },
+    )
+}
+
+/// Lane 0 holds "A" `[0, BAR)` (a fill cap of its whole bar) owning a note at `Q`
+/// and a two-beat note at `BAR - Q` that its end cuts, and "B" `[2 * BAR,
+/// 3 * BAR)` owning a note at `2 * BAR + Q` and a hidden one past its end
+/// at `3 * BAR + Q`. Returns `(doc, a, b, [a1, a2, b1, b_hidden])`.
+fn two_regions() -> (Document, EventId, EventId, [EventId; 4]) {
+    let (d, ids) = insert(
+        &song(),
+        L0,
+        vec![
+            named_region(0, BAR, "A", None),
+            named_region(2 * BAR, BAR, "B", None),
+        ],
+    );
+    let (a, b) = (ids[0], ids[1]);
+    // Placed as they are: an insert would grow A over the long note.
+    let long = EventSpec::new(Tick(BAR - Q), EventBody::note(62, 0x8000, Tick(2 * Q)));
+    let (d, a1) = place_owned(&d, note(Q, 60), a);
+    let (d, a2) = place_owned(&d, long, a);
+    let (d, b1) = place_owned(&d, note(2 * BAR + Q, 64), b);
+    let (d, hidden) = place_owned(&d, note(3 * BAR + Q, 67), b);
+    let notes = [a1, a2, b1];
+    let d = capped(&d, a, BAR);
+    assert!(
+        matches!(
+            ev(&d, a).body,
+            EventBody::MidiRegion {
+                fill_cap: Some(_),
+                ..
+            }
+        ),
+        "A is capped"
+    );
+    (d, a, b, [notes[0], notes[1], notes[2], hidden])
+}
+
+/// `d` with lane 0's region `id` given a fill cap of `cap` (as a Replace
+/// over a Fill loop's passes leaves one; no command sets it).
+fn capped(d: &Document, id: EventId, cap: i64) -> Document {
+    let mut repr = DocumentRepr::from(d.clone());
+    for take in repr.sequences[0].lanes[0].takes.iter_mut() {
+        let Some(mut e) = take.events.values().find(|e| e.id == id).cloned() else {
+            continue;
+        };
+        if let EventBody::MidiRegion { fill_cap, .. } = &mut e.body {
+            *fill_cap = Some(Tick(cap));
+        }
+        take.events.insert(e.key(), e);
+    }
+    Document::from_parts(repr).unwrap()
+}
+
+#[test]
+fn join_spans_and_takes_all_events() {
+    let (d, a, b, [a1, a2, b1, hidden]) = two_regions();
+    // Another track's Fill loop takes its end from the song's end.
+    let (d, other) = add_lane(&d, "Other");
+    let (d, ids) = insert(
+        &d,
+        other,
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(Q)))],
+    );
+    let fill = ids[0];
+    let (d, _) = insert(&d, other, vec![note(0, 40)]);
+    let d = run(&d, set_loop(vec![fill], LoopCount::Fill)).doc;
+    let ghosts_before = ghosts(&d, fill);
+    assert!(!ghosts_before.is_empty());
+    let played_before = played(&d);
+    assert!(
+        played_before.contains(&(BAR - Q, 62, Q)),
+        "A's end cuts the long note: {played_before:?}"
+    );
+
+    assert_eq!(join(vec![a, b]).name(), "Join Regions");
+    let mut h = History::new(d.clone());
+    // The later region first: the earliest is still the one kept.
+    let report = h
+        .execute(&join(vec![b, a]), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    assert_eq!(h.undo_label(), Some("Join Regions"));
+    assert_eq!(report.removed, vec![AnyId::Event(b)]);
+    assert!(report.created.is_empty(), "{report:?}");
+    assert!(report.warnings.is_empty(), "nothing hidden came back");
+    let after = h.doc().clone();
+    assert!(after.event(b).is_err(), "B is gone");
+    let r = ev(&after, a);
+    assert_eq!(r.tick, Tick(0));
+    assert!(!r.mute);
+    assert_eq!(
+        r.body,
+        EventBody::MidiRegion {
+            length: Tick(3 * BAR),
+            name: Some("A".into()),
+            loop_count: LoopCount::Count(1),
+            fill_cap: None,
+        },
+        "the earliest start to the latest end, A's name, no fill cap"
+    );
+    for id in [a1, a2, b1, hidden] {
+        assert_eq!(ev(&after, id).region, Some(a), "{id:?} moves to A");
+        assert_eq!(ev(&after, id).tick, ev(&d, id).tick, "{id:?} stays put");
+    }
+    assert_eq!(
+        duration_of(&after, a2),
+        Tick(Q),
+        "the note A's end cut keeps its cut"
+    );
+    assert_eq!(played(&after), played_before, "the song plays as before");
+    assert_eq!(ghosts(&after, fill), ghosts_before, "no other loop changes");
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d);
+    h.redo().unwrap();
+    assert_eq!(h.doc(), &after);
+}
+
+#[test]
+fn join_reports_hidden_notes_brought_back() {
+    let (d, a, b, [.., hidden]) = two_regions();
+    // A hides a note past its end (inside the joined span) and B one
+    // before its start; B's note past the span stays hidden.
+    let (d, h1) = place_owned(&d, note(BAR + Q, 70), a);
+    let (d, h2) = place_owned(&d, note(2 * BAR - Q, 71), b);
+    let before = played(&d);
+    let applied = run(&d, join(vec![a, b]));
+    assert_eq!(
+        applied.report.warnings,
+        vec!["Join brought back 2 hidden notes".to_owned()]
+    );
+    let after = played(&applied.doc);
+    let mut want = before.clone();
+    want.extend([(BAR + Q, 70, Q), (2 * BAR - Q, 71, Q)]);
+    want.sort();
+    assert_eq!(after, want);
+    for id in [h1, h2, hidden] {
+        assert_eq!(ev(&applied.doc, id).region, Some(a));
+    }
+    // One hidden note says it in the singular.
+    let (d1, a1, b1, _) = two_regions();
+    let (d1, _) = place_owned(&d1, note(BAR + Q, 70), a1);
+    assert_eq!(
+        run(&d1, join(vec![a1, b1])).report.warnings,
+        vec!["Join brought back 1 hidden note".to_owned()]
+    );
+}
+
+#[test]
+fn join_refuses_looped_regions_other_tracks_and_audio_with_words() {
+    assert_eq!(JOIN_NEEDS_TWO, "Select two or more regions to join");
+    assert_eq!(UNLOOP_TO_JOIN, "Unloop the regions to join them");
+    assert_eq!(JOIN_ONE_TRACK, "Join regions on one track");
+    assert_eq!(JOIN_MIDI_ONLY, "Join works on MIDI regions");
+    let (d, a, b, [a1, ..]) = two_regions();
+    let refused = |d: &Document, regions: Vec<EventId>, words: &str| {
+        let mut h = History::new(d.clone());
+        match h.execute(&join(regions.clone()), &ViewFilter::default()) {
+            Err(ModelError::Invalid { reason }) => assert_eq!(reason, words, "{regions:?}"),
+            other => panic!("{regions:?}: expected {words:?}, got {other:?}"),
+        }
+        assert_eq!(h.doc(), d, "nothing changes");
+        assert_eq!(h.undo_depth(), 0);
+    };
+    // Fewer than two regions.
+    refused(&d, vec![], JOIN_NEEDS_TWO);
+    refused(&d, vec![a], JOIN_NEEDS_TWO);
+    refused(&d, vec![a, a], JOIN_NEEDS_TWO);
+    // A note is no region.
+    assert!(apply(&d, &join(vec![a, a1])).is_err());
+    // A looped region, either kind of loop.
+    for count in [LoopCount::Count(2), LoopCount::Fill] {
+        let looped = run(&d, set_loop(vec![b], count)).doc;
+        refused(&looped, vec![a, b], UNLOOP_TO_JOIN);
+    }
+    // Another track.
+    let (d2, other) = add_lane(&d, "Other");
+    let (d2, ids) = insert(
+        &d2,
+        other,
+        vec![EventSpec::new(Tick(BAR), EventBody::midi_region(Tick(BAR)))],
+    );
+    refused(&d2, vec![a, ids[0]], JOIN_ONE_TRACK);
+    // Another take of the same track (ruling R16).
+    let d3 = run(
+        &d,
+        Command::Lane(LaneCmd::AddTake {
+            seq: S,
+            lane: L0,
+            name: "Take 2".into(),
+        }),
+    )
+    .doc;
+    let (d3, ids) = insert(
+        &d3,
+        L0,
+        vec![EventSpec::new(
+            Tick(4 * BAR),
+            EventBody::midi_region(Tick(BAR)),
+        )],
+    );
+    assert_ne!(d3.locate(ids[0]).unwrap().take, d3.locate(a).unwrap().take);
+    refused(&d3, vec![a, ids[0]], JOIN_ONE_TRACK);
+    // Audio regions, with a MIDI one or alone.
+    let (d4, audio, midi) = mixed();
+    refused(&d4, vec![midi, audio], JOIN_MIDI_ONLY);
+    let d5 = run(&d4, split(vec![audio], BAR)).doc;
+    let parts: Vec<EventId> = regions_on(&d5, L0).into_iter().map(|r| r.1).collect();
+    assert_eq!(parts.len(), 2);
+    refused(&d5, parts, JOIN_MIDI_ONLY);
+}
+
+#[test]
+fn unselected_regions_between_are_untouched() {
+    let (d, a, b, _) = two_regions();
+    let (d, ids) = insert(&d, L0, vec![named_region(BAR + 2 * Q, Q, "Between", None)]);
+    let between = ids[0];
+    let (d, notes) = insert(&d, L0, vec![note(BAR + 2 * Q, 72)]);
+    assert_eq!(ev(&d, notes[0]).region, Some(between));
+    let before = played(&d);
+    let after = run(&d, join(vec![a, b])).doc;
+    assert_eq!(
+        ev(&after, between),
+        ev(&d, between),
+        "the region in between"
+    );
+    assert_eq!(ev(&after, notes[0]), ev(&d, notes[0]), "and its note");
+    assert_eq!(window(&ev(&after, a)), Some((Tick(0), Tick(3 * BAR))));
+    assert_eq!(played(&after), before);
 }

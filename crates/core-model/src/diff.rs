@@ -244,6 +244,74 @@ fn midi_window(e: &Event) -> Option<(Tick, Tick)> {
     }
 }
 
+/// The MIDI regions of `old` a Join (MIDI regions Task 19) put into
+/// another, by the region kept: each is gone from `new`, and the kept
+/// region is on its take, still there, its new window holds the gone
+/// one's, and every event the gone one owned is now the kept one's. A
+/// gone region that owned nothing counts only when the kept region's
+/// window changed (an empty region deleted inside an unchanged one is a
+/// delete). Cheap when no MIDI region is gone.
+fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
+    let mut out: BTreeMap<EventId, Vec<&'a Event>> = BTreeMap::new();
+    let after: BTreeMap<EventId, &Event> = new
+        .takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .map(|e| (e.id, e))
+        .collect();
+    for take in &old.takes {
+        if new.take(take.id).is_none() {
+            continue;
+        }
+        let gone: Vec<&Event> = take
+            .events
+            .values()
+            .filter(|x| midi_window(x).is_some() && !after.contains_key(&x.id))
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        // The kept MIDI regions of this take: (old, new).
+        let kept: BTreeMap<EventId, (&Event, &Event)> = take
+            .events
+            .values()
+            .filter(|y| midi_window(y).is_some())
+            .filter_map(|y| after.get(&y.id).map(|now| (y.id, (y, *now))))
+            .collect();
+        for x in gone {
+            let Some((xs, xl)) = midi_window(x) else {
+                continue;
+            };
+            let owned: Vec<&Event> = take
+                .events
+                .values()
+                .filter(|e| e.region == Some(x.id))
+                .collect();
+            let holds =
+                |y: &Event| midi_window(y).is_some_and(|(s1, l1)| s1 <= xs && xs + xl <= s1 + l1);
+            let into = match owned.first() {
+                Some(first) => after
+                    .get(&first.id)
+                    .and_then(|a| a.region)
+                    .filter(|y| {
+                        owned
+                            .iter()
+                            .all(|e| after.get(&e.id).is_some_and(|a| a.region == Some(*y)))
+                    })
+                    .filter(|y| kept.get(y).is_some_and(|(_, now)| holds(now))),
+                None => kept
+                    .iter()
+                    .find(|(_, (was, now))| midi_window(was) != midi_window(now) && holds(now))
+                    .map(|(id, _)| *id),
+            };
+            if let Some(y) = into {
+                out.entry(y).or_default().push(x);
+            }
+        }
+    }
+    out
+}
+
 /// What the list compares of a region.
 #[derive(Clone, Copy)]
 struct RegionFields<'a> {
@@ -396,6 +464,7 @@ fn changed_regions(
     new: &Lane,
 ) -> Vec<String> {
     let (was, now) = (regions_of(old), regions_of(new));
+    let joins = joins(old, new);
     let mut parts = Vec::new();
     for (id, e) in &now {
         let Some(o) = was.get(id) else {
@@ -417,6 +486,7 @@ fn changed_regions(
                 (w0, w1),
                 (old, new),
                 docs.0,
+                joins.get(id).map_or(&[][..], Vec::as_slice),
             ));
             continue;
         }
@@ -491,9 +561,20 @@ fn changed_regions(
             .find(|t| t.events.values().any(|e| e.id == *id))
             .is_some_and(|t| new.take(t.id).is_some())
     };
+    // A region joined into another is said by that one (MIDI regions
+    // Task 19).
+    let joined: std::collections::BTreeSet<EventId> = joins
+        .values()
+        .flat_map(|v| v.iter().map(|x| x.id))
+        .collect();
     let gone: Vec<&&Event> = was
         .iter()
-        .filter(|(id, _)| !now.contains_key(id) && docs.1.locate(**id).is_err() && kept_take(id))
+        .filter(|(id, _)| {
+            !now.contains_key(id)
+                && docs.1.locate(**id).is_err()
+                && kept_take(id)
+                && !joined.contains(id)
+        })
         .map(|(_, o)| o)
         .collect();
     if let [o] = gone.as_slice() {
@@ -510,7 +591,8 @@ fn mute_part(label: &str, o: &Event, e: &Event) -> Option<String> {
 
 /// The parts of a MIDI region kept from `o` to `e` (MIDI regions Task
 /// 17), worded as an audio region's: renamed, muted, split, trimmed or
-/// moved; Task 18 adds its loop. A split keeps the first part's ID and
+/// moved; Task 18 adds its loop, Task 19 the regions `joined` into it. A
+/// split keeps the first part's ID and
 /// gives the second a new one that starts where the first now ends and
 /// ends where it ended.
 fn changed_midi_region(
@@ -520,6 +602,7 @@ fn changed_midi_region(
     ((s0, l0), (s1, l1)): ((Tick, Tick), (Tick, Tick)),
     (old, new): (&Lane, &Lane),
     before: &Document,
+    joined: &[&Event],
 ) -> Vec<String> {
     let (was, now) = (regions_of(old), regions_of(new));
     let mut parts = Vec::new();
@@ -546,6 +629,17 @@ fn changed_midi_region(
             LoopCount::Count(n) => format!("{label} loops {n} times"),
             LoopCount::Fill => format!("{label} loops until the next region"),
         });
+    }
+    if let [x] = joined {
+        parts.push(format!("{label} joined with {}", region_label(before, x)));
+        return parts;
+    }
+    if !joined.is_empty() {
+        parts.push(format!(
+            "{label} joined with {}",
+            count(joined.len(), "region", "regions")
+        ));
+        return parts;
     }
     let old_end = s0 + l0;
     let split = now.values().find(|y| {
@@ -1030,10 +1124,16 @@ pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
             .collect()
     };
     let new_rows = rows(new);
+    // A MIDI region joined into another takes nothing away (MIDI regions
+    // Task 19): all it held is still there.
+    let joined: std::collections::BTreeSet<EventId> = joins(old, new)
+        .into_values()
+        .flat_map(|v| v.into_iter().map(|x| x.id))
+        .collect();
     old.takes
         .iter()
         .flat_map(|t| t.events.values())
-        .any(|e| !events.contains(&e.id))
+        .any(|e| !events.contains(&e.id) && !joined.contains(&e.id))
         || old.takes.iter().any(|t| new.take(t.id).is_none())
         || rows(old).iter().any(|r| !new_rows.contains(r))
 }

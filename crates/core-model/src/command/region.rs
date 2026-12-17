@@ -2,7 +2,8 @@
 //! region moves and copies with every event it owns, hidden ones
 //! included. Audio regions are accepted and own nothing. Automation never
 //! moves with a region. Trim changes a MIDI region's window and leaves its
-//! events where they are; Split cuts regions in two at a tick.
+//! events where they are; Split cuts regions in two at a tick; Join makes
+//! MIDI regions on one take one.
 
 use super::AudioCmd;
 use super::Report;
@@ -12,7 +13,7 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::midi_region::{copy_events, expand_regions, ownable, owned, uncap, window};
+use crate::midi_region::{copy_events, expand_regions, ownable, owned, set_window, uncap, window};
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields, check_region_name};
 use crate::time::Tick;
@@ -26,6 +27,19 @@ pub const UNLOOP_TO_SPLIT: &str = "Unloop the region to split it";
 
 /// The refusal when Loop names an audio region (ruling R16).
 pub const LOOP_MIDI_ONLY: &str = "Loop works on MIDI regions";
+
+/// The refusal when Join names fewer than two regions (ruling R16).
+pub const JOIN_NEEDS_TWO: &str = "Select two or more regions to join";
+
+/// The refusal when a looped region would be joined.
+pub const UNLOOP_TO_JOIN: &str = "Unloop the regions to join them";
+
+/// The refusal when Join names regions on more than one track or take
+/// (ruling R16).
+pub const JOIN_ONE_TRACK: &str = "Join regions on one track";
+
+/// The refusal when Join names an audio region.
+pub const JOIN_MIDI_ONLY: &str = "Join works on MIDI regions";
 
 /// The most pieces SplitEvery makes of one region.
 pub const SPLIT_EVERY_MAX_PIECES: usize = 256;
@@ -124,6 +138,20 @@ pub enum RegionCmd {
         /// How each repeats.
         loop_count: LoopCount,
     },
+    /// Join two or more MIDI regions on one take into the earliest (the
+    /// lowest id among those starting together), which keeps its id, name
+    /// and mute and spans from the earliest start to the latest end. It
+    /// takes every event the others own, hidden ones too, and the others
+    /// are removed; regions in between that are not named are untouched.
+    /// An audible note the old region's end cut keeps that cut, so the
+    /// regions play as before; hidden notes inside the new span become
+    /// audible, and the report says how many. Refused with
+    /// [`JOIN_NEEDS_TWO`], [`JOIN_MIDI_ONLY`], [`JOIN_ONE_TRACK`] or
+    /// [`UNLOOP_TO_JOIN`].
+    Join {
+        /// The MIDI regions.
+        regions: Vec<EventId>,
+    },
 }
 
 impl RegionCmd {
@@ -137,6 +165,7 @@ impl RegionCmd {
             RegionCmd::Insert { .. } => "Insert Region",
             RegionCmd::SetName { .. } => "Rename Region",
             RegionCmd::SetLoop { .. } => "Loop Region",
+            RegionCmd::Join { .. } => "Join Regions",
         }
     }
 }
@@ -173,7 +202,101 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
             regions,
             loop_count,
         } => set_loop(d, regions, *loop_count),
+        RegionCmd::Join { regions } => join_regions(d, regions, r),
     }
+}
+
+/// The MIDI regions Join names, each once, earliest first (then by id);
+/// refuses the list in the order: fewer than two, a non-region, audio,
+/// another track or take, a loop.
+fn joined(d: &Document, regions: &[EventId]) -> Result<Vec<EventId>> {
+    let distinct: BTreeSet<EventId> = regions.iter().copied().collect();
+    if distinct.len() < 2 {
+        return Err(ModelError::invalid(JOIN_NEEDS_TWO));
+    }
+    let regions = checked(d, regions)?;
+    let mut place = None;
+    for id in &regions {
+        let (e, loc) = d.event(*id)?;
+        if matches!(e.body, EventBody::AudioRegion { .. }) {
+            return Err(ModelError::invalid(JOIN_MIDI_ONLY));
+        }
+        let here = (loc.seq, loc.lane, loc.take);
+        if *place.get_or_insert(here) != here {
+            return Err(ModelError::invalid(JOIN_ONE_TRACK));
+        }
+    }
+    for id in &regions {
+        if let EventBody::MidiRegion { loop_count, .. } = &d.event(*id)?.0.body
+            && *loop_count != LoopCount::Count(1)
+        {
+            return Err(ModelError::invalid(UNLOOP_TO_JOIN));
+        }
+    }
+    let mut keyed = regions
+        .into_iter()
+        .map(|id| d.event(id).map(|(e, _)| (e.tick, id)))
+        .collect::<Result<Vec<_>>>()?;
+    keyed.sort();
+    Ok(keyed.into_iter().map(|(_, id)| id).collect())
+}
+
+fn join_regions(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result<()> {
+    let regions = joined(d, regions)?;
+    let Some(&first) = regions.first() else {
+        return Err(ModelError::invalid(JOIN_NEEDS_TWO));
+    };
+    let loc = d.locate(first)?;
+    // Each region's window and what it owns, read before anything changes.
+    let mut parts = Vec::with_capacity(regions.len());
+    {
+        let take = d
+            .lane(loc.seq, loc.lane)?
+            .takes
+            .iter()
+            .find(|t| t.id == loc.take)
+            .ok_or(ModelError::UnknownId(AnyId::Take(loc.take)))?;
+        for id in &regions {
+            let w = window(d.event(*id)?.0).ok_or_else(|| ModelError::invalid(JOIN_MIDI_ONLY))?;
+            parts.push((*id, w, owned(take, *id)));
+        }
+    }
+    let start = parts.iter().map(|p| p.1.0).min().unwrap_or(Tick::ZERO);
+    let end = parts.iter().map(|p| p.1.1).max().unwrap_or(Tick::ZERO);
+    let mut brought_back = 0usize;
+    for (id, (from, to), members) in &parts {
+        for m in members {
+            let mut e = d.event(*m)?.0.clone();
+            let before = e.clone();
+            e.region = Some(first);
+            if *from <= e.tick && e.tick < *to {
+                // Audible: a note its region's end cut keeps the cut.
+                if let EventBody::Note { duration, .. } = &mut e.body
+                    && *to < end
+                    && e.tick + *duration > *to
+                {
+                    *duration = *to - e.tick;
+                }
+            } else if start <= e.tick && e.tick < end && matches!(e.body, EventBody::Note { .. }) {
+                brought_back += 1;
+            }
+            if e != before {
+                d.replace_event(e)?;
+            }
+        }
+        if *id != first {
+            d.remove_event(*id)?;
+            r.removed.push(AnyId::Event(*id));
+        }
+    }
+    set_window(d, first, start, end)?;
+    if brought_back > 0 {
+        r.warnings.push(format!(
+            "Join brought back {brought_back} hidden {}",
+            if brought_back == 1 { "note" } else { "notes" }
+        ));
+    }
+    Ok(())
 }
 
 /// Sets each MIDI region's loop count; refuses the list when any region

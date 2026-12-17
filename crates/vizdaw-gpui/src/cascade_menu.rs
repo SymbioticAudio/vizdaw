@@ -81,6 +81,14 @@ impl CascadeEntry {
         self
     }
 
+    /// The same item enabled only when `on` (no effect on any other line).
+    pub(crate) fn enabled(mut self, on: bool) -> Self {
+        if let CascadeEntry::Item { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
+    }
+
     /// An enabled submenu.
     pub(crate) fn submenu(title: impl Into<String>, items: Vec<CascadeEntry>) -> Self {
         CascadeEntry::Submenu {

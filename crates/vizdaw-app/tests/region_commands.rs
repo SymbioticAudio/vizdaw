@@ -1217,3 +1217,121 @@ mod split_at_playhead {
         assert_eq!(e.message, "Nothing to split here");
     }
 }
+
+/// MIDI regions Task 19: Edit > Join joins the selected regions.
+mod join {
+    use super::*;
+    use vizdaw_app::testing::editor_fake;
+    use vizdaw_ffi::edit::RegionEdit;
+
+    const Q: i64 = 15_360;
+    const BAR: i64 = 4 * Q;
+    const ID: &str = "edit.join";
+
+    fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+        EventRow {
+            duration: length,
+            ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+        }
+    }
+
+    /// Chords (31) holds MIDI regions 5 (bar 1) and 6 (bar 3); Groove (30)
+    /// holds audio region 7 over bar 1.
+    fn song() -> (Arc<FakeSession>, DocumentModel) {
+        let f = Arc::new(editor_fake());
+        f.set_blocks(3, 30, vec![]);
+        let mut audio = EventRow::blank(7, 0, EventKindRow::AudioRegion);
+        audio.duration = BAR;
+        audio.media = Some(5);
+        audio.frames = 96_000;
+        f.set_events(3, 30, vec![audio]);
+        f.set_events(
+            3,
+            31,
+            vec![midi_region(5, 0, BAR), midi_region(6, 2 * BAR, BAR)],
+        );
+        let m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        (f, m)
+    }
+
+    fn pick(m: &mut DocumentModel, lane: u64, region: u64, adding: bool) {
+        let block = m
+            .blocks(lane)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap();
+        m.select_block(lane, &block, adding);
+    }
+
+    fn joined(f: &FakeSession) -> Vec<u64> {
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Join { regions },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        regions
+    }
+
+    #[test]
+    fn edit_join_is_enabled_with_two_selected() {
+        assert!(commands::DOCUMENT_COMMANDS.contains(&ID));
+        let (f, mut m) = song();
+        assert!(!commands::enabled(ID, &m), "nothing selected");
+        pick(&mut m, 31, 5, false);
+        assert!(!commands::enabled(ID, &m), "one region");
+        pick(&mut m, 31, 6, true);
+        assert!(commands::enabled(ID, &m), "two regions");
+        f.clear_calls();
+        commands::perform_from_menu(ID, &mut m).unwrap();
+        assert_eq!(joined(&f), vec![5, 6], "one edit, one undo step");
+        // From the channel too.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 31, 6, true);
+        f.clear_calls();
+        commands::run(ID, &[], &mut m).unwrap();
+        assert_eq!(joined(&f), vec![5, 6]);
+    }
+
+    #[test]
+    fn join_with_fewer_than_two_says_so() {
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        f.clear_calls();
+        assert!(!m.join_selected_regions());
+        assert_eq!(m.status(), Some("Select two or more regions to join"));
+        assert!(f.edits().is_empty());
+        let e = commands::run(ID, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Select two or more regions to join");
+    }
+
+    #[test]
+    fn join_shows_the_cores_words_in_the_status_line() {
+        // A refusal: an audio region with a MIDI one.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 30, 7, true);
+        f.set_edit_error(Some(VizError::Model {
+            message: "invalid: Join works on MIDI regions".into(),
+        }));
+        assert!(!m.join_selected_regions());
+        assert_eq!(m.status(), Some("Join works on MIDI regions"));
+        // The hidden notes it brought back.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 31, 6, true);
+        let mut next = f.snap();
+        next.version += 1;
+        next.edit_notes = vec!["Join brought back 2 hidden notes".into()];
+        f.bump(next);
+        assert!(m.join_selected_regions());
+        assert_eq!(m.status(), Some("Join brought back 2 hidden notes"));
+    }
+}

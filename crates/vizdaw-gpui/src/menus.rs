@@ -800,6 +800,7 @@ pub fn menu_model_in(
                     slice1(EDIT_SELECT_ALL, "Select All", Some("a"), keymap),
                     ItemSpec::Separator,
                     cmd("edit.split_at_playhead"),
+                    cmd("edit.join"),
                 ],
             ),
             menu(

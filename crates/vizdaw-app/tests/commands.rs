@@ -330,7 +330,11 @@ fn rename_from_the_menu_asks_for_the_name() {
 
 #[test]
 fn every_document_command_is_in_the_registry() {
-    assert_eq!(DOCUMENT_COMMANDS.len(), 10, "plus edit.split_at_playhead");
+    assert_eq!(
+        DOCUMENT_COMMANDS.len(),
+        11,
+        "plus edit.split_at_playhead and edit.join"
+    );
     for id in DOCUMENT_COMMANDS {
         let spec = registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
         assert!(spec.document, "{id}");

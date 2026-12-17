@@ -3,7 +3,8 @@
 //! fades and a crossfade's set and remove. MIDI regions Task 17 widens the
 //! name, place, trim, split and delete to MIDI regions (a MIDI region
 //! takes every note it holds with it), and adds a region's mute and an
-//! empty MIDI region at a bar; Task 18 adds a MIDI region's loop. Each
+//! empty MIDI region at a bar; Task 18 adds a MIDI region's loop, Task
+//! 19 MIDI regions joined (named by their `events` ids). Each other edit
 //! names the region by its `event` id, and its track and sequence are
 //! found from it. Each checks its targets against the song, so a hostile
 //! argument is a `Model` error naming it in plain words, never a panic.
@@ -17,7 +18,9 @@ use crate::tracks::TrackKindRow;
 use core_control::registry::{
     self, ArgValue, FADE_MS_MAX, REGION_CREATE_MAX_BAR, REGION_CREATE_MAX_BARS,
 };
-use core_model::command::region::{LOOP_MIDI_ONLY, UNLOOP_TO_SPLIT};
+use core_model::command::region::{
+    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, LOOP_MIDI_ONLY, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
+};
 use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, RegionCmd};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
 use core_model::event::{Event, EventBody, Fade, FadeShape, LoopCount};
@@ -516,6 +519,51 @@ pub(crate) fn loop_(
         regions: vec![region],
         loop_count,
     })])
+}
+
+/// `region.join` (MIDI regions Task 19): two to 64 MIDI regions on one
+/// track and take, none looped, joined into the earliest. Refused in the
+/// Edit menu's words.
+pub(crate) fn join(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let ids = registry::id_text_list(need_text(id, args, "events")?, registry::REGION_JOIN_MAX)
+        .map_err(|m| model(format!("{id}: `events`: {m}")))?;
+    if ids.len() < 2 {
+        return Err(model(format!("{id}: {JOIN_NEEDS_TWO}")));
+    }
+    let mut regions = Vec::with_capacity(ids.len());
+    let mut place = None;
+    let mut looped = false;
+    for raw in ids {
+        let event = EventId(raw);
+        let (ev, loc) = doc
+            .event(event)
+            .map_err(|_| model(format!("{id}: `events`: {raw} names no event")))?;
+        match &ev.body {
+            EventBody::MidiRegion { loop_count, .. } => {
+                looped |= *loop_count != LoopCount::Count(1);
+            }
+            EventBody::AudioRegion { .. } => return Err(model(format!("{id}: {JOIN_MIDI_ONLY}"))),
+            _ => {
+                return Err(model(format!(
+                    "{id}: `events`: event {raw} is not a MIDI region"
+                )));
+            }
+        }
+        let here = (loc.seq, loc.lane, loc.take);
+        if *place.get_or_insert(here) != here {
+            return Err(model(format!("{id}: {JOIN_ONE_TRACK}")));
+        }
+        regions.push(event);
+    }
+    if looped {
+        return Err(model(format!("{id}: {UNLOOP_TO_JOIN}")));
+    }
+    Ok(vec![Command::Region(RegionCmd::Join { regions })])
 }
 
 /// The loop a `region.loop` choice names: `off`, `2`–`16` or

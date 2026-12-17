@@ -1027,6 +1027,12 @@ pub enum RegionEdit {
         /// region.
         loops: u32,
     },
+    /// Join two or more MIDI regions on one track and take into the
+    /// earliest (MIDI regions Task 19).
+    Join {
+        /// The MIDI regions.
+        regions: Vec<u64>,
+    },
 }
 
 /// How long an [`AudioEdit::Crossfade`] is (mirrors
@@ -1650,6 +1656,9 @@ fn region_cmd(e: &RegionEdit) -> Result<RegionCmd, VizError> {
         } => RegionCmd::SetLoop {
             regions: ids(regions),
             loop_count: loops(*n_loops),
+        },
+        RegionEdit::Join { regions } => RegionCmd::Join {
+            regions: ids(regions),
         },
     })
 }

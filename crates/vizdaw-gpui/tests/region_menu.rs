@@ -19,7 +19,7 @@ use vizdaw_app::external::opener::FakeOpener;
 use vizdaw_app::external::watcher::{FakeClock, FakeProbe};
 use vizdaw_app::panels::PanelSpec;
 use vizdaw_app::region_commands::{
-    CROSSFADE, FADE_IN, LOOP, LOOP_OFF, LOOP_UNTIL_NEXT, MUTE, NO_EDITOR, NORMALIZE,
+    CROSSFADE, FADE_IN, JOIN, LOOP, LOOP_OFF, LOOP_UNTIL_NEXT, MUTE, NO_EDITOR, NORMALIZE,
     NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL, OPEN_IN_DRUM_EDITOR, RENAME,
     SPLIT_AT_PLAYHEAD, UNMUTE,
 };
@@ -646,6 +646,7 @@ fn a_midi_region_menu_lists_its_entries_in_order(cx: &mut TestAppContext) {
             MUTE,
             LOOP,
             SPLIT_AT_PLAYHEAD,
+            JOIN,
             "Make Reference",
             "Takes",
             "Delete",
@@ -844,4 +845,38 @@ fn the_loop_submenu_checks_the_current_count(cx: &mut TestAppContext) {
     let titles = w.titles();
     assert!(titles.contains(&RENAME.to_owned()), "{titles:?}");
     assert!(!titles.contains(&LOOP.to_owned()), "{titles:?}");
+}
+
+/// MIDI regions Task 19: Join comes after Split at Playhead (ruling R11),
+/// enabled with two or more regions selected, and joins them; Edit > Join
+/// does the same.
+#[gpui::test]
+fn join_from_the_menus_joins_the_selected_regions(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    let joined = |regions: Vec<u64>| EditCommand::Region {
+        edit: RegionEdit::Join { regions },
+    };
+    // One region (the clicked one): Join is there but off.
+    w.right_click_block("MIDI region Verse");
+    let item = w.node("menuitem", JOIN).expect("Join");
+    assert_eq!(item["enabled"], false, "{item}");
+    w.choose(JOIN);
+    assert!(w.fake.edits().is_empty());
+    w.keys("escape");
+    // Two selected: on, and it joins both.
+    w.pick(&app, &[5, 6], &[]);
+    w.right_click_block("MIDI region Verse");
+    let item = w.node("menuitem", JOIN).expect("Join");
+    assert_eq!(item["enabled"], true, "{item}");
+    w.choose(JOIN);
+    assert!(w.titles().is_empty(), "the menu closes");
+    assert_eq!(w.fake.edits(), [joined(vec![5, 6])]);
+    // The Edit menu's command acts on the selection too.
+    let w = &mut s.wins[0];
+    w.pick(&app, &[5, 6], &[]);
+    w.menu("edit.join");
+    assert_eq!(w.fake.edits().len(), 2, "{:?}", w.fake.edits());
+    assert_eq!(w.fake.edits().last(), Some(&joined(vec![5, 6])));
 }

@@ -3996,3 +3996,101 @@ fn the_diff_words_a_region_loop() {
     let off = looped(&fill, LoopCount::Count(1));
     assert_eq!(change(&fill, &off), "region \"Hook\" loop off");
 }
+
+/// MIDI regions Task 19: a join is worded as one, not as a trim and a
+/// delete, and on Co-Producer's own track it takes nothing away.
+#[test]
+fn the_diff_words_a_join() {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let (d, hook, plain) = midi_regions_song();
+    let join = |d: &Document, regions| run(d, Command::Region(RegionCmd::Join { regions }));
+    let items = describe(&d, &join(&d, vec![hook, plain]));
+    assert_eq!(
+        items,
+        vec![item(
+            "Track 2, Lead Vox",
+            "2 regions → 1 region, region \"Hook\" joined with region \"Lead Vox\""
+        )]
+    );
+    // Three into one: the others are counted.
+    let third = run(
+        &d,
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: lane_id(&d, "Lead Vox"),
+            tick: Tick(8 * bar),
+            length: Tick(bar),
+            name: None,
+            events: vec![],
+        }),
+    );
+    let last = third
+        .sequence(SeqId(0))
+        .unwrap()
+        .lanes
+        .iter()
+        .flat_map(|l| l.takes.iter().flat_map(|t| t.events.values()))
+        .find(|e| e.tick == Tick(8 * bar))
+        .unwrap()
+        .id;
+    assert_eq!(
+        describe(&third, &join(&third, vec![hook, plain, last]))[0].change,
+        "3 regions → 1 region, region \"Hook\" joined with 2 regions"
+    );
+    // On a track Co-Producer made, a join is its own; a delete is not.
+    let made = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Ideas".into(),
+            index: None,
+        }),
+    );
+    let ideas = made
+        .sequence(SeqId(0))
+        .unwrap()
+        .lanes
+        .iter()
+        .find(|l| l.co_producer)
+        .unwrap()
+        .id;
+    let mut own = made.clone();
+    let mut ids = Vec::new();
+    for at in [0, 2 * bar] {
+        let a = apply(
+            &own,
+            &Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: ideas,
+                tick: Tick(at),
+                length: Tick(bar),
+                name: Some("Idea".into()),
+                events: vec![EventSpec::new(
+                    Tick(at),
+                    EventBody::note(60, 0x8000, Tick(PPQ)),
+                )],
+            }),
+        )
+        .unwrap();
+        ids.push(match a.report.created[0] {
+            core_model::ids::AnyId::Event(e) => e,
+            other => panic!("{other:?}"),
+        });
+        own = a.doc;
+    }
+    let joined = describe(&own, &join(&own, ids.clone()));
+    assert_eq!(joined.len(), 1, "{joined:?}");
+    assert!(joined[0].change.contains("joined with"), "{joined:?}");
+    assert!(joined[0].co_producers, "{joined:?}");
+    let deleted = describe(
+        &own,
+        &run(
+            &own,
+            Command::Event(EventCmd::Delete {
+                events: vec![ids[1]],
+            }),
+        ),
+    );
+    assert!(!deleted[0].co_producers, "{deleted:?}");
+}

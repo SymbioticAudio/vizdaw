@@ -1169,3 +1169,73 @@ fn loop_ghosts_read_through_the_session() {
     assert!(s.loop_ghosts(seq, fx.own_synth_midi, r).is_err());
     assert!(s.loop_ghosts(seq, lane, 999_999).is_err());
 }
+
+fn join(events: &str) -> Vec<PlannedRow> {
+    planned("region.join", vec![text("events", events)])
+}
+
+/// MIDI regions Task 19: `region.join` previews what it applies, worded
+/// as a join, free on Co-Producer's own track, and refuses in the Edit
+/// menu's words.
+#[test]
+fn region_join_preview_equals_apply() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    run(&s, create(seq, lane, 5, vec![]));
+    let fifth = midi_regions(&s, seq, lane)
+        .into_iter()
+        .find(|e| e.id != r)
+        .unwrap();
+    let first = the_midi_region(&s, seq, lane, r);
+    let notes = owned(&s, seq, lane, r).len();
+    let label = midi_label(&s, seq, lane, r);
+    let other = midi_label(&s, seq, lane, fifth.id);
+    // Named later first: the earliest is still the one kept.
+    let plan = join(&format!("{}, {}", fifth.id, r));
+    let p = preview(&s, plan.clone());
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(
+        p.items[0].change,
+        format!("2 regions → 1 region, {label} joined with {other}")
+    );
+    let previewed = s.debug_preview_document_json(plan.clone()).unwrap();
+    run(&s, plan);
+    assert_eq!(s.debug_document_json(), previewed);
+    let parts = midi_regions(&s, seq, lane);
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    let joined = the_midi_region(&s, seq, lane, r);
+    assert_eq!(joined.tick, first.tick);
+    assert_eq!(joined.tick + joined.duration, fifth.tick + fifth.duration);
+    assert_eq!(joined.region_name, first.region_name);
+    assert_eq!(owned(&s, seq, lane, r).len(), notes);
+
+    // Refusals, in the menu's words where it has them.
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    run(&s, create(seq, lane, 5, vec![]));
+    let fifth = midi_regions(&s, seq, lane)
+        .into_iter()
+        .find(|e| e.id != r)
+        .unwrap()
+        .id;
+    use core_model::command::region::{
+        JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, UNLOOP_TO_JOIN,
+    };
+    refused(&s, join(&r.to_string()), JOIN_NEEDS_TWO);
+    refused(&s, join(&format!("{r},{r}")), "`events`");
+    refused(&s, join(&format!("{},{r}", fx.own_region)), JOIN_MIDI_ONLY);
+    run(&s, create(seq, fx.own_synth_midi, 3, vec![]));
+    let elsewhere = midi_regions(&s, seq, fx.own_synth_midi)[0].id;
+    refused(&s, join(&format!("{r},{elsewhere}")), JOIN_ONE_TRACK);
+    refused(&s, join(&format!("{r},999999")), "`events`");
+    let note = owned(&s, seq, lane, r)[0].id;
+    refused(&s, join(&format!("{r},{note}")), "`events`: event");
+    refused(&s, join(""), "`events`");
+    refused(&s, join("a,b"), "`events`");
+    let many: Vec<String> = (1..=65).map(|i| i.to_string()).collect();
+    refused(&s, join(&many.join(",")), "`events`");
+    refused(&s, planned("region.join", vec![]), "`events`");
+    run(&s, looped(fifth, "2"));
+    refused(&s, join(&format!("{r},{fifth}")), UNLOOP_TO_JOIN);
+}

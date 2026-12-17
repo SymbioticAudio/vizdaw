@@ -667,6 +667,39 @@ impl DocumentModel {
         self.region_edit(RegionEdit::Split { regions: hit, at })
     }
 
+    /// The selected regions (MIDI and audio) on the shown tracks, each
+    /// once, in track and block order.
+    pub fn selected_regions(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for l in self.lanes() {
+            for b in self.blocks(l.id).iter() {
+                if !matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion) {
+                    continue;
+                }
+                if let Some(r) = b.region.filter(|r| self.selection.events.contains(r))
+                    && !out.contains(&r)
+                {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
+    /// selected regions joined into one, one undo step. Fewer than two
+    /// says "Select two or more regions to join"; the core's refusals
+    /// (audio, more than one track, a loop) and the hidden notes it
+    /// brought back show in the status line. Whether it applied.
+    pub fn join_selected_regions(&mut self) -> bool {
+        let regions = self.selected_regions();
+        if regions.len() < 2 {
+            self.say(core_model::command::region::JOIN_NEEDS_TWO.to_owned());
+            return false;
+        }
+        self.region_edit(RegionEdit::Join { regions })
+    }
+
     /// Region menu > Mute or Unmute for region block `block`: its region
     /// event's mute flips, with every other selected region's when the
     /// block is one of them (all take the block's new state). One undo

@@ -106,6 +106,10 @@ pub struct Fixture {
     pub own_midi_region: u64,
     /// The MIDI region that holds `composers_midi`'s 4 notes.
     pub composers_midi_region: u64,
+    /// The MIDI regions on `own_takes`' playing take (MIDI regions Task
+    /// 19): the one that holds its 4 notes (bar 1), then an empty one-bar
+    /// region at bar 3, for a join.
+    pub own_take_regions: [u64; 2],
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -610,6 +614,32 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         [first, second] => (*first, *second),
         _ => return Err(bad("the fixture's track has no two takes")),
     };
+    // MIDI regions Task 19: a second region on the playing take, to join.
+    s.edit(
+        EditCommand::Region {
+            edit: crate::edit::RegionEdit::Insert {
+                seq,
+                lane: own_takes,
+                tick: 8 * Q,
+                length: 4 * Q,
+                name: None,
+                events: vec![],
+            },
+        },
+        None,
+    )?;
+    let own_take_regions = match s
+        .lane_events(seq, own_takes)?
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion)
+        .map(|e| e.id)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [first, second] => [*first, *second],
+        _ => return Err(bad("the fixture's take has no two regions")),
+    };
     let own_synth_midi = new_track(&s, seq, TrackKindRow::Midi)?;
     // Gap slice Task 14: a reference on a track of its own, and two
     // overlapping regions whose later one starts with a crossfade.
@@ -701,6 +731,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_crossfade_region,
             own_midi_region,
             composers_midi_region,
+            own_take_regions,
         },
     ))
 }
@@ -1005,6 +1036,13 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         one(
             "region.loop",
             vec![int("event", fx.own_midi_region), text("loop", "4")],
+        ),
+        one(
+            "region.join",
+            vec![text(
+                "events",
+                &format!("{},{}", fx.own_take_regions[0], fx.own_take_regions[1]),
+            )],
         ),
         one("midi.write_notes", {
             let mut a = track(fx.own_midi);

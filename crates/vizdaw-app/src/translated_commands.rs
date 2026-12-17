@@ -32,6 +32,7 @@ pub const IDS: &[&str] = &[
     "region.mute",
     "region.create",
     "region.loop",
+    "region.join",
     "midi.write_notes",
     "midi.delete_notes",
     "midi.move_notes",
