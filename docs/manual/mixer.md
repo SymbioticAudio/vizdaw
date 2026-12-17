@@ -12,13 +12,14 @@ The mixer shows one channel strip for each audio path: audio tracks, instruments
 You can see it in four places:
 - the **Mix view**: choose Mix in the Main View picker, or View ▸ Mix View;
 - the **bottom pane** of the Arrange view: choose Mixer in its picker;
-- its own window: [[cmd:window.mixer]] opens "Mixer — <song>", with a transport bar of its own;
+- its own window: [[cmd:window.mixer]] opens "Mixer — <song>". It has no transport bar of its own: press Space there to play and stop, as in the song window;
 - the left pane's **Channel Strip**, which shows the focused track's strip alone.
 
 ## The mixer bar
 
-The bar above the strips shows the DSP load and has three buttons.
+The bar above the strips shows the DSP load and has four buttons.
 - **Add Bus** adds an empty bus.
+- **Add VCA** makes a VCA of the selected strips, or an empty VCA when none are selected.
 - **Add Track** offers New Audio Track, New Instrument Track and New MIDI Track.
 - **Instruments** offers New Plugin Instrument…, which makes a new instrument track on a plug-in you choose, and one item per existing instrument destination to change its plug-in.
 
@@ -51,7 +52,7 @@ Right-click a strip's name, or click it, for its menu.
 - **Set All Strips to ▸** an automation mode.
 - **Remove Bus**, on a bus ([[cmd:mixer.remove_bus]]).
 - **Colour ▸** None or one of eight colours ([[cmd:mixer.set_colour]]). A track and its strip share the colour. Settings ▸ Appearance can hide the colour bars.
-- **Group**, **Assign to VCA ▸** and **Remove from VCA ▸**. See [Groups and VCAs](groups-and-vcas.md).
+- **Group**, **Ungroup**, **New VCA from Selection**, **Assign to VCA ▸** and **Remove from VCA ▸**. See [Groups and VCAs](groups-and-vcas.md).
 - **MIDI Learn Maps…**: the song's MIDI-learned controls. See [MIDI Devices and Setup](midi-devices.md).
 
 ## Buses and outputs

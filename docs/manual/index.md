@@ -38,7 +38,7 @@ The pages in reading order. Pages marked *upcoming* describe features still bein
 20. [Print MIDI Effects](midi-effects-print.md) *(upcoming)*
 21. [The Mixer](mixer.md)
 22. [Groups and VCAs](groups-and-vcas.md)
-23. [Mixer Channel Menu](mixer-channel-menu.md) *(upcoming)*
+23. [Mixer Channel Menu](mixer-channel-menu.md)
 24. [Automation](automation.md)
 
 ## Setup, sharing and help

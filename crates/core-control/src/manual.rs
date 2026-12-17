@@ -452,7 +452,6 @@ fn make_section(heading: String, anchor: String, blocks: Vec<Block>) -> Section 
     let mut lines = Vec::new();
     for b in &blocks {
         match b {
-            Block::Heading { level, text, .. } if *level > 1 => lines.push(text.clone()),
             Block::Heading { .. } => {}
             other => {
                 let spans = spans_of(other);

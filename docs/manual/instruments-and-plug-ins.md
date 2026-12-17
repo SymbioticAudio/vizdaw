@@ -1,7 +1,7 @@
 ---
 title: Instruments and Plug-ins
 topic: instruments-and-plug-ins
-commands: [window.plugin_manager, plugins.rescan, plugins.set_enabled, plugins.install_multiq, track.new_plugin_instrument, track.set_instrument, destination.set_sound, mixer.set_param]
+commands: [window.plugin_manager, plugins.rescan, plugins.set_enabled, track.new_plugin_instrument, track.set_instrument, destination.set_sound, mixer.set_param]
 ---
 
 # Instruments and Plug-ins
@@ -58,4 +58,4 @@ Close the window with its close button or the close-window key. On Linux, plug-i
 
 - A switch for each plug-in format. Plug-ins of a format that is off are not scanned or offered, but songs that use them still load them.
 - **Put an EQ on new channels** and **EQ for new channels**. See [The Mixer](mixer.md).
-- On macOS, a button installs the bundled EQ for other apps, so songs you take to other programs keep their EQ settings. [[cmd:plugins.install_multiq]] does the same by command. It is only in builds that include the bundled EQ.
+- On macOS, a button installs the bundled EQ for other apps, so songs you take to other programs keep their EQ settings. The command `plugins.install_multiq` does the same, but only builds that include the bundled EQ register it, so it is not listed with the other commands.

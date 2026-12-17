@@ -111,6 +111,8 @@ fn mixer_page_has_its_sections() {
     let s = &p.sections[1];
     assert_eq!(s.commands, ["window.mixer"]);
     assert!(s.text.contains("Mixer"));
+    // The section's own heading is searched through `heading`, not `text`.
+    assert!(!s.text.contains("Where the mixer is"));
     assert!(!s.text.contains("[[cmd:"));
     assert_eq!(p.sections[0].anchor, "");
 }

@@ -239,7 +239,7 @@ Commands: 300. Covered: 300. Flagged: 9.
 | `track.rename_take` | Track | Rename Take | [tracks.md](tracks.md) |  |
 | `track.delete_take` | Track | Delete Take | [tracks.md](tracks.md) |  |
 | `plugins.new_channel_eq` | Settings | Put an EQ on New Channels | [mixer.md](mixer.md) |  |
-| `plugins.install_multiq` | Settings | (bundled EQ installer; registry title names the EQ) | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) | macOS only and only in builds with the bundled EQ feature; listed regardless. |
+| `plugins.install_multiq` | Settings | (bundled EQ installer; registry title names the EQ) | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) | macOS only and only in builds with the bundled EQ feature; not registered otherwise, so named in the page body but not in its front matter. |
 | `plugins.default_eq` | Settings | EQ for New Channels | [mixer.md](mixer.md) |  |
 | `selection.set` | Edit | Set Selection | [arrange-window.md](arrange-window.md) | Script/Co-Producer only; needs ids a key cannot give. |
 | `sequence.show` | Sequence | Show Sequence | [sequences.md](sequences.md) |  |

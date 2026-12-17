@@ -13,7 +13,7 @@ Use a group to keep a set of parts in balance while you ride them, such as backi
 
 ## Make a group
 
-Select the strips, then choose Mixer ▸ Group, or **Group** in a strip name's menu.
+Select the strips, then choose **Group** in a strip name's menu.
 [[cmd:mixer.new_group]] makes a group by command. A group has a name and a colour, and each member shows the group's tag under its kind. A strip can be in one group at a time.
 
 ## Move a group
@@ -30,18 +30,18 @@ A group move is one undo step.
 Click a member's group tag for its menu.
 - **Link Mutes** and **Link Solos:** when on, mute or solo on one member does it for all. Both start on. [[cmd:mixer.set_group_links]] sets them by command.
 - **Remove from Group** takes this strip out ([[cmd:mixer.remove_from_group]]).
-- **Ungroup** deletes the group. Mixer ▸ Ungroup does the same for the selected strips' group ([[cmd:mixer.delete_group]]).
+- **Ungroup** deletes the group. **Ungroup** in a strip name's menu does the same for the selected strips' group ([[cmd:mixer.delete_group]]).
 
 By command you can also rename a group ([[cmd:mixer.rename_group]]), set its colour ([[cmd:mixer.set_group_colour]]) and add strips to it ([[cmd:mixer.add_to_group]]).
 
 ## Make a VCA
 
-Select the strips, then choose Mixer ▸ New VCA. Mixer ▸ Assign to VCA ▸ New VCA, and the same item in a strip name's menu, do the same.
+Select the strips, then choose **New VCA from Selection** in a strip name's menu, or click **Add VCA** on the mixer bar. **Assign to VCA ▸ New VCA** in the same menu does the same.
 [[cmd:mixer.new_vca]] makes one by command. VCA strips sit after the other strips. Each shows its name, "VCA · n members", a fader, a level box, M and S, and an automation mode.
 
 ## Assign strips to a VCA
 
-Mixer ▸ Assign to VCA ▸ adds the selected strips to a VCA; Mixer ▸ Remove from VCA ▸ takes them out. The same submenus are in a strip name's menu.
+In a strip name's menu, **Assign to VCA ▸** adds the selected strips to a VCA and **Remove from VCA ▸** takes them out.
 [[cmd:mixer.assign_vca]] and [[cmd:mixer.unassign_vca]] do the same by command. A strip can belong to several VCAs and to a group at the same time.
 
 ## How a VCA works
@@ -59,6 +59,4 @@ A member is heard at its own fader level plus the offsets of all its VCAs, in dB
 Double-click a VCA's name to rename it. Its menu has **Rename VCA…** and **Delete VCA**.
 Deleting a VCA leaves its members exactly as their own faders say. By command: [[cmd:mixer.rename_vca]], [[cmd:mixer.set_vca_colour]] and [[cmd:mixer.delete_vca]].
 
-## Changes coming to these menus
-
-The Mixer menu is being replaced by items in the strip name menu and an **Add VCA** button on the mixer bar. See [Mixer Channel Menu](mixer-channel-menu.md).
+The strip name menu and the mixer bar are described in [Mixer Channel Menu](mixer-channel-menu.md).
