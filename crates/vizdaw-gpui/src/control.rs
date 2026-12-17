@@ -1194,7 +1194,7 @@ fn app_wide(
     if matches!(id, HELP_SHORTCUTS | KEYS_EDIT | HELP_PRINT_SHORTCUTS) {
         // Help slice Task 10: the one Keyboard Shortcuts window, opened or
         // fronted; Edit in Settings › opens Settings › Keys (the command
-        // selected there from Task 11); printing is refused until Task 12.
+        // selected there from Task 11); printing writes the sheet and opens it (Task 12).
         // None changes a song: answered with no document.
         match id {
             HELP_SHORTCUTS => crate::shortcuts_window::open_shortcuts(cx),

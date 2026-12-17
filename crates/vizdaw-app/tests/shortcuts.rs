@@ -119,3 +119,61 @@ fn rows_link_to_their_manual_section() {
         }
     }
 }
+
+fn sample(menu: &'static str, title: &'static str, keys: Option<&str>) -> ShortcutGroup {
+    ShortcutGroup {
+        menu,
+        rows: vec![ShortcutRow {
+            id: "x.y",
+            title,
+            keys: keys.map(str::to_owned),
+            manual: None,
+        }],
+    }
+}
+
+#[test]
+fn cheat_sheet_lists_every_group_and_escapes() {
+    use vizdaw_app::shortcuts::cheat_sheet_html;
+    let g = vec![
+        sample("Transport", "Play", Some("Space")),
+        sample("Edit", "Cut", None),
+        sample("A<b>", "<&>", Some("\u{2318}\"K\"")),
+    ];
+    let html = cheat_sheet_html(&g, "27.2.0");
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<meta charset=\"utf-8\">"));
+    assert!(html.contains("<title>VizDAW Keyboard Shortcuts</title>"));
+    assert!(html.contains("<h2>Transport</h2>"));
+    assert!(html.contains("<td>Play</td><td>Space</td>"));
+    assert!(html.contains(&format!("<td>Cut</td><td>{NO_KEY}</td>")));
+    assert!(html.contains("@media print"));
+    assert!(html.contains("window.onload=()=>window.print()"));
+    assert!(html.contains("&lt;&amp;&gt;"));
+    assert!(html.contains("<h2>A&lt;b&gt;</h2>"));
+    assert!(html.contains("&quot;K&quot;"));
+    assert!(!html.contains("<&>"));
+    assert!(html.contains("27.2.0"));
+}
+
+#[test]
+fn cheat_sheet_path_never_overwrites() {
+    use std::io::Write;
+    use vizdaw_app::shortcuts::cheat_sheet_path;
+    let dir = tempfile::tempdir().unwrap();
+    let a = cheat_sheet_path(dir.path());
+    let b = cheat_sheet_path(dir.path());
+    assert_ne!(a, b);
+    assert_eq!(a.parent().unwrap(), dir.path());
+    let name = a.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("vizdaw-shortcuts-") && name.ends_with(".html"));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&a)
+        .unwrap();
+    f.write_all(b"x").unwrap();
+    // The path is taken now: a third call still finds a free one.
+    assert!(!cheat_sheet_path(dir.path()).exists());
+    assert_ne!(cheat_sheet_path(dir.path()), a);
+}

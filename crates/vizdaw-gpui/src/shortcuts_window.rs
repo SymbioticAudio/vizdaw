@@ -7,13 +7,17 @@
 //! PDF… (`help.print_shortcuts`). The window follows the keymap while it
 //! is open. Help changes no song.
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
 use core_control::bindings::Keymap;
 use core_control::{ControlError, ErrorCode};
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    px, relative, rgb, size,
+    FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, px, relative, rgb, size,
 };
 use vizdaw_app::shortcuts::{self, ShortcutGroup, ShortcutRow};
 
@@ -38,8 +42,6 @@ pub const PRINT: &str = "Print or Save as PDF\u{2026}";
 pub const MANUAL: &str = "Manual";
 /// What the list says when the filter finds nothing.
 pub const NO_MATCHES: &str = "No commands match.";
-/// What `help.print_shortcuts` answers until printing is built.
-pub const NOT_READY: &str = "Not ready yet.";
 /// The root's key context: `SettingsWindow`, so no document key acts in
 /// it and ⌘W closes it.
 const CONTEXT: &str = "SettingsWindow ShortcutsWindow";
@@ -454,8 +456,71 @@ pub fn edit_keys(command: Option<&str>, cx: &mut App) {
     }
 }
 
-/// Print or Save as PDF… (`help.print_shortcuts`): not built yet (Help
-/// slice Task 12), so it answers `unavailable`.
-pub fn print_shortcuts(_cx: &mut App) -> Result<(), ControlError> {
-    Err(ControlError::new(ErrorCode::Unavailable, NOT_READY))
+/// What an opener is: the file's path and the app.
+pub type OpenFn = Rc<dyn Fn(&Path, &mut App)>;
+
+/// How the sheet is opened: the file's path and the app. The default hands
+/// `file://<path>` to the system (the browser, which prints it on load);
+/// a test installs its own so no browser opens.
+#[derive(Clone)]
+pub struct Opener(pub OpenFn);
+
+impl Global for Opener {}
+
+/// Where the sheet is written, when it is not the system's temp directory
+/// (a test sets it).
+#[derive(Clone)]
+pub struct PrintDir(pub PathBuf);
+
+impl Global for PrintDir {}
+
+/// The URL that opens the file at `path`: `file://` and the path, with
+/// forward slashes (`file:///C:/…` on Windows), the characters a URL
+/// reads specially percent-encoded.
+pub fn file_url(path: &Path) -> String {
+    let mut text = path.to_string_lossy().replace('\\', "/");
+    if !text.starts_with('/') {
+        text.insert(0, '/');
+    }
+    let mut out = String::from("file://");
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(b as char)
+            }
+            b => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Print or Save as PDF… (`help.print_shortcuts`): writes the cheat sheet
+/// with the keys the user has now to a new file in the temp directory and
+/// opens it, so the browser's print dialog (which saves a PDF too) comes
+/// up. Answers `unavailable` when the file cannot be written.
+pub fn print_shortcuts(cx: &mut App) -> Result<(), ControlError> {
+    let keymap = AppState::global(cx).read(cx).keys.keymap().clone();
+    let mac = cfg!(target_os = "macos");
+    let groups = shortcuts::groups(keymap.table(), |id| menus::key_text(id, &keymap, mac), "");
+    let html = shortcuts::cheat_sheet_html(&groups, env!("CARGO_PKG_VERSION"));
+    let dir = cx
+        .try_global::<PrintDir>()
+        .map_or_else(std::env::temp_dir, |d| d.0.clone());
+    let path = shortcuts::cheat_sheet_path(&dir);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(html.as_bytes()));
+    if let Err(e) = written {
+        return Err(ControlError::new(
+            ErrorCode::Unavailable,
+            format!("Could not write the shortcuts sheet: {e}."),
+        ));
+    }
+    match cx.try_global::<Opener>().cloned() {
+        Some(Opener(open)) => open(&path, cx),
+        None => cx.open_url(&file_url(&path)),
+    }
+    Ok(())
 }

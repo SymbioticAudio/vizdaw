@@ -6,6 +6,8 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use core_control::ControlError;
@@ -19,7 +21,7 @@ use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource};
 use vizdaw_gpui::manual_window;
 use vizdaw_gpui::registry::{Does, Element};
-use vizdaw_gpui::shortcuts_window::{self, EDIT, MANUAL, PRINT, SEARCH, TITLE};
+use vizdaw_gpui::shortcuts_window::{self, EDIT, MANUAL, Opener, PRINT, PrintDir, SEARCH, TITLE};
 
 /// Calls queued by the test; replies kept in order.
 #[derive(Default)]
@@ -381,22 +383,20 @@ fn the_buttons_run_their_commands_for_now(cx: &mut TestAppContext) {
             .unwrap()
             .to_owned()
     };
-    // Print is not ready yet (Task 12): the channel says so, and so does
-    // the button's line.
-    let e = call(&s, cx, "command.run", json!({"id": "help.print_shortcuts"})).unwrap_err();
-    assert_eq!(e.code, core_control::ErrorCode::Unavailable);
-    assert_eq!(e.message, "Not ready yet.");
+    // Print opens the sheet (Task 12; the opener here is a test one).
+    let opened = install_opener(cx);
     ok(call(
         &s,
         cx,
         "ui.click",
         json!({"window": n, "element": id(PRINT)}),
     ));
+    assert_eq!(opened.borrow().len(), 1);
     let h = cx.update(|cx| shortcuts_window::open_window(cx)).unwrap();
     assert_eq!(
         h.read_with(cx, |v, _| v.status().map(str::to_owned))
             .unwrap(),
-        Some("Not ready yet.".to_owned())
+        None
     );
     // Edit in Settings › opens Settings on Keys.
     ok(call(
@@ -482,4 +482,87 @@ fn edit_in_settings_with_no_row_selected_opens_keys_alone(cx: &mut TestAppContex
         json!({"window": n, "element": id_of(&nodes, "button", EDIT)}),
     ));
     assert_eq!(selected_key(cx), Some(None));
+}
+
+/// A test opener that only records the paths it is given (a test never
+/// opens a real browser).
+fn install_opener(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    cx.update(|cx| {
+        cx.set_global(Opener(Rc::new(move |path, _| {
+            seen.borrow_mut().push(path.to_owned())
+        })));
+    });
+    opened
+}
+
+#[gpui::test]
+fn print_writes_the_sheet_and_opens_it(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let opened = install_opener(cx);
+    cx.update(|cx| cx.set_global(PrintDir(dir.path().to_owned())));
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, cx| {
+            let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+            a.keys
+                .record("window.mixer", "\u{2303}\u{2325}M", &mut prefs);
+            a.prefs = prefs;
+            cx.notify();
+        });
+        vizdaw_gpui::menus::rebind(cx);
+    });
+    run(&s, cx, "help.shortcuts", json!({}));
+    let n = number(&s, cx);
+    let nodes = tree(&s, cx);
+    let button = nodes
+        .iter()
+        .find(|b| b["role"] == "button" && b["label"] == PRINT)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(call(
+        &s,
+        cx,
+        "ui.click",
+        json!({"window": n, "element": button}),
+    ));
+    let paths = opened.borrow().clone();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0].parent().unwrap(), dir.path());
+    assert_eq!(paths[0].extension().unwrap(), "html");
+    let html = std::fs::read_to_string(&paths[0]).unwrap();
+    assert!(html.contains("<title>VizDAW Keyboard Shortcuts</title>"));
+    assert!(
+        html.contains("\u{2303}\u{2325}M"),
+        "the user's key is printed"
+    );
+    // The command does the same from the channel; a second sheet, a new file.
+    run(&s, cx, "help.print_shortcuts", json!({}));
+    let paths = opened.borrow().clone();
+    assert_eq!(paths.len(), 2);
+    assert_ne!(paths[0], paths[1]);
+}
+
+#[gpui::test]
+fn print_says_why_when_the_sheet_cannot_be_written(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let opened = install_opener(cx);
+    cx.update(|cx| cx.set_global(PrintDir(PathBuf::from("/nonexistent/vizdaw-test-dir"))));
+    let e = call(&s, cx, "command.run", json!({"id": "help.print_shortcuts"})).unwrap_err();
+    assert_eq!(e.code, core_control::ErrorCode::Unavailable);
+    assert!(e.message.contains("Could not write"), "{}", e.message);
+    assert!(opened.borrow().is_empty());
+}
+
+#[test]
+fn print_refused_for_co_producer() {
+    use core_control::registry::{COMMANDS, Class};
+    let spec = COMMANDS
+        .iter()
+        .find(|c| c.id == "help.print_shortcuts")
+        .unwrap();
+    assert_eq!(spec.class, Class::Refused);
 }
