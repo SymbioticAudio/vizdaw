@@ -12,7 +12,7 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::midi_region::{copy_events, expand_regions, ownable, owned, window};
+use crate::midi_region::{copy_events, expand_regions, ownable, owned, uncap, window};
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields, check_region_name};
 use crate::time::Tick;
@@ -356,6 +356,7 @@ fn move_regions(
         for eid in ids {
             let (mut ev, _) = d.remove_event(eid)?;
             ev.tick = ev.tick + delta;
+            uncap(&mut ev.body);
             check_event(d, seq, &ev.spec())?;
             d.insert_event(seq, lane, None, ev)?;
             r.moved.push(AnyId::Event(eid));
@@ -414,6 +415,7 @@ fn copy_carried(
             Some((seq, lane)) => {
                 let mut spec = e.spec();
                 spec.tick = spec.tick + delta;
+                uncap(&mut spec.body);
                 into.push((seq, lane, spec));
             }
         }
@@ -464,6 +466,7 @@ fn copy_regions(
         };
         for mut c in copies {
             c.tick = c.tick + delta;
+            uncap(&mut c.body);
             check_event(d, seq, &c.spec())?;
             let cid = c.id;
             d.insert_event(seq, lane, take, c)?;
@@ -483,6 +486,7 @@ fn trim_region(d: &mut Document, region: EventId, start: Tick, length: Tick) -> 
     };
     *l = length;
     e.tick = start;
+    uncap(&mut e.body);
     check_event_fields(d, &e.spec())?;
     d.replace_event(e)?;
     Ok(())

@@ -392,6 +392,7 @@ fn make_reference(
         for (id, nl) in moves {
             let (mut ev, _) = d.remove_event(id)?;
             ev.tick = ev.tick - a;
+            crate::midi_region::uncap(&mut ev.body);
             d.insert_event(new_seq, nl, None, ev)?;
             r.moved.push(AnyId::Event(id));
         }

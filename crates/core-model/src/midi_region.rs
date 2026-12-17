@@ -402,6 +402,23 @@ impl Windows {
     }
 }
 
+/// Clears a MIDI region's `fill_cap`: an edit that places or sizes the
+/// region anew (move, nudge, copy, trim, a new window) makes it count in
+/// full toward another loop's end, like Loop and list edits do.
+pub(crate) fn uncap(body: &mut EventBody) {
+    if let EventBody::MidiRegion { fill_cap, .. } = body {
+        *fill_cap = None;
+    }
+}
+
+/// Clears `after`'s `fill_cap` when it no longer has `before`'s start or
+/// length.
+pub(crate) fn uncap_if_placed(before: &Event, after: &mut Event) {
+    if before.tick != after.tick || window(before) != window(after) {
+        uncap(&mut after.body);
+    }
+}
+
 /// Sets region `rid`'s window to `[start, end)`.
 pub(crate) fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick) -> Result<()> {
     let mut r = d.event(rid)?.0.clone();
@@ -409,6 +426,7 @@ pub(crate) fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick)
         *length = end - start;
     }
     r.tick = start;
+    uncap(&mut r.body);
     check_event_fields(d, &r.spec())?;
     d.replace_event(r)?;
     Ok(())

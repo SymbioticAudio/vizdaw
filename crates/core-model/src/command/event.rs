@@ -6,7 +6,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
-use crate::midi_region::{copy_events, expand_regions, rehome};
+use crate::midi_region::{copy_events, expand_regions, rehome, uncap, uncap_if_placed};
 use crate::modify::scale_step;
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields};
@@ -236,9 +236,10 @@ pub(crate) fn edit_events(
 ) -> Result<()> {
     let unique: BTreeSet<EventId> = ids.iter().copied().collect();
     for id in unique {
-        let (ev, _) = d.event(id)?;
-        let mut ev = ev.clone();
+        let (before, _) = d.event(id)?;
+        let mut ev = before.clone();
         f(&mut ev)?;
+        uncap_if_placed(before, &mut ev);
         check_event_fields(d, &ev.spec())?;
         d.replace_event(ev)?;
         ensure_drum_row(d, id, r)?;
@@ -359,6 +360,7 @@ fn move_events(
     for id in unique {
         let (mut ev, _) = d.remove_event(id)?;
         ev.tick = ev.tick + delta;
+        uncap(&mut ev.body);
         check_event(d, seq, &ev.spec())?;
         d.insert_event(seq, lane, None, ev)?;
         r.moved.push(AnyId::Event(id));
@@ -395,6 +397,7 @@ fn duplicate_events(
             copy.region = src.region;
         }
         copy.tick = copy.tick + ticks;
+        uncap(&mut copy.body);
         match &mut copy.body {
             EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                 *pitch = shift_pitch(*pitch, i32::from(semitones))
@@ -448,6 +451,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             let owner = d.event(*event)?.0.region;
             let mut ev = spec.clone().with_id(*event);
             ev.region = owner;
+            uncap_if_placed(d.event(*event)?.0, &mut ev);
             d.replace_event(ev)?;
             ensure_drum_row(d, *event, r)?;
             rehome_changed(d, &before, r)?;

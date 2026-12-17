@@ -1270,3 +1270,87 @@ fn a_multi_lane_replace_leaves_each_loops_end_as_it_was() {
         len
     );
 }
+
+/// Fix round 3: the round-2 song after its Replace on lane 1 over beats
+/// [2, 3), and the piece the Replace left at beat 3 (the passes after the
+/// range, playing to beat 8).
+fn replaced_two_fill_loops() -> (Document, EventId, EventId) {
+    let (d, _, b) = two_fill_loops();
+    let mut l = lane_record(1);
+    l.clear = vec![(Tick(2 * Q), Tick(3 * Q))];
+    l.active.window = Some((Tick(2 * Q), Tick(3 * Q)));
+    let d = record(&d, l);
+    let piece = d
+        .lane(SeqId(0), LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find(|e| e.tick == Tick(3 * Q) && matches!(e.body, EventBody::MidiRegion { .. }))
+        .expect("a piece at beat 3")
+        .id;
+    (d, piece, b)
+}
+
+/// Fix round 3: moving a piece a Replace made counts it in full at its
+/// new place, so lane 0's loop fills to the new song end (R15).
+#[test]
+fn a_moved_replace_piece_counts_in_full_for_another_loop() {
+    let (d, piece, b) = replaced_two_fill_loops();
+    let d = apply(
+        &d,
+        &Command::Event(EventCmd::Move {
+            events: vec![piece],
+            delta: Tick(2 * BAR),
+            to_lane: None,
+        }),
+    )
+    .unwrap()
+    .doc;
+    assert_eq!(
+        core_model::query::seq_length(&d, SeqId(0)).unwrap(),
+        Tick(4 * BAR)
+    );
+    assert_eq!(ghost_spans(&d, b), [(6 * Q, 12 * Q), (12 * Q, 16 * Q)]);
+}
+
+/// Fix round 3: a copy of a piece a Replace made counts in full.
+#[test]
+fn a_duplicated_replace_piece_counts_in_full_for_another_loop() {
+    let (d, piece, b) = replaced_two_fill_loops();
+    let d = apply(
+        &d,
+        &Command::Event(EventCmd::Duplicate {
+            events: vec![piece],
+            ticks: Tick(2 * BAR),
+            semitones: 0,
+        }),
+    )
+    .unwrap()
+    .doc;
+    assert_eq!(
+        core_model::query::seq_length(&d, SeqId(0)).unwrap(),
+        Tick(4 * BAR)
+    );
+    assert_eq!(ghost_spans(&d, b), [(6 * Q, 12 * Q), (12 * Q, 16 * Q)]);
+}
+
+/// Fix round 3: trimming a piece a Replace made (here its start a beat
+/// earlier, two beats a pass) counts it in full: it plays to beat 12.
+#[test]
+fn a_trimmed_replace_piece_counts_in_full_for_another_loop() {
+    use core_model::command::RegionCmd;
+    let (d, piece, b) = replaced_two_fill_loops();
+    let d = apply(
+        &d,
+        &Command::Region(RegionCmd::Trim {
+            region: piece,
+            start: Tick(2 * Q),
+            length: Tick(2 * Q),
+        }),
+    )
+    .unwrap()
+    .doc;
+    assert_eq!(ghost_spans(&d, b), [(6 * Q, 12 * Q)]);
+}
