@@ -32,6 +32,8 @@ fn every_registry_command_has_a_manual_entry() {
     let hits = COMMANDS
         .iter()
         .filter(|c| !documented.contains(c.id))
+        // Registered only with the feature, deliberately not in front matter.
+        .filter(|c| !(cfg!(feature = "multiq-install") && c.id == "plugins.install_multiq"))
         .map(|c| c.id.to_string())
         .collect();
     check(hits, "commands with no manual entry");
@@ -195,4 +197,19 @@ fn no_page_mentions_the_removed_mixer_menu() {
         }
     }
     check(hits, "pages naming the removed Mixer menu");
+}
+
+#[test]
+fn section_text_has_no_raw_markup() {
+    let mut hits = Vec::new();
+    for p in pages() {
+        for s in &p.sections {
+            for raw in ["**", "[[cmd:"] {
+                if s.text.contains(raw) {
+                    hits.push(format!("{}.md#{}: {raw}", p.slug, s.anchor));
+                }
+            }
+        }
+    }
+    check(hits, "section text with raw markup");
 }

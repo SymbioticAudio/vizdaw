@@ -49,3 +49,4 @@ The pages in reading order. Pages marked *upcoming* describe features still bein
 28. [Settings and Key Bindings](settings-and-keys.md)
 29. [Themes](themes.md)
 30. [Troubleshooting](troubleshooting.md)
+31. [Help and the Manual](help.md)

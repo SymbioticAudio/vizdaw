@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 300. Covered: 300. Flagged: 9.
+Commands: 306. Covered: 306. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -42,6 +42,11 @@ Commands: 300. Covered: 300. Flagged: 9.
 | `window.plugin_manager` | Window | Plugin Manager | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) |  |
 | `window.media_pool` | Window | Media Pool | [media-pool.md](media-pool.md) |  |
 | `window.song_notes` | Window | Song Notes | [songs-and-files.md](songs-and-files.md) |  |
+| `help.search` | Help | Search… | [help.md](help.md) |  |
+| `help.manual` | Help | VizDAW Manual | [help.md](help.md) |  |
+| `help.shortcuts` | Help | Keyboard Shortcuts | [help.md](help.md) |  |
+| `help.show` | Help | Show Command | [help.md](help.md) |  |
+| `help.print_shortcuts` | Help | Print Keyboard Shortcuts… | [help.md](help.md) |  |
 | `ui.view_arrange` | View | Arrange View | [arrange-window.md](arrange-window.md) |  |
 | `ui.view_mix` | View | Mix View | [arrange-window.md](arrange-window.md) |  |
 | `ui.toggle_left` | View | Left Pane | [arrange-window.md](arrange-window.md) |  |
@@ -228,6 +233,7 @@ Commands: 300. Covered: 300. Flagged: 9.
 | `keys.save` | Key Bindings | Save Key Bindings… | [settings-and-keys.md](settings-and-keys.md) |  |
 | `keys.load` | Key Bindings | Load Key Bindings… | [settings-and-keys.md](settings-and-keys.md) |  |
 | `keys.reset` | Key Bindings | Reset Key Bindings | [settings-and-keys.md](settings-and-keys.md) |  |
+| `keys.edit` | Key Bindings | Edit Key in Settings… | [help.md](help.md) |  |
 | `track.new_audio` | Track | New Audio Track | [tracks.md](tracks.md) |  |
 | `track.new_instrument` | Track | New Instrument Track | [tracks.md](tracks.md) |  |
 | `track.new_midi` | Track | New MIDI Track | [tracks.md](tracks.md) |  |

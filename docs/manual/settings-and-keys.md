@@ -71,7 +71,7 @@ Your key bindings can be saved to a file and loaded on another computer.
 
 ## Keyboard Shortcuts
 
-Help ▸ Keyboard Shortcuts shows every key binding in effect, including your own. The shortcuts in this manual always show your current keys.
+Help ▸ Keyboard Shortcuts ([[cmd:help.shortcuts]]) shows every key binding in effect, including your own. The shortcuts in this manual always show your current keys. See [Help and the Manual](help.md).
 
 ## Modifier keys on each system
 

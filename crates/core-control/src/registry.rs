@@ -308,6 +308,27 @@ const fn locator(
     }
 }
 
+const HELP_SEARCH_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "query",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Words to search the manual for (typed into its search field).",
+}];
+
+const HELP_MANUAL_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "page",
+    kind: ParamKind::Text,
+    required: false,
+    help: "A manual page, such as mixer, or mixer#sends.",
+}];
+
+const COMMAND_ID_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "command",
+    kind: ParamKind::Text,
+    required: true,
+    help: "A command ID from commands.list.",
+}];
+
 const ON: &[ParamSpec] = &[ParamSpec {
     name: "on",
     kind: ParamKind::Flag,
@@ -4022,6 +4043,41 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd("window.media_pool", "Window", "Media Pool", None, true),
     // Plan 8b Ruling 9: over a channel it only answers the notes' path.
     cmd("window.song_notes", "Window", "Song Notes", None, true),
+    // Help slice: the Help menu's commands (spec ruling 5).
+    CommandSpec {
+        class: Class::Read,
+        params: HELP_SEARCH_PARAMS,
+        yields: true,
+        help: "Opens the manual's search, with the words typed when given.",
+        ..cmd("help.search", "Help", "Search…", Some("⇧⌘/"), false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: HELP_MANUAL_PARAMS,
+        help: "Opens the VizDAW Manual, at a page or section when given.",
+        ..cmd("help.manual", "Help", "VizDAW Manual", None, false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Opens Keyboard Shortcuts: every command and its key as you have set them.",
+        ..cmd("help.shortcuts", "Help", "Keyboard Shortcuts", None, false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: COMMAND_ID_PARAMS,
+        help: "Points at a command in the app: opens its menu with it highlighted, or flashes its button.",
+        ..key_only(cmd("help.show", "Help", "Show Command", None, false))
+    },
+    CommandSpec {
+        help: "Opens the keyboard shortcuts as a page to print or save as PDF.",
+        ..key_only(cmd(
+            "help.print_shortcuts",
+            "Help",
+            "Print Keyboard Shortcuts…",
+            None,
+            false,
+        ))
+    },
     cmd("ui.view_arrange", "View", "Arrange View", Some("⌃1"), true),
     cmd("ui.view_mix", "View", "Mix View", Some("⌃2"), true),
     CommandSpec {
@@ -5248,6 +5304,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
     )),
     CommandSpec {
+        params: COMMAND_ID_PARAMS,
+        help: "Opens Settings › Keys with this command selected.",
+        ..key_only(cmd(
+            "keys.edit",
+            "Key Bindings",
+            "Edit Key in Settings…",
+            None,
+            false,
+        ))
+    },
+    CommandSpec {
         class: Class::Add,
         params: NEW_TRACK_PARAMS,
         yields: true,
@@ -6098,6 +6165,7 @@ pub fn validate_args(
     {
         return Err(p.error("give at least one of `volume`, `pan` and `mute`"));
     }
+    help_rules(&p, spec.id, &out)?;
     destination_rules(&p, spec.id, &out)?;
     mixer_rules(&p, spec.id, &out)?;
     group_rules(&p, spec.id, &out)?;
@@ -6160,6 +6228,49 @@ pub fn validate_args(
 /// characters: [`MAX_STRING`], but a point list's own limit (plan 8e
 /// Ruling 1; [`point_list`] counts its bytes), and [`NOTE_TEXT_MAX`] for
 /// the MIDI writes' note and point lists (gap slice Task 8).
+fn long_query(q: &str) -> bool {
+    q.chars().count() > crate::manual::QUERY_MAX
+}
+
+/// The Help commands' arguments name real things (spec ruling 5).
+fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), ControlError> {
+    let text = |name: &str| {
+        out.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == name => Some(t.as_str()),
+            _ => None,
+        })
+    };
+    match id {
+        "help.show" | "keys.edit" => {
+            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+                return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
+            }
+        }
+        "help.manual" => {
+            let page = text("page");
+            let (slug, anchor) = match page.and_then(|pg| pg.split_once('#')) {
+                Some((s, a)) => (s, Some(a)),
+                None => (page.unwrap_or(""), None),
+            };
+            let found = page.is_none()
+                || crate::manual::page(slug).is_some_and(|pg| {
+                    anchor.is_none_or(|a| pg.sections.iter().any(|s| s.anchor == a))
+                });
+            if !found {
+                return Err(p.error(format!("no manual page \"{}\"", page.unwrap_or(""))));
+            }
+        }
+        "help.search" if text("query").is_some_and(long_query) => {
+            return Err(p.error(format!(
+                "`query` is longer than {} characters",
+                crate::manual::QUERY_MAX
+            )));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn text_limit(id: &str, name: &str) -> usize {
     if matches!(
         (id, name),

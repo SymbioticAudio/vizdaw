@@ -39,6 +39,7 @@ pub const SOURCES: &[(&str, &str)] = &[
         "groups-and-vcas.md",
         include_str!("../../../docs/manual/groups-and-vcas.md"),
     ),
+    ("help.md", include_str!("../../../docs/manual/help.md")),
     (
         "import-and-export.md",
         include_str!("../../../docs/manual/import-and-export.md"),
