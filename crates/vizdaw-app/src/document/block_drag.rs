@@ -239,7 +239,8 @@ impl DocumentModel {
     /// Runs the edge-drag part of `events` (a begin on a region's edge,
     /// moves, the end, a cancel); `drag` is the canvas's trim in progress.
     /// Each move re-sends the full trim inside one gesture; the release
-    /// closes it as one undo step.
+    /// closes it as one undo step. ⌥ changes nothing here: a ⌥-drag
+    /// within an edge zone trims, as the zone is the edge's, not the box's.
     pub fn edge_drag_events(
         &mut self,
         drag: &mut Option<EdgeDragState>,
@@ -319,8 +320,14 @@ impl DocumentModel {
                 .map_or(row.source_offset.saturating_add(row.frames), |r| r.frames),
             _ => 0,
         };
+        // Content plays from the pickup's start (`−start_offset`).
+        let earliest = self
+            .sequence_info(seq)
+            .map_or(0, |i| i.start_offset.saturating_neg())
+            .min(row.tick);
         let d = EdgeDragState {
             source: LaneRef { seq, lane },
+            earliest,
             row,
             kind: block.kind,
             edge,

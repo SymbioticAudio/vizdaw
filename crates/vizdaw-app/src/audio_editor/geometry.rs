@@ -267,7 +267,8 @@ pub fn trim_command(
 
 /// [`trim_command`] for a move of `delta` media frames (the arrangement's
 /// edge trim converts its ticks to frames first, slice midi-regions Task
-/// 10): the same bounds, snap and command.
+/// 10): the same bounds, snap and command. Callers hold `delta` within
+/// ±1e15 frames.
 pub fn trim_frames(
     r: &EventRow,
     h: AudioHandle,
@@ -279,8 +280,6 @@ pub fn trim_frames(
     if r.frames == 0 {
         return None;
     }
-    // As the drag's: within ±1e15 frames.
-    let delta = delta.clamp(-1_000_000_000_000_000, 1_000_000_000_000_000);
     let len = frames(r.frames);
     let offset = frames(r.source_offset);
     let trim = |front_frames, back_frames| {

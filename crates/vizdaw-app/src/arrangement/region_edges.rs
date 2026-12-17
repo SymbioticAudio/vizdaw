@@ -102,6 +102,10 @@ pub struct EdgeDragState {
     /// An audio region's media length in frames (its end without a media
     /// row); 0 for a MIDI region.
     pub media_frames: u64,
+    /// The earliest tick the left edge may reach: the sequence's start
+    /// (`−start_offset`, the pickup's), or the region's own start when it
+    /// lies before that.
+    pub earliest: i64,
     /// The serial of the gesture the drag opened.
     pub serial: Option<u64>,
 }
@@ -128,8 +132,8 @@ impl EdgeDragState {
     }
 
     /// The window `[start, end)` with the pointer at `to_tick`: the moved
-    /// edge, snapped when `snap` is on, never before tick 0 nor closer
-    /// than one tick to the other edge.
+    /// edge, snapped when `snap` is on, never before [`Self::earliest`]
+    /// nor closer than one tick to the other edge.
     pub fn window(&self, to_tick: i64, snap: &Snap, meter: &[MeterEntryRow]) -> (i64, i64) {
         let (start, end) = self.start_window();
         let moved = to_tick.saturating_add(self.grab);
@@ -139,7 +143,7 @@ impl EdgeDragState {
             moved
         };
         match self.edge {
-            Edge::Left => (at.max(0).min(end - 1), end),
+            Edge::Left => (at.max(self.earliest.min(start)).min(end - 1), end),
             Edge::Right => (start, at.max(start + 1)),
         }
     }

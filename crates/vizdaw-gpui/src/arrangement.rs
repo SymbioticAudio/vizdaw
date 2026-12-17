@@ -3596,11 +3596,14 @@ impl DocumentWindow {
         if !self.arrangement.pressing() {
             return;
         }
+        let window_at = at;
         let at = self.arrangement.body_point(at);
         self.arrangement.pointer = None;
         self.arrangement._auto_scroll = None;
         let events = self.arrangement.machine.up(at, machine_modifiers(m));
         self.machine_events(events, cx);
+        // A trim's cursor gives way to what the pointer is over now.
+        self.arrangement_hover(window_at, cx);
         // An Exact Mode drag opens the panel.
         self.present_modify_if_wanted(cx);
         cx.notify();

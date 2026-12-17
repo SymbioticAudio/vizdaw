@@ -469,3 +469,101 @@ fn the_cursor_is_trim_over_an_edge() {
         ArrangementHit::Block { lane: 31, index: 1 }
     );
 }
+
+// Fix round 1: regions in the pickup (before tick 0).
+
+/// Song (3) with a one-bar pickup: content plays from −BAR.
+fn with_pickup(f: &FakeSession) {
+    use vizdaw_app::DocSession as _;
+    let mut info = f.sequence_info(3).unwrap();
+    info.start_offset = BAR;
+    f.set_info(3, info);
+}
+
+/// Chords (31, row 1) holds MIDI region 6 over `[−BAR/2, BAR/2)` (x −80
+/// to 80 with the view's origin at −BAR/2: x 0-160), owning a pickup note.
+fn pickup_midi() -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    with_pickup(&f);
+    f.set_events(
+        3,
+        31,
+        vec![
+            EventRow {
+                ref_loops: 1,
+                ..midi_region(6, -BAR / 2, BAR)
+            },
+            EventRow {
+                region: Some(6),
+                duration: Q,
+                ..EventRow::blank(2, -BAR / 2, EventKindRow::Note)
+            },
+        ],
+    );
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.update_layout(|l| l.snap.enabled = false);
+    f.clear_calls();
+    let mut v = Canvas::new();
+    v.frame.axis = TimeAxis::new(384., -BAR / 2);
+    (f, m, v)
+}
+
+#[test]
+fn a_pickup_regions_left_edge_dragged_left_keeps_its_pickup() {
+    let (f, mut m, mut v) = pickup_midi();
+    // A quarter further left: still inside the pickup.
+    v.trim(&mut m, p(2., 80.), p(-38., 80.));
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&trim(6, -BAR / 2 - Q, BAR + Q))
+    );
+    // Past the pickup's start: held there.
+    let (f, mut m, mut v) = pickup_midi();
+    v.trim(&mut m, p(2., 80.), p(-400., 80.));
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&trim(6, -BAR, BAR + BAR / 2))
+    );
+}
+
+#[test]
+fn a_pickup_regions_left_edge_dragged_right_trims_normally() {
+    let (f, mut m, mut v) = pickup_midi();
+    v.trim(&mut m, p(2., 80.), p(42., 80.));
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&trim(6, -BAR / 2 + Q, BAR - Q))
+    );
+}
+
+/// Groove (30, row 0) holds audio region 7 over `[−BAR/2, BAR/2)` (2 s,
+/// 96 000 frames, 48 000 into its media), x 0-160 in the view.
+fn pickup_audio() -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    with_pickup(&f);
+    f.set_blocks(3, 30, vec![]);
+    let mut r = audio_region(7);
+    r.tick = -BAR / 2;
+    f.set_events(3, 30, vec![r]);
+    f.set_media(vec![media()]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.update_layout(|l| l.snap.enabled = false);
+    m.set_zero_crossings(false);
+    f.clear_calls();
+    let mut v = Canvas::new();
+    v.frame.axis = TimeAxis::new(384., -BAR / 2);
+    (f, m, v)
+}
+
+#[test]
+fn an_audio_pickup_regions_left_edge_trims_by_the_drag_only() {
+    // Right a quarter: 24 000 frames off the front, not the whole pickup.
+    let (f, mut m, mut v) = pickup_audio();
+    v.trim(&mut m, p(2., 30.), p(42., 30.));
+    assert_eq!(f.gesture_edits().last(), Some(&audio_trim(24_000, 0)));
+    // Left: the audio editor's room before a region in the pickup is 0,
+    // so nothing is trimmed off (never the whole pickup).
+    let (f, mut m, mut v) = pickup_audio();
+    v.trim(&mut m, p(2., 30.), p(-38., 30.));
+    assert!(f.gesture_edits().is_empty(), "{:?}", f.gesture_edits());
+}
