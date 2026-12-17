@@ -8,6 +8,7 @@ use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, ViewFilterRow};
+use vizdaw_ffi::events::EventKindRow;
 use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
@@ -364,14 +365,100 @@ impl DocumentModel {
     /// sequence): the detail opens on it in the last-used editor (the
     /// Piano Roll at first), which stays the last-used one.
     pub fn open_block_detail(&mut self, lane: u64, block: &BlockRow) {
-        let Some(seq) = self.selected_seq else { return };
-        let target = EditorTarget::Block {
-            seq,
-            lane,
-            start: block.start,
-            end: block.end,
-        };
-        self.open_detail(target, None);
+        self.open_block_detail_with(lane, block, None);
+    }
+
+    /// [`DocumentModel::open_block_detail`] in `kind` (`None`: the
+    /// last-used editor; the block menu's "Open in …" names one).
+    pub fn open_block_detail_with(
+        &mut self,
+        lane: u64,
+        block: &BlockRow,
+        kind: Option<DetailEditorKind>,
+    ) {
+        if let Some(target) = self.block_target(lane, block) {
+            self.open_detail(target, kind);
+        }
+    }
+
+    /// What block `block` of track `lane` (of the shown sequence) opens
+    /// on: a MIDI region scopes to the region (its window read live), any
+    /// other block to its ticks. `None` with no sequence shown.
+    pub fn block_target(&self, lane: u64, block: &BlockRow) -> Option<EditorTarget> {
+        let seq = self.selected_seq?;
+        Some(match block.region {
+            Some(region) if block.kind == BlockKind::MidiRegion => {
+                EditorTarget::Region { seq, lane, region }
+            }
+            _ => EditorTarget::Block {
+                seq,
+                lane,
+                start: block.start,
+                end: block.end,
+            },
+        })
+    }
+
+    /// `t`'s ticks `[start, end)`: a region's current window (`None` once
+    /// it is gone), a block's start and end, `None` for a track or a
+    /// sequence.
+    pub fn target_range(&self, t: &EditorTarget) -> Option<(i64, i64)> {
+        match *t {
+            EditorTarget::Block { start, end, .. } => Some((start, end)),
+            EditorTarget::Region { seq, lane, region } => self
+                .lane_events(seq, lane)
+                .iter()
+                .find(|e| e.id == region && e.kind == EventKindRow::MidiRegion)
+                .map(|e| (e.tick, e.tick.saturating_add(e.duration.max(0)))),
+            EditorTarget::Lane { .. } | EditorTarget::Sequence { .. } => None,
+        }
+    }
+
+    /// `t`'s range as the editors read it (at least one tick).
+    pub(crate) fn target_ticks(&self, t: &EditorTarget) -> Option<TickRange> {
+        self.target_range(t).map(|(start, end)| TickRange {
+            start,
+            end: end.max(start.saturating_add(1)),
+        })
+    }
+
+    /// `t`, or its track once its region is gone.
+    pub(crate) fn live_target(&self, t: EditorTarget) -> EditorTarget {
+        match t {
+            EditorTarget::Region { seq, lane, .. } if self.target_range(&t).is_none() => {
+                EditorTarget::Lane { seq, lane }
+            }
+            _ => t,
+        }
+    }
+
+    /// Every slot whose region is gone (an undo, a delete) shows its
+    /// track instead. The caller follows with the slots' change.
+    pub(crate) fn drop_gone_regions(&mut self) {
+        let l = self.layout();
+        let stale = l
+            .detail
+            .iter()
+            .map(|d| d.target)
+            .chain(l.windows.iter().map(|w| w.detail.target))
+            .any(|t| self.live_target(t) != t);
+        if !stale {
+            return;
+        }
+        let pane = l.detail.as_ref().map(|d| self.live_target(d.target));
+        let windows: Vec<EditorTarget> = l
+            .windows
+            .iter()
+            .map(|w| self.live_target(w.detail.target))
+            .collect();
+        self.editor.update_layout(|l| {
+            if let (Some(d), Some(t)) = (l.detail.as_mut(), pane) {
+                d.target = t;
+            }
+            for (w, t) in l.windows.iter_mut().zip(windows) {
+                w.detail.target = t;
+            }
+        });
     }
 
     /// What the slots show changed from `before` (the pane's detail, or
@@ -406,7 +493,7 @@ impl DocumentModel {
     }
 
     /// `t`'s title: the sequence; with a track "<Seq> › <Track>"; a block
-    /// adds ", bar N" or ", bars A–B".
+    /// (or a region, at its current window) adds ", bar N" or ", bars A–B".
     pub fn target_title(&self, t: &EditorTarget) -> String {
         let seq = t.seq();
         let seq_name = self
@@ -424,7 +511,7 @@ impl DocumentModel {
                 .map_or_else(|| "Track".to_owned(), |l| l.name.clone())
         };
         let lane_name = name(&self.lane_rows(seq));
-        let EditorTarget::Block { start, end, .. } = *t else {
+        let Some((start, end)) = self.target_range(t) else {
             return format!("{seq_name} \u{203a} {lane_name}");
         };
         let meter = self

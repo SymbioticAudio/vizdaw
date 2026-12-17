@@ -796,3 +796,76 @@ fn blocks_follow_the_revision_and_the_rule() {
     let _ = m.blocks(31);
     assert_eq!(f.block_rules().len(), 2);
 }
+
+// MARK: ⌘A in an editor on a region (slice midi-regions Task 14)
+
+/// ⌘A in the piano roll and the Drum Grid on a region selects the notes
+/// in its window only, not the rest of the track's.
+#[test]
+fn select_all_in_an_editor_selects_the_scope() {
+    use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
+    use vizdaw_ffi::edit::RegionEdit;
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    use vizdaw_ffi::tracks::TrackKindRow;
+    const BAR: i64 = 61_440;
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let seq = session.snapshot().unwrap().sequences[0].id;
+    session.new_track(seq, TrackKindRow::Midi, None).unwrap();
+    let mut m = DocumentModel::new(session as Arc<dyn DocSession>).unwrap();
+    let lane = m
+        .lane_rows(seq)
+        .iter()
+        .find(|r| r.kind == TrackKindRow::Midi)
+        .unwrap()
+        .id;
+    let note = |tick: i64| EventRow {
+        pitch: 36,
+        velocity: 0x8000,
+        duration: 960,
+        ..EventRow::blank(0, tick, EventKindRow::Note)
+    };
+    // Two regions, two notes each.
+    for start in [BAR, 3 * BAR] {
+        assert!(m.edit(EditCommand::Region {
+            edit: RegionEdit::Insert {
+                seq,
+                lane,
+                tick: start,
+                length: BAR,
+                name: None,
+                events: vec![note(start), note(start + 1_920)],
+            },
+        }));
+    }
+    let blocks = m.blocks(lane);
+    let first = blocks.iter().find(|b| b.start == BAR).unwrap().clone();
+    let region = first.region.unwrap();
+    let mut inside: Vec<u64> = m
+        .lane_events(seq, lane)
+        .iter()
+        .filter(|e| e.kind == EventKindRow::Note && e.region == Some(region))
+        .map(|e| e.id)
+        .collect();
+    inside.sort_unstable();
+    assert_eq!(inside.len(), 2);
+    for kind in [DetailEditorKind::PianoRoll, DetailEditorKind::DrumGrid] {
+        m.open_block_detail_with(lane, &first, Some(kind));
+        assert_eq!(
+            m.layout().detail.as_ref().unwrap().target,
+            EditorTarget::Region { seq, lane, region }
+        );
+        m.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![],
+        });
+        let selected = match kind {
+            DetailEditorKind::PianoRoll => m.roll_select_all_in(DetailSlot::Pane),
+            _ => m.drum_select_all_in(DetailSlot::Pane),
+        };
+        assert!(selected, "{kind:?}");
+        let mut got = m.selection().events.clone();
+        got.sort_unstable();
+        assert_eq!(got, inside, "{kind:?} selects the region's notes only");
+    }
+}

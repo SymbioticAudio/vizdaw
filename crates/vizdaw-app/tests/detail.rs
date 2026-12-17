@@ -393,3 +393,235 @@ fn editors_strip_chart_shows_the_chart() {
     commands::run("editors.strip_chart", &[], &mut m).unwrap();
     assert_eq!(m.detail_kind_name(), "strip_chart");
 }
+
+// MARK: A region in the editors (slice midi-regions Task 14)
+
+mod regions {
+    use std::sync::Arc;
+
+    use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorLayout, EditorTarget};
+    use vizdaw_app::{DocSession, DocumentModel};
+    use vizdaw_ffi::edit::{EditCommand, EventEdit, RegionEdit};
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    use vizdaw_ffi::selection::TickRange;
+    use vizdaw_ffi::tracks::TrackKindRow;
+
+    use super::BAR;
+
+    /// A real session: an empty song with one MIDI track and a region on
+    /// it over bar 2 holding one note. (session, model, seq, lane, region)
+    fn real() -> (Arc<vizdaw_ffi::Session>, DocumentModel, u64, u64, u64) {
+        let session = vizdaw_ffi::Session::new_empty().unwrap();
+        let seq = session.snapshot().unwrap().sequences[0].id;
+        session.new_track(seq, TrackKindRow::Midi, None).unwrap();
+        let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+        let lane = m
+            .lane_rows(seq)
+            .iter()
+            .find(|r| r.kind == TrackKindRow::Midi)
+            .unwrap()
+            .id;
+        let region = insert_region(&mut m, seq, lane, BAR, BAR);
+        (session, m, seq, lane, region)
+    }
+
+    /// Inserts a region `[tick, tick + length)` with a note at its start;
+    /// its id.
+    pub(super) fn insert_region(
+        m: &mut DocumentModel,
+        seq: u64,
+        lane: u64,
+        tick: i64,
+        length: i64,
+    ) -> u64 {
+        let note = EventRow {
+            pitch: 60,
+            velocity: 0x8000,
+            duration: 960,
+            ..EventRow::blank(0, tick, EventKindRow::Note)
+        };
+        let ok = m.edit(EditCommand::Region {
+            edit: RegionEdit::Insert {
+                seq,
+                lane,
+                tick,
+                length,
+                name: Some("Verse".into()),
+                events: vec![note],
+            },
+        });
+        assert!(ok, "{:?}", m.status());
+        m.blocks(lane)
+            .iter()
+            .find(|b| b.start == tick)
+            .and_then(|b| b.region)
+            .unwrap()
+    }
+
+    fn region_block(m: &DocumentModel, lane: u64, region: u64) -> vizdaw_ffi::blocks::BlockRow {
+        m.blocks(lane)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn double_clicking_a_region_opens_the_editor_scoped_to_it() {
+        let (_s, mut m, seq, lane, region) = real();
+        let b = region_block(&m, lane, region);
+        m.open_block_detail(lane, &b);
+        let d = m.layout().detail.clone().unwrap();
+        let t = EditorTarget::Region { seq, lane, region };
+        assert_eq!(d.target, t);
+        assert_eq!(d.kind, DetailEditorKind::PianoRoll);
+        assert_eq!((t.seq(), t.lane()), (seq, Some(lane)));
+        assert_eq!(m.target_range(&t), Some((BAR, 2 * BAR)));
+        assert_eq!(
+            m.roll_focus_range(),
+            Some(TickRange {
+                start: BAR,
+                end: 2 * BAR
+            })
+        );
+        assert!(
+            m.detail_title().ends_with(", bar 2"),
+            "{}",
+            m.detail_title()
+        );
+        // The other editors take the same scope.
+        m.open_block_detail_with(lane, &b, Some(DetailEditorKind::List));
+        assert_eq!(m.layout().detail.as_ref().unwrap().target, t);
+        assert!(
+            m.list_rows()
+                .iter()
+                .all(|r| (BAR..2 * BAR).contains(&r.tick()))
+        );
+        assert!(!m.list_rows().is_empty());
+        // A block or lane target's range is as before.
+        let block = EditorTarget::Block {
+            seq,
+            lane,
+            start: 5,
+            end: 9,
+        };
+        assert_eq!(m.target_range(&block), Some((5, 9)));
+        assert_eq!(m.target_range(&EditorTarget::Lane { seq, lane }), None);
+        assert_eq!(m.target_range(&EditorTarget::Sequence { seq }), None);
+    }
+
+    #[test]
+    fn the_scope_follows_a_trim() {
+        let (_s, mut m, seq, lane, region) = real();
+        let b = region_block(&m, lane, region);
+        m.open_block_detail(lane, &b);
+        assert!(m.edit(EditCommand::Region {
+            edit: RegionEdit::Trim {
+                region,
+                start: BAR,
+                length: 2 * BAR,
+            },
+        }));
+        let t = EditorTarget::Region { seq, lane, region };
+        assert_eq!(m.layout().detail.as_ref().unwrap().target, t, "kept");
+        assert_eq!(m.target_range(&t), Some((BAR, 3 * BAR)));
+        assert_eq!(
+            m.roll_focus_range(),
+            Some(TickRange {
+                start: BAR,
+                end: 3 * BAR
+            })
+        );
+        assert!(
+            m.detail_title().ends_with(", bars 2\u{2013}3"),
+            "{}",
+            m.detail_title()
+        );
+    }
+
+    #[test]
+    fn a_deleted_region_falls_back_to_its_track() {
+        let (_s, mut m, seq, lane, region) = real();
+        let b = region_block(&m, lane, region);
+        m.open_block_detail(lane, &b);
+        let window = m.tear_off(DetailEditorKind::List).unwrap();
+        let t = EditorTarget::Region { seq, lane, region };
+        assert_eq!(m.detail_in(DetailSlot::Window(window)).unwrap().target, t);
+        // Undo takes the region away.
+        m.undo();
+        assert!(m.blocks(lane).is_empty());
+        let track = EditorTarget::Lane { seq, lane };
+        assert_eq!(m.layout().detail.as_ref().unwrap().target, track);
+        assert_eq!(
+            m.detail_in(DetailSlot::Window(window)).unwrap().target,
+            track
+        );
+        // Every reader of the scope copes.
+        assert_eq!(m.target_range(&t), None);
+        assert_eq!(m.roll_focus_range(), None);
+        assert!(!m.detail_title().contains("bar"), "{}", m.detail_title());
+        let _ = m.list_rows_in(DetailSlot::Window(window));
+        assert!(!m.roll_select_all_in(DetailSlot::Pane));
+    }
+
+    #[test]
+    fn a_saved_ui_json_with_a_region_target_reopens() {
+        // The new shape round-trips, beside the older ones.
+        let t = EditorTarget::Region {
+            seq: 3,
+            lane: 31,
+            region: 7,
+        };
+        let v = serde_json::to_value(t).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"region": {"seq": 3, "lane": 31, "region": 7}})
+        );
+        assert_eq!(serde_json::from_value::<EditorTarget>(v).unwrap(), t);
+        for (json, old) in [
+            (
+                r#"{"block":{"seq":3,"lane":31,"start":0,"end":10}}"#,
+                EditorTarget::Block {
+                    seq: 3,
+                    lane: 31,
+                    start: 0,
+                    end: 10,
+                },
+            ),
+            (
+                r#"{"lane":{"seq":3,"lane":31}}"#,
+                EditorTarget::Lane { seq: 3, lane: 31 },
+            ),
+            (
+                r#"{"sequence":{"_0":3}}"#,
+                EditorTarget::Sequence { seq: 3 },
+            ),
+        ] {
+            let l = EditorLayout::decode(Some(&format!(
+                r#"{{"detail":{{"kind":"list","target":{json}}}}}"#
+            )));
+            assert_eq!(l.detail.unwrap().target, old, "{json}");
+        }
+        // A song saved with a region open reopens on it.
+        let (s, mut m, seq, lane, region) = real();
+        let b = region_block(&m, lane, region);
+        m.open_block_detail(lane, &b);
+        let json = m.layout().encoded();
+        let mine = EditorTarget::Region { seq, lane, region };
+        s.set_ui_layout(json.clone()).unwrap();
+        let again = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+        assert_eq!(again.layout().detail.as_ref().unwrap().target, mine);
+        // One whose region is gone opens on its track.
+        assert!(m.edit(EditCommand::Event {
+            edit: EventEdit::Delete {
+                events: vec![region],
+            },
+        }));
+        s.set_ui_layout(json).unwrap();
+        let gone = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+        assert_eq!(
+            gone.layout().detail.as_ref().unwrap().target,
+            EditorTarget::Lane { seq, lane }
+        );
+    }
+}

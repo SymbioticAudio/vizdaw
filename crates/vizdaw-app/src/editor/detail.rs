@@ -65,7 +65,9 @@ impl DetailEditorKind {
 }
 
 /// What a detail editor shows. Swift writes `{"block":{"seq":…}}`,
-/// `{"lane":{"seq":…,"lane":…}}` and `{"sequence":{"_0":…}}`.
+/// `{"lane":{"seq":…,"lane":…}}` and `{"sequence":{"_0":…}}`; a MIDI
+/// region (slice midi-regions) is `{"region":{"seq":…,"lane":…,"region":…}}`,
+/// its window read live ([`crate::DocumentModel::target_range`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EditorTarget {
@@ -79,6 +81,13 @@ pub enum EditorTarget {
         seq: u64,
         lane: u64,
     },
+    /// A MIDI region of track `lane`: the editors scope to its current
+    /// window; gone, it reads as the track.
+    Region {
+        seq: u64,
+        lane: u64,
+        region: u64,
+    },
     Sequence {
         #[serde(rename = "_0")]
         seq: u64,
@@ -90,13 +99,16 @@ impl EditorTarget {
         match *self {
             EditorTarget::Block { seq, .. }
             | EditorTarget::Lane { seq, .. }
+            | EditorTarget::Region { seq, .. }
             | EditorTarget::Sequence { seq } => seq,
         }
     }
 
     pub fn lane(&self) -> Option<u64> {
         match *self {
-            EditorTarget::Block { lane, .. } | EditorTarget::Lane { lane, .. } => Some(lane),
+            EditorTarget::Block { lane, .. }
+            | EditorTarget::Lane { lane, .. }
+            | EditorTarget::Region { lane, .. } => Some(lane),
             EditorTarget::Sequence { .. } => None,
         }
     }

@@ -463,6 +463,8 @@ impl DocumentModel {
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        // A saved region that is gone opens on its track.
+        model.drop_gone_regions();
         // The windows saved with the project get their editors' models.
         model.slots_changed(crate::editor::SlotStates::new());
         Ok(model)
@@ -541,6 +543,8 @@ impl DocumentModel {
         self.midi_fx_document_changed();
         // Step entry ends the moment its track is gone.
         self.check_step_target();
+        // An editor on a region that is gone shows its track.
+        self.drop_gone_regions();
         self.after_sync();
         // A pruned pane or window: each editor's slot follows (after the
         // gesture's own check, which says why it ended).

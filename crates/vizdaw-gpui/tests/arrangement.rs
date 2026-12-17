@@ -3709,15 +3709,22 @@ fn a_double_click_on_a_region_box_opens_its_window(cx: &mut TestAppContext) {
         Some(3),
         "no reference opened"
     );
+    // Scoped to the region itself (slice midi-regions Task 14).
+    let region = s.model(|d| d.blocks(31)[0].region).unwrap();
     assert_eq!(
         s.model(|d| d.layout().detail.as_ref().map(|d| d.target)),
-        Some(EditorTarget::Block {
+        Some(EditorTarget::Region {
             seq: 3,
             lane: 31,
-            start: 0,
-            end: BAR
+            region
         })
     );
+    let t = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region,
+    };
+    assert_eq!(s.model(|d| d.target_range(&t)), Some((0, BAR)));
 }
 
 fn shows_block_rule(s: &mut Setup) -> bool {

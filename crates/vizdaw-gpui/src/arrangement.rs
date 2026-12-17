@@ -59,9 +59,7 @@ use vizdaw_app::automation_lane::{
     LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of, tempo_points,
 };
 use vizdaw_app::drop_import::dropped_files;
-use vizdaw_app::editor::{
-    BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
-};
+use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
 use vizdaw_app::region_commands::{MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE};
@@ -4268,14 +4266,7 @@ fn delete(block: &BlockRow) -> EditCommand {
 /// Opens the detail editor on `block` of track `lane` in `kind`, which
 /// becomes the last-used editor (the block menu's "Open in ...").
 fn open_block_detail(d: &mut DocumentModel, lane: u64, block: &BlockRow, kind: DetailEditorKind) {
-    let Some(seq) = d.selected_seq() else { return };
-    let target = EditorTarget::Block {
-        seq,
-        lane,
-        start: block.start,
-        end: block.end,
-    };
-    d.open_detail(target, Some(kind));
+    d.open_block_detail_with(lane, block, Some(kind));
 }
 
 /// Where trim `e` puts its moved edge with the pointer at `to`: the
