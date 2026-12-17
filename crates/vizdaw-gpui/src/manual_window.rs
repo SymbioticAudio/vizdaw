@@ -1,0 +1,846 @@
+//! The VizDAW Manual window (Help slice, spec rulings 3 and 4): one per
+//! app, from Help › VizDAW Manual (`help.manual`) and Help › Search…
+//! (`help.search`). On the left the search field over the pages in
+//! reading order, or, while the field has text, the results (the section,
+//! an excerpt, the command's current key and Show ›); on the right the
+//! page, drawn from the manual's blocks and scrolled to the section asked
+//! for. A `[[cmd:id]]` reference is a link with the command's key as the
+//! live keymap gives it now. Return in the field opens the selected
+//! result; ↑/↓ move the selection. Help changes no song.
+
+use core_control::bindings::Keymap;
+use core_control::manual::{self, Block, Inline, Status};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, actions, div, px, relative, rgb, size,
+};
+use vizdaw_app::manual_view::ManualModel;
+
+use crate::app_state::AppState;
+use crate::menus::{self, CloseWindow};
+use crate::registry::{Does, RegistryScope, SharedRegistry};
+use crate::strip_palette::tokens;
+use crate::text_input::{TextInput, TextInputEvent};
+
+actions!(vizdaw, [ManualPreviousResult, ManualNextResult]);
+
+/// The window's title.
+pub const TITLE: &str = "VizDAW Manual";
+/// The search field's label (and placeholder).
+pub const SEARCH: &str = "Search the manual";
+/// The button that points at a result's command in the app.
+pub const SHOW: &str = "Show \u{203a}";
+/// The tag of a page about a feature still being built.
+pub const UPCOMING: &str = "Upcoming";
+/// What the list says when a search finds nothing.
+pub const NO_RESULTS: &str = "No sections match.";
+/// The key chip of a command with no key.
+pub const NO_KEY: &str = "\u{2014}";
+/// The window's own key context (↑/↓ move the results' selection).
+pub const MANUAL_CONTEXT: &str = "ManualWindow";
+/// The root's key context: `SettingsWindow`, so no document key acts in
+/// it and ⌘W closes it.
+const CONTEXT: &str = "SettingsWindow ManualWindow";
+
+/// The size it opens at, and its least.
+const OPEN_WIDTH: f32 = 980.;
+const OPEN_HEIGHT: f32 = 680.;
+pub const MIN_WIDTH: f32 = 720.;
+pub const MIN_HEIGHT: f32 = 420.;
+/// The left column's width.
+const SIDE_WIDTH: f32 = 300.;
+/// The page's widest line, for reading.
+const PAGE_WIDTH: f32 = 720.;
+/// The page's text size and its headings'.
+const BODY: f32 = 14.;
+const H1: f32 = 26.;
+const H2: f32 = 19.;
+const H3: f32 = 15.;
+/// The space between words on the page.
+const WORD_GAP: f32 = 4.;
+
+/// The ↑/↓ keys, while the window has the keyboard (the field included).
+pub fn bindings() -> Vec<KeyBinding> {
+    let c = Some(MANUAL_CONTEXT);
+    vec![
+        KeyBinding::new("up", ManualPreviousResult, c),
+        KeyBinding::new("down", ManualNextResult, c),
+    ]
+}
+
+/// The open Manual window.
+pub fn open_window(cx: &App) -> Option<WindowHandle<ManualWindow>> {
+    AppState::global(cx).read(cx).manual_window
+}
+
+/// The Manual's view.
+pub struct ManualWindow {
+    model: ManualModel,
+    search: Entity<TextInput>,
+    registry: SharedRegistry,
+    focus: FocusHandle,
+    /// The page's scroll.
+    page_scroll: ScrollHandle,
+    /// The left list's scroll.
+    list_scroll: ScrollHandle,
+    /// The page or section changed: the next frame scrolls to it.
+    scroll_pending: bool,
+    /// The keymap the window last drew the keys from.
+    keymap: Keymap,
+    /// The line under the list (what Show › found).
+    status: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ManualWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        // ⌘W reaches the window's root through its focus.
+        window.focus(&focus, cx);
+        cx.on_release(|_, cx| {
+            AppState::global(cx).update(cx, |s, _| s.manual_window = None);
+        })
+        .detach();
+        let search = cx.new(|cx| TextInput::new(SEARCH, cx));
+        let app = AppState::global(cx);
+        let subscriptions = vec![
+            // A key changed in Settings › Keys or a keys file: redraw.
+            cx.observe(&app, |this: &mut Self, app, cx| {
+                let keys = app.read(cx).keys.keymap();
+                if *keys != this.keymap {
+                    this.keymap = keys.clone();
+                    cx.notify();
+                }
+            }),
+            // The results follow the field.
+            cx.observe(&search, |this: &mut Self, field, cx| {
+                let text = field.read(cx).text();
+                if text != this.model.query {
+                    let text = text.to_owned();
+                    this.model.set_query(&text);
+                    this.list_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            }),
+            // Return opens the selected result.
+            cx.subscribe(&search, |this: &mut Self, _, e: &TextInputEvent, cx| {
+                if *e == TextInputEvent::Confirm {
+                    this.open_selected(cx);
+                }
+            }),
+        ];
+        let keymap = app.read(cx).keys.keymap().clone();
+        ManualWindow {
+            model: ManualModel::new(),
+            search,
+            registry: SharedRegistry::default(),
+            focus,
+            page_scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
+            scroll_pending: true,
+            keymap,
+            status: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The query, the results and the page shown.
+    pub fn model(&self) -> &ManualModel {
+        &self.model
+    }
+
+    /// The elements this window drew last.
+    pub fn registry(&self) -> &SharedRegistry {
+        &self.registry
+    }
+
+    /// The line under the list, if any.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Shows `page` (`slug` or `slug#anchor`); a page the manual lacks
+    /// shows nothing new.
+    fn go(&mut self, target: &str, cx: &mut Context<Self>) -> bool {
+        let (page, anchor) = target.split_once('#').unwrap_or((target, ""));
+        let page = if page.is_empty() {
+            self.model.page
+        } else {
+            page
+        };
+        let page = page.strip_suffix(".md").unwrap_or(page).to_owned();
+        if self.model.open(&page, anchor).is_err() {
+            return false;
+        }
+        self.scroll_pending = true;
+        cx.notify();
+        true
+    }
+
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if self.model.open_selected() {
+            self.scroll_pending = true;
+            cx.notify();
+        }
+    }
+
+    fn move_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.model.move_selection(delta);
+        self.list_scroll.scroll_to_item(self.model.selected);
+        cx.notify();
+    }
+
+    /// Puts the cursor in the field, with `query` typed when given.
+    fn focus_search(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(q) = query {
+            self.search.update(cx, |f, cx| f.set_text(q, cx));
+            if q != self.model.query {
+                self.model.set_query(q);
+                self.list_scroll.scroll_to_item(0);
+            }
+        }
+        window.focus(&self.search.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Show › for command `id`: points at it in the app (spec ruling 7,
+    /// Task 9); until then the line under the list says so.
+    fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let title = core_control::registry::find(id).map_or(id, |c| c.title);
+        self.status = Some(format!(
+            "Show \u{203a} for \u{201c}{title}\u{201d} is not ready yet."
+        ));
+        cx.notify();
+    }
+
+    /// The key `id` has now, or the dash.
+    fn key_of(&self, id: &str) -> String {
+        menus::key_text(id, &self.keymap, cfg!(target_os = "macos"))
+            .unwrap_or_else(|| NO_KEY.to_owned())
+    }
+
+    fn side(
+        &self,
+        scope: &mut RegistryScope,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let mut scope = scope.container();
+        let text = self.search.read(cx).text().to_owned();
+        let focused = self.search.focus_handle(cx).is_focused(window);
+        let field = div()
+            .flex_none()
+            .p_2()
+            .border_b_1()
+            .border_color(t.separator)
+            .child(
+                div()
+                    .relative()
+                    .child(self.search.clone())
+                    .child(scope.control_with("textfield", SEARCH, true, Some(&text), focused)),
+            );
+        let mut list_scope = scope.container();
+        let mut list = div()
+            .id("manual-list")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .flex()
+            .flex_col()
+            .py_1();
+        if self.model.query.trim().is_empty() {
+            for (n, p) in manual::reading_order().into_iter().enumerate() {
+                list = list.child(self.page_row(n, p, &mut list_scope, cx));
+            }
+        } else if self.model.results.is_empty() {
+            list = list.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .px_3()
+                    .py_2()
+                    .text_color(rgb(t.text_secondary))
+                    .child(NO_RESULTS)
+                    .child(list_scope.control("text", NO_RESULTS, true)),
+            );
+        } else {
+            for n in 0..self.model.results.len() {
+                list = list.child(self.result_row(n, &mut list_scope, cx));
+            }
+        }
+        // Last, so the rows are the scroll's children 0, 1, …
+        let list = list.child(list_scope.clip());
+        let status = self.status.clone().map(|line| {
+            div()
+                .relative()
+                .flex_none()
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .text_color(rgb(t.text_secondary))
+                .border_t_1()
+                .border_color(t.separator)
+                .child(line.clone())
+                .child(scope.control("text", &line, true))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(SIDE_WIDTH))
+            .h_full()
+            .bg(rgb(t.surface_panel))
+            .border_r_1()
+            .border_color(t.separator)
+            .child(field)
+            .child(list)
+            .children(status)
+            .into_any_element()
+    }
+
+    fn page_row(
+        &self,
+        n: usize,
+        p: &'static manual::Page,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let mut row = scope.container();
+        let selected = p.slug == self.model.page;
+        let title = p.meta.title.as_str();
+        let upcoming =
+            (p.meta.status == Status::Upcoming).then(|| tag(UPCOMING, selected, &mut row));
+        let slug = p.slug;
+        div()
+            .id(("manual-page", n))
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .mx_1()
+            .px_2()
+            .py(px(4.))
+            .rounded(px(t.radius))
+            .cursor_pointer()
+            .map(|d| selected_look(d, selected))
+            .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
+            .children(upcoming)
+            .child(row.this_selected("row", title, true, selected))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.go(slug, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn result_row(
+        &self,
+        n: usize,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let hit = &self.model.results[n];
+        let selected = n == self.model.selected;
+        let mut row = scope.container();
+        let label = format!("{} \u{203a} {}", hit.page_title, hit.section);
+        let secondary = if selected {
+            t.on_accent
+        } else {
+            t.text_secondary
+        };
+        let mut top = div().flex().flex_row().items_center().gap_2().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label.clone()),
+        );
+        if hit.upcoming {
+            top = top.child(tag(UPCOMING, selected, &mut row));
+        }
+        if let Some(id) = hit.command {
+            let title = core_control::registry::find(id).map_or(id, |c| c.title);
+            top = top
+                .child(key_chip(id, title, &self.key_of(id), &mut row))
+                .child(
+                    div()
+                        .id(("manual-show", n))
+                        .relative()
+                        .flex_none()
+                        .px_2()
+                        .py(px(1.))
+                        .rounded(px(t.radius))
+                        .border_1()
+                        .border_color(t.separator)
+                        .bg(rgb(t.surface_raised))
+                        .text_color(rgb(t.text_primary))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .child(SHOW)
+                        .child(row.control_doing(
+                            "button",
+                            SHOW,
+                            true,
+                            false,
+                            Some(Does::Command("help.show")),
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.show(id, cx);
+                        })),
+                );
+        }
+        let excerpt = div()
+            .text_size(px(12.))
+            .line_height(relative(1.35))
+            .text_color(rgb(secondary))
+            .child(hit.excerpt.clone());
+        div()
+            .id(("manual-result", n))
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .mx_1()
+            .px_2()
+            .py(px(6.))
+            .rounded(px(t.radius))
+            .cursor_pointer()
+            .map(|d| selected_look(d, selected))
+            .child(top)
+            .child(excerpt)
+            .child(row.this_selected("row", &label, true, selected))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.model.selected = n;
+                this.open_selected(cx);
+            }))
+            .into_any_element()
+    }
+
+    fn page(&mut self, scope: &mut RegistryScope, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let mut scope = scope.container();
+        let Some(page) = manual::page(self.model.page) else {
+            return div().flex_1().into_any_element();
+        };
+        let blocks: Vec<&Block> = page.sections.iter().flat_map(|s| &s.blocks).collect();
+        if self.scroll_pending {
+            self.scroll_pending = false;
+            let at = blocks
+                .iter()
+                .position(
+                    |b| matches!(b, Block::Heading { anchor, .. } if *anchor == self.model.anchor),
+                )
+                .filter(|_| !self.model.anchor.is_empty())
+                .unwrap_or(0);
+            self.page_scroll.scroll_to_top_of_item(at);
+        }
+        let mut links = 0usize;
+        let mut body = div()
+            .id("manual-page")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .flex()
+            .flex_col()
+            .px(px(32.))
+            .pt(px(20.))
+            .pb(px(48.))
+            .bg(rgb(t.surface_inset))
+            .text_color(rgb(t.text_primary))
+            .text_size(px(BODY))
+            .line_height(relative(1.5));
+        for b in blocks {
+            body = body.child(self.block(b, &mut links, &mut scope, cx));
+        }
+        // Last, so block `i` is the scroll's child `i`.
+        body.child(scope.clip()).into_any_element()
+    }
+
+    fn block(
+        &self,
+        b: &Block,
+        links: &mut usize,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let frame = div().w_full().max_w(px(PAGE_WIDTH)).flex_none();
+        match b {
+            Block::Heading { level, text, .. } => {
+                let (size, top, weight) = match level {
+                    1 => (H1, 0., FontWeight::BOLD),
+                    2 => (H2, 22., FontWeight::SEMIBOLD),
+                    _ => (H3, 14., FontWeight::SEMIBOLD),
+                };
+                frame
+                    .relative()
+                    .pt(px(top))
+                    .pb(px(6.))
+                    .text_size(px(size))
+                    .line_height(relative(1.25))
+                    .font_weight(weight)
+                    .when(*level <= 2, |d| d.border_b_1().border_color(t.separator))
+                    .mb(px(8.))
+                    .child(text.clone())
+                    .child(scope.control("heading", text, true))
+                    .into_any_element()
+            }
+            Block::Para(spans) => frame
+                .pb(px(10.))
+                .child(self.words(spans, links, scope, cx))
+                .into_any_element(),
+            Block::Bullet(spans) => self
+                .item("\u{2022}".into(), spans, links, scope, cx)
+                .into_any_element(),
+            Block::Numbered { n, inlines } => self
+                .item(format!("{n}.").into(), inlines, links, scope, cx)
+                .into_any_element(),
+        }
+    }
+
+    fn item(
+        &self,
+        mark: SharedString,
+        spans: &[Inline],
+        links: &mut usize,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = tokens();
+        div()
+            .w_full()
+            .max_w(px(PAGE_WIDTH))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .pb(px(4.))
+            .pl(px(6.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(22.))
+                    .text_color(rgb(t.text_secondary))
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.words(spans, links, scope, cx)),
+            )
+    }
+
+    /// A line of spans, wrapped between words: a link or a command
+    /// reference stays with the punctuation around it.
+    fn words(
+        &self,
+        spans: &[Inline],
+        links: &mut usize,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut words: Vec<Vec<AnyElement>> = Vec::new();
+        let mut word: Vec<AnyElement> = Vec::new();
+        for s in spans {
+            match s {
+                Inline::Text(x) | Inline::Bold(x) | Inline::Italic(x) | Inline::Code(x) => {
+                    for (i, part) in x.split(char::is_whitespace).enumerate() {
+                        if i > 0 && !word.is_empty() {
+                            words.push(std::mem::take(&mut word));
+                        }
+                        if !part.is_empty() {
+                            word.push(styled_text(s, part));
+                        }
+                    }
+                }
+                Inline::Link { text, target } => {
+                    *links += 1;
+                    word.push(self.link(*links, text, target, scope, cx));
+                }
+                Inline::Cmd(id) => {
+                    *links += 1;
+                    word.push(self.command(*links, id, scope, cx));
+                }
+            }
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x(px(WORD_GAP))
+            .children(words.into_iter().map(|w| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_baseline()
+                    .whitespace_nowrap()
+                    .children(w)
+            }))
+            .into_any_element()
+    }
+
+    fn link(
+        &self,
+        n: usize,
+        text: &str,
+        target: &str,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let target = target.to_owned();
+        div()
+            .id(("manual-link", n))
+            .relative()
+            .text_color(rgb(t.accent))
+            .cursor_pointer()
+            .hover(|d| d.underline())
+            .child(text.to_owned())
+            .child(scope.control("link", text, true))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if target.contains("://") {
+                    cx.open_url(&target);
+                } else {
+                    this.go(&target, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// A `[[cmd:id]]` reference: the command's title as a link (Show ›)
+    /// and its key now.
+    fn command(
+        &self,
+        n: usize,
+        id: &str,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens();
+        let Some(spec) = core_control::registry::find(id) else {
+            return div().child(id.to_owned()).into_any_element();
+        };
+        let id = spec.id;
+        div()
+            .flex()
+            .flex_row()
+            .items_baseline()
+            .gap(px(WORD_GAP))
+            .child(
+                div()
+                    .id(("manual-cmd", n))
+                    .relative()
+                    .text_color(rgb(t.accent))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .child(spec.title)
+                    .child(scope.control_doing(
+                        "link",
+                        spec.title,
+                        true,
+                        false,
+                        Some(Does::Command("help.show")),
+                    ))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(id, cx))),
+            )
+            .child(key_chip(id, spec.title, &self.key_of(id), scope))
+            .into_any_element()
+    }
+}
+
+/// A word of text, in its span's style.
+fn styled_text(span: &Inline, text: &str) -> AnyElement {
+    let t = tokens();
+    let d = div().child(text.to_owned());
+    match span {
+        Inline::Bold(_) => d.font_weight(FontWeight::BOLD),
+        Inline::Italic(_) => d.italic(),
+        Inline::Code(_) => d
+            .font_family(crate::fonts::MONO)
+            .text_size(px(BODY - 1.))
+            .px(px(3.))
+            .rounded(px(3.))
+            .bg(rgb(t.surface_panel)),
+        _ => d,
+    }
+    .into_any_element()
+}
+
+/// A command's key, as a chip; recorded `key` with the command's title as
+/// its label and the key as its value.
+fn key_chip(_id: &str, title: &str, key: &str, scope: &mut RegistryScope) -> AnyElement {
+    let t = tokens();
+    div()
+        .relative()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(t.radius))
+        .border_1()
+        .border_color(t.separator)
+        .bg(rgb(t.surface_raised))
+        .text_color(rgb(t.text_secondary))
+        .text_size(px(12.))
+        .line_height(relative(1.4))
+        .font_family(crate::fonts::MONO)
+        .child(key.to_owned())
+        .child(scope.control_with("key", title, true, Some(key), false))
+        .into_any_element()
+}
+
+/// A small tag (Upcoming).
+fn tag(label: &'static str, selected: bool, scope: &mut RegistryScope) -> AnyElement {
+    let t = tokens();
+    let colour = if selected {
+        t.on_accent
+    } else {
+        t.state_warning
+    };
+    div()
+        .relative()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(t.radius))
+        .border_1()
+        .border_color(rgb(colour))
+        .text_color(rgb(colour))
+        .text_size(px(10.))
+        .child(label)
+        .child(scope.control("text", label, true))
+        .into_any_element()
+}
+
+/// A list row's look, selected or not.
+fn selected_look(d: gpui::Stateful<gpui::Div>, selected: bool) -> gpui::Stateful<gpui::Div> {
+    let t = tokens();
+    if selected {
+        d.bg(rgb(t.accent)).text_color(rgb(t.on_accent))
+    } else {
+        d.text_color(rgb(t.text_primary))
+            .hover(|h| h.bg(rgb(t.surface_raised)))
+    }
+}
+
+impl Focusable for ManualWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ManualWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens();
+        let mut scope = RegistryScope::root(&self.registry);
+        let side = self.side(&mut scope, window, cx);
+        let page = self.page(&mut scope, cx);
+        crate::co_producer::probe::watch_input(div())
+            .id("manual")
+            .track_focus(&self.focus)
+            .key_context(CONTEXT)
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &ManualPreviousResult, _, cx| {
+                this.move_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ManualNextResult, _, cx| {
+                this.move_selection(1, cx);
+            }))
+            .size_full()
+            .flex()
+            .flex_row()
+            .bg(rgb(crate::settings_window::background()))
+            .text_color(rgb(t.text_primary))
+            .text_size(px(13.))
+            .child(side)
+            .child(page)
+    }
+}
+
+/// Opens the Manual or brings the open one to the front: its handle, or
+/// `None` when the window could not open (an alert says why). Call it
+/// outside `AppState::update`.
+fn front(cx: &mut App) -> Option<WindowHandle<ManualWindow>> {
+    let app = AppState::global(cx);
+    if let Some(h) = app.read(cx).manual_window {
+        if h.update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return Some(h);
+        }
+        // The window is gone and its handle stale: forget it, open anew.
+        app.update(cx, |s, _| s.manual_window = None);
+    }
+    let bounds = Bounds::centered(None, size(px(OPEN_WIDTH), px(OPEN_HEIGHT)), cx);
+    let opened = crate::open_app_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(TITLE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| ManualWindow::new(window, cx)),
+    );
+    match opened {
+        Ok(h) => {
+            app.update(cx, |s, cx| {
+                s.manual_window = Some(h);
+                cx.notify();
+            });
+            Some(h)
+        }
+        Err(e) => {
+            app.update(cx, |s, cx| {
+                s.store.post_alert(vizdaw_app::alerts::AlertItem::new(
+                    "Window Failed",
+                    e.to_string(),
+                ));
+                cx.notify();
+            });
+            crate::alerts::present(cx);
+            None
+        }
+    }
+}
+
+/// Help › VizDAW Manual (`help.manual`): opens the Manual, or fronts the
+/// open one, at `page` (`slug` or `slug#anchor`) when given.
+pub fn open_manual(page: Option<&str>, cx: &mut App) {
+    let Some(h) = front(cx) else { return };
+    if let Some(page) = page {
+        h.update(cx, |v, _, cx| {
+            v.go(page, cx);
+        })
+        .ok();
+    }
+}
+
+/// Help › Search… (`help.search`): opens the Manual, or fronts the open
+/// one, with the cursor in the search field and `query` typed when given.
+pub fn open_search(query: Option<&str>, cx: &mut App) {
+    let Some(h) = front(cx) else { return };
+    h.update(cx, |v, window, cx| v.focus_search(query, window, cx))
+        .ok();
+}

@@ -37,6 +37,9 @@ pub enum WindowKind {
     /// ([`crate::plugin_manager_window`]). Like Settings, it is kept
     /// apart from a document's windows.
     PluginManager,
+    /// The VizDAW Manual: one per app, of no document
+    /// ([`crate::manual_window`]), kept apart like the Plugin Manager.
+    Manual,
     /// A document's Select and Modify panel ([`crate::modify_panel`]): a
     /// floating window, at most one per document, that closes with it.
     ModifyPanel,
@@ -59,6 +62,7 @@ impl WindowKind {
             WindowKind::Plugin => "plugin",
             WindowKind::Other => "other",
             WindowKind::PluginManager => "plugin_manager",
+            WindowKind::Manual => "manual",
             WindowKind::ModifyPanel => "modify_panel",
             WindowKind::MediaPool => "media_pool",
             WindowKind::Editor(_) => "editor",
@@ -171,6 +175,9 @@ pub struct AppState {
     /// not one of `windows`).
     pub plugin_manager_window:
         Option<WindowHandle<crate::plugin_manager_window::PluginManagerWindow>>,
+    /// The VizDAW Manual window, while it is open (of no document, so not
+    /// one of `windows`).
+    pub manual_window: Option<WindowHandle<crate::manual_window::ManualWindow>>,
     /// What the Plugin Manager's Reveal runs (the system's file manager,
     /// off the UI thread; tests record).
     pub plugin_revealer: std::sync::Arc<dyn vizdaw_app::plugin_manager::Revealer>,
@@ -221,6 +228,7 @@ impl AppState {
             app_plugins: Default::default(),
             plugin_manager_open: false,
             plugin_manager_window: None,
+            manual_window: None,
             plugin_revealer: std::sync::Arc::new(vizdaw_app::plugin_manager::SystemRevealer),
             co_producer: None,
         }
@@ -397,6 +405,7 @@ impl AppState {
             WindowKind::Mixer => self.store.document(w.doc).map(mixer_title),
             WindowKind::Plugin | WindowKind::Other => self.plugin_windows.title(w.token),
             WindowKind::PluginManager => Some(vizdaw_app::plugin_manager::TITLE.to_owned()),
+            WindowKind::Manual => Some(crate::manual_window::TITLE.to_owned()),
             WindowKind::ModifyPanel => self.store.document(w.doc).map(modify_panel_title),
             WindowKind::MediaPool => self.store.document(w.doc).map(media_pool_title),
             WindowKind::Editor(id) => self

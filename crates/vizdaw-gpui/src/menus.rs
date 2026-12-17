@@ -1138,6 +1138,7 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
         }
     }
     keys.extend(text_input::bindings());
+    keys.extend(crate::manual_window::bindings());
     keys.extend(crate::list_editor::bindings());
     keys.extend(crate::piano_roll::bindings());
     keys.extend(crate::arrangement::bindings());

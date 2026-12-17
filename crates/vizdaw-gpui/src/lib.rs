@@ -34,6 +34,7 @@ pub mod learn_banner;
 pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
+pub mod manual_window;
 pub mod measure;
 pub mod media_pool;
 pub mod menu_bar;

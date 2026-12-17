@@ -703,7 +703,7 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             strokes,
         } => {
             let focus = focus.as_ref().map(|f| f.id.as_str());
-            if let Some((handle, registry)) = manager_window(window.as_ref(), cx)? {
+            if let Some((handle, registry)) = app_window(window.as_ref(), cx)? {
                 return manager_keys(handle, &registry, focus, strokes, cx);
             }
             let entry = target(window.as_ref(), cx)?;
@@ -1134,6 +1134,9 @@ fn run_transport(
 
 /// The app-wide verb that opens the Plugin Manager.
 const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
+/// Help › VizDAW Manual and Help › Search… (both open the Manual window).
+const HELP_MANUAL: &str = "help.manual";
+const HELP_SEARCH: &str = "help.search";
 
 /// A command that needs no document window: `file.new`, the Plugin
 /// Manager and the app-wide ones (`ui.set_transport_bar`,
@@ -1154,6 +1157,28 @@ fn app_wide(
             return Some(Err(ControlError::params(id, "takes no parameters")));
         }
         crate::plugin_manager_window::open_plugin_manager(cx);
+        return Some(Ok(json!({
+            "command": id, "doc": Value::Null, "window": Value::Null,
+            "undo": Value::Null, "status": Value::Null,
+        })));
+    }
+    if matches!(id, HELP_MANUAL | HELP_SEARCH) {
+        // Help slice Task 7: the one Manual window, opened or fronted,
+        // at the page asked for or with the search field focused. Reads
+        // only: answered with no document, and no song changes.
+        let text = |name: &str| {
+            args.iter().find_map(|(n, v)| match v {
+                ArgValue::Text(t) if n == name => Some(t.clone()),
+                _ => None,
+            })
+        };
+        if id == HELP_MANUAL {
+            let page = text("page");
+            crate::manual_window::open_manual(page.as_deref(), cx);
+        } else {
+            let query = text("query");
+            crate::manual_window::open_search(query.as_deref(), cx);
+        }
         return Some(Ok(json!({
             "command": id, "doc": Value::Null, "window": Value::Null,
             "undo": Value::Null, "status": Value::Null,
@@ -1579,17 +1604,30 @@ fn windows_state(cx: &mut App) -> Value {
         rows.push(row);
     }
     // The Plugin Manager is no document's (Swift tags it `.pluginManager`
-    // with no doc, `S/ControlChannel.swift:687`).
-    let manager = app.read(cx).plugin_manager_window;
-    if let Some(h) = manager {
+    // with no doc, `S/ControlChannel.swift:687`); nor is the Manual.
+    let state = app.read(cx);
+    let app_windows: [(Option<AnyWindowHandle>, &str, WindowKind); 2] = [
+        (
+            state.plugin_manager_window.map(Into::into),
+            vizdaw_app::plugin_manager::TITLE,
+            WindowKind::PluginManager,
+        ),
+        (
+            state.manual_window.map(Into::into),
+            crate::manual_window::TITLE,
+            WindowKind::Manual,
+        ),
+    ];
+    for (h, title, kind) in app_windows {
+        let Some(h) = h else { continue };
         let active = cx.active_window();
         let shown = h.update(cx, |_, window, _| (window.bounds(), window.viewport_size()));
         if let Ok((bounds, content)) = shown {
-            let key = active == Some(h.into());
+            let key = active == Some(h);
             rows.push(json!({
                 "number": number(h),
-                "title": vizdaw_app::plugin_manager::TITLE,
-                "kind": WindowKind::PluginManager.name(),
+                "title": title,
+                "kind": kind.name(),
                 "doc": Value::Null,
                 "key": key,
                 "main": key,
@@ -2147,13 +2185,14 @@ pub(crate) fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry
 }
 
 /// The window `ui.tree`, `ui.click` and `ui.drag` act in, and its element
-/// registry: as [`target`], or the Plugin Manager, which is no document's window
-/// (so is not in [`AppState::windows`]), when `window` is its number.
+/// registry: as [`target`], or an app window (the Plugin Manager, the
+/// Manual), which is no document's window (so is not in
+/// [`AppState::windows`]), when `window` is its number.
 fn ui_window(
     window: Option<&WindowRef>,
     cx: &App,
 ) -> Result<(AnyWindowHandle, SharedRegistry), ControlError> {
-    if let Some(found) = manager_window(window, cx)? {
+    if let Some(found) = app_window(window, cx)? {
         return Ok(found);
     }
     let entry = target(window, cx)?;
@@ -2161,13 +2200,23 @@ fn ui_window(
     Ok((entry.handle, registry))
 }
 
-/// The Plugin Manager and its registry when `window` is its number.
-fn manager_window(
+/// The app window `window` numbers (the Plugin Manager or the Manual) and
+/// its registry.
+fn app_window(
     window: Option<&WindowRef>,
     cx: &App,
 ) -> Result<Option<(AnyWindowHandle, SharedRegistry)>, ControlError> {
-    if let Some(WindowRef::Number(n)) = window
-        && let Some(h) = AppState::global(cx).read(cx).plugin_manager_window
+    let Some(WindowRef::Number(n)) = window else {
+        return Ok(None);
+    };
+    let s = AppState::global(cx).read(cx);
+    if let Some(h) = s.plugin_manager_window
+        && number(h) == *n
+    {
+        let registry = h.read(cx).map_err(|_| gone())?.registry().clone();
+        return Ok(Some((h.into(), registry)));
+    }
+    if let Some(h) = s.manual_window
         && number(h) == *n
     {
         let registry = h.read(cx).map_err(|_| gone())?.registry().clone();

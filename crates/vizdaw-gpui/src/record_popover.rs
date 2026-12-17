@@ -173,6 +173,7 @@ impl DocumentWindow {
             | WindowKind::Plugin
             | WindowKind::Other
             | WindowKind::PluginManager
+            | WindowKind::Manual
             | WindowKind::ModifyPanel
             | WindowKind::MediaPool => PopoverHost::Document,
         }
