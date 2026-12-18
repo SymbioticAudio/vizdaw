@@ -2882,11 +2882,12 @@ const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to writ
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";
 const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted.";
-const RECIPE_NAMES: [&str; 8] = [
+const RECIPE_NAMES: [&str; 9] = [
     "starter_project",
     "mix_drums",
     "shared_reverb",
     "parallel_compression",
+    "master_limiter",
     "delay_into_reverb",
     "automation_moves",
     "stems_synths",
@@ -3894,7 +3895,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     let mut m = Mcp::spawn(d.path());
     let list = text(&m.call("recipes", json!({})));
     let lines: Vec<&str> = list.lines().collect();
-    assert_eq!(lines.len(), 9, "{list}");
+    assert_eq!(lines.len(), 10, "{list}");
     assert_eq!(
         *lines.last().unwrap(),
         "- coaching: Where does my time go, and what could you help with?"
@@ -3912,7 +3913,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     );
     let prompts = m.result("prompts/list", json!({}));
     let prompts = prompts["prompts"].as_array().unwrap();
-    assert_eq!(prompts.len(), 8);
+    assert_eq!(prompts.len(), 9);
     let p = prompts.iter().find(|p| p["name"] == "coaching").unwrap();
     assert!(
         p.get("arguments")
@@ -4688,4 +4689,40 @@ fn delay_into_reverb_names_the_builtin_delay() {
         "{t}"
     );
     assert!(t.contains("or one from list_plugins"), "{t}");
+}
+
+/// Plugin-suite Task 13: the master limiter recipe is listed, is a
+/// prompt, and asks, because the master is the composer's.
+#[test]
+fn master_limiter_recipe_is_listed_and_asks() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let list = text(&m.call("recipes", json!({})));
+    assert!(
+        list.contains("- master_limiter: Keep the master from clipping"),
+        "{list}"
+    );
+    let t = text(&m.call("recipes", json!({"name": "master_limiter"})));
+    assert_eq!(
+        t,
+        "Keep the master from clipping:\n\
+         - Start a request with begin_request.\n\
+         - Put builtin:limiter on the master with mixer.add_insert and load its preset \
+         \"Master \u{2212}1 dBTP\" with mixer.load_preset in one change: the master is the \
+         composer's, so they say yes.\n\
+         - End the request with end_request, and tell the composer what was added and what changed."
+    );
+    let prompts = m.result("prompts/list", json!({}));
+    assert!(
+        prompts["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "master_limiter"),
+        "{prompts}"
+    );
+    let got = m.result("prompts/get", json!({"name": "master_limiter"}));
+    let p = got["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(p.contains("so they say yes"), "{p}");
 }

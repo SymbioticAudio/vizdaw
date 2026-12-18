@@ -23,7 +23,8 @@ const END: &str =
     "End the request with end_request, and tell the composer what was added and what changed.";
 const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
 
-/// Ruling 6's six recipes, in its order, then the stems import's
+/// Ruling 6's six recipes, in its order, with plugin-suite Task 13's
+/// `master_limiter` after `parallel_compression`, then the stems import's
 /// `stems_synths`, then plan 8f's `coaching`.
 pub const RECIPES: &[Recipe] = &[
     Recipe {
@@ -75,6 +76,15 @@ pub const RECIPES: &[Recipe] = &[
             "Make a bus \"Crush\", put a compressor on it set hard (fast attack, high ratio), and plan a send from the source track or bus at 0 dB, post-fader.",
             "Bring the bus's fader up from \u{2212}\u{221E} until it thickens the sound; start near \u{2212}10 dB.",
             NO_FITTING,
+            END,
+        ],
+    },
+    Recipe {
+        name: "master_limiter",
+        title: "Keep the master from clipping",
+        steps: &[
+            BEGIN,
+            "Put builtin:limiter on the master with mixer.add_insert and load its preset \"Master \u{2212}1 dBTP\" with mixer.load_preset in one change: the master is the composer's, so they say yes.",
             END,
         ],
     },
@@ -258,7 +268,7 @@ mod tests {
 
     #[test]
     fn every_recipe_begins_and_ends_a_request() {
-        assert_eq!(RECIPES.len(), 8);
+        assert_eq!(RECIPES.len(), 9);
         for r in RECIPES {
             // Coaching reads the time records and starts no request.
             if r.name == "coaching" {
