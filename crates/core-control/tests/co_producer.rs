@@ -4942,3 +4942,37 @@ fn the_gate_admits_manual_search() {
         ErrorCode::InvalidParams
     );
 }
+
+/// Plugin-suite Task 7: `builtin:<id>` is a plug-in reference (a
+/// built-in effect; the app refuses one as an instrument); `builtin:`
+/// alone is not, and the effect message lists the shape.
+#[test]
+fn plugin_ref_accepts_builtin_references() {
+    use core_control::registry::plugin_ref;
+    for instrument in [false, true] {
+        assert_eq!(plugin_ref("builtin:reverb", instrument), Ok(()));
+        assert!(plugin_ref("builtin:", instrument).is_err());
+    }
+    let why = plugin_ref("builtin:", false).unwrap_err();
+    assert!(why.contains("builtin:<id>"), "{why}");
+    let why = plugin_ref("reverb", false).unwrap_err();
+    assert!(why.contains("builtin:<id>"), "{why}");
+    // Through the gate: a planned insert of a built-in validates.
+    let mixer = |plugin: &str| json!([{"id": "mixer.add_insert", "params": {"strip": 2, "plugin": plugin}}]);
+    assert_eq!(preview(mixer("builtin:compressor")), Ok(()));
+    all_invalid(
+        "mixer.add_insert",
+        &[json!({"strip": 2, "plugin": "builtin:"})],
+    );
+    // The help of every command that takes an effect names the shape.
+    for (id, param) in [
+        ("mixer.add_insert", "plugin"),
+        ("mixer.set_eq", "plugin"),
+        ("mixer.replace_insert", "plugin"),
+        ("plugins.default_eq", "plugin"),
+    ] {
+        let c = registry::find(id).unwrap();
+        let p = c.params.iter().find(|p| p.name == param).unwrap();
+        assert!(p.help.contains("builtin:<id>"), "{id}: {}", p.help);
+    }
+}

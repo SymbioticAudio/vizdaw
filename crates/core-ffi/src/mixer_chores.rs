@@ -80,6 +80,9 @@ pub fn resolve_plugin(text: &str, want: PluginKind) -> Result<PluginRef, VizErro
             PluginKind::Instrument => "Built-in Synth is built in, not a plug-in.".into(),
         });
     }
+    if let Some(id) = text.strip_prefix("builtin:") {
+        return resolve_builtin(text, id, want);
+    }
     let named = if text == MULTI_Q {
         None
     } else if let Some(id) = text.strip_prefix("clap:") {
@@ -111,6 +114,21 @@ pub fn resolve_plugin(text: &str, want: PluginKind) -> Result<PluginRef, VizErro
             })
         }
     }
+}
+
+/// A built-in effect `builtin:<id>` (plugin-suite Task 7): never
+/// scanned, never off, effects only.
+fn resolve_builtin(text: &str, id: &str, want: PluginKind) -> Result<PluginRef, VizError> {
+    let Some(r) = core_host::builtin::builtin_ref(id) else {
+        return refuse(format!("No built-in effect is {}.", shown_name(text)));
+    };
+    if want == PluginKind::Instrument {
+        return refuse(format!(
+            "{} is an effect, not an instrument.",
+            shown_name(&r.name)
+        ));
+    }
+    Ok(r)
 }
 
 /// The catalog's preferred entry of `format`/`id` when usable as `want`.
@@ -172,7 +190,7 @@ pub fn plugin_ref_text(p: &PluginRef) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoProducerPluginRow {
     /// The reference text to pass back: `multi-q`, `built-in-synth`,
-    /// `clap:<id>` or `au:<id>`.
+    /// `builtin:<id>`, `clap:<id>`, `au:<id>` or `vst3:<id>`.
     pub plugin: String,
     /// Its name, safe to show.
     pub name: String,
@@ -193,6 +211,11 @@ pub struct CoProducerPluginRow {
     /// Co-Producer may use it: [`resolve_plugin`] gives it. The others are
     /// listed so Co-Producer can say why they are not offered.
     pub usable: bool,
+    /// A built-in effect's category (plugin-suite Task 7): `eq`,
+    /// `dynamics`, `reverb`, `delay`, `modulation`, `distortion` or
+    /// `utility`; empty for every other plug-in.
+    #[uniffi(default)]
+    pub category: String,
 }
 
 /// The status word and blocklist flag of a catalog status (gap slice
@@ -235,6 +258,24 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
     let wants = |k: PluginKindTag| kind.is_none_or(|w| w == k);
     let mut rows = Vec::new();
     if wants(PluginKindTag::Effect) {
+        // Plugin-suite Task 7: VizDAW's built-in effects first.
+        for r in core_host::catalog::builtin_rows() {
+            let p = &r.plugin;
+            rows.push(CoProducerPluginRow {
+                plugin: plugin_ref_text(p),
+                name: shown_name(&p.name),
+                maker: String::new(),
+                format: "built_in".into(),
+                kind: PluginKindTag::Effect,
+                version: shown_name(&p.version),
+                status: "ok".into(),
+                blocklisted: false,
+                usable: true,
+                category: core_host::builtin::category_word(&p.id)
+                    .unwrap_or_default()
+                    .into(),
+            });
+        }
         if let Some(mq) = bundled::multiq() {
             rows.push(CoProducerPluginRow {
                 plugin: MULTI_Q.into(),
@@ -246,6 +287,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                 status: "ok".into(),
                 blocklisted: false,
                 usable: true,
+                category: String::new(),
             });
         }
     }
@@ -260,6 +302,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
             status: "ok".into(),
             blocklisted: false,
             usable: true,
+            category: String::new(),
         });
     }
     let mut found: Vec<CoProducerPluginRow> = crate::catalog::with(|c| {
@@ -287,6 +330,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                     status: status.into(),
                     blocklisted,
                     usable: usable(c, e),
+                    category: String::new(),
                 })
             })
             .collect()

@@ -452,6 +452,23 @@ fn midi_region_edits_preview_what_they_apply(cx: &mut TestAppContext) {
     }
 }
 
+/// Plugin-suite Task 7: adding a built-in effect and loading a built-in's
+/// preset preview what they apply, beside the table's one case per id.
+#[gpui::test]
+fn builtin_edits_preview_what_they_apply(cx: &mut TestAppContext) {
+    let fx = parity(cx).fx;
+    let cases: Vec<(&'static str, Value)> = co_producer_fixture::builtin_cases(&fx)
+        .into_iter()
+        .map(|(id, plan)| (id, Value::Array(plan.iter().map(json_of).collect())))
+        .collect();
+    let ids: Vec<&str> = cases.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, ["mixer.add_insert", "mixer.load_preset"]);
+    for (id, plan) in cases {
+        let p = parity(cx);
+        same(cx, &p, id, plan);
+    }
+}
+
 /// The fade shapes of the region `event` on track `lane`.
 fn fade_shapes(p: &Parity, lane: u64, event: u64) -> (FadeShapeRow, FadeShapeRow) {
     let row = p

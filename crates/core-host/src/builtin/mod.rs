@@ -187,3 +187,19 @@ pub fn preset_names(id: &str) -> Vec<String> {
         d.presets.iter().map(|p| p.name.to_owned()).collect()
     })
 }
+
+/// The category word Co-Producer reads for built-in unit `id`
+/// (plugin-suite Task 7): `eq`, `dynamics`, `reverb`, `delay`,
+/// `modulation`, `distortion` or `utility`; `None` for an unknown unit.
+pub fn category_word(id: &str) -> Option<&'static str> {
+    use core_dsp::Category;
+    Some(match core_dsp::descriptor(id)?.category {
+        Category::Eq => "eq",
+        Category::Dynamics => "dynamics",
+        Category::Reverb => "reverb",
+        Category::Delay => "delay",
+        Category::Modulation => "modulation",
+        Category::Distortion => "distortion",
+        Category::Utility => "utility",
+    })
+}

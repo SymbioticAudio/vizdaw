@@ -5230,6 +5230,7 @@ impl DocSession for FakeSession {
                 plugin: "multi-q".into(),
                 running: true,
                 params: vec![],
+                presets: vec![],
             },
         )
     }

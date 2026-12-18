@@ -2456,7 +2456,7 @@ fn plugin_tools_are_listed() {
     let list = tool_named(&mut m, "list_plugins");
     assert_eq!(
         list["description"],
-        "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument. Changes nothing."
+        "List the plug-ins Co-Producer may use: VizDAW's built-in effects first (builtin:<id>, such as builtin:compressor, each with its category: eq, dynamics, reverb, delay, modulation, distortion or utility; they need no install and sound the same on every system), then the built-ins multi-q (the EQ) and built-in-synth, then the installed instruments and effects the composer has not turned off in the Plugin Manager. Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument (builtin:<id> is an effect only). Changes nothing."
     );
     assert_eq!(list["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2466,7 +2466,7 @@ fn plugin_tools_are_listed() {
     let params = tool_named(&mut m, "plugin_params");
     assert_eq!(
         params["description"],
-        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param. Slots are in show_mixer. Changes nothing."
+        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing."
     );
     assert_eq!(params["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2521,7 +2521,7 @@ fn plugin_tools_are_listed() {
         .to_string();
     assert!(
         change.contains(
-            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
+            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
         ),
         "{change}"
     );
@@ -4581,4 +4581,60 @@ fn notes_with_kinds_reach_the_app() {
         assert!(text(&r).contains("kinds"), "{}", text(&r));
     }
     assert_eq!(app.seen().len(), 1);
+}
+
+/// Plugin-suite Task 7: `list_plugins` names the built-in effects first,
+/// each with its category, and `plugin_params` shows a built-in's value
+/// text, value names, reported values and presets.
+#[test]
+fn list_plugins_tool_text_names_builtins() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let mut comp = plugin_row("builtin:compressor", "Compressor", "", "built_in", "effect");
+    comp["category"] = json!("dynamics");
+    let mut verb = plugin_row("builtin:reverb", "Reverb", "", "built_in", "effect");
+    verb["category"] = json!("reverb");
+    app.script(Answer::Ok(json!({"plugins": [
+        comp,
+        verb,
+        plugin_row("multi-q", "Multi-Q", "", "built_in", "effect"),
+        plugin_row("clap:vizdaw.test.gain", "Test Gain", "Acme", "clap", "effect"),
+    ], "truncated": false})));
+    let t = text(&m.call("list_plugins", json!({})));
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            PLUGINS_HEAD,
+            "- builtin:compressor: Compressor, built in, dynamics, effect",
+            "- builtin:reverb: Reverb, built in, reverb, effect",
+            "- multi-q: Multi-Q, built in, effect",
+            "- clap:vizdaw.test.gain: Test Gain by Acme, effect",
+        ]
+    );
+    app.script(Answer::Ok(json!({
+        "doc": "d1", "slot": 4, "plugin": "builtin:compressor", "running": true,
+        "params": [
+            {"id": 1, "name": "Threshold", "min": -60.0, "max": 0.0, "value": -18.0,
+             "stepped": false, "text": "-18.0 dB"},
+            {"id": 7, "name": "Detector", "min": 0.0, "max": 1.0, "value": 1.0,
+             "stepped": true, "text": "RMS", "choices": ["Peak", "RMS"]},
+            {"id": 9, "name": "Gain Reduction", "min": 0.0, "max": 40.0, "value": 3.5,
+             "stepped": false, "text": "3.5 dB", "read_only": true},
+        ],
+        "presets": ["Gentle Bus", "Vocal", "Drum Smash"],
+    })));
+    let t = text(&m.call("plugin_params", json!({"slot": 4})));
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Slot 4, builtin:compressor:",
+            "- 1: Threshold = \u{2212}18 [-18.0 dB] (\u{2212}60 to 0)",
+            "- 7: Detector = 1 [RMS] (0 to 1, 0 Peak, 1 RMS)",
+            "- 9: Gain Reduction = 3.5 [3.5 dB] (0 to 40, read only)",
+            "Presets (mixer.load_preset): Gentle Bus, Vocal, Drum Smash",
+        ]
+    );
 }

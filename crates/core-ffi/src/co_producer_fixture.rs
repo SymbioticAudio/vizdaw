@@ -1365,3 +1365,21 @@ pub fn midi_region_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         one("region.loop", vec![region(), text("loop", "until_next")]),
     ]
 }
+
+/// The built-in effect edits (plugin-suite Task 7), beside [`cases`]'
+/// one case per id: a built-in Reverb added to Co-Producer's bus, and a
+/// preset loaded on the fixture's built-in Compressor. The GPUI parity
+/// harness runs them as it runs [`cases`].
+pub fn builtin_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
+    let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
+    vec![
+        one(
+            "mixer.add_insert",
+            vec![int("strip", fx.own_bus), text("plugin", "builtin:reverb")],
+        ),
+        one(
+            "mixer.load_preset",
+            vec![int("slot", fx.own_builtin), text("preset", "Gentle Bus")],
+        ),
+    ]
+}
