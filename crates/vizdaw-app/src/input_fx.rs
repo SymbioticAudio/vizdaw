@@ -8,15 +8,17 @@
 
 pub mod settings;
 
-use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow};
+use vizdaw_ffi::edit::{EditCommand, FxActsOnRow, LaneEdit};
+use vizdaw_ffi::input_fx::{
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
+};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::document::DocumentModel;
 use crate::mixer::MixerPlacement;
 
-/// The five input effects, in the Add menu's order.
+/// The six input effects, in the Add menu's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFxName {
     Arpeggiator,
@@ -24,15 +26,17 @@ pub enum InputFxName {
     Velocity,
     Chord,
     InputQuantize,
+    Euclidean,
 }
 
 impl InputFxName {
-    pub const ALL: [InputFxName; 5] = [
+    pub const ALL: [InputFxName; 6] = [
         InputFxName::Arpeggiator,
         InputFxName::Transpose,
         InputFxName::Velocity,
         InputFxName::Chord,
         InputFxName::InputQuantize,
+        InputFxName::Euclidean,
     ];
 }
 
@@ -50,6 +54,12 @@ pub const ONE_QUANTIZE: &str = "A chain holds one Input Quantize.";
 /// ones (Ruling 16).
 pub fn shows_section(l: &LaneRow) -> bool {
     l.kind != TrackKindRow::Audio
+}
+
+/// The section heading's text: "MIDI FX" in both modes. The view draws
+/// the transport Play icon after it while the chain acts on playback.
+pub fn heading_title(_acts_on: FxActsOnRow) -> &'static str {
+    "MIDI FX"
 }
 
 /// [`shows_section`], and the chain has an effect that is not bypassed.
@@ -84,6 +94,19 @@ pub fn default_kind(n: InputFxName) -> InputFxKindRow {
             grid: 3840,
             strength: 100,
         },
+        InputFxName::Euclidean => InputFxKindRow::Euclidean {
+            steps: 8,
+            hits: 3,
+            rotation: 0,
+            division: 16,
+            feel: FeelRow::Straight,
+            gate: 50,
+            velocity: None,
+            source: EuclidSourceRow::Held {
+                order: EuclidOrderRow::AllAtOnce,
+                latch: false,
+            },
+        },
     }
 }
 
@@ -95,6 +118,7 @@ pub fn title(k: &InputFxKindRow) -> &'static str {
         InputFxKindRow::Velocity { .. } => "Velocity",
         InputFxKindRow::Chord { .. } => "Chord",
         InputFxKindRow::InputQuantize { .. } => "Input Quantize",
+        InputFxKindRow::Euclidean { .. } => "Euclidean",
     }
 }
 
@@ -150,6 +174,14 @@ fn grid_title(ticks: i64) -> String {
         .map_or_else(|| format!("{ticks} ticks"), |(n, _)| n)
 }
 
+fn feel_suffix(f: FeelRow) -> &'static str {
+    match f {
+        FeelRow::Straight => "",
+        FeelRow::Dotted => ".",
+        FeelRow::Triplet => "T",
+    }
+}
+
 /// A row's settings in one line.
 pub fn summary(k: &InputFxKindRow) -> String {
     match k {
@@ -161,11 +193,7 @@ pub fn summary(k: &InputFxKindRow) -> String {
             gate,
             ..
         } => {
-            let suffix = match feel {
-                FeelRow::Straight => "",
-                FeelRow::Dotted => ".",
-                FeelRow::Triplet => "T",
-            };
+            let suffix = feel_suffix(*feel);
             format!(
                 "{} 1/{division}{suffix} \u{B7} {octaves} oct \u{B7} {gate}%",
                 mode_title(*mode)
@@ -196,6 +224,24 @@ pub fn summary(k: &InputFxKindRow) -> String {
             .join(" "),
         InputFxKindRow::InputQuantize { grid, strength } => {
             format!("{} \u{B7} {strength}%", grid_title(*grid))
+        }
+        InputFxKindRow::Euclidean {
+            steps,
+            hits,
+            rotation,
+            division,
+            feel,
+            ..
+        } => {
+            let shift = if *rotation > 0 {
+                format!("+{rotation}")
+            } else {
+                String::new()
+            };
+            format!(
+                "E({hits},{steps}){shift} 1/{division}{}",
+                feel_suffix(*feel)
+            )
         }
     }
 }
@@ -381,6 +427,33 @@ impl DocumentModel {
         self.input_fx.sending = true;
         let sent = self.edit(EditCommand::Lane {
             edit: LaneEdit::SetInputFx { seq, lane, chain },
+        });
+        self.input_fx.sending = false;
+        sent
+    }
+
+    /// What `lane`'s chain acts on; live input for a lane not shown.
+    pub fn midi_fx_acts_on(&self, lane: u64) -> FxActsOnRow {
+        self.lanes()
+            .iter()
+            .find(|l| l.id == lane)
+            .map_or(FxActsOnRow::Input, |l| l.fx_acts_on)
+    }
+
+    /// Sets what `lane`'s chain acts on: one edit ("Set MIDI Effects
+    /// Mode"); none, and false, when it is already so or the lane is not
+    /// shown.
+    pub fn midi_fx_set_acts_on(&mut self, lane: u64, acts_on: FxActsOnRow) -> bool {
+        let Some(seq) = self.selected_seq() else {
+            return false;
+        };
+        if !self.lanes().iter().any(|l| l.id == lane) || self.midi_fx_acts_on(lane) == acts_on {
+            return false;
+        }
+        self.midi_fx_focus(lane);
+        self.input_fx.sending = true;
+        let sent = self.edit(EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn { seq, lane, acts_on },
         });
         self.input_fx.sending = false;
         sent

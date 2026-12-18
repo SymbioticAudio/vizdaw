@@ -37,6 +37,7 @@ pub mod notes;
 pub mod offline;
 pub mod pool;
 pub mod ports;
+pub mod print;
 pub mod record;
 pub mod render;
 pub mod rt_check;

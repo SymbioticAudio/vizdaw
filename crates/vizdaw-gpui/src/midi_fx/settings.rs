@@ -24,9 +24,12 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::input_fx::settings::{DIVISIONS, FEELS, FxSlider, added_interval, next_interval};
+use vizdaw_app::input_fx::settings::{
+    DIVISIONS, EUCLID_ORDERS, FEELS, FxSlider, added_interval, euclid_dots, euclid_hits,
+    euclid_own, euclid_rotation, euclid_steps, next_interval, pitch_title,
+};
 use vizdaw_app::input_fx::{SettingsSlot, mode_title, quantize_grids};
-use vizdaw_ffi::input_fx::{ArpModeRow, InputFxKindRow};
+use vizdaw_ffi::input_fx::{ArpModeRow, EuclidSourceRow, InputFxKindRow};
 
 use super::focus;
 use crate::controls::stepper::{Range, stepper_buttons};
@@ -64,6 +67,8 @@ pub(crate) enum FxPicker {
     Feel,
     Velocity,
     Grid,
+    Plays,
+    Order,
 }
 
 /// A slider held: the track and slot it was pressed on, which slider and
@@ -538,6 +543,7 @@ pub(crate) fn controls(
                 e.slider(FxSlider::Strength, i64::from(*strength), scope),
             ]
         }
+        InputFxKindRow::Euclidean { .. } => euclidean(&e, kind, scope, window),
     };
     column.children(children).into_any_element()
 }
@@ -676,6 +682,233 @@ fn arpeggiator(
         velocity_row.into_any_element(),
         e.checkbox("midi-fx-latch", "Latch", latch, latched, scope),
     ]
+}
+
+/// A fixed-velocity choice: As Played, or Fixed (the kept value, else 100).
+fn fixed_choices(
+    kind: &InputFxKindRow,
+    current: Option<u8>,
+    set: fn(&mut InputFxKindRow, Option<u8>),
+) -> Vec<(String, InputFxKindRow)> {
+    [
+        ("As Played", None),
+        ("Fixed", Some(current.unwrap_or(FIXED_START))),
+    ]
+    .into_iter()
+    .map(|(title, v)| {
+        let mut k = kind.clone();
+        set(&mut k, v);
+        (title.to_owned(), k)
+    })
+    .collect()
+}
+
+fn euclidean(
+    e: &Editor,
+    kind: &InputFxKindRow,
+    scope: &mut RegistryScope,
+    window: &Window,
+) -> Vec<AnyElement> {
+    let InputFxKindRow::Euclidean {
+        steps,
+        hits,
+        rotation,
+        gate,
+        velocity,
+        source,
+        ..
+    } = kind.clone()
+    else {
+        return vec![];
+    };
+    let range = |min, max| Range { min, max, step: 1 };
+    let mut step = |name: &str,
+                    value: u8,
+                    max: i64,
+                    make: fn(&InputFxKindRow, i64) -> Option<InputFxKindRow>|
+     -> AnyElement {
+        let base = e.base.clone();
+        e.stepper(
+            name,
+            &format!("{name} {value}"),
+            range(if name == "Steps" { 1 } else { 0 }, max),
+            i64::from(value),
+            scope,
+            move |v| make(&base, v),
+        )
+    };
+    let steppers = [
+        step("Steps", steps, 32, euclid_steps),
+        step("Hits", hits, i64::from(steps), euclid_hits),
+        step(
+            "Rotate",
+            rotation,
+            i64::from(steps.saturating_sub(1)),
+            euclid_rotation,
+        ),
+    ];
+    let rates = DIVISIONS
+        .iter()
+        .map(|&n| {
+            let k = e.changed(|k| {
+                if let InputFxKindRow::Euclidean { division, .. } = k {
+                    *division = n;
+                }
+            });
+            (format!("1/{n}"), k)
+        })
+        .collect();
+    let feels = FEELS
+        .iter()
+        .map(|&(f, title)| {
+            let k = e.changed(|k| {
+                if let InputFxKindRow::Euclidean { feel, .. } = k {
+                    *feel = f;
+                }
+            });
+            (title.to_owned(), k)
+        })
+        .collect();
+    let rate_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .child(labelled("Rate", e.menu(FxPicker::Rate, "Rate", rates, scope, window)).flex_1())
+        .child(e.menu(FxPicker::Feel, "Feel", feels, scope, window));
+    let velocities = fixed_choices(kind, velocity, |k, v| {
+        if let InputFxKindRow::Euclidean { velocity, .. } = k {
+            *velocity = v;
+        }
+    });
+    let mut velocity_row = div().flex().flex_row().items_center().gap(px(GAP)).child(
+        labelled(
+            "Velocity",
+            e.menu(FxPicker::Velocity, "Velocity", velocities, scope, window),
+        )
+        .flex_1(),
+    );
+    if let Some(v) = velocity {
+        let base = e.base.clone();
+        velocity_row = velocity_row.child(e.stepper(
+            "Fixed velocity",
+            &v.to_string(),
+            range(1, 127),
+            i64::from(v),
+            scope,
+            move |n| {
+                let n = u8::try_from(n).ok()?;
+                let mut k = base.clone();
+                if let InputFxKindRow::Euclidean { velocity, .. } = &mut k {
+                    *velocity = Some(n);
+                }
+                Some(k)
+            },
+        ));
+    }
+    let own = matches!(source, EuclidSourceRow::Own { .. });
+    // The choice the effect is already on keeps its other settings.
+    let plays = [("Held notes", false), ("On its own", true)]
+        .into_iter()
+        .filter_map(|(title, to_own)| {
+            let k = if to_own == own {
+                Some(kind.clone())
+            } else {
+                euclid_own(kind, to_own)
+            };
+            k.map(|k| (title.to_owned(), k))
+        })
+        .collect();
+    let mut out: Vec<AnyElement> = steppers.into();
+    out.push(rate_row.into_any_element());
+    out.push(e.slider(FxSlider::Gate, i64::from(gate), scope));
+    out.push(velocity_row.into_any_element());
+    out.push(
+        labelled(
+            "Plays",
+            e.menu(FxPicker::Plays, "Plays", plays, scope, window),
+        )
+        .into_any_element(),
+    );
+    match source {
+        EuclidSourceRow::Held { latch, .. } => {
+            let orders = EUCLID_ORDERS
+                .iter()
+                .map(|&(o, title)| {
+                    let k = e.changed(|k| {
+                        if let InputFxKindRow::Euclidean {
+                            source: EuclidSourceRow::Held { order, .. },
+                            ..
+                        } = k
+                        {
+                            *order = o;
+                        }
+                    });
+                    (title.to_owned(), k)
+                })
+                .collect();
+            let latched = e.changed(|k| {
+                if let InputFxKindRow::Euclidean {
+                    source: EuclidSourceRow::Held { latch, .. },
+                    ..
+                } = k
+                {
+                    *latch = !*latch;
+                }
+            });
+            out.push(
+                labelled(
+                    "Order",
+                    e.menu(FxPicker::Order, "Order", orders, scope, window),
+                )
+                .into_any_element(),
+            );
+            out.push(e.checkbox("midi-fx-latch", "Latch", latch, latched, scope));
+        }
+        EuclidSourceRow::Own { pitch } => {
+            let base = e.base.clone();
+            out.push(e.stepper(
+                "Pitch",
+                &pitch_title(pitch),
+                range(0, 127),
+                i64::from(pitch),
+                scope,
+                move |n| {
+                    let pitch = u8::try_from(n).ok()?;
+                    let mut k = base.clone();
+                    if let InputFxKindRow::Euclidean { source, .. } = &mut k {
+                        *source = EuclidSourceRow::Own { pitch };
+                    }
+                    Some(k)
+                },
+            ));
+        }
+    }
+    out.push(pattern_row(kind, scope));
+    out
+}
+
+/// The pattern as `steps` dots, filled for hits; its text ("Pattern
+/// x..x..x.") is in the tree.
+fn pattern_row(kind: &InputFxKindRow, scope: &mut RegistryScope) -> AnyElement {
+    const DOT: f32 = 8.;
+    let t = tokens();
+    let dots = euclid_dots(kind);
+    let text: String = dots.iter().map(|&h| if h { 'x' } else { '.' }).collect();
+    let mut row = div().relative().flex().flex_row().flex_wrap().gap(px(3.));
+    for hit in dots {
+        let mut dot = div()
+            .size(px(DOT))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if hit { t.accent } else { t.text_secondary }));
+        if hit {
+            dot = dot.bg(rgb(t.accent));
+        }
+        row = row.child(dot);
+    }
+    row.child(scope.control("text", &format!("Pattern {text}"), true))
+        .into_any_element()
 }
 
 fn velocity(e: &Editor, kind: &InputFxKindRow, scope: &mut RegistryScope) -> Vec<AnyElement> {

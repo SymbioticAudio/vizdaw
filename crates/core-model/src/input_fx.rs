@@ -29,7 +29,7 @@ pub struct InputFx {
     pub bypass: bool,
 }
 
-/// The five built-in effects.
+/// The six built-in effects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputFxKind {
@@ -54,6 +54,8 @@ pub enum InputFxKind {
         /// Percent, 0–100.
         strength: u8,
     },
+    /// Euclidean rhythm: a Bjorklund pattern of hits over a step grid.
+    Euclidean(Euclid),
 }
 
 /// The arpeggiator's settings.
@@ -74,6 +76,60 @@ pub struct Arp {
     /// Keep the held set after the keys are released.
     #[serde(default, skip_serializing_if = "is_false")]
     pub latch: bool,
+}
+
+/// The Euclidean effect's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Euclid {
+    /// Steps in the pattern, 1–32.
+    pub steps: u8,
+    /// Hits spread over the steps, 0–`steps`.
+    pub hits: u8,
+    /// The pattern is shifted right this many steps, 0–`steps` − 1.
+    pub rotation: u8,
+    /// Step length.
+    pub rate: NoteValue,
+    /// Gate in percent of a step, 5–200.
+    pub gate: u16,
+    /// None: As Played; Some: Fixed 1–127.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<u8>,
+    /// Where the notes come from.
+    pub source: EuclidSource,
+}
+
+/// Where the Euclidean effect gets its notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum EuclidSource {
+    /// The notes held (or sent) on the lane.
+    Held {
+        /// How the held notes are played at a hit.
+        order: EuclidOrder,
+        /// Keep the held set after the keys are released.
+        #[serde(default, skip_serializing_if = "is_false")]
+        latch: bool,
+    },
+    /// One note of its own, free of any input.
+    Own {
+        /// The pitch, 0–127.
+        pitch: u8,
+    },
+}
+
+/// How held notes are played at each hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EuclidOrder {
+    /// All held notes at each hit.
+    AllAtOnce,
+    /// One per hit, lowest first.
+    Up,
+    /// One per hit, highest first.
+    Down,
+    /// One per hit, in press order.
+    AsPlayed,
 }
 
 /// The arpeggiator's playing orders.
@@ -150,6 +206,29 @@ impl Default for Arp {
     }
 }
 
+impl Default for Euclid {
+    fn default() -> Self {
+        Euclid {
+            steps: 8,
+            hits: 3,
+            rotation: 0,
+            rate: NoteValue::SIXTEENTH,
+            gate: 50,
+            velocity: None,
+            source: EuclidSource::default(),
+        }
+    }
+}
+
+impl Default for EuclidSource {
+    fn default() -> Self {
+        EuclidSource::Held {
+            order: EuclidOrder::AllAtOnce,
+            latch: false,
+        }
+    }
+}
+
 impl Default for VelocityFx {
     fn default() -> Self {
         VelocityFx {
@@ -199,7 +278,8 @@ impl InputFx {
 }
 
 impl InputFxKind {
-    /// "Arpeggiator", "Transpose", "Velocity", "Chord", "Input Quantize".
+    /// "Arpeggiator", "Transpose", "Velocity", "Chord", "Input Quantize",
+    /// "Euclidean".
     pub fn name(&self) -> &'static str {
         match self {
             InputFxKind::Arpeggiator(_) => "Arpeggiator",
@@ -207,6 +287,7 @@ impl InputFxKind {
             InputFxKind::Velocity(_) => "Velocity",
             InputFxKind::Chord { .. } => "Chord",
             InputFxKind::InputQuantize { .. } => "Input Quantize",
+            InputFxKind::Euclidean(_) => "Euclidean",
         }
     }
 
@@ -278,6 +359,33 @@ impl InputFxKind {
                     return Err(ModelError::range("input_quantize.strength", strength));
                 }
             }
+            InputFxKind::Euclidean(e) => {
+                if !(1..=32).contains(&e.steps) {
+                    return Err(ModelError::range("euclidean.steps", e.steps));
+                }
+                if e.hits > e.steps {
+                    return Err(ModelError::range("euclidean.hits", e.hits));
+                }
+                if e.rotation >= e.steps {
+                    return Err(ModelError::range("euclidean.rotation", e.rotation));
+                }
+                if !matches!(e.rate.division, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+                    return Err(ModelError::range("euclidean.rate", e.rate.division));
+                }
+                if !(5..=200).contains(&e.gate) {
+                    return Err(ModelError::range("euclidean.gate", e.gate));
+                }
+                if let Some(v) = e.velocity
+                    && !(1..=127).contains(&v)
+                {
+                    return Err(ModelError::range("euclidean.velocity", v));
+                }
+                if let EuclidSource::Own { pitch } = e.source
+                    && pitch > 127
+                {
+                    return Err(ModelError::range("euclidean.pitch", pitch));
+                }
+            }
         }
         Ok(())
     }
@@ -317,4 +425,66 @@ pub fn check_chain<'a>(chain: impl IntoIterator<Item = &'a InputFx>) -> Result<(
         return Err(ModelError::invalid("a chain holds one Input Quantize"));
     }
     Ok(())
+}
+
+/// The Bjorklund pattern of `hits` over `steps` (clamped to 32), shifted
+/// right by `rotation`: bit `i` set means step `i` hits. The pattern starts
+/// with a hit at step 0 when there are any; E(3,8) is `x..x..x.`. Does not
+/// allocate.
+pub fn euclid_pattern(steps: u8, hits: u8, rotation: u8) -> u32 {
+    let steps = u32::from(steps.min(32));
+    let hits = u32::from(hits).min(steps);
+    if steps == 0 || hits == 0 {
+        return 0;
+    }
+    let full = if steps == 32 {
+        u32::MAX
+    } else {
+        (1u32 << steps) - 1
+    };
+    if hits == steps {
+        return full;
+    }
+    // Bjorklund by pairing: `ca` copies of `a` and `cb` copies of `b`; while
+    // both groups have more than one copy, join one `b` onto each `a` (as
+    // many times as the smaller group allows) and keep the leftovers.
+    let (mut a, mut a_len, mut ca) = (1u64, 1u32, hits);
+    let (mut b, mut b_len, mut cb) = (0u64, 1u32, steps - hits);
+    while ca.min(cb) > 1 {
+        let m = ca.min(cb);
+        let joined = a | (b << a_len);
+        let joined_len = a_len + b_len;
+        if ca > cb {
+            // The leftover `a`s become the new second group.
+            b = a;
+            b_len = a_len;
+            cb = ca - m;
+        } else {
+            cb -= m;
+        }
+        a = joined;
+        a_len = joined_len;
+        ca = m;
+    }
+    // `ca` of `a`, then `cb` of `b`, then start at the first hit.
+    let mut bits = 0u64;
+    let mut at = 0u32;
+    for _ in 0..ca {
+        bits |= a << at;
+        at += a_len;
+    }
+    for _ in 0..cb {
+        bits |= b << at;
+        at += b_len;
+    }
+    let bits = bits as u32;
+    let first = bits.trailing_zeros();
+    let rot = u32::from(rotation) % steps;
+    let mut out = 0u32;
+    for i in 0..steps {
+        if bits & (1 << ((i + first) % steps)) != 0 {
+            out |= 1 << ((i + rot) % steps);
+        }
+    }
+    out
 }

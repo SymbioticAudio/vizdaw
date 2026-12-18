@@ -1314,7 +1314,9 @@ fn facts_of(f: WaitFactsRow) -> Facts {
 /// The request for the app, or None for a command the server answers.
 pub fn request_of(c: Command, screenshot: impl FnOnce() -> PathBuf) -> Option<ControlRequest> {
     Some(match c {
-        Command::CommandsList | Command::Ping => return None,
+        // `manual.search` is the GPUI app's: `next_call` answers it
+        // `unavailable` here.
+        Command::CommandsList | Command::Ping | Command::ManualSearch { .. } => return None,
         // Only the Co-Producer socket queues these (plan 8a Ruling 11).
         Command::CoProducerBegin {
             name,
@@ -2067,6 +2069,10 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "input": l.input.as_ref().map(lane_input_json),
                 "monitor": monitor_name(l.monitor),
                 "input_fx": crate::input_fx::input_fx_json(&l.input_fx),
+                "fx_acts_on": match l.fx_acts_on {
+                    crate::edit::FxActsOnRow::Input => "input",
+                    crate::edit::FxActsOnRow::Playback => "playback",
+                },
                 "mpe": crate::mpe::mpe_json(l.mpe),
                 "kind": match l.kind {
                     crate::tracks::TrackKindRow::Audio => "audio",
@@ -2404,6 +2410,16 @@ impl ControlServer {
                     conn: call.conn,
                     audit_token: t.to_vec(),
                 });
+                if matches!(call.command, Command::ManualSearch { .. }) {
+                    server.reply(
+                        token,
+                        Err(ControlError::new(
+                            ErrorCode::Unavailable,
+                            "manual.search is answered by the VizDAW app, not this host.",
+                        )),
+                    );
+                    continue;
+                }
                 if let Some(request) = request_of(call.command, || server.screenshot_path()) {
                     return Ok(Some(ControlCall {
                         token,

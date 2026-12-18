@@ -135,8 +135,8 @@ pub use drum::{
     DrumViewRow, QuantizeChoiceRow,
 };
 pub use edit::{
-    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, GeneratorRow, LaneEdit, LaneInputRow,
-    LaneRef, MonitorModeRow, QuantizeRow, ReferenceEdit, SequenceEdit, ViewFilterRow,
+    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, FxActsOnRow, GeneratorRow, LaneEdit,
+    LaneInputRow, LaneRef, MonitorModeRow, QuantizeRow, ReferenceEdit, SequenceEdit, ViewFilterRow,
 };
 pub use editor::{EditorResize, EditorSize};
 pub use error::VizError;
@@ -150,7 +150,10 @@ pub use for_daw::{ForDawCheckRow, ForDawRequestRow};
 pub use format::{BitDepthRow, ProjectFormatRow, ProjectInfoRow, format_label, project_rates};
 pub use guard::ffi_guard;
 pub use input::{NoteInRow, NoteInput};
-pub use input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow, input_fx_from_json};
+pub use input_fx::{
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
+    input_fx_from_json,
+};
 pub use interchange::{
     ChannelMapRow, ChannelUseRow, ClipExportRequestRow, ClipNamesRow, MidiFileInfoRow,
     MidiFileKindRow, MidiImportRequestRow, ReportItemRow, ReportKindRow, ReportRow,

@@ -492,6 +492,15 @@ pub enum LaneEdit {
         /// The mode.
         monitor: MonitorModeRow,
     },
+    /// Set whether the lane's MIDI effects act on input or on playback.
+    SetFxActsOn {
+        /// Sequence.
+        seq: u64,
+        /// Lane.
+        lane: u64,
+        /// What the chain acts on.
+        acts_on: FxActsOnRow,
+    },
     /// Set the lane's MIDI input effect chain (plan 5g-1).
     SetInputFx {
         /// Sequence.
@@ -712,6 +721,33 @@ impl From<core_model::lane::MonitorMode> for MonitorModeRow {
             MonitorMode::Auto => MonitorModeRow::Auto,
             MonitorMode::Input => MonitorModeRow::Input,
             MonitorMode::Off => MonitorModeRow::Off,
+        }
+    }
+}
+
+/// What a lane's MIDI effects act on (mirrors `core_model::lane::FxActsOn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FxActsOnRow {
+    /// Live input.
+    Input,
+    /// The notes the lane plays back.
+    Playback,
+}
+
+impl From<FxActsOnRow> for core_model::lane::FxActsOn {
+    fn from(m: FxActsOnRow) -> Self {
+        match m {
+            FxActsOnRow::Input => core_model::lane::FxActsOn::Input,
+            FxActsOnRow::Playback => core_model::lane::FxActsOn::Playback,
+        }
+    }
+}
+
+impl From<core_model::lane::FxActsOn> for FxActsOnRow {
+    fn from(m: core_model::lane::FxActsOn) -> Self {
+        match m {
+            core_model::lane::FxActsOn::Input => FxActsOnRow::Input,
+            core_model::lane::FxActsOn::Playback => FxActsOnRow::Playback,
         }
     }
 }
@@ -1247,6 +1283,11 @@ fn lane_cmd(e: &LaneEdit) -> LaneCmd {
             seq: SeqId(*seq),
             lane: LaneId(*lane),
             mpe: mpe.map(Into::into),
+        },
+        LaneEdit::SetFxActsOn { seq, lane, acts_on } => LaneCmd::SetFxActsOn {
+            seq: SeqId(*seq),
+            lane: LaneId(*lane),
+            acts_on: (*acts_on).into(),
         },
         LaneEdit::SetMonitor { seq, lane, monitor } => LaneCmd::SetMonitor {
             seq: SeqId(*seq),

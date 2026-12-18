@@ -31,6 +31,7 @@ const fn spec(
         dialogs: &[],
         yields: false,
         class: Class::Refused,
+        help: "",
     }
 }
 
@@ -470,4 +471,39 @@ fn a_keys_file_key_wins_over_the_track_defaults() {
             assert!(!held.contains(&ch), "{} holds a track key", s.id);
         }
     }
+}
+
+#[test]
+fn help_search_key_is_free() {
+    let chord = c("⇧⌘/");
+    assert_eq!(
+        Keymap::default().holder(chord, KeyContext::Global),
+        Some("help.search")
+    );
+    let holders: Vec<_> = COMMANDS
+        .iter()
+        .filter(|s| default_chords(s).contains(&chord))
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(holders, ["help.search"]);
+    assert!(
+        !core_control::bindings::RESERVED
+            .iter()
+            .any(|(k, m, _)| *k == "/" && *m == SHIFT | COMMAND)
+    );
+}
+
+#[test]
+fn a_users_shift_cmd_slash_wins_over_help_search() {
+    let (k, skipped) = Keymap::from_json(
+        COMMANDS,
+        r#"{"vizdaw_keys":1,"bindings":{"transport.play_stop":["⇧⌘/"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        k.holder(c("⇧⌘/"), KeyContext::Global),
+        Some("transport.play_stop")
+    );
+    assert!(k.chords("help.search").is_empty());
+    assert!(skipped.is_empty(), "{skipped:?}");
 }

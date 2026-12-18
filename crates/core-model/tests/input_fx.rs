@@ -9,9 +9,10 @@ use core_model::file::{VERSION, from_json, migrate_v4_to_v5, to_json};
 use core_model::history::History;
 use core_model::ids::{LaneId, SeqId};
 use core_model::input_fx::{
-    Arp, ArpMode, Feel, InputFx, InputFxKind, MAX_INPUT_FX, NoteValue, VelocityFx, check_chain,
-    input_quantize_grids,
+    Arp, ArpMode, Euclid, EuclidOrder, EuclidSource, Feel, InputFx, InputFxKind, MAX_INPUT_FX,
+    NoteValue, VelocityFx, check_chain, euclid_pattern, input_quantize_grids,
 };
+use core_model::lane::FxActsOn;
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
 use serde_json::{Value, json};
@@ -259,7 +260,7 @@ fn files_write_a_chain_only_when_set_and_read_it_back() {
         ])
     );
     assert_eq!(from_json(&text).unwrap(), d2);
-    assert_eq!(VERSION, 14);
+    assert_eq!(VERSION, 15);
 }
 
 /// Ruling 18: a version-4 project opens with empty chains; the step is the
@@ -331,4 +332,126 @@ fn a_damaged_chain_in_a_file_is_refused() {
     }
     v["document"]["sequences"][0]["lanes"][0]["input_fx"] = json!([{"kind": {"flanger": {}}}]);
     assert!(from_json(&serde_json::to_string(&v).unwrap()).is_err());
+}
+
+fn bits(p: u32) -> Vec<u32> {
+    (0..32).filter(|i| p & (1 << i) != 0).collect()
+}
+
+#[test]
+fn euclid_patterns_are_bjorklund() {
+    assert_eq!(bits(euclid_pattern(8, 3, 0)), vec![0, 3, 6]);
+    assert_eq!(bits(euclid_pattern(8, 5, 0)), vec![0, 2, 3, 5, 6]);
+    assert_eq!(bits(euclid_pattern(16, 4, 0)), vec![0, 4, 8, 12]);
+    assert_eq!(euclid_pattern(8, 0, 0), 0);
+    assert_eq!(euclid_pattern(8, 8, 0), 0xFF);
+    assert_eq!(bits(euclid_pattern(8, 3, 1)), vec![1, 4, 7]);
+    assert_eq!(euclid_pattern(1, 1, 0), 1);
+    assert_eq!(euclid_pattern(32, 32, 0), u32::MAX);
+}
+
+fn euclid_err(f: impl FnOnce(&mut Euclid)) -> String {
+    let mut e = Euclid::default();
+    f(&mut e);
+    InputFxKind::Euclidean(e).check().unwrap_err().to_string()
+}
+
+#[test]
+fn euclid_ranges_are_checked() {
+    assert!(InputFxKind::Euclidean(Euclid::default()).check().is_ok());
+    assert_eq!(
+        InputFxKind::Euclidean(Euclid::default()).name(),
+        "Euclidean"
+    );
+    assert!(euclid_err(|e| e.steps = 0).contains("euclidean.steps"));
+    assert!(euclid_err(|e| e.steps = 33).contains("euclidean.steps"));
+    assert!(euclid_err(|e| e.hits = 9).contains("euclidean.hits"));
+    assert!(euclid_err(|e| e.rotation = 8).contains("euclidean.rotation"));
+    assert!(euclid_err(|e| e.gate = 4).contains("euclidean.gate"));
+    assert!(euclid_err(|e| e.gate = 201).contains("euclidean.gate"));
+    assert!(euclid_err(|e| e.velocity = Some(0)).contains("euclidean.velocity"));
+    assert!(euclid_err(|e| e.velocity = Some(128)).contains("euclidean.velocity"));
+    assert!(
+        euclid_err(|e| e.source = EuclidSource::Own { pitch: 128 }).contains("euclidean.pitch")
+    );
+    let ok = Euclid {
+        source: EuclidSource::Held {
+            order: EuclidOrder::AsPlayed,
+            latch: true,
+        },
+        ..Euclid::default()
+    };
+    assert!(InputFxKind::Euclidean(ok).check().is_ok());
+}
+
+#[test]
+fn a_lane_writes_acts_on_only_when_playback_and_reads_it_back() {
+    let d = doc();
+    assert!(lane_json(&to_json(&d).unwrap()).get("acts_on").is_none());
+    let cmd = Command::Lane(LaneCmd::SetFxActsOn {
+        seq: SeqId(0),
+        lane: LaneId(0),
+        acts_on: FxActsOn::Playback,
+    });
+    let d2 = apply(&d, &cmd).unwrap().doc;
+    let text = to_json(&d2).unwrap();
+    assert_eq!(lane_json(&text)["acts_on"], json!("playback"));
+    assert!(text.contains("\"version\": 15"));
+    let back = from_json(&text).unwrap();
+    assert_eq!(back, d2);
+    assert_eq!(
+        back.lane(SeqId(0), LaneId(0)).unwrap().acts_on,
+        FxActsOn::Playback
+    );
+}
+
+#[test]
+fn a_version_14_project_opens_with_input_chains() {
+    let d = apply(&doc(), &set(vec![transpose(7)])).unwrap().doc;
+    let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
+    v["version"] = json!(14);
+    let back = from_json(&serde_json::to_string(&v).unwrap()).unwrap();
+    let lane = back.lane(SeqId(0), LaneId(0)).unwrap();
+    assert_eq!(lane.acts_on, FxActsOn::Input);
+    assert_eq!(lane.input_fx.len(), 1);
+    assert_eq!(back, d);
+}
+
+#[test]
+fn a_euclidean_entry_round_trips_through_a_file() {
+    let e = Euclid {
+        velocity: Some(100),
+        source: EuclidSource::Own { pitch: 36 },
+        ..Euclid::default()
+    };
+    let d = apply(&doc(), &set(vec![fx(InputFxKind::Euclidean(e))]))
+        .unwrap()
+        .doc;
+    let text = to_json(&d).unwrap();
+    assert_eq!(from_json(&text).unwrap(), d);
+}
+
+#[test]
+fn set_fx_acts_on_undoes() {
+    let mut h = History::new(doc());
+    let f = ViewFilter::default();
+    h.execute(
+        &Command::Lane(LaneCmd::SetFxActsOn {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            acts_on: FxActsOn::Playback,
+        }),
+        &f,
+    )
+    .unwrap();
+    assert_eq!(h.undo_label(), Some("Set MIDI Effects Mode"));
+    assert_eq!(
+        h.doc().lane(SeqId(0), LaneId(0)).unwrap().acts_on,
+        FxActsOn::Playback
+    );
+    h.undo().unwrap();
+    assert_eq!(
+        h.doc().lane(SeqId(0), LaneId(0)).unwrap().acts_on,
+        FxActsOn::Input
+    );
 }

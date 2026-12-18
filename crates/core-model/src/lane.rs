@@ -58,6 +58,10 @@ pub struct Lane {
     /// 5g-1).
     #[serde(default, skip_serializing_if = "Vector::is_empty")]
     pub input_fx: Vector<crate::input_fx::InputFx>,
+    /// Whether the chain runs on live input or on what plays back; `Input`
+    /// is absent in files (format 15).
+    #[serde(default, skip_serializing_if = "FxActsOn::is_input")]
+    pub acts_on: FxActsOn,
     /// MPE decoding of the lane's MIDI input (plan 5g-2 Rulings 2-4);
     /// absent in files when off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,7 @@ impl Lane {
             input: None,
             monitor: MonitorMode::Auto,
             input_fx: Vector::new(),
+            acts_on: FxActsOn::Input,
             mpe: None,
             co_producer: false,
         }
@@ -254,6 +259,24 @@ impl MonitorMode {
     /// True for [`MonitorMode::Auto`] (the default, absent in files).
     pub fn is_auto(&self) -> bool {
         *self == MonitorMode::Auto
+    }
+}
+
+/// What a lane's MIDI effect chain acts on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FxActsOn {
+    /// Live input, as it is played or recorded.
+    #[default]
+    Input,
+    /// The notes the lane plays back.
+    Playback,
+}
+
+impl FxActsOn {
+    /// True for [`FxActsOn::Input`] (the default, absent in files).
+    pub fn is_input(&self) -> bool {
+        *self == FxActsOn::Input
     }
 }
 

@@ -84,12 +84,13 @@ fn every_command_validates_its_minimal_form() {
             json!({"seq": 1, "target": "fader:3", "start": 0, "end": 3840}),
         ),
         ("co_producer.metrics", json!({})),
+        ("manual.search", json!({"query": "split"})),
     ];
     assert_eq!(minimal.len(), COMMAND_NAMES.len());
     assert_eq!(
         COMMAND_NAMES.len(),
-        28,
-        "plan 8c adds co_producer.export; 8d adds co_producer.plugins and co_producer.params; 8e adds co_producer.starter, co_producer.midi_notes and co_producer.automation; 8f adds co_producer.metrics"
+        29,
+        "Help slice Task 5 adds manual.search; plan 8c adds co_producer.export; 8d adds co_producer.plugins and co_producer.params; 8e adds co_producer.starter, co_producer.midi_notes and co_producer.automation; 8f adds co_producer.metrics"
     );
     for (cmd, params) in minimal {
         assert!(
@@ -417,6 +418,7 @@ fn rewind_and_fast_forward_have_their_keys() {
     assert_eq!(
         yielding,
         [
+            "help.search",
             "transport.rewind",
             "transport.fast_forward",
             "track.new_audio",
@@ -506,7 +508,10 @@ fn every_transport_key_has_a_command() {
         .filter(|c| c.id.starts_with("keys."))
         .map(|c| c.id)
         .collect();
-    assert_eq!(keys, vec!["keys.save", "keys.load", "keys.reset"]);
+    assert_eq!(
+        keys,
+        vec!["keys.save", "keys.load", "keys.reset", "keys.edit"]
+    );
     assert!(
         COMMANDS
             .iter()
@@ -606,8 +611,8 @@ fn the_registry_has_unique_ids_and_answers_dialogs_by_parameter() {
     assert_eq!(ids.len(), COMMANDS.len(), "IDs are unique");
     assert_eq!(
         COMMANDS.len(),
-        299 - usize::from(!cfg!(feature = "multiq-install")),
-        "44 before plan 4f; 4f adds 51 transport, locator, record and key-binding commands and 13 step entry; 5a adds Project Settings, Import Audio and Convert Media; 5b adds the media pool's four and the Region menu's four; 5c adds record.set, record.recover, lane.set_input, lane.set_monitor and midi.inject; 5c-2 adds lane.track_synth, destination.set_return_latency and destination.measure_return; 5d-1 adds audio.set and destination.add_midi; 5e-1 adds automation.set_mode, automation.gesture and automation.suspend; 5e-2 adds the six automation.mode commands; 5f-1 adds transport.play, surface.add, surface.remove, surface.inject, surface.learn and surface.unlearn; 5f-2 adds file.bounce; 5f-3 adds region.open_external and region.reload_external; plan 7a: six ui.* commands; plan 7b: ui.theme; plan 7c: editors.audio_editor; plan 7d: transport.rewind and transport.fast_forward; plan tracks: track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete and track.rename; the Drum Grid turns drum.mark_lane's job on by itself, so it is gone (-1); 5g-1 adds lane.set_input_fx; 5g-1b adds destination.set_midi_mix; 5g-2 adds lane.set_mpe and destination.set_mpe; 6a adds file.import_midi, file.export_midi, file.export_midi_clip and file.interchange_report; 6b adds file.export_for_daw; 6c adds region.crossfade and region.remove_crossfade; 6d adds file.import_dawproject and file.export_dawproject; 6f adds file.import_aaf and file.export_aaf; 6g adds plugins.new_channel_eq and plugins.install_multiq; 6g-2 adds plugins.default_eq and mixer.new_bus; 8a adds settings.co_producer and file.open_copy; 5c-2 takes adds track.choose_take, track.rename_take and track.delete_take; 8b adds track.make_mine, mixer.make_mine, mixer.set_colour and window.song_notes, then settings.co_producer_answer; release-fixes adds automation.release_all, lane.set_output, region.set_fade_shape and destination.set_sound; 8c adds modify.quantize_notes, modify.transpose_notes, modify.velocity_notes, marker.add, marker.rename and marker.remove; 8d adds the twelve mixer edits and track.new_plugin_instrument; 8e adds automation.write; 8f adds settings.co_producer_metrics and settings.delete_time_records; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds transport.set_loop_range, transport.clear_loop_range and transport.loop_to_selection; Task 10b adds transport.insert_tempo and transport.insert_meter; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan"
+        306 - usize::from(!cfg!(feature = "multiq-install")),
+        "44 before plan 4f; 4f adds 51 transport, locator, record and key-binding commands and 13 step entry; 5a adds Project Settings, Import Audio and Convert Media; 5b adds the media pool's four and the Region menu's four; 5c adds record.set, record.recover, lane.set_input, lane.set_monitor and midi.inject; 5c-2 adds lane.track_synth, destination.set_return_latency and destination.measure_return; 5d-1 adds audio.set and destination.add_midi; 5e-1 adds automation.set_mode, automation.gesture and automation.suspend; 5e-2 adds the six automation.mode commands; 5f-1 adds transport.play, surface.add, surface.remove, surface.inject, surface.learn and surface.unlearn; 5f-2 adds file.bounce; 5f-3 adds region.open_external and region.reload_external; plan 7a: six ui.* commands; plan 7b: ui.theme; plan 7c: editors.audio_editor; plan 7d: transport.rewind and transport.fast_forward; plan tracks: track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete and track.rename; the Drum Grid turns drum.mark_lane's job on by itself, so it is gone (-1); 5g-1 adds lane.set_input_fx; 5g-1b adds destination.set_midi_mix; 5g-2 adds lane.set_mpe and destination.set_mpe; 6a adds file.import_midi, file.export_midi, file.export_midi_clip and file.interchange_report; 6b adds file.export_for_daw; 6c adds region.crossfade and region.remove_crossfade; 6d adds file.import_dawproject and file.export_dawproject; 6f adds file.import_aaf and file.export_aaf; 6g adds plugins.new_channel_eq and plugins.install_multiq; 6g-2 adds plugins.default_eq and mixer.new_bus; 8a adds settings.co_producer and file.open_copy; 5c-2 takes adds track.choose_take, track.rename_take and track.delete_take; 8b adds track.make_mine, mixer.make_mine, mixer.set_colour and window.song_notes, then settings.co_producer_answer; release-fixes adds automation.release_all, lane.set_output, region.set_fade_shape and destination.set_sound; 8c adds modify.quantize_notes, modify.transpose_notes, modify.velocity_notes, marker.add, marker.rename and marker.remove; 8d adds the twelve mixer edits and track.new_plugin_instrument; 8e adds automation.write; 8f adds settings.co_producer_metrics and settings.delete_time_records; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds transport.set_loop_range, transport.clear_loop_range and transport.loop_to_selection; Task 10b adds transport.insert_tempo and transport.insert_meter; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; Help slice Task 4 adds help.search, help.manual, help.shortcuts, help.show, help.print_shortcuts and keys.edit; MIDI effects Task 8a adds lane.set_fx_acts_on"
     );
     for c in COMMANDS {
         // snake_case words (a locator's number too), a dot after the group.
@@ -3774,7 +3779,7 @@ fn group_commands_are_registered() {
             &[("strips", false), ("name", false), ("colour", false)],
             Class::Add,
             "Group",
-            true,
+            false,
         ),
         (
             "mixer.rename_group",
@@ -3816,7 +3821,7 @@ fn group_commands_are_registered() {
             &[("group", true)],
             Class::Remove,
             "Ungroup",
-            true,
+            false,
         ),
     ];
     assert_eq!(&GROUP_IDS[..7], table.map(|t| t.0));
@@ -4008,7 +4013,7 @@ fn vca_commands_are_registered() {
             &[("strips", false), ("name", false), ("colour", false)],
             Class::Add,
             "New VCA",
-            true,
+            false,
         ),
         (
             "mixer.rename_vca",
@@ -4408,4 +4413,125 @@ fn slot_modifiers_text_reads_back_into_the_parser() {
     for bits in 0..16u8 {
         assert_eq!(slot_modifiers(&slot_modifiers_text(bits)), Ok(bits));
     }
+}
+
+/// Mixer channel menu slice, design point 5: the selection's group and
+/// VCA commands are registered, keyless by default (bindable in Settings
+/// › Keys), in the Mixer group, each with help that `commands.list`
+/// gives; a command without help gives none.
+#[test]
+fn the_mixer_selection_commands_have_help() {
+    for id in registry::MIXER_SELECTION_COMMANDS {
+        let c = registry::find(id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(c.menu, "Mixer", "{id}");
+        assert_eq!(c.shortcut, None, "{id}");
+        assert!(!c.help.is_empty(), "{id} has help");
+        assert_eq!(registry::command_json(c)["help"], json!(c.help), "{id}");
+    }
+    assert_eq!(
+        registry::MIXER_SELECTION_COMMANDS,
+        [
+            "mixer.new_group",
+            "mixer.delete_group",
+            "mixer.new_vca",
+            "mixer.assign_vca",
+            "mixer.unassign_vca",
+        ]
+    );
+    let plain = registry::find("mixer.rename_vca").unwrap();
+    assert!(plain.help.is_empty());
+    assert!(registry::command_json(plain).get("help").is_none());
+}
+
+#[test]
+fn the_help_commands_are_registered_as_designed() {
+    use core_control::registry::{Class, find};
+    // id, menu, title, shortcut, menu_item, class
+    let want = [
+        (
+            "help.search",
+            "Help",
+            "Search…",
+            Some("⇧⌘/"),
+            true,
+            Class::Read,
+        ),
+        (
+            "help.manual",
+            "Help",
+            "VizDAW Manual",
+            None,
+            true,
+            Class::Read,
+        ),
+        (
+            "help.shortcuts",
+            "Help",
+            "Keyboard Shortcuts",
+            None,
+            true,
+            Class::Read,
+        ),
+        (
+            "help.show",
+            "Help",
+            "Show Command",
+            None,
+            false,
+            Class::Read,
+        ),
+        (
+            "help.print_shortcuts",
+            "Help",
+            "Print Keyboard Shortcuts…",
+            None,
+            false,
+            Class::Refused,
+        ),
+        (
+            "keys.edit",
+            "Key Bindings",
+            "Edit Key in Settings…",
+            None,
+            false,
+            Class::Refused,
+        ),
+    ];
+    for (id, menu, title, key, item, class) in want {
+        let c = find(id).unwrap_or_else(|| panic!("{id} is registered"));
+        assert_eq!(c.menu, menu, "{id}");
+        assert_eq!(c.title, title, "{id}");
+        assert_eq!(c.shortcut, key, "{id}");
+        assert_eq!(c.menu_item, item, "{id}");
+        assert!(!c.document, "{id}");
+        assert_eq!(c.class, class, "{id}");
+        assert!(!c.help.is_empty(), "{id}");
+    }
+    assert!(find("help.search").unwrap().yields);
+}
+
+#[test]
+fn help_params_are_checked() {
+    use core_control::registry::{find, validate_args};
+    let args = |v: Value| v.as_object().cloned().unwrap();
+    let run = |id: &str, v: Value| validate_args(find(id).unwrap(), &args(v));
+    let e = run("help.show", json!({"command": "nope.x"})).unwrap_err();
+    assert!(
+        e.message.contains(r#"no command "nope.x""#),
+        "{}",
+        e.message
+    );
+    assert!(run("help.show", json!({"command": "window.mixer"})).is_ok());
+    assert!(run("keys.edit", json!({"command": "nope.x"})).is_err());
+    assert!(run("help.show", json!({})).is_err());
+    assert!(run("help.manual", json!({"page": "mixer#sends"})).is_ok());
+    assert!(run("help.manual", json!({"page": "mixer"})).is_ok());
+    assert!(run("help.manual", json!({})).is_ok());
+    for bad in ["mixer#nope", "nope"] {
+        let e = run("help.manual", json!({"page": bad})).unwrap_err();
+        assert!(e.message.contains("no manual page"), "{}", e.message);
+    }
+    assert!(run("help.search", json!({"query": "pan"})).is_ok());
+    assert!(run("help.search", json!({"query": "a".repeat(200)})).is_ok());
+    assert!(run("help.search", json!({"query": "a".repeat(201)})).is_err());
 }

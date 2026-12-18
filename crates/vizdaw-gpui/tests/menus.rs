@@ -78,8 +78,8 @@ fn the_menu_model_follows_the_swift_order() {
                 "Transport",
                 "Step",
                 "Automation",
-                "Mixer",
-                "Window"
+                "Window",
+                "Help"
             ]
         );
     }
@@ -162,7 +162,7 @@ fn the_menu_model_follows_the_swift_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(14),
+        ids(13),
         [
             Some("window.mixer"),
             Some("window.plugin_manager"),
@@ -494,6 +494,18 @@ fn single_keys_are_off_in_text_fields() {
             let canvas =
                 KeyBindingContextPredicate::parse(vizdaw_gpui::arrangement::CONTEXT).unwrap();
             assert_eq!(b.predicate().as_deref(), Some(&canvas));
+            continue;
+        }
+        // The Manual window's up and down (its results) act only in it,
+        // its search field included.
+        if matches!(
+            b.action().name(),
+            "vizdaw::ManualNextResult" | "vizdaw::ManualPreviousResult"
+        ) {
+            let manual =
+                KeyBindingContextPredicate::parse(vizdaw_gpui::manual_window::MANUAL_CONTEXT)
+                    .unwrap();
+            assert_eq!(b.predicate().as_deref(), Some(&manual));
             continue;
         }
         // The Select and Modify panel's Return (Apply) acts only in it.
@@ -910,69 +922,21 @@ fn automation_suspended_now() -> bool {
     vizdaw_ffi::automation::automation_suspended()
 }
 
+/// Mixer channel menu slice, design point 3: no Mixer menu on any
+/// platform, with or without a document; its items live in the channel
+/// name menu, the mixer bar and the keys.
 #[test]
-fn the_mixer_menu_follows_the_selection_groups_and_vcas() {
-    use vizdaw_gpui::menus::MixerOp;
+fn there_is_no_mixer_menu() {
     let keymap = Keymap::default();
-    let mut doc = groups_doc();
-    let m = menu_model(Some(&doc), &keymap);
-    let mixer = |op, title: &str, enabled| ItemSpec::Mixer {
-        op,
-        title: title.into(),
-        enabled,
-    };
-    assert_eq!(
-        menu_of(&m, "Mixer"),
-        [
-            // Both are grouped already: Group is off; Ungroup takes Drums.
-            mixer(MixerOp::Group, "Group", false),
-            mixer(MixerOp::Ungroup, "Ungroup", true),
-            ItemSpec::Separator,
-            mixer(MixerOp::NewVca, "New VCA", true),
-            ItemSpec::Submenu {
-                title: "Assign to VCA".into(),
-                enabled: true,
-                items: vec![
-                    mixer(MixerOp::Assign { vca: 9 }, "VCA 1", true),
-                    ItemSpec::Separator,
-                    mixer(MixerOp::NewVca, "New VCA", true),
-                ],
-            },
-            ItemSpec::Submenu {
-                title: "Remove from VCA".into(),
-                enabled: true,
-                items: vec![mixer(MixerOp::Unassign { vca: 9 }, "VCA 1", true)],
-            },
-        ]
-    );
-    // Bass alone: Group on, Ungroup off, VCA 1 takes it, none to remove.
-    doc.set_selected_strips([4].into());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    assert_eq!(m[0], mixer(MixerOp::Group, "Group", true));
-    assert_eq!(m[1], mixer(MixerOp::Ungroup, "Ungroup", false));
-    assert!(matches!(&m[5], ItemSpec::Submenu { enabled: false, items, .. } if items.is_empty()));
-    // Snare alone: VCA 1 holds it, so Assign's VCA 1 is off.
-    doc.set_selected_strips([3].into());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    let ItemSpec::Submenu { items, .. } = &m[4] else {
-        panic!()
-    };
-    assert_eq!(items[0], mixer(MixerOp::Assign { vca: 9 }, "VCA 1", false));
-    // Nothing selected: Assign to VCA ▸ is off; New VCA stays on.
-    doc.set_selected_strips(Default::default());
-    let m = menu_of(&menu_model(Some(&doc), &keymap), "Mixer").to_vec();
-    assert!(matches!(&m[4], ItemSpec::Submenu { enabled: false, .. }));
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", true));
-    // A document whose mixer was never made: New VCA is off (Swift's
-    // `mixer == nil`).
-    let plain = demo_doc();
-    assert!(plain.mixer().is_none());
-    let m = menu_of(&menu_model(Some(&plain), &keymap), "Mixer").to_vec();
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", false));
-    // No document: all off.
-    let m = menu_of(&menu_model(None, &keymap), "Mixer").to_vec();
-    assert_eq!(m[3], mixer(MixerOp::NewVca, "New VCA", false));
-    assert_eq!(m[0], mixer(MixerOp::Group, "Group", false));
+    let doc = groups_doc();
+    for front in [None, Some(&doc)] {
+        let m = menu_model(front, &keymap);
+        assert!(
+            m.menus.iter().all(|m| m.title != "Mixer"),
+            "{:?}",
+            titles(&m)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1544,7 +1508,7 @@ mod file_flows {
         fn on(i: &vizdaw_gpui::menus::ItemSpec) -> bool {
             use vizdaw_gpui::menus::ItemSpec;
             match i {
-                ItemSpec::Command { enabled, .. } | ItemSpec::Mixer { enabled, .. } => *enabled,
+                ItemSpec::Command { enabled, .. } => *enabled,
                 ItemSpec::Submenu { enabled, items, .. } => *enabled || items.iter().any(on),
                 _ => false,
             }
@@ -2340,4 +2304,109 @@ fn the_sequence_menu_sits_between_modify_and_track() {
     assert_eq!((id, keys), ("sequence.back", Some("⌘[")));
     assert!(!enabled, "an empty trail");
     assert!(menus::routed("sequence.back") && menus::routed("sequence.make_reference"));
+}
+
+/// The Help menu's rows: (id, title, keys, enabled), `None` a separator.
+type HelpRow<'a> = Option<(&'a str, &'a str, Option<&'a str>, bool)>;
+
+fn help_rows(m: &MenuModel) -> Vec<HelpRow<'_>> {
+    menu_of(m, "Help")
+        .iter()
+        .map(|i| match i {
+            ItemSpec::Command {
+                id,
+                title,
+                keys,
+                enabled,
+                ..
+            } => Some((*id, title.as_str(), keys.as_deref(), *enabled)),
+            ItemSpec::Separator => None,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_help_menu_is_last_and_enabled_without_a_document() {
+    let m = menu_model(None, &Keymap::default());
+    assert_eq!(m.menus.last().unwrap().title, "Help");
+    assert_eq!(
+        help_rows(&m),
+        [
+            Some((
+                "help.search",
+                "Search\u{2026}",
+                Some("\u{21e7}\u{2318}/"),
+                true
+            )),
+            Some(("help.manual", "VizDAW Manual", None, true)),
+            None,
+            Some(("help.shortcuts", "Keyboard Shortcuts", None, true)),
+        ]
+    );
+    // With a document too.
+    let doc = demo_doc();
+    let m = menu_model(Some(&doc), &Keymap::default());
+    assert_eq!(m.menus.last().unwrap().title, "Help");
+    assert!(help_rows(&m).iter().flatten().all(|r| r.3));
+}
+
+#[test]
+fn the_help_menu_shows_the_users_keys() {
+    let chord = Chord::parse("\u{2303}\u{2325}H").unwrap();
+    assert_eq!(
+        Keymap::default().holder(chord, core_control::registry::KeyContext::Global),
+        None,
+        "pick another free chord"
+    );
+    let json = r#"{"vizdaw_keys":1,"bindings":{"help.manual":["\u2303\u2325H"]}}"#;
+    let (keymap, skipped) = Keymap::from_json(core_control::registry::COMMANDS, json).unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let m = menu_model(None, &keymap);
+    let rows = help_rows(&m);
+    assert_eq!(rows[1].unwrap().2, Some("\u{2303}\u{2325}H"));
+}
+
+#[test]
+fn help_search_key_binds_as_delivered() {
+    let keymap = Keymap::default();
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let primary = if cfg!(target_os = "macos") {
+        "cmd-shift-/"
+    } else {
+        "ctrl-shift-/"
+    };
+    let delivered = primary.replace("shift-/", "?");
+    let bound: Vec<_> = window_bindings(&keymap)
+        .into_iter()
+        .filter(|b| b.action().partial_eq(&menus::OpenHelpSearch))
+        .collect();
+    assert!(bound.iter().all(|b| b.predicate().is_none()));
+    for want in [primary, delivered.as_str()] {
+        let want = gpui::Keystroke::parse_with_os(want, os).unwrap();
+        assert!(
+            bound.iter().any(|b| b.keystrokes()[0].inner() == &want),
+            "no binding for {want:?}"
+        );
+    }
+    assert_eq!(bound.len(), 2);
+    // The other two Help actions have no default key.
+    assert!(
+        !window_bindings(&keymap)
+            .iter()
+            .any(|b| b.action().partial_eq(&menus::OpenManual)
+                || b.action().partial_eq(&menus::OpenShortcuts))
+    );
+}
+
+#[test]
+fn the_help_items_dispatch_their_actions() {
+    let is = |id: &str, a: &dyn gpui::Action| menus::action_for(id).partial_eq(a);
+    assert!(is("help.search", &menus::OpenHelpSearch));
+    assert!(is("help.manual", &menus::OpenManual));
+    assert!(is("help.shortcuts", &menus::OpenShortcuts));
 }

@@ -224,7 +224,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the region is selected (highlighted).
 - Actual: the region is not selected.
 - Screenshot: —
-- Status: open
+- Status: fixed — confirmed by the owner 2026-12-15 (MIDI blocks select and drag in the 27.2.0 test build).
 - Notes: Questions: do audio regions select with the Arrow tool? Does a
   rubber-band drag over the MIDI region, or ⇧-click, select it? Does the
   click do anything else (move the playhead, open an editor)?

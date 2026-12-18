@@ -110,6 +110,8 @@ pub struct LaneRow {
     pub input: Option<crate::edit::LaneInputRow>,
     /// When its input is heard (plan 5c).
     pub monitor: crate::edit::MonitorModeRow,
+    /// What its MIDI effects act on (format 15).
+    pub fx_acts_on: crate::edit::FxActsOnRow,
     /// What the track is for, from its routing (plan tracks Ruling 6).
     pub kind: crate::tracks::TrackKindRow,
     /// Name of the lane's audio output path (an audio track's header shows
@@ -280,6 +282,7 @@ pub fn lane_rows(doc: &Document, seq: u64) -> Result<Vec<LaneRow>, VizError> {
                 audio_out: l.audio_out.map(|o| o.0),
                 input: l.input.as_ref().map(Into::into),
                 monitor: l.monitor.into(),
+                fx_acts_on: l.acts_on.into(),
                 kind: crate::tracks::track_kind(doc, sid, l.id)?,
                 audio_out_name: l
                     .audio_out

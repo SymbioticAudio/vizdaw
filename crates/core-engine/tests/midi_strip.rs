@@ -490,6 +490,7 @@ fn live_thru_to_a_muted_destination_drops_notes_and_still_records() {
     e.set_inputs(InputSpec {
         midi: vec![MidiInputSpec {
             lane,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: Some(port_key("Keys")),
             channel: None,
             dest: Some(d),
@@ -622,6 +623,7 @@ fn muting_ends_a_held_thru_note() {
     e.set_inputs(InputSpec {
         midi: vec![MidiInputSpec {
             lane,
+            acts_on: core_model::lane::FxActsOn::Input,
             port: Some(port_key("Keys")),
             channel: None,
             dest: Some(a),

@@ -13,9 +13,11 @@ use core_engine::input_fx::LiveMsg;
 use core_engine::midi1::Midi1Msg;
 use core_engine::offline::{EventLog, FakeInput, OfflineBackend, OfflineSinks};
 use core_engine::record::RecordRequest;
+use core_model::command::{Command, LaneCmd};
 use core_model::document::Document;
 use core_model::ids::{DestId, LaneId, SeqId};
 use core_model::input_fx::{Arp, ArpMode, InputFx, InputFxKind};
+use core_model::lane::FxActsOn;
 use core_model::time::Tick;
 
 const SR: f64 = 48_000.0;
@@ -47,6 +49,7 @@ fn doc() -> Doc {
 
 fn spec(d: &Doc, lane: LaneId, port: &str, fx: Vec<InputFx>, armed: bool) -> MidiInputSpec {
     MidiInputSpec {
+        acts_on: core_model::lane::FxActsOn::Input,
         lane,
         port: Some(port_key(port)),
         channel: None,
@@ -580,4 +583,294 @@ fn live_thru_before_a_wrap_goes_before_its_releases() {
         }
     }
     assert!(sounding.is_empty(), "left sounding: {sounding:?}");
+}
+
+// MIDI effects plan, Task 5: a playback-mode lane's one chain is shared
+// with live input, and the recorder gets what was played.
+
+/// [`doc`] with `fx` on Keys acting on `on`, and `keys` notes on Keys.
+fn fx_doc(fx: &[InputFx], on: FxActsOn, keys: &[(i64, u8, u16, i64)]) -> Doc {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 3).unwrap();
+    let (seq, k) = b.sequence("Bar", "Keys", Some(synth)).unwrap();
+    let pads = b.lane(seq, "Pads", Some(synth)).unwrap();
+    b.notes(seq, pads, &[(8 * Q, 30, 0x8000, Q)]).unwrap();
+    if !keys.is_empty() {
+        b.notes(seq, k, keys).unwrap();
+    }
+    b.run(Command::Lane(LaneCmd::SetInputFx {
+        seq,
+        lane: k,
+        chain: fx.to_vec(),
+    }))
+    .unwrap();
+    b.run(Command::Lane(LaneCmd::SetFxActsOn {
+        seq,
+        lane: k,
+        acts_on: on,
+    }))
+    .unwrap();
+    Doc {
+        doc: b.finish(),
+        seq,
+        keys: k,
+        pads,
+        synth,
+    }
+}
+
+/// Keys' armed route for `d`, its chain acting on `on`.
+fn keys_on(d: &Doc, fx: &[InputFx], on: FxActsOn) -> MidiInputSpec {
+    MidiInputSpec {
+        acts_on: on,
+        ..spec(d, d.keys, "Keys", fx.to_vec(), true)
+    }
+}
+
+fn record(engine: &mut Engine) -> core_engine::record::RecordHandles {
+    engine
+        .start_recording(&RecordRequest {
+            channels: vec![],
+            range: None,
+            ring_frames: 4800,
+        })
+        .unwrap()
+}
+
+/// The recorder's notes as `(on, pitch)`.
+fn recorded(h: &mut core_engine::record::RecordHandles) -> Vec<(bool, u8)> {
+    let mut v = Vec::new();
+    while let Ok(m) = h.midi.pop() {
+        match m.msg {
+            LiveMsg::NoteOn { pitch, .. } => v.push((true, pitch)),
+            LiveMsg::NoteOff { pitch, .. } => v.push((false, pitch)),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// The log's notes but the pad's, as `(frame, on, pitch)`.
+fn notes(log: &EventLog) -> Vec<(u64, bool, u8)> {
+    log.drain()
+        .into_iter()
+        .filter_map(|r| match *r.bytes() {
+            [s, p, v] if s & 0xF0 == 0x90 && p != 30 => Some((r.frame, v > 0, p)),
+            [s, p, _] if s & 0xF0 == 0x80 && p != 30 => Some((r.frame, false, p)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// No pitch is turned on while it sounds, and nothing sounds at the end.
+fn assert_balanced(ev: &[(u64, bool, u8)]) {
+    let mut sounding = std::collections::BTreeSet::new();
+    for (f, on, p) in ev {
+        if *on {
+            assert!(sounding.insert(*p), "{p} sounded twice at {f}: {ev:?}");
+        } else {
+            sounding.remove(p);
+        }
+    }
+    assert!(sounding.is_empty(), "left sounding: {sounding:?} in {ev:?}");
+}
+
+fn transpose(semitones: i8) -> Vec<InputFx> {
+    vec![InputFx::new(InputFxKind::Transpose { semitones })]
+}
+
+#[test]
+fn playback_mode_records_what_you_played() {
+    let fx = transpose(12);
+    let d = fx_doc(&fx, FxActsOn::Playback, &[]);
+    let (mut engine, mut b, log) = start(&d, vec![keys_on(&d, &fx, FxActsOn::Playback)]);
+    let mut h = record(&mut engine);
+    engine.play().unwrap();
+    b.run_frames(256);
+    log.drain();
+    send(&engine, "Keys", [0x90, 60, 100]);
+    b.run_frames(256);
+    send(&engine, "Keys", [0x80, 60, 0]);
+    b.run_frames(256);
+    let ev = notes(&log);
+    assert_eq!(
+        ev.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
+        vec![(true, 72), (false, 72)],
+        "heard through the chain once: {ev:?}"
+    );
+    assert_eq!(recorded(&mut h), vec![(true, 60), (false, 60)]);
+}
+
+#[test]
+fn input_mode_still_records_the_chain_output() {
+    let fx = transpose(12);
+    let d = fx_doc(&fx, FxActsOn::Input, &[]);
+    let (mut engine, mut b, log) = start(&d, vec![keys_on(&d, &fx, FxActsOn::Input)]);
+    let mut h = record(&mut engine);
+    engine.play().unwrap();
+    b.run_frames(256);
+    log.drain();
+    send(&engine, "Keys", [0x90, 60, 100]);
+    b.run_frames(256);
+    send(&engine, "Keys", [0x80, 60, 0]);
+    b.run_frames(256);
+    let ev = notes(&log);
+    assert_eq!(
+        ev.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
+        vec![(true, 72), (false, 72)]
+    );
+    assert_eq!(recorded(&mut h), vec![(true, 72), (false, 72)]);
+}
+
+#[test]
+fn overdub_shares_one_chain() {
+    use core_model::input_fx::Euclid;
+    // A hit every sixteenth (6000 frames), all held notes at once.
+    let fx = vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        steps: 1,
+        hits: 1,
+        gate: 50,
+        ..Euclid::default()
+    }))];
+    // C held on the lane for two beats.
+    let d = fx_doc(&fx, FxActsOn::Playback, &[(0, 60, 0x8000, 2 * Q)]);
+    let (mut engine, mut b, log) = start(&d, vec![keys_on(&d, &fx, FxActsOn::Playback)]);
+    let mut h = record(&mut engine);
+    engine.play().unwrap();
+    b.run_frames(256);
+    send(&engine, "Keys", [0x90, 64, 100]);
+    b.run_frames(30_000 - 256);
+    send(&engine, "Keys", [0x80, 64, 0]);
+    b.run_frames(256);
+    engine.stop().unwrap();
+    b.run_frames(512);
+    let ev = notes(&log);
+    let at = |f: u64| {
+        let mut p: Vec<u8> = ev.iter().filter(|e| e.0 == f && e.1).map(|e| e.2).collect();
+        p.sort();
+        p
+    };
+    assert_eq!(at(0), vec![60], "{ev:?}");
+    for f in [6000, 12_000, 18_000, 24_000] {
+        assert_eq!(at(f), vec![60, 64], "hit at {f}: {ev:?}");
+    }
+    assert!(
+        ev.iter().all(|e| !(e.1 && e.2 == 64 && e.0 < 6000)),
+        "E waits for the next hit: {ev:?}"
+    );
+    assert_balanced(&ev);
+    // Only what was played is recorded, never the chain's output.
+    assert_eq!(recorded(&mut h), vec![(true, 64), (false, 64)]);
+}
+
+#[test]
+fn input_quantize_quantises_the_dry_recording() {
+    use core_engine::input_fx::RecordQuantize;
+    let mut fx = transpose(12);
+    fx.push(InputFx::new(InputFxKind::InputQuantize {
+        grid: Tick(Q / 4),
+        strength: 100,
+    }));
+    let d = fx_doc(&fx, FxActsOn::Playback, &[]);
+    let (mut engine, mut b, log) = start(&d, vec![keys_on(&d, &fx, FxActsOn::Playback)]);
+    let mut h = record(&mut engine);
+    engine.play().unwrap();
+    b.run_frames(256);
+    log.drain();
+    send(&engine, "Keys", [0x90, 60, 100]);
+    b.run_frames(256);
+    let m = h.midi.pop().unwrap();
+    assert_eq!(
+        m.quantize,
+        Some(RecordQuantize {
+            grid: Q / 4,
+            strength: 100
+        })
+    );
+    assert!(matches!(m.msg, LiveMsg::NoteOn { pitch: 60, .. }));
+    assert_eq!(
+        ons(&log).into_iter().map(|e| e.1).collect::<Vec<_>>(),
+        vec![72]
+    );
+}
+
+/// Flipping what the chain acts on while a key is held and the lane is
+/// armed ends what sounds once, and records a matching note-off.
+#[test]
+fn flipping_acts_on_while_armed_hangs_and_doubles_nothing() {
+    let fx = transpose(12);
+    let input = fx_doc(&fx, FxActsOn::Input, &[]);
+    let (mut engine, mut b, log) = start(&input, vec![keys_on(&input, &fx, FxActsOn::Input)]);
+    let mut h = record(&mut engine);
+    engine.play().unwrap();
+    b.run_frames(256);
+    send(&engine, "Keys", [0x90, 60, 100]);
+    b.run_frames(256);
+    // The same lanes and ids, acting on playback.
+    let mut bld = Builder::from_doc(input.doc.clone());
+    bld.run(Command::Lane(LaneCmd::SetFxActsOn {
+        seq: input.seq,
+        lane: input.keys,
+        acts_on: FxActsOn::Playback,
+    }))
+    .unwrap();
+    let playback = Doc {
+        doc: bld.finish(),
+        ..input
+    };
+    let flip = |engine: &mut Engine, d: &Doc, on| {
+        engine.set_inputs(InputSpec {
+            midi: vec![keys_on(d, &fx, on)],
+            monitor: vec![],
+        });
+        engine.load(&d.doc, d.seq).unwrap();
+    };
+    flip(&mut engine, &playback, FxActsOn::Playback);
+    b.run_frames(256);
+    send(&engine, "Keys", [0x80, 60, 0]);
+    send(&engine, "Keys", [0x90, 62, 100]);
+    b.run_frames(256);
+    let input = Doc {
+        doc: input.doc.clone(),
+        ..playback
+    };
+    flip(&mut engine, &input, FxActsOn::Input);
+    b.run_frames(256);
+    send(&engine, "Keys", [0x80, 62, 0]);
+    b.run_frames(256);
+    let ev = notes(&log);
+    assert_eq!(
+        ev.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
+        vec![(true, 72), (false, 72), (true, 74), (false, 74)],
+        "{ev:?}"
+    );
+    assert_eq!(
+        recorded(&mut h),
+        vec![(true, 72), (false, 72), (true, 62), (false, 62)]
+    );
+}
+
+/// Stopped, a playback-mode lane's held Euclidean plays what live input
+/// holds, free running (spec: "held" plays free while stopped).
+#[test]
+fn a_shared_held_euclid_plays_free_while_stopped() {
+    use core_model::input_fx::Euclid;
+    let fx = vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        steps: 1,
+        hits: 1,
+        gate: 50,
+        ..Euclid::default()
+    }))];
+    let d = fx_doc(&fx, FxActsOn::Playback, &[]);
+    let (engine, mut b, log) = start(&d, vec![keys_on(&d, &fx, FxActsOn::Playback)]);
+    b.run_frames(512);
+    log.drain();
+    send(&engine, "Keys", [0x90, 60, 100]);
+    b.run_frames(12_800);
+    send(&engine, "Keys", [0x80, 60, 0]);
+    b.run_frames(12_800);
+    let ev = notes(&log);
+    let hits: Vec<u64> = ev.iter().filter(|e| e.1).map(|e| e.0).collect();
+    assert_eq!(hits, vec![512, 6512, 12_512], "{ev:?}");
+    assert_balanced(&ev);
 }

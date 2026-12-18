@@ -10,12 +10,17 @@ use std::sync::Arc;
 
 use support::{FakeSession, editor_fake};
 use vizdaw_app::DocumentModel;
-use vizdaw_app::input_fx::settings::{DIVISIONS, FEELS, FxSlider, added_interval, next_interval};
+use vizdaw_app::input_fx::settings::{
+    DIVISIONS, FEELS, FxSlider, added_interval, euclid_dots, euclid_hits, euclid_own,
+    euclid_rotation, euclid_steps, next_interval, pitch_title,
+};
 use vizdaw_app::input_fx::{self, CHAIN_FULL, InputFxName as N, ONE_QUANTIZE};
 use vizdaw_app::mixer::MixerPlacement as P;
 use vizdaw_app::mixer::layout::RowHeights;
-use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow};
+use vizdaw_ffi::edit::{EditCommand, FxActsOnRow, LaneEdit};
+use vizdaw_ffi::input_fx::{
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
+};
 use vizdaw_ffi::tracks::TrackKindRow;
 
 fn row(kind: InputFxKindRow, bypass: bool) -> InputFxRow {
@@ -444,7 +449,7 @@ fn titles_summaries_and_grids() {
         "+4 +7"
     );
     assert_eq!(input_fx::mode_title(ArpModeRow::UpDown), "Up/Down");
-    assert_eq!(input_fx::InputFxName::ALL.len(), 5);
+    assert_eq!(input_fx::InputFxName::ALL.len(), 6);
     let grids = input_fx::quantize_grids();
     assert_eq!(grids.len(), 15);
     for (t, n) in [("1/16", 3840), ("1/8T", 5120), ("1/4.", 23_040)] {
@@ -548,4 +553,185 @@ fn the_popover_follows_its_row_through_a_reorder_or_a_remove() {
     assert_eq!(at(&m), Some(0));
     set_chain(&f, &mut m, 31, vec![t(1), t(2)]);
     assert_eq!(at(&m), None, "undone");
+}
+
+fn euclid(steps: u8, hits: u8, rotation: u8) -> InputFxKindRow {
+    InputFxKindRow::Euclidean {
+        steps,
+        hits,
+        rotation,
+        division: 16,
+        feel: FeelRow::Straight,
+        gate: 50,
+        velocity: None,
+        source: EuclidSourceRow::Held {
+            order: EuclidOrderRow::AllAtOnce,
+            latch: false,
+        },
+    }
+}
+
+#[test]
+fn euclidean_is_offered_and_defaults() {
+    assert!(N::ALL.contains(&N::Euclidean));
+    assert_eq!(N::ALL.len(), 6);
+    assert_eq!(input_fx::default_kind(N::Euclidean), euclid(8, 3, 0));
+    assert_eq!(input_fx::title(&euclid(8, 3, 0)), "Euclidean");
+    assert_eq!(FxSlider::Gate.of(&euclid(8, 3, 0)), Some(50));
+    let mut wide = euclid(8, 3, 0);
+    let InputFxKindRow::Euclidean { gate, .. } = &mut wide else {
+        unreachable!()
+    };
+    *gate = 200;
+    assert_eq!(FxSlider::Gate.with(&euclid(8, 3, 0), 500), wide);
+    // Adding it is one edit.
+    let (f, mut m) = model(vec![]);
+    m.midi_fx_add(N::Euclidean);
+    assert_eq!(
+        last(&f),
+        Some(vec![row(input_fx::default_kind(N::Euclidean), false)])
+    );
+}
+
+#[test]
+fn summary_names_the_pattern() {
+    assert_eq!(input_fx::summary(&euclid(8, 3, 0)), "E(3,8) 1/16");
+    assert_eq!(input_fx::summary(&euclid(8, 3, 1)), "E(3,8)+1 1/16");
+    let mut triplet = euclid(5, 2, 0);
+    let InputFxKindRow::Euclidean { division, feel, .. } = &mut triplet else {
+        unreachable!()
+    };
+    (*division, *feel) = (8, FeelRow::Triplet);
+    assert_eq!(input_fx::summary(&triplet), "E(2,5) 1/8T");
+}
+
+#[test]
+fn hits_clamp_when_steps_shrink() {
+    let k = euclid(8, 3, 5);
+    assert_eq!(euclid_steps(&k, 2), Some(euclid(2, 2, 1)));
+    assert_eq!(
+        euclid_steps(&k, 0),
+        Some(euclid(1, 1, 0)),
+        "steps stop at 1"
+    );
+    assert_eq!(euclid_steps(&k, 99), Some(euclid(32, 3, 5)), "and at 32");
+    assert_eq!(euclid_hits(&k, 9), Some(euclid(8, 8, 5)));
+    assert_eq!(euclid_hits(&k, 0), Some(euclid(8, 0, 5)));
+    assert_eq!(euclid_rotation(&k, 99), Some(euclid(8, 3, 7)));
+    assert_eq!(
+        euclid_steps(&InputFxKindRow::Transpose { semitones: 1 }, 4),
+        None
+    );
+}
+
+#[test]
+fn own_switch_sets_fixed_velocity() {
+    let k = euclid(8, 3, 0);
+    let own = euclid_own(&k, true).unwrap();
+    let InputFxKindRow::Euclidean {
+        velocity, source, ..
+    } = &own
+    else {
+        unreachable!()
+    };
+    assert_eq!(*velocity, Some(100));
+    assert_eq!(*source, EuclidSourceRow::Own { pitch: 36 });
+    // A velocity already fixed stays.
+    let mut fixed = euclid(8, 3, 0);
+    let InputFxKindRow::Euclidean { velocity, .. } = &mut fixed else {
+        unreachable!()
+    };
+    *velocity = Some(64);
+    let own = euclid_own(&fixed, true).unwrap();
+    let InputFxKindRow::Euclidean { velocity, .. } = own else {
+        unreachable!()
+    };
+    assert_eq!(velocity, Some(64));
+    // Back to held: the fixed velocity is kept, the source is the default.
+    let back = euclid_own(&euclid_own(&k, true).unwrap(), false).unwrap();
+    let InputFxKindRow::Euclidean {
+        velocity, source, ..
+    } = back
+    else {
+        unreachable!()
+    };
+    assert_eq!(velocity, Some(100));
+    assert_eq!(
+        source,
+        EuclidSourceRow::Held {
+            order: EuclidOrderRow::AllAtOnce,
+            latch: false
+        }
+    );
+    assert_eq!(pitch_title(36), "C2 (36)");
+    assert_eq!(pitch_title(60), "C4 (60)");
+}
+
+#[test]
+fn the_pattern_row_matches_euclid_pattern() {
+    let dots = |k: &InputFxKindRow| euclid_dots(k);
+    let s = |d: Vec<bool>| {
+        d.iter()
+            .map(|&b| if b { 'x' } else { '.' })
+            .collect::<String>()
+    };
+    assert_eq!(s(dots(&euclid(8, 3, 0))), "x..x..x.");
+    assert_eq!(s(dots(&euclid(8, 3, 1))), ".x..x..x");
+    assert_eq!(s(dots(&euclid(5, 0, 0))), ".....");
+    assert_eq!(s(dots(&euclid(4, 4, 0))), "xxxx");
+    for (steps, hits, rot) in [(8, 3, 2), (16, 5, 7), (32, 32, 31), (1, 1, 0)] {
+        let bits = core_model::input_fx::euclid_pattern(steps, hits, rot);
+        let d = dots(&euclid(steps, hits, rot));
+        assert_eq!(d.len(), usize::from(steps));
+        for (i, on) in d.iter().enumerate() {
+            assert_eq!(*on, bits >> i & 1 == 1, "{steps},{hits},{rot} step {i}");
+        }
+    }
+    assert!(dots(&InputFxKindRow::Transpose { semitones: 1 }).is_empty());
+}
+
+#[test]
+fn the_toggle_sets_acts_on_with_one_undo_step() {
+    let (f, mut m) = model(vec![up12()]);
+    assert_eq!(m.midi_fx_acts_on(31), FxActsOnRow::Input);
+    assert!(m.midi_fx_set_acts_on(31, FxActsOnRow::Playback));
+    assert_eq!(m.midi_fx_acts_on(31), FxActsOnRow::Playback);
+    let sets: Vec<_> = f
+        .edits()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                EditCommand::Lane {
+                    edit: LaneEdit::SetFxActsOn { .. }
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        [EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn {
+                seq: 3,
+                lane: 31,
+                acts_on: FxActsOnRow::Playback,
+            }
+        }]
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Set MIDI Effects Mode")
+    );
+    // The same mode again is no edit; an unknown lane is refused.
+    assert!(!m.midi_fx_set_acts_on(31, FxActsOnRow::Playback));
+    assert!(!m.midi_fx_set_acts_on(99, FxActsOnRow::Playback));
+    assert_eq!(f.edits().len(), sets.len());
+    // The chain was not touched.
+    assert_eq!(shown(&m), vec![up12()]);
+}
+
+#[test]
+fn the_heading_text_is_the_same_in_both_modes() {
+    assert_eq!(input_fx::heading_title(FxActsOnRow::Input), "MIDI FX");
+    assert_eq!(input_fx::heading_title(FxActsOnRow::Playback), "MIDI FX");
 }

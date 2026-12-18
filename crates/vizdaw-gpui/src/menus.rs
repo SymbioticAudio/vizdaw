@@ -51,6 +51,10 @@ actions!(
         OpenSettings,
         OpenAbout,
         OpenPluginManager,
+        OpenHelpSearch,
+        OpenManual,
+        OpenShortcuts,
+        PrintShortcuts,
         PlayStop,
         StopAndReturn,
     ]
@@ -188,29 +192,18 @@ pub struct UnavailableCommand {
     pub id: SharedString,
 }
 
-/// A Mixer menu item (Swift `AppCommands.mixerMenu`): it calls the
-/// mixer model on the selected strips, as Swift's does, not the command
-/// path (a key's `mixer.new_group` or `mixer.new_vca`).
+/// A selection operation on the mixer's selected strips: a pick of the
+/// channel name menu's group and VCA items or of the VCA picker. It runs
+/// `op.command()` through the one implementation
+/// ([`vizdaw_app::mixer::selection::run_op`]) that the keys and the
+/// mixer bar's Add VCA run too.
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = vizdaw, no_json)]
 pub struct MixerMenuItem {
     pub op: MixerOp,
 }
 
-/// What a Mixer menu item does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MixerOp {
-    /// A group of the selected strips.
-    Group,
-    /// Deletes the group every selected strip is in.
-    Ungroup,
-    /// A VCA of the selected strips.
-    NewVca,
-    /// Assigns the selected strips `vca` lacks to it.
-    Assign { vca: u64 },
-    /// Takes `vca`'s members among the selected strips out of it.
-    Unassign { vca: u64 },
-}
+pub use vizdaw_app::mixer::selection::MixerOp;
 
 /// The key context of a document window's root.
 pub const WINDOW_CONTEXT: &str = "DocumentWindow";
@@ -403,12 +396,6 @@ pub enum ItemSpec {
         enabled: bool,
         checked: Option<bool>,
     },
-    /// A Mixer menu item.
-    Mixer {
-        op: MixerOp,
-        title: String,
-        enabled: bool,
-    },
     /// A submenu: its title, whether it opens, its items.
     Submenu {
         title: String,
@@ -425,6 +412,55 @@ pub enum ItemSpec {
     Separator,
 }
 
+/// Where a command's item is in a [`MenuModel`] (Show ›, Help slice
+/// Task 9): the menu's index, the item's row at each depth (a submenu's
+/// row, then its item's), and the titles along the way, the menu's first
+/// (`["Window", "Mixer"]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemPath {
+    pub menu: usize,
+    pub rows: Vec<usize>,
+    pub titles: Vec<String>,
+}
+
+impl ItemPath {
+    /// The path as the menu copy heads it: "Window ▸ Mixer".
+    pub fn text(&self) -> String {
+        self.titles.join(" \u{25b8} ")
+    }
+}
+
+/// The first item of `model` that runs `id`, submenus searched where they
+/// stand; `None` when no menu has it (a key-only command).
+pub fn find_item(model: &MenuModel, id: &str) -> Option<ItemPath> {
+    fn walk(items: &[ItemSpec], id: &str, rows: &mut Vec<usize>, titles: &mut Vec<String>) -> bool {
+        for (row, item) in items.iter().enumerate() {
+            match item {
+                ItemSpec::Command { id: it, title, .. } if *it == id => {
+                    rows.push(row);
+                    titles.push(title.clone());
+                    return true;
+                }
+                ItemSpec::Submenu { title, items, .. } => {
+                    rows.push(row);
+                    titles.push(title.clone());
+                    if walk(items, id, rows, titles) {
+                        return true;
+                    }
+                    rows.pop();
+                    titles.pop();
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    model.menus.iter().enumerate().find_map(|(menu, spec)| {
+        let (mut rows, mut titles) = (vec![], vec![spec.title.clone()]);
+        walk(&spec.items, id, &mut rows, &mut titles).then_some(ItemPath { menu, rows, titles })
+    })
+}
+
 // Slice 1's items. Where the registry has the command its ID is used (for
 // the keys shown).
 const APP_QUIT: &str = "app.quit";
@@ -439,6 +475,12 @@ const APP_LICENCES: &str = "app.licences";
 /// Window › Plugin Manager: app-wide, it needs no document
 /// ([`OpenPluginManager`]).
 const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
+/// Help › Search\u{2026}, VizDAW Manual and Keyboard Shortcuts: app-wide,
+/// they need no document.
+const HELP_SEARCH: &str = "help.search";
+const HELP_MANUAL: &str = "help.manual";
+const HELP_SHORTCUTS: &str = "help.shortcuts";
+const HELP_PRINT_SHORTCUTS: &str = "help.print_shortcuts";
 const FILE_NEW: &str = "file.new";
 const FILE_CREATE_DEMO: &str = "file.create_demo";
 const FILE_OPEN: &str = "file.open";
@@ -488,6 +530,10 @@ pub fn action_for(id: &str) -> Box<dyn Action> {
         APP_ABOUT => Box::new(OpenAbout),
         APP_LICENCES => Box::new(crate::licences_window::OpenLicences),
         WINDOW_PLUGIN_MANAGER => Box::new(OpenPluginManager),
+        HELP_SEARCH => Box::new(OpenHelpSearch),
+        HELP_MANUAL => Box::new(OpenManual),
+        HELP_SHORTCUTS => Box::new(OpenShortcuts),
+        HELP_PRINT_SHORTCUTS => Box::new(PrintShortcuts),
         FILE_NEW => Box::new(NewDocument),
         FILE_CREATE_DEMO => Box::new(NewDemo),
         FILE_OPEN => Box::new(OpenDocument),
@@ -677,6 +723,12 @@ fn slice1(id: &'static str, title: &str, key: Option<&str>, keymap: &Keymap) -> 
         enabled: true,
         checked: None,
     }
+}
+
+/// A Help item: the registry's title and the user's keys, always enabled.
+fn help_item(id: &'static str, keymap: &Keymap) -> ItemSpec {
+    let title = registry::find(id).map_or(id, |c| c.title);
+    slice1(id, title, None, keymap)
 }
 
 /// A document command: the registry's title (Undo and Redo: the
@@ -921,7 +973,6 @@ pub fn menu_model_in(
                     cmd("automation.suspend"),
                 ],
             ),
-            menu("Mixer", mixer_items(front)),
             // The Media Pool and Song Notes follow the Plugin Manager
             // (`S/AppCommands.swift:166-172`); macOS adds the window list.
             // The Plugin Manager needs no document (`:161-162`).
@@ -932,6 +983,17 @@ pub fn menu_model_in(
                     slice1(WINDOW_PLUGIN_MANAGER, "Plugin Manager", None, keymap),
                     cmd("window.media_pool"),
                     cmd("window.song_notes"),
+                ],
+            ),
+            // Last, as the platforms put it. The Help items run with no
+            // document, and from the Manual window itself.
+            menu(
+                "Help",
+                vec![
+                    help_item(HELP_SEARCH, keymap),
+                    help_item(HELP_MANUAL, keymap),
+                    ItemSpec::Separator,
+                    help_item(HELP_SHORTCUTS, keymap),
                 ],
             ),
         ],
@@ -970,84 +1032,10 @@ fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec>
     ]
 }
 
-/// The Mixer menu (Swift `AppCommands.mixerMenu`): Group, Ungroup, New
-/// VCA, Assign to VCA ▸ (each VCA, then New VCA) and Remove from VCA ▸,
-/// on the selected strips; each is off where its command would be
-/// refused. None has a key.
-fn mixer_items(front: Option<&DocumentModel>) -> Vec<ItemSpec> {
-    let mixer = front.and_then(|d| d.mixer().map(|m| (m, d)));
-    let strips = mixer.map_or_else(Vec::new, |(m, d)| m.selected_members(d));
-    let item = |op, title: &str, enabled| ItemSpec::Mixer {
-        op,
-        title: title.to_owned(),
-        enabled,
-    };
-    let new_vca = || item(MixerOp::NewVca, "New VCA", mixer.is_some());
-    let vcas = mixer.map_or(&[][..], |(m, _)| m.vcas());
-    let mut assign: Vec<ItemSpec> = vcas
-        .iter()
-        .map(|v| {
-            let add = mixer.map_or_else(Vec::new, |(m, _)| m.assignable(&strips, v));
-            item(MixerOp::Assign { vca: v.id }, &v.name, !add.is_empty())
-        })
-        .collect();
-    if !vcas.is_empty() {
-        assign.push(ItemSpec::Separator);
-    }
-    assign.push(new_vca());
-    let holding: Vec<ItemSpec> = mixer
-        .map(|(m, _)| m.vcas_holding(&strips))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|v| item(MixerOp::Unassign { vca: v.id }, &v.name, true))
-        .collect();
-    vec![
-        item(
-            MixerOp::Group,
-            "Group",
-            mixer.is_some_and(|(m, d)| m.can_group_selection(d)),
-        ),
-        item(
-            MixerOp::Ungroup,
-            "Ungroup",
-            mixer.is_some_and(|(m, d)| m.selection_group(d).is_some()),
-        ),
-        ItemSpec::Separator,
-        new_vca(),
-        ItemSpec::Submenu {
-            title: "Assign to VCA".into(),
-            enabled: !strips.is_empty(),
-            items: assign,
-        },
-        ItemSpec::Submenu {
-            title: "Remove from VCA".into(),
-            enabled: !holding.is_empty(),
-            items: holding,
-        },
-    ]
-}
-
-/// Runs Mixer menu item `op` on `doc`'s mixer and its selected strips.
+/// Runs selection operation `op` on `doc`'s mixer and its selected strips
+/// ([`vizdaw_app::mixer::selection::run_op`]).
 pub fn run_mixer_item(op: MixerOp, doc: &mut DocumentModel) {
-    doc.with_mixer(|m, d| match op {
-        MixerOp::Group => m.group_selection(d),
-        MixerOp::Ungroup => m.ungroup_selection(d),
-        MixerOp::NewVca => m.new_vca_from_selection(d, true),
-        MixerOp::Assign { vca } | MixerOp::Unassign { vca } => {
-            let Some(v) = m.vca(vca).cloned() else { return };
-            let strips = m.selected_members(d);
-            let on = matches!(op, MixerOp::Assign { .. });
-            let which: Vec<u64> = if on {
-                m.assignable(&strips, &v)
-            } else {
-                strips
-                    .into_iter()
-                    .filter(|s| v.members.contains(s))
-                    .collect()
-            };
-            m.assign(d, &which, vca, on);
-        }
-    });
+    vizdaw_app::mixer::selection::run_op(op, doc);
 }
 
 /// The Transport menu: every transport command with a menu item, in
@@ -1169,8 +1157,22 @@ fn fixed_keys<A: Action>(
         let Some(context) = fixed_context(&chord, base) else {
             continue;
         };
+        if let Some(alias) = shifted_punctuation(&k, &chord) {
+            keys.push(KeyBinding::new(interned(alias), action(), context));
+        }
         keys.push(KeyBinding::new(interned(k), action(), context));
     }
+}
+
+/// `keystroke` (`cmd-shift-/`) as the platforms may deliver it with ⇧:
+/// the shifted character, `cmd-?` (macOS reports shifted punctuation
+/// that way when a command key is down).
+fn shifted_punctuation(keystroke: &str, chord: &Chord) -> Option<String> {
+    if chord.mods & SHIFT == 0 {
+        return None;
+    }
+    let head = keystroke.strip_suffix("shift-/")?;
+    Some(format!("{head}?"))
 }
 
 /// Slice 1's bindings (New, Open, Save, Save As, Close, Play/Stop and
@@ -1187,6 +1189,13 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     fixed_keys(&mut keys, keymap, FILE_OPEN, None, || OpenDocument);
     fixed_keys(&mut keys, keymap, WINDOW_PLUGIN_MANAGER, None, || {
         OpenPluginManager
+    });
+    // Help: no context, so it reaches VizDAW from any window.
+    fixed_keys(&mut keys, keymap, HELP_SEARCH, None, || OpenHelpSearch);
+    fixed_keys(&mut keys, keymap, HELP_MANUAL, None, || OpenManual);
+    fixed_keys(&mut keys, keymap, HELP_SHORTCUTS, None, || OpenShortcuts);
+    fixed_keys(&mut keys, keymap, HELP_PRINT_SHORTCUTS, None, || {
+        PrintShortcuts
     });
     for ctx in [
         SETTINGS_WINDOW_CONTEXT,
@@ -1230,6 +1239,7 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
         }
     }
     keys.extend(text_input::bindings());
+    keys.extend(crate::manual_window::bindings());
     keys.extend(crate::list_editor::bindings());
     keys.extend(crate::piano_roll::bindings());
     keys.extend(crate::arrangement::bindings());
@@ -1362,10 +1372,6 @@ fn menu_item(i: &ItemSpec) -> MenuItem {
                 name: name.clone().into(),
             },
         ),
-        ItemSpec::Mixer { title, enabled, .. } if !enabled => unavailable_item(title),
-        ItemSpec::Mixer { op, title, .. } => {
-            MenuItem::action(title.clone(), MixerMenuItem { op: *op })
-        }
         ItemSpec::Command {
             id, title, enabled, ..
         } if !enabled => MenuItem::action(
@@ -1451,11 +1457,6 @@ pub fn blocked_model(model: &MenuModel) -> MenuModel {
                 keys: keys.clone(),
                 enabled: false,
                 checked: *checked,
-            },
-            ItemSpec::Mixer { op, title, .. } => ItemSpec::Mixer {
-                op: *op,
-                title: title.clone(),
-                enabled: false,
             },
             ItemSpec::Template { name, .. } => ItemSpec::Template {
                 name: name.clone(),

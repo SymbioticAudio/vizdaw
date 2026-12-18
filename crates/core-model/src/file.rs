@@ -28,7 +28,7 @@ use std::sync::Arc;
 /// The `format` tag.
 pub const FORMAT: &str = "vizdaw-project";
 /// The version this build writes.
-pub const VERSION: u64 = 14;
+pub const VERSION: u64 = 15;
 /// The oldest version this build can migrate from.
 pub const FIRST_VERSION: u64 = 1;
 /// The project file name inside a package.
@@ -52,6 +52,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migrate_v11_to_v12,
     migrate_v12_to_v13,
     migrate_v13_to_v14,
+    migrate_v14_to_v15,
 ];
 
 /// The project rate a migrated project gets (5a Ruling 2): the most
@@ -76,6 +77,15 @@ fn fade_frames(tempo: &TempoMap, start: i64, ticks: i64, rate: f64) -> u64 {
     let e = tempo.tick_to_seconds(Tick(start.saturating_add(ticks.max(0))));
     // Float-to-int `as` saturates (and maps NaN to 0).
     ((e - s) * rate).round().max(0.0) as u64
+}
+
+/// Version 14 → 15 (MIDI effects on playback): lanes gain an optional
+/// `acts_on`, and a lane without one acts on input, as it did, and the
+/// chain gains a Euclidean kind, so the document is unchanged. The bump
+/// makes an older build refuse a version-15 project with its `NewerFormat`
+/// message rather than an unknown-field error.
+pub fn migrate_v14_to_v15(v: Value) -> Result<Value> {
+    Ok(v)
 }
 
 /// Version 13 → 14 (automation curves): a tempo point's `ramp` flag becomes

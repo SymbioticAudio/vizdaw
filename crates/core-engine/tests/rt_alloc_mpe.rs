@@ -82,6 +82,7 @@ fn mpe_never_allocates() {
     };
     let lane = |lane: LaneId, dest, mpe| MidiInputSpec {
         lane,
+        acts_on: core_model::lane::FxActsOn::Input,
         port: Some(port_key("MPE Keys")),
         channel: None,
         dest: Some(dest),

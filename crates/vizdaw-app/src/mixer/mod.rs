@@ -14,6 +14,7 @@ mod midi;
 mod midi_fx;
 mod model;
 mod palette;
+pub mod selection;
 mod sends;
 mod slots;
 mod vca;

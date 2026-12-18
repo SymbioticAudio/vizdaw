@@ -44,6 +44,35 @@ pub struct Entry {
     pub msg: WireMsg,
 }
 
+/// The events of one lane whose MIDI effects act on playback. They leave
+/// [`Schedule::entries`]; the renderer feeds them through the lane's chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxLane {
+    /// The top-level lane.
+    pub lane: core_model::ids::LaneId,
+    /// Where the chain's output goes.
+    pub targets: Box<[TargetIdx]>,
+    /// The destination's channel, 0-15.
+    pub channel: u8,
+    /// The destination's MPE zone; notes stay un-encoded, the renderer
+    /// encodes the chain's output.
+    pub mpe: Option<core_model::mpe::MpeConfig>,
+    /// The lane is muted or soloed out: the chain outputs nothing.
+    pub silent: bool,
+    /// The destination is a muted external strip: the chain's note-ons
+    /// and note-offs are dropped, its controllers still play (plan 5g-1b).
+    pub mute_notes: bool,
+    /// Frame-sorted events (none when `silent`).
+    pub events: Box<[(u64, crate::input_fx::LiveMsg)]>,
+}
+
+impl FxLane {
+    /// Index of the first event at or after `frame`. // RT
+    pub fn cursor_at(&self, frame: u64) -> usize {
+        self.events.partition_point(|e| e.0 < frame)
+    }
+}
+
 /// A compiled sequence: everything the audio thread needs, immutable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {
@@ -51,6 +80,8 @@ pub struct Schedule {
     pub sample_rate: f64,
     /// Entries sorted by `(frame, class, source order)`.
     pub entries: Box<[Entry]>,
+    /// Lanes whose MIDI effects act on playback, in lane order.
+    pub fx_lanes: Box<[FxLane]>,
     /// SysEx arena.
     pub sysex: Box<[u8]>,
     /// Frame ↔ tick map.
