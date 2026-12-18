@@ -143,6 +143,23 @@ fn region_windows(take: &Take) -> BTreeMap<EventId, (Tick, Tick)> {
         .collect()
 }
 
+/// The MIDI regions on `take` that own a point event (any event with no
+/// length) on the last tick of their window. Grouping gives a region that
+/// ends on a point a window one tick past it (so it plays); for the
+/// length the region ends at the point, as a loose point did before
+/// regions, so a point on a bar line adds no bar.
+fn point_ended(take: &Take, windows: &BTreeMap<EventId, (Tick, Tick)>) -> BTreeSet<EventId> {
+    take.events
+        .values()
+        .filter(|e| e.body.is_point())
+        .filter_map(|e| {
+            let r = e.region?;
+            let (_, end) = windows.get(&r)?;
+            (e.tick + Tick(1) == *end).then_some(r)
+        })
+        .collect()
+}
+
 /// Memoising length calculator (guards against cycles in corrupt input).
 #[derive(Default)]
 pub(crate) struct Lengths {
@@ -183,6 +200,7 @@ impl Lengths {
                 Some(l) => Some(l),
                 None => lane.active().and_then(|t| {
                     let windows = region_windows(t);
+                    let pointed = point_ended(t, &windows);
                     // For another loop's end only: a region Replace made
                     // from a loop's passes counts as far as its cap.
                     let caps = if skip.is_some() {
@@ -197,6 +215,17 @@ impl Lengths {
                         .filter(|e| skip.is_none_or(|k| e.id != k && e.region != Some(k)))
                         .filter_map(|e| {
                             if let Some(end) = region_end(Some((lane, t)), e) {
+                                // A region whose last tick holds a point
+                                // it owns ends at that point, as the point
+                                // alone would: the tick past it that the
+                                // window needs adds no bar.
+                                let end = match e.body {
+                                    EventBody::MidiRegion {
+                                        loop_count: LoopCount::Count(_),
+                                        ..
+                                    } if pointed.contains(&e.id) => end - Tick(1),
+                                    _ => end,
+                                };
                                 return Some(capped(e.id, end));
                             }
                             let end = self.event_end(doc, s, e);

@@ -585,3 +585,132 @@ fn a_lane_name_region_rules_refuse_gives_unnamed_regions_and_the_song_loads() {
         assert_eq!(r[0].3, None, "lane name {name:?}");
     }
 }
+
+// ---- a point on a bar line adds no bar (final review MUST-FIX 2) ----
+
+/// A note on beat 1 and a pedal-off CC on the next bar line: before
+/// regions the sequence was one bar long (the CC on its end).
+fn bar_line_cc() -> Vec<EventSpec> {
+    vec![
+        note(0, PPQ),
+        EventSpec::new(
+            Tick(BAR),
+            EventBody::Cc {
+                index: 64,
+                value: 0,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn a_point_on_a_bar_line_keeps_the_v15_length() {
+    let old = insert(&song("Keys"), bar_line_cc());
+    let new = from_json(&as_v15(&old)).unwrap();
+    // The CC is owned and still plays, on the song's end.
+    let t = &takes(&new)[0];
+    assert!(
+        t.events
+            .values()
+            .all(|e| ownable(&e.body) == e.region.is_some())
+    );
+    assert_eq!(
+        core_model::query::seq_length(&new, SeqId(0)).unwrap(),
+        Tick(BAR),
+        "one bar, as in v15"
+    );
+    let played: Vec<Tick> = flat(&new).iter().map(|r| r.tick).collect();
+    assert_eq!(played, vec![Tick(0), Tick(BAR)]);
+}
+
+#[test]
+fn a_counted_use_of_it_keeps_its_pass_length() {
+    use core_model::command::ReferenceCmd;
+    use core_model::query::{event_end, seq_length};
+    let d = song("Song");
+    let d = run(
+        &d,
+        Command::Sequence(SequenceCmd::New {
+            name: "Part".into(),
+        }),
+    );
+    let part = SeqId(1);
+    let part_lane = d.sequence(part).unwrap().lanes.front().unwrap().id;
+    let d = run(
+        &d,
+        Command::Event(EventCmd::Insert {
+            seq: part,
+            lane: part_lane,
+            events: bar_line_cc(),
+        }),
+    );
+    let d = run(
+        &d,
+        Command::Reference(ReferenceCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            target: part,
+            length: None,
+            loop_count: LoopCount::Count(3),
+            transpose: 0,
+        }),
+    );
+    let new = from_json(&as_v15(&d)).unwrap();
+    assert_eq!(seq_length(&new, part).unwrap(), Tick(BAR));
+    let use_ev = new
+        .sequence(SeqId(0))
+        .unwrap()
+        .lanes
+        .front()
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find(|e| matches!(e.body, EventBody::Reference { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        event_end(&new, SeqId(0), &use_ev).unwrap(),
+        Tick(3 * BAR),
+        "three passes of one bar"
+    );
+    let notes: Vec<Tick> = flat(&new)
+        .iter()
+        .filter(|r| matches!(r.body, EventBody::Note { .. }))
+        .map(|r| r.tick)
+        .collect();
+    assert_eq!(notes, vec![Tick(0), Tick(BAR), Tick(2 * BAR)]);
+}
+
+#[test]
+fn a_region_sized_past_its_events_still_counts_to_its_end() {
+    use core_model::query::seq_length;
+    // Three bars wide, one note: the song is three bars long.
+    let d = run(
+        &song("Keys"),
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            length: Tick(3 * BAR),
+            name: None,
+            events: vec![note(0, PPQ)],
+        }),
+    );
+    assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(3 * BAR));
+    // Its last tick holding a point does not shorten it past a bar line.
+    let d = run(
+        &song("Keys"),
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            length: Tick(3 * BAR),
+            name: None,
+            events: vec![note(0, PPQ), cc(3 * BAR - 1)],
+        }),
+    );
+    assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(3 * BAR));
+}

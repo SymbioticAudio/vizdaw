@@ -1921,3 +1921,26 @@ fn the_whole_import_is_one_undo_step() {
     h.undo().unwrap();
     assert_eq!(h.doc(), &before);
 }
+
+#[test]
+fn a_pedal_off_on_a_bar_line_adds_no_bar() {
+    // A quarter note, then CC64 off on the next bar line (4/4): one bar,
+    // as before regions, though the region reaches one tick past the CC.
+    let ev = vec![
+        (0, text(0x03, "Keys")),
+        (0, on(0, 60, 100)),
+        (Q, off(0, 60, 0)),
+        (4 * Q, cc(0, 64, 0)),
+    ];
+    let imp = import(&type1(960, vec![ev]));
+    let (doc, seq, _) = doc_with_track();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    let bar = 4 * 16 * Q as i64;
+    let b = blocks(&h, seq, lanes[0]);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!((b[0].0, b[0].1), (0, bar + 1));
+    assert_eq!(
+        core_model::query::seq_length(h.doc(), seq).unwrap(),
+        Tick(bar)
+    );
+}
