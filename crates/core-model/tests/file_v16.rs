@@ -570,3 +570,18 @@ fn a_trimmed_looped_region_saves_and_reopens_the_same() {
         ]
     );
 }
+
+#[test]
+fn a_lane_name_region_rules_refuse_gives_unnamed_regions_and_the_song_loads() {
+    let long = "x".repeat(5000);
+    for name in ["Bass\tline", "   ", long.as_str()] {
+        let old = insert(&song("X"), vec![note(0, PPQ)]);
+        let mut v: Value = serde_json::from_str(&as_v15(&old)).unwrap();
+        v["document"]["sequences"][0]["lanes"][0]["name"] = json!(name);
+        let new = from_json(&v.to_string())
+            .unwrap_or_else(|e| panic!("lane name {name:?} must load: {e}"));
+        let r = regions(&takes(&new)[0]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].3, None, "lane name {name:?}");
+    }
+}

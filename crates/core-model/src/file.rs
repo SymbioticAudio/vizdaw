@@ -82,8 +82,8 @@ fn fade_frames(tempo: &TempoMap, start: i64, ticks: i64, rate: f64) -> u64 {
 
 /// Version 15 → 16 (MIDI regions): every take's loose MIDI and text
 /// events are grouped by [`SILENCE_GAP`](crate::midi_region::SILENCE_GAP)
-/// into MIDI regions named after the lane (none when the lane's name is
-/// empty) that own them, with [`wrap_loose`](crate::midi_region::wrap_loose).
+/// into MIDI regions named after the lane (none when region name rules
+/// refuse the lane's name, e.g. an empty or blank one) that own them, with [`wrap_loose`](crate::midi_region::wrap_loose).
 /// Every take is grouped, active or not. The new regions take event IDs
 /// from `counters.event`, which moves past them, and are written in
 /// `(tick, id)` order among the take's events.
@@ -105,8 +105,7 @@ pub fn migrate_v15_to_v16(mut v: Value) -> Result<Value> {
             let name = l
                 .get("name")
                 .and_then(Value::as_str)
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned);
+                .and_then(crate::midi_region::region_name_for);
             let takes = l.get_mut("takes").and_then(Value::as_array_mut);
             for t in takes.into_iter().flatten() {
                 let Some(raw) = t.get_mut("events") else {
