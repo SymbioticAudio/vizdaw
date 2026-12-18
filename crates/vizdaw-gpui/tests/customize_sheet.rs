@@ -473,7 +473,8 @@ fn done_writes_and_every_bar_redraws(cx: &mut TestAppContext) {
             .iter()
             .any(|n| n.role == "button" && n.label == "Loop")
     };
-    assert!(has_loop(&other), "the mixer window's bar shows Loop");
+    // The Mixer window draws no transport bar (mixer channel menu slice).
+    assert!(!has_loop(&other), "the mixer window has no bar");
     s.open();
     s.click("chip", "Loop");
     s.click("button", "Remove");
@@ -482,7 +483,7 @@ fn done_writes_and_every_bar_redraws(cx: &mut TestAppContext) {
     assert_eq!(s.sheet(), None);
     assert_eq!(s.stored(), "cluster,bar:large");
     other.run_until_parked();
-    assert!(!has_loop(&other), "the other window's bar redrew");
+    assert!(!has_loop(&other), "still no bar in the mixer window");
     assert!(
         !nodes_of(s.window, &s.cx)
             .iter()

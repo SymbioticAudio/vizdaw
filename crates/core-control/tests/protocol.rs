@@ -597,3 +597,41 @@ fn co_producer_metrics_round_trips() {
         }
     );
 }
+
+#[test]
+fn manual_search_parses() {
+    use core_control::{Command, validate};
+    let parse = |params: Value| {
+        let line = request_line(&RequestId::Num(9), "manual.search", &params);
+        validate(&read_request(line.as_bytes()).unwrap())
+    };
+    assert_eq!(
+        parse(json!({"query": "split"})),
+        Ok(Command::ManualSearch {
+            query: "split".into(),
+            limit: 10
+        })
+    );
+    assert_eq!(
+        parse(json!({"query": "", "limit": 50})),
+        Ok(Command::ManualSearch {
+            query: String::new(),
+            limit: 50
+        })
+    );
+    for bad in [
+        json!({"query": "x", "limit": 51}),
+        json!({"query": "x", "limit": 0}),
+        json!({"query": "x", "limit": "5"}),
+        json!({"limit": 5}),
+        json!({"query": "x", "extra": 1}),
+        json!({"query": 7}),
+        json!({"query": "a".repeat(201)}),
+    ] {
+        assert_eq!(
+            parse(bad.clone()).unwrap_err().code,
+            ErrorCode::InvalidParams,
+            "{bad}"
+        );
+    }
+}

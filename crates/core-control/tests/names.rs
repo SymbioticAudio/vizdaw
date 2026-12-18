@@ -376,3 +376,20 @@ fn no_command_text_says_lane() {
         hits.join("\n")
     );
 }
+
+#[test]
+fn no_manual_text_names_a_third_party_product() {
+    let mut hits = Vec::new();
+    for (file, text) in core_control::manual::SOURCES {
+        for (n, line) in text.lines().enumerate() {
+            if let Some(name) = third_party_name(line) {
+                hits.push(format!("{file}:{}: {name}", n + 1));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "manual names products:\n{}",
+        hits.join("\n")
+    );
+}

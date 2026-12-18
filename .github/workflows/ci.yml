@@ -297,6 +297,13 @@ jobs:
         shell: bash
         run: |
           [[ "$(dist/VizDAW/VizDAW.exe --version)" == VizDAW* ]]
+          # The licences: VizDAW's own, the third-party notices (non-empty,
+          # naming a Rust crate) and the SoundFont's.
+          for f in VizDAW-LICENSE.txt THIRD-PARTY.txt FluidR3_GM-COPYING.txt; do
+            [[ -s "dist/VizDAW/licences/$f" ]] || { echo "missing dist/VizDAW/licences/$f"; exit 1; }
+          done
+          diff LICENSE dist/VizDAW/licences/VizDAW-LICENSE.txt
+          grep -q 'serde' dist/VizDAW/licences/THIRD-PARTY.txt
           # Proves the packaged vizdaw-play starts and renders the demo
           # offline. It does not read the SoundFont (offline uses no synth).
           # The sounds\ lookup is covered by windows-dist.sh failing if

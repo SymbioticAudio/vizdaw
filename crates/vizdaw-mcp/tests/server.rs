@@ -145,7 +145,7 @@ fn run_of(id: &str, args: Vec<(&str, ArgValue)>) -> Command {
     }
 }
 
-const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport.";
+const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport. When the composer asks how to do something in VizDAW, search the manual with search_manual and answer from it; offer help_show to point at the command.";
 
 #[test]
 fn initialize_era_handshake() {
@@ -303,6 +303,29 @@ fn tools_reach_the_app() {
         app.seen().last(),
         Some(Command::CoProducerEnd { .. })
     ));
+}
+
+#[test]
+fn search_manual_calls_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    app.script(Answer::Ok(json!({"results": [{
+        "page": "mixer", "title": "The Mixer", "section": "Where the mixer is",
+        "anchor": "where", "excerpt": "Press it.", "upcoming": false, "command": null}]})));
+    let r = m.call("search_manual", json!({"query": "split"}));
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(text(&r), "The Mixer \u{203a} Where the mixer is: Press it.");
+    assert!(
+        app.seen().iter().any(|c| matches!(c,
+            Command::ManualSearch { query, limit } if query == "split" && *limit == 10)),
+        "{:?}",
+        app.seen()
+    );
+    let r = m.call("search_manual", json!({"query": ""}));
+    assert!(is_error(&r), "{r}");
+    let r = m.call("search_manual", json!({"query": "x", "limit": 51}));
+    assert!(is_error(&r), "{r}");
 }
 
 #[test]

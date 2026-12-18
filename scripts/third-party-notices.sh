@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes THIRD-PARTY.txt: the licence notices of the third-party code a
 # VizDAW build carries for one target, apart from Multi-Q's (those are in
-# Licences/Multi-Q, written by build-multiq.sh). The Mac package and the Linux
+# Licences/Multi-Q, written by build-multiq.sh; the Windows build has no Multi-Q). The Mac package and the Linux
 # package copy it to their Licences folder, and Help > Licences shows it.
 #
 # Usage: scripts/third-party-notices.sh [--target <triple>] [out-file]
@@ -98,7 +98,7 @@ else
     cargo metadata --format-version 1 --locked --offline --filter-platform "$target" >"$tmp/metadata.json"
 fi
 
-python3 -I - "$tmp/metadata.json" "$root" "$target" "${VIZDAW_REQUIRE_SOUNDFONT:-}" "$tmp/out.txt" \
+PYTHONUTF8=1 python3 -I - "$tmp/metadata.json" "$root" "$target" "${VIZDAW_REQUIRE_SOUNDFONT:-}" "$tmp/out.txt" \
     "${VIZDAW_SOUNDFONT_BASE:-$root/target/soundfont}" <<'PY'
 import hashlib, json, os, re, sys
 
@@ -183,7 +183,7 @@ def read_pins(directory):
     path = os.path.join(directory, "SOURCE")
     pins = {}
     if os.path.isfile(path):
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 key, sep, value = line.strip().partition("=")
                 if sep and not key.startswith("#"):
@@ -302,7 +302,7 @@ def need(path):
     return path
 
 
-with open(meta_path) as f:
+with open(meta_path, encoding="utf-8") as f:
     meta = json.load(f)
 packages = {p["id"]: p for p in meta["packages"]}
 nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
@@ -358,9 +358,12 @@ lines += [
     f"VizDAW {version}: third-party notices ({target})",
     "",
     "VizDAW is free software under the GNU General Public License, version 3",
-    "only (see LICENSE). VizDAW bundles Dusk Audio Multi-Q, which includes",
+    "only (see LICENSE).",
+] + ([] if "windows" in str(target) else [
+    "VizDAW bundles Dusk Audio Multi-Q, which includes",
     "parts under the GNU AGPLv3 (JUCE); its notices and source offer are in",
     "the Multi-Q folder beside this file.",
+]) + [
     "",
     "This file holds the notices of the other third-party code in VizDAW:",
     "the Rust crates compiled into it and data files it carries. A licence",
@@ -591,7 +594,7 @@ texts("the ported DSP code", [(f"{p}/LICENSE", need(os.path.join(VENDORED, p, "L
 
 aaf = need(os.path.join(root, "crates/core-io/src/aaf/metadict.rs"))
 header = []
-with open(aaf) as f:
+with open(aaf, encoding="utf-8") as f:
     for line in f:
         if not line.startswith("//") or line.startswith("//!"):
             break
@@ -604,7 +607,7 @@ rule()
 lines += header
 lines.append("")
 
-with open(out_path, "w") as f:
+with open(out_path, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lines).rstrip("\n") + "\n")
 print(f"{target}: {len(crates)} crates")
 PY

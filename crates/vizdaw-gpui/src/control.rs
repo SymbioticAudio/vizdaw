@@ -703,7 +703,7 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             strokes,
         } => {
             let focus = focus.as_ref().map(|f| f.id.as_str());
-            if let Some((handle, registry)) = manager_window(window.as_ref(), cx)? {
+            if let Some((handle, registry)) = app_window(window.as_ref(), cx)? {
                 return manager_keys(handle, &registry, focus, strokes, cx);
             }
             let entry = target(window.as_ref(), cx)?;
@@ -721,8 +721,41 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             scale,
             live,
         } => screenshot(window.as_ref(), path.clone(), *scale, *live, cx),
+        Command::ManualSearch { query, limit } => Ok(manual_search(query, *limit, cx)),
         _ => Err(not_yet("this command")),
     }
+}
+
+/// `manual.search` (Help slice Task 5): the embedded manual's hits for
+/// `query`, each with its command's title and the key the live keymap
+/// (the user's keys file and Settings > Keys edits included) gives it now,
+/// `null` when the command is unbound. Reads only; no song is needed or
+/// touched.
+fn manual_search(query: &str, limit: u32, cx: &App) -> Value {
+    let app = AppState::global(cx).read(cx);
+    let keymap = app.keys.keymap();
+    let results: Vec<Value> = core_control::manual::search(query, limit as usize)
+        .into_iter()
+        .map(|h| {
+            let command = h.command.map(|id| {
+                json!({
+                    "id": id,
+                    "title": core_control::registry::find(id).map_or(id, |c| c.title),
+                    "keys": menus::key_text(id, keymap, cfg!(target_os = "macos")),
+                })
+            });
+            json!({
+                "page": h.page,
+                "title": h.page_title,
+                "section": h.section,
+                "anchor": h.anchor,
+                "excerpt": h.excerpt,
+                "upcoming": h.upcoming,
+                "command": command,
+            })
+        })
+        .collect();
+    json!({ "results": results })
 }
 
 /// `app.quit`: never loses an unsaved song unasked. Without `discard`,
@@ -1101,6 +1134,16 @@ fn run_transport(
 
 /// The app-wide verb that opens the Plugin Manager.
 const WINDOW_PLUGIN_MANAGER: &str = "window.plugin_manager";
+/// Help › VizDAW Manual and Help › Search… (both open the Manual window).
+const HELP_MANUAL: &str = "help.manual";
+const HELP_SEARCH: &str = "help.search";
+/// Show › (`help.show {command}`): points at the command, runs nothing.
+const HELP_SHOW: &str = "help.show";
+/// Help › Keyboard Shortcuts, its Edit in Settings › and its Print or Save
+/// as PDF….
+const HELP_SHORTCUTS: &str = "help.shortcuts";
+const KEYS_EDIT: &str = "keys.edit";
+const HELP_PRINT_SHORTCUTS: &str = "help.print_shortcuts";
 
 /// A command that needs no document window: `file.new`, the Plugin
 /// Manager and the app-wide ones (`ui.set_transport_bar`,
@@ -1125,6 +1168,65 @@ fn app_wide(
             "command": id, "doc": Value::Null, "window": Value::Null,
             "undo": Value::Null, "status": Value::Null,
         })));
+    }
+    if matches!(id, HELP_MANUAL | HELP_SEARCH) {
+        // Help slice Task 7: the one Manual window, opened or fronted,
+        // at the page asked for or with the search field focused. Reads
+        // only: answered with no document, and no song changes.
+        let text = |name: &str| {
+            args.iter().find_map(|(n, v)| match v {
+                ArgValue::Text(t) if n == name => Some(t.clone()),
+                _ => None,
+            })
+        };
+        if id == HELP_MANUAL {
+            let page = text("page");
+            crate::manual_window::open_manual(page.as_deref(), cx);
+        } else {
+            let query = text("query");
+            crate::manual_window::open_search(query.as_deref(), cx);
+        }
+        return Some(Ok(json!({
+            "command": id, "doc": Value::Null, "window": Value::Null,
+            "undo": Value::Null, "status": Value::Null,
+        })));
+    }
+    if matches!(id, HELP_SHORTCUTS | KEYS_EDIT | HELP_PRINT_SHORTCUTS) {
+        // Help slice Task 10: the one Keyboard Shortcuts window, opened or
+        // fronted; Edit in Settings › opens Settings › Keys (the command
+        // selected there from Task 11); printing writes the sheet and opens it (Task 12).
+        // None changes a song: answered with no document.
+        match id {
+            HELP_SHORTCUTS => crate::shortcuts_window::open_shortcuts(cx),
+            KEYS_EDIT => {
+                let command = args.iter().find_map(|(n, v)| match v {
+                    ArgValue::Text(t) if n == "command" => Some(t.as_str()),
+                    _ => None,
+                });
+                crate::shortcuts_window::edit_keys(command, cx);
+            }
+            _ => {
+                if let Err(e) = crate::shortcuts_window::print_shortcuts(cx) {
+                    return Some(Err(e));
+                }
+            }
+        }
+        return Some(Ok(json!({
+            "command": id, "doc": Value::Null, "window": Value::Null,
+            "undo": Value::Null, "status": Value::Null,
+        })));
+    }
+    if id == HELP_SHOW {
+        // Help slice Task 9 (spec ruling 7): the menu at the item, a copy
+        // of it, a flash or a line; answered with where, no song changed.
+        let command = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == "command" => Some(t.clone()),
+            _ => None,
+        });
+        let Some(command) = command else {
+            return Some(Err(ControlError::params(id, "needs a command")));
+        };
+        return Some(Ok(crate::help_show::show_command(&command, cx).json()));
     }
     if id == vizdaw_app::plugin_manager::SET_ENABLED {
         // Gap slice Task 17 (L3): the Plugin Manager's own switch, so
@@ -1546,17 +1648,36 @@ fn windows_state(cx: &mut App) -> Value {
         rows.push(row);
     }
     // The Plugin Manager is no document's (Swift tags it `.pluginManager`
-    // with no doc, `S/ControlChannel.swift:687`).
-    let manager = app.read(cx).plugin_manager_window;
-    if let Some(h) = manager {
+    // with no doc, `S/ControlChannel.swift:687`); nor are the Manual and
+    // Keyboard Shortcuts.
+    let state = app.read(cx);
+    let app_windows: [(Option<AnyWindowHandle>, &str, WindowKind); 3] = [
+        (
+            state.plugin_manager_window.map(Into::into),
+            vizdaw_app::plugin_manager::TITLE,
+            WindowKind::PluginManager,
+        ),
+        (
+            state.manual_window.map(Into::into),
+            crate::manual_window::TITLE,
+            WindowKind::Manual,
+        ),
+        (
+            state.shortcuts_window.map(Into::into),
+            crate::shortcuts_window::TITLE,
+            WindowKind::Shortcuts,
+        ),
+    ];
+    for (h, title, kind) in app_windows {
+        let Some(h) = h else { continue };
         let active = cx.active_window();
         let shown = h.update(cx, |_, window, _| (window.bounds(), window.viewport_size()));
         if let Ok((bounds, content)) = shown {
-            let key = active == Some(h.into());
+            let key = active == Some(h);
             rows.push(json!({
                 "number": number(h),
-                "title": vizdaw_app::plugin_manager::TITLE,
-                "kind": WindowKind::PluginManager.name(),
+                "title": title,
+                "kind": kind.name(),
                 "doc": Value::Null,
                 "key": key,
                 "main": key,
@@ -2114,13 +2235,14 @@ pub(crate) fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry
 }
 
 /// The window `ui.tree`, `ui.click` and `ui.drag` act in, and its element
-/// registry: as [`target`], or the Plugin Manager, which is no document's window
-/// (so is not in [`AppState::windows`]), when `window` is its number.
+/// registry: as [`target`], or an app window (the Plugin Manager, the
+/// Manual, Keyboard Shortcuts), which is no document's window (so is not in
+/// [`AppState::windows`]), when `window` is its number.
 fn ui_window(
     window: Option<&WindowRef>,
     cx: &App,
 ) -> Result<(AnyWindowHandle, SharedRegistry), ControlError> {
-    if let Some(found) = manager_window(window, cx)? {
+    if let Some(found) = app_window(window, cx)? {
         return Ok(found);
     }
     let entry = target(window, cx)?;
@@ -2128,13 +2250,29 @@ fn ui_window(
     Ok((entry.handle, registry))
 }
 
-/// The Plugin Manager and its registry when `window` is its number.
-fn manager_window(
+/// The app window `window` numbers (the Plugin Manager, the Manual or
+/// Keyboard Shortcuts) and its registry.
+fn app_window(
     window: Option<&WindowRef>,
     cx: &App,
 ) -> Result<Option<(AnyWindowHandle, SharedRegistry)>, ControlError> {
-    if let Some(WindowRef::Number(n)) = window
-        && let Some(h) = AppState::global(cx).read(cx).plugin_manager_window
+    let Some(WindowRef::Number(n)) = window else {
+        return Ok(None);
+    };
+    let s = AppState::global(cx).read(cx);
+    if let Some(h) = s.plugin_manager_window
+        && number(h) == *n
+    {
+        let registry = h.read(cx).map_err(|_| gone())?.registry().clone();
+        return Ok(Some((h.into(), registry)));
+    }
+    if let Some(h) = s.manual_window
+        && number(h) == *n
+    {
+        let registry = h.read(cx).map_err(|_| gone())?.registry().clone();
+        return Ok(Some((h.into(), registry)));
+    }
+    if let Some(h) = s.shortcuts_window
         && number(h) == *n
     {
         let registry = h.read(cx).map_err(|_| gone())?.registry().clone();

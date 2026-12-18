@@ -173,6 +173,8 @@ pub struct CommandSpec {
     /// Its Co-Producer class (plan 8a Ruling 5); [`Class::Refused`] unless
     /// the entry says otherwise.
     pub class: Class,
+    /// One line on what it does, for `commands.list` (empty: none given).
+    pub help: &'static str,
 }
 
 /// What a null [`ParamKind::IntOrNull`] value reaches the app as.
@@ -209,6 +211,7 @@ const fn cmd(
         dialogs: &[],
         yields: false,
         class: Class::Refused,
+        help: "",
     }
 }
 
@@ -304,6 +307,27 @@ const fn locator(
         ..key_only(cmd(id, "Locators", title, Some(key), true))
     }
 }
+
+const HELP_SEARCH_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "query",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Words to search the manual for (typed into its search field).",
+}];
+
+const HELP_MANUAL_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "page",
+    kind: ParamKind::Text,
+    required: false,
+    help: "A manual page, such as mixer, or mixer#sends.",
+}];
+
+const COMMAND_ID_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "command",
+    kind: ParamKind::Text,
+    required: true,
+    help: "A command ID from commands.list.",
+}];
 
 const ON: &[ParamSpec] = &[ParamSpec {
     name: "on",
@@ -755,6 +779,19 @@ pub const GROUP_IDS: &[&str] = &[
     "mixer.unassign_vca",
     "mixer.set_vca",
     "mixer.delete_vca",
+];
+
+/// The mixer selection's group and VCA commands (mixer channel menu
+/// slice, design point 5): Group, Ungroup, New VCA from Selection, Assign
+/// to VCA and Remove from VCA. A key, the channel name menu and the
+/// mixer bar run them on the selected strips; the channel and Co-Producer
+/// name their strips.
+pub const MIXER_SELECTION_COMMANDS: &[&str] = &[
+    "mixer.new_group",
+    "mixer.delete_group",
+    "mixer.new_vca",
+    "mixer.assign_vca",
+    "mixer.unassign_vca",
 ];
 
 /// The automation modes a VCA takes (groups-vcas-transport Ruling 6):
@@ -4006,6 +4043,41 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd("window.media_pool", "Window", "Media Pool", None, true),
     // Plan 8b Ruling 9: over a channel it only answers the notes' path.
     cmd("window.song_notes", "Window", "Song Notes", None, true),
+    // Help slice: the Help menu's commands (spec ruling 5).
+    CommandSpec {
+        class: Class::Read,
+        params: HELP_SEARCH_PARAMS,
+        yields: true,
+        help: "Opens the manual's search, with the words typed when given.",
+        ..cmd("help.search", "Help", "Search…", Some("⇧⌘/"), false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: HELP_MANUAL_PARAMS,
+        help: "Opens the VizDAW Manual, at a page or section when given.",
+        ..cmd("help.manual", "Help", "VizDAW Manual", None, false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Opens Keyboard Shortcuts: every command and its key as you have set them.",
+        ..cmd("help.shortcuts", "Help", "Keyboard Shortcuts", None, false)
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: COMMAND_ID_PARAMS,
+        help: "Points at a command in the app: opens its menu with it highlighted, or flashes its button.",
+        ..key_only(cmd("help.show", "Help", "Show Command", None, false))
+    },
+    CommandSpec {
+        help: "Opens the keyboard shortcuts as a page to print or save as PDF.",
+        ..key_only(cmd(
+            "help.print_shortcuts",
+            "Help",
+            "Print Keyboard Shortcuts…",
+            None,
+            false,
+        ))
+    },
     cmd("ui.view_arrange", "View", "Arrange View", Some("⌃1"), true),
     cmd("ui.view_mix", "View", "Mix View", Some("⌃2"), true),
     CommandSpec {
@@ -5232,6 +5304,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
     )),
     CommandSpec {
+        params: COMMAND_ID_PARAMS,
+        help: "Opens Settings › Keys with this command selected.",
+        ..key_only(cmd(
+            "keys.edit",
+            "Key Bindings",
+            "Edit Key in Settings…",
+            None,
+            false,
+        ))
+    },
+    CommandSpec {
         class: Class::Add,
         params: NEW_TRACK_PARAMS,
         yields: true,
@@ -5796,12 +5879,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: MIXER_REMOVE_BUS_PARAMS,
         ..key_only(cmd("mixer.remove_bus", "Mixer", "Remove Bus", None, true))
     },
-    // Groups-vcas-transport: fader groups. Group and Ungroup are menu
-    // items (Ruling 12).
+    // Groups-vcas-transport: fader groups. Group and Ungroup were Mixer
+    // menu items (Ruling 12); the Mixer menu went (mixer channel menu
+    // slice): they live in the channel name menu and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_GROUP_PARAMS,
-        ..cmd("mixer.new_group", "Mixer", "Group", None, true)
+        help: "Makes a fader group. From a key or the channel menu: of the selected strips.",
+        ..key_only(cmd("mixer.new_group", "Mixer", "Group", None, true))
     },
     CommandSpec {
         class: Class::Change,
@@ -5861,13 +5946,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Remove,
         params: GROUP_ONLY_PARAMS,
-        ..cmd("mixer.delete_group", "Mixer", "Ungroup", None, true)
+        help: "Deletes a fader group; its strips keep their levels. From a key or the channel menu: the group every selected strip is in.",
+        ..key_only(cmd("mixer.delete_group", "Mixer", "Ungroup", None, true))
     },
-    // Groups-vcas-transport: VCAs. New VCA is a menu item (Ruling 12).
+    // Groups-vcas-transport: VCAs. New VCA lives in the channel name menu,
+    // the mixer bar (Add VCA) and the keys.
     CommandSpec {
         class: Class::Add,
         params: NEW_VCA_PARAMS,
-        ..cmd("mixer.new_vca", "Mixer", "New VCA", None, true)
+        help: "Makes a VCA. From a key, the channel menu or Add VCA: of the selected strips (none selected: an empty VCA).",
+        ..key_only(cmd("mixer.new_vca", "Mixer", "New VCA", None, true))
     },
     CommandSpec {
         class: Class::Change,
@@ -5888,6 +5976,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: VCA_STRIPS_PARAMS,
+        help: "Assigns strips to a VCA. From a key: the selected strips, the VCA picked from a menu at the channel.",
         ..key_only(cmd(
             "mixer.assign_vca",
             "Mixer",
@@ -5899,6 +5988,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: VCA_STRIPS_PARAMS,
+        help: "Takes strips out of a VCA. From a key: the selected strips, the VCA picked from a menu at the channel.",
         ..key_only(cmd(
             "mixer.unassign_vca",
             "Mixer",
@@ -6075,6 +6165,7 @@ pub fn validate_args(
     {
         return Err(p.error("give at least one of `volume`, `pan` and `mute`"));
     }
+    help_rules(&p, spec.id, &out)?;
     destination_rules(&p, spec.id, &out)?;
     mixer_rules(&p, spec.id, &out)?;
     group_rules(&p, spec.id, &out)?;
@@ -6131,6 +6222,51 @@ pub fn validate_args(
         }
     }
     Ok(out)
+}
+
+/// Whether a Help search query is over [`crate::manual::QUERY_MAX`]
+/// characters.
+fn long_query(q: &str) -> bool {
+    q.chars().count() > crate::manual::QUERY_MAX
+}
+
+/// The Help commands' arguments name real things (spec ruling 5).
+fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), ControlError> {
+    let text = |name: &str| {
+        out.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == name => Some(t.as_str()),
+            _ => None,
+        })
+    };
+    match id {
+        "help.show" | "keys.edit" => {
+            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+                return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
+            }
+        }
+        "help.manual" => {
+            let page = text("page");
+            let (slug, anchor) = match page.and_then(|pg| pg.split_once('#')) {
+                Some((s, a)) => (s, Some(a)),
+                None => (page.unwrap_or(""), None),
+            };
+            let found = page.is_none()
+                || crate::manual::page(slug).is_some_and(|pg| {
+                    anchor.is_none_or(|a| pg.sections.iter().any(|s| s.anchor == a))
+                });
+            if !found {
+                return Err(p.error(format!("no manual page \"{}\"", page.unwrap_or(""))));
+            }
+        }
+        "help.search" if text("query").is_some_and(long_query) => {
+            return Err(p.error(format!(
+                "`query` is longer than {} characters",
+                crate::manual::QUERY_MAX
+            )));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The longest text parameter `name` of command `id` takes, in
@@ -6525,10 +6661,16 @@ pub fn command_json(c: &CommandSpec) -> Value {
         .iter()
         .map(crate::bindings::Chord::text)
         .collect();
-    json!({
+    let mut out = json!({
         "id": c.id, "menu": c.menu, "title": c.title, "shortcut": c.shortcut,
         "keys": keys, "menu_item": c.menu_item, "context": c.context.name(),
         "document": c.document, "params": params, "dialogs": dialogs,
         "class": c.class.name(),
-    })
+    });
+    if !c.help.is_empty()
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("help".into(), json!(c.help));
+    }
+    out
 }
