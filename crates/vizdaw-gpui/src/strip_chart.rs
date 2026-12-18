@@ -436,8 +436,8 @@ impl StripChart {
     }
 
     /// Before drawing: whether the chart shows. It takes the saved zoom
-    /// (keeping the origin) and, the first time it shows a block target,
-    /// scrolls to the block's start (`E/StripChartView.swift:111-119`).
+    /// (keeping the origin) and, the first time it shows a block or region
+    /// target, scrolls to its start (`E/StripChartView.swift:111-119`).
     /// Leaving the pane sets a detach the window acts on.
     pub(crate) fn prepare(&mut self, d: &DocumentModel) -> bool {
         let Some(state) = self.showing(d) else {
@@ -458,7 +458,7 @@ impl StripChart {
         let target = state.target;
         if self.shown_target != Some(target) {
             self.shown_target = Some(target);
-            if let EditorTarget::Block { start, .. } = target {
+            if let Some((start, _)) = d.target_range(&target) {
                 self.axis = self.axis.scrolled_to(start as f64);
             }
         }

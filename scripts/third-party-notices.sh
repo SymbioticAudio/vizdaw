@@ -567,7 +567,7 @@ rule()
 texts("the DAWproject schemas", [("LICENSE", need(os.path.join(root, "crates/core-io/tests/data/dawproject/LICENSE")))])
 
 rule()
-lines.append("Interface icons (crates/vizdaw-app/assets/icons: symbiotic-design 0.2.4, icons/standard and icons/angular)")
+lines.append("Interface icons (crates/vizdaw-app/assets/icons: symbiotic-design 0.2.4, icons/standard and icons/angular; razor.svg from 0.2.5)")
 lines.append("Licence: MIT")
 lines.append("The branded glyph artwork of that repository is not included.")
 rule()

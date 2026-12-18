@@ -20,7 +20,8 @@ fn note(t: i64, pitch: u8, vel: u16, dur: i64) -> EventSpec {
 }
 
 /// seq0/lane0 with: ev0 note 60 @0, ev1 note 64 @Q+10, ev2 note 67 @2Q,
-/// ev3 CC7=100 @3Q, ev4 note 72 @4Q (velocities 10, 20, 30, -, 40).
+/// ev3 CC7=100 @3Q, ev4 note 72 @4Q (velocities 10, 20, 30, -, 40), and
+/// the MIDI regions they were drawn into: ev5 [0, 4Q) and ev6 [4Q, 8Q).
 fn doc() -> Document {
     let d = apply(
         &Document::new(),
@@ -150,6 +151,7 @@ fn rules_match_the_right_events() {
                 tolerance: Tick(0)
             }
         ),
+        // Not the regions (on bar lines too): a rule never chooses one.
         vec![0, 2, 3, 4]
     );
     assert_eq!(matching(&d, Rule::EveryNth { n: 2, phase: 1 }), vec![1, 3]);
@@ -450,10 +452,10 @@ fn modify_copies_leaves_originals() {
         Some(Modify::Transpose(Transpose::Interval { semitones: 12 })),
         true,
     );
-    assert_eq!(a.report.created, vec![AnyId::Event(EventId(5))]);
-    assert_eq!(ids(&a.selection.unwrap()), vec![5]);
+    assert_eq!(a.report.created, vec![AnyId::Event(EventId(7))]);
+    assert_eq!(ids(&a.selection.unwrap()), vec![7]);
     assert_eq!(body(&a.doc, 0), EventBody::note(60, 10, Tick(Q / 2)));
-    assert_eq!(body(&a.doc, 5), EventBody::note(72, 10, Tick(Q / 2)));
+    assert_eq!(body(&a.doc, 7), EventBody::note(72, 10, Tick(Q / 2)));
 }
 
 #[test]
@@ -536,7 +538,8 @@ fn value_controller_release_and_bracketing_rules() {
         matching(&d, Rule::ReleaseVelocityRange { low: 0, high: 0 }),
         vec![0, 1, 2, 4]
     );
-    // ev5: a CC at 5Q, inside ev4 (72, 4Q..6Q).
+    // ev7: a CC at 5Q, inside ev4 (72, 4Q..6Q); it joins region ev6,
+    // which a rule never chooses.
     let d = apply(
         &d,
         &Command::Event(EventCmd::Insert {
@@ -553,14 +556,14 @@ fn value_controller_release_and_bracketing_rules() {
     let under_72 = Rule::Bracketed {
         by: Box::new(Rule::PitchRange { low: 72, high: 72 }),
     };
-    assert_eq!(matching(&d, under_72), vec![5]);
+    assert_eq!(matching(&d, under_72), vec![7]);
     // No note starts inside another note; ev3 at 3Q is at ev2's end (excluded).
     let under_any_note = Rule::Bracketed {
         by: Box::new(Rule::Kind {
             kinds: vec![EventKind::Note],
         }),
     };
-    assert_eq!(matching(&d, under_any_note), vec![5]);
+    assert_eq!(matching(&d, under_any_note), vec![7]);
     // "Outside" is a negated range.
     let outside = Rule::All(vec![
         Rule::Kind {
@@ -589,7 +592,8 @@ fn program_numbers_match_value_ranges() {
     )
     .unwrap()
     .doc;
-    assert_eq!(matching(&d, Rule::ValueRange { low: 9, high: 9 }), vec![5]);
+    // Ids 5 and 6 are the MIDI regions.
+    assert_eq!(matching(&d, Rule::ValueRange { low: 9, high: 9 }), vec![7]);
 }
 
 #[test]

@@ -112,17 +112,13 @@ impl DocumentModel {
     }
 
     pub fn drum_focus_range_in(&self, slot: DetailSlot) -> Option<TickRange> {
-        match self.drum_target(slot)? {
-            EditorTarget::Block { start, end, .. } => Some(TickRange {
-                start,
-                end: end.max(start + 1),
-            }),
-            _ => None,
-        }
+        let target = self.drum_target(slot)?;
+        self.target_ticks(&target)
     }
 
-    /// Select All in `slot`'s Drum Grid: every hit of its drum tracks.
-    /// Whether there was anything to select.
+    /// Select All in `slot`'s Drum Grid: every hit of its drum tracks in
+    /// its scope (a block's or a region's ticks). Whether there was
+    /// anything to select.
     pub fn drum_select_all_in(&mut self, slot: DetailSlot) -> bool {
         let Some(seq) = self.drum_seq_in(slot) else {
             return false;
@@ -132,10 +128,15 @@ impl DocumentModel {
             lanes: vec![],
             events: vec![],
         };
+        let scope = self.drum_focus_range_in(slot);
+        let inside = |tick: i64| scope.is_none_or(|r| r.start <= tick && tick < r.end);
         for l in self.drum_lanes_in(slot).iter() {
             let before = s.events.len();
-            s.events
-                .extend(l.rows.iter().flat_map(|r| r.hits.iter().map(|h| h.id)));
+            s.events.extend(
+                l.rows
+                    .iter()
+                    .flat_map(|r| r.hits.iter().filter(|h| inside(h.tick)).map(|h| h.id)),
+            );
             if s.events.len() > before {
                 s.lanes.push(LaneRef { seq, lane: l.lane });
             }

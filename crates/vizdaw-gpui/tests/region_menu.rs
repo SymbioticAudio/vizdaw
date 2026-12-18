@@ -19,12 +19,16 @@ use vizdaw_app::external::opener::FakeOpener;
 use vizdaw_app::external::watcher::{FakeClock, FakeProbe};
 use vizdaw_app::panels::PanelSpec;
 use vizdaw_app::region_commands::{
-    CROSSFADE, FADE_IN, NO_EDITOR, NORMALIZE, NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL,
+    CROSSFADE, FADE_IN, JOIN, LOOP, LOOP_OFF, LOOP_UNTIL_NEXT, MUTE, NO_EDITOR, NORMALIZE,
+    NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL, OPEN_IN_DRUM_EDITOR, RENAME,
+    SPLIT_AT_PLAYHEAD, UNMUTE,
 };
-use vizdaw_app::testing::{FakeSession, crossfade_fake, region_fake};
+use vizdaw_app::testing::{FakeSession, crossfade_fake, editor_fake, region_fake};
 use vizdaw_app::{DocId, DocumentModel, DocumentStore};
-use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand, LaneRef};
-use vizdaw_ffi::events::FadeShapeRow;
+use vizdaw_ffi::edit::{
+    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, RegionEdit,
+};
+use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_gpui::file_panels::{Chosen, PanelBackend, PanelPlace, set_backend};
 use vizdaw_gpui::menus::{self, ItemSpec, MenuModel};
@@ -527,4 +531,352 @@ fn a_document_takes_the_editing_settings_when_it_opens(cx: &mut TestAppContext) 
         a.push_region_prefs();
     });
     assert_eq!(prefs(cx).editor, ExternalEditorChoice::None);
+}
+
+// MARK: The region block menu (slice midi-regions Task 12)
+
+const BAR: i64 = 4 * 15_360;
+
+/// Chords (31) holds MIDI region 5 (named "Verse", bar 1) and a muted MIDI
+/// region 6 (bar 3); Groove (30) holds audio region 7 over bar 1. The
+/// transport stands inside region 5.
+fn regions_fake(drum: bool) -> FakeSession {
+    let f = editor_fake();
+    f.set_blocks(3, 30, vec![]);
+    let mut audio = EventRow::blank(7, 0, EventKindRow::AudioRegion);
+    audio.duration = BAR;
+    audio.media = Some(5);
+    audio.frames = 96_000;
+    f.set_events(3, 30, vec![audio]);
+    let mut a = EventRow::blank(5, 0, EventKindRow::MidiRegion);
+    a.duration = BAR;
+    a.region_name = Some("Verse".into());
+    a.ref_loops = 1;
+    let mut b = EventRow::blank(6, 2 * BAR, EventKindRow::MidiRegion);
+    b.duration = BAR;
+    b.mute = true;
+    b.ref_loops = 1;
+    f.set_events(3, 31, vec![a, b]);
+    if drum {
+        use vizdaw_app::session::DocSession;
+        let mut lanes = f.lanes(3).unwrap();
+        for l in lanes.iter_mut().filter(|l| l.id == 31) {
+            l.is_drum = true;
+        }
+        f.set_lanes(3, lanes);
+    }
+    f.set_transport(|t| {
+        t.seq = Some(3);
+        t.tick = BAR / 2;
+    });
+    f
+}
+
+impl Win {
+    fn buttons(&mut self) -> Vec<(String, gpui::Point<gpui::Pixels>)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.role == "button")
+            .map(|e| (e.label, e.bounds.center()))
+            .collect()
+    }
+
+    /// Right-clicks the block whose label starts with `label`.
+    fn right_click_block(&mut self, label: &str) {
+        let buttons = self.buttons();
+        let at = buttons
+            .iter()
+            .find(|(l, _)| l.starts_with(label))
+            .unwrap_or_else(|| panic!("no block {label}: {buttons:?}"))
+            .1;
+        self.cx
+            .simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    fn titles(&mut self) -> Vec<String> {
+        self.window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| e.label)
+            .collect()
+    }
+
+    fn choose(&mut self, title: &str) {
+        let at = self
+            .window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.role == "menuitem" && e.label == title)
+            .unwrap_or_else(|| panic!("no item {title}"))
+            .bounds
+            .center();
+        self.cx.simulate_click(at, gpui::Modifiers::none());
+        self.cx.run_until_parked();
+    }
+}
+
+fn block_label(w: &mut Win, needle: &str) -> String {
+    w.buttons()
+        .into_iter()
+        .map(|b| b.0)
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no block with {needle}"))
+}
+
+#[gpui::test]
+fn a_midi_region_menu_lists_its_entries_in_order(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let w = &mut s.wins[0];
+    let label = block_label(w, "Verse");
+    w.right_click_block(&label);
+    assert_eq!(
+        w.titles(),
+        [
+            "Open in Piano Roll",
+            "Open in List",
+            RENAME,
+            MUTE,
+            LOOP,
+            SPLIT_AT_PLAYHEAD,
+            JOIN,
+            "Make Reference",
+            "Takes",
+            "Delete",
+        ]
+    );
+    assert_eq!(RENAME, "Rename\u{2026}");
+    // A muted region offers Unmute; a drum track adds the Drum Editor.
+    let mut s = setup(cx, vec![regions_fake(true)]);
+    let w = &mut s.wins[0];
+    let label = block_label(w, "Verse");
+    w.right_click_block(&label);
+    let titles = w.titles();
+    assert_eq!(
+        titles[..3],
+        ["Open in Piano Roll", "Open in List", OPEN_IN_DRUM_EDITOR]
+    );
+    assert_eq!(titles[3], RENAME);
+}
+
+fn set_mute(events: &[u64], mute: bool) -> EditCommand {
+    EditCommand::Event {
+        edit: EventEdit::SetMute {
+            events: events.to_vec(),
+            mute,
+        },
+    }
+}
+
+#[gpui::test]
+fn mute_toggles_and_undoes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    // An unmuted region mutes: one edit on the region event.
+    w.right_click_block("MIDI region Verse");
+    w.choose(MUTE);
+    assert!(w.titles().is_empty(), "the menu closes");
+    assert_eq!(w.fake.edits(), [set_mute(&[5], true)]);
+    // A muted one offers Unmute and sends the opposite.
+    w.right_click_block("MIDI region on Chords, bar 3");
+    assert!(w.titles().contains(&UNMUTE.to_owned()));
+    assert!(!w.titles().contains(&MUTE.to_owned()));
+    w.choose(UNMUTE);
+    assert_eq!(w.fake.edits().last(), Some(&set_mute(&[6], false)));
+    // One undo step each: Undo reaches the session for the last.
+    w.fake.set_undo_label(Some("Unmute"));
+    w.update_model(&app, |d| {
+        let mut n = d.snapshot().clone();
+        n.version += 1;
+        n.undo_label = Some("Unmute".into());
+        d.apply(n);
+        d.undo();
+    });
+    assert!(
+        w.fake.calls().contains(&"undo".to_owned()),
+        "{:?}",
+        w.fake.calls()
+    );
+}
+
+#[gpui::test]
+fn rename_opens_the_sheet_and_renames(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let w = &mut s.wins[0];
+    w.right_click_block("MIDI region Verse");
+    w.choose(RENAME);
+    assert_eq!(w.sheet().as_deref(), Some("Rename Region"));
+    assert!(
+        w.node("text", "A new name for \u{201C}Verse\u{201D}:")
+            .is_some()
+    );
+    let field = w.node("textfield", "Region name").expect("the field");
+    assert_eq!(field["value"], "Verse");
+    assert!(w.fake.edits().is_empty(), "nothing yet");
+    // The field has the keyboard with its text selected.
+    w.type_text("Chorus");
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(
+        w.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::SetName {
+                region: 5,
+                name: Some("Chorus".into())
+            }
+        }]
+    );
+    // Cancel renames nothing; a blank name clears it.
+    w.right_click_block("MIDI region Verse");
+    w.choose(RENAME);
+    w.keys("escape");
+    assert_eq!(w.fake.edits().len(), 1);
+    w.right_click_block("MIDI region Verse");
+    w.choose(RENAME);
+    w.keys("backspace");
+    w.keys("enter");
+    assert_eq!(
+        w.fake.edits().last(),
+        Some(&EditCommand::Region {
+            edit: RegionEdit::SetName {
+                region: 5,
+                name: None
+            }
+        })
+    );
+}
+
+#[gpui::test]
+fn split_at_playhead_from_the_menus_splits_the_region(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let w = &mut s.wins[0];
+    let split = |regions: Vec<u64>| EditCommand::Region {
+        edit: RegionEdit::Split {
+            regions,
+            at: BAR / 2,
+        },
+    };
+    // The region menu acts on the selected (here the clicked) region.
+    w.right_click_block("MIDI region Verse");
+    w.choose(SPLIT_AT_PLAYHEAD);
+    assert_eq!(w.fake.edits(), [split(vec![5])]);
+    // The Edit menu's command, with nothing selected: every region under
+    // the playhead on the shown tracks.
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[], &[]);
+    w.menu("edit.split_at_playhead");
+    let edits = w.fake.edits();
+    assert_eq!(edits.len(), 2, "one more edit: {edits:?}");
+    let Some(EditCommand::Region {
+        edit: RegionEdit::Split { regions, at },
+    }) = edits.last()
+    else {
+        panic!("{edits:?}")
+    };
+    let mut regions = regions.clone();
+    regions.sort_unstable();
+    assert_eq!((regions, *at), (vec![5, 7], BAR / 2));
+}
+
+fn set_loop(regions: Vec<u64>, loops: u32) -> EditCommand {
+    EditCommand::Region {
+        edit: RegionEdit::SetLoop { regions, loops },
+    }
+}
+
+/// The open menu's checked items.
+fn checked(w: &mut Win) -> Vec<String> {
+    w.nodes()
+        .into_iter()
+        .filter(|n| n["role"] == "menuitem" && n["selected"] == true)
+        .map(|n| n["label"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// MIDI regions Task 18: Loop ▸ lists Off, 2 to 16 and Until next region
+/// with the region's own loop checked, and an entry loops the region in
+/// one edit. An audio region's menu has no Loop.
+#[gpui::test]
+fn the_loop_submenu_checks_the_current_count(cx: &mut TestAppContext) {
+    for (loops, current) in [(1, LOOP_OFF), (4, "4"), (0, LOOP_UNTIL_NEXT)] {
+        let f = regions_fake(false);
+        let mut rows = {
+            use vizdaw_app::session::DocSession;
+            f.lane_events(3, 31).unwrap().events
+        };
+        for r in rows.iter_mut().filter(|r| r.id == 5) {
+            r.ref_loops = loops;
+        }
+        f.set_events(3, 31, rows);
+        let mut s = setup(cx, vec![f]);
+        let w = &mut s.wins[0];
+        w.right_click_block("MIDI region Verse");
+        w.choose(LOOP);
+        let titles = w.titles();
+        let at = titles.iter().position(|t| t == LOOP_OFF).expect("Off");
+        let mut want = vec![LOOP_OFF.to_owned()];
+        want.extend((2..=16).map(|n| n.to_string()));
+        want.push(LOOP_UNTIL_NEXT.to_owned());
+        assert_eq!(titles[at..at + 17], want[..], "{titles:?}");
+        assert_eq!(checked(w), [current], "loops {loops}");
+        // An entry loops the region; the menu closes.
+        w.choose("8");
+        assert!(w.titles().is_empty(), "the menu closes");
+        assert_eq!(w.fake.edits(), [set_loop(vec![5], 8)]);
+        w.right_click_block("MIDI region Verse");
+        w.choose(LOOP);
+        w.choose(LOOP_UNTIL_NEXT);
+        assert_eq!(w.fake.edits().last(), Some(&set_loop(vec![5], 0)));
+    }
+    assert_eq!(LOOP_UNTIL_NEXT, "Until next region");
+    // An audio region's box offers no Loop.
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let w = &mut s.wins[0];
+    w.right_click_block("Audio region on Groove");
+    let titles = w.titles();
+    assert!(titles.contains(&RENAME.to_owned()), "{titles:?}");
+    assert!(!titles.contains(&LOOP.to_owned()), "{titles:?}");
+}
+
+/// MIDI regions Task 19: Join comes after Split at Playhead (ruling R11),
+/// enabled with two or more regions selected, and joins them; Edit > Join
+/// does the same.
+#[gpui::test]
+fn join_from_the_menus_joins_the_selected_regions(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    let joined = |regions: Vec<u64>| EditCommand::Region {
+        edit: RegionEdit::Join { regions },
+    };
+    // One region (the clicked one): Join is there but off.
+    w.right_click_block("MIDI region Verse");
+    let item = w.node("menuitem", JOIN).expect("Join");
+    assert_eq!(item["enabled"], false, "{item}");
+    w.choose(JOIN);
+    assert!(w.fake.edits().is_empty());
+    w.keys("escape");
+    // Two selected: on, and it joins both.
+    w.pick(&app, &[5, 6], &[]);
+    w.right_click_block("MIDI region Verse");
+    let item = w.node("menuitem", JOIN).expect("Join");
+    assert_eq!(item["enabled"], true, "{item}");
+    w.choose(JOIN);
+    assert!(w.titles().is_empty(), "the menu closes");
+    assert_eq!(w.fake.edits(), [joined(vec![5, 6])]);
+    // The Edit menu's command acts on the selection too.
+    let w = &mut s.wins[0];
+    w.pick(&app, &[5, 6], &[]);
+    w.menu("edit.join");
+    assert_eq!(w.fake.edits().len(), 2, "{:?}", w.fake.edits());
+    assert_eq!(w.fake.edits().last(), Some(&joined(vec![5, 6])));
 }

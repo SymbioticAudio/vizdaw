@@ -9,6 +9,7 @@ pub mod media;
 pub mod mixer;
 pub mod record;
 pub mod reference;
+pub mod region;
 pub mod routing;
 mod select;
 pub mod sequence;
@@ -27,6 +28,7 @@ pub use record::{
     RecordedRegion,
 };
 pub use reference::ReferenceCmd;
+pub use region::RegionCmd;
 pub use routing::RoutingCmd;
 pub use sequence::SequenceCmd;
 pub use settings::SettingsCmd;
@@ -95,6 +97,9 @@ pub enum Command {
     Reference(ReferenceCmd),
     /// Audio-region edits.
     Audio(AudioCmd),
+    /// Region edits: MIDI regions with their owned events, and audio
+    /// regions.
+    Region(RegionCmd),
     /// Destination and output edits.
     Routing(RoutingCmd),
     /// Media-pool edits.
@@ -148,6 +153,7 @@ impl Command {
             Command::Drum(c) => c.name(),
             Command::Reference(c) => c.name(),
             Command::Audio(c) => c.name(),
+            Command::Region(c) => c.name(),
             Command::Routing(c) => c.name(),
             Command::Media(c) => c.name(),
             Command::Mixer(c) => c.name(),
@@ -215,6 +221,10 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
         Command::Audio(c) => {
             audio::apply(&mut d, c, &mut report)?;
+            None
+        }
+        Command::Region(c) => {
+            region::apply(&mut d, c, &mut report)?;
             None
         }
         Command::Routing(c) => {

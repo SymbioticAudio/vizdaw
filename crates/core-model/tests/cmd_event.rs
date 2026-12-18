@@ -61,9 +61,14 @@ fn insert_allocates_ids_and_reports_them() {
         }),
     )
     .unwrap();
+    // Then the MIDI region the notes were drawn into (the drawing rule).
     assert_eq!(
         a.report.created,
-        vec![AnyId::Event(EventId(0)), AnyId::Event(EventId(1))]
+        vec![
+            AnyId::Event(EventId(0)),
+            AnyId::Event(EventId(1)),
+            AnyId::Event(EventId(2))
+        ]
     );
     let (_, loc) = a.doc.event(EventId(1)).unwrap();
     assert_eq!(
@@ -104,7 +109,8 @@ fn failed_insert_changes_nothing() {
     assert!(matches!(err, ModelError::OutOfRange { field: "pitch", .. }));
     assert_eq!(h.doc(), &d);
     assert_eq!(h.undo_depth(), 0);
-    assert_eq!(h.doc().all_events().count(), 1);
+    // The note and its MIDI region.
+    assert_eq!(h.doc().all_events().count(), 2);
     // The first spec of the failed batch was not inserted: inserting it now
     // gets the next ID, so none were consumed by the failed attempt.
     let ok = ev(EventCmd::Insert {
@@ -113,8 +119,8 @@ fn failed_insert_changes_nothing() {
         events: vec![note(0, 61)],
     });
     let r = h.execute(&ok, &ViewFilter::default()).unwrap();
-    assert_eq!(r.created, vec![AnyId::Event(EventId(1))]);
-    assert_eq!(h.doc().all_events().count(), 2);
+    assert_eq!(r.created, vec![AnyId::Event(EventId(2))]);
+    assert_eq!(h.doc().all_events().count(), 3);
 }
 
 #[test]
@@ -386,11 +392,12 @@ fn duplicate_copies_in_place_with_offsets() {
     .unwrap();
     assert_eq!(a.report.created.len(), 2);
     let d = a.doc;
+    // Ids 0 and 1 are the notes, 2 their MIDI region; 3 and 4 the copies.
     assert_eq!(pitch_of(&d, 0), 120, "originals stay");
-    assert_eq!(pitch_of(&d, 2), 127, "clamped at 127");
-    assert_eq!(d.event(EventId(2)).unwrap().0.tick, Tick(10));
-    assert_eq!(pitch_of(&d, 3), 72);
-    assert_eq!(d.event(EventId(3)).unwrap().1.lane, LaneId(0));
+    assert_eq!(pitch_of(&d, 3), 127, "clamped at 127");
+    assert_eq!(d.event(EventId(3)).unwrap().0.tick, Tick(10));
+    assert_eq!(pitch_of(&d, 4), 72);
+    assert_eq!(d.event(EventId(4)).unwrap().1.lane, LaneId(0));
 }
 
 #[test]

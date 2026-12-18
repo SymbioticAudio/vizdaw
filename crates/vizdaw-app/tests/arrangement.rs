@@ -5,7 +5,7 @@ mod support;
 
 use std::sync::Arc;
 
-use support::demo_fake;
+use support::{demo_fake, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     AutoScroll, Geometry, GridKind, GridLine, LoopBrace, LoopGrab, MeterBars, PageFollow, Rect,
@@ -57,6 +57,9 @@ fn block(start: i64, end: i64, ids: &[u64], reference: bool, muted: bool) -> Blo
         label: reference.then(|| "Groove".to_string()),
         ref_seq: reference.then_some(2),
         muted,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -359,6 +362,40 @@ fn accessibility_labels_name_kind_lane_and_bars() {
 }
 
 #[test]
+fn region_blocks_are_named_by_kind_and_name() {
+    let region = |kind, name: Option<&str>, muted| BlockRow {
+        kind,
+        region: Some(7),
+        name: name.map(str::to_owned),
+        ..block(BAR, 3 * BAR, &[7], false, muted)
+    };
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::MidiRegion, Some("Verse"), false),
+            "Chords",
+            &four_four()
+        ),
+        "MIDI region Verse on Chords, bars 2 to 3"
+    );
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::AudioRegion, None, true),
+            "Vox",
+            &four_four()
+        ),
+        "Audio region on Vox, bars 2 to 3, muted"
+    );
+    assert_eq!(
+        a11y_label(
+            &region(BlockKind::MidiRegion, Some("  "), false),
+            "Chords",
+            &four_four()
+        ),
+        "MIDI region on Chords, bars 2 to 3"
+    );
+}
+
+#[test]
 fn blocks_are_split_at_four_beats_of_silence() {
     assert_eq!(
         vizdaw_app::editor::BlockRuleSetting::default().rule(),
@@ -552,4 +589,226 @@ fn a_new_drag_is_a_ruler_range() {
         LoopBrace::dragged(LoopGrab::New, None, anchor, 11., &a, &snap, &m),
         None
     );
+}
+
+// Slice midi-regions Task 9: region boxes.
+
+fn note(id: u64, tick: i64, region: Option<u64>) -> EventRow {
+    EventRow {
+        pitch: 60,
+        duration: Q,
+        region,
+        ..EventRow::blank(id, tick, EventKindRow::Note)
+    }
+}
+
+fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+    EventRow {
+        duration: length,
+        ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+    }
+}
+
+/// The song with Chords (31) holding region 5 over bar 2, and Groove
+/// (30) audio region 8 over bar 1 beside its reference (7).
+fn region_song() -> Arc<vizdaw_app::testing::FakeSession> {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            midi_region(5, BAR, BAR),
+            note(1, BAR, Some(5)),
+            note(2, BAR + Q, Some(5)),
+        ],
+    );
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            duration: BAR,
+            ..EventRow::blank(8, 0, EventKindRow::AudioRegion)
+        }],
+    );
+    f
+}
+
+#[test]
+fn select_all_selects_every_region() {
+    let f = region_song();
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.arrangement_select_all());
+    let mut events = m.selection().events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [5, 7, 8], "every region and reference, no notes");
+    assert_eq!(
+        m.selection().time_range,
+        Some(TickRange {
+            start: 0,
+            end: 4 * BAR
+        })
+    );
+    for lane in [30, 31] {
+        for b in m.blocks(lane).iter() {
+            assert!(m.is_selected(b), "{b:?}");
+        }
+    }
+    // A click on a region box selects the region event only.
+    let b = m.blocks(31)[0].clone();
+    m.select_block(31, &b, false);
+    assert_eq!(m.selection().events, [5]);
+}
+
+#[test]
+fn block_rule_is_hidden_once_nothing_is_loose() {
+    let f = Arc::new(editor_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.shows_block_rule(), "Chords' note 1 is loose");
+    let f2 = region_song();
+    let m2 = DocumentModel::new(f2.clone()).unwrap();
+    assert!(!m2.shows_block_rule());
+    // Read once per snapshot: the next version reads again.
+    f.set_events(3, 31, vec![midi_region(5, 0, BAR), note(1, 0, Some(5))]);
+    assert!(m.shows_block_rule(), "the same version");
+    let mut s = f.snap();
+    s.version += 1;
+    f.set_idle(Some(s));
+    m.idle();
+    assert!(!m.shows_block_rule());
+    // No sequence shown: nothing to group.
+    m.select(None);
+    assert!(!m.shows_block_rule());
+}
+
+#[test]
+fn region_notes_skip_hidden_notes() {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            note(1, 0, Some(5)),
+            midi_region(5, BAR, BAR),
+            note(2, BAR, Some(5)),
+            note(3, BAR + Q, None),
+            EventRow {
+                region: Some(5),
+                ..EventRow::blank(4, BAR + Q, EventKindRow::Cc)
+            },
+            note(10, BAR + 2 * Q, Some(11)),
+            note(6, 2 * BAR - 1, Some(5)),
+            note(9, 2 * BAR, Some(5)),
+        ],
+    );
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let block = m.blocks(31).iter().find(|b| b.region == Some(5)).cloned();
+    let block = block.expect("a region block");
+    assert_eq!(block.kind, BlockKind::MidiRegion);
+    let ids: Vec<u64> = m.region_notes(31, &block).iter().map(|e| e.id).collect();
+    assert_eq!(ids, [2, 6], "owned notes in the window only");
+    // A block that is no region draws no region notes.
+    let loose = block_row_of(0, BAR, &[3]);
+    assert!(m.region_notes(31, &loose).is_empty());
+}
+
+fn block_row_of(start: i64, end: i64, ids: &[u64]) -> BlockRow {
+    block(start, end, ids, false, false)
+}
+
+/// MIDI regions Task 18: a song with one MIDI track holding a one-bar
+/// region at bar 1 and an empty one at bar 4 and a half, on the real
+/// core; (model, lane, first region, second region).
+fn looped_song() -> (DocumentModel, u64, u64, u64) {
+    use vizdaw_ffi::edit::{EditCommand, RegionEdit};
+    let s = vizdaw_ffi::session::Session::new_empty().unwrap();
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    s.new_track(seq, vizdaw_ffi::tracks::TrackKindRow::Midi, None)
+        .unwrap();
+    let lane = s.lanes(seq).unwrap()[0].id;
+    for tick in [0, 3 * BAR + 2 * Q] {
+        s.edit(
+            EditCommand::Region {
+                edit: RegionEdit::Insert {
+                    seq,
+                    lane,
+                    tick,
+                    length: BAR,
+                    name: None,
+                    events: vec![],
+                },
+            },
+            None,
+        )
+        .unwrap();
+    }
+    let ids: Vec<u64> = s
+        .lane_events(seq, lane)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion)
+        .map(|e| e.id)
+        .collect();
+    let session: Arc<dyn vizdaw_app::DocSession> = s;
+    let mut m = DocumentModel::new(session).unwrap();
+    m.select(Some(seq));
+    (m, lane, ids[0], ids[1])
+}
+
+fn block_of(m: &DocumentModel, lane: u64, region: u64) -> BlockRow {
+    m.blocks(lane)
+        .iter()
+        .find(|b| b.region == Some(region))
+        .cloned()
+        .expect("the region's box")
+}
+
+/// Takes the core's next snapshot, as the idle loop does.
+fn catch_up(m: &mut DocumentModel) {
+    let s = m.session().snapshot().unwrap();
+    m.apply(s);
+}
+
+#[test]
+fn loop_ghosts_stop_at_the_next_region() {
+    let (mut m, lane, first, second) = looped_song();
+    let b = block_of(&m, lane, first);
+    assert!(m.loop_ghosts(lane, &b).is_empty(), "plays once");
+    // Until next region: whole repeats, the last cut at the next region.
+    assert!(m.set_region_loop(&b, 0));
+    catch_up(&mut m);
+    let b = block_of(&m, lane, first);
+    assert_eq!(b.loops, 0);
+    assert_eq!(
+        m.loop_ghosts(lane, &b).to_vec(),
+        [
+            (BAR, 2 * BAR),
+            (2 * BAR, 3 * BAR),
+            (3 * BAR, 3 * BAR + 2 * Q)
+        ]
+    );
+    // Four times: three repeats, past the next region.
+    assert!(m.set_region_loop(&b, 4));
+    catch_up(&mut m);
+    let b = block_of(&m, lane, first);
+    assert_eq!(
+        m.loop_ghosts(lane, &b).to_vec(),
+        [(BAR, 2 * BAR), (2 * BAR, 3 * BAR), (3 * BAR, 4 * BAR)]
+    );
+    // The last region, looped until the next, has no next: the song's
+    // end from the other events is bar 4's end, before its first pass
+    // ends, so it plays once (ruling R15, fix round 1).
+    let last = block_of(&m, lane, second);
+    assert!(m.set_region_loop(&last, 0));
+    catch_up(&mut m);
+    assert!(m.loop_ghosts(lane, &block_of(&m, lane, second)).is_empty());
+    // Off: none.
+    assert!(m.set_region_loop(&b, 1));
+    catch_up(&mut m);
+    assert!(m.loop_ghosts(lane, &block_of(&m, lane, first)).is_empty());
+    // A block that is no MIDI region has none, and is refused in words.
+    let loose = block_row_of(0, BAR, &[first]);
+    assert!(m.loop_ghosts(lane, &loose).is_empty());
+    assert!(!m.set_region_loop(&loose, 4));
+    assert_eq!(m.status(), Some("Loop works on MIDI regions"));
 }

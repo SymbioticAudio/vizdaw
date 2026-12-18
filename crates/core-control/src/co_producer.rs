@@ -66,7 +66,9 @@ use std::path::{Component, Path, PathBuf};
 /// the media and song-wide settings (`media.rename` by `media`,
 /// `media.remove`, `file.set_song_info` and `transport.set_click`); gap
 /// slice Task 16 adds the mixer extras (`mixer.set_sidechain`,
-/// `mixer.replace_insert` and `automation.set_mode`).
+/// `mixer.replace_insert` and `automation.set_mode`); MIDI regions Task 17
+/// widens the region edits to MIDI regions and adds `region.mute` and
+/// `region.create`; Task 18 adds `region.loop`; Task 19 `region.join`.
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -129,6 +131,10 @@ pub const TRANSLATED: &[&str] = &[
     "region.split",
     "region.delete",
     "region.set_fades",
+    "region.mute",
+    "region.create",
+    "region.loop",
+    "region.join",
     "midi.write_notes",
     "midi.delete_notes",
     "midi.move_notes",
@@ -310,6 +316,14 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "surface.learn",
         "waits for a hardware message; nothing to preview",
     ),
+    (
+        "edit.split_at_playhead",
+        "acts on the playhead and the selection; Co-Producer names the regions and the tick with region.split",
+    ),
+    (
+        "edit.join",
+        "acts on the selection; Co-Producer names the regions with region.join",
+    ),
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].
@@ -338,6 +352,8 @@ const REGION: &[&str] = &["event"];
 const REGION_MESSAGE: &str = "name the region's `event`";
 const REGION_AT: &[&str] = &["event", "tick"];
 const REGION_AT_MESSAGE: &str = "name the region's `event` and the `tick`";
+const NEW_REGION: &[&str] = &["seq", "lane", "bar"];
+const NEW_REGION_MESSAGE: &str = "name the track's `seq` and `lane`, and the `bar`";
 const SEQ: &[&str] = &["seq"];
 const DRUM_ROW: &[&str] = &["seq", "lane", "row"];
 const DRUM_ROW_MESSAGE: &str = "name the drum row's `seq`, `lane` and `row`";
@@ -461,6 +477,29 @@ pub const TARGETS: &[Target] = &[
         id: "region.set_fades",
         params: REGION,
         message: REGION_MESSAGE,
+    },
+    // MIDI regions Task 17: a region's mute, and a new MIDI region.
+    Target {
+        id: "region.mute",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.create",
+        params: NEW_REGION,
+        message: NEW_REGION_MESSAGE,
+    },
+    // MIDI regions Task 18: a MIDI region's loop.
+    Target {
+        id: "region.loop",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    // MIDI regions Task 19: MIDI regions joined, named by their ids.
+    Target {
+        id: "region.join",
+        params: &["events"],
+        message: "name the regions' `events`",
     },
     // Gap slice Task 8: the MIDI writes, on a named track.
     Target {

@@ -13,8 +13,10 @@ use core_io::midi_in::{ImportOptions, parse_file};
 use core_io::smf::{Division, SmfEvent, SmfFile, SmfTrack, write};
 use core_io::stems::{GRID_LIMIT, max_error};
 use core_model::document::Document;
-use core_model::event::EventBody;
+use core_model::event::{EventBody, EventSpec};
+use core_model::ids::EventId;
 use core_model::lane::Lane;
+use core_model::midi_region::{ownable, wrap_groups};
 use core_model::sequence::Sequence;
 use core_model::time::{PPQ, Tick};
 use std::collections::BTreeMap;
@@ -886,10 +888,13 @@ fn lane<'a>(d: &'a Document, name: &str) -> &'a Lane {
     song(d).lanes.iter().find(|l| l.name == name).unwrap()
 }
 
-/// A track's events, as their ticks and what they are.
+/// A track's active-take events, as their ticks and what they are, without
+/// the MIDI regions that own the notes.
 fn events(l: &Lane) -> Vec<(i64, EventBody)> {
     let of = l.active().unwrap().events.values();
-    of.map(|e| (e.tick.0, e.body.clone())).collect()
+    of.filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+        .map(|e| (e.tick.0, e.body.clone()))
+        .collect()
 }
 
 /// The events the MIDI file at `path` holds, all its tracks' together, in
@@ -1785,4 +1790,87 @@ fn events_at_and_past_the_end() {
         self::events(lane(&doc, "Bass MIDI")).len() as u64,
         1 + steps
     );
+}
+
+/// A lane's MIDI regions on its active take: `(id, tick, length, name)`.
+fn midi_regions(l: &Lane) -> Vec<(EventId, i64, i64, Option<String>)> {
+    let of = l.active().unwrap().events.values();
+    of.filter_map(|e| match &e.body {
+        EventBody::MidiRegion { length, name, .. } => {
+            Some((e.id, e.tick.0, length.0, name.clone()))
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+/// Each stem's MIDI goes in as one region per silence group, named after
+/// the stem, and each region owns its group's events.
+#[test]
+fn stems_midi_parts_land_in_regions() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = short_song(d.path());
+    // The guitar plays a bar, rests for two and plays another: two regions.
+    let mut guitar = tempo_events(&spec.tempo);
+    guitar.extend(note(0, 60, 4 * TPQ, 7 * TPQ));
+    guitar.extend(note(0, 62, 16 * TPQ, 19 * TPQ));
+    write_mid(&mid_path(d.path(), "Guitar"), guitar);
+    let (t, _) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    let by = 3 * PPQ;
+    for name in ["Vocals", "Drums", "Bass", "Guitar"] {
+        let midi = lane(&doc, &format!("{name} MIDI"));
+        let specs: Vec<EventSpec> = file_events(&mid_path(d.path(), name), by)
+            .into_iter()
+            .map(|(tick, body)| EventSpec::new(Tick(tick), body))
+            .collect();
+        let want: Vec<(i64, i64, Option<String>)> = wrap_groups(name, &specs)
+            .into_iter()
+            .map(|(r, _)| match r.body {
+                EventBody::MidiRegion { length, name, .. } => (r.tick.0, length.0, name),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let regions = midi_regions(midi);
+        let got: Vec<(i64, i64, Option<String>)> = regions
+            .iter()
+            .map(|(_, tick, length, name)| (*tick, *length, name.clone()))
+            .collect();
+        assert_eq!(got, want, "{name}");
+        assert!(got.iter().all(|r| r.2.as_deref() == Some(name)), "{name}");
+        if name == "Guitar" {
+            assert_eq!(got.len(), 2);
+        }
+        // Every ownable event is owned by the region whose window holds it.
+        let take = midi.active().unwrap();
+        for e in take.events.values().filter(|e| ownable(&e.body)) {
+            let owner = e.region.unwrap_or_else(|| panic!("{name}: loose {e:?}"));
+            let (_, tick, length, _) = regions.iter().find(|r| r.0 == owner).unwrap();
+            assert!(
+                *tick <= e.tick.0 && e.tick.0 < tick + length,
+                "{name}: {e:?}"
+            );
+        }
+    }
+    assert_eq!(core_model::rules::validate(&doc), Vec::<String>::new());
+}
+
+/// The regions go in with the rest of the import: there is still nothing
+/// to undo, and Undo takes no region away.
+#[test]
+fn stems_import_is_one_undo_step() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let (t, _) = imported(request(d.path()));
+    let after = t.s.snapshot().unwrap();
+    assert!(after.undo_label.is_none() && after.redo_label.is_none());
+    let before = doc_of(&t.s);
+    let regions =
+        |doc: &Document| -> Vec<_> { song(doc).lanes.iter().flat_map(midi_regions).collect() };
+    assert!(!regions(&before).is_empty());
+    let _ = t.s.undo();
+    assert_eq!(regions(&doc_of(&t.s)), regions(&before));
+    assert_eq!(doc_of(&t.s).sequences(), before.sequences());
 }

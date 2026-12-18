@@ -3,7 +3,7 @@
 
 use crate::arc_map::ArcMap;
 use crate::error::{ModelError, Result};
-use crate::event::Event;
+use crate::event::{Event, EventBody};
 use crate::format::AudioFormat;
 use crate::ids::{
     AnyId, Counters, DestId, EventId, LaneId, MediaId, OutputPathId, PluginInstanceId, SeqId,
@@ -14,7 +14,7 @@ use crate::mixer::{BUILTIN_SYNTH_REF, Mixer, PluginRef, PluginSlot, derive_mixer
 use crate::modify::ModifyTemplate;
 use crate::sequence::Sequence;
 use crate::time::Tick;
-use im::OrdMap;
+use im::{OrdMap, OrdSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -435,6 +435,9 @@ impl MediaItem {
     }
 }
 
+/// A MIDI region in the region index: its take, then its ID.
+type RegionKey = (SeqId, LaneId, TakeId, EventId);
+
 /// Where an event lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventLoc {
@@ -465,6 +468,9 @@ pub struct Document {
     counters: Counters,
     /// Derived, never serialized: event ID -> location.
     index: ArcMap<EventId, EventLoc>,
+    /// Derived, never serialized: the MIDI regions, by take, so the owner
+    /// rules find a take's regions without walking its events.
+    regions: OrdSet<RegionKey>,
     /// Derived, never serialized: whether any Co-Producer mark may be in
     /// it ([`Document::may_have_marks`]).
     marks: MayHaveMarks,
@@ -589,6 +595,7 @@ impl TryFrom<DocumentRepr> for Document {
             states: OrdMap::new(),
             counters,
             index: ArcMap::new(),
+            regions: OrdSet::new(),
             marks,
         };
         d.rebuild_index()?;
@@ -612,6 +619,7 @@ impl Document {
             states: OrdMap::new(),
             counters,
             index: ArcMap::new(),
+            regions: OrdSet::new(),
             marks: MayHaveMarks(false),
         }
     }
@@ -888,8 +896,12 @@ impl Document {
             tick: ev.tick,
         };
         let id = ev.id;
+        let region = matches!(ev.body, EventBody::MidiRegion { .. });
         t.events.insert(ev.key(), ev);
         self.index.insert(id, loc);
+        if region {
+            self.regions.insert((seq, lane, take_id, id));
+        }
         Ok(loc)
     }
 
@@ -903,7 +915,7 @@ impl Document {
             .find(|t| t.id == loc.take)
             .and_then(|t| t.events.remove(&(loc.tick, id)))
             .ok_or(ModelError::UnknownId(AnyId::Event(id)))?;
-        self.index.remove(&id);
+        self.unindex(id);
         Ok((ev, loc))
     }
 
@@ -922,9 +934,28 @@ impl Document {
     fn unindex_lane(&mut self, l: &Lane) {
         for t in &l.takes {
             for id in t.events.keys().map(|(_, id)| *id) {
-                self.index.remove(&id);
+                self.unindex(id);
             }
         }
+    }
+
+    /// Drops an event from the index and the region index.
+    fn unindex(&mut self, id: EventId) {
+        if let Some(loc) = self.index.remove(&id) {
+            self.regions.remove(&(loc.seq, loc.lane, loc.take, id));
+        }
+    }
+
+    /// The MIDI regions on a take, in ID order.
+    pub(crate) fn regions_on(
+        &self,
+        seq: SeqId,
+        lane: LaneId,
+        take: TakeId,
+    ) -> impl Iterator<Item = EventId> + '_ {
+        self.regions
+            .range((seq, lane, take, EventId(0))..=(seq, lane, take, EventId(u64::MAX)))
+            .map(|k| k.3)
     }
 
     fn index_seq(&mut self, s: &Sequence) {
@@ -940,6 +971,9 @@ impl Document {
                             tick: e.tick,
                         },
                     );
+                    if matches!(e.body, EventBody::MidiRegion { .. }) {
+                        self.regions.insert((s.id, l.id, t.id, e.id));
+                    }
                 }
             }
         }
@@ -993,7 +1027,7 @@ impl Document {
             l.active_take = next.ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
         }
         for id in t.events.keys().map(|(_, id)| *id) {
-            self.index.remove(&id);
+            self.unindex(id);
         }
         Ok(t)
     }
@@ -1001,12 +1035,17 @@ impl Document {
     /// Rebuilds the event index; fails on duplicate event IDs.
     pub(crate) fn rebuild_index(&mut self) -> std::result::Result<(), String> {
         let mut index = ArcMap::new();
+        let mut regions = OrdSet::new();
         for (loc, e) in self.all_events() {
             if index.insert(e.id, loc).is_some() {
                 return Err(format!("duplicate event id {}", e.id));
             }
+            if matches!(e.body, EventBody::MidiRegion { .. }) {
+                regions.insert((loc.seq, loc.lane, loc.take, e.id));
+            }
         }
         self.index = index;
+        self.regions = regions;
         Ok(())
     }
 }

@@ -642,8 +642,8 @@ impl Layout<'_> {
     }
 }
 
-/// A copy of `doc` whose top-level regions and reference uses in `s` play
-/// unmuted, and the ones that were muted.
+/// A copy of `doc` whose top-level regions (audio and MIDI) and reference
+/// uses in `s` play unmuted, and the ones that were muted.
 fn unmute_top_level(
     doc: &Document,
     s: &Sequence,
@@ -657,7 +657,9 @@ fn unmute_top_level(
             e.mute
                 && matches!(
                     e.body,
-                    EventBody::AudioRegion { .. } | EventBody::Reference { .. }
+                    EventBody::AudioRegion { .. }
+                        | EventBody::MidiRegion { .. }
+                        | EventBody::Reference { .. }
                 )
         })
         .map(|e| e.id)

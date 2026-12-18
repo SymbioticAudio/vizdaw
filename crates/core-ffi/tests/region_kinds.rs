@@ -438,7 +438,8 @@ fn a_placement_already_in_a_song_stays_and_moves_in_time() {
     let path = t._dir.path().join("Old.vizdaw").display().to_string();
     t.s.save_as(path.clone()).unwrap();
     let saved = t.events(old);
-    assert_eq!(saved.len(), 2);
+    // Two events and the MIDI region the note was drawn into.
+    assert_eq!(saved.len(), 3);
     t.s.close().unwrap();
     let t = Song {
         s: Session::open(path).unwrap(),
@@ -454,7 +455,8 @@ fn a_placement_already_in_a_song_stays_and_moves_in_time() {
         MIDI_ON_AUDIO,
     );
     t.s.edit(mv(notes, 0, t.to(t.midi)), None).unwrap();
-    assert_eq!(t.kinds(old), Vec::<EventKindRow>::new());
+    // The notes' (now empty) MIDI region stays where it was.
+    assert_eq!(t.kinds(old), vec![EventKindRow::MidiRegion]);
     t.s.close().unwrap();
 }
 

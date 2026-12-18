@@ -40,6 +40,8 @@ use crate::transport_fields::{READOUT_RECORDING, TransportField};
 pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.undo",
     "edit.redo",
+    "edit.split_at_playhead",
+    "edit.join",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -568,6 +570,11 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     match id {
         "edit.undo" => doc.can_undo() && !doc.gesture_open(),
         "edit.redo" => doc.can_redo() && !doc.gesture_open(),
+        // Midi-regions Task 12: any song with a shown sequence; a
+        // playhead outside every region says so when it runs.
+        "edit.split_at_playhead" => doc.selected_seq().is_some() && !doc.gesture_open(),
+        // MIDI regions Task 19: two or more regions selected.
+        "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
@@ -653,6 +660,13 @@ pub fn perform_from_menu_in(
     }
     if !DOCUMENT_COMMANDS.contains(&id) {
         return Err(unavailable(&format!("There is no command {id}.")));
+    }
+    if id == crate::region_commands::SPLIT_AT_PLAYHEAD_ID {
+        return crate::region_commands::run_split_at_playhead(&[], doc)
+            .map_err(|e| refused(doc, e));
+    }
+    if id == crate::region_commands::JOIN_ID {
+        return crate::region_commands::run_join(&[], doc).map_err(|e| refused(doc, e));
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
@@ -878,6 +892,12 @@ pub fn run_in(
             ErrorCode::UnknownId,
             format!("There is no command {id}."),
         ));
+    }
+    if id == crate::region_commands::SPLIT_AT_PLAYHEAD_ID {
+        return crate::region_commands::run_split_at_playhead(args, doc);
+    }
+    if id == crate::region_commands::JOIN_ID {
+        return crate::region_commands::run_join(args, doc);
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);

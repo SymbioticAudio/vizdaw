@@ -171,7 +171,7 @@ impl<'p> Tl<'_, '_, 'p> {
             self.regs.push(Reg {
                 track: t,
                 tick,
-                mute: f.muted,
+                mute: f.muted || f.off,
                 rate,
                 negative,
                 dropped: false,

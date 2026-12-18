@@ -503,12 +503,12 @@ fn duplicate(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Resu
         }
         r.created.push(AnyId::Take(tid));
         let mut events = crate::arc_map::ArcMap::new();
-        for e in t.events.values() {
-            if matches!(e.body, EventBody::Automation { .. }) {
-                continue;
-            }
-            let mut ne = e.clone();
-            ne.id = c.alloc_event();
+        // Owned events follow their region's copy.
+        let kept = t
+            .events
+            .values()
+            .filter(|e| !matches!(e.body, EventBody::Automation { .. }));
+        for ne in crate::midi_region::copy_events(kept, || c.alloc_event()) {
             r.created.push(AnyId::Event(ne.id));
             events.insert(ne.key(), ne);
         }

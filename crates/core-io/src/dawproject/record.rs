@@ -22,7 +22,7 @@ use core_model::shape::SegmentShape;
 use core_model::time::Tick;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -1066,6 +1066,16 @@ pub(super) fn project_with_identity(
             automation: Vec::new(),
         };
         let mut automation: BTreeMap<String, ShapedCurve> = BTreeMap::new();
+        // The events of muted MIDI regions: the layout plays them so the
+        // export can write them in disabled clips; they do not play.
+        let silent: BTreeSet<EventId> = p
+            .lane
+            .active()
+            .into_iter()
+            .flat_map(|t| t.events.values())
+            .filter(|e| e.region.is_some_and(|r| l.muted.contains(&r)))
+            .map(|e| e.id)
+            .collect();
         // A split track's audio part's strip, by its channel.
         let audio_chan = l
             .parts
@@ -1083,8 +1093,12 @@ pub(super) fn project_with_identity(
                 event: r.path.last().map_or(0, |x| x.event.0),
                 top: r.path.first().map_or(0, |x| x.event.0),
             };
-            // What a muted reference use holds does not play.
+            // What a muted reference use or MIDI region holds does not
+            // play.
             if r.path.len() > 1 && r.path.first().is_some_and(|x| l.muted.contains(&x.event)) {
+                continue;
+            }
+            if r.path.len() == 1 && r.path.last().is_some_and(|x| silent.contains(&x.event)) {
                 continue;
             }
             let tick = r.tick.0;

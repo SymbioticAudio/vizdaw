@@ -14,6 +14,7 @@ use vizdaw_app::editor::{BlockRuleSetting, LightMode};
 use vizdaw_app::testing::{FakeSession, ScriptedWave, audio_fake, demo_fake};
 use vizdaw_ffi::OverviewStateRow;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
+use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, DocumentWindow};
 
@@ -51,6 +52,21 @@ fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
     }
 }
 
+/// The demo with loose notes 1 and 2 on Chords (31): the Blocks picker
+/// shows only while a song has loose events (slice midi-regions Task 9).
+fn with_loose() -> FakeSession {
+    let f = demo_fake();
+    f.set_events(
+        3,
+        31,
+        vec![
+            EventRow::blank(1, 0, EventKindRow::Note),
+            EventRow::blank(2, BAR, EventKindRow::Note),
+        ],
+    );
+    f
+}
+
 fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
     BlockRow {
         start,
@@ -60,6 +76,9 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         label: None,
         ref_seq: None,
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -152,7 +171,7 @@ impl Setup {
 
 #[gpui::test]
 fn the_blocks_menu_lists_swifts_rules(cx: &mut TestAppContext) {
-    let mut s = setup(cx, demo_fake());
+    let mut s = setup(cx, with_loose());
     assert_eq!(
         s.value("menu", "Blocks").as_deref(),
         Some("Silence of 4 Beats")
@@ -198,7 +217,7 @@ fn the_blocks_menu_lists_swifts_rules(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_rule_change_redraws_and_selects_the_new_blocks(cx: &mut TestAppContext) {
-    let f = demo_fake();
+    let f = with_loose();
     f.set_blocks(3, 31, vec![events_block(0, 2 * BAR, &[1, 2])]);
     let mut s = setup(cx, f);
     assert_eq!(
@@ -315,7 +334,7 @@ fn light_counts_the_visible_blocks(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_bar_menus_act_on_their_own_window(cx: &mut TestAppContext) {
-    let mut a = setup(cx, demo_fake());
+    let mut a = setup(cx, with_loose());
     let other = cx
         .update(vizdaw_gpui::new_document)
         .expect("a second window");

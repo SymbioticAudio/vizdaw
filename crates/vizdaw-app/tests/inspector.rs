@@ -381,3 +381,72 @@ fn a_draft_for_a_deleted_region_is_dropped() {
     assert_eq!(m.region_name_draft(), None);
     assert!(m.alert.is_none());
 }
+
+// A MIDI region's name (slice midi-regions Task 12).
+
+fn set_region_name(region: u64, name: Option<&str>) -> EditCommand {
+    EditCommand::Region {
+        edit: vizdaw_ffi::edit::RegionEdit::SetName {
+            region,
+            name: name.map(str::to_owned),
+        },
+    }
+}
+
+/// Song with MIDI regions 81 (named) and 82 on lane 30.
+fn midi_regions() -> (Arc<FakeSession>, DocumentModel) {
+    let f = audio_fake();
+    let mut a = EventRow::blank(81, 0, EventKindRow::MidiRegion);
+    a.duration = 61_440;
+    a.region_name = Some("Verse".into());
+    let mut b = EventRow::blank(82, 122_880, EventKindRow::MidiRegion);
+    b.duration = 61_440;
+    f.set_events(3, 30, vec![a, b]);
+    let f = Arc::new(f);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+#[test]
+fn the_inspector_renames_a_midi_region() {
+    let (f, mut m) = midi_regions();
+    // No selection: no Region row. One MIDI region: its name, or "Region".
+    assert!(
+        !m.inspector_rows(&[], &[])
+            .iter()
+            .any(|r| r.kind == InspectorRowKind::RegionName)
+    );
+    select(&mut m, &[81]);
+    assert!(m.inspector_rows(&[], &[]).contains(&name_row("Verse")));
+    select(&mut m, &[82]);
+    assert!(m.inspector_rows(&[], &[]).contains(&name_row("Region")));
+    // Two selected: none.
+    select(&mut m, &[81, 82]);
+    assert!(
+        !m.inspector_rows(&[], &[])
+            .iter()
+            .any(|r| r.kind == InspectorRowKind::RegionName)
+    );
+    select(&mut m, &[81]);
+    assert_eq!(m.inspected_region(), Some((81, "Region".to_owned())));
+    assert_eq!(m.region_name_text(81), "Verse");
+    // Typing sends nothing; Return is one RegionEdit::SetName.
+    let before = f.edits().len();
+    m.edit_region_name(81, "  Lead ");
+    assert_eq!(m.region_name_text(81), "  Lead ");
+    assert_eq!(f.edits().len(), before);
+    m.commit_region_name();
+    assert_eq!(f.edits().len(), before + 1);
+    assert_eq!(f.edits().last(), Some(&set_region_name(81, Some("Lead"))));
+    // The same text again, and an unchanged name, send nothing.
+    m.edit_region_name(81, "Verse");
+    m.commit_region_name();
+    assert_eq!(f.edits().len(), before + 1);
+    // A blank clears it.
+    assert!(m.rename_region(81, ""));
+    assert_eq!(f.edits().last(), Some(&set_region_name(81, None)));
+    // An audio region still renames through the audio edit.
+    let (f, mut m) = named(None);
+    assert!(m.rename_region(71, "Take 4"));
+    assert_eq!(f.edits().last(), Some(&set_name(71, Some("Take 4"))));
+}

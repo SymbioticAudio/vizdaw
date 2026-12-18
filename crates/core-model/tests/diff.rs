@@ -161,7 +161,10 @@ fn a_removed_track_says_what_it_held() {
     );
     assert_eq!(
         describe(&d, &gone),
-        vec![item("Track 2, Lead Vox", "deleted, with 4 notes")]
+        vec![item(
+            "Track 2, Lead Vox",
+            "deleted, with 1 region and 4 notes"
+        )]
     );
     // An empty track says only "deleted"; regions and notes both named.
     let empty = run(
@@ -184,11 +187,12 @@ fn a_removed_track_says_what_it_held() {
         }),
     );
     // Its regions gave it an output path of its own, which goes with it
-    // (plan 8e Task 6c, fix round 1).
+    // (plan 8e Task 6c, fix round 1). The note's own MIDI region counts
+    // too (MIDI regions Task 17).
     assert_eq!(
         describe(&both, &gone),
         vec![
-            item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
+            item("Track 1, Kick", "deleted, with 3 regions and 1 note"),
             item("Strip Audio 1", "deleted"),
         ]
     );
@@ -289,7 +293,12 @@ fn changed_event_counts_are_listed() {
     );
     let vox = lane_id(&d, "Lead Vox");
     let d = notes(&song(), vox.0, 340);
-    let ids: Vec<_> = d.all_events().take(4).map(|(_, e)| e.id).collect();
+    let ids: Vec<_> = d
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::Note { .. }))
+        .take(4)
+        .map(|(_, e)| e.id)
+        .collect();
     let fewer = run(&d, Command::Event(EventCmd::Delete { events: ids }));
     assert_eq!(
         describe(&d, &fewer),
@@ -473,13 +482,16 @@ fn items_know_co_producers_things() {
     let filled = notes(&d, bass.0, 4);
     assert_eq!(
         describe(&filled, &remove(&filled, bass)),
-        vec![item("Track 3, Bass (Co-Producer)", "deleted, with 4 notes")]
+        vec![item(
+            "Track 3, Bass (Co-Producer)",
+            "deleted, with 1 region and 4 notes"
+        )]
     );
     // A falling count takes the composer's work away; a rising one does not.
     let twelve = notes(&d, bass.0, 12);
     let ids: Vec<_> = twelve
         .all_events()
-        .filter(|(loc, _)| loc.lane == bass)
+        .filter(|(loc, e)| loc.lane == bass && matches!(e.body, EventBody::Note { .. }))
         .take(2)
         .map(|(_, e)| e.id)
         .collect();
@@ -539,7 +551,7 @@ fn an_own_tracks_changed_notes_are_its_own() {
     let d = notes(&d, bass.0, 4);
     let ids: Vec<_> = d
         .all_events()
-        .filter(|(loc, _)| loc.lane == bass)
+        .filter(|(loc, e)| loc.lane == bass && matches!(e.body, EventBody::Note { .. }))
         .map(|(_, e)| e.id)
         .collect();
     assert_eq!(ids.len(), 4);
@@ -704,6 +716,7 @@ fn bass_notes(d: &Document) -> Vec<core_model::ids::EventId> {
         .unwrap()
         .events
         .values()
+        .filter(|e| matches!(e.body, EventBody::Note { .. }))
         .map(|e| e.id)
         .collect()
 }
@@ -3578,7 +3591,10 @@ fn reference_edits_and_removed_fades_are_track_parts() {
     let items = describe(&d, &flat);
     assert_eq!(
         items[0],
-        item(KICK, "0 notes → 1 note, reference to \"Verse\" flattened"),
+        item(
+            KICK,
+            "0 regions → 1 region, 0 notes → 1 note, reference to \"Verse\" flattened"
+        ),
         "{items:?}"
     );
 
@@ -3811,4 +3827,273 @@ fn a_crossfade_change_still_says_the_fade_out() {
     let said: Vec<&str> = items.iter().map(|i| i.change.as_str()).collect();
     assert!(said.iter().any(|c| c.contains("crossfade on")), "{items:?}");
     assert!(said.iter().any(|c| c.contains("fade out")), "{items:?}");
+}
+
+/// MIDI regions Task 17: lane 1 "Lead Vox" with a region `[0, 2 bars)`
+/// named "Hook" and an unnamed one `[4 bars, 6 bars)`, seven notes each.
+/// Returns the song and the two regions.
+fn midi_regions_song() -> (Document, core_model::ids::EventId, core_model::ids::EventId) {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    let insert = |d: &Document, at: i64, name: Option<&str>| {
+        let a = apply(
+            d,
+            &Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: vox,
+                tick: Tick(at),
+                length: Tick(2 * bar),
+                name: name.map(str::to_owned),
+                events: (0..7)
+                    .map(|i| {
+                        EventSpec::new(
+                            Tick(at + i * PPQ),
+                            EventBody::note(60 + i as u8, 0x8000, Tick(PPQ / 2)),
+                        )
+                    })
+                    .collect(),
+            }),
+        )
+        .unwrap();
+        let region = a
+            .report
+            .created
+            .iter()
+            .find_map(|id| match id {
+                core_model::ids::AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap();
+        (a.doc, region)
+    };
+    let (d, hook) = insert(&d, 0, Some("Hook"));
+    let (d, plain) = insert(&d, 4 * bar, None);
+    (d, hook, plain)
+}
+
+#[test]
+fn the_diff_counts_midi_regions() {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let (d, hook, plain) = midi_regions_song();
+    let vox = lane_id(&d, "Lead Vox");
+    // Made: the regions and their notes are counted.
+    assert_eq!(
+        describe(&song(), &d),
+        vec![item(
+            "Track 2, Lead Vox",
+            "0 regions → 2 regions, 0 notes → 14 notes"
+        )]
+    );
+    // A track deleted says what it held: "2 regions, 14 notes".
+    let gone = run(
+        &d,
+        Command::Lane(LaneCmd::Remove {
+            seq: SeqId(0),
+            lane: vox,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &gone),
+        vec![item(
+            "Track 2, Lead Vox",
+            "deleted, with 2 regions and 14 notes"
+        )]
+    );
+    let region = |c: RegionCmd| run(&d, Command::Region(c));
+    let change = |after: &Document| -> String {
+        let items = describe(&d, after);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].thing, "Track 2, Lead Vox");
+        items[0].change.clone()
+    };
+    // A move is the region's, not its notes'.
+    let moved = region(RegionCmd::Move {
+        regions: vec![hook],
+        delta: Tick(2 * bar),
+        to_lane: None,
+    });
+    assert_eq!(change(&moved), "region \"Hook\" moved to 3.1.0");
+    // An unnamed region is named by its track.
+    let moved = region(RegionCmd::Move {
+        regions: vec![plain],
+        delta: Tick(bar),
+        to_lane: None,
+    });
+    assert_eq!(change(&moved), "region \"Lead Vox\" moved to 6.1.0");
+    let trimmed = region(RegionCmd::Trim {
+        region: hook,
+        start: Tick(0),
+        length: Tick(bar),
+    });
+    assert_eq!(change(&trimmed), "region \"Hook\" trimmed");
+    let split = region(RegionCmd::Split {
+        regions: vec![hook],
+        at: Tick(bar),
+    });
+    assert_eq!(
+        change(&split),
+        "2 regions → 3 regions, region \"Hook\" split at 2.1.0"
+    );
+    let renamed = region(RegionCmd::SetName {
+        region: hook,
+        name: Some("Chorus".into()),
+    });
+    assert_eq!(change(&renamed), "region \"Hook\" renamed to \"Chorus\"");
+    let muted = run(
+        &d,
+        Command::Event(EventCmd::SetMute {
+            events: vec![hook],
+            mute: true,
+        }),
+    );
+    assert_eq!(change(&muted), "region \"Hook\" muted");
+    let unmuted = run(
+        &muted,
+        Command::Event(EventCmd::SetMute {
+            events: vec![hook],
+            mute: false,
+        }),
+    );
+    assert_eq!(
+        describe(&muted, &unmuted)[0].change,
+        "region \"Hook\" unmuted"
+    );
+    let deleted = run(&d, Command::Event(EventCmd::Delete { events: vec![hook] }));
+    assert_eq!(
+        change(&deleted),
+        "2 regions → 1 region, 14 notes → 7 notes, region \"Hook\" deleted"
+    );
+}
+
+/// MIDI regions Task 18: a region's loop is worded as the menu names it.
+#[test]
+fn the_diff_words_a_region_loop() {
+    use core_model::command::RegionCmd;
+    use core_model::event::LoopCount;
+    let (d, hook, _) = midi_regions_song();
+    let looped = |d: &Document, loop_count| {
+        run(
+            d,
+            Command::Region(RegionCmd::SetLoop {
+                regions: vec![hook],
+                loop_count,
+            }),
+        )
+    };
+    let change = |a: &Document, b: &Document| -> String {
+        let items = describe(a, b);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].thing, "Track 2, Lead Vox");
+        items[0].change.clone()
+    };
+    let four = looped(&d, LoopCount::Count(4));
+    assert_eq!(change(&d, &four), "region \"Hook\" loops 4 times");
+    let fill = looped(&four, LoopCount::Fill);
+    assert_eq!(
+        change(&four, &fill),
+        "region \"Hook\" loops until the next region"
+    );
+    let off = looped(&fill, LoopCount::Count(1));
+    assert_eq!(change(&fill, &off), "region \"Hook\" loop off");
+}
+
+/// MIDI regions Task 19: a join is worded as one, not as a trim and a
+/// delete, and on Co-Producer's own track it takes nothing away.
+#[test]
+fn the_diff_words_a_join() {
+    use core_model::command::RegionCmd;
+    let bar = 4 * PPQ;
+    let (d, hook, plain) = midi_regions_song();
+    let join = |d: &Document, regions| run(d, Command::Region(RegionCmd::Join { regions }));
+    let items = describe(&d, &join(&d, vec![hook, plain]));
+    assert_eq!(
+        items,
+        vec![item(
+            "Track 2, Lead Vox",
+            "2 regions → 1 region, region \"Hook\" joined with region \"Lead Vox\""
+        )]
+    );
+    // Three into one: the others are counted.
+    let third = run(
+        &d,
+        Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: lane_id(&d, "Lead Vox"),
+            tick: Tick(8 * bar),
+            length: Tick(bar),
+            name: None,
+            events: vec![],
+        }),
+    );
+    let last = third
+        .sequence(SeqId(0))
+        .unwrap()
+        .lanes
+        .iter()
+        .flat_map(|l| l.takes.iter().flat_map(|t| t.events.values()))
+        .find(|e| e.tick == Tick(8 * bar))
+        .unwrap()
+        .id;
+    assert_eq!(
+        describe(&third, &join(&third, vec![hook, plain, last]))[0].change,
+        "3 regions → 1 region, region \"Hook\" joined with 2 regions"
+    );
+    // On a track Co-Producer made, a join is its own; a delete is not.
+    let made = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Ideas".into(),
+            index: None,
+        }),
+    );
+    let ideas = made
+        .sequence(SeqId(0))
+        .unwrap()
+        .lanes
+        .iter()
+        .find(|l| l.co_producer)
+        .unwrap()
+        .id;
+    let mut own = made.clone();
+    let mut ids = Vec::new();
+    for at in [0, 2 * bar] {
+        let a = apply(
+            &own,
+            &Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: ideas,
+                tick: Tick(at),
+                length: Tick(bar),
+                name: Some("Idea".into()),
+                events: vec![EventSpec::new(
+                    Tick(at),
+                    EventBody::note(60, 0x8000, Tick(PPQ)),
+                )],
+            }),
+        )
+        .unwrap();
+        ids.push(match a.report.created[0] {
+            core_model::ids::AnyId::Event(e) => e,
+            other => panic!("{other:?}"),
+        });
+        own = a.doc;
+    }
+    let joined = describe(&own, &join(&own, ids.clone()));
+    assert_eq!(joined.len(), 1, "{joined:?}");
+    assert!(joined[0].change.contains("joined with"), "{joined:?}");
+    assert!(joined[0].co_producers, "{joined:?}");
+    let deleted = describe(
+        &own,
+        &run(
+            &own,
+            Command::Event(EventCmd::Delete {
+                events: vec![ids[1]],
+            }),
+        ),
+    );
+    assert!(!deleted[0].co_producers, "{deleted:?}");
 }

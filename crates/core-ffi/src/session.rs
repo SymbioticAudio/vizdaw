@@ -38,7 +38,7 @@ use core_model::document::DestKind;
 use core_model::document::Document;
 use core_model::file;
 use core_model::history::{History, Timestamp};
-use core_model::ids::{DestId, LaneId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -4596,6 +4596,32 @@ impl Session {
     ) -> Result<Vec<crate::blocks::BlockRow>, VizError> {
         ffi_guard(|| crate::blocks::blocks(self.lock_inner().doc(), SeqId(seq), LaneId(lane), rule))
     }
+
+    /// Whether any track of sequence `seq` holds loose events (ones no
+    /// MIDI region owns, as in an unmigrated song), so the block rule
+    /// still groups something; false for an unknown sequence.
+    pub fn has_loose_events(&self, seq: u64) -> bool {
+        crate::blocks::has_loose_events(self.lock_inner().doc(), SeqId(seq))
+    }
+
+    /// Each repeat's span after MIDI region `region` on track `lane` of
+    /// `seq`, in time order: the lighter copies drawn after a looped
+    /// region (MIDI regions Task 18). None for a region that plays once.
+    pub fn loop_ghosts(
+        &self,
+        seq: u64,
+        lane: u64,
+        region: u64,
+    ) -> Result<Vec<crate::selection::TickRange>, VizError> {
+        ffi_guard(|| {
+            crate::blocks::loop_ghosts(
+                self.lock_inner().doc(),
+                SeqId(seq),
+                LaneId(lane),
+                EventId(region),
+            )
+        })
+    }
 }
 
 /// Test hooks that are not part of the app's interface.
@@ -6108,8 +6134,17 @@ impl Session {
                     edit_all_hook(label, i);
                     crate::tracks::check_placement(inner.history.doc(), c)?;
                     let r = inner.history.execute(c, &ViewFilter::default())?;
+                    // The step's notes, not the MIDI regions they were
+                    // drawn into.
+                    let doc = inner.history.doc();
                     created.extend(r.created.iter().filter_map(|a| match a {
-                        core_model::ids::AnyId::Event(e) => Some(*e),
+                        core_model::ids::AnyId::Event(e)
+                            if !doc.event(*e).is_ok_and(|(x, _)| {
+                                matches!(x.body, core_model::event::EventBody::MidiRegion { .. })
+                            }) =>
+                        {
+                            Some(*e)
+                        }
                         _ => None,
                     }));
                 }

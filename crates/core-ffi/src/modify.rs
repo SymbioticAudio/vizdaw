@@ -419,6 +419,7 @@ fn kind_row(k: EventKind) -> EventKindRow {
         EventKind::Reference => EventKindRow::Reference,
         EventKind::AudioRegion => EventKindRow::AudioRegion,
         EventKind::Automation => EventKindRow::Automation,
+        EventKind::MidiRegion => EventKindRow::MidiRegion,
     }
 }
 

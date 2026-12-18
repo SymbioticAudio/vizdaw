@@ -166,7 +166,7 @@ impl<'p> Tl<'_, '_, 'p> {
                     owner,
                     param,
                     tick: tick - 1,
-                    mute: f.muted,
+                    mute: f.muted || f.off,
                     at,
                     value: v0,
                 });
@@ -177,7 +177,7 @@ impl<'p> Tl<'_, '_, 'p> {
                 owner,
                 param,
                 tick,
-                mute: f.muted,
+                mute: f.muted || f.off,
                 at,
                 value,
             });

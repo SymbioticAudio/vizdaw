@@ -478,7 +478,9 @@ fn a_tempo_line_keeps_the_selection_it_was_drawn_with() {
     let ids: Vec<EventId> = d.sequence(S).unwrap().lanes[0]
         .takes
         .iter()
-        .flat_map(|t| t.events.iter().map(|(k, _)| k.1))
+        .flat_map(|t| t.events.values())
+        .filter(|e| matches!(e.body, EventBody::Note { .. }))
+        .map(|e| e.id)
         .collect();
     assert_eq!(ids.len(), 4);
     let mut h = History::new(d);

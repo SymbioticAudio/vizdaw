@@ -465,7 +465,7 @@ impl DocumentModel {
         if p.y < 0. {
             return CursorKind::Arrow;
         }
-        CursorKind::of(&self.roll_hit_in(slot, frame, p), self.tool())
+        CursorKind::of(&self.roll_hit_in(slot, frame, p), self.tool().in_editor())
     }
 
     /// A press at `p`: a drag whose release was lost is dropped, then the
@@ -495,7 +495,7 @@ impl DocumentModel {
         let hit = self.roll_hit_in(slot, frame, p);
         let events = pointer.machine.down(hit.clone(), p, clicks, modifiers);
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
-        match (self.tool(), &hit) {
+        match (self.tool().in_editor(), &hit) {
             (Tool::Eraser, _) => {}
             (_, RollHit::Note(n)) => {
                 self.roll_choose(slot, n.lane);
@@ -720,7 +720,7 @@ impl DocumentModel {
         modifiers: Modifiers,
         out: &mut RollOutcome,
     ) {
-        match (self.tool(), hit) {
+        match (self.tool().in_editor(), hit) {
             (Tool::Eraser, RollHit::Note(n)) => {
                 self.edit(EditCommand::Event {
                     edit: EventEdit::Delete {
@@ -772,7 +772,7 @@ impl DocumentModel {
         modifiers: Modifiers,
         out: &mut RollOutcome,
     ) -> Option<RollDragState> {
-        match (self.tool(), hit) {
+        match (self.tool().in_editor(), hit) {
             (Tool::Eraser, _) => {
                 let erased = Eraser::adding_hit(hit, &[]);
                 let lanes = self

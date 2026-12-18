@@ -135,7 +135,7 @@ impl StripState {
             buttons,
             regions,
             selected: d.selection().events.iter().copied().collect(),
-            tool: d.tool(),
+            tool: d.tool().in_editor(),
             needs_mixer,
         })
     }

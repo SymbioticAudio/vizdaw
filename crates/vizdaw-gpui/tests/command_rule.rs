@@ -64,6 +64,7 @@ pub const CONTROL_EXCEPTIONS: &[(&str, &str)] = &[
     ("button", "Arrow"),
     ("button", "Pencil"),
     ("button", "Eraser"),
+    ("button", "Split"),
     ("button", "Snap"),
     ("button", "1/4"),
     ("button", "Follow"),

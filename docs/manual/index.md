@@ -28,7 +28,7 @@ The pages in reading order. Pages marked *upcoming* describe features still bein
 13. [Modify](modify.md)
 14. [Markers and Tempo](markers-and-tempo.md)
 15. [Audio Regions](audio-regions.md)
-16. [MIDI Regions and the Split Tool](midi-regions.md) *(upcoming)*
+16. [MIDI Regions and the Split Tool](midi-regions.md)
 17. [The Media Pool](media-pool.md)
 
 ## Sound and mixing

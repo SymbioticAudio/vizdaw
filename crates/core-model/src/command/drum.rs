@@ -5,12 +5,14 @@ use super::Report;
 use super::event::{insert_specs, note_name};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{EventBody, EventSpec};
+use crate::event::{EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, DestId, DrumRowId, EventId, LaneId, SeqId};
-use crate::lane::{DrumLayout, DrumRow, Lane};
+use crate::lane::{DrumLayout, DrumRow, Lane, Take};
+use crate::midi_region::rehome;
 use crate::rules::{check_positive, check_ticks};
 use crate::time::Tick;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 /// The most hits one [`DrumCmd::Paint`] may carry (a drum grid stroke
 /// stops growing there).
@@ -214,12 +216,17 @@ fn mark_drum(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Resu
     Ok(())
 }
 
+/// Moves `row`'s active-take notes from `lane` to `to_lane`. With `mirror`
+/// (Split Row to Own Track) they keep their region boundaries in matching
+/// regions there ([`mirror_regions`]); without it (Move Row to Track) they
+/// are re-homed on the target by the moving-notes rule.
 fn move_row(
     d: &mut Document,
     seq: SeqId,
     lane: LaneId,
     row: DrumRowId,
     to_lane: LaneId,
+    mirror: bool,
     r: &mut Report,
 ) -> Result<()> {
     let mut moved = find_row(d, seq, lane, row)?;
@@ -241,13 +248,24 @@ fn move_row(
     if pin.is_some() {
         moved.dest = pin;
     }
-    for id in ids {
-        let (mut ev, _) = d.remove_event(id)?;
+    // The moved notes' owners: matching regions on the target (a split's
+    // new track), else none, for the moving-notes rule to re-home.
+    let owners = if mirror {
+        mirror_regions(d, seq, &src, to_lane, &ids, r)?
+    } else {
+        BTreeMap::new()
+    };
+    for id in &ids {
+        let (mut ev, _) = d.remove_event(*id)?;
         if pin.is_some() {
             ev.dest = pin;
         }
+        ev.region = ev.region.and_then(|o| owners.get(&o).copied());
         d.insert_event(seq, to_lane, None, ev)?;
-        r.moved.push(AnyId::Event(id));
+        r.moved.push(AnyId::Event(*id));
+    }
+    if !mirror {
+        rehome(d, &ids, r)?;
     }
     let src_layout = layout_mut(d, seq, lane)?;
     src_layout.rows.retain(|x| x.id != row);
@@ -263,6 +281,73 @@ fn move_row(
             .push(format!("{row} merged into an existing row of {to_lane}"));
     }
     Ok(())
+}
+
+/// The first MIDI region on `take` starting after region `e` (as
+/// `query::length::next_region_start` finds its start).
+fn next_region(take: &Take, e: &crate::event::Event) -> Option<EventId> {
+    take.events
+        .range((
+            Bound::Excluded((e.tick, EventId(u64::MAX))),
+            Bound::Unbounded,
+        ))
+        .map(|(_, n)| n)
+        .find(|n| matches!(n.body, EventBody::MidiRegion { .. }))
+        .map(|n| n.id)
+}
+
+/// Drum Split Row to Own Track keeps region boundaries: for each MIDI
+/// region of `src`'s active take that owns one of `ids`, a region with the
+/// same tick, length, name, loop and mute on the active take of `to_lane`.
+/// An "Until next region" loop's next region (the region it stops at) is
+/// matched too, empty when it owns none of `ids`, so the loop stops where
+/// it did. Gives the source region to its match.
+fn mirror_regions(
+    d: &mut Document,
+    seq: SeqId,
+    src: &Lane,
+    to_lane: LaneId,
+    ids: &[EventId],
+    r: &mut Report,
+) -> Result<BTreeMap<EventId, EventId>> {
+    let Some(take) = src.active() else {
+        return Ok(BTreeMap::new());
+    };
+    let by_id: BTreeMap<EventId, &crate::event::Event> =
+        take.events.values().map(|e| (e.id, e)).collect();
+    let region = |id: EventId| {
+        by_id
+            .get(&id)
+            .copied()
+            .filter(|e| matches!(e.body, EventBody::MidiRegion { .. }))
+    };
+    let mut wanted: BTreeSet<EventId> = BTreeSet::new();
+    for id in ids {
+        let owner = by_id.get(id).and_then(|e| e.region);
+        if let Some(o) = owner.and_then(region) {
+            wanted.insert(o.id);
+            if matches!(
+                o.body,
+                EventBody::MidiRegion {
+                    loop_count: LoopCount::Fill,
+                    ..
+                }
+            ) && let Some(next) = next_region(take, o)
+            {
+                wanted.insert(next);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for o in wanted.into_iter().filter_map(region) {
+        let new = d.counters_mut().alloc_event();
+        let mut copy = EventSpec::new(o.tick, o.body.clone());
+        copy.mute = o.mute;
+        d.insert_event(seq, to_lane, None, copy.with_id(new))?;
+        r.created.push(AnyId::Event(new));
+        out.insert(o.id, new);
+    }
+    Ok(out)
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &DrumCmd, r: &mut Report) -> Result<()> {
@@ -359,7 +444,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &DrumCmd, r: &mut Report) -> Result<(
             lane,
             row,
             to_lane,
-        } => move_row(d, *seq, *lane, *row, *to_lane, r)?,
+        } => move_row(d, *seq, *lane, *row, *to_lane, false, r)?,
         DrumCmd::SplitRowToLane { seq, lane, row } => {
             let x = find_row(d, *seq, *lane, *row)?;
             let src = d.lane(*seq, *lane)?.clone();
@@ -376,7 +461,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &DrumCmd, r: &mut Report) -> Result<(
             // source's owner flag (final review I1): Co-Producer's split
             // of the composer's row is not Co-Producer's track.
             r.copied.push((AnyId::Lane(*lane), AnyId::Lane(new_lane)));
-            move_row(d, *seq, *lane, *row, new_lane, r)?;
+            move_row(d, *seq, *lane, *row, new_lane, true, r)?;
         }
         DrumCmd::Paint {
             seq,

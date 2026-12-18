@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 60703793a8409d0ce5e37235394b89e6927bc3efee4b39463325c9fbca435f7e # shrinks to group = 0, channel = 0, events = [(0, Note { pitch: 0, velocity: 1, release_velocity: 0, duration: Tick(1000), attribute: None, per_note: [] })]
+cc 5b7a2bedaad449f82ce8528bece69b9e58770d86caa7408d62c3dff97a113079 # shrinks to s = Spec { meter: (2, 4, 0, false), change: None, tempo: [(0, 30, false)], pickup_beats: 1, markers: [], tracks: [TrackSpec { name: "Aa 0", channel: 7, events: [(-15360, Note { pitch: 0, vel: 1, dur: 1 }), (0, Note { pitch: 60, vel: 100, dur: 15360 })] }] }

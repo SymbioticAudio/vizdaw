@@ -19,6 +19,14 @@ being ported from it in stages ("slices").
   prompts to save on close and quit.
 - **The arrangement:** tracks, regions and region waveforms, the track
   list, and undo and redo.
+- **MIDI regions:** every note on a MIDI track lives in a named region that
+  moves, copies, trims, splits, joins, renames, mutes, loops and deletes
+  like an audio region does; audio regions trim at their edges too. A fourth
+  tool, Split, cuts audio and MIDI regions, and Edit ▸ Split at Playhead and
+  Edit ▸ Join do the same from the menu. Co-Producer reaches all of it
+  through its `region.*` commands. Songs saved before 27.2 open with their
+  notes grouped into regions by a fixed rule, a new region after four beats
+  of silence (not the View ▸ Block Rule setting), and play exactly as before.
 - **The transport:** play, loop, locate, markers and locators, the
   transport bar and its fields (a double-click on Tempo or Sig edits it),
   and the click.

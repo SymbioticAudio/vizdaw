@@ -74,12 +74,12 @@
               </Points>
             </Lanes>
           </Clip>
-          <Clip name="Riff" comment="vz:e6" time="16" duration="8" playStart="0" loopStart="0" loopEnd="4">
+          <Clip name="Riff" comment="vz:e9" time="16" duration="8" playStart="0" loopStart="0" loopEnd="4">
             <Notes>
               <Note time="0" duration="1" channel="0" key="62" vel="0.5000076295109483"/>
             </Notes>
           </Clip>
-          <Clip name="Riff" comment="vz:e7" time="32" duration="4" playStart="0" enable="false">
+          <Clip name="Riff" comment="vz:e10" time="32" duration="4" playStart="0" enable="false">
             <Notes>
               <Note time="0" duration="1" channel="0" key="62" vel="0.5000076295109483"/>
             </Notes>
@@ -88,12 +88,12 @@
       </Lanes>
       <Lanes track="t1">
         <Clips>
-          <Clip comment="vz:e8" time="0" duration="2" contentTimeUnit="seconds" playStart="0" playStop="1" fadeTimeUnit="seconds" fadeInTime="0.01" fadeOutTime="0.5">
+          <Clip comment="vz:e11" time="0" duration="2" contentTimeUnit="seconds" playStart="0" playStop="1" fadeTimeUnit="seconds" fadeInTime="0.01" fadeOutTime="0.5">
             <Audio name="a" timeUnit="seconds" duration="1" channels="2" sampleRate="48000">
               <File path="audio/001.wav"/>
             </Audio>
           </Clip>
-          <Clip name="Hit" comment="vz:e9" time="1" duration="2" contentTimeUnit="seconds" playStart="0" playStop="1" fadeTimeUnit="seconds" fadeInTime="0.1">
+          <Clip name="Hit" comment="vz:e12" time="1" duration="2" contentTimeUnit="seconds" playStart="0" playStop="1" fadeTimeUnit="seconds" fadeInTime="0.1">
             <Audio name="a" timeUnit="seconds" duration="1" channels="2" sampleRate="48000">
               <File path="audio/002.wav"/>
             </Audio>

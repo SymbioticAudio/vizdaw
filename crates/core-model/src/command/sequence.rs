@@ -149,9 +149,8 @@ pub(crate) fn clone_sequence(
                 nl.active_take = tid;
             }
             let mut events = crate::arc_map::ArcMap::new();
-            for e in t.events.values() {
-                let mut ne = e.clone();
-                ne.id = c.alloc_event();
+            // Owned events follow their region's copy.
+            for ne in crate::midi_region::copy_events(t.events.values(), || c.alloc_event()) {
                 events.insert(ne.key(), ne);
             }
             takes.push_back(Take {
