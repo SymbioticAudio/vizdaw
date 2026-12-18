@@ -38,7 +38,13 @@ fn serial() -> MutexGuard<'static, ()> {
     vizdaw_ffi::catalog::with(|c| *c = Catalog::new());
     vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
     set_new_channel_eq(true);
-    set_default_eq(None);
+    // Plugin-suite Task 9: Multi-Q is an ordinary choice now (no choice is
+    // Channel EQ); these tests choose it, as their default was.
+    set_default_eq(Some(vizdaw_ffi::DefaultEqRow {
+        format: PluginFormatTag::Clap,
+        id: MULTIQ_CLAP_ID.into(),
+        name: "Multi-Q".into(),
+    }));
     debug_clear_multiq();
     debug_set_multiq(Some(mq()));
     g
@@ -98,6 +104,15 @@ fn kind_of(tag: PluginKindTag) -> PluginKind {
         PluginKindTag::Instrument => PluginKind::Instrument,
         PluginKindTag::Effect => PluginKind::Effect,
     }
+}
+
+/// The built-in effects' references, in the list's order (plugin-suite
+/// Task 7: they come first).
+fn builtins() -> Vec<String> {
+    core_dsp::registry()
+        .iter()
+        .map(|d| format!("builtin:{}", d.id))
+        .collect()
 }
 
 fn refs(rows: &[CoProducerPluginRow]) -> Vec<&str> {
@@ -275,8 +290,10 @@ fn the_list_offers_only_usable_plugins() {
     let all = co_producer_plugins(None);
     assert!(!all.truncated);
     let rows = &all.plugins;
+    let b = builtins().len();
+    assert_eq!(refs(&rows[..b]), builtins());
     assert_eq!(
-        refs(rows),
+        refs(&rows[b..]),
         [
             "multi-q",
             "built-in-synth",
@@ -291,7 +308,7 @@ fn the_list_offers_only_usable_plugins() {
             "clap:vizdaw.test.timer",
         ]
     );
-    let first = &rows[0];
+    let first = &rows[b];
     assert_eq!(
         (
             first.name.as_str(),
@@ -301,7 +318,7 @@ fn the_list_offers_only_usable_plugins() {
         ),
         ("Multi-Q", "", "built_in", PluginKindTag::Effect)
     );
-    let second = &rows[1];
+    let second = &rows[b + 1];
     assert_eq!(
         (
             second.name.as_str(),
@@ -374,12 +391,13 @@ fn the_list_offers_only_usable_plugins() {
     assert!(rows[first_unusable..].iter().all(|r| !r.usable), "{got:?}");
     assert_eq!(rows.len() - first_unusable, 2, "{got:?}");
     // Effects by name, ignoring case: "A New Three" comes first.
-    assert_eq!(got[3], "au:aufx/New3/Test", "{got:?}");
-    assert_eq!(rows[3].format, "au");
+    assert_eq!(got[b + 3], "au:aufx/New3/Test", "{got:?}");
+    assert_eq!(rows[b + 3].format, "au");
 
-    // Effects only, Multi-Q first.
+    // Effects only: the built-ins, then Multi-Q.
     let fx = co_producer_plugins(Some(PluginKindTag::Effect)).plugins;
-    assert_eq!(fx[0].plugin, "multi-q");
+    assert_eq!(refs(&fx[..b]), builtins());
+    assert_eq!(fx[b].plugin, "multi-q");
     assert!(fx.iter().all(|r| r.kind == PluginKindTag::Effect), "{fx:?}");
     assert!(!refs(&fx).contains(&"built-in-synth"));
     // Instruments only, the Built-in Synth first.
@@ -390,7 +408,7 @@ fn the_list_offers_only_usable_plugins() {
     // Without a usable Multi-Q, it is not offered.
     debug_set_multiq(None);
     let rows = co_producer_plugins(None).plugins;
-    assert_eq!(rows[0].plugin, "built-in-synth");
+    assert_eq!(rows[b].plugin, "built-in-synth");
 }
 
 /// Gap slice Task 19 (M5): each row has its catalog status: `ok`, `not
@@ -487,7 +505,7 @@ fn the_list_is_capped() {
     let all = co_producer_plugins(None);
     assert!(all.truncated);
     assert_eq!(all.plugins.len(), vizdaw_ffi::mixer_chores::MAX_PLUGINS);
-    assert_eq!(all.plugins[0].plugin, "multi-q");
+    assert_eq!(all.plugins[builtins().len()].plugin, "multi-q");
 }
 
 #[test]
@@ -603,6 +621,7 @@ fn params_answer_for_this_song_only() {
             plugin: "clap:vizdaw.test.gain".into(),
             running: false,
             params: Vec::new(),
+            presets: Vec::new(),
         }
     );
     let row = s.co_producer_params(eq).unwrap();
@@ -698,7 +717,12 @@ fn plugin_results_json() {
                 automatable: true,
                 hidden: false,
                 read_only: false,
+                taper: Default::default(),
+                unit: Default::default(),
+                choices: Vec::new(),
+                text: String::new(),
             }],
+            presets: Vec::new(),
         },
     });
     assert_eq!(
@@ -1056,6 +1080,10 @@ mod task4 {
             automatable: true,
             hidden,
             read_only: false,
+            taper: Default::default(),
+            unit: Default::default(),
+            choices: Vec::new(),
+            text: String::new(),
         }
     }
 
@@ -1676,6 +1704,48 @@ mod task4 {
         assert_eq!(bass.inserts.len(), 1);
         assert!(bass.inserts[0].bypass);
         assert_eq!(bass.inserts[0].params.get(&ParamId(gain.id)), Some(&value));
+        s.co_producer_end().unwrap();
+        t.s.close().unwrap();
+    }
+
+    /// Plugin-suite Task 7: a built-in effect added by Co-Producer
+    /// previews exactly what the apply does, and lands as a Builtin slot.
+    #[test]
+    fn add_insert_builtin_preview_equals_apply() {
+        if !in_temp_home("task4::add_insert_builtin_preview_equals_apply") {
+            return;
+        }
+        let _g = serial();
+        let t = song();
+        let s = &t.s;
+        s.co_producer_begin("add a built-in".into()).unwrap();
+        let plan = vec![planned(
+            "mixer.add_insert",
+            vec![id("strip", t.bass), text("plugin", "builtin:test-gain")],
+        )];
+        let p = s.co_producer_preview(plan.clone()).unwrap();
+        let start = doc(s);
+        let before: Vec<u64> = strip_row(s, t.bass).inserts.iter().map(|x| x.id).collect();
+        take_and_run(s, p.token, &plan).unwrap();
+        let lookup = |_: PluginInstanceId, _: ParamId| None;
+        let said: Vec<(String, String)> = core_model::diff::describe_with(&start, &doc(s), &lookup)
+            .into_iter()
+            .map(|i| (i.thing, i.change))
+            .collect();
+        let shown: Vec<(String, String)> =
+            p.items.into_iter().map(|i| (i.thing, i.change)).collect();
+        assert!(!shown.is_empty());
+        assert_eq!(said, shown);
+        let d = doc(s);
+        let bass = d.mixer().strip(StripId(t.bass)).unwrap();
+        let new = bass
+            .inserts
+            .iter()
+            .find(|x| !before.contains(&x.id.0))
+            .expect("the new insert");
+        assert_eq!(new.plugin.format, PluginFormat::Builtin);
+        assert_eq!(new.plugin.id, "test-gain");
+        assert_eq!(new.plugin.name, "Test Gain");
         s.co_producer_end().unwrap();
         t.s.close().unwrap();
     }
@@ -4036,4 +4106,358 @@ fn vst3_plugins_resolve_by_class_id() {
         PluginFormat::from(PluginFormatTag::Vst3),
         PluginFormat::Vst3
     );
+}
+
+/// Plugin-suite Task 6: `mixer.load_preset` loads a built-in effect's
+/// factory preset as one undo step holding every value.
+mod load_preset {
+    use super::{in_temp_home, serial};
+    use core_model::document::Document;
+    use core_model::ids::PluginInstanceId;
+    use core_model::mixer::ParamId;
+    use std::sync::Arc;
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    use vizdaw_ffi::{
+        PluginFormatTag, PluginRefRow, Session, StripKindRow, TrackKindRow, VizError,
+    };
+
+    fn int(name: &str, value: u64) -> ControlArg {
+        ControlArg {
+            name: name.into(),
+            value: ControlValue::Int {
+                value: value as i64,
+            },
+        }
+    }
+
+    fn text(name: &str, value: &str) -> ControlArg {
+        ControlArg {
+            name: name.into(),
+            value: ControlValue::Text {
+                value: value.into(),
+            },
+        }
+    }
+
+    fn doc(s: &Session) -> Document {
+        core_model::file::from_json(&s.debug_document_json()).unwrap()
+    }
+
+    /// A song with one audio track whose strip has a built-in `test-gain`
+    /// then the test CLAP gain: (session, built-in slot, CLAP slot).
+    fn song() -> (Arc<Session>, u64, u64) {
+        let s = Session::new_empty().unwrap();
+        let seq = s.snapshot().unwrap().sequences[0].id;
+        s.new_track(seq, TrackKindRow::Audio, None).unwrap();
+        let strip = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| matches!(x.kind, StripKindRow::AudioPath { .. }))
+            .unwrap()
+            .id;
+        for (format, id, name) in [
+            (PluginFormatTag::Builtin, "test-gain", "Test Gain"),
+            (PluginFormatTag::Clap, super::GAIN_ID, "Test Gain"),
+        ] {
+            s.add_insert(
+                strip,
+                None,
+                PluginRefRow {
+                    format,
+                    id: id.into(),
+                    name: name.into(),
+                    vendor: "VizDAW".into(),
+                    version: "1".into(),
+                },
+            )
+            .unwrap();
+        }
+        let inserts = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| x.id == strip)
+            .unwrap()
+            .inserts;
+        (s, inserts[0].id, inserts[1].id)
+    }
+
+    fn overlay(s: &Session, slot: u64) -> Vec<(ParamId, f64)> {
+        doc(s)
+            .plugin_slot(PluginInstanceId(slot))
+            .unwrap()
+            .params
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect()
+    }
+
+    #[test]
+    fn load_preset_is_one_step_with_every_value() {
+        if !in_temp_home("load_preset::load_preset_is_one_step_with_every_value") {
+            return;
+        }
+        let _g = serial();
+        let (s, slot, _) = song();
+        let before = overlay(&s, slot);
+        let label = s.snapshot().unwrap().undo_label;
+        s.run_mixer(
+            "mixer.load_preset".into(),
+            vec![int("slot", slot), text("preset", "minus six")],
+        )
+        .unwrap();
+        assert_eq!(
+            s.snapshot().unwrap().undo_label.as_deref(),
+            Some("Load Preset")
+        );
+        // Every value that is not read-only: Gain −6, the rest at their
+        // defaults (Freq 1000, Mode 0, Latency 0); no Gain Reduction.
+        assert_eq!(
+            overlay(&s, slot),
+            vec![
+                (ParamId(1), -6.0),
+                (ParamId(2), 1000.0),
+                (ParamId(3), 0.0),
+                (ParamId(4), 0.0),
+            ]
+        );
+        s.undo().unwrap();
+        assert_eq!(overlay(&s, slot), before);
+        assert_eq!(s.snapshot().unwrap().undo_label, label);
+    }
+
+    #[test]
+    fn load_preset_refuses_hostile_input() {
+        if !in_temp_home("load_preset::load_preset_refuses_hostile_input") {
+            return;
+        }
+        let _g = serial();
+        let (s, slot, clap) = song();
+        let json = s.debug_document_json();
+        let label = s.snapshot().unwrap().undo_label;
+        let long = "x".repeat(600);
+        let refusal = |args: Vec<ControlArg>| match s.run_mixer("mixer.load_preset".into(), args) {
+            Err(VizError::Model { message }) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            refusal(vec![int("slot", 9999), text("preset", "Unity")]),
+            "This song has no slot 9999."
+        );
+        assert_eq!(
+            refusal(vec![int("slot", clap), text("preset", "Unity")]),
+            "Presets of that plug-in are not available here."
+        );
+        assert_eq!(
+            refusal(vec![int("slot", slot), text("preset", "Nope")]),
+            "Test Gain has no preset Nope."
+        );
+        let m = refusal(vec![int("slot", slot), text("preset", &long)]);
+        assert!(m.starts_with("Test Gain has no preset x"), "{m}");
+        assert!(m.chars().count() < 200, "the name is cut: {m}");
+        assert_eq!(s.debug_document_json(), json, "nothing changed");
+        assert_eq!(s.snapshot().unwrap().undo_label, label);
+    }
+}
+
+/// Plugin-suite Task 7: Co-Producer's `builtin:<id>` references, the
+/// built-ins in the plug-in list with their categories, and a built-in's
+/// presets in its parameter read-back.
+mod builtin_refs {
+    use super::{GAIN_ID, builtins, in_temp_home, refs, refusal, serial};
+    use core_host::PluginKind;
+    use core_model::mixer::PluginFormat;
+    use std::time::{Duration, Instant};
+    use vizdaw_ffi::catalog::PluginKindTag;
+    use vizdaw_ffi::control::{ControlResult, result_json};
+    use vizdaw_ffi::mixer_chores::{plugin_ref_text, resolve_plugin};
+    use vizdaw_ffi::{
+        PluginFormatTag, PluginRefRow, Session, SlotStatus, StripKindRow, TrackKindRow,
+        co_producer_plugins,
+    };
+
+    #[test]
+    fn builtin_references_resolve_and_refuse() {
+        let _g = serial();
+        let r = resolve_plugin("builtin:test-gain", PluginKind::Effect).unwrap();
+        assert_eq!(
+            (r.format, r.id.as_str(), r.name.as_str()),
+            (PluginFormat::Builtin, "test-gain", "Test Gain")
+        );
+        assert_eq!(plugin_ref_text(&r), "builtin:test-gain");
+        assert_eq!(
+            refusal(resolve_plugin("builtin:nope", PluginKind::Effect)),
+            "No built-in effect is builtin:nope."
+        );
+        assert_eq!(
+            refusal(resolve_plugin("builtin:test-gain", PluginKind::Instrument)),
+            "Test Gain is an effect, not an instrument."
+        );
+        // The Built-in Synth is not a built-in effect.
+        assert_eq!(
+            refusal(resolve_plugin("builtin:synth", PluginKind::Effect)),
+            "No built-in effect is builtin:synth."
+        );
+        assert!(resolve_plugin("builtin:synth", PluginKind::Instrument).is_err());
+        // A hostile id is shown safely.
+        let e = refusal(resolve_plugin("builtin:a\u{202E}b", PluginKind::Effect));
+        assert!(!e.contains('\u{202E}'), "{e}");
+    }
+
+    #[test]
+    fn list_plugins_puts_builtins_first_with_categories() {
+        let _g = serial();
+        let words = [
+            "eq",
+            "dynamics",
+            "reverb",
+            "delay",
+            "modulation",
+            "distortion",
+            "utility",
+        ];
+        for kind in [None, Some(PluginKindTag::Effect)] {
+            let rows = co_producer_plugins(kind).plugins;
+            let b = builtins().len();
+            assert!(b > 0);
+            assert_eq!(refs(&rows[..b]), builtins());
+            for r in &rows[..b] {
+                assert_eq!(
+                    (
+                        r.format.as_str(),
+                        r.status.as_str(),
+                        r.usable,
+                        r.blocklisted
+                    ),
+                    ("built_in", "ok", true, false),
+                    "{r:?}"
+                );
+                assert_eq!(r.kind, PluginKindTag::Effect);
+                assert!(words.contains(&r.category.as_str()), "{r:?}");
+                assert!(r.maker.is_empty());
+            }
+            for r in &rows[b..] {
+                assert_eq!(r.category, "", "{r:?}");
+            }
+        }
+        let gain = co_producer_plugins(None)
+            .plugins
+            .into_iter()
+            .find(|r| r.plugin == "builtin:test-gain")
+            .unwrap();
+        assert_eq!(
+            (gain.name.as_str(), gain.category.as_str()),
+            ("Test Gain", "utility")
+        );
+        // No built-in effect is offered as an instrument.
+        let inst = co_producer_plugins(Some(PluginKindTag::Instrument)).plugins;
+        assert!(inst.iter().all(|r| !r.plugin.starts_with("builtin:")));
+        // The JSON carries the category on built-in rows only.
+        let rows = co_producer_plugins(None).plugins;
+        let j = result_json(&ControlResult::CoProducerPlugins {
+            plugins: rows,
+            truncated: false,
+        });
+        let list = j["plugins"].as_array().unwrap();
+        let row = |p: &str| list.iter().find(|r| r["plugin"] == p).unwrap();
+        assert_eq!(row("builtin:test-gain")["category"], "utility");
+        assert!(row("multi-q").get("category").is_none());
+    }
+
+    #[test]
+    fn plugin_params_list_presets_for_builtins() {
+        if !in_temp_home("builtin_refs::plugin_params_list_presets_for_builtins") {
+            return;
+        }
+        let _g = serial();
+        let s = Session::new_empty().unwrap();
+        let seq = s.snapshot().unwrap().sequences[0].id;
+        s.new_track(seq, TrackKindRow::Audio, None).unwrap();
+        let strip = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| matches!(x.kind, StripKindRow::AudioPath { .. }))
+            .unwrap()
+            .id;
+        for (format, id) in [
+            (PluginFormatTag::Builtin, "test-gain"),
+            (PluginFormatTag::Clap, GAIN_ID),
+        ] {
+            s.add_insert(
+                strip,
+                None,
+                PluginRefRow {
+                    format,
+                    id: id.into(),
+                    name: "Test Gain".into(),
+                    vendor: "VizDAW".into(),
+                    version: "1".into(),
+                },
+            )
+            .unwrap();
+        }
+        let inserts: Vec<u64> = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| x.id == strip)
+            .unwrap()
+            .inserts
+            .iter()
+            .map(|x| x.id)
+            .collect();
+        let (builtin, clap) = (inserts[0], inserts[1]);
+        let start = Instant::now();
+        while !inserts.iter().all(|slot| {
+            s.plugin_slots()
+                .unwrap()
+                .iter()
+                .any(|r| r.id == *slot && r.status == SlotStatus::Live)
+        }) {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            s.idle().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let row = s.co_producer_params(builtin).unwrap();
+        assert!(row.running);
+        assert_eq!(row.plugin, "builtin:test-gain");
+        assert_eq!(row.presets, ["Unity", "Minus Six"]);
+        let param = |id: u64| row.params.iter().find(|p| p.id == id).unwrap();
+        assert!(param(1).text.ends_with("dB"), "{:?}", param(1));
+        assert_eq!(param(3).choices, ["A", "B", "C"]);
+        assert!(param(5).read_only);
+        // The JSON carries the presets, the text and the value names.
+        let j = result_json(&ControlResult::CoProducerParams {
+            doc: "d1".into(),
+            row: row.clone(),
+        });
+        assert_eq!(j["presets"], serde_json::json!(["Unity", "Minus Six"]));
+        let jp = |id: u64| {
+            j["params"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(jp(3)["choices"], serde_json::json!(["A", "B", "C"]));
+        assert!(jp(1)["text"].as_str().unwrap().ends_with("dB"));
+        assert_eq!(jp(5)["read_only"], true);
+        // A CLAP slot has no presets, and its JSON has no key for them.
+        let row = s.co_producer_params(clap).unwrap();
+        assert!(row.presets.is_empty());
+        let j = result_json(&ControlResult::CoProducerParams {
+            doc: "d1".into(),
+            row,
+        });
+        assert!(j.get("presets").is_none());
+        s.close().unwrap();
+    }
 }

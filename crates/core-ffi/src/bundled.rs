@@ -1,7 +1,8 @@
 //! The EQ new channels get (plan 6g Task 3, Rulings 5–8; plan 6g-2
-//! Rulings 3–5): the user's chosen effect, else the bundled Multi-Q, when
-//! the catalog has a usable copy and the "Put an EQ on new channels"
-//! switch is on. Every session History is made by [`history`] and
+//! Rulings 3–5; plugin-suite Task 9): the user's chosen effect when it is
+//! usable, else the built-in Channel EQ on every system, while the "Put an
+//! EQ on new channels" switch is on. Multi-Q is an ordinary choice where
+//! its bundle is usable. Every session History is made by [`history`] and
 //! armed by [`arm`] before each command that can build strips, so a change
 //! of the switch or of the catalog applies to the next command.
 //!
@@ -82,7 +83,8 @@ pub fn multiq() -> Option<PluginRef> {
     })
 }
 
-/// The user's choice of EQ for new channels (Ruling 5); None: Multi-Q.
+/// The user's choice of EQ for new channels (Ruling 5); None: Channel EQ
+/// (plugin-suite Task 9).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct DefaultEqRow {
     /// AU or CLAP.
@@ -94,10 +96,10 @@ pub struct DefaultEqRow {
 }
 
 /// The choice (plan 6g-2 Ruling 5): a machine preference the app pushes at
-/// launch and on every change; `None`: Multi-Q.
+/// launch and on every change; `None`: Channel EQ.
 static CHOSEN: Mutex<Option<DefaultEqRow>> = Mutex::new(None);
 
-/// Sets the EQ new channels get; `None`: Multi-Q. Never fails.
+/// Sets the EQ new channels get; `None`: Channel EQ. Never fails.
 #[uniffi::export]
 pub fn set_default_eq(choice: Option<DefaultEqRow>) {
     let _ = crate::guard::ffi_guard(|| {
@@ -106,7 +108,7 @@ pub fn set_default_eq(choice: Option<DefaultEqRow>) {
     });
 }
 
-/// The EQ chosen for new channels; `None`: Multi-Q. Never fails.
+/// The EQ chosen for new channels; `None`: Channel EQ. Never fails.
 #[uniffi::export]
 pub fn default_eq() -> Option<DefaultEqRow> {
     crate::guard::ffi_guard(|| Ok(chosen())).unwrap_or(None)
@@ -118,13 +120,7 @@ pub fn default_eq() -> Option<DefaultEqRow> {
 pub fn default_eq_note() -> Option<String> {
     crate::guard::ffi_guard(|| {
         Ok(match resolve() {
-            Resolved::Fallback {
-                name,
-                multiq: Some(_),
-            } => Some(fallback_sentence(&name)),
-            Resolved::Fallback { name, multiq: None } => Some(format!(
-                "{name} is not available, and neither is Multi-Q, so new channels get no EQ."
-            )),
+            Resolved::Fallback { name } => Some(fallback_sentence(&name)),
             _ => None,
         })
     })
@@ -148,37 +144,69 @@ fn short_name(name: &str) -> String {
 }
 
 fn fallback_sentence(name: &str) -> String {
-    format!("{name} is not available, so new channels get Multi-Q.")
+    format!("{name} is not available, so new channels get Channel EQ.")
+}
+
+/// The built-in Channel EQ's id (plugin-suite Task 9).
+pub const CHANNEL_EQ_ID: &str = "channel-eq";
+
+/// The built-in Channel EQ (plugin-suite Task 9): the EQ new channels get
+/// when nothing usable is chosen, on every system.
+pub fn channel_eq() -> PluginRef {
+    core_host::builtin::builtin_ref(CHANNEL_EQ_ID).unwrap_or_else(|| PluginRef {
+        format: PluginFormat::Builtin,
+        id: CHANNEL_EQ_ID.into(),
+        name: "Channel EQ".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    })
 }
 
 /// What Ruling 3 makes of the switch, the choice and the catalog.
 enum Resolved {
     /// The switch is off.
     Off,
-    /// No choice: Multi-Q, if usable.
-    Unset(Option<PluginRef>),
+    /// No choice: Channel EQ.
+    Unset,
     /// The chosen plug-in, usable.
     Chosen(PluginRef),
-    /// The choice is not usable: Multi-Q stands in, if usable.
+    /// The choice is not usable: Channel EQ stands in.
     Fallback {
         /// The chosen plug-in's name, cut.
         name: String,
-        /// [`multiq`].
-        multiq: Option<PluginRef>,
     },
 }
 
-/// Ruling 3: nothing is loaded to decide.
+/// Ruling 3: nothing is loaded to decide. A built-in choice is usable when
+/// VizDAW has it; Multi-Q's CLAP when [`multiq`] gives it; any other
+/// through the catalog.
 fn resolve() -> Resolved {
     if !new_channel_eq() {
         return Resolved::Off;
     }
     let Some(choice) = chosen() else {
-        return Resolved::Unset(multiq());
+        return Resolved::Unset;
     };
     let format = PluginFormat::from(choice.format);
-    let usable = crate::catalog::with(|c| {
-        let e = c.preferred(format, &choice.id)?;
+    let usable = if format == PluginFormat::Builtin {
+        core_host::builtin::builtin_ref(&choice.id)
+    } else if format == PluginFormat::Clap && choice.id == MULTIQ_CLAP_ID {
+        multiq()
+    } else {
+        usable_choice(format, &choice.id)
+    };
+    match usable {
+        Some(p) => Resolved::Chosen(p),
+        None => Resolved::Fallback {
+            name: short_name(&choice.name),
+        },
+    }
+}
+
+/// The catalog's entry of `format`/`id` when it is a usable effect.
+fn usable_choice(format: PluginFormat, id: &str) -> Option<PluginRef> {
+    crate::catalog::with(|c| {
+        let e = c.preferred(format, id)?;
         let ok = e.kind == Some(PluginKind::Effect)
             && !c.format_off(e)
             && matches!(
@@ -186,24 +214,16 @@ fn resolve() -> Resolved {
                 PluginStatus::Ok | PluginStatus::NotValidated
             );
         ok.then(|| e.plugin.clone())
-    });
-    match usable {
-        Some(p) => Resolved::Chosen(p),
-        None => Resolved::Fallback {
-            name: short_name(&choice.name),
-            multiq: multiq(),
-        },
-    }
+    })
 }
 
 /// The EQ new strips get now (Ruling 3): none with the switch off; the
-/// chosen plug-in when the catalog says it is a usable effect; else
-/// [`multiq`].
+/// chosen plug-in when it is a usable effect; else [`channel_eq`].
 pub fn new_strip_eq() -> Option<PluginRef> {
     eq_and_note().0
 }
 
-/// Ruling 3's note, only when Multi-Q stands in for the choice.
+/// Ruling 3's note, only when Channel EQ stands in for the choice.
 pub fn fallback_note() -> Option<String> {
     eq_and_note().1
 }
@@ -212,12 +232,9 @@ pub fn fallback_note() -> Option<String> {
 fn eq_and_note() -> (Option<PluginRef>, Option<String>) {
     match resolve() {
         Resolved::Off => (None, None),
-        Resolved::Unset(p) => (p, None),
+        Resolved::Unset => (Some(channel_eq()), None),
         Resolved::Chosen(p) => (Some(p), None),
-        Resolved::Fallback { name, multiq } => {
-            let note = multiq.is_some().then(|| fallback_sentence(&name));
-            (multiq, note)
-        }
+        Resolved::Fallback { name } => (Some(channel_eq()), Some(fallback_sentence(&name))),
     }
 }
 
@@ -242,7 +259,8 @@ pub fn arm(h: &mut History) {
 const MULTIQ_NAME: &str = "Multi-Q";
 
 /// `Some("Multi-Q")` when `bundled::dir()/Multi-Q.clap` exists, else None
-/// (Ruling 9: the switch needs the CLAP). Never fails.
+/// (the Settings item and the install; plugin-suite Task 9: the switch no
+/// longer needs it). Never fails.
 #[uniffi::export]
 pub fn bundled_eq_name() -> Option<String> {
     crate::guard::ffi_guard(|| {

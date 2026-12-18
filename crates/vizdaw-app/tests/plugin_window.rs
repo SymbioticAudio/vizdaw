@@ -47,6 +47,10 @@ fn param(id: u64, name: &str) -> ParamRow {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
+        text: String::new(),
     }
 }
 
@@ -727,4 +731,133 @@ fn the_content_is_the_editor_or_the_parameter_list_under_the_header() {
     f.set_params(10, (0..20).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
     assert_eq!(w.content_size(), (400., 420. + HEADER_HEIGHT));
+}
+
+/// Plugin-suite Task 5: a log parameter's slider is geometric (10–2000 at
+/// 141.42 sits mid-track) and its inverse lands back on it.
+#[test]
+fn slider_position_of_a_log_param_is_geometric() {
+    use vizdaw_ffi::snapshot::ParamTaperTag;
+    let mut p = ranged(1, "Freq", 10., 2000., 141.42);
+    p.taper = ParamTaperTag::Log;
+    // The geometric mean exactly; the plan's 141.42 is it to 5 figures.
+    assert!((PluginWindowModel::normalised(20_000f64.sqrt(), &p) - 0.5).abs() < 1e-9);
+    assert!((PluginWindowModel::normalised(141.42, &p) - 0.5).abs() < 1e-5);
+    assert!((PluginWindowModel::plain_at(0.5, &p) - 20_000f64.sqrt()).abs() < 1e-9);
+    assert_eq!(PluginWindowModel::normalised(5., &p), 0.0);
+    assert_eq!(PluginWindowModel::normalised(9e9, &p), 1.0);
+    // Linear is as before.
+    let lin = ranged(2, "Lin", 10., 2000., 1005.);
+    assert_eq!(PluginWindowModel::normalised(1005., &lin), 0.5);
+    assert_eq!(PluginWindowModel::plain_at(0.5, &lin), 1005.);
+}
+
+#[test]
+fn value_text_shows_units_and_choice_names() {
+    use vizdaw_ffi::snapshot::ParamUnitTag;
+    let mut hz = ranged(1, "Freq", 20., 20_000., 1000.);
+    hz.unit = ParamUnitTag::Hz;
+    assert_eq!(PluginWindowModel::value_text(&hz), "1.00 kHz");
+    let mut db = ranged(2, "Gain", -60., 24., -6.);
+    db.unit = ParamUnitTag::Db;
+    assert_eq!(PluginWindowModel::value_text(&db), "-6.0 dB");
+    let mut mode = ranged(3, "Mode", 0., 2., 1.);
+    mode.stepped = true;
+    mode.choices = vec!["A".into(), "B".into(), "C".into()];
+    assert_eq!(PluginWindowModel::value_text(&mode), "B");
+    // Other plug-ins: as before.
+    let plain = ranged(4, "Plain", 0., 1., 0.5);
+    assert_eq!(PluginWindowModel::value_text(&plain), "0.50");
+}
+
+/// Plugin-suite Task 6: insert 10 is the built-in `test-gain` with Gain
+/// (dB), Mode (choices A/B/C), Gain Reduction (read-only) and presets
+/// Unity and Minus Six, holding Unity.
+fn builtin_fake() -> Arc<FakeSession> {
+    use vizdaw_ffi::snapshot::{ParamUnitTag, PluginFormatTag};
+    let f = mixer_fake();
+    let mut row = slot_row(10, "Test Gain");
+    row.plugin.format = PluginFormatTag::Builtin;
+    row.plugin.id = "test-gain".into();
+    f.edit_mixer(|m| m.strips[0].inserts = vec![row]);
+    let mut gain = ranged(1, "Gain", -60., 24., 0.);
+    gain.unit = ParamUnitTag::Db;
+    let mut mode = ranged(3, "Mode", 0., 2., 1.);
+    mode.stepped = true;
+    mode.choices = vec!["A".into(), "B".into(), "C".into()];
+    let mut gr = ranged(5, "Gain Reduction", -40., 0., -3.);
+    gr.unit = ParamUnitTag::Db;
+    gr.read_only = true;
+    f.set_params(10, vec![gain, mode, gr]);
+    f.set_presets(10, &["Unity", "Minus Six"], Some(0));
+    Arc::new(f)
+}
+
+#[test]
+fn builtin_window_offers_presets_and_choice_rows() {
+    let f = builtin_fake();
+    let (_d, w) = window(&f);
+    assert_eq!(w.presets(), ["Unity", "Minus Six"]);
+    assert_eq!(w.current_preset(), Some(0));
+    assert_eq!(w.preset_text(), "Unity");
+    let choices: Vec<&str> = w.choice_rows().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(choices, ["Mode"]);
+    let mode = w.choice_rows()[0];
+    assert_eq!(mode.choices, ["A", "B", "C"]);
+    assert_eq!(PluginWindowModel::choice_index(mode), Some(1));
+    assert_eq!(PluginWindowModel::value_text(mode), "B");
+    let read_only: Vec<&str> = w.read_only_rows().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(read_only, ["Gain Reduction"]);
+    assert!(!PluginWindowModel::is_editable(w.read_only_rows()[0]));
+    assert_eq!(
+        PluginWindowModel::accessibility_value(w.read_only_rows()[0]),
+        "-3.0 dB, read-only"
+    );
+    // A plug-in of another format has no presets, and no call is made.
+    let other = fake();
+    other.set_presets(10, &["Never"], Some(0));
+    let (_d, w) = window(&other);
+    assert!(w.presets().is_empty());
+    assert_eq!(w.preset_text(), "Custom");
+}
+
+#[test]
+fn picking_a_preset_runs_load_preset() {
+    use vizdaw_ffi::control::ControlValue;
+    let f = builtin_fake();
+    let (mut d, mut w) = window(&f);
+    w.pick_preset(&mut d, 1);
+    let runs = f.run_mixers();
+    let (id, args) = runs.last().expect("one run");
+    assert_eq!(id, "mixer.load_preset");
+    let got: Vec<(String, ControlValue)> = args
+        .iter()
+        .map(|a| (a.name.clone(), a.value.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("slot".to_string(), ControlValue::Int { value: 10 }),
+            (
+                "preset".to_string(),
+                ControlValue::Text {
+                    value: "Minus Six".into()
+                }
+            ),
+        ]
+    );
+    assert!(d.alert.is_none());
+    // Out of range: nothing runs.
+    w.pick_preset(&mut d, 9);
+    assert_eq!(f.run_mixers().len(), runs.len());
+    // A choice pick is one click: touch, value, release.
+    f.clear_gestures();
+    w.pick_choice(&mut d, 3, 2, now());
+    // C is the last of three: the top of the range.
+    assert_eq!(phases(&f), [click_touch(1.0), v(1.0), R]);
+    // Not a choice row, or past the list: nothing.
+    f.clear_gestures();
+    w.pick_choice(&mut d, 1, 0, now());
+    w.pick_choice(&mut d, 3, 3, now());
+    assert!(phases(&f).is_empty());
 }

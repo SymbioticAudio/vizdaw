@@ -42,6 +42,9 @@ fn import(s: &Arc<Session>, path: &Path) {
 /// An untitled session with its own trash folder, saved as `P.vizdaw`
 /// after importing `files` (named after their stems).
 fn saved(dir: &Path, files: &[&str]) -> (Arc<Session>, PathBuf, PathBuf) {
+    // Plugin-suite Task 9: no Channel EQ on new channels, so no plug-in
+    // state is written: these tests count the package's files.
+    vizdaw_ffi::set_new_channel_eq(false);
     let s = Session::new_empty().unwrap();
     let trash = dir.join("Trash");
     s.debug_set_trash_dir(Some(trash.display().to_string()));

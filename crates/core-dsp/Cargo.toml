@@ -1,0 +1,20 @@
+[package]
+name = "core-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# `core_dsp::testing`: signal generators, meters and a block renderer for
+# the unit tests of this crate and of the crates that host it.
+testing = []
+# The `test-gain` unit, for host tests only; never in a shipped build.
+test-units = []
+
+[dependencies]
+
+[dev-dependencies]
+core-dsp = { path = ".", features = ["testing", "test-units"] }
+core-engine = { path = "../core-engine" }
+proptest = "1"

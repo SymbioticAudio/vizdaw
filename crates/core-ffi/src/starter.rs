@@ -20,7 +20,6 @@ use crate::tracks::{TrackKindRow, build_plugin_instrument_track, build_track};
 use core_control::registry::ArgValue;
 use core_control::starter::{StarterKind, StarterSpec};
 use core_host::PluginKind;
-use core_host::bundled::MULTIQ_CLAP_ID;
 use core_model::command::lane::LaneCmd;
 use core_model::command::{Command, MixerCmd, SequenceCmd};
 use core_model::diff::shown_name;
@@ -70,10 +69,14 @@ pub struct Resolved {
     pub lines: Vec<String>,
 }
 
-/// Whether `p` is the bundled Multi-Q.
-fn is_multiq(p: &PluginRef) -> bool {
-    p.format == PluginFormat::Clap && p.id == MULTIQ_CLAP_ID
+/// Whether `p` is the default EQ that stands in for an unusable effect:
+/// the built-in Channel EQ (plugin-suite Task 9; it was Multi-Q).
+fn is_default_eq(p: &PluginRef) -> bool {
+    p.format == PluginFormat::Builtin && p.id == crate::bundled::CHANNEL_EQ_ID
 }
+
+/// The stand-in's reference text.
+const DEFAULT_EQ_REF: &str = "builtin:channel-eq";
 
 /// Which strip a track of `choice` plays through, when it is shared: the
 /// Built-in Synth's. A plug-in instrument and an audio track each have
@@ -95,14 +98,14 @@ fn shares_with(instruments: &[PluginChoice], i: usize) -> Option<usize> {
 }
 
 /// `refs` resolved as effects on strip `strip`: an unusable one gets
-/// Multi-Q in its place while the strip has no Multi-Q yet, and is left
-/// out otherwise (or when Multi-Q is not usable either). `eq_is_multiq`:
-/// the strip gets Multi-Q as its default EQ, which then stands in for the
-/// first unusable effect without a second Multi-Q.
+/// Channel EQ in its place while the strip has no Channel EQ yet, and is
+/// left out otherwise. `eq_is_default`: the strip gets Channel EQ as its
+/// default EQ, which then stands in for the first unusable effect without
+/// a second Channel EQ.
 fn effects_of(
     strip: &str,
     refs: &[String],
-    eq_is_multiq: bool,
+    eq_is_default: bool,
     host: &dyn PluginLookup,
     lines: &mut Vec<String>,
 ) -> Vec<PluginRef> {
@@ -113,20 +116,20 @@ fn effects_of(
         match host.resolve(r, PluginKind::Effect) {
             Ok(p) => out.push(p),
             Err(e) => {
-                if eq_is_multiq && !eq_used && !out.iter().any(is_multiq) {
+                if eq_is_default && !eq_used && !out.iter().any(is_default_eq) {
                     eq_used = true;
-                    lines.push(format!("{strip}: {e}; its Multi-Q EQ is in its place."));
+                    lines.push(format!("{strip}: {e}; its Channel EQ is in its place."));
                     continue;
                 }
-                let mq = if eq_used || out.iter().any(is_multiq) {
+                let stand_in = if eq_used || out.iter().any(is_default_eq) {
                     None
                 } else {
-                    host.resolve("multi-q", PluginKind::Effect).ok()
+                    host.resolve(DEFAULT_EQ_REF, PluginKind::Effect).ok()
                 };
-                match mq {
-                    Some(mq) => {
-                        out.push(mq);
-                        lines.push(format!("{strip}: {e}; Multi-Q is in its place."));
+                match stand_in {
+                    Some(eq) => {
+                        out.push(eq);
+                        lines.push(format!("{strip}: {e}; Channel EQ is in its place."));
                     }
                     None => lines.push(format!("{strip}: {e}; left out.")),
                 }
@@ -138,11 +141,11 @@ fn effects_of(
 
 /// Ruling 5's "using what is installed": every reference of `spec`
 /// resolved through `host` (8d Ruling 3), with the Built-in Synth in place
-/// of an unusable instrument and Multi-Q, or nothing, in place of an
+/// of an unusable instrument and Channel EQ, or nothing, in place of an
 /// unusable effect, each with its line. Every new strip gets the default
 /// EQ new channels get now ([`crate::bundled::new_strip_eq`]); when that is
-/// Multi-Q, it stands in for an unusable effect, and no second Multi-Q is
-/// added. Never fails.
+/// Channel EQ, it stands in for an unusable effect, and no second Channel
+/// EQ is added. Never fails.
 pub fn resolve(spec: &StarterSpec, host: &dyn PluginLookup) -> Resolved {
     let eq = crate::bundled::new_strip_eq();
     resolve_with_eq(spec, eq.as_ref(), host)
@@ -154,14 +157,14 @@ pub fn resolve_with_eq(
     eq: Option<&PluginRef>,
     host: &dyn PluginLookup,
 ) -> Resolved {
-    let eq_is_multiq = eq.is_some_and(is_multiq);
+    let eq_is_default = eq.is_some_and(is_default_eq);
     let mut lines = Vec::new();
     let mut effects = Vec::with_capacity(spec.buses.len() + spec.tracks.len());
     for b in &spec.buses {
         effects.push(effects_of(
             &b.name,
             &b.effects,
-            eq_is_multiq,
+            eq_is_default,
             host,
             &mut lines,
         ));
@@ -197,7 +200,7 @@ pub fn resolve_with_eq(
             None => effects.push(effects_of(
                 &t.name,
                 &t.effects,
-                eq_is_multiq,
+                eq_is_default,
                 host,
                 &mut lines,
             )),

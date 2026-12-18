@@ -41,12 +41,25 @@ The pages in reading order. Pages marked *upcoming* describe features still bein
 23. [Mixer Channel Menu](mixer-channel-menu.md)
 24. [Automation](automation.md)
 
+## Built-in effects
+
+25. [Built-in Effects](built-in-effects.md)
+26. [Channel EQ](channel-eq.md)
+27. [Compressor](compressor.md)
+28. [Delay](delay.md)
+29. [Gate](gate.md)
+30. [Limiter](limiter.md)
+31. [Modulation](modulation.md)
+32. [Reverb](reverb.md)
+33. [Saturator](saturator.md)
+34. [Utility](utility.md)
+
 ## Setup, sharing and help
 
-25. [MIDI Devices and Setup](midi-devices.md)
-26. [Import and Export](import-and-export.md)
-27. [Co-Producer](co-producer.md)
-28. [Settings and Key Bindings](settings-and-keys.md)
-29. [Themes](themes.md)
-30. [Troubleshooting](troubleshooting.md)
-31. [Help and the Manual](help.md)
+35. [MIDI Devices and Setup](midi-devices.md)
+36. [Import and Export](import-and-export.md)
+37. [Co-Producer](co-producer.md)
+38. [Settings and Key Bindings](settings-and-keys.md)
+39. [Themes](themes.md)
+40. [Troubleshooting](troubleshooting.md)
+41. [Help and the Manual](help.md)

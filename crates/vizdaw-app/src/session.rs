@@ -546,6 +546,9 @@ pub trait DocSession: Send + Sync {
     /// Slot `slot`'s parameters with their values (empty while it is not
     /// running).
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError>;
+    /// Slot `slot`'s factory presets and the one it holds now (a running
+    /// built-in; empty for any other).
+    fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError>;
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`
@@ -1351,6 +1354,9 @@ impl DocSession for Session {
     }
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError> {
         Session::params(self, slot)
+    }
+    fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError> {
+        Session::plugin_presets(self, slot)
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         Session::open_editor(self, slot, parent, scale)

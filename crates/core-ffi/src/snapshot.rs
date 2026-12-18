@@ -1,6 +1,7 @@
 //! Snapshot records (copied to Swift) and the queries that build them.
 
 use crate::error::VizError;
+use core_model::automation::{ParamScale, ParamTaper, ParamUnit, param_text};
 use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::ids::SeqId;
@@ -333,6 +334,8 @@ pub enum PluginFormatTag {
     Clap,
     /// VST3.
     Vst3,
+    /// One of VizDAW's built-in effects.
+    Builtin,
 }
 
 impl From<core_model::mixer::PluginFormat> for PluginFormatTag {
@@ -341,6 +344,7 @@ impl From<core_model::mixer::PluginFormat> for PluginFormatTag {
             core_model::mixer::PluginFormat::Au => PluginFormatTag::Au,
             core_model::mixer::PluginFormat::Clap => PluginFormatTag::Clap,
             core_model::mixer::PluginFormat::Vst3 => PluginFormatTag::Vst3,
+            core_model::mixer::PluginFormat::Builtin => PluginFormatTag::Builtin,
         }
     }
 }
@@ -351,6 +355,7 @@ impl From<PluginFormatTag> for core_model::mixer::PluginFormat {
             PluginFormatTag::Au => core_model::mixer::PluginFormat::Au,
             PluginFormatTag::Clap => core_model::mixer::PluginFormat::Clap,
             PluginFormatTag::Vst3 => core_model::mixer::PluginFormat::Vst3,
+            PluginFormatTag::Builtin => core_model::mixer::PluginFormat::Builtin,
         }
     }
 }
@@ -488,6 +493,143 @@ pub struct ParamRow {
     /// The plugin only reports it; the user cannot set it.
     #[uniffi(default = false)]
     pub read_only: bool,
+    /// How 0–1 maps onto the range (linear but for built-ins).
+    #[uniffi(default)]
+    pub taper: ParamTaperTag,
+    /// The unit its value is shown in.
+    #[uniffi(default)]
+    pub unit: ParamUnitTag,
+    /// The names of a stepped parameter's values (built-ins).
+    #[uniffi(default)]
+    pub choices: Vec<String>,
+    /// The current value as text ([`param_text`]).
+    #[uniffi(default)]
+    pub text: String,
+}
+
+impl ParamRow {
+    /// The row of host parameter `i` at plain `value`.
+    pub fn from_info(i: core_host::ParamInfo, value: f64) -> ParamRow {
+        let text = param_text(value, i.unit, &i.choices, i.stepped);
+        ParamRow {
+            id: i.id.0,
+            value,
+            name: i.name,
+            module: i.module,
+            min: i.min,
+            max: i.max,
+            default: i.default,
+            stepped: i.stepped,
+            automatable: i.automatable,
+            hidden: i.hidden,
+            read_only: i.read_only,
+            taper: i.taper.into(),
+            unit: i.unit.into(),
+            choices: i.choices,
+            text,
+        }
+    }
+
+    /// Its range and taper, for mapping 0–1 to a plain value and back.
+    pub fn scale(&self) -> ParamScale {
+        ParamScale {
+            min: self.min,
+            max: self.max,
+            stepped: self.stepped,
+            taper: self.taper.into(),
+        }
+    }
+
+    /// Plain `v` as this parameter's text (unit, choice names).
+    pub fn text_of(&self, v: f64) -> String {
+        param_text(v, self.unit.into(), &self.choices, self.stepped)
+    }
+}
+
+/// A plug-in's factory presets and the one its values match
+/// (plugin-suite Task 6; built-ins only, empty for any other).
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PluginPresetsRow {
+    /// Their names, in the plug-in's order.
+    pub names: Vec<String>,
+    /// The index of the one whose every value the slot holds now.
+    pub current: Option<u32>,
+}
+
+/// A parameter's taper (spec §10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ParamTaperTag {
+    /// Evenly over the range.
+    #[default]
+    Linear,
+    /// Evenly over the range's ratio.
+    Log,
+}
+
+impl From<ParamTaper> for ParamTaperTag {
+    fn from(t: ParamTaper) -> Self {
+        match t {
+            ParamTaper::Linear => ParamTaperTag::Linear,
+            ParamTaper::Log => ParamTaperTag::Log,
+        }
+    }
+}
+
+impl From<ParamTaperTag> for ParamTaper {
+    fn from(t: ParamTaperTag) -> Self {
+        match t {
+            ParamTaperTag::Linear => ParamTaper::Linear,
+            ParamTaperTag::Log => ParamTaper::Log,
+        }
+    }
+}
+
+/// The unit a parameter's value is shown in (spec §10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ParamUnitTag {
+    /// A plain number.
+    #[default]
+    None,
+    /// Decibels.
+    Db,
+    /// Hertz.
+    Hz,
+    /// Milliseconds.
+    Ms,
+    /// Seconds.
+    Seconds,
+    /// Percent.
+    Percent,
+    /// A ratio.
+    Ratio,
+}
+
+impl From<ParamUnit> for ParamUnitTag {
+    fn from(u: ParamUnit) -> Self {
+        match u {
+            ParamUnit::None => ParamUnitTag::None,
+            ParamUnit::Db => ParamUnitTag::Db,
+            ParamUnit::Hz => ParamUnitTag::Hz,
+            ParamUnit::Ms => ParamUnitTag::Ms,
+            ParamUnit::Seconds => ParamUnitTag::Seconds,
+            ParamUnit::Percent => ParamUnitTag::Percent,
+            ParamUnit::Ratio => ParamUnitTag::Ratio,
+        }
+    }
+}
+
+impl From<ParamUnitTag> for ParamUnit {
+    fn from(u: ParamUnitTag) -> Self {
+        match u {
+            ParamUnitTag::None => ParamUnit::None,
+            ParamUnitTag::Db => ParamUnit::Db,
+            ParamUnitTag::Hz => ParamUnit::Hz,
+            ParamUnitTag::Ms => ParamUnit::Ms,
+            ParamUnitTag::Seconds => ParamUnit::Seconds,
+            ParamUnitTag::Percent => ParamUnit::Percent,
+            ParamUnitTag::Ratio => ParamUnit::Ratio,
+        }
+    }
 }
 
 /// A parameter value to record.

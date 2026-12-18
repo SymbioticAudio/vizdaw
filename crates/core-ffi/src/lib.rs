@@ -189,7 +189,7 @@ pub use session::co_producer_mixer::CoProducerParamsRow;
 pub use session::{CopyRow, NotesRow, OpenOptions, RemovedCopiesRow, Session};
 pub use snapshot::{
     DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
-    PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
+    PluginPresetsRow, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
 };
 pub use stems::{StemTrackRow, StemsImportRequestRow, StemsInfoRow};
 pub use step::{

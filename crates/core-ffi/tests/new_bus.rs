@@ -127,7 +127,7 @@ fn new_bus_gets_the_default_eq() {
     let bus = buses(&s).remove(0);
     assert_eq!(
         bus.eq.as_ref().map(|e| e.plugin.name.clone()).as_deref(),
-        Some("Multi-Q")
+        Some("Channel EQ")
     );
     assert_eq!(eq_id(&strip(&s, track)), before);
     s.close().unwrap();

@@ -87,6 +87,7 @@ pub const STRIP_EDITS: &[&str] = &[
     "mixer.set_sidechain",
     "mixer.replace_insert",
     "mixer.set_param",
+    "mixer.load_preset",
     "mixer.remove_bus",
     "track.set_instrument",
 ];

@@ -327,7 +327,7 @@ fn list_plugins_tool() -> Value {
     );
     json!({
         "name": LIST_PLUGINS,
-        "description": "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument. Changes nothing.",
+        "description": "List the plug-ins Co-Producer may use: VizDAW's built-in effects first (builtin:<id>, such as builtin:compressor, each with its category: eq, dynamics, reverb, delay, modulation, distortion or utility; they need no install and sound the same on every system), then the built-ins multi-q (the EQ) and built-in-synth, then the installed instruments and effects the composer has not turned off in the Plugin Manager. Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument (builtin:<id> is an effect only). Changes nothing.",
         "inputSchema": object_schema(props, Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -376,7 +376,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             CHANGE,
-            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
+            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
             &[("commands", plan_schema())],
             &["commands"],
             json!({"destructiveHint": true}),
@@ -461,7 +461,7 @@ fn own_tools() -> Vec<Value> {
         time_report_tool(),
         own_tool(
             PLUGIN_PARAMS,
-            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param. Slots are in show_mixer. Changes nothing.",
+            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing.",
             &[(
                 "slot",
                 json!({"type": "integer", "minimum": 1, "maximum": core_control::registry::MAX_EXACT_ID, "description": "The slot's ID, from show_mixer."}),
@@ -637,7 +637,7 @@ fn starter_tool() -> Value {
     properties.insert("spec".into(), spec);
     json!({
         "name": STARTER_PROJECT,
-        "description": "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.",
+        "description": "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Channel EQ, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.",
         "inputSchema": object_schema(properties, vec![json!("spec")]),
         "annotations": {"destructiveHint": false, "openWorldHint": false},
     })
@@ -1358,7 +1358,11 @@ pub fn plugins_answer(result: &Value) -> String {
         let kind = shown(r.get("kind"), "?");
         let name = shown(r.get("name"), "?");
         let maker = shown(r.get("maker"), "");
-        let who = if str_of(r, "format") == "built_in" {
+        let category = str_of(r, "category");
+        let who = if str_of(r, "format") == "built_in" && !category.is_empty() {
+            // Plugin-suite Task 7: a built-in effect's category.
+            format!("{name}, built in, {category}")
+        } else if str_of(r, "format") == "built_in" {
             format!("{name}, built in")
         } else if maker.is_empty() {
             name
@@ -1425,13 +1429,36 @@ pub fn params_answer(result: &Value) -> String {
     let mut text = format!("Slot {slot}, {}:", shown(result.get("plugin"), "?"));
     let n = |p: &Value, k: &str| p.get(k).and_then(Value::as_f64).map_or("?".into(), number);
     for p in rows.iter().take(MAX_SHOWN) {
-        let steps = if p.get("stepped").and_then(Value::as_bool) == Some(true) {
-            ", whole values"
+        // Plugin-suite Task 7: a built-in's value names, its text and the
+        // values it only reports.
+        let names: Vec<String> = p
+            .get("choices")
+            .and_then(Value::as_array)
+            .map(|c| {
+                c.iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("{i} {}", shown(Some(v), "?")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let steps = if !names.is_empty() {
+            format!(", {}", names.join(", "))
+        } else if p.get("stepped").and_then(Value::as_bool) == Some(true) {
+            ", whole values".into()
+        } else {
+            String::new()
+        };
+        let shown_text = match p.get("text").and_then(Value::as_str) {
+            Some(t) if !t.is_empty() => format!(" [{}]", shown(p.get("text"), "")),
+            _ => String::new(),
+        };
+        let reports = if p.get("read_only").and_then(Value::as_bool) == Some(true) {
+            ", read only"
         } else {
             ""
         };
         text.push_str(&format!(
-            "\n- {}: {} = {} ({} to {}{steps})",
+            "\n- {}: {} = {}{shown_text} ({} to {}{steps}{reports})",
             p.get("id").and_then(Value::as_u64).unwrap_or(0),
             shown(p.get("name"), "?"),
             n(p, "value"),
@@ -1441,6 +1468,17 @@ pub fn params_answer(result: &Value) -> String {
     }
     if rows.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", rows.len() - MAX_SHOWN));
+    }
+    let presets: Vec<String> = result
+        .get("presets")
+        .and_then(Value::as_array)
+        .map(|p| p.iter().map(|v| shown(Some(v), "?")).collect())
+        .unwrap_or_default();
+    if !presets.is_empty() {
+        text.push_str(&format!(
+            "\nPresets (mixer.load_preset): {}",
+            presets.join(", ")
+        ));
     }
     text
 }
@@ -2454,6 +2492,7 @@ mod tests {
             "mixer.add_insert",
             "mixer.set_colour",
             "mixer.set_param",
+            "mixer.load_preset",
             "modify.transpose_notes",
             "automation.write",
         ] {

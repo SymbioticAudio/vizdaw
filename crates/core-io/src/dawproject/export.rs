@@ -304,6 +304,9 @@ pub const AUTOMATION_MODES: &str = "Automation modes";
 pub const MIDI_LEARN: &str = "MIDI learn";
 /// Left out: sidechain inputs (by plug-in).
 pub const SIDECHAINS: &str = "Sidechains";
+/// Left out: VizDAW's built-in effects, which DAWproject has no device
+/// for (one line per slot).
+pub const BUILTIN_LEFT_OUT: &str = "VizDAW built-in effects";
 /// Left out: strips of a plug-in instrument's extra outputs (by strip).
 pub const EXTRA_OUTPUTS: &str = "Instrument extra outputs";
 /// Left out: the key signatures of the meter map.
@@ -556,6 +559,9 @@ impl<'a> Chan<'a> {
                     .map(|s| (s, DpDeviceRole::AudioFx, TagKind::Device)),
             );
         }
+        // VizDAW's built-in effects have no DAWproject device: they are
+        // left out.
+        out.retain(|(s, _, _)| s.plugin.format != PluginFormat::Builtin);
         out
     }
 }
@@ -1012,6 +1018,8 @@ struct Ctx<'a, 'p> {
     /// Slots and strips already listed, so copies list them once.
     listed_slots: BTreeSet<PluginInstanceId>,
     listed_sidechains: BTreeSet<PluginInstanceId>,
+    /// Built-in slots already reported as left out.
+    listed_builtins: BTreeSet<PluginInstanceId>,
     listed_params: BTreeSet<(PluginInstanceId, ParamId)>,
     listed_strips: BTreeSet<StripId>,
     plugins: u64,
@@ -1081,7 +1089,9 @@ impl Ctx<'_, '_> {
         };
         let data = match (self.doc.state_blob(id), slot.plugin.format) {
             (None, _) => Err("its saved settings are missing from the project".to_owned()),
-            (Some(b), PluginFormat::Clap | PluginFormat::Vst3) => Ok(b.to_vec()),
+            (Some(b), PluginFormat::Clap | PluginFormat::Vst3 | PluginFormat::Builtin) => {
+                Ok(b.to_vec())
+            }
             (Some(b), PluginFormat::Au) => self.plist.to_xml(b),
         };
         match data {
@@ -1099,6 +1109,25 @@ impl Ctx<'_, '_> {
                         .add(ItemKind::LeftOut, &plugin_settings(name), Some(why));
                 }
                 None
+            }
+        }
+    }
+
+    /// Reports each built-in slot of `c`'s strip as left out, once.
+    fn builtins_left_out(&mut self, c: &Chan<'_>) {
+        let Some(strip) = c.strip else {
+            return;
+        };
+        for slot in strip.eq.iter().chain(strip.inserts.iter()) {
+            if slot.plugin.format == PluginFormat::Builtin && self.listed_builtins.insert(slot.id) {
+                self.report.add(
+                    ItemKind::LeftOut,
+                    BUILTIN_LEFT_OUT,
+                    Some(format!(
+                        "Built-in effect on track '{}': {} (not in DAWproject)",
+                        c.name, slot.plugin.name
+                    )),
+                );
             }
         }
     }
@@ -1152,6 +1181,8 @@ impl Ctx<'_, '_> {
                 PluginFormat::Au => DpDeviceKind::Au,
                 PluginFormat::Clap => DpDeviceKind::Clap,
                 PluginFormat::Vst3 => DpDeviceKind::Vst3,
+                // Never reached: `Chan::slots` leaves built-ins out.
+                PluginFormat::Builtin => DpDeviceKind::Clap,
             },
             named: DpNamed {
                 id: Some(id.clone()),
@@ -1204,6 +1235,7 @@ impl Ctx<'_, '_> {
 
     fn channel(&mut self, c: &Chan<'_>) -> DpChannel {
         let id = &c.id;
+        self.builtins_left_out(c);
         let mut devices = Vec::new();
         for (slot, role, kind) in c.slots() {
             devices.push(self.device(id, slot, role, kind));
@@ -1553,6 +1585,7 @@ fn build<'a>(
         automated: automated_targets(doc),
         listed_slots: BTreeSet::new(),
         listed_sidechains: BTreeSet::new(),
+        listed_builtins: BTreeSet::new(),
         listed_params: BTreeSet::new(),
         listed_strips: BTreeSet::new(),
         plugins: 0,

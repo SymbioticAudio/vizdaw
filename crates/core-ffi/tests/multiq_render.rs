@@ -109,6 +109,7 @@ fn gain_at(params: &[(ParamId, f64)], freq: f64) -> f64 {
             params_in: &[],
             params_out: &mut out,
             transport: &info,
+            sidechain_routed: false,
         };
         p.process(&mut ctx);
         for i in 0..frames {

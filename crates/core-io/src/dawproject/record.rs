@@ -1032,6 +1032,7 @@ pub(super) fn project_with_identity(
                             PluginFormat::Au => "au",
                             PluginFormat::Clap => "clap",
                             PluginFormat::Vst3 => "vst3",
+                            PluginFormat::Builtin => "builtin",
                         };
                         let hash = slot
                             .state

@@ -32,6 +32,10 @@ fn param(id: u64, name: &str) -> ParamRow {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
+        text: String::new(),
     }
 }
 
@@ -405,4 +409,137 @@ fn secondary_w_closes_a_plugin_window(cx: &mut TestAppContext) {
             .update(|cx| doc_window.update(cx, |_, _, _| ()))
             .is_ok()
     );
+}
+
+/// Plugin-suite Task 5 (P7): a log parameter's slider is geometric. A
+/// drag to mid-track of Freq (10–2000 Hz, log) sends 0.5, the geometric
+/// mean (141 Hz), not the linear middle.
+#[gpui::test]
+fn dragging_a_log_param_to_mid_track_gives_the_geometric_mean(cx: &mut TestAppContext) {
+    use vizdaw_ffi::snapshot::{ParamTaperTag, ParamUnitTag};
+    let f = fake();
+    let mut freq = param(0, "Freq");
+    freq.min = 10.;
+    freq.max = 2000.;
+    freq.value = 2000.;
+    freq.taper = ParamTaperTag::Log;
+    freq.unit = ParamUnitTag::Hz;
+    f.set_params(10, vec![freq]);
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    s.fake.clear_gestures();
+    let b = w.element("slider", "Freq").bounds;
+    let y = b.center().y;
+    let x = |f: f32| b.origin.x + b.size.width * f;
+    w.cx.simulate_mouse_down(point(x(0.9), y), gpui::MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_move(point(x(0.5), y), gpui::MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_up(point(x(0.5), y), gpui::MouseButton::Left, Modifiers::none());
+    w.cx.run_until_parked();
+    let values: Vec<f64> = s
+        .fake
+        .gestures()
+        .into_iter()
+        .filter(|g| g.0 == gain_target())
+        .filter_map(|g| match g.1 {
+            GesturePhaseRow::Value { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    let last = *values
+        .last()
+        .unwrap_or_else(|| panic!("no value: {values:?}"));
+    assert!((last - 0.5).abs() < 1e-3, "{values:?}");
+}
+
+/// Plugin-suite Task 6: insert 10 is the built-in `test-gain`: Gain (dB),
+/// Mode (A/B/C at B), Gain Reduction (read-only), presets Unity and
+/// Minus Six, holding Unity.
+fn builtin_fake() -> FakeSession {
+    use vizdaw_ffi::snapshot::{ParamUnitTag, PluginFormatTag};
+    let f = mixer_fake();
+    let mut row = slot_row(10, "Test Gain");
+    row.plugin.format = PluginFormatTag::Builtin;
+    row.plugin.id = "test-gain".into();
+    f.edit_mixer(|m| m.strips[0].inserts = vec![row]);
+    let mut gain = param(1, "Gain");
+    gain.min = -60.;
+    gain.max = 24.;
+    gain.value = 0.;
+    gain.unit = ParamUnitTag::Db;
+    let mut mode = param(3, "Mode");
+    mode.max = 2.;
+    mode.value = 1.;
+    mode.stepped = true;
+    mode.choices = vec!["A".into(), "B".into(), "C".into()];
+    let mut gr = param(5, "Gain Reduction");
+    gr.min = -40.;
+    gr.max = 0.;
+    gr.value = -3.;
+    gr.unit = ParamUnitTag::Db;
+    gr.read_only = true;
+    f.set_params(10, vec![gain, mode, gr]);
+    f.set_presets(10, &["Unity", "Minus Six"], Some(0));
+    f
+}
+
+#[gpui::test]
+fn the_header_shows_a_preset_menu_for_builtins_only(cx: &mut TestAppContext) {
+    // Another format: no Preset pop-up.
+    let mut s = setup(cx, fake());
+    let mut w = open(&mut s, Subject::Plugin(10));
+    assert!(w.find("button", "Preset").is_none());
+
+    let mut s = setup(cx, builtin_fake());
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let face = w.element("button", "Preset");
+    assert_eq!(face.value.as_deref(), Some("Unity"));
+    assert!(w.find("menuitem", "Minus Six").is_none(), "closed");
+    w.click("button", "Preset");
+    assert!(w.find("menuitem", "Unity").is_some());
+    w.click("menuitem", "Minus Six");
+    let runs = s.fake.run_mixers();
+    let (id, args) = runs.last().expect("a preset load");
+    assert_eq!(id, "mixer.load_preset");
+    let names: Vec<&str> = args.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["slot", "preset"]);
+    assert!(
+        w.find("menuitem", "Minus Six").is_none(),
+        "the pick closes it"
+    );
+    // The read-only row is a level bar: shown, not settable.
+    let gr = w.element("slider", "Gain Reduction");
+    assert!(!gr.enabled);
+    assert_eq!(gr.value.as_deref(), Some("-3.0 dB, read-only"));
+}
+
+#[gpui::test]
+fn a_choice_row_is_a_menu_and_each_pick_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, builtin_fake());
+    let mut w = open(&mut s, Subject::Plugin(10));
+    assert!(w.find("slider", "Mode").is_none(), "a choice is no slider");
+    assert_eq!(w.element("button", "Mode").value.as_deref(), Some("B"));
+    w.click("button", "Mode");
+    for name in ["A", "B", "C"] {
+        assert!(w.find("menuitem", name).is_some(), "{name}");
+    }
+    s.fake.clear_gestures();
+    w.click("menuitem", "C");
+    let mode = AutomationTargetRow::PluginParam { slot: 10, param: 3 };
+    let phases: Vec<GesturePhaseRow> = s
+        .fake
+        .gestures()
+        .into_iter()
+        .filter(|g| g.0 == mode)
+        .map(|g| g.1)
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            GesturePhaseRow::Touch { value: Some(1.0) },
+            GesturePhaseRow::Value { value: 1.0 },
+            GesturePhaseRow::Release,
+        ],
+        "one click, one undo step"
+    );
+    assert!(w.find("menuitem", "A").is_none(), "the pick closes it");
 }

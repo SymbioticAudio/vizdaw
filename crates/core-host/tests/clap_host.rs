@@ -54,6 +54,7 @@ impl Block {
             params_in: &self.params,
             params_out: &mut self.out,
             transport: &info,
+            sidechain_routed: false,
         };
         p.process(&mut ctx)
     }

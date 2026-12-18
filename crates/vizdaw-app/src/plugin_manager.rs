@@ -107,6 +107,7 @@ impl ManagerRow {
             PluginFormatTag::Au => "au",
             PluginFormatTag::Clap => "clap",
             PluginFormatTag::Vst3 => "vst3",
+            PluginFormatTag::Builtin => "builtin",
         };
         format!("{format}:{}|{}", self.row.plugin.id, self.row.path)
     }
@@ -500,6 +501,7 @@ fn plugin_text(row: &ManagerRow) -> String {
         PluginFormatTag::Au => "au",
         PluginFormatTag::Clap => "clap",
         PluginFormatTag::Vst3 => "vst3",
+        PluginFormatTag::Builtin => "builtin",
     };
     format!("{format}:{}", row.row.plugin.id)
 }

@@ -1840,6 +1840,14 @@ fn strip_json(s: &crate::mixer::StripRow, all: &[crate::mixer::StripRow]) -> Val
     })
 }
 
+/// Adds `key` to `obj`, a JSON object (plugin-suite Task 7: the fields
+/// only built-in rows carry).
+fn put(obj: &mut Value, key: &str, value: Value) {
+    if let Some(o) = obj.as_object_mut() {
+        o.insert(key.into(), value);
+    }
+}
+
 /// The reply's `result` for `r` (control spec §5.5).
 pub fn result_json(r: &ControlResult) -> Value {
     match r {
@@ -2195,24 +2203,52 @@ pub fn result_json(r: &ControlResult) -> Value {
         }),
         ControlResult::CoProducerFolder { doc, path } => json!({ "doc": doc, "path": path }),
         ControlResult::CoProducerPlugins { plugins, truncated } => json!({
-            "plugins": plugins.iter().map(|p| json!({
-                "plugin": p.plugin, "name": p.name, "maker": p.maker, "format": p.format,
-                "kind": match p.kind {
-                    crate::catalog::PluginKindTag::Instrument => "instrument",
-                    crate::catalog::PluginKindTag::Effect => "effect",
-                },
-                "version": p.version, "status": p.status, "blocklisted": p.blocklisted, "usable": p.usable,
-            })).collect::<Vec<_>>(),
+            "plugins": plugins.iter().map(|p| {
+                let mut row = json!({
+                    "plugin": p.plugin, "name": p.name, "maker": p.maker, "format": p.format,
+                    "kind": match p.kind {
+                        crate::catalog::PluginKindTag::Instrument => "instrument",
+                        crate::catalog::PluginKindTag::Effect => "effect",
+                    },
+                    "version": p.version, "status": p.status, "blocklisted": p.blocklisted, "usable": p.usable,
+                });
+                // Plugin-suite Task 7: a built-in effect's category.
+                if !p.category.is_empty() {
+                    put(&mut row, "category", json!(p.category));
+                }
+                row
+            }).collect::<Vec<_>>(),
             "truncated": truncated,
         }),
-        ControlResult::CoProducerParams { doc, row } => json!({
-            "doc": doc, "slot": row.slot, "plugin": row.plugin, "running": row.running,
-            "params": row.params.iter().map(|p| json!({
-                "id": p.id, "name": p.name, "module": p.module, "min": p.min, "max": p.max,
-                "default": p.default, "value": p.value, "stepped": p.stepped,
-                "automatable": p.automatable,
-            })).collect::<Vec<_>>(),
-        }),
+        ControlResult::CoProducerParams { doc, row } => {
+            let mut j = json!({
+                "doc": doc, "slot": row.slot, "plugin": row.plugin, "running": row.running,
+                "params": row.params.iter().map(|p| {
+                    let mut one = json!({
+                        "id": p.id, "name": p.name, "module": p.module, "min": p.min, "max": p.max,
+                        "default": p.default, "value": p.value, "stepped": p.stepped,
+                        "automatable": p.automatable,
+                    });
+                    // Plugin-suite Task 7: a built-in's value text, value
+                    // names and the values it only reports.
+                    let unit = p.unit != crate::snapshot::ParamUnitTag::None;
+                    if unit || !p.choices.is_empty() {
+                        put(&mut one, "text", json!(p.text));
+                    }
+                    if !p.choices.is_empty() {
+                        put(&mut one, "choices", json!(p.choices));
+                    }
+                    if p.read_only {
+                        put(&mut one, "read_only", json!(true));
+                    }
+                    one
+                }).collect::<Vec<_>>(),
+            });
+            if !row.presets.is_empty() {
+                put(&mut j, "presets", json!(row.presets));
+            }
+            j
+        }
         ControlResult::CoProducerMidiNotes { doc, row } => json!({
             "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
             "notes": row.notes.iter()

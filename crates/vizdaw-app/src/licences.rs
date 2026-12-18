@@ -29,16 +29,38 @@ pub const MISSING: &str = "The licence files are not in this build. VizDAW.app c
 pub const MISSING_LINUX: &str = "The licence files are not in this build. VizDAW carries them in share/vizdaw/Licences beside its bin folder.";
 pub const UNREADABLE: &str = "This file could not be read.";
 
+/// The platform whose package layout holds the licence folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LicenceOs {
+    Mac,
+    Windows,
+    Other,
+}
+
+impl LicenceOs {
+    /// The platform this build runs on.
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// The licence folder of the app whose executable is `exe`:
 /// `<exe dir>/../Resources/Licences` on macOS (the bundle's
-/// `Contents/Resources`), `<exe dir>/../share/vizdaw/Licences` elsewhere.
+/// `Contents/Resources`), `<exe dir>/licences` on Windows (beside the exe),
+/// `<exe dir>/../share/vizdaw/Licences` elsewhere.
 /// The disk is not checked; [`LicencesModel::new`] does.
-pub fn bundled_folder(exe: &Path, mac: bool) -> Option<PathBuf> {
+pub fn bundled_folder(exe: &Path, os: LicenceOs) -> Option<PathBuf> {
     let dir = exe.parent()?;
-    let tail: &[&str] = if mac {
-        &["Resources", "Licences"]
-    } else {
-        &["share", "vizdaw", "Licences"]
+    let tail: &[&str] = match os {
+        LicenceOs::Windows => return Some(dir.join("licences")),
+        LicenceOs::Mac => &["Resources", "Licences"],
+        LicenceOs::Other => &["share", "vizdaw", "Licences"],
     };
     let mut p = dir.join("..");
     p.extend(tail);

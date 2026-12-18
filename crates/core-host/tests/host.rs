@@ -598,6 +598,9 @@ fn fake_info() -> PluginInfo {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
     };
     PluginInfo {
         plugin: fake_ref(),

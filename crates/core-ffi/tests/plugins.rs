@@ -770,3 +770,69 @@ fn close_asks_while_a_plugins_own_change_waits_for_an_open_edit() {
     assert_eq!(undo_label(&s).as_deref(), Some(core_host::OWN_CHANGE_LABEL));
     assert!(s.has_unsaved_changes().unwrap());
 }
+
+/// Plugin-suite Task 9 (spec §13): a song whose EQ slot is Multi-Q, opened
+/// where Multi-Q is not usable (as on Windows): the slot stays Multi-Q as
+/// a placeholder, and a fader edit and a save write its reference, state
+/// blob and overlay back unchanged. VizDAW never converts it.
+#[test]
+fn a_missing_multiq_slot_survives_edit_and_save() {
+    use core_model::command::MixerCmd;
+    use core_model::mixer::ParamId;
+    use std::collections::BTreeMap;
+    let _g = serial();
+    vizdaw_ffi::bundled::debug_set_multiq(None);
+    let mq = PluginRef {
+        format: PluginFormat::Clap,
+        id: core_host::bundled::MULTIQ_CLAP_ID.into(),
+        name: "Multi-Q".into(),
+        vendor: "Dusk Audio".into(),
+        version: "0.10.9".into(),
+    };
+    let mut b = Builder::from_doc(demo_document().unwrap());
+    let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
+    b.mixer(MixerCmd::SetEq {
+        strip: synth,
+        plugin: Some(mq.clone()),
+    })
+    .unwrap();
+    let doc = b.finish();
+    let eq = doc.mixer().strip(synth).unwrap().eq.as_ref().unwrap().id;
+    let keep: BTreeMap<ParamId, f64> = [(ParamId(3), 0.25), (ParamId(7), -4.5)].into();
+    let (doc, blob) =
+        core_model::state::capture_keeping(&doc, eq, b"multi-q settings", &keep).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mq.vizdaw");
+    core_model::file::save(&doc, &path).unwrap();
+    let before = core_model::file::load(&path).unwrap();
+    let slot_of =
+        |d: &core_model::document::Document| d.mixer().strip(synth).unwrap().eq.clone().unwrap();
+    let was = slot_of(&before);
+    assert_eq!(was.plugin, mq);
+    assert_eq!(was.state, Some(blob));
+
+    let s = open(&path.to_string_lossy());
+    let start = Instant::now();
+    while !matches!(slot(&s, eq.0).status, SlotStatus::Placeholder { .. }) {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // A fader edit and a save.
+    s.set_gain(synth.0, -3.0).unwrap();
+    s.idle().unwrap();
+    s.save().unwrap();
+    s.close().unwrap();
+
+    let after = core_model::file::load(&path).unwrap();
+    let now = slot_of(&after);
+    assert_eq!(now.plugin, was.plugin);
+    assert_eq!(now.state, was.state);
+    assert_eq!(now.params, was.params);
+    assert_eq!(
+        after.state_blob(blob).unwrap(),
+        before.state_blob(blob).unwrap()
+    );
+    assert_eq!(after.mixer().strip(synth).unwrap().gain_db, -3.0);
+    vizdaw_ffi::bundled::debug_clear_multiq();
+}

@@ -404,7 +404,7 @@ impl std::fmt::Debug for PluginHost {
 }
 
 impl PluginHost {
-    /// A host with the CLAP and VST3 formats, activating plugins at `sample_rate`
+    /// A host with the CLAP, VST3 and built-in formats, activating plugins at `sample_rate`
     /// for blocks of up to `max_frames`; starts the loader thread.
     pub fn new(sample_rate: f64, max_frames: u32) -> Result<PluginHost, HostError> {
         let (jobs, job_rx) = channel::<Job>();
@@ -425,7 +425,11 @@ impl PluginHost {
             .map_err(|e| HostError::LoadFailed(format!("cannot start the loader: {e}")))?;
         let (back_tx, back_rx) = channel();
         Ok(PluginHost {
-            formats: vec![Box::new(ClapFormat::new()), Box::new(Vst3Format::new())],
+            formats: vec![
+                Box::new(ClapFormat::new()),
+                Box::new(Vst3Format::new()),
+                Box::new(crate::builtin::BuiltinFormat),
+            ],
             paths: BTreeMap::new(),
             unavailable: BTreeMap::new(),
             disabled: BTreeSet::new(),
