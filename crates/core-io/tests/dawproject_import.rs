@@ -2227,7 +2227,9 @@ mod origins {
         let i = item(&t.a.report, ItemKind::Note, TAGS_IGNORED)
             .unwrap_or_else(|| panic!("no '{TAGS_IGNORED}' in {:#?}", t.a.report.items));
         assert_eq!(i.count, 10_002);
-        assert!(took.as_secs_f64() < 2.0, "{took:?}");
+        // A guard against quadratic work, in a debug build on a shared CI
+        // runner. Each clip is a region now, which costs time linearly.
+        assert!(took.as_secs_f64() < 5.0, "{took:?}");
 
         // Task 2 review Minor 5: the line means something only to a merge,
         // so 6d's plain import does not show it.
