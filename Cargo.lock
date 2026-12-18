@@ -1403,6 +1403,7 @@ version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
+ "core-dsp",
  "core-engine",
  "core-fsafe",
  "core-io",

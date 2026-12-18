@@ -221,6 +221,9 @@ impl ClapInstance {
                         automatable: p.flags.contains(ParamInfoFlags::IS_AUTOMATABLE),
                         hidden: p.flags.contains(ParamInfoFlags::IS_HIDDEN),
                         read_only: p.flags.contains(ParamInfoFlags::IS_READONLY),
+                        taper: Default::default(),
+                        unit: Default::default(),
+                        choices: Vec::new(),
                     });
                 }
             }

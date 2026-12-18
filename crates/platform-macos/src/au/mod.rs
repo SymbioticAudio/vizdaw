@@ -686,6 +686,9 @@ impl AuInstance {
                     automatable,
                     hidden,
                     read_only,
+                    taper: Default::default(),
+                    unit: Default::default(),
+                    choices: Vec::new(),
                 })
             })
             .collect();

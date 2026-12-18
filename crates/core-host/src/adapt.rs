@@ -13,7 +13,7 @@ use core_engine::backend::{BlockInfo, InstrumentNode, StereoBuf};
 use core_engine::graph::dsp::is_faulty;
 use core_engine::graph::exec::FAULT_LIMIT;
 use core_engine::graph::{EffectNode, ProcessStatus};
-use core_model::automation::param_plain;
+use core_model::automation::ParamScale;
 use core_model::ids::PluginInstanceId;
 use core_model::mixer::ParamId;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,9 +33,7 @@ pub fn automation_collapses() -> u64 {
 #[derive(Debug, Clone, Copy)]
 struct ParamRange {
     id: ParamId,
-    min: f64,
-    max: f64,
-    stepped: bool,
+    scale: ParamScale,
 }
 
 /// A processor coming back from the engine.
@@ -113,9 +111,12 @@ impl Core {
                     .iter()
                     .map(|p| ParamRange {
                         id: p.id,
-                        min: p.min,
-                        max: p.max,
-                        stepped: p.stepped,
+                        scale: ParamScale {
+                            min: p.min,
+                            max: p.max,
+                            stepped: p.stepped,
+                            taper: p.taper,
+                        },
                     })
                     .collect();
                 r.sort_by_key(|p| p.id);
@@ -127,7 +128,8 @@ impl Core {
     }
 
     /// Queues automation's value for `param` at `frame` of the next block:
-    /// normalised -> plain by the parameter's range (rounded when stepped);
+    /// normalised -> plain by the parameter's range and taper (rounded
+    /// when stepped; linear is today's mapping bit for bit);
     /// an unknown parameter is dropped (Plan 4d Ruling 12). A full queue
     /// first collapses to the latest value per parameter, so the newest
     /// value of every automated parameter always fits (Plan 4d final
@@ -140,7 +142,7 @@ impl Core {
         let Some(r) = self.ranges.get(i) else {
             return true;
         };
-        let value = param_plain(normalized, r.min, r.max, r.stepped);
+        let value = r.scale.plain(normalized);
         if self.auto_len >= MAX_PARAM_EVENTS {
             COLLAPSES.fetch_add(1, Ordering::Relaxed);
             self.collapse();
@@ -187,7 +189,7 @@ impl Core {
     fn stepped(&self) -> Vec<ParamId> {
         self.ranges
             .iter()
-            .filter(|r| r.stepped)
+            .filter(|r| r.scale.stepped)
             .map(|r| r.id)
             .collect()
     }
@@ -214,12 +216,13 @@ impl Core {
         }
     }
 
-    /// Runs the processor with `input`, `sidechain` and `events`. // RT
+    /// Runs the processor with `input`, `sidechain` (`routed` when a
+    /// source feeds it) and `events`. // RT
     fn run(
         &mut self,
         frames: u32,
         input: &mut [Box<[f32]>],
-        sidechain: &mut [Box<[f32]>],
+        sidechain: (&mut [Box<[f32]>], bool),
         events: &[MidiEvent],
         info: &BlockInfo,
     ) -> ProcessStatus {
@@ -257,12 +260,13 @@ impl Core {
         let mut ctx = ProcessCtx {
             frames: frames.min(self.max_frames),
             input,
-            sidechain,
+            sidechain: sidechain.0,
             outputs: &mut self.outputs,
             events,
             params_in: self.params_buf.get(..n).unwrap_or(&[]),
             params_out: &mut self.out,
             transport: info,
+            sidechain_routed: sidechain.1,
         };
         let status = proc.process(&mut ctx);
         // Every value taken from the queue has reached the plug-in.
@@ -394,9 +398,13 @@ impl EffectNode for PluginEffect {
                 }
             }
         }
-        let status = self
-            .core
-            .run(n as u32, &mut self.input, &mut self.sidechain, &[], info);
+        let status = self.core.run(
+            n as u32,
+            &mut self.input,
+            (&mut self.sidechain, sidechain.is_some()),
+            &[],
+            info,
+        );
         self.core.write_port(0, io, n);
         status
     }
@@ -585,7 +593,7 @@ impl InstrumentNode for PluginSynth {
         let n = frames.min(self.core.max_frames);
         let events = self.events.get_mut(..self.count).unwrap_or(&mut []);
         sort_by_frame(events);
-        let status = self.core.run(n, &mut [], &mut [], events, info);
+        let status = self.core.run(n, &mut [], (&mut [], false), events, info);
         self.count = 0;
         let mut bad = status == ProcessStatus::Error;
         for (k, o) in outs.iter_mut().enumerate() {

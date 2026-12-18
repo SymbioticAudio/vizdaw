@@ -185,6 +185,7 @@ fn bundled_multiq_is_flat_by_default() {
                 params_in: &[],
                 params_out: &mut out,
                 transport: &info,
+                sidechain_routed: false,
             };
             p.process(&mut ctx);
             for i in 0..frames {

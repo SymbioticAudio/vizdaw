@@ -447,3 +447,48 @@ fn bundled_plugins_stay_when_their_format_is_off() {
     ids.sort();
     assert_eq!(ids, [core_host::bundled::MULTIQ_CLAP_ID, "own.fx"]);
 }
+
+/// Plug-in suite Task 4: a CLAP or VST3 parameter keeps the linear taper,
+/// no unit and no choices, and its catalogue JSON has none of those keys,
+/// so an older build reads the catalogue as before.
+#[test]
+fn catalog_json_of_a_clap_entry_is_unchanged() {
+    use core_host::ParamInfo;
+    use core_model::automation::{ParamTaper, ParamUnit};
+    use core_model::mixer::ParamId;
+    let p = ParamInfo {
+        id: ParamId(3),
+        name: "Depth".into(),
+        module: "Main".into(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        stepped: false,
+        automatable: true,
+        hidden: false,
+        read_only: false,
+        taper: ParamTaper::default(),
+        unit: ParamUnit::default(),
+        choices: Vec::new(),
+    };
+    let json = serde_json::to_string(&p).unwrap();
+    assert_eq!(
+        json,
+        r#"{"id":3,"name":"Depth","module":"Main","min":0.0,"max":1.0,"default":0.5,"stepped":false,"automatable":true,"hidden":false}"#
+    );
+    // It reads back with the defaults.
+    assert_eq!(serde_json::from_str::<ParamInfo>(&json).unwrap(), p);
+    // A built-in's row does carry them.
+    let row = ParamInfo {
+        taper: ParamTaper::Log,
+        unit: ParamUnit::Hz,
+        choices: vec!["A".into()],
+        ..p
+    };
+    let json = serde_json::to_string(&row).unwrap();
+    assert!(
+        json.contains(r#""taper":"log","unit":"hz","choices":["A"]"#),
+        "{json}"
+    );
+    assert_eq!(serde_json::from_str::<ParamInfo>(&json).unwrap(), row);
+}
