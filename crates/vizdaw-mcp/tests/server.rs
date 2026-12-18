@@ -2876,7 +2876,7 @@ fn mixer_view_draws_names_as_text() {
 
 // --- Creative tools, recipes and prompts (plan 8e Task 6, Rulings 6 and 7) ---
 
-const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
+const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Channel EQ, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
 const NOTES_DESCRIPTION: &str = "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
@@ -4654,4 +4654,23 @@ fn mix_drums_names_the_channel_eq() {
         "{t}"
     );
     assert!(!t.contains("(multi-q)"), "{t}");
+}
+
+/// Plugin-suite Task 10: the shared reverb recipe names VizDAW's own
+/// reverb and sets it fully wet.
+#[test]
+fn shared_reverb_names_the_builtin_reverb() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "shared_reverb"})));
+    assert!(
+        t.contains("put a reverb on it (builtin:reverb, or one from list_plugins)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("builtin:reverb's Mix is param 2: set it to 100"),
+        "{t}"
+    );
+    assert!(t.contains("mixer.set_param"), "{t}");
 }

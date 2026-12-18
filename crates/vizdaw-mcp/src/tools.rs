@@ -637,7 +637,7 @@ fn starter_tool() -> Value {
     properties.insert("spec".into(), spec);
     json!({
         "name": STARTER_PROJECT,
-        "description": "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.",
+        "description": "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Channel EQ, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.",
         "inputSchema": object_schema(properties, vec![json!("spec")]),
         "annotations": {"destructiveHint": false, "openWorldHint": false},
     })

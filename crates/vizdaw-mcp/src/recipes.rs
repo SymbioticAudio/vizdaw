@@ -1,7 +1,8 @@
 //! Co-Producer's recipes (plan 8e Ruling 6): written-down steps Claude
 //! follows with the Co-Producer commands, served from one table both as
 //! the `recipes` tool and as MCP prompts. No recipe writes notes, and no
-//! recipe names a plug-in, maker or product.
+//! recipe names a third-party plug-in, maker or product; they may name
+//! VizDAW's own effects (`builtin:<id>`).
 
 use crate::rpc::{self, RpcError};
 use serde_json::{Map, Value, json};
@@ -36,7 +37,7 @@ pub const RECIPES: &[Recipe] = &[
             "Choose a typical tempo and meter, and markers for the sections (Intro, Verse, Chorus, Bridge, Outro).",
             "Call starter_project once.",
             "Never write notes or beats.",
-            "Read its lines aloud: they say which roles fell back to the Built-in Synth or Multi-Q.",
+            "Read its lines aloud: they say which roles fell back to the Built-in Synth or Channel EQ.",
             "To choose the Built-in Synth's one sound, use destination.set_sound through change.",
             END,
         ],
@@ -61,7 +62,7 @@ pub const RECIPES: &[Recipe] = &[
         title: "A shared reverb bus",
         steps: &[
             BEGIN,
-            "Make a bus \"Reverb\", put a reverb from list_plugins on it, set its mix parameter fully wet with plugin_params and mixer.set_param, and plan one send from each chosen track at about \u{2212}12 dB, post-fader, in one change.",
+            "Make a bus \"Reverb\", put a reverb on it (builtin:reverb, or one from list_plugins), set it fully wet with mixer.set_param (builtin:reverb's Mix is param 2: set it to 100; for another reverb, find its mix parameter with plugin_params), and plan one send from each chosen track at about \u{2212}12 dB, post-fader, in one change.",
             NO_FITTING,
             END,
         ],
