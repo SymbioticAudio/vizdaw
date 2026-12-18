@@ -1,8 +1,7 @@
 ---
 title: Saturator
 topic: saturator
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Saturator
@@ -48,4 +47,4 @@ Off: none. 2×: 15 samples. 4×: 23 samples.
 
 ## Co-Producer
 
-Co-Producer adds the Saturator as `builtin:saturator` with [[cmd:mixer.add_insert]]. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Drive, and loads a preset by name with `mixer.load_preset`.
+Co-Producer adds the Saturator as `builtin:saturator` with [[cmd:mixer.add_insert]]. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Drive, and loads a preset by name with [[cmd:mixer.load_preset]].

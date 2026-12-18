@@ -546,6 +546,16 @@ impl ParamRow {
     }
 }
 
+/// A plug-in's factory presets and the one its values match
+/// (plugin-suite Task 6; built-ins only, empty for any other).
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PluginPresetsRow {
+    /// Their names, in the plug-in's order.
+    pub names: Vec<String>,
+    /// The index of the one whose every value the slot holds now.
+    pub current: Option<u32>,
+}
+
 /// A parameter's taper (spec §10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ParamTaperTag {

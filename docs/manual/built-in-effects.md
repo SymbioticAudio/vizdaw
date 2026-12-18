@@ -1,8 +1,7 @@
 ---
 title: Built-in Effects
 topic: built-in-effects
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Built-in Effects
@@ -38,7 +37,7 @@ Every change is one undo step. [[cmd:mixer.set_param]] sets a parameter by comma
 ## Presets
 
 The **Preset** pop-up in the window's header lists the effect's factory presets. Picking one sets every parameter at once, as one undo step named "Load Preset"; a parameter the preset does not mention goes back to its default. The pop-up shows the preset's name while every value still matches it.
-The command `mixer.load_preset` loads a preset by name. A controller's preset buttons step through the same list.
+The command [[cmd:mixer.load_preset]] loads a preset by name. A controller's preset buttons step through the same list.
 
 ## Automation
 

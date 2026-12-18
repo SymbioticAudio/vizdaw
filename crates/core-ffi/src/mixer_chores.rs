@@ -1207,6 +1207,27 @@ pub fn commands_for(
                 params: vec![pair],
             })]
         }
+        "mixer.load_preset" => {
+            // Plugin-suite Task 6: every value of the preset, one step.
+            let (slot, _) = slot_of(doc, id, args)?;
+            let plugin = doc
+                .plugin_slot(slot)
+                .map(|s| s.plugin.clone())
+                .ok_or_else(|| bad(format!("This song has no slot {}.", slot.0)))?;
+            if plugin.format != PluginFormat::Builtin {
+                return Err(bad("Presets of that plug-in are not available here."));
+            }
+            let preset = need_text(id, args, "preset")?;
+            let params =
+                core_host::builtin::preset_values(&plugin.id, preset).ok_or_else(|| {
+                    bad(format!(
+                        "{} has no preset {}.",
+                        shown_name(&plugin.name),
+                        shown_name(preset)
+                    ))
+                })?;
+            vec![mix(MixerCmd::SetPluginParams { slot, params })]
+        }
         "mixer.remove_bus" => {
             let s = strip_of(doc, need_strip(id, args)?)?;
             if s.id == master {

@@ -1,8 +1,7 @@
 ---
 title: Channel EQ
 topic: channel-eq
-commands: [mixer.add_insert, mixer.set_param, mixer.set_eq, plugins.default_eq]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.set_eq, plugins.default_eq, mixer.load_preset]
 ---
 
 # Channel EQ
@@ -58,4 +57,4 @@ None.
 ## Co-Producer
 
 Co-Producer adds Channel EQ as `builtin:channel-eq`, in the inserts with [[cmd:mixer.add_insert]] or in the EQ slot with [[cmd:mixer.set_eq]]. [[cmd:plugins.default_eq]] with `builtin:channel-eq` makes it the EQ for new channels.
-It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 12 for the mid band's gain, and loads a preset by name with `mixer.load_preset`.
+It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 12 for the mid band's gain, and loads a preset by name with [[cmd:mixer.load_preset]].

@@ -293,6 +293,8 @@ struct Surfaces {
 struct Windows {
     /// Each slot's parameters (none: an empty list, not running).
     params: HashMap<u64, Vec<ParamRow>>,
+    /// Each built-in slot's factory presets (plugin-suite Task 6).
+    presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
     /// The slots with an editor, and the size it opens at.
     editors: HashMap<u64, EditorSize>,
     /// Every `open_editor(slot, parent, scale)` that opened.
@@ -1748,6 +1750,17 @@ impl FakeSession {
         self.st().windows.params.insert(slot, params);
     }
 
+    /// Slot `slot`'s factory presets and the one it holds (a built-in).
+    pub fn set_presets(&self, slot: u64, names: &[&str], current: Option<u32>) {
+        self.st().windows.presets.insert(
+            slot,
+            vizdaw_ffi::PluginPresetsRow {
+                names: names.iter().map(|n| (*n).to_owned()).collect(),
+                current,
+            },
+        );
+    }
+
     /// Slot `slot` has no parameters (it is not running).
     pub fn clear_params(&self, slot: u64) {
         self.st().windows.params.remove(&slot);
@@ -2536,6 +2549,11 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "params")?;
         Ok(s.windows.params.get(&slot).cloned().unwrap_or_default())
+    }
+    fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "plugin_presets")?;
+        Ok(s.windows.presets.get(&slot).cloned().unwrap_or_default())
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         let mut s = self.st();

@@ -1,8 +1,7 @@
 ---
 title: Delay
 topic: delay
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Delay
@@ -65,4 +64,4 @@ None. The echoes fade to true silence, so bounces end cleanly.
 
 ## Co-Producer
 
-Co-Producer adds the Delay as `builtin:delay` with [[cmd:mixer.add_insert]], often on a bus at Mix 100% that feeds a reverb. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 2 with value 6 for 1/8 dotted, and loads a preset by name with `mixer.load_preset`.
+Co-Producer adds the Delay as `builtin:delay` with [[cmd:mixer.add_insert]], often on a bus at Mix 100% that feeds a reverb. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 2 with value 6 for 1/8 dotted, and loads a preset by name with [[cmd:mixer.load_preset]].

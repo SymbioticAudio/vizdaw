@@ -47,6 +47,14 @@ pub const LEARN: &str = "Learn";
 pub const LEARN_HELP: &str = "Touch a parameter, then learn a MIDI control for it";
 /// The accessibility value's suffix of a parameter the user cannot set.
 pub const READ_ONLY: &str = ", read-only";
+/// The header's preset pop-up (built-ins only; plugin-suite Task 6).
+pub const PRESET: &str = "Preset";
+/// The preset pop-up's text when the values match no preset.
+pub const NO_PRESET: &str = "Custom";
+/// The alert of a refused preset load.
+pub const PRESET_FAILED: &str = "Preset Failed";
+/// The command a preset pick runs.
+pub const LOAD_PRESET: &str = "mixer.load_preset";
 
 /// The header's height in points, its divider included (Swift
 /// `headerHeight`).
@@ -144,6 +152,10 @@ pub struct PluginWindowModel {
     dragging: Vec<u64>,
     /// The plain value shown for each parameter mid-drag.
     live: HashMap<u64, f64>,
+    /// A built-in's factory presets (none for any other plug-in).
+    presets: Vec<String>,
+    /// The preset whose every value the slot holds now.
+    current_preset: Option<usize>,
 }
 
 impl PluginWindowModel {
@@ -165,6 +177,8 @@ impl PluginWindowModel {
             editing: HashSet::new(),
             dragging: vec![],
             live: HashMap::new(),
+            presets: vec![],
+            current_preset: None,
         };
         w.refresh(doc);
         w
@@ -258,6 +272,57 @@ impl PluginWindowModel {
     /// The parameters a user sees (not hidden).
     pub fn visible_params(&self) -> Vec<&ParamRow> {
         self.params.iter().filter(|p| !p.hidden).collect()
+    }
+
+    /// A built-in's factory presets, in order (empty for any other
+    /// plug-in: the header shows no Preset pop-up).
+    pub fn presets(&self) -> &[String] {
+        &self.presets
+    }
+
+    /// The preset the slot's values match now, if any.
+    pub fn current_preset(&self) -> Option<usize> {
+        self.current_preset
+    }
+
+    /// The Preset pop-up's text: the current preset's name, else
+    /// "Custom".
+    pub fn preset_text(&self) -> &str {
+        self.current_preset
+            .and_then(|i| self.presets.get(i))
+            .map_or(NO_PRESET, String::as_str)
+    }
+
+    /// Whether `p` is a choice row: a pop-up menu of its value names.
+    pub fn is_choice(p: &ParamRow) -> bool {
+        !p.choices.is_empty() && !p.read_only
+    }
+
+    /// The visible parameters drawn as a pop-up menu of value names.
+    pub fn choice_rows(&self) -> Vec<&ParamRow> {
+        self.visible_params()
+            .into_iter()
+            .filter(|p| Self::is_choice(p))
+            .collect()
+    }
+
+    /// The visible parameters the plug-in only reports (a level bar and
+    /// its text, such as Gain Reduction).
+    pub fn read_only_rows(&self) -> Vec<&ParamRow> {
+        self.visible_params()
+            .into_iter()
+            .filter(|p| p.read_only)
+            .collect()
+    }
+
+    /// The index of `p`'s current choice (its value rounded, inside the
+    /// list).
+    pub fn choice_index(p: &ParamRow) -> Option<usize> {
+        if p.choices.is_empty() || !p.value.is_finite() {
+            return None;
+        }
+        let last = p.choices.len() - 1;
+        Some((p.value.round().max(0.0) as usize).min(last))
     }
 
     /// Whether the user can set `p`: a read-only parameter is shown but not
@@ -406,6 +471,26 @@ impl PluginWindowModel {
             Err(_) => ok = false,
         }
         self.forget_gone(doc, slot_gone, present.as_ref());
+        // A built-in's presets (no call for any other plug-in).
+        let builtin = self
+            .row
+            .as_ref()
+            .is_some_and(|r| r.plugin.format == vizdaw_ffi::snapshot::PluginFormatTag::Builtin);
+        if builtin {
+            match session.plugin_presets(self.slot) {
+                Ok(p) => {
+                    self.presets = p.names;
+                    self.current_preset = p
+                        .current
+                        .map(|i| i as usize)
+                        .filter(|i| *i < self.presets.len());
+                }
+                Err(_) => ok = false,
+            }
+        } else {
+            self.presets.clear();
+            self.current_preset = None;
+        }
         if ok {
             doc.plugin_news.params_changed.remove(&self.slot);
             self.seen = Some((doc.snapshot().version, doc.slots_version()));
@@ -537,6 +622,42 @@ impl PluginWindowModel {
             Err(e) => doc.alert = Some(AlertItem::from_error(&e, BYPASS_FAILED)),
         }
         self.refresh(doc);
+    }
+
+    /// The Preset pop-up's pick: `mixer.load_preset` with the slot and
+    /// the preset's name, one undo step "Load Preset"; a refusal is the
+    /// alert "Preset Failed".
+    pub fn pick_preset(&mut self, doc: &mut DocumentModel, index: usize) {
+        let Some(name) = self.presets.get(index).cloned() else {
+            return;
+        };
+        let args = [
+            (
+                "slot".to_owned(),
+                core_control::registry::ArgValue::Int(self.slot as i64),
+            ),
+            (
+                "preset".to_owned(),
+                core_control::registry::ArgValue::Text(name),
+            ),
+        ];
+        if let Err(e) = crate::commands::run(LOAD_PRESET, &args, doc) {
+            doc.alert = Some(AlertItem::new(PRESET_FAILED, e.message));
+        }
+        self.refresh(doc);
+    }
+
+    /// A choice row's pick: value `index` set as a click (touch, value
+    /// and release at once), one undo step.
+    pub fn pick_choice(&mut self, doc: &mut DocumentModel, id: u64, index: usize, now: Instant) {
+        let Some(p) = self.params.iter().find(|p| p.id == id) else {
+            return;
+        };
+        if !Self::is_choice(p) || index >= p.choices.len() {
+            return;
+        }
+        self.editing.remove(&id);
+        self.set_param(doc, id, index as f64, now);
     }
 
     /// The slider's editing span begins (its mouse-down). Nothing is sent

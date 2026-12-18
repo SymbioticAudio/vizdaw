@@ -1,8 +1,7 @@
 ---
 title: Reverb
 topic: reverb
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Reverb
@@ -44,4 +43,4 @@ None. The tail fades to true silence, so bounces end cleanly.
 
 ## Co-Producer
 
-Co-Producer adds the Reverb as `builtin:reverb` with [[cmd:mixer.add_insert]], usually on a new reverb bus at Mix 100%. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 4 for Decay, and loads a preset by name with `mixer.load_preset`.
+Co-Producer adds the Reverb as `builtin:reverb` with [[cmd:mixer.add_insert]], usually on a new reverb bus at Mix 100%. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 4 for Decay, and loads a preset by name with [[cmd:mixer.load_preset]].

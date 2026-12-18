@@ -18,7 +18,7 @@ use crate::snapshot::{
     DocSnapshot, IdleUpdate, LaneRow, SlotRow, TransportState, lane_rows, position_bbu, seconds,
     seq_id, seq_rows, warnings,
 };
-use crate::snapshot::{ParamRow, ParamValue, PluginRefRow};
+use crate::snapshot::{ParamRow, ParamValue, PluginPresetsRow, PluginRefRow};
 use crate::surfaces::{
     LearnMapRow, LearnModeRow, LearnSourceRow, SurfaceEventRow, SurfaceStateRow,
 };
@@ -3220,6 +3220,27 @@ impl Session {
             plugins::with(self.id, |p| {
                 if let Some(p) = p {
                     p.set_param(PluginInstanceId(slot), ParamId(param), value);
+                }
+            })
+        })
+    }
+
+    /// Slot `slot`'s factory presets and the one its values match now
+    /// (plugin-suite Task 6): a built-in's; empty for any other plug-in
+    /// and while the slot is not running.
+    pub fn plugin_presets(&self, slot: u64) -> Result<PluginPresetsRow, VizError> {
+        ffi_guard(|| {
+            plugins::with(self.id, |p| {
+                let Some(inst) = p.and_then(|p| p.instance(PluginInstanceId(slot))) else {
+                    return PluginPresetsRow::default();
+                };
+                if inst.info().plugin.format != core_model::mixer::PluginFormat::Builtin {
+                    return PluginPresetsRow::default();
+                }
+                let got = inst.presets();
+                PluginPresetsRow {
+                    names: got.names,
+                    current: got.current.and_then(|i| u32::try_from(i).ok()),
                 }
             })
         })

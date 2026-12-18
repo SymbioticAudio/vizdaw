@@ -499,6 +499,8 @@ pub const MIXER_IDS: &[&str] = &[
     "mixer.set_sidechain",
     "mixer.replace_insert",
     "automation.set_mode",
+    // Plugin-suite Task 6.
+    "mixer.load_preset",
     "track.set_instrument",
     "track.new_plugin_instrument",
 ];
@@ -756,6 +758,18 @@ const MIXER_SET_PARAM_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Text,
         required: true,
         help: "The value as text, such as \"0.75\", within the parameter's own range; a stepped parameter takes whole values.",
+    },
+];
+
+/// `mixer.load_preset` (plugin-suite Task 6): a built-in effect's
+/// factory preset by name.
+const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "preset",
+        kind: ParamKind::Text,
+        required: true,
+        help: "A preset name, as plugin_params lists it.",
     },
 ];
 
@@ -6031,6 +6045,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             None,
             true,
         ))
+    },
+    // Plugin-suite Task 6: one undo step, every value of the preset.
+    CommandSpec {
+        class: Class::Change,
+        params: MIXER_LOAD_PRESET_PARAMS,
+        ..key_only(cmd("mixer.load_preset", "Mixer", "Load Preset", None, true))
     },
     CommandSpec {
         class: Class::Remove,

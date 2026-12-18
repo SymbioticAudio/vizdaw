@@ -4045,3 +4045,158 @@ fn vst3_plugins_resolve_by_class_id() {
         PluginFormat::Vst3
     );
 }
+
+/// Plugin-suite Task 6: `mixer.load_preset` loads a built-in effect's
+/// factory preset as one undo step holding every value.
+mod load_preset {
+    use super::{in_temp_home, serial};
+    use core_model::document::Document;
+    use core_model::ids::PluginInstanceId;
+    use core_model::mixer::ParamId;
+    use std::sync::Arc;
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    use vizdaw_ffi::{
+        PluginFormatTag, PluginRefRow, Session, StripKindRow, TrackKindRow, VizError,
+    };
+
+    fn int(name: &str, value: u64) -> ControlArg {
+        ControlArg {
+            name: name.into(),
+            value: ControlValue::Int {
+                value: value as i64,
+            },
+        }
+    }
+
+    fn text(name: &str, value: &str) -> ControlArg {
+        ControlArg {
+            name: name.into(),
+            value: ControlValue::Text {
+                value: value.into(),
+            },
+        }
+    }
+
+    fn doc(s: &Session) -> Document {
+        core_model::file::from_json(&s.debug_document_json()).unwrap()
+    }
+
+    /// A song with one audio track whose strip has a built-in `test-gain`
+    /// then the test CLAP gain: (session, built-in slot, CLAP slot).
+    fn song() -> (Arc<Session>, u64, u64) {
+        let s = Session::new_empty().unwrap();
+        let seq = s.snapshot().unwrap().sequences[0].id;
+        s.new_track(seq, TrackKindRow::Audio, None).unwrap();
+        let strip = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| matches!(x.kind, StripKindRow::AudioPath { .. }))
+            .unwrap()
+            .id;
+        for (format, id, name) in [
+            (PluginFormatTag::Builtin, "test-gain", "Test Gain"),
+            (PluginFormatTag::Clap, super::GAIN_ID, "Test Gain"),
+        ] {
+            s.add_insert(
+                strip,
+                None,
+                PluginRefRow {
+                    format,
+                    id: id.into(),
+                    name: name.into(),
+                    vendor: "VizDAW".into(),
+                    version: "1".into(),
+                },
+            )
+            .unwrap();
+        }
+        let inserts = s
+            .mixer()
+            .unwrap()
+            .strips
+            .into_iter()
+            .find(|x| x.id == strip)
+            .unwrap()
+            .inserts;
+        (s, inserts[0].id, inserts[1].id)
+    }
+
+    fn overlay(s: &Session, slot: u64) -> Vec<(ParamId, f64)> {
+        doc(s)
+            .plugin_slot(PluginInstanceId(slot))
+            .unwrap()
+            .params
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect()
+    }
+
+    #[test]
+    fn load_preset_is_one_step_with_every_value() {
+        if !in_temp_home("load_preset::load_preset_is_one_step_with_every_value") {
+            return;
+        }
+        let _g = serial();
+        let (s, slot, _) = song();
+        let before = overlay(&s, slot);
+        let label = s.snapshot().unwrap().undo_label;
+        s.run_mixer(
+            "mixer.load_preset".into(),
+            vec![int("slot", slot), text("preset", "minus six")],
+        )
+        .unwrap();
+        assert_eq!(
+            s.snapshot().unwrap().undo_label.as_deref(),
+            Some("Load Preset")
+        );
+        // Every value that is not read-only: Gain −6, the rest at their
+        // defaults (Freq 1000, Mode 0, Latency 0); no Gain Reduction.
+        assert_eq!(
+            overlay(&s, slot),
+            vec![
+                (ParamId(1), -6.0),
+                (ParamId(2), 1000.0),
+                (ParamId(3), 0.0),
+                (ParamId(4), 0.0),
+            ]
+        );
+        s.undo().unwrap();
+        assert_eq!(overlay(&s, slot), before);
+        assert_eq!(s.snapshot().unwrap().undo_label, label);
+    }
+
+    #[test]
+    fn load_preset_refuses_hostile_input() {
+        if !in_temp_home("load_preset::load_preset_refuses_hostile_input") {
+            return;
+        }
+        let _g = serial();
+        let (s, slot, clap) = song();
+        let json = s.debug_document_json();
+        let label = s.snapshot().unwrap().undo_label;
+        let long = "x".repeat(600);
+        let refusal = |args: Vec<ControlArg>| match s.run_mixer("mixer.load_preset".into(), args) {
+            Err(VizError::Model { message }) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            refusal(vec![int("slot", 9999), text("preset", "Unity")]),
+            "This song has no slot 9999."
+        );
+        assert_eq!(
+            refusal(vec![int("slot", clap), text("preset", "Unity")]),
+            "Presets of that plug-in are not available here."
+        );
+        assert_eq!(
+            refusal(vec![int("slot", slot), text("preset", "Nope")]),
+            "Test Gain has no preset Nope."
+        );
+        let m = refusal(vec![int("slot", slot), text("preset", &long)]);
+        assert!(m.starts_with("Test Gain has no preset x"), "{m}");
+        assert!(m.chars().count() < 200, "the name is cut: {m}");
+        assert_eq!(s.debug_document_json(), json, "nothing changed");
+        assert_eq!(s.snapshot().unwrap().undo_label, label);
+    }
+}

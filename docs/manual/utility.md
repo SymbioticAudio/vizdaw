@@ -1,8 +1,7 @@
 ---
 title: Utility
 topic: utility
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Utility
@@ -47,4 +46,4 @@ None.
 
 ## Co-Producer
 
-Co-Producer adds Utility as `builtin:utility` with [[cmd:mixer.add_insert]]. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 4 with value 1 for Mono, and loads a preset by name with `mixer.load_preset`.
+Co-Producer adds Utility as `builtin:utility` with [[cmd:mixer.add_insert]]. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 4 with value 1 for Mono, and loads a preset by name with [[cmd:mixer.load_preset]].

@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 312. Covered: 312. Flagged: 9.
+Commands: 313. Covered: 313. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -302,6 +302,7 @@ Commands: 312. Covered: 312. Flagged: 9.
 | `mixer.set_sidechain` | Mixer | Set Sidechain | [mixer.md](mixer.md), [compressor.md](compressor.md), [gate.md](gate.md) |  |
 | `mixer.replace_insert` | Mixer | Replace Insert | [mixer.md](mixer.md) |  |
 | `mixer.set_param` | Mixer | Set Plug-in Parameter | [instruments-and-plug-ins.md](instruments-and-plug-ins.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.load_preset` | Mixer | Load Preset | [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
 | `mixer.remove_bus` | Mixer | Remove Bus | [mixer.md](mixer.md) |  |
 | `mixer.new_group` | Mixer | Group | [groups-and-vcas.md](groups-and-vcas.md), [mixer-channel-menu.md](mixer-channel-menu.md) |  |
 | `mixer.rename_group` | Mixer | Rename Group | [groups-and-vcas.md](groups-and-vcas.md) |  |
@@ -330,5 +331,4 @@ Commands: 312. Covered: 312. Flagged: 9.
 | Command | Page |
 |---|---|
 | `track.print_midi_fx` | [midi-effects-print.md](midi-effects-print.md) |
-| `mixer.load_preset` (Mixer, Load Preset) | [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |
 | Mixer channel-menu commands (Group, Ungroup, New VCA from Selection, Assign/Remove VCA pickers); ids not yet chosen | [mixer-channel-menu.md](mixer-channel-menu.md) |

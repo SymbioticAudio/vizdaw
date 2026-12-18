@@ -1,8 +1,7 @@
 ---
 title: Limiter
 topic: limiter
-commands: [mixer.add_insert, mixer.set_param]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 ---
 
 # Limiter
@@ -43,4 +42,4 @@ VizDAW lines the rest of the mix up with it, so playback stays in time. On the m
 
 ## Co-Producer
 
-Co-Producer adds the Limiter as `builtin:limiter` with [[cmd:mixer.add_insert]]. Its "keep the master from clipping" recipe puts it on the master with the Master −1 dBTP preset; the master is yours, so it asks first. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 2 for Ceiling, loads a preset by name with `mixer.load_preset`, and can read Gain Reduction to tell you how hard the Limiter is working.
+Co-Producer adds the Limiter as `builtin:limiter` with [[cmd:mixer.add_insert]]. Its "keep the master from clipping" recipe puts it on the master with the Master −1 dBTP preset; the master is yours, so it asks first. It sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 2 for Ceiling, loads a preset by name with [[cmd:mixer.load_preset]], and can read Gain Reduction to tell you how hard the Limiter is working.

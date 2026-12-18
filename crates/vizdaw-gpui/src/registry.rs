@@ -434,6 +434,24 @@ impl RegistryScope {
         overlay(self.registry.clone(), path, node)
     }
 
+    /// As [`control_with`](Self::control_with), saying what the control
+    /// does ([`Registry::does`]): a pop-up's face that shows its value and
+    /// opens its menu.
+    pub fn control_valued_doing(
+        &mut self,
+        role: &str,
+        label: &str,
+        enabled: bool,
+        value: Option<&str>,
+        does: Does,
+    ) -> impl IntoElement {
+        let path = self.take_index();
+        self.registry.borrow_mut().does.push((path.clone(), does));
+        let mut node = Node::new(role, label, enabled);
+        node.value = value.map(str::to_owned);
+        overlay(self.registry.clone(), path, node)
+    }
+
     /// As [`control`](Self::control), with the node's `value` (when
     /// `Some`) and `selected` (a picker's segment, a menu's current item).
     pub fn control_selected(

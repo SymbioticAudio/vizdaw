@@ -1,8 +1,7 @@
 ---
 title: Gate
 topic: gate
-commands: [mixer.add_insert, mixer.set_param, mixer.set_sidechain]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.set_sidechain, mixer.load_preset]
 ---
 
 # Gate
@@ -50,4 +49,4 @@ None.
 
 ## Co-Producer
 
-Co-Producer adds the Gate as `builtin:gate` with [[cmd:mixer.add_insert]]. It routes a key with [[cmd:mixer.set_sidechain]], sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Threshold, and loads a preset by name with `mixer.load_preset`.
+Co-Producer adds the Gate as `builtin:gate` with [[cmd:mixer.add_insert]]. It routes a key with [[cmd:mixer.set_sidechain]], sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Threshold, and loads a preset by name with [[cmd:mixer.load_preset]].

@@ -110,6 +110,12 @@ pub struct Fixture {
     /// 19): the one that holds its 4 notes (bar 1), then an empty one-bar
     /// region at bar 3, for a join.
     pub own_take_regions: [u64; 2],
+    /// Co-Producer's second bus, "Fixture Effects" (plugin-suite Task 6),
+    /// made last so every id above stays as it was.
+    pub own_effects_bus: u64,
+    /// Its one insert, the built-in Compressor, running: a preset loads
+    /// on it.
+    pub own_builtin: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -678,6 +684,31 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         },
         None,
     )?;
+    // Plugin-suite Task 6: a bus with a built-in effect, for
+    // `mixer.load_preset`.
+    let made = new_strips(&s, || s.add_bus("Fixture Effects".into()).map(|_| ()))?;
+    let own_effects_bus = *made
+        .first()
+        .ok_or_else(|| bad("the fixture's effects bus was not made"))?;
+    s.add_insert(
+        own_effects_bus,
+        None,
+        crate::snapshot::PluginRefRow {
+            format: crate::snapshot::PluginFormatTag::Builtin,
+            id: "compressor".into(),
+            name: "Compressor".into(),
+            vendor: "VizDAW".into(),
+            version: "1".into(),
+        },
+    )?;
+    let own_builtin = s
+        .mixer()?
+        .strips
+        .into_iter()
+        .find(|st| st.id == own_effects_bus)
+        .and_then(|st| st.inserts.first().map(|i| i.id))
+        .ok_or_else(|| bad("the fixture's built-in insert was not made"))?;
+    wait_live(&s, own_builtin)?;
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -732,6 +763,8 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_midi_region,
             composers_midi_region,
             own_take_regions,
+            own_effects_bus,
+            own_builtin,
         },
     ))
 }
@@ -1293,6 +1326,11 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         one(
             "automation.set_mode",
             vec![text("strips", "all"), text("mode", "touch")],
+        ),
+        // Plugin-suite Task 6: every value of a factory preset, one step.
+        one(
+            "mixer.load_preset",
+            vec![int("slot", fx.own_builtin), text("preset", "Drum Smash")],
         ),
     ]
 }

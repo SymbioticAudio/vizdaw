@@ -200,6 +200,7 @@ pub const TABLE: &[Entry] = &[
     mixer("mixer.set_sidechain"),
     mixer("mixer.replace_insert"),
     mixer("automation.set_mode"),
+    mixer("mixer.load_preset"),
 ];
 
 /// The table's row for `id`.

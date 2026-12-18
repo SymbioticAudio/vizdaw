@@ -30,14 +30,17 @@ use gpui::{
     relative, rgb,
 };
 use vizdaw_app::builtin_synth_window::{CAPTION, SOUND, SOUNDS, sound_title};
-use vizdaw_app::plugin_window::{BYPASS, HEADER_HEIGHT, LEARN, PluginWindowModel};
+use vizdaw_app::plugin_window::{
+    BYPASS, HEADER_HEIGHT, LEARN, LOAD_PRESET, PRESET, PluginWindowModel,
+};
 use vizdaw_app::{DocId, WindowToken};
 use vizdaw_ffi::BuiltinSound;
 use vizdaw_ffi::snapshot::ParamRow;
 
 use super::{AppState, EditorHost, Model, Subject, close, later, user_resized};
+use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT};
-use crate::registry::{RegistryScope, SharedRegistry};
+use crate::registry::{Does, RegistryScope, SharedRegistry};
 
 /// The name column's width (Swift `ParameterList`).
 pub const NAME_WIDTH: f64 = 110.;
@@ -122,6 +125,15 @@ pub fn colours() -> WindowColours {
     }
 }
 
+/// The pop-up menu open in a plug-in window (plugin-suite Task 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    /// The header's Preset pop-up (a built-in's factory presets).
+    Preset,
+    /// A choice parameter's pop-up of its value names.
+    Choice(u64),
+}
+
 /// A slider's drag under way: its parameter and its track as drawn.
 #[derive(Debug, Clone, Copy)]
 struct ParamDrag {
@@ -138,6 +150,8 @@ pub struct PluginWindowView {
     registry: SharedRegistry,
     focus: FocusHandle,
     drag: Option<ParamDrag>,
+    /// The pop-up menu open, if any.
+    menu: Option<Menu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -218,6 +232,7 @@ impl PluginWindowView {
             registry: SharedRegistry::default(),
             focus,
             drag: None,
+            menu: None,
             _subscriptions: subscriptions,
         }
     }
@@ -283,6 +298,30 @@ impl PluginWindowView {
         });
     }
 
+    /// Opens pop-up `menu`, or closes it when it is the one open.
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    /// Closes the pop-up menu.
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The Preset pop-up's pick: `mixer.load_preset`, one undo step.
+    fn pick_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.with_plugin(cx, |m, d| m.pick_preset(d, index));
+    }
+
+    /// A choice pop-up's pick: one click on the parameter, one undo step.
+    fn pick_choice(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.with_plugin(cx, |m, d| m.pick_choice(d, id, index, Instant::now()));
+    }
+
     /// The slider is let go: the drag is one undo step.
     fn param_up(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
@@ -318,6 +357,29 @@ struct Header {
     reason: Option<String>,
     /// The document's waiting learn: its banner text.
     banner: Option<(DocId, String)>,
+    /// A built-in's factory presets (none: no Preset pop-up).
+    presets: Vec<String>,
+    /// The preset the slot holds now.
+    current_preset: Option<usize>,
+    /// The Preset pop-up's text.
+    preset_text: String,
+    /// The Preset pop-up is open.
+    preset_open: bool,
+}
+
+/// How a parameter row is drawn.
+enum Shape {
+    /// A slider.
+    Slider,
+    /// A pop-up menu of its value names, the current one checked.
+    Choice {
+        names: Vec<String>,
+        current: Option<usize>,
+        open: bool,
+    },
+    /// A level bar from the range's least to its most: what the plug-in
+    /// reports (Gain Reduction).
+    Level,
 }
 
 /// One parameter row.
@@ -328,10 +390,22 @@ struct Line {
     accessibility: String,
     editable: bool,
     share: f64,
+    shape: Shape,
 }
 
 impl Line {
-    fn of(p: &ParamRow) -> Line {
+    fn of(p: &ParamRow, menu: Option<Menu>) -> Line {
+        let shape = if p.read_only {
+            Shape::Level
+        } else if PluginWindowModel::is_choice(p) {
+            Shape::Choice {
+                names: p.choices.clone(),
+                current: PluginWindowModel::choice_index(p),
+                open: menu == Some(Menu::Choice(p.id)),
+            }
+        } else {
+            Shape::Slider
+        };
         Line {
             id: p.id,
             name: p.name.clone(),
@@ -339,6 +413,7 @@ impl Line {
             accessibility: PluginWindowModel::accessibility_value(p),
             editable: PluginWindowModel::is_editable(p),
             share: PluginWindowModel::normalised(p.value, p),
+            shape,
         }
     }
 }
@@ -420,6 +495,10 @@ impl Render for PluginWindowView {
                     can_learn: m.can_learn(),
                     reason: m.placeholder_reason().map(str::to_owned),
                     banner,
+                    presets: m.presets().to_vec(),
+                    current_preset: m.current_preset(),
+                    preset_text: m.preset_text().to_owned(),
+                    preset_open: self.menu == Some(Menu::Preset),
                 };
                 let body = match m.editor_size() {
                     Some(ed) => Body::Editor {
@@ -431,8 +510,12 @@ impl Render for PluginWindowView {
                             .map(|v| v.clone().into_any_element()),
                     },
                     None => {
-                        let lines: Vec<Line> =
-                            m.visible_params().into_iter().map(Line::of).collect();
+                        let menu = self.menu;
+                        let lines: Vec<Line> = m
+                            .visible_params()
+                            .into_iter()
+                            .map(|p| Line::of(p, menu))
+                            .collect();
                         if lines.is_empty() {
                             Body::Empty(m.empty_text().to_owned())
                         } else {
@@ -443,7 +526,7 @@ impl Render for PluginWindowView {
                 (header, body)
             }
         };
-        let header = header_view(&self.app, token, header, &mut scope);
+        let header = header_view(&self.app, &weak, token, header, &mut scope);
         let body = match body {
             Body::Editor { size, view } => {
                 let area = div().flex_none().w(px(size.0 as f32)).h(px(size.1 as f32));
@@ -475,9 +558,11 @@ impl Render for PluginWindowView {
     }
 }
 
-/// The header: Bypass, Learn, the placeholder's reason.
+/// The header: Bypass, Learn, a built-in's Preset pop-up, the
+/// placeholder's reason.
 fn header_view(
     app: &Entity<AppState>,
+    view: &WeakEntity<PluginWindowView>,
     token: WindowToken,
     h: Header,
     scope: &mut RegistryScope,
@@ -531,6 +616,16 @@ fn header_view(
         });
     }
     let learn = crate::sheet_host::with_help(learn, h.learn_help.clone());
+    let preset = (!h.presets.is_empty()).then(|| {
+        preset_popup(
+            view,
+            &h.presets,
+            h.current_preset,
+            &h.preset_text,
+            h.preset_open,
+            scope,
+        )
+    });
     // A waiting learn's banner takes the reason's place
     // (`S/PluginWindows.swift:271-275`).
     let text = |t: String, colour: u32, scope: &mut RegistryScope| {
@@ -567,8 +662,112 @@ fn header_view(
         .border_color(colors::divider())
         .child(bypass)
         .child(learn)
+        .children(preset)
         .children(trailing)
         .into_any_element()
+}
+
+/// A pop-up's face: its text and a ▾, opening its menu (`menu`) below
+/// it, recorded as a `button` labelled `label` valued with `text`.
+fn popup_face(
+    view: &WeakEntity<PluginWindowView>,
+    id: gpui::ElementId,
+    label: &str,
+    text: &str,
+    menu: Menu,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    let opening = view.clone();
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .round_px(4.)
+        .bg(rgb(colors::button()))
+        .cursor_pointer()
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text.to_owned()),
+        )
+        .child(div().text_color(rgb(colors::dim())).child("\u{25BE}"))
+        .child(scope.control_valued_doing("button", label, true, Some(text), Does::Opens))
+        .on_click(move |_, _, cx| {
+            opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();
+        })
+}
+
+/// The pop-up's list, under its face: `entries`, closing on a pick or a
+/// click outside.
+fn popup_menu(
+    view: &WeakEntity<PluginWindowView>,
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    let closing = view.clone();
+    cascade(
+        id,
+        entries,
+        &[],
+        None,
+        Rc::new(|_, _, _| {}),
+        Rc::new(move |_, cx: &mut App| {
+            closing.update(cx, |v, cx| v.close_menu(cx)).ok();
+        }),
+        scope,
+    )
+}
+
+/// The header's Preset pop-up (built-ins): the current preset's name,
+/// else "Custom"; each row runs `mixer.load_preset`.
+fn preset_popup(
+    view: &WeakEntity<PluginWindowView>,
+    presets: &[String],
+    current: Option<usize>,
+    text: &str,
+    open: bool,
+    scope: &mut RegistryScope,
+) -> AnyElement {
+    let face = popup_face(
+        view,
+        "plugin-preset".into(),
+        PRESET,
+        text,
+        Menu::Preset,
+        scope,
+    );
+    if !open {
+        return face.into_any_element();
+    }
+    let entries = presets
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let picking = view.clone();
+            CascadeEntry::Command {
+                title: name.clone(),
+                keys: None,
+                checked: Some(current == Some(i)),
+                enabled: true,
+                lit: false,
+                command: LOAD_PRESET,
+                pick: Rc::new(move |_, cx: &mut App| {
+                    picking.update(cx, |v, cx| v.pick_preset(i, cx)).ok();
+                }),
+            }
+        })
+        .collect();
+    let menu = popup_menu(view, "plugin-preset-menu", entries, scope);
+    face.children(menu).into_any_element()
 }
 
 /// The parameter rows, scrolling down when they do not fit.
@@ -615,7 +814,15 @@ fn param_row(
         .text_ellipsis()
         .child(l.name.clone())
         .child(scope.control("text", &l.name, true));
-    let slider = slider(view, &l, scope);
+    let slider = match &l.shape {
+        Shape::Slider => slider(view, &l, scope),
+        Shape::Level => level(&l, scope),
+        Shape::Choice {
+            names,
+            current,
+            open,
+        } => choice_popup(view, &l, names, *current, *open, scope),
+    };
     let value = div()
         .relative()
         .flex_none()
@@ -701,6 +908,80 @@ fn slider(view: &WeakEntity<PluginWindowView>, l: &Line, scope: &mut RegistrySco
         });
     }
     el.into_any_element()
+}
+
+/// A choice parameter's pop-up: its value's name; each row sets that
+/// value, one undo step.
+fn choice_popup(
+    view: &WeakEntity<PluginWindowView>,
+    l: &Line,
+    names: &[String],
+    current: Option<usize>,
+    open: bool,
+    scope: &mut RegistryScope,
+) -> AnyElement {
+    let id = l.id;
+    let face = popup_face(
+        view,
+        gpui::ElementId::Name(format!("plugin-choice:{id}").into()),
+        &l.name,
+        &l.value,
+        Menu::Choice(id),
+        scope,
+    );
+    if !open {
+        return div().flex_1().min_w(px(40.)).child(face).into_any_element();
+    }
+    let entries = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let picking = view.clone();
+            CascadeEntry::item(name.clone(), move |_, cx: &mut App| {
+                picking.update(cx, |v, cx| v.pick_choice(id, i, cx)).ok();
+            })
+            .checked(current == Some(i))
+        })
+        .collect();
+    let menu = popup_menu(view, "plugin-choice-menu", entries, scope);
+    div()
+        .flex_1()
+        .min_w(px(40.))
+        .child(face.children(menu))
+        .into_any_element()
+}
+
+/// A read-only parameter's level bar, filled from the range's least to its
+/// value (recorded as a disabled `slider` valued with its text).
+fn level(l: &Line, scope: &mut RegistryScope) -> AnyElement {
+    let share = l.share as f32;
+    div()
+        .relative()
+        .flex_1()
+        .min_w(px(40.))
+        .h(px(20.))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(6.))
+                .h(px(8.))
+                .rounded(px(2.))
+                .bg(colors::track()),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(6.))
+                .h(px(8.))
+                .w(relative(share))
+                .rounded(px(2.))
+                .bg(rgb(colors::fill())),
+        )
+        .child(scope.control_with("slider", &l.name, false, Some(&l.accessibility), false))
+        .into_any_element()
 }
 
 /// The window's pointer listeners for a slider's drag, registered on every

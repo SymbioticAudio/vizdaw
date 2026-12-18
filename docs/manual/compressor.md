@@ -1,8 +1,7 @@
 ---
 title: Compressor
 topic: compressor
-commands: [mixer.add_insert, mixer.set_param, mixer.set_sidechain]
-planned_commands: [mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.set_sidechain, mixer.load_preset]
 ---
 
 # Compressor
@@ -52,4 +51,4 @@ None.
 
 ## Co-Producer
 
-Co-Producer adds the Compressor as `builtin:compressor` with [[cmd:mixer.add_insert]], for example on a drum bus, or on a parallel bus with Drum Smash at Mix 100%. It routes a key with [[cmd:mixer.set_sidechain]], sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Threshold, and loads a preset by name with `mixer.load_preset`. It can read Gain Reduction to tell you, say, that the Compressor is taking off about 4 dB.
+Co-Producer adds the Compressor as `builtin:compressor` with [[cmd:mixer.add_insert]], for example on a drum bus, or on a parallel bus with Drum Smash at Mix 100%. It routes a key with [[cmd:mixer.set_sidechain]], sets the parameters above by ID with [[cmd:mixer.set_param]], such as ID 1 for Threshold, and loads a preset by name with [[cmd:mixer.load_preset]]. It can read Gain Reduction to tell you, say, that the Compressor is taking off about 4 dB.
