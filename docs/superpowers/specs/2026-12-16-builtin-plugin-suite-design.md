@@ -220,7 +220,9 @@ The model does **not** validate unit IDs.
 
   A parameter with `choices` is stepped, with values `0..choices.len()-1`.
 - **`Preset`:** `{ name, values: &'static [(u32, f64)] }`. A parameter it does not list takes its default.
-- **`UnitDescriptor`:** `{ id, name, category, params, presets, key_input: bool, state_version: u32 }`.
+- **`UnitDescriptor`:** `{ id, name, category, params, presets, key_input: bool, state_version: u32, max_gain_db: f32 }`.
+  `max_gain_db` (amended during build) is the largest static gain the unit can apply at any setting, with stacking
+  boosts added up; the property fuzz uses it (§18).
 - **`Transport`:** `{ playing, beats, tempo_bpm }`, copied from `BlockInfo`.
 - **`trait Effect: Send`** (the enum `Unit` above is the display unit), with these methods:
   - `descriptor()`;
@@ -341,7 +343,8 @@ Units take any sub-block length from 1 to `max_frames`.
 - **Smoothing inside the units:**
   - gains, mix, width and balance: a 20 ms linear ramp to the target, landing exactly on it;
   - filter frequencies, gains and Q: ramp at the same rate, with coefficients recomputed every 16 frames;
-  - delay time: a 100 ms glide;
+  - delay time (amended during build): a glide whose read speed stays within 0.5× to 1.5× (never backwards), so a
+    change of up to 0.25 s takes at most 500 ms; a bigger change crossfades over 30 ms;
   - a choice that changes the structure (Reverb Model, Modulation Mode): 10 ms fade-out, switch, 10 ms fade-in.
 
 ### Presets
@@ -770,8 +773,10 @@ The reference Rust DAW's waveshaper, plus a **new 2×/4× oversampler**.
   (`Renderer::block_info`), when playing and when stopped.
 - The Delay's synced time is `60/bpm · quarters` seconds, clamped to **4.0 s**, the delay memory's length. That is
   exact for every division at 60 bpm and above.
-- Tempo changes glide the time over 100 ms, like tape. Locating does not reset the delay memory.
-- The Modulation's synced LFO period follows the same rule. Its phase is free-running, not locked to `beats`.
+- Tempo changes glide the time like tape, by the read-speed rule of §10 (amended during build). Locating does not
+  reset the delay memory.
+- The Modulation's synced LFO rate glides over 20 ms on a tempo change (amended during build) and is held in Rate's
+  0.02–10 Hz range, with no 4 s cap. Its phase is free-running, not locked to `beats`.
 - With no song schedule, `BlockInfo` gives 120 bpm.
 
 **Latency and PDC.**
@@ -1026,7 +1031,7 @@ The tests:
 - **Block-size invariance:** 3 s of noise with automation events at fixed frames, through block sizes
   {1, 17, 64, 480, 4096}, gives bit-identical output for every unit.
 - **Property fuzz** (`proptest`): random parameters, events and block sizes, for every unit. The output is always
-  finite and ≤ +24 dBFS. Existing `.proptest-regressions` files are never overwritten.
+  finite and at most the input's peak + the unit's `max_gain_db` + 6 dB (amended during build; was ≤ +24 dBFS). Existing `.proptest-regressions` files are never overwritten.
 - **RT:** zero allocations (`rt_alloc.rs`), and no locks (a source scan).
 - **Presets:** every preset value is in range, every preset's name passes `names.rs`, and preset names are unique
   within a unit.
