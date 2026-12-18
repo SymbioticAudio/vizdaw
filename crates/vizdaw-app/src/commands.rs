@@ -23,8 +23,7 @@ use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDi
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
 use crate::list::MapChange;
 pub use crate::media_pool::MEDIA_POOL_COMMANDS;
-use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
-use crate::mixer::strips_text;
+use crate::mixer::commands::{SUSPEND, mode_of, suspend};
 pub use crate::modify_commands::MODIFY_COMMANDS;
 use crate::prefs::Prefs;
 use crate::references::NEEDS_RANGE;
@@ -608,18 +607,16 @@ pub fn perform_from_menu_in(
         suspend(&[]).map_err(|e| refused(doc, e))?;
         return Ok(ran(doc));
     }
+    // The selection's group and VCA commands: the channel name menu's
+    // implementation, or the VCA picker (mixer channel menu slice).
+    if let Some(r) = crate::mixer::selection::perform_key(id, doc) {
+        return r.map(|()| ran(doc)).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
+    }
     if VIEW_COMMANDS.contains(&id) || MIXER_COMMANDS.contains(&id) {
-        // A key's New Group and New VCA take the selected strips; the
-        // channel's never do.
-        let args: Vec<(String, ArgValue)> = if SELECTION_FILLED.contains(&id) {
-            strips_text(&doc.selected_member_strips())
-                .map(|t| ("strips".to_owned(), ArgValue::Text(t)))
-                .into_iter()
-                .collect()
-        } else {
-            vec![]
-        };
-        return run(id, &args, doc).map_err(|e| refused(doc, e));
+        return run(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if TRANSPORT_COMMANDS.contains(&id) {
         return transport_from_menu(id, doc);

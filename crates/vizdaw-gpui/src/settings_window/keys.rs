@@ -15,6 +15,7 @@
 
 use core_control::bindings::{Chord, default_chords};
 use core_control::registry::KeyContext;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, InteractiveElement, IntoElement, Keystroke,
     ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
@@ -431,6 +432,17 @@ impl SettingsWindow {
                     .into_any_element(),
             );
             for row in rows {
+                let selected = self.selected_key == Some(row.id);
+                if selected && self.scroll_to_key > 0 {
+                    // The handle knows the rows' bounds only from the
+                    // frame before: ask on two frames.
+                    self.scroll_to_key -= 1;
+                    self.keys_scroll.scroll_to_item(items.len());
+                    if self.scroll_to_key > 0 {
+                        cx.notify();
+                    }
+                }
+                let mut list = list.container();
                 let recording = self.recording == Some(row.id);
                 let id = row.id;
                 let starter = me.clone();
@@ -480,10 +492,13 @@ impl SettingsWindow {
                 };
                 items.push(
                     div()
+                        .relative()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
+                        .when(selected, |d| d.bg(rgb(t.surface_raised)))
+                        .child(list.this_selected("row", row.title, true, selected))
                         .child(name)
                         .child(tagged(
                             &keys,
@@ -498,16 +513,27 @@ impl SettingsWindow {
                 );
             }
         }
+        // The clip sits on a wrapper that does not scroll, so it keeps the
+        // viewport's bounds while the rows move.
         let list_el = div()
-            .id("settings-keys-list")
             .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .border_1()
             .border_color(t.separator)
             .bg(rgb(t.surface_inset))
-            .child(div().p_2().flex().flex_col().gap(px(4.)).children(items))
+            .child(
+                div()
+                    .id("settings-keys-list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.keys_scroll)
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(items),
+            )
             .child(list.clip());
 
         let save_me = me.clone();

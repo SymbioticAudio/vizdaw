@@ -520,3 +520,54 @@ fn a_real_option_drag_moves_the_lead_alone() {
     assert_eq!(d.snapshot().undo_label.as_deref(), Some("Set Fader"));
     session.close().unwrap();
 }
+
+/// Mixer channel menu slice, design point 5: a key's Ungroup deletes the
+/// group every selected strip is in, as the channel menu's does; with no
+/// common group it sends nothing.
+#[test]
+fn a_key_ungroups_the_selections_group() {
+    let (f, mut d) = make(vec![group_row(7, "Drums", &[2, 3])]);
+    select(&mut d, &[2, 3]);
+    perform_from_menu("mixer.delete_group", &mut d).unwrap();
+    assert_eq!(
+        f.run_mixers(),
+        [("mixer.delete_group".to_owned(), vec![int("group", 7)])]
+    );
+    select(&mut d, &[2, 4]);
+    perform_from_menu("mixer.delete_group", &mut d).unwrap();
+    assert_eq!(f.run_mixers().len(), 1, "Bass is in no group");
+}
+
+/// A key's Assign to VCA or Remove from VCA asks the window for its VCA
+/// picker and sends nothing; with nothing selected it says so.
+#[test]
+fn keys_assign_and_remove_ask_for_the_vca_picker() {
+    use vizdaw_app::mixer::commands::NO_STRIPS_SELECTED;
+    use vizdaw_app::mixer::selection::{ASSIGN_PICKER, REMOVE_PICKER};
+    let (f, mut d) = make(vec![]);
+    select(&mut d, &[2]);
+    for (id, picker) in [
+        ("mixer.assign_vca", ASSIGN_PICKER),
+        ("mixer.unassign_vca", REMOVE_PICKER),
+    ] {
+        let e = err(perform_from_menu(id, &mut d));
+        assert_eq!(e.code, ErrorCode::DialogRequired, "{id}");
+        assert_eq!(e.dialog.as_deref(), Some(picker), "{id}");
+    }
+    assert!(f.run_mixers().is_empty());
+    select(&mut d, &[0]);
+    let e = err(perform_from_menu("mixer.assign_vca", &mut d));
+    assert_eq!(e.message, NO_STRIPS_SELECTED, "master alone is no member");
+    assert_eq!(d.status(), Some(NO_STRIPS_SELECTED));
+}
+
+/// A key's Group runs the channel menu's implementation: a refusal is
+/// its alert, not a status line.
+#[test]
+fn a_refused_key_group_is_the_menus_alert() {
+    let (f, mut d) = make(vec![]);
+    select(&mut d, &[4]);
+    f.fail_next("run_mixer", model_err("Strip 4 is in another group."));
+    perform_from_menu("mixer.new_group", &mut d).unwrap();
+    assert_eq!(d.alert.as_ref().unwrap().title, "Group Failed");
+}

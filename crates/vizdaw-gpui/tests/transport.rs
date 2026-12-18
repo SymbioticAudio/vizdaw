@@ -679,10 +679,10 @@ fn the_mixer_window_has_no_faults(cx: &mut TestAppContext) {
         .unwrap();
     let nodes = tree["nodes"].as_array().unwrap();
     assert!(
-        nodes
+        !nodes
             .iter()
             .any(|n| n["role"] == "button" && n["label"] == "Loop"),
-        "the Mixer window has its bar: {tree}"
+        "the Mixer window draws no bar: {tree}"
     );
     assert!(
         !nodes.iter().any(|n| n["label"] == "Faults"),
@@ -1218,50 +1218,6 @@ fn every_end_of_a_bar_punch_edit_clears_its_draft(cx: &mut TestAppContext) {
         assert!(s.keys_enabled(), "{how}: the keys are back");
         s.records_and_stops(how);
     }
-}
-
-/// The Mixer window closing with its bar's Punch In typed in leaves no
-/// draft behind.
-#[gpui::test]
-fn closing_the_mixer_window_ends_its_punch_edit(cx: &mut TestAppContext) {
-    let mut s = setup(cx, armed_fake());
-    s.set_bar(PUNCH_BAR);
-    let doc = s.doc();
-    let app = s.app.clone();
-    let mixer =
-        s.cx.update(|_, cx| DocumentWindow::open_mixer(&app, doc, cx).unwrap());
-    s.cx.run_until_parked();
-    let mut mcx = VisualTestContext::from_window(mixer.into(), &s.cx);
-    mcx.simulate_resize(size(px(WIDE), px(640.)));
-    mcx.run_until_parked();
-    let tree = mixer
-        .read_with(&mcx, |v, _| v.registry().borrow().tree())
-        .unwrap();
-    let id = tree["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["role"] == "textfield" && n["label"] == "Punch In")
-        .expect("the Mixer window's Punch In")["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let at = mixer
-        .read_with(&mcx, |v, _| {
-            v.registry().borrow().resolve(&id).unwrap().bounds.center()
-        })
-        .unwrap();
-    mcx.simulate_click(at, Modifiers::none());
-    mcx.simulate_keystrokes("5");
-    mcx.run_until_parked();
-    assert!(s.draft());
-    mixer
-        .update(&mut mcx, |_, window, _| window.remove_window())
-        .unwrap();
-    s.cx.run_until_parked();
-    assert!(!s.draft());
-    assert!(s.keys_enabled());
-    s.records_and_stops("after the Mixer window closed");
 }
 
 /// U focuses Punch In on the row; folded, it opens » at Punch In, where

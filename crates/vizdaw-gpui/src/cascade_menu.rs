@@ -5,6 +5,11 @@
 //! hovered or clicked; submenus nest to any depth. The rows are
 //! `menuitem` in the tree. It looks like the mixer's menus
 //! (`mixer_view.rs`'s `menu_rows`).
+//!
+//! Show › (Help slice Task 9) draws a copy of an app menu with it: its
+//! rows are [`CascadeEntry::Command`], drawn as the menu bar draws its
+//! rows (title, keys, the highlighted one filled), under a
+//! [`CascadeEntry::Heading`] naming the item's path.
 
 use std::rc::Rc;
 
@@ -17,7 +22,7 @@ use gpui::{
 use vizdaw_app::app_icon::AppIcon;
 
 use crate::popup_list::{PopupList, popup_anchor};
-use crate::registry::RegistryScope;
+use crate::registry::{Does, RegistryScope};
 use crate::transport_bar::colors;
 
 /// What a pick does.
@@ -47,6 +52,20 @@ pub(crate) enum CascadeEntry {
         help: Option<String>,
         items: Vec<CascadeEntry>,
     },
+    /// An app menu's item, as the menu bar draws it: its keys at the
+    /// right; `lit` fills it (Show › points at it). Recorded as running
+    /// `command`.
+    Command {
+        title: String,
+        keys: Option<String>,
+        checked: Option<bool>,
+        enabled: bool,
+        lit: bool,
+        command: &'static str,
+        pick: Pick,
+    },
+    /// A line that names the menu and does nothing (recorded as `text`).
+    Heading(String),
 }
 
 impl CascadeEntry {
@@ -201,6 +220,10 @@ fn rows(
     let pictured = entries
         .iter()
         .any(|e| matches!(e, CascadeEntry::Item { icon: Some(_), .. }));
+    // A copy of an app menu: its submenu rows look like its items.
+    let app_menu = entries
+        .iter()
+        .any(|e| matches!(e, CascadeEntry::Command { .. }));
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("cascade-menu-item", row))
@@ -220,6 +243,53 @@ fn rows(
     for (row, entry) in entries.into_iter().enumerate() {
         match entry {
             CascadeEntry::Separator => list = list.child(crate::arrangement::menu_separator()),
+            CascadeEntry::Heading(text) => {
+                list = list.child(
+                    div()
+                        .relative()
+                        .px_3()
+                        .pt(px(2.))
+                        .pb_1()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(colors::dim()))
+                        .child(text.clone())
+                        .child(scope.control("text", &text, true)),
+                );
+            }
+            CascadeEntry::Command {
+                title,
+                keys,
+                checked,
+                enabled,
+                lit,
+                command,
+                pick,
+            } => {
+                let mut el = crate::menu_bar::item_face(
+                    ("cascade-menu-item", row),
+                    &title,
+                    checked,
+                    keys,
+                    enabled,
+                    lit,
+                )
+                .child(scope.control_doing(
+                    "menuitem",
+                    &title,
+                    enabled,
+                    lit,
+                    Some(Does::Command(command)),
+                ));
+                if enabled {
+                    let close = handlers.on_close.clone();
+                    el = el.on_click(move |_, window, cx| {
+                        pick(window, cx);
+                        close(window, cx);
+                    });
+                }
+                list = list.row(el, lit);
+            }
             CascadeEntry::Item {
                 title,
                 checked,
@@ -256,11 +326,23 @@ fn rows(
                 let path: Vec<usize> = prefix.iter().copied().chain([row]).collect();
                 let is_open = enabled && open.first() == Some(&row);
                 let value = if enabled { None } else { help.as_deref() };
-                let mut el = row_div(row, enabled)
-                    .child(title.clone())
-                    .child(div().flex_1())
-                    .child(div().text_color(rgb(colors::dim())).child("\u{25B8}"))
-                    .child(scope.control_with("menuitem", &title, enabled, value, false));
+                let face = if app_menu {
+                    crate::menu_bar::item_face(
+                        ("cascade-menu-item", row),
+                        &format!("{title} \u{25B8}"),
+                        None,
+                        None,
+                        enabled,
+                        false,
+                    )
+                } else {
+                    row_div(row, enabled)
+                        .child(title.clone())
+                        .child(div().flex_1())
+                        .child(div().text_color(rgb(colors::dim())).child("\u{25B8}"))
+                };
+                let mut el =
+                    face.child(scope.control_with("menuitem", &title, enabled, value, false));
                 if enabled {
                     let (clicked, hovered) = (handlers.on_open.clone(), handlers.on_open.clone());
                     let (a, b) = (path.clone(), path.clone());

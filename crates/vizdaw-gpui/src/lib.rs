@@ -26,6 +26,7 @@ pub mod fonts;
 pub mod format_panel;
 #[doc(hidden)]
 pub mod frame_stats;
+pub mod help_show;
 pub mod icons;
 pub mod input_picker;
 mod inspector_pane;
@@ -34,6 +35,7 @@ pub mod learn_banner;
 pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
+pub mod manual_window;
 pub mod measure;
 pub mod media_pool;
 pub mod menu_bar;
@@ -62,6 +64,7 @@ pub mod settings_window;
 pub mod sheet_host;
 pub mod sheets;
 pub mod shell;
+pub mod shortcuts_window;
 pub mod song_notes;
 pub mod strip_chart;
 pub mod strip_palette;
@@ -134,6 +137,23 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &menus::OpenAbout, cx| cx.defer(show_about));
     cx.on_action(|_: &OpenPluginManager, cx| {
         cx.defer(plugin_manager_window::open_plugin_manager);
+    });
+    // Help: on a later turn, never inside the key's or the menu's own
+    // dispatch; none needs a document.
+    cx.on_action(|_: &menus::OpenHelpSearch, cx| {
+        cx.defer(|cx| manual_window::open_search(None, cx));
+    });
+    cx.on_action(|_: &menus::OpenManual, cx| {
+        cx.defer(|cx| manual_window::open_manual(None, cx));
+    });
+    cx.on_action(|_: &menus::OpenShortcuts, cx| {
+        cx.defer(shortcuts_window::open_shortcuts);
+    });
+    // A key bound to Print Keyboard Shortcuts\u{2026}: the button's own path.
+    cx.on_action(|_: &menus::PrintShortcuts, cx| {
+        cx.defer(|cx| {
+            let _ = shortcuts_window::print_shortcuts(cx);
+        });
     });
     state
 }

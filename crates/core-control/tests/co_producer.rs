@@ -49,6 +49,10 @@ fn run(id: &str, params: Value) -> Value {
 }
 
 const READ: &[&str] = &[
+    "help.search",
+    "help.manual",
+    "help.shortcuts",
+    "help.show",
     "transport.play_stop",
     "transport.play",
     "transport.stop",
@@ -286,7 +290,7 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        306 - usize::from(!cfg!(feature = "multiq-install")),
+        312 - usize::from(!cfg!(feature = "multiq-install")),
         "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
@@ -4906,4 +4910,27 @@ fn region_join_names_its_targets() {
     let e = preview(json!([{"id": "region.join", "params": {}}])).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams);
     assert!(e.message.contains("`events`"), "{}", e.message);
+}
+
+/// Help slice Task 5: `manual.search` only reads the embedded manual, so
+/// the gate admits it whether or not a request is open (`admit` holds no
+/// request state), and a hostile call is still `invalid_params`.
+#[test]
+fn the_gate_admits_manual_search() {
+    for params in [
+        json!({"query": "split"}),
+        json!({"query": "", "limit": 1}),
+        json!({"query": "mixer window", "limit": 50}),
+    ] {
+        assert_eq!(gate("manual.search", params.clone()), Ok(()), "{params}");
+        let c = validate(&req("manual.search", params)).unwrap();
+        assert!(!c.is_co_producer() && !c.is_local());
+        // With a request open (begin was validated first): the same.
+        let _ = validate(&req("co_producer.begin", json!({"name": "x"}))).unwrap();
+        assert_eq!(admit(&c), Ok(()));
+    }
+    assert_eq!(
+        refused("manual.search", json!({"query": "x", "extra": 1})).code,
+        ErrorCode::InvalidParams
+    );
 }

@@ -194,6 +194,7 @@ fn the_keymap_lists_every_command_with_its_keys() {
         "track.new_audio",
         "track.new_instrument",
         "track.new_midi",
+        "help.search",
     ];
     for id in &yielding[2..] {
         assert!(row(&k, id).yields, "{id}");

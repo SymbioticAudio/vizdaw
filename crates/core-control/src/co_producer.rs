@@ -3,8 +3,9 @@
 //! validated call through [`admit`] before it reaches the app:
 //!
 //! - only `ping`, `commands.list`, `state.get` (not `input`), `wait`,
-//!   `ui.screenshot` (window and scale only), `command.run` and the fifteen
-//!   `co_producer.*` commands are allowed;
+//!   `ui.screenshot` (window and scale only), `command.run`, `manual.search`
+//!   (a read of the embedded manual) and the fifteen `co_producer.*` commands
+//!   are allowed;
 //! - `command.run` runs read, add and outward commands only; a change or
 //!   remove goes through `co_producer.preview` and the composer's yes;
 //! - a plan holds only the commands 8a can preview ([`PREVIEWABLE`]), with
@@ -1127,6 +1128,8 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
         | Command::CoProducerAutomation { .. }
         // Plan 8f Ruling 6: the time-record read, with no request open.
         | Command::CoProducerMetrics { .. }
+        // Help slice Task 5: the manual is read-only, open request or not.
+        | Command::ManualSearch { .. }
         | Command::CoProducerExportFolder { parent: None, .. }
         | Command::CoProducerExport { parent: None, .. } => Ok(()),
         // Plan 8b Ruling 6 (and 8c Ruling 1 for the one-call export): a

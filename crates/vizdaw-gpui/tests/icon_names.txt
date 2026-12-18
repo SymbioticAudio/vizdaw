@@ -865,10 +865,11 @@
 2.20 | button | Left Pane | off | enabled | -
 2.21 | button | Bottom Pane | off | enabled | -
 2.22 | button | Right Pane | off | enabled | -
-0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
-0.0.1 | button | Add Track | - | enabled | -
-0.0.2 | button | Instruments | - | enabled | -
+0.0.1 | button | Add VCA | - | enabled | -
+0.0.2 | button | Add Track | - | enabled | -
+0.0.3 | button | Instruments | - | enabled | -
 0.2.0.0 | text | Kick | - | enabled | -
 0.2.0.1 | text | AudioPath { path: 1 } | - | enabled | -
 0.2.0.2.0 | button | Bypass EQ of Kick | - | enabled | -
@@ -986,10 +987,11 @@
 2.20 | button | Left Pane | off | enabled | -
 2.21 | button | Bottom Pane | off | enabled | -
 2.22 | button | Right Pane | off | enabled | -
-0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
-0.0.1 | button | Add Track | - | enabled | -
-0.0.2 | button | Instruments | - | enabled | -
+0.0.1 | button | Add VCA | - | enabled | -
+0.0.2 | button | Add Track | - | enabled | -
+0.0.3 | button | Instruments | - | enabled | -
 0.2.0.0 | text | Synth | - | enabled | -
 0.2.0.1 | text | BuiltinSynth | - | enabled | -
 0.2.0.2 | button | Built-in Synth, instrument | - | enabled | -
@@ -1073,10 +1075,11 @@
 2.20 | button | Left Pane | off | enabled | -
 2.21 | button | Bottom Pane | off | enabled | -
 2.22 | button | Right Pane | off | enabled | -
-0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
-0.0.1 | button | Add Track | - | enabled | -
-0.0.2 | button | Instruments | - | enabled | -
+0.0.1 | button | Add VCA | - | enabled | -
+0.0.2 | button | Add Track | - | enabled | -
+0.0.3 | button | Instruments | - | enabled | -
 0.1.0 | text | Waiting for MIDI… move a control (Esc cancels) | - | enabled | -
 0.1.1 | button | Cancel | - | enabled | -
 0.2.0.0 | text | Synth | - | enabled | -

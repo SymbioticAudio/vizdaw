@@ -9,7 +9,7 @@ use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, T
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
-pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. The region.* commands work on MIDI and audio regions alike. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport.";
+pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. The region.* commands work on MIDI and audio regions alike. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport. When the composer asks how to do something in VizDAW, search the manual with search_manual and answer from it; offer help_show to point at the command.";
 
 /// Starts a request.
 pub const BEGIN_REQUEST: &str = "begin_request";
@@ -54,6 +54,16 @@ pub const PREVIEW_AUTOMATION: &str = "preview_automation";
 pub const RECIPES: &str = "recipes";
 /// Reads where the composer's time has gone (plan 8f Ruling 6).
 pub const TIME_REPORT: &str = "time_report";
+
+/// Search the manual shipped with this version.
+pub const SEARCH_MANUAL: &str = "search_manual";
+
+/// The longest `search_manual` query.
+pub const MAX_QUERY: usize = 200;
+/// The most results `search_manual` may ask for.
+pub const MAX_RESULTS: i64 = 50;
+/// How many results `search_manual` asks for when `limit` is left out.
+pub const DEFAULT_RESULTS: i64 = 10;
 /// The most days `time_report` takes.
 const MAX_DAYS: i64 = 3650;
 /// The most notes on one line of `read_midi_notes`' text.
@@ -648,6 +658,92 @@ fn recipes_tool() -> Value {
     })
 }
 
+/// `search_manual`: `query` and `limit`; no window, the manual is not a song's.
+fn search_manual_tool() -> Value {
+    let mut props = Map::new();
+    props.insert(
+        "query".into(),
+        json!({"type": "string", "minLength": 1, "maxLength": MAX_QUERY, "description": "What to look for, in the composer's words."}),
+    );
+    props.insert(
+        "limit".into(),
+        json!({"type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "The most results to return (default 10)."}),
+    );
+    json!({
+        "name": SEARCH_MANUAL,
+        "description": "Search VizDAW's user manual, as shipped with this version. Each result is a manual section with a short excerpt and, when it has one, the command and the key the composer has set for it. Use it to answer how to do something in VizDAW; then help_show can point at the command on the composer's screen. Changes nothing.",
+        "inputSchema": object_schema(props, vec![json!("query")]),
+        "annotations": {"readOnlyHint": true},
+    })
+}
+
+/// Checks `search_manual`'s arguments; the query and the limit to send.
+pub fn search_manual_args(args: &Map<String, Value>) -> Result<(String, i64), String> {
+    let mut query = None;
+    let mut limit = DEFAULT_RESULTS;
+    for (k, v) in args {
+        match k.as_str() {
+            "query" => match v.as_str() {
+                Some(q) if (1..=MAX_QUERY).contains(&q.chars().count()) => {
+                    query = Some(q.to_string());
+                }
+                _ => return Err(format!("`query` must be 1 to {MAX_QUERY} characters")),
+            },
+            "limit" => match v.as_i64() {
+                Some(n) if (1..=MAX_RESULTS).contains(&n) => limit = n,
+                _ => {
+                    return Err(format!(
+                        "`limit` must be an integer from 1 to {MAX_RESULTS}"
+                    ));
+                }
+            },
+            _ => {
+                return Err(format!(
+                    "unknown argument `{}`",
+                    crate::rpc::truncate(k, 64)
+                ));
+            }
+        }
+    }
+    query
+        .map(|q| (q, limit))
+        .ok_or_else(|| "missing `query`".into())
+}
+
+/// `search_manual`'s text answer: a line per result, "Page \u{203a} Section:
+/// excerpt", then the command and its key when the section has one.
+pub fn manual_text(result: &Value, query: &str) -> String {
+    let rows: &[Value] = result
+        .get("results")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    if rows.is_empty() {
+        return format!(
+            "No manual section matches \"{}\".",
+            safe(query, MAX_QUERY, true)
+        );
+    }
+    let mut lines = Vec::new();
+    for r in rows.iter().take(MAX_RESULTS as usize) {
+        let mut line = format!(
+            "{} \u{203a} {}: {}",
+            shown(r.get("title"), "?"),
+            shown(r.get("section"), "?"),
+            shown(r.get("excerpt"), "")
+        );
+        if let Some(c) = r.get("command").filter(|c| c.is_object()) {
+            let keys = c.get("keys").and_then(Value::as_str);
+            line.push_str(&format!(
+                " \u{2014} {} ({})",
+                shown(c.get("title"), "?"),
+                keys.map_or_else(|| "no key".to_string(), |k| safe(k, MAX_ITEM_PART, true))
+            ));
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 /// The commands of `commands` (a Co-Producer `commands.list` result) that
 /// get a tool, by tool name.
 pub fn command_tools(commands: &Value) -> Vec<(String, Value)> {
@@ -669,6 +765,7 @@ pub fn tools_json(commands: &Value) -> Vec<Value> {
         .map(|(_, c)| command_tool(c))
         .collect();
     tools.extend(own_tools());
+    tools.push(search_manual_tool());
     tools
 }
 
@@ -2229,6 +2326,59 @@ pub fn time_answer(result: &Value) -> String {
 mod tests {
     use super::*;
     use core_control::co_producer::list_json;
+
+    #[test]
+    fn search_manual_tool_is_read_only() {
+        let tools = tools_json(&list_json());
+        let named = |n: &str| tools.iter().find(|t| t["name"] == n);
+        let t = named(SEARCH_MANUAL).expect("search_manual");
+        assert_eq!(t["annotations"]["readOnlyHint"], true);
+        assert_eq!(t["inputSchema"]["required"], json!(["query"]));
+        assert_eq!(t["inputSchema"]["properties"]["query"]["minLength"], 1);
+        assert_eq!(t["inputSchema"]["properties"]["query"]["maxLength"], 200);
+        assert_eq!(t["inputSchema"]["properties"]["limit"]["maximum"], 50);
+        for n in ["help_search", "help_manual", "help_shortcuts", "help_show"] {
+            assert!(named(n).is_some(), "{n}");
+        }
+        for n in ["help_print_shortcuts", "keys_edit"] {
+            assert!(named(n).is_none(), "{n}");
+        }
+        assert!(INSTRUCTIONS.contains("search_manual"));
+    }
+
+    #[test]
+    fn manual_text_formats_results() {
+        let hit = |title: &str, section: &str, command: Value| {
+            json!({"page": "p", "title": title, "section": section, "anchor": "a",
+                "excerpt": "Open it.", "upcoming": false, "command": command})
+        };
+        let r = json!({"results": [
+            hit("The Mixer", "Where the mixer is", json!({"id": "view.mixer", "title": "Mixer", "keys": "\u{2325}\u{2318}M"})),
+            hit("Themes", "Choose a theme", Value::Null),
+            hit("Splitting", "Split", json!({"id": "edit.split", "title": "Split", "keys": null})),
+        ]});
+        let text = manual_text(&r, "x");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(
+            lines[0].starts_with("The Mixer \u{203a} Where the mixer is: "),
+            "{text}"
+        );
+        assert!(
+            lines[0].ends_with(" \u{2014} Mixer (\u{2325}\u{2318}M)"),
+            "{text}"
+        );
+        assert!(
+            lines[1].starts_with("Themes \u{203a} Choose a theme: "),
+            "{text}"
+        );
+        assert!(!lines[1].contains(" \u{2014} "), "{text}");
+        assert!(lines[2].ends_with(" \u{2014} Split (no key)"), "{text}");
+        assert_eq!(
+            manual_text(&json!({"results": []}), "zz"),
+            "No manual section matches \"zz\"."
+        );
+    }
 
     #[test]
     fn time_sums_saturate_near_u64_max() {

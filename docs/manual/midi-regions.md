@@ -1,0 +1,63 @@
+---
+title: MIDI Regions and the Split Tool
+topic: midi-regions
+commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join]
+---
+
+# MIDI Regions and the Split Tool
+
+## What a MIDI region is
+
+A MIDI region is a box on a MIDI or instrument track that holds notes and other MIDI events, as an audio region holds audio.
+Every note, controller, pitch bend, pressure, program change and text event on a track belongs to a region. You grab, move, copy, trim, split, join, rename, mute, loop and delete the region, and its events go with it.
+
+## Songs made before MIDI regions
+
+When you open an older song, VizDAW groups each track's notes into regions for you. A new region starts after 4 beats of silence, and each region is named after its track.
+The song plays exactly as before. The Blocks menu then only affects events that are not in a region yet.
+
+## Move, copy and trim
+
+- Drag a region with the Arrow to move it, with all its events. Drop it on another track to move it there.
+- Hold Option (Alt on Linux and Windows) while dragging to copy it.
+- Drag a region's left or right edge to trim it. The pointer changes over the edge. Events outside the region stay but are silent; trim back out to hear them again. Audio regions get edge trimming too.
+
+Moving a region moves only its own events. Automation on the track stays where it is.
+
+## The Split tool
+
+The Split tool is the fourth tool on the tool bar, after Arrow, Pencil and Eraser. It splits audio and MIDI regions.
+- Click a region to split it where you click. Snap applies when it is on.
+- If you click one of several selected regions, all of them split at that point.
+- Option-click (Alt-click) splits the region into equal pieces, each as long as from the region's start to the click.
+- A line under the pointer shows where the cut will go.
+
+When a MIDI region splits, events before the cut stay in the left region and events at or after it go to the right. A note that crosses the cut is shortened to end there. The editors keep their three tools; the Split tool is only in the arrangement.
+
+## Split at Playhead and Join
+
+[[cmd:edit.split_at_playhead]] (**Edit ▸ Split at Playhead**) splits the selected regions at the playhead, or every region under the playhead on the shown tracks when none is selected.
+[[cmd:edit.join]] (**Edit ▸ Join**) joins two or more selected MIDI regions on one track into one. It spans the earliest start to the latest end and takes the first region's name. Notes that a trim had hidden inside the joined span are heard again; the status line says how many.
+
+A looped region cannot be split or joined. Set its loop to Off first. Join does not work on audio regions yet.
+
+## The region menu
+
+Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference, Takes ▸ and Delete.
+- **Mute** silences the region.
+- **Loop ▸** repeats it 2 to 16 times, or until the next region. Repeats show as lighter copies after it.
+- Double-click a region to open the current editor on just that region.
+
+## Where new regions come from
+
+Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI file and DAWproject import, the stems import and Co-Producer.
+- A note drawn inside a region joins it. A note drawn in empty space gets a new region spanning the bars it covers.
+- The arrangement's Pencil on empty space makes an empty one-bar region.
+- A note moved out of its region joins the region it lands in, or its region grows to cover it.
+- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps.
+
+## For Co-Producer and scripts
+
+The region commands [[cmd:region.rename]], [[cmd:region.move]], [[cmd:region.trim]], [[cmd:region.split]] and [[cmd:region.delete]] work on MIDI regions as well as audio ones.
+[[cmd:region.join]] joins regions, [[cmd:region.mute]] mutes or unmutes one, [[cmd:region.loop]] sets its loop, and [[cmd:region.create]] makes an empty MIDI region. These four have no menu item of their own; bind a key to them in Settings › Keys.
+Co-Producer may change its own tracks' regions freely and asks before changing yours.
