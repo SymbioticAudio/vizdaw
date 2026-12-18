@@ -4674,3 +4674,18 @@ fn shared_reverb_names_the_builtin_reverb() {
     );
     assert!(t.contains("mixer.set_param"), "{t}");
 }
+
+/// Plugin-suite Task 11: delay into reverb names VizDAW's own delay,
+/// fully wet.
+#[test]
+fn delay_into_reverb_names_the_builtin_delay() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "delay_into_reverb"})));
+    assert!(
+        t.contains("builtin:delay, whose Mix is param 5: set it to 100 with mixer.set_param"),
+        "{t}"
+    );
+    assert!(t.contains("or one from list_plugins"), "{t}");
+}

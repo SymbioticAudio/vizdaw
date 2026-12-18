@@ -83,7 +83,7 @@ pub const RECIPES: &[Recipe] = &[
         title: "Delay into reverb",
         steps: &[
             BEGIN,
-            "Make or reuse the \"Reverb\" bus, make a bus \"Delay\" with a delay plug-in fully wet, route \"Delay\" to \"Reverb\" with mixer.set_output (both are Co-Producer's, so no question), and plan sends to \"Delay\" from the chosen tracks.",
+            "Make or reuse the \"Reverb\" bus, make a bus \"Delay\" with a delay on it set fully wet (builtin:delay, whose Mix is param 5: set it to 100 with mixer.set_param; or one from list_plugins, with its mix parameter from plugin_params), route \"Delay\" to \"Reverb\" with mixer.set_output (both are Co-Producer's, so no question), and plan sends to \"Delay\" from the chosen tracks.",
             NO_FITTING,
             END,
         ],
