@@ -907,13 +907,23 @@ fn gpui_transport_jumps_readouts_and_fields_over_the_channel() {
     app.quit();
 }
 
-/// The ID of the first block node on track `track`: an events block
-/// ("Block on <track>, …") or a reference ("Reference to … on <track>, …").
+/// The label of the demo's Chords regions, up to their bar: "MIDI region
+/// Chords on Chords, bar 1". Since slice midi-regions the demo's notes sit
+/// in MIDI regions, one a bar on Chords (the builder inserts each chord
+/// where no region is yet), so the first match is bar 1's.
+const CHORDS_REGION: &str = "MIDI region Chords on Chords, ";
+
+/// The ID of the first box node on track `track`: a MIDI region ("MIDI
+/// region … on <track>, …"), a block of loose events ("Block on <track>,
+/// …") or a reference ("Reference to … on <track>, …").
 fn block_on(nodes: &Value, track: &str) -> Option<Value> {
     let on = format!(" on {track}, ");
     nodes.as_array().into_iter().flatten().find_map(|n| {
         let l = n["label"].as_str().unwrap_or("");
-        if (l.starts_with("Block on ") || l.starts_with("Reference to ")) && l.contains(&on) {
+        let boxed = ["MIDI region ", "Block on ", "Reference to "]
+            .iter()
+            .any(|p| l.starts_with(p));
+        if boxed && l.contains(&on) {
             Some(n["id"].clone())
         } else {
             block_on(&n["children"], track)
@@ -983,7 +993,7 @@ fn gpui_blocks_select_and_open_in_the_list() {
     let home = temp_home();
     let (mut app, w) = start_demo(home.path());
     let (chords, _) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     // Groove's block is a reference ("Reference to … on Groove, …").
     let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
@@ -1164,7 +1174,7 @@ fn gpui_the_arrangement_deletes_and_selects_all() {
     let home = temp_home();
     let (mut app, w) = start_demo(home.path());
     let (chords, label) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     app.call("ui.click", json!({"window": w, "element": chords}));
     let one = selection(&mut app, &w)["events"].as_array().unwrap().len();
@@ -1195,8 +1205,9 @@ fn gpui_the_arrangement_deletes_and_selects_all() {
     app.quit();
 }
 
-/// The Pencil chosen in the arrangement's tool bar, a click on the Chords
-/// row opens the track's Piano Roll with its notes; the Pencil stays on.
+/// The Pencil chosen in the arrangement's tool bar, a click on a Chords
+/// region opens the Piano Roll on that region with its notes; the Pencil
+/// stays on.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_the_pencil_opens_the_roll() {
@@ -1208,9 +1219,9 @@ fn gpui_the_pencil_opens_the_roll() {
     app.call("ui.click", json!({"window": w, "element": pencil["id"]}));
     wait_for_editor(&mut app, &w, "the pencil", |e| e["tool"] == "pencil");
 
-    // Just inside the Chords block's start: its first bar.
+    // Just inside the first Chords region's start: bar 1.
     let (_, chords) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     let block = wait_for_node(&mut app, &w, &chords);
     let f = &block["frame"];
@@ -1236,7 +1247,10 @@ fn gpui_the_pencil_opens_the_roll() {
     assert_eq!(d["kind"], "piano_roll", "{e}");
     assert_eq!(d["seq"], seq, "{e}");
     assert_eq!(d["lane"], chords_lane, "{e}");
-    assert!(d["start"].is_null(), "a track target: {e}");
+    // Slice midi-regions Task 14: the Pencil on a region opens the roll
+    // on that region (bar 1's Chords region), not on the whole track.
+    assert_eq!(d["start"], 0, "a region target: {e}");
+    assert_eq!(d["end"], 61_440, "a region target, one bar: {e}");
     assert_eq!(e["tool"], "pencil", "{e}");
     let s = selection(&mut app, &w);
     assert_eq!(
@@ -2376,7 +2390,7 @@ fn gpui_the_left_pane_strip_follows_the_focused_track() {
 
     // The Chords block: its track is focused, the pane draws its strip.
     let (chords, _) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     app.call("ui.click", json!({"window": w, "element": chords}));
     let s = selection(&mut app, &w);
@@ -3768,7 +3782,8 @@ fn gpui_records_audio_loop_takes_and_midi() {
     app.command("midi.inject", json!({"port": "Keys", "bytes": "80 3c 00"}));
     wait_for_record(&mut app, &w, |r| r["recording"] == false);
     wait_for_undo(&mut app, &w, "Record");
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 1);
+    // MIDI regions: `events` counts the region the note records into too.
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
     app.quit();
 }
 
@@ -4025,7 +4040,8 @@ fn gpui_records_midi_into_a_new_song_past_its_first_bar() {
     wait_for_record(&mut app, &w, |r| r["recording"] == false);
     wait_for_undo(&mut app, &w, "Record");
     let d = app.call("state.get", json!({"target": "document", "window": w}));
-    assert_eq!(d["lanes"][0]["events"], 1, "{d}");
+    // MIDI regions: the note and the new region it records into.
+    assert_eq!(d["lanes"][0]["events"], 2, "{d}");
     assert!(d["sequences"][0]["length"].as_i64() >= Some(12 * Q), "{d}");
     let path = home.path().join("New.vizdaw");
     run(&mut app, "file.save_as", json!({"path": path}));
@@ -6253,7 +6269,7 @@ fn click_button(app: &mut App, panel: &Value, label: &str) {
 /// Selects the demo's Chords block in document window `w`.
 fn select_chords(app: &mut App, w: &Value) {
     let (chords, _) = wait_in_tree(app, w, "the Chords block", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     app.call("ui.click", json!({"window": w, "element": chords}));
     let s = selection(app, w);
@@ -7678,9 +7694,10 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     let w = app.call("app.open", json!({"path": path}))["window"].clone();
     app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
     let lane = lane_named(&mut app, &w, "Keys");
+    // MIDI regions: `events` counts each note's whole-bar region too.
     assert_eq!(
         (lane["takes"].clone(), lane["events"].clone()),
-        (json!(1), json!(2))
+        (json!(1), json!(4))
     );
     let keys_id = lane["id"].clone();
     let windows = window_numbers(&mut app);
@@ -7759,13 +7776,14 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     );
     loop_run(&mut app, false);
     let lane = lane_named(&mut app, &w, "Keys");
+    // MIDI regions: four notes in the two regions (the merge grows one).
     assert_eq!(
         (lane["takes"].clone(), lane["events"].clone()),
-        (json!(1), json!(4)),
+        (json!(1), json!(6)),
         "{lane}"
     );
     app.call("command.run", json!({"id": "edit.undo", "window": w}));
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 4);
 
     // Takes: with MIDI passes as takes on, two passes make Take 2 and 3.
     app.call(
@@ -7795,7 +7813,8 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     );
     assert_eq!(r["status"], "Take 1", "{r}");
     assert_eq!(r["undo"], "Set Active Take", "{r}");
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
+    // MIDI regions: Take 1's two notes and their two regions.
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 4);
     let r = app.call(
         "command.run",
         json!({"id": "track.rename_take", "params": {"lane": keys_id, "take": t1, "name": "Verse"}, "window": w}),
@@ -9473,9 +9492,13 @@ fn count_like(nodes: &Value, prefix: &str) -> usize {
     })
 }
 
-/// The arrangement bar's Blocks and Light menus: "1 Bar" cuts the Chords
-/// block into one block per bar, "Whole Track" joins them again, Light
-/// goes to "On", and all of it survives Save As and reopen.
+/// The arrangement bar's Light menu goes to "On" and survives Save As and
+/// reopen. The Blocks menu stays hidden: since slice midi-regions the
+/// demo's notes all sit in MIDI regions (twelve on Chords, one a bar), and
+/// the block rule only shows while a song has loose notes. The rule's own
+/// cuts ("1 Bar", "Whole Track") are covered by vizdaw-gpui's
+/// `arrangement_bar_menus` tests, whose fixture has loose notes; no song a
+/// user can open has any.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_arrangement_blocks_and_light_menus() {
@@ -9487,48 +9510,42 @@ fn gpui_arrangement_blocks_and_light_menus() {
         click_role(&mut app, &w, "button", "Zoom Out");
     }
 
-    // 2. At the default Silence of 4 Beats the Chords track is one block.
-    wait_for_role_value(&mut app, &w, "menu", "Blocks", "Silence of 4 Beats");
-    wait_in_tree(&mut app, &w, "one Chords block", |t| {
-        (count_like(t, "Block on Chords") == 1).then_some(())
-    });
+    // 2. Twelve Chords regions and no Blocks menu.
+    let twelve_and_no_rule = |t: &Value| {
+        (count_like(t, CHORDS_REGION) == 12 && find_role(t, "menu", "Blocks").is_none())
+            .then_some(())
+    };
+    wait_in_tree(
+        &mut app,
+        &w,
+        "twelve Chords regions and no Blocks menu",
+        twelve_and_no_rule,
+    );
 
-    // 3. 1 Bar: one Chords block per bar.
-    click_role(&mut app, &w, "menu", "Blocks");
-    click_role(&mut app, &w, "menuitem", "1 Bar");
-    wait_for_role_value(&mut app, &w, "menu", "Blocks", "1 Bar");
-    // The GPUI demo's Chords is twelve bars long.
-    wait_in_tree(&mut app, &w, "twelve Chords blocks", |t| {
-        (count_like(t, "Block on Chords") == 12).then_some(())
-    });
-
-    // 4. Whole Track joins them again.
-    click_role(&mut app, &w, "menu", "Blocks");
-    click_role(&mut app, &w, "menuitem", "Whole Track");
-    wait_in_tree(&mut app, &w, "one Chords block again", |t| {
-        (count_like(t, "Block on Chords") == 1).then_some(())
-    });
-
-    // 5. Light: Automatic, then On.
+    // 3. Light: Automatic, then On.
     wait_for_role_value(&mut app, &w, "menu", "Light", "Automatic");
     click_role(&mut app, &w, "menu", "Light");
     click_role(&mut app, &w, "menuitem", "On");
     wait_for_role_value(&mut app, &w, "menu", "Light", "On");
-    wait_in_tree(&mut app, &w, "the Chords block", |t| {
-        (count_like(t, "Block on Chords") == 1).then_some(())
-    });
+    wait_in_tree(&mut app, &w, "the Chords regions", twelve_and_no_rule);
 
-    // 6. Saved with the project.
+    // 4. Saved with the project.
     let path = home.path().join("bar-menus.vizdaw");
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     app.call("command.run", json!({"id": "file.close", "window": w}));
     let w2 = app.call("app.open", json!({"path": path}))["window"].clone();
     app.wait(&w2, json!({"condition": "documents_at_least", "count": 1}));
     wait_for_role_value(&mut app, &w2, "menu", "Light", "On");
-    wait_for_role_value(&mut app, &w2, "menu", "Blocks", "Whole Track");
-    wait_in_tree(&mut app, &w2, "one reopened Chords block", |t| {
-        (count_like(t, "Block on Chords") == 1).then_some(())
-    });
+    // The zoom is not saved: zoom out again so all twelve bars show.
+    for _ in 0..4 {
+        click_role(&mut app, &w2, "button", "Zoom Out");
+    }
+    wait_in_tree(
+        &mut app,
+        &w2,
+        "the reopened Chords regions",
+        twelve_and_no_rule,
+    );
     app.quit();
 }
 
@@ -9727,7 +9744,7 @@ fn gpui_references_open_back_make_and_flatten() {
     click_role(&mut app, &w, "menuitem", "Flatten");
     wait_for_undo(&mut app, &w, "Flatten Reference");
     wait_in_tree(&mut app, &w, "Chords' block again", |n| {
-        labelled_like(n, "Block on Chords")
+        labelled_like(n, CHORDS_REGION)
     });
     app.quit();
 }
@@ -10358,18 +10375,21 @@ fn gpui_drags_over_the_channel() {
     let s = wait_for_state(&mut app, &w, "selection", |s| s["time_range"].is_object());
     assert_eq!(s["time_range"], json!({"start": 15_360, "end": 76_800}));
 
-    // A block's body: 160 points are 61 440 ticks, one bar.
+    // A MIDI region's body: 160 points are 61 440 ticks, one bar. Bar 1's
+    // Chords region moves onto bar 2 (overlapping regions are allowed), so
+    // no region is left at bar 1 until the undo.
     let before = undo_label(&mut app, &w);
-    let block = wait_for_label_like(&mut app, &w, "Block on Chords, ", "");
-    let x = side(&block, "x");
-    let at = (x + 20.0, centre(&block).1);
+    let bar_1 = format!("{CHORDS_REGION}bar 1");
+    let region = wait_for_node(&mut app, &w, &bar_1);
+    let x = side(&region, "x");
+    let at = (x + 20.0, centre(&region).1);
     drag_by(&mut app, &w, at, (160.0, 0.0));
-    wait_in_tree(&mut app, &w, "the moved block", |n| {
-        node_like(n, "Block on Chords, ", "").filter(|b| (side(b, "x") - x - 160.0).abs() < 1.0)
+    wait_in_tree(&mut app, &w, "the moved region", |n| {
+        find_node(n, &bar_1).is_none().then_some(())
     });
-    undo_one_step(&mut app, &w, "Move Block", &before);
-    wait_in_tree(&mut app, &w, "the block back", |n| {
-        node_like(n, "Block on Chords, ", "").filter(|b| (side(b, "x") - x).abs() < 1.0)
+    undo_one_step(&mut app, &w, "Move Region", &before);
+    wait_in_tree(&mut app, &w, "the region back", |n| {
+        find_node(n, &bar_1).filter(|b| (side(b, "x") - x).abs() < 1.0)
     });
 
     // README 45: a stroke over the clicked note in the Expression pane,
@@ -11182,10 +11202,10 @@ fn gpui_inserts_tempo_and_meter_changes_at_the_playhead() {
 // ---- Slice s88 Task 14a (owner bug B-002): a region goes only on a track
 // of its kind.
 
-/// Real drags through `ui.drag` on the real core: the demo's Chords block
-/// dragged onto an imported tone's audio track, plain and with ⌥, stays
-/// where it was, and the tone's region dragged onto Chords stays too. No
-/// step is added; the status says why each time.
+/// Real drags through `ui.drag` on the real core: the demo's first Chords
+/// MIDI region dragged onto an imported tone's audio track, plain and with
+/// ⌥, stays where it was, and the tone's region dragged onto Chords stays
+/// too. No step is added; the status says why each time.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
@@ -11214,7 +11234,7 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
         layout_pane(l, "arrange", "bottom")["shown"] == false
     });
     let region = wait_for_label_like(&mut app, &w, "Region tone on ", "");
-    let block = wait_for_label_like(&mut app, &w, "Block on Chords, ", "");
+    let block = wait_for_label_like(&mut app, &w, CHORDS_REGION, "");
     let before = undo_label(&mut app, &w);
     let in_place = |app: &mut App, prefix: &str, was: &Value| {
         let x = side(was, "x");
@@ -11225,7 +11245,7 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
         });
     };
     // Straight down or up, at the middle of where the two overlap in time:
-    // the Chords block runs past a small window's right edge (1152 points
+    // a Chords box may run past a small window's right edge (1152 points
     // under a 1280x800 screen), so its own middle may be off screen.
     let drag = |app: &mut App, from: &Value, onto: &Value, modifiers: Value| {
         let left = side(from, "x").max(side(onto, "x"));
@@ -11250,7 +11270,7 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
     wait_for_editor(&mut app, &w, "the MIDI refusal", |e| {
         e["status"] == MIDI_ON_AUDIO
     });
-    in_place(&mut app, "Block on Chords, ", &block);
+    in_place(&mut app, CHORDS_REGION, &block);
 
     drag(&mut app, &region, &block, json!([]));
     wait_for_editor(&mut app, &w, "the audio refusal", |e| {
@@ -11262,7 +11282,7 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
     wait_for_editor(&mut app, &w, "the copy's refusal", |e| {
         e["status"] == MIDI_ON_AUDIO
     });
-    in_place(&mut app, "Block on Chords, ", &block);
+    in_place(&mut app, CHORDS_REGION, &block);
     assert_eq!(undo_label(&mut app, &w), before);
     app.quit();
 }
@@ -11620,7 +11640,8 @@ fn gpui_starts_without_pipewire() {
     );
     wait_for_undo(&mut app, &w, "Insert Events");
     run_in(&mut app, &w, "file.save", json!({}));
-    assert_eq!(event_count(&path), before + 1, "the new note is saved");
+    // MIDI regions: the note lands on an empty track, so a new region holds it.
+    assert_eq!(event_count(&path), before + 2, "the new note is saved");
 
     let e = app.call_err(
         "command.run",
