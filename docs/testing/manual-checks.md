@@ -237,3 +237,22 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W46 | Co-Producer and curves (Windows), with Co-Producer on: ask it to change a curve shape (the approval is shown, say yes, then no), to insert a curved tempo change, to show and hide the tempo lane, and to open a track's lanes | Co-Producer changes a curve shape only after the approval sheet (a no leaves it); it inserts a curved tempo change as a named undo step; the tempo lane and a track's lanes show and hide with no approval | open |
 | W47 | As M66–M74 (Windows; Ctrl for ⌘ where it differs) | As written there | open |
 | W48 | As M75–M80 (Windows; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own menu at the item; Print or Save as PDF opens the browser's print dialog and saves a PDF) | As written there | open |
+
+## Built-in effects (any system)
+
+The nine built-in effects (plug-in suite slice). Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| P1 | Channel EQ: Flat, then each preset on a mixed loop | Each one sounds like its name, with no clicks when switching | open |
+| P2 | Reverb: each model and preset on a dry piano, on a bus at Mix 100 | Room, Hall and Plate are distinct and smooth. No metallic ring at Decay 4 s | open |
+| P3 | Delay: Dotted Eighth at 100 bpm, then change the tempo | The echoes stay in time. The change glides, with no click | open |
+| P4 | Utility: Mono, Swap L/R and Flip Polarity on a stereo loop | Each one does what it says. The defaults sound identical to off | open |
+| P5 | Limiter: Master −1 dBTP on a loud mix, then bounce | It holds −1 dBTP with no pumping. The bounce matches playback | open |
+| P6 | Compressor: Gentle Bus on a mix; Sidechain Pump on a pad keyed from the kick | It glues gently. The pad ducks on each kick | open |
+| P7 | Modulation: each preset on a clean guitar or electric piano | Chorus, flanger and phaser are distinct, with no zipper noise when sweeping Rate | open |
+| P8 | Gate: Drum Gate on a tom with bleed; Keyed Trance Gate from a hi-hat | No chatter. The pad opens on each hat | open |
+| P9 | Saturator: each curve at drive 18 on a bass, then Oversampling Off against 4× | Warm to crunchy. 4× is cleaner on the top end | open |
+| P10 | Automate a filter or frequency parameter, and watch the lane | The lane label shows Hz. The sweep sounds smooth | open |
+| P11 | Windows: a new song's new channel | It has Channel EQ in its EQ slot | open |
+| P12 | Windows: open a song made on macOS with Multi-Q, save, and reopen on macOS | On Windows the EQ passes audio. Back on macOS, Multi-Q has its settings | open |
