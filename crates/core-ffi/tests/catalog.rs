@@ -161,7 +161,13 @@ fn a_format_switched_off_is_neither_scanned_nor_offered_but_songs_keep_it() {
     assert_eq!(status(&c, "vizdaw.test.gain"), PluginStatusRow::Ok);
 
     set_plugin_formats_off(vec![PluginFormatTag::Clap]);
-    assert!(c.browser(PluginKindTag::Effect).unwrap().is_empty());
+    // Only the built-ins, which are never off.
+    assert!(
+        c.browser(PluginKindTag::Effect)
+            .unwrap()
+            .iter()
+            .all(|r| r.plugin.format == PluginFormatTag::Builtin)
+    );
     assert!(c.browser(PluginKindTag::Instrument).unwrap().is_empty());
     assert!(c.rows().unwrap().iter().all(|r| r.format_off));
     let known = c.rows().unwrap();
@@ -722,4 +728,37 @@ fn vst3_folders_are_not_searched_unless_asked() {
             .iter()
             .all(|r| r.plugin.format == PluginFormatTag::Clap)
     );
+}
+
+/// Plugin-suite Task 5: the effect browser lists the built-ins first,
+/// path `builtin:<id>`; switching "Builtin" off changes nothing.
+#[test]
+fn the_effect_browser_starts_with_the_builtins_which_are_never_off() {
+    use vizdaw_ffi::catalog::set_plugin_formats_off;
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            set_plugin_formats_off(vec![]);
+        }
+    }
+    let _g = serial();
+    let _on = On;
+    let (_d, c) = scanned();
+    let fx = c.browser(PluginKindTag::Effect).unwrap();
+    let n = fx
+        .iter()
+        .take_while(|r| r.plugin.format == PluginFormatTag::Builtin)
+        .count();
+    assert!(n > 0, "{fx:?}");
+    assert!(
+        fx[n..]
+            .iter()
+            .all(|r| r.plugin.format != PluginFormatTag::Builtin)
+    );
+    let comp = fx.iter().find(|r| r.plugin.id == "compressor").unwrap();
+    assert_eq!(comp.path, "builtin:compressor");
+    assert_eq!(comp.status, PluginStatusRow::Ok);
+    assert!(!comp.format_off);
+    set_plugin_formats_off(vec![PluginFormatTag::Builtin]);
+    assert_eq!(c.browser(PluginKindTag::Effect).unwrap(), fx);
 }

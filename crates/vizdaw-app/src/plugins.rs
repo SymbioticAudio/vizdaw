@@ -107,6 +107,15 @@ pub const FORMATS: [PluginFormatTag; 3] = [
     PluginFormatTag::Vst3,
 ];
 
+/// The folders a plug-in picker lists, in order: VizDAW's built-in
+/// effects first, then [`FORMATS`].
+pub const PICKER_FORMATS: [PluginFormatTag; 4] = [
+    PluginFormatTag::Builtin,
+    PluginFormatTag::Au,
+    PluginFormatTag::Clap,
+    PluginFormatTag::Vst3,
+];
+
 /// The formats this platform has: AU only on macOS.
 pub fn platform_formats() -> &'static [PluginFormatTag] {
     if cfg!(target_os = "macos") {

@@ -47,6 +47,10 @@ fn param(id: u64, name: &str) -> ParamRow {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
+        text: String::new(),
     }
 }
 
@@ -727,4 +731,41 @@ fn the_content_is_the_editor_or_the_parameter_list_under_the_header() {
     f.set_params(10, (0..20).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
     assert_eq!(w.content_size(), (400., 420. + HEADER_HEIGHT));
+}
+
+/// Plugin-suite Task 5: a log parameter's slider is geometric (10–2000 at
+/// 141.42 sits mid-track) and its inverse lands back on it.
+#[test]
+fn slider_position_of_a_log_param_is_geometric() {
+    use vizdaw_ffi::snapshot::ParamTaperTag;
+    let mut p = ranged(1, "Freq", 10., 2000., 141.42);
+    p.taper = ParamTaperTag::Log;
+    // The geometric mean exactly; the plan's 141.42 is it to 5 figures.
+    assert!((PluginWindowModel::normalised(20_000f64.sqrt(), &p) - 0.5).abs() < 1e-9);
+    assert!((PluginWindowModel::normalised(141.42, &p) - 0.5).abs() < 1e-5);
+    assert!((PluginWindowModel::plain_at(0.5, &p) - 20_000f64.sqrt()).abs() < 1e-9);
+    assert_eq!(PluginWindowModel::normalised(5., &p), 0.0);
+    assert_eq!(PluginWindowModel::normalised(9e9, &p), 1.0);
+    // Linear is as before.
+    let lin = ranged(2, "Lin", 10., 2000., 1005.);
+    assert_eq!(PluginWindowModel::normalised(1005., &lin), 0.5);
+    assert_eq!(PluginWindowModel::plain_at(0.5, &lin), 1005.);
+}
+
+#[test]
+fn value_text_shows_units_and_choice_names() {
+    use vizdaw_ffi::snapshot::ParamUnitTag;
+    let mut hz = ranged(1, "Freq", 20., 20_000., 1000.);
+    hz.unit = ParamUnitTag::Hz;
+    assert_eq!(PluginWindowModel::value_text(&hz), "1.00 kHz");
+    let mut db = ranged(2, "Gain", -60., 24., -6.);
+    db.unit = ParamUnitTag::Db;
+    assert_eq!(PluginWindowModel::value_text(&db), "-6.0 dB");
+    let mut mode = ranged(3, "Mode", 0., 2., 1.);
+    mode.stepped = true;
+    mode.choices = vec!["A".into(), "B".into(), "C".into()];
+    assert_eq!(PluginWindowModel::value_text(&mode), "B");
+    // Other plug-ins: as before.
+    let plain = ranged(4, "Plain", 0., 1., 0.5);
+    assert_eq!(PluginWindowModel::value_text(&plain), "0.50");
 }

@@ -117,8 +117,12 @@ fn statuses_browser_and_clearing_the_blocklist() {
         Some(PluginStatus::Blocklisted("crashed (signal 11)".into()))
     );
     c.set_enabled(PluginFormat::Clap, "a.fx", false);
+    // The scanned ones (the browser lists the built-ins first).
     let names = |rows: Vec<core_host::catalog::CatalogRow>| -> Vec<String> {
-        rows.into_iter().map(|r| r.plugin.id).collect()
+        rows.into_iter()
+            .filter(|r| r.plugin.format != PluginFormat::Builtin)
+            .map(|r| r.plugin.id)
+            .collect()
     };
     assert_eq!(names(c.rows()), ["a.fx", "a.synth", "b.crash"]);
     assert_eq!(names(c.browser(PluginKind::Effect)), Vec::<String>::new());
@@ -329,7 +333,12 @@ fn a_format_that_is_off_is_hidden_and_not_scanned_but_still_loads() {
     c.set_formats_off([PluginFormat::Clap]);
     assert!(!c.scans(&a));
     assert!(c.scans(&vst3));
-    assert!(c.browser(PluginKind::Effect).is_empty());
+    // Only the built-ins, which are never off.
+    assert!(
+        c.browser(PluginKind::Effect)
+            .iter()
+            .all(|r| r.plugin.format == PluginFormat::Builtin)
+    );
     assert!(c.browser(PluginKind::Instrument).is_empty());
     let rows = c.rows();
     assert!(rows.iter().all(|r| r.format_off && r.enabled), "{rows:?}");
@@ -350,7 +359,11 @@ fn a_format_that_is_off_is_hidden_and_not_scanned_but_still_loads() {
     // On again: they are scanned, and what is known shows.
     c.record(&vst3, vec![]);
     c.set_formats_off([]);
-    assert_eq!(c.browser(PluginKind::Effect).len(), 1);
+    let scanned = |r: &&core_host::catalog::CatalogRow| r.plugin.format != PluginFormat::Builtin;
+    assert_eq!(
+        c.browser(PluginKind::Effect).iter().filter(scanned).count(),
+        1
+    );
     assert_eq!(c.mark_found(&found), [touched, new, vst3]);
 
     // The host is told nothing of it: the plug-in loads.
@@ -442,6 +455,7 @@ fn bundled_plugins_stay_when_their_format_is_off() {
     let mut ids: Vec<String> = c
         .browser(PluginKind::Effect)
         .into_iter()
+        .filter(|r| r.plugin.format != PluginFormat::Builtin)
         .map(|r| r.plugin.id)
         .collect();
     ids.sort();
@@ -491,4 +505,63 @@ fn catalog_json_of_a_clap_entry_is_unchanged() {
         "{json}"
     );
     assert_eq!(serde_json::from_str::<ParamInfo>(&json).unwrap(), row);
+}
+
+/// Plugin-suite Task 5: an empty catalogue's effect browser starts with
+/// every registered built-in, path `builtin:<id>`, status OK, never
+/// scanned; the instrument browser has none.
+#[test]
+fn browser_lists_builtins_first_and_never_scans_them() {
+    let mut c = Catalog::new();
+    assert!(c.rows().is_empty(), "built-ins are not catalogue entries");
+    let ids: Vec<&str> = core_dsp::registry().iter().map(|d| d.id).collect();
+    assert!(
+        ids.contains(&"compressor") && ids.contains(&"test-gain"),
+        "{ids:?}"
+    );
+    let fx = c.browser(PluginKind::Effect);
+    let got: Vec<&str> = fx.iter().map(|r| r.plugin.id.as_str()).collect();
+    assert_eq!(got, ids);
+    for r in &fx {
+        assert_eq!(r.plugin.format, PluginFormat::Builtin);
+        assert_eq!(r.plugin.vendor, "VizDAW");
+        assert_eq!(
+            r.source.path,
+            PathBuf::from(format!("builtin:{}", r.plugin.id))
+        );
+        assert_eq!(r.status, PluginStatus::Ok);
+        assert_eq!(r.kind, Some(PluginKind::Effect));
+        assert!(r.enabled && !r.format_off);
+    }
+    assert!(c.browser(PluginKind::Instrument).is_empty());
+    // A scanned effect follows them.
+    let a = source("/p/A.clap", 10);
+    c.record(
+        &a,
+        vec![entry(&a, "a.fx", PluginKind::Effect, ScanStatus::Ok)],
+    );
+    let fx = c.browser(PluginKind::Effect);
+    assert_eq!(fx.len(), ids.len() + 1);
+    assert_eq!(fx.last().map(|r| r.plugin.id.as_str()), Some("a.fx"));
+    assert!(
+        fx[..ids.len()]
+            .iter()
+            .all(|r| r.plugin.format == PluginFormat::Builtin)
+    );
+    // Never handed to the scanner.
+    assert!(c.mark_found(&[a]).is_empty());
+}
+
+#[test]
+fn formats_off_never_hides_builtins() {
+    let mut c = Catalog::new();
+    let all = c.browser(PluginKind::Effect);
+    c.set_formats_off([
+        PluginFormat::Clap,
+        PluginFormat::Vst3,
+        PluginFormat::Au,
+        PluginFormat::Builtin,
+    ]);
+    assert_eq!(c.browser(PluginKind::Effect), all);
+    assert!(!all.is_empty());
 }

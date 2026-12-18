@@ -266,13 +266,11 @@ impl PluginWindowModel {
         !p.read_only
     }
 
-    /// "0.50", or a whole number for a stepped parameter.
+    /// The value as text (spec §10): "0.50", or a whole number for a
+    /// stepped parameter; a built-in's in its unit ("1.00 kHz") or by its
+    /// choice name.
     pub fn value_text(p: &ParamRow) -> String {
-        if p.stepped {
-            format!("{}", p.value.round() as i64)
-        } else {
-            format!("{:.2}", p.value)
-        }
+        p.text_of(p.value)
     }
 
     /// The slider's accessibility value: the value text, and ", read-only"
@@ -292,8 +290,23 @@ impl PluginWindowModel {
         if p.max.partial_cmp(&p.min) != Some(std::cmp::Ordering::Greater) || v.is_nan() {
             return 0.0;
         }
-        let n = (v - p.min) / (p.max - p.min);
-        if n.is_nan() { 0.0 } else { n.clamp(0.0, 1.0) }
+        p.scale().normalised(v)
+    }
+
+    /// The plain value at slider share `n` (0–1): the inverse of
+    /// [`Self::normalised`], by the parameter's taper (the range's least
+    /// for an empty range).
+    pub fn plain_at(n: f64, p: &ParamRow) -> f64 {
+        if p.max.partial_cmp(&p.min) != Some(std::cmp::Ordering::Greater) {
+            return p.min;
+        }
+        let s = p.scale();
+        // A slider is continuous; stepping is the plug-in's to apply.
+        core_model::automation::ParamScale {
+            stepped: false,
+            ..s
+        }
+        .plain(n)
     }
 
     /// `v` as the slider shows it: inside the range, never NaN.

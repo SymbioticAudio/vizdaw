@@ -55,6 +55,10 @@ fn param(id: u64, name: &str) -> ParamRow {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
+        text: String::new(),
     }
 }
 

@@ -293,7 +293,8 @@ impl PluginWindowView {
 }
 
 /// The plain value of parameter `id` at `x` on `track`: its share of the
-/// track mapped onto the range (the range's least for an empty one).
+/// track mapped onto the range by its taper (the range's least for an
+/// empty one).
 fn value_at(m: &PluginWindowModel, id: u64, track: Bounds<Pixels>, x: Pixels) -> Option<f64> {
     let p = m.params().iter().find(|p| p.id == id)?;
     let width = f64::from(f32::from(track.size.width));
@@ -303,10 +304,8 @@ fn value_at(m: &PluginWindowModel, id: u64, track: Bounds<Pixels>, x: Pixels) ->
     } else {
         0.
     };
-    if p.max.partial_cmp(&p.min) != Some(std::cmp::Ordering::Greater) {
-        return Some(p.min);
-    }
-    Some(p.min + share * (p.max - p.min))
+    // By the parameter's taper (spec §10): a log slider is geometric.
+    Some(PluginWindowModel::plain_at(share, p))
 }
 
 /// What the header shows.

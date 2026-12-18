@@ -698,6 +698,10 @@ fn plugin_results_json() {
                 automatable: true,
                 hidden: false,
                 read_only: false,
+                taper: Default::default(),
+                unit: Default::default(),
+                choices: Vec::new(),
+                text: String::new(),
             }],
         },
     });
@@ -1056,6 +1060,10 @@ mod task4 {
             automatable: true,
             hidden,
             read_only: false,
+            taper: Default::default(),
+            unit: Default::default(),
+            choices: Vec::new(),
+            text: String::new(),
         }
     }
 

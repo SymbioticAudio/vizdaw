@@ -29,18 +29,9 @@ fn running_params(session: u64, slot: PluginInstanceId) -> Result<Option<Vec<Par
         Some(
             infos
                 .into_iter()
-                .map(|i| ParamRow {
-                    id: i.id.0,
-                    value: inst.param_value(i.id).unwrap_or(i.default),
-                    name: i.name,
-                    module: i.module,
-                    min: i.min,
-                    max: i.max,
-                    default: i.default,
-                    stepped: i.stepped,
-                    automatable: i.automatable,
-                    hidden: i.hidden,
-                    read_only: i.read_only,
+                .map(|i| {
+                    let value = inst.param_value(i.id).unwrap_or(i.default);
+                    ParamRow::from_info(i, value)
                 })
                 .collect(),
         )

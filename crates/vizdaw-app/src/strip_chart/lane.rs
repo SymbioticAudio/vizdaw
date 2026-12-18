@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use core_model::automation::{
-    fader_db, from_u32, pan_of, param_plain, switch_on, to_u32, unit, velocity_scale_percent,
+    fader_db, from_u32, pan_of, switch_on, to_u32, unit, velocity_scale_percent,
 };
 use core_model::mixer::GAIN_FLOOR_DB;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -14,7 +14,7 @@ use vizdaw_ffi::events::{
     AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow, TempoPointRow,
 };
 use vizdaw_ffi::modify::{ConditionRow, ConditionTest, RuleRow, ValueTargetRow};
-use vizdaw_ffi::snapshot::ParamRow;
+use vizdaw_ffi::snapshot::{ParamRow, ParamUnitTag};
 use vizdaw_ffi::strip::{LineTargetRow, SeriesRow};
 
 use crate::arrangement::PPQ;
@@ -120,7 +120,16 @@ pub fn automation_text(t: &AutomationTargetRow, v: f64, param: Option<&ParamRow>
         T::StripMute { .. } | T::StripSolo { .. } => if switch_on(v) { "On" } else { "Off" }.into(),
         T::PluginParam { .. } => match param {
             // `plain_text` never traps, whatever the range (non-finite, huge).
-            Some(p) => plain_text(param_plain(v, p.min, p.max, p.stepped)),
+            Some(p) => {
+                let plain = p.scale().plain(v);
+                // A built-in shows units and choice names; any other
+                // plug-in keeps the lane's plain number.
+                if p.unit == ParamUnitTag::None && p.choices.is_empty() {
+                    plain_text(plain)
+                } else {
+                    p.text_of(plain)
+                }
+            }
             None => percent(v),
         },
         T::VelocityScale { .. } => format!("{:.0}%", velocity_scale_percent(v)),

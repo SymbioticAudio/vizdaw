@@ -1324,6 +1324,7 @@ version = "27.2.0"
 dependencies = [
  "blake3",
  "core-control",
+ "core-dsp",
  "core-editor",
  "core-engine",
  "core-ffi",

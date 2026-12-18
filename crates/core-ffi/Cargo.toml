@@ -60,6 +60,8 @@ proptest = "1"
 core-ffi = { path = ".", features = ["test-hooks"] }
 tempfile = "3"
 test-plugins = { path = "../test-plugins" }
+# The `test-gain` built-in unit (plugin-suite Task 5).
+core-dsp = { path = "../core-dsp", features = ["test-units"] }
 
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 # `tests/synth_sinks.rs`: the tiny test font.
