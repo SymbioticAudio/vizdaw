@@ -6980,7 +6980,8 @@ impl CoreCalls for FakeCore {
     }
     fn set_default_eq(&self, choice: Option<vizdaw_ffi::bundled::DefaultEqRow>) {
         let what = match choice {
-            None => "multi-q".to_owned(),
+            // Plugin-suite Task 9: no choice is Channel EQ.
+            None => "channel-eq".to_owned(),
             Some(r) => {
                 use vizdaw_ffi::snapshot::PluginFormatTag::{Au, Builtin, Clap, Vst3};
                 let f = match r.format {

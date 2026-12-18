@@ -26,6 +26,10 @@ fn serial() -> MutexGuard<'static, ()> {
     set_fake_synth(None);
     vizdaw_ffi::audio::reset_audio_settings();
     reset_host();
+    // Plugin-suite Task 9: new channels would get a live Channel EQ, whose
+    // state capture shows in the strip comparisons here; these
+    // tests are about other edits, as before (no EQ).
+    vizdaw_ffi::set_new_channel_eq(false);
     g
 }
 

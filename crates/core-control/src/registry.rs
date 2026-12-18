@@ -372,7 +372,7 @@ const PLUGINS_DEFAULT_EQ_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "plugin",
     kind: ParamKind::Text,
     required: true,
-    help: "multi-q, builtin:<id> of a built-in effect such as builtin:channel-eq, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see the Plugin Manager).",
+    help: "builtin:channel-eq (the default), multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see the Plugin Manager).",
 }];
 
 /// `settings.co_producer`'s parameter (plan 8a Ruling 10).

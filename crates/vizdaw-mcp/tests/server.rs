@@ -4638,3 +4638,20 @@ fn list_plugins_tool_text_names_builtins() {
         ]
     );
 }
+
+/// Plugin-suite Task 9: the drums recipe puts the built-in Channel EQ on
+/// the bus, not Multi-Q.
+#[test]
+fn mix_drums_names_the_channel_eq() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "mix_drums"})));
+    assert!(
+        t.contains(
+            "- Put an EQ (builtin:channel-eq) and a compressor from list_plugins on the bus;"
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("(multi-q)"), "{t}");
+}

@@ -67,7 +67,10 @@ fn defaults_on_and_pushes() {
         pushed(&core, "set_new_channel_eq"),
         ["set_new_channel_eq(true)"]
     );
-    assert_eq!(pushed(&core, "set_default_eq"), ["set_default_eq(multi-q)"]);
+    assert_eq!(
+        pushed(&core, "set_default_eq"),
+        ["set_default_eq(channel-eq)"]
+    );
 }
 
 #[test]
@@ -327,18 +330,18 @@ fn no_bundled_eq_disables() {
 }
 
 #[test]
-fn choice_defaults_to_multiq_and_persists() {
+fn choice_defaults_to_channel_eq_and_persists() {
     let mut prefs = Prefs::in_memory();
     let core = FakeCore::new();
     let mut p = model(&mut prefs, &core);
     assert_eq!(p.default_eq(), None);
-    assert_eq!(p.default_eq_name(), "Multi-Q");
+    assert_eq!(p.default_eq_name(), "Channel EQ");
     p.set_default_eq(Some(gain()), &mut prefs, &core).unwrap();
     assert_eq!(p.default_eq(), Some(&gain()));
     assert_eq!(
         pushed(&core, "set_default_eq"),
         [
-            "set_default_eq(multi-q)",
+            "set_default_eq(channel-eq)",
             "set_default_eq(clap:vizdaw.test.gain)"
         ]
     );
@@ -359,7 +362,7 @@ fn choice_defaults_to_multiq_and_persists() {
 }
 
 #[test]
-fn damaged_choice_is_multiq_and_removed() {
+fn damaged_choice_is_channel_eq_and_removed() {
     let damaged = [
         json!("clap:vizdaw.test.gain"),
         json!({"format": "vst", "id": "vizdaw.test.gain", "name": "Test Gain"}),
@@ -373,7 +376,11 @@ fn damaged_choice_is_multiq_and_removed() {
         let core = FakeCore::new();
         let p = model(&mut prefs, &core);
         assert_eq!(p.default_eq(), None, "{v}");
-        assert_eq!(pushed(&core, "set_default_eq"), ["set_default_eq(multi-q)"]);
+        assert_eq!(
+            pushed(&core, "set_default_eq"),
+            ["set_default_eq(channel-eq)"]
+        );
+        assert_eq!(p.default_eq_name(), "Channel EQ");
         assert_eq!(prefs.raw(EQ_KEY), None, "{v}");
     }
 }
@@ -402,7 +409,7 @@ fn missing_choice_shown_and_said() {
         .set_default_eq(Some(gain()), &mut prefs, &core)
         .unwrap();
     core.set_eq_note(Some(
-        "Test Gain is not available, so new channels get Multi-Q.",
+        "Test Gain is not available, so new channels get Channel EQ.",
     ));
     let mut p = model(&mut prefs, &core);
     p.refresh(&core);
@@ -410,7 +417,7 @@ fn missing_choice_shown_and_said() {
     assert!(!p.default_eq_available());
     assert_eq!(
         p.note(),
-        Some("Test Gain is not available, so new channels get Multi-Q.")
+        Some("Test Gain is not available, so new channels get Channel EQ.")
     );
     core.set_eq_choices(vec![gain()]);
     core.set_eq_note(None);
@@ -443,13 +450,21 @@ fn default_eq_sets_and_answers() {
         Some("default EQ Multi-Q")
     );
     assert_eq!(
+        set("builtin:channel-eq").unwrap().as_deref(),
+        Some("default EQ Channel EQ")
+    );
+    assert_eq!(
         pushed(&core, "set_default_eq"),
         [
-            "set_default_eq(multi-q)",
+            "set_default_eq(channel-eq)",
             "set_default_eq(clap:vizdaw.test.gain)",
-            "set_default_eq(multi-q)"
+            "set_default_eq(clap:com.dusk-audio.multi-q)",
+            "set_default_eq(channel-eq)"
         ]
     );
+    // Multi-Q is stored as an ordinary choice; Channel EQ as none.
+    assert_eq!(p.default_eq(), None);
+    assert_eq!(prefs.raw(EQ_KEY), None);
 }
 
 #[test]
@@ -459,7 +474,16 @@ fn default_eq_refuses_bad_input() {
     core.set_eq_choices(vec![gain()]);
     let mut p = model(&mut prefs, &core);
     p.set_default_eq(Some(gain()), &mut prefs, &core).unwrap();
-    for bad in ["clap:", "vst:x", "gain", "clap:a\u{0}b", "au:", ""] {
+    for bad in [
+        "clap:",
+        "vst:x",
+        "gain",
+        "clap:a\u{0}b",
+        "au:",
+        "",
+        "builtin:reverb",
+        "builtin:",
+    ] {
         let e = run(
             "plugins.default_eq",
             &text("plugin", bad),
@@ -471,7 +495,7 @@ fn default_eq_refuses_bad_input() {
         assert_eq!(e.code, ErrorCode::InvalidParams, "{bad:?}");
         assert_eq!(
             e.message,
-            "plugins.default_eq: `plugin` is multi-q, clap:<id> or au:<type/subtype/manufacturer>"
+            "plugins.default_eq: `plugin` is builtin:channel-eq, multi-q, clap:<id> or au:<type/subtype/manufacturer>"
         );
         assert_eq!(p.default_eq(), Some(&gain()));
     }
@@ -517,7 +541,7 @@ fn row(
 }
 
 #[test]
-fn eq_choices_are_usable_effects_minus_the_multiq_clap() {
+fn eq_choices_are_usable_effects_multiq_first() {
     use PluginFormatTag::{Au, Clap};
     use PluginKindTag::{Effect, Instrument};
     use PluginStatusRow::{Disabled, Missing, NotValidated, Ok};
@@ -567,6 +591,11 @@ fn eq_choices_are_usable_effects_minus_the_multiq_clap() {
     assert_eq!(
         choices,
         vec![
+            DefaultEqRow {
+                format: Clap,
+                id: MULTIQ_CLAP_ID.into(),
+                name: "Multi-Q".into()
+            },
             gain(),
             DefaultEqRow {
                 format: Au,
@@ -575,4 +604,41 @@ fn eq_choices_are_usable_effects_minus_the_multiq_clap() {
             }
         ]
     );
+}
+
+/// Plugin-suite Task 9: the EQ menu is Channel EQ (no choice), then
+/// Multi-Q where usable, then the installed effects; the built-ins in the
+/// catalogue rows are not listed again.
+#[test]
+fn eq_menu_lists_channel_eq_first_then_multiq_then_installed() {
+    use PluginFormatTag::{Builtin, Clap};
+    use PluginKindTag::Effect;
+    use PluginStatusRow::Ok;
+    let rows = [
+        row("channel-eq", "Channel EQ", Builtin, Some(Effect), Ok, true),
+        row("reverb", "Reverb", Builtin, Some(Effect), Ok, true),
+        row(
+            "vizdaw.test.gain",
+            "Test Gain",
+            Clap,
+            Some(Effect),
+            Ok,
+            true,
+        ),
+        row(MULTIQ_CLAP_ID, "Multi-Q", Clap, Some(Effect), Ok, true),
+    ];
+    let mut prefs = Prefs::in_memory();
+    let core = FakeCore::new();
+    let p = model(&mut prefs, &core);
+    assert_eq!(p.default_eq_name(), "Channel EQ");
+    let names: Vec<String> = std::iter::once(p.default_eq_name().to_owned())
+        .chain(eq_choices_from(&rows).iter().map(|r| r.plugin.name.clone()))
+        .collect();
+    assert_eq!(names, ["Channel EQ", "Multi-Q", "Test Gain"]);
+    // Without a usable Multi-Q: Channel EQ, then the installed.
+    let without: Vec<String> = eq_choices_from(&rows[..3])
+        .iter()
+        .map(|r| r.plugin.name.clone())
+        .collect();
+    assert_eq!(without, ["Test Gain"]);
 }

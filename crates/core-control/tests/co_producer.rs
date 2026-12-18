@@ -4969,10 +4969,18 @@ fn plugin_ref_accepts_builtin_references() {
         ("mixer.add_insert", "plugin"),
         ("mixer.set_eq", "plugin"),
         ("mixer.replace_insert", "plugin"),
-        ("plugins.default_eq", "plugin"),
     ] {
         let c = registry::find(id).unwrap();
         let p = c.params.iter().find(|p| p.name == param).unwrap();
         assert!(p.help.contains("builtin:<id>"), "{id}: {}", p.help);
     }
+    // Plugin-suite Task 9: the default EQ names Channel EQ's reference.
+    let c = registry::find("plugins.default_eq").unwrap();
+    assert!(
+        c.params[0]
+            .help
+            .starts_with("builtin:channel-eq (the default), multi-q, "),
+        "{}",
+        c.params[0].help
+    );
 }

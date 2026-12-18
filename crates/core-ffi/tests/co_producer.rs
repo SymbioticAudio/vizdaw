@@ -33,6 +33,10 @@ fn serial() -> MutexGuard<'static, ()> {
     force_offline();
     reset_host();
     set_free_bytes(None);
+    // Plugin-suite Task 9: new channels would get a live Channel EQ, whose
+    // state capture shows in the whole-document comparisons here; these
+    // tests are about the songs' own edits, as before (no EQ).
+    vizdaw_ffi::set_new_channel_eq(false);
     g
 }
 

@@ -4,7 +4,8 @@
 //! so they live in the preferences (`newChannelEq` and
 //! `newChannelEqPlugin`), are pushed to the core at launch, and on every
 //! change go to the core first and are saved after. Decoding is tolerant:
-//! a damaged choice is Multi-Q and its key is removed. A stored VST3
+//! a damaged choice is Channel EQ (plugin-suite Task 9) and its key is
+//! removed. A stored VST3
 //! choice is kept (Swift dropped it).
 
 use std::path::Path;
@@ -26,7 +27,7 @@ use crate::session::CoreCalls;
 /// The preferences key of the switch (Swift "VizDAW.newChannelEq").
 pub const NEW_CHANNEL_EQ_KEY: &str = "newChannelEq";
 /// The preferences key of the chosen EQ: `{"format","id","name"}`; absent
-/// is Multi-Q.
+/// is the built-in Channel EQ (plugin-suite Task 9).
 pub const EQ_KEY: &str = "newChannelEqPlugin";
 /// The preferences key of the plug-in pickers' closed folders: the
 /// formats' names (`["au"]`); absent, every folder is open.
@@ -34,8 +35,12 @@ pub const CLOSED_FOLDERS_KEY: &str = "closedPluginFolders";
 /// The preferences key of the formats switched off, as names
 /// (`["vst3"]`); absent, every format is on.
 pub const FORMATS_OFF_KEY: &str = "pluginFormatsOff";
-/// Multi-Q's own CLAP ID, never offered as a second item.
+/// Multi-Q's own CLAP ID: an ordinary choice, listed first where usable.
 pub const MULTIQ_CLAP_ID: &str = "com.dusk-audio.multi-q";
+/// The EQ new channels get with no choice (plugin-suite Task 9).
+pub const CHANNEL_EQ_NAME: &str = "Channel EQ";
+/// `plugins.default_eq`'s reference of the built-in Channel EQ.
+pub const CHANNEL_EQ_REF: &str = "builtin:channel-eq";
 /// The line shown, and the install's answer, when the build has no EQ.
 pub const NO_BUNDLED_EQ: &str = "This build of VizDAW has no bundled EQ.";
 /// The core's sentence for a build without the AU.
@@ -152,22 +157,33 @@ fn with_format(
 }
 
 /// The picker's items from the catalog's rows: usable (ok or not yet
-/// validated), enabled effects with an ID, of a format that is on, Multi-Q's CLAP left out.
+/// validated), enabled effects with an ID, of a format that is on, Multi-Q
+/// first when usable (plugin-suite Task 9: an ordinary choice). The
+/// built-ins are left out: Channel EQ is the picker's own first item.
 pub fn eq_choices_from(rows: &[CatalogRowFfi]) -> Vec<CatalogRowFfi> {
-    rows.iter()
+    let mut out: Vec<CatalogRowFfi> = rows
+        .iter()
         .filter(|r| {
             r.kind == Some(PluginKindTag::Effect)
                 && r.enabled
                 && !r.format_off
                 && !r.plugin.id.is_empty()
+                && r.plugin.format != PluginFormatTag::Builtin
                 && matches!(
                     r.status,
                     PluginStatusRow::Ok | PluginStatusRow::NotValidated
                 )
-                && !(r.plugin.format == PluginFormatTag::Clap && r.plugin.id == MULTIQ_CLAP_ID)
         })
         .cloned()
-        .collect()
+        .collect();
+    // Multi-Q first; the rest keep their order.
+    out.sort_by_key(|r| !is_multiq(&r.plugin));
+    out
+}
+
+/// Whether `plugin` is Multi-Q's CLAP.
+pub fn is_multiq(plugin: &PluginRefRow) -> bool {
+    plugin.format == PluginFormatTag::Clap && plugin.id == MULTIQ_CLAP_ID
 }
 
 /// The choice `plugin` is.
@@ -180,8 +196,8 @@ pub fn eq_of(plugin: &PluginRefRow) -> DefaultEqRow {
 }
 
 impl Default for PluginPrefs {
-    /// Before the preferences are read: the switch on, Multi-Q, nothing
-    /// pushed.
+    /// Before the preferences are read: the switch on, Channel EQ,
+    /// nothing pushed.
     fn default() -> Self {
         PluginPrefs {
             new_channel_eq: true,
@@ -201,7 +217,7 @@ impl Default for PluginPrefs {
 
 impl PluginPrefs {
     /// The settings in `prefs`, pushed to the core now (call it before any
-    /// document opens). A damaged choice is Multi-Q and is removed from
+    /// document opens). A damaged choice is Channel EQ and is removed from
     /// `prefs`; a failed removal leaves it for the next launch.
     pub fn load(prefs: &mut Prefs, core: &dyn CoreCalls) -> PluginPrefs {
         let new_channel_eq = prefs
@@ -303,7 +319,9 @@ impl PluginPrefs {
 
     /// The name the caption gives the EQ new channels get.
     pub fn default_eq_name(&self) -> &str {
-        self.default_eq.as_ref().map_or("Multi-Q", |c| &c.name)
+        self.default_eq
+            .as_ref()
+            .map_or(CHANNEL_EQ_NAME, |c| &c.name)
     }
 
     /// The installed effects the picker offers, as last read by `refresh`.
@@ -311,7 +329,8 @@ impl PluginPrefs {
         &self.eq_choices
     }
 
-    /// The choice is Multi-Q, or one of the `eq_choices` (by format and ID).
+    /// The choice is Channel EQ, or one of the `eq_choices` (by format and
+    /// ID).
     pub fn default_eq_available(&self) -> bool {
         self.default_eq.as_ref().is_none_or(|c| {
             self.eq_choices
@@ -355,7 +374,7 @@ impl PluginPrefs {
         saved
     }
 
-    /// Chooses the EQ new channels get (`None`: Multi-Q, which stores
+    /// Chooses the EQ new channels get (`None`: Channel EQ, which stores
     /// nothing): the core takes it, then it is saved.
     pub fn set_default_eq(
         &mut self,
@@ -461,7 +480,8 @@ impl PluginPrefs {
     }
 }
 
-const DEFAULT_EQ_USAGE: &str = "`plugin` is multi-q, clap:<id> or au:<type/subtype/manufacturer>";
+const DEFAULT_EQ_USAGE: &str =
+    "`plugin` is builtin:channel-eq, multi-q, clap:<id> or au:<type/subtype/manufacturer>";
 
 /// Runs `plugins.new_channel_eq`, `plugins.install_multiq` or
 /// `plugins.default_eq`; they need no document and open nothing. An
@@ -561,13 +581,27 @@ pub fn run_plugins_with(
             let Some(ArgValue::Text(plugin)) = find("plugin") else {
                 return Err(ControlError::params(id, "`plugin` is required"));
             };
-            if plugin == "multi-q" {
+            // Plugin-suite Task 9: no choice is Channel EQ; Multi-Q is an
+            // ordinary choice (the core falls back, with its note, where
+            // its bundle is not usable).
+            if plugin == CHANNEL_EQ_REF {
                 write(model.set_default_eq(None, prefs, core))?;
+                return Ok(ran(format!("default EQ {CHANNEL_EQ_NAME}")));
+            }
+            if plugin == "multi-q" {
+                let mq = DefaultEqRow {
+                    format: PluginFormatTag::Clap,
+                    id: MULTIQ_CLAP_ID.into(),
+                    name: "Multi-Q".into(),
+                };
+                write(model.set_default_eq(Some(mq), prefs, core))?;
                 return Ok(ran("default EQ Multi-Q".into()));
             }
             let bad = || ControlError::params(id, DEFAULT_EQ_USAGE);
             let (prefix, plugin_id) = plugin.split_once(':').ok_or_else(bad)?;
-            let format = format_of(prefix).ok_or_else(bad)?;
+            let format = format_of(prefix)
+                .filter(|f| *f != PluginFormatTag::Builtin)
+                .ok_or_else(bad)?;
             if plugin_id.is_empty() || plugin.contains('\0') {
                 return Err(bad());
             }

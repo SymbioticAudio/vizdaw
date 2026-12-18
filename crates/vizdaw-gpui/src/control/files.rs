@@ -810,7 +810,8 @@ fn plugins_reply(
 /// `plugins.default_eq` (naming an installed plug-in) reads the catalogue
 /// and `plugins.install_multiq` copies a bundle: both run off the UI
 /// thread and are answered when they land. `plugins.new_channel_eq` and
-/// `plugins.default_eq multi-q` are quick and answer at once.
+/// `plugins.default_eq` naming `multi-q` or `builtin:channel-eq`
+/// (plugin-suite Task 9) are quick and answer at once.
 pub(super) fn run_plugins(id: &str, args: &[(String, ArgValue)], cx: &mut App) -> Handled {
     use vizdaw_app::plugin_prefs::{PluginPrefs, Step, install_request, run_plugins_with};
     let app = AppState::global(cx);
@@ -840,7 +841,8 @@ pub(super) fn run_plugins(id: &str, args: &[(String, ArgValue)], cx: &mut App) -
         "plugins.default_eq"
             if !matches!(
                 args.iter().find(|(n, _)| n == "plugin"),
-                Some((_, ArgValue::Text(t))) if t == "multi-q"
+                Some((_, ArgValue::Text(t)))
+                    if t == "multi-q" || t == vizdaw_app::plugin_prefs::CHANNEL_EQ_REF
             ) && args.iter().any(|(n, _)| n == "plugin") =>
         {
             let core = app.read(cx).store.core();

@@ -38,7 +38,13 @@ fn serial() -> MutexGuard<'static, ()> {
     vizdaw_ffi::catalog::with(|c| *c = Catalog::new());
     vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
     set_new_channel_eq(true);
-    set_default_eq(None);
+    // Plugin-suite Task 9: Multi-Q is an ordinary choice now (no choice is
+    // Channel EQ); these tests choose it, as their default was.
+    set_default_eq(Some(vizdaw_ffi::DefaultEqRow {
+        format: PluginFormatTag::Clap,
+        id: MULTIQ_CLAP_ID.into(),
+        name: "Multi-Q".into(),
+    }));
     debug_clear_multiq();
     debug_set_multiq(Some(mq()));
     g

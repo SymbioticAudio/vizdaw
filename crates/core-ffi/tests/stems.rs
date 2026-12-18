@@ -1507,6 +1507,9 @@ fn not_enough_space_refuses() {
 #[test]
 fn a_project_with_tracks_is_refused() {
     let _g = serial();
+    // Plugin-suite Task 9: no live Channel EQ, whose state a capture would
+    // write: this test lists the package's files.
+    vizdaw_ffi::set_new_channel_eq(false);
     let d = tempfile::tempdir().unwrap();
     short_song(d.path());
     let t = target();
@@ -1531,6 +1534,7 @@ fn a_project_with_tracks_is_refused() {
     assert_eq!(t.s.lanes(seq).unwrap().len(), 1);
 
     refused(t.s.import_stems(request(d.path())));
+    vizdaw_ffi::set_new_channel_eq(true);
 }
 
 /// An import that did not work leaves nothing on the disk once the project

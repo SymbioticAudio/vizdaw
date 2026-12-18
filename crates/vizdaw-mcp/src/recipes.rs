@@ -50,7 +50,7 @@ pub const RECIPES: &[Recipe] = &[
             "Make a bus \"Drums\" with mixer_new_bus.",
             "Plan routing each drum strip to it in one change: the composer sees the list and says yes.",
             "Gain-stage from the fader levels show_mixer reports: aim the loudest drum near \u{2212}6 dB on its fader, and ask the composer to play the song and say what the meters show.",
-            "Put an EQ (multi-q) and a compressor from list_plugins on the bus; on its own bus this applies without asking.",
+            "Put an EQ (builtin:channel-eq) and a compressor from list_plugins on the bus; on its own bus this applies without asking.",
             "Offer parallel compression next (parallel_compression).",
             NO_FITTING,
             END,
