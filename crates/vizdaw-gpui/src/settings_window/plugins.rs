@@ -43,6 +43,8 @@ fn format_switch(format: PluginFormatTag) -> (&'static str, &'static str) {
         PluginFormatTag::Au => ("settings-use-au", "Use AU plug-ins"),
         PluginFormatTag::Clap => ("settings-use-clap", "Use CLAP plug-ins"),
         PluginFormatTag::Vst3 => ("settings-use-vst3", "Use VST3 plug-ins"),
+        // Built-ins are always on; no switch lists them.
+        PluginFormatTag::Builtin => ("settings-use-builtin", "Use built-in effects"),
     }
 }
 

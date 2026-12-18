@@ -95,6 +95,8 @@ impl ScanRequest {
                 PluginFormat::Clap => "clap".to_string(),
                 PluginFormat::Au => "au".to_string(),
                 PluginFormat::Vst3 => "vst3".to_string(),
+                // Built-ins are never scanned; the text is for completeness.
+                PluginFormat::Builtin => "builtin".to_string(),
             },
             "--path".to_string(),
             self.path.to_string_lossy().into_owned(),
@@ -451,7 +453,8 @@ pub fn default_plugin_folders(format: PluginFormat) -> Vec<PathBuf> {
                     v.push(PathBuf::from("/usr/lib/clap"));
                 }
             }
-            PluginFormat::Au => {}
+            // Audio Units come from the system; built-ins have no files.
+            PluginFormat::Au | PluginFormat::Builtin => {}
         }
         v
     }
@@ -484,7 +487,7 @@ fn windows_plugin_folders(
             v.extend(common.map(|c| c.join("CLAP")));
             v.extend(local.map(|l| l.join("Programs").join("Common").join("CLAP")));
         }
-        PluginFormat::Au => {}
+        PluginFormat::Au | PluginFormat::Builtin => {}
     }
     v
 }

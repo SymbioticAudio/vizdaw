@@ -333,6 +333,8 @@ pub enum PluginFormatTag {
     Clap,
     /// VST3.
     Vst3,
+    /// One of VizDAW's built-in effects.
+    Builtin,
 }
 
 impl From<core_model::mixer::PluginFormat> for PluginFormatTag {
@@ -341,6 +343,7 @@ impl From<core_model::mixer::PluginFormat> for PluginFormatTag {
             core_model::mixer::PluginFormat::Au => PluginFormatTag::Au,
             core_model::mixer::PluginFormat::Clap => PluginFormatTag::Clap,
             core_model::mixer::PluginFormat::Vst3 => PluginFormatTag::Vst3,
+            core_model::mixer::PluginFormat::Builtin => PluginFormatTag::Builtin,
         }
     }
 }
@@ -351,6 +354,7 @@ impl From<PluginFormatTag> for core_model::mixer::PluginFormat {
             PluginFormatTag::Au => core_model::mixer::PluginFormat::Au,
             PluginFormatTag::Clap => core_model::mixer::PluginFormat::Clap,
             PluginFormatTag::Vst3 => core_model::mixer::PluginFormat::Vst3,
+            PluginFormatTag::Builtin => core_model::mixer::PluginFormat::Builtin,
         }
     }
 }

@@ -59,7 +59,7 @@ fn is_multiq(format: PluginFormat, id: &str) -> bool {
     match format {
         PluginFormat::Clap => id == MULTIQ_CLAP_ID,
         PluginFormat::Au => id == MULTIQ_AU_ID,
-        PluginFormat::Vst3 => false,
+        PluginFormat::Vst3 | PluginFormat::Builtin => false,
     }
 }
 
@@ -164,6 +164,7 @@ pub fn plugin_ref_text(p: &PluginRef) -> String {
         PluginFormat::Clap => format!("clap:{}", p.id),
         PluginFormat::Au => format!("au:{}", p.id),
         PluginFormat::Vst3 => format!("vst3:{}", p.id),
+        PluginFormat::Builtin => format!("builtin:{}", p.id),
     }
 }
 
@@ -279,6 +280,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                         PluginFormat::Au => "au".into(),
                         PluginFormat::Clap => "clap".into(),
                         PluginFormat::Vst3 => "vst3".into(),
+                        PluginFormat::Builtin => "built_in".into(),
                     },
                     kind: k,
                     version: shown_name(&e.plugin.version),

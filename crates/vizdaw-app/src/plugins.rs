@@ -95,6 +95,7 @@ pub fn format_label(format: PluginFormatTag) -> &'static str {
         PluginFormatTag::Au => "AU",
         PluginFormatTag::Clap => "CLAP",
         PluginFormatTag::Vst3 => "VST3",
+        PluginFormatTag::Builtin => "Built-in",
     }
 }
 
@@ -121,6 +122,7 @@ pub fn format_folder(format: PluginFormatTag) -> &'static str {
         PluginFormatTag::Au => "AU Plug-ins",
         PluginFormatTag::Clap => "CLAP Plug-ins",
         PluginFormatTag::Vst3 => "VST3 Plug-ins",
+        PluginFormatTag::Builtin => "Built-in",
     }
 }
 

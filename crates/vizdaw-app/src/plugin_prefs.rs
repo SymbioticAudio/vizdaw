@@ -88,6 +88,7 @@ pub fn format_name(f: PluginFormatTag) -> &'static str {
         PluginFormatTag::Au => "au",
         PluginFormatTag::Clap => "clap",
         PluginFormatTag::Vst3 => "vst3",
+        PluginFormatTag::Builtin => "builtin",
     }
 }
 
@@ -96,6 +97,7 @@ fn format_of(name: &str) -> Option<PluginFormatTag> {
         "au" => Some(PluginFormatTag::Au),
         "clap" => Some(PluginFormatTag::Clap),
         "vst3" => Some(PluginFormatTag::Vst3),
+        "builtin" => Some(PluginFormatTag::Builtin),
         _ => None,
     }
 }

@@ -6963,11 +6963,12 @@ impl CoreCalls for FakeCore {
         let what = match choice {
             None => "multi-q".to_owned(),
             Some(r) => {
-                use vizdaw_ffi::snapshot::PluginFormatTag::{Au, Clap, Vst3};
+                use vizdaw_ffi::snapshot::PluginFormatTag::{Au, Builtin, Clap, Vst3};
                 let f = match r.format {
                     Au => "au",
                     Clap => "clap",
                     Vst3 => "vst3",
+                    Builtin => "builtin",
                 };
                 format!("{f}:{}", r.id)
             }

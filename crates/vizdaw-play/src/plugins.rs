@@ -129,6 +129,7 @@ pub fn run(args: &Args) -> Result<(), String> {
             PluginFormat::Au => "au",
             PluginFormat::Clap => "clap",
             PluginFormat::Vst3 => "vst3",
+            PluginFormat::Builtin => "builtin",
         };
         println!(
             "{format}:{}  {} ({})  {status}",

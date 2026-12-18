@@ -556,6 +556,9 @@ impl<'a> Chan<'a> {
                     .map(|s| (s, DpDeviceRole::AudioFx, TagKind::Device)),
             );
         }
+        // VizDAW's built-in effects have no DAWproject device: they are
+        // left out.
+        out.retain(|(s, _, _)| s.plugin.format != PluginFormat::Builtin);
         out
     }
 }
@@ -1081,7 +1084,9 @@ impl Ctx<'_, '_> {
         };
         let data = match (self.doc.state_blob(id), slot.plugin.format) {
             (None, _) => Err("its saved settings are missing from the project".to_owned()),
-            (Some(b), PluginFormat::Clap | PluginFormat::Vst3) => Ok(b.to_vec()),
+            (Some(b), PluginFormat::Clap | PluginFormat::Vst3 | PluginFormat::Builtin) => {
+                Ok(b.to_vec())
+            }
             (Some(b), PluginFormat::Au) => self.plist.to_xml(b),
         };
         match data {
@@ -1152,6 +1157,8 @@ impl Ctx<'_, '_> {
                 PluginFormat::Au => DpDeviceKind::Au,
                 PluginFormat::Clap => DpDeviceKind::Clap,
                 PluginFormat::Vst3 => DpDeviceKind::Vst3,
+                // Never reached: `Chan::slots` leaves built-ins out.
+                PluginFormat::Builtin => DpDeviceKind::Clap,
             },
             named: DpNamed {
                 id: Some(id.clone()),
