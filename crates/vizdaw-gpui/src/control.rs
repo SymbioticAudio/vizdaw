@@ -1354,10 +1354,7 @@ fn editor_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
     let d = s.store.document(doc).ok_or_else(closed)?;
     let row = |detail: &vizdaw_app::editor::DetailState| {
         let t = detail.target;
-        let (start, end) = match t {
-            vizdaw_app::editor::EditorTarget::Block { start, end, .. } => (Some(start), Some(end)),
-            _ => (None, None),
-        };
+        let (start, end) = d.target_range(&t).unzip();
         DetailRow {
             kind: detail.kind.name().to_owned(),
             seq: t.seq(),

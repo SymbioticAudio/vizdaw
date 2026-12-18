@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
 
 use super::lanes::DisplayRow;
+use super::region_edges::Edge;
 use super::{Geometry, Point, TimeAxis};
 use crate::automation_lane::LaneHit;
 use crate::editor::Snap;
@@ -22,6 +23,10 @@ pub enum ArrangementHit {
     Handle(Box<RegionHandleHit>),
     /// Block `index` of track `lane`'s blocks.
     Block { lane: u64, index: usize },
+    /// The edge zone of block `index` (a MIDI or audio region) of track
+    /// `lane`: only [`DocumentModel::arrange_hit`](crate::DocumentModel::arrange_hit)
+    /// returns it, never [`hit_test`].
+    Edge { lane: u64, index: usize, edge: Edge },
     /// No block: the track of the row (none below the last), and the tick.
     Empty { lane: Option<u64>, tick: i64 },
     /// Display row `row`, automation lane `slot` of track `lane`, and what
@@ -34,6 +39,19 @@ pub enum ArrangementHit {
     },
     /// The tempo lane under the ruler, and what the pointer touches on it.
     Tempo { hit: LaneHit },
+}
+
+impl ArrangementHit {
+    /// The block under the hit, on its body or its edge: a click on an
+    /// edge selects, erases and opens as one on the body does.
+    pub fn block(&self) -> Option<(u64, usize)> {
+        match *self {
+            ArrangementHit::Block { lane, index } | ArrangementHit::Edge { lane, index, .. } => {
+                Some((lane, index))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What `point` (body coordinates) lands on; among overlapping blocks the
@@ -106,6 +124,41 @@ fn hit_track(
     }
 }
 
+/// What a block drag carries, by the kinds of its events (slice
+/// midi-regions Task 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carries {
+    /// No region: loose events or references.
+    #[default]
+    Events,
+    /// Only MIDI and audio regions.
+    Regions,
+    /// Regions and other events (a reference or loose events on the same
+    /// track, as Select All carries them).
+    Mixed,
+}
+
+impl Carries {
+    /// What events of `kinds` carry.
+    pub fn of(kinds: &[EventKindRow]) -> Carries {
+        let region =
+            |k: &EventKindRow| matches!(k, EventKindRow::MidiRegion | EventKindRow::AudioRegion);
+        match (kinds.iter().any(region), kinds.iter().all(region)) {
+            (false, _) => Carries::Events,
+            (true, true) => Carries::Regions,
+            (true, false) => Carries::Mixed,
+        }
+    }
+
+    /// The drag goes through a region command: regions only, or a copy
+    /// carrying a region (an insert of its row would leave its notes
+    /// behind). A mixed move is one Event Move, which carries a region's
+    /// events.
+    pub fn region_command(self, copy: bool) -> bool {
+        self == Carries::Regions || (copy && self == Carries::Mixed)
+    }
+}
+
 /// Moving, copying and merging blocks (Swift `BlockDrag`).
 pub struct BlockDrag;
 
@@ -149,9 +202,13 @@ impl BlockDrag {
     }
 
     /// The full target of a drag of `events` from lane `from` by `delta`
-    /// into lane `to`: a move (merging into `to`), or with `copy` shifted
-    /// copies of the `rows` — a duplicate in their own lane, an insert
-    /// into another. `None` when nothing would change.
+    /// into lane `to`. Through a region command
+    /// ([`Carries::region_command`]): one Region Move or Copy, each region
+    /// taking its own events, the others (a reference, loose events) copied
+    /// as events in the same step. Else a move (merging into `to`; it
+    /// carries a region's events too), or with `copy` shifted copies of
+    /// the `rows` — a duplicate in their own lane, an insert into another.
+    /// `None` when nothing would change.
     pub fn command(
         events: &[u64],
         rows: &[EventRow],
@@ -159,9 +216,30 @@ impl BlockDrag {
         to: LaneRef,
         delta: i64,
         copy: bool,
+        carries: Carries,
     ) -> Option<EditCommand> {
         if delta == 0 && from == to {
             return None;
+        }
+        if carries.region_command(copy) {
+            if events.is_empty() {
+                return None;
+            }
+            let (regions, to_lane) = (events.to_vec(), (from != to).then_some(to));
+            let edit = if copy {
+                RegionEdit::Copy {
+                    regions,
+                    delta,
+                    to_lane,
+                }
+            } else {
+                RegionEdit::Move {
+                    regions,
+                    delta,
+                    to_lane,
+                }
+            };
+            return Some(EditCommand::Region { edit });
         }
         let edit = if copy && from == to {
             let present: HashSet<u64> = rows.iter().map(|r| r.id).collect();
@@ -206,9 +284,14 @@ impl BlockDrag {
         Some(EditCommand::Event { edit })
     }
 
-    /// The drag's undo step.
-    pub fn label(copy: bool) -> &'static str {
-        if copy { "Copy Block" } else { "Move Block" }
+    /// The drag's undo step: of regions (`region`) or of a block.
+    pub fn label(copy: bool, region: bool) -> &'static str {
+        match (copy, region) {
+            (true, true) => "Copy Region",
+            (false, true) => "Move Region",
+            (true, false) => "Copy Block",
+            (false, false) => "Move Block",
+        }
     }
 }
 
@@ -237,6 +320,8 @@ pub struct BlockDragState {
     pub kinds: Vec<EventKindRow>,
     /// ⌥ was held when the drag began (pressing it later changes nothing).
     pub copy: bool,
+    /// What the drag carries ([`Carries::of`] its kinds).
+    pub carries: Carries,
     /// The tick under the press.
     pub start_tick: i64,
     /// The serial of the gesture the drag opened: it moves and ends only
@@ -294,6 +379,7 @@ impl BlockDragState {
             self.target_lane(frame, lanes, to),
             delta,
             self.copy,
+            self.carries,
         )
     }
 }

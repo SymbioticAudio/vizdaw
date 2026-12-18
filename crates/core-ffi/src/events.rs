@@ -56,6 +56,8 @@ pub enum EventKindRow {
     AudioRegion,
     /// An automation point (4d).
     Automation,
+    /// A MIDI region.
+    MidiRegion,
 }
 
 /// What an automation event drives (core `AutomationTarget`).
@@ -334,7 +336,7 @@ pub struct EventRow {
     pub ref_seq: Option<u64>,
     /// Per-use length of a reference (`None`: the sequence's length).
     pub ref_length: Option<i64>,
-    /// Reference repeats; 0 means Fill.
+    /// Reference or MIDI region repeats; 0 means Fill.
     pub ref_loops: u32,
     /// Reference transpose in semitones.
     pub ref_transpose: i8,
@@ -362,7 +364,7 @@ pub struct EventRow {
     /// value on the 32-bit scale, Plan 4d Ruling 25).
     #[uniffi(default = None)]
     pub automation: Option<AutomationRow>,
-    /// A region's name (plan 6a; `None`: unnamed).
+    /// An audio or MIDI region's name (plan 6a; `None`: unnamed).
     #[uniffi(default = None)]
     pub region_name: Option<String>,
     /// A region's fade in is a crossfade with the region it starts inside
@@ -377,6 +379,10 @@ pub struct EventRow {
     /// still sounds (0: none; filled by `lane_events`).
     #[uniffi(default = 0)]
     pub overlap_frames: u64,
+    /// The MIDI region (of the same take) that owns this event; `None` for
+    /// a loose event and for kinds a region never owns. Inserts ignore it.
+    #[uniffi(default = None)]
+    pub region: Option<u64>,
 }
 
 const NO_FADE: FadeRow = FadeRow {
@@ -422,6 +428,7 @@ impl EventRow {
             crossfade: false,
             overlap_with: None,
             overlap_frames: 0,
+            region: None,
         }
     }
 }
@@ -535,6 +542,7 @@ pub(crate) fn kind_row(b: &EventBody) -> EventKindRow {
         EventBody::Reference { .. } => EventKindRow::Reference,
         EventBody::AudioRegion { .. } => EventKindRow::AudioRegion,
         EventBody::Automation { .. } => EventKindRow::Automation,
+        EventBody::MidiRegion { .. } => EventKindRow::MidiRegion,
     }
 }
 
@@ -553,6 +561,7 @@ pub fn kind_of(k: EventKindRow) -> core_model::event::EventKind {
         EventKindRow::Reference => K::Reference,
         EventKindRow::AudioRegion => K::AudioRegion,
         EventKindRow::Automation => K::Automation,
+        EventKindRow::MidiRegion => K::MidiRegion,
     }
 }
 
@@ -657,6 +666,7 @@ pub fn row(
 ) -> EventRow {
     let mut r = EventRow::blank(ev.id.0, ev.tick.0, kind_row(&ev.body));
     r.mute = ev.mute;
+    r.region = ev.region.map(|o| o.0);
     r.dest = ev.dest.map(|d| d.0);
     r.group_channel = ev
         .group_channel
@@ -740,6 +750,19 @@ pub fn row(
             r.fade_in = fade_row(*fade_in);
             r.fade_out = fade_row(*fade_out);
             r.duration = region_ticks(doc, tempo, ev.tick, *media, *length);
+        }
+        EventBody::MidiRegion {
+            length,
+            name,
+            loop_count,
+            ..
+        } => {
+            r.duration = length.0;
+            r.region_name = name.clone();
+            r.ref_loops = match loop_count {
+                LoopCount::Count(n) => (*n).max(1),
+                LoopCount::Fill => 0,
+            };
         }
         EventBody::Automation {
             target,
@@ -830,6 +853,12 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
                 .ok_or_else(|| bad("an automation row needs its automation record"))?;
             EventBody::automation_shaped(automation_target_of(a.target), a.value, shape_of(a.shape))
         }
+        EventKindRow::MidiRegion => EventBody::MidiRegion {
+            length: Tick(row.duration),
+            name: row.region_name.clone(),
+            loop_count: loops(row.ref_loops),
+            fill_cap: None,
+        },
     };
     Ok(EventSpec {
         tick: Tick(row.tick),

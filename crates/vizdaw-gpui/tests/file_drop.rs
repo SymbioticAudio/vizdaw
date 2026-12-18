@@ -31,6 +31,9 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         label: None,
         ref_seq: None,
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -43,6 +46,9 @@ fn reference_block(start: i64, end: i64, name: &str) -> BlockRow {
         label: Some(name.into()),
         ref_seq: Some(1),
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -330,14 +336,37 @@ impl Setup {
             .clone()
     }
 
+    /// The first button whose label starts with `prefix` in the Piano
+    /// Roll's audio strip: the arrangement draws the same region in its
+    /// own box (slice midi-regions Task 9).
+    fn strip_element(&mut self, prefix: &str) -> Element {
+        let all = self
+            .window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap();
+        let strip = all
+            .iter()
+            .find(|e| e.role == "group" && e.label == "Audio Regions")
+            .unwrap_or_else(|| panic!("no strip in {all:#?}"));
+        all.iter()
+            .find(|e| {
+                e.role == "button"
+                    && e.label.starts_with(prefix)
+                    && e.path.len() > strip.path.len()
+                    && e.path.starts_with(&strip.path)
+            })
+            .unwrap_or_else(|| panic!("no {prefix:?} on the strip in {all:#?}"))
+            .clone()
+    }
+
     /// The tone region's centre, on the strip.
     fn tone(&mut self) -> Point<Pixels> {
-        self.element("button", TONE).bounds.center()
+        self.strip_element(TONE).bounds.center()
     }
 
     /// A point `dx` right of the strip's region end, on its line.
     fn past_the_region(&mut self) -> Point<Pixels> {
-        let tone = self.element("button", TONE).bounds;
+        let tone = self.strip_element(TONE).bounds;
         point(tone.origin.x + tone.size.width + px(40.), tone.center().y)
     }
 }
@@ -486,14 +515,7 @@ fn a_drop_over_the_strips_menu_imports_nothing(cx: &mut TestAppContext) {
     });
     w.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
     w.cx.run_until_parked();
-    let tone = w
-        .window
-        .read_with(&w.cx, |v, _| v.registry().borrow().elements().to_vec())
-        .unwrap()
-        .into_iter()
-        .find(|e| e.role == "button" && e.label.starts_with("Region tone on Loop"))
-        .expect("the tone region")
-        .bounds;
+    let tone = w.strip_element("Region tone on Loop").bounds;
     let fade = point(tone.origin.x + px(2.), tone.center().y);
     w.cx.simulate_mouse_down(fade, MouseButton::Right, gpui::Modifiers::none());
     w.cx.simulate_mouse_up(fade, MouseButton::Right, gpui::Modifiers::none());

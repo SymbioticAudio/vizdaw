@@ -1742,6 +1742,11 @@ mod read_backs {
         assert_eq!(region["fade_in_shape"], json!("linear"));
         assert_eq!(region["fade_out_shape"], json!("s_curve"));
         assert_eq!(region["reference"], Value::Null);
+        // MIDI regions Task 17: the kind, mute, loop count and events.
+        assert_eq!(region["kind"], json!("audio"));
+        assert_eq!(region["mute"], json!(false));
+        assert_eq!(region["loop_count"], json!(1));
+        assert_eq!(region["events"], json!(0));
         let reference = rows
             .iter()
             .find(|r| r["reference"]["target"] == json!(bridge))
@@ -1757,11 +1762,19 @@ mod read_backs {
                 "loop_count": 0, "transpose": -2,
             })
         );
-        // One track only.
+        assert_eq!(reference["kind"], json!("reference"));
+        // One track only: its notes' MIDI region and the reference.
         let one = regions_json(&s, fx.seq, Some(fx.composers_midi));
         let one = one["regions"].as_array().unwrap();
-        assert_eq!(one.len(), 1);
-        assert!(one[0]["reference"].is_object());
+        assert_eq!(one.len(), 2, "{one:?}");
+        assert!(one.iter().any(|r| r["reference"].is_object()));
+        let midi = one
+            .iter()
+            .find(|r| r["kind"] == json!("midi"))
+            .expect("the MIDI region");
+        assert_eq!(midi["event"], json!(fx.composers_midi_region));
+        assert_eq!(midi["events"], json!(4));
+        assert_eq!(midi["media"], Value::Null);
         // Every read-back value goes straight back into its command.
         s.run_translated(
             "region.set_gain".into(),

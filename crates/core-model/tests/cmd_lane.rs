@@ -432,6 +432,7 @@ fn duplicate_lane_skips_automation_points() {
         l.takes
             .iter()
             .flat_map(|t| t.events.values())
+            .filter(|e| !matches!(e.body, core_model::event::EventBody::MidiRegion { .. }))
             .filter(|e| matches!(e.body, core_model::event::EventBody::Automation { .. }) == auto)
             .count()
     };
@@ -600,6 +601,7 @@ fn active(d: &Document) -> TakeId {
     d.lane(SeqId(0), LaneId(0)).unwrap().active_take
 }
 
+/// A take's events, without the MIDI regions its notes were drawn into.
 fn take_events(d: &Document, take: TakeId) -> Vec<core_model::ids::EventId> {
     d.lane(SeqId(0), LaneId(0))
         .unwrap()
@@ -607,6 +609,7 @@ fn take_events(d: &Document, take: TakeId) -> Vec<core_model::ids::EventId> {
         .unwrap()
         .events
         .values()
+        .filter(|e| !matches!(e.body, core_model::event::EventBody::MidiRegion { .. }))
         .map(|e| e.id)
         .collect()
 }
@@ -683,7 +686,8 @@ fn remove_take_unindexes_and_moves_the_active_take() {
         assert!(b.report.removed.contains(&AnyId::Event(*id)));
     }
     assert!(b.report.removed.contains(&AnyId::Take(T1)));
-    assert_eq!(b.report.removed.len(), t1_events.len() + 1);
+    // Its events, its one MIDI region and the take.
+    assert_eq!(b.report.removed.len(), t1_events.len() + 2);
     for id in &t2_events {
         assert!(b.doc.locate(*id).is_ok());
     }

@@ -35,11 +35,13 @@ fn session() -> (Arc<Session>, u64, u64, Vec<u64>) {
     (s2, s.0, l.0, ids.iter().map(|e| e.0).collect())
 }
 
+/// The notes' pitches (not the MIDI region they were drawn into).
 fn pitches(s: &Session, seq: u64, lane: u64) -> Vec<u8> {
     s.lane_events(seq, lane)
         .unwrap()
         .events
         .iter()
+        .filter(|r| r.kind == EventKindRow::Note)
         .map(|r| r.pitch)
         .collect()
 }
@@ -108,6 +110,7 @@ fn a_select_only_command_changes_the_selection_without_an_undo_step() {
     };
     let snap = s.edit(sm(Some(not_67), None), None).unwrap();
     assert_eq!(snap.undo_label, None);
+    // Not the notes' MIDI region: a rule never chooses one.
     assert_eq!(s.selection().unwrap().events, ids[..2].to_vec());
 }
 
@@ -125,7 +128,13 @@ fn modify_again_repeats_on_the_current_selection() {
     select(&s, seq, lane, vec![ids[2]]);
     let snap = s.edit(EditCommand::ModifyAgain, None).unwrap();
     assert_eq!(snap.undo_label.as_deref(), Some("Change Velocity"));
-    let rows = s.lane_events(seq, lane).unwrap().events;
+    let rows: Vec<_> = s
+        .lane_events(seq, lane)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|r| r.kind == EventKindRow::Note)
+        .collect();
     assert_eq!(rows[2].velocity, 100);
     assert_eq!(rows[1].velocity, 0x4000, "not selected");
 }
@@ -707,11 +716,13 @@ fn pickup_session() -> (Arc<Session>, u64, u64, Vec<u64>) {
     (session, s.0, l.0, ids.iter().map(|e| e.0).collect())
 }
 
+/// The notes' ticks (not the MIDI regions they were drawn into).
 fn ticks(s: &Session, seq: u64, lane: u64) -> Vec<i64> {
     s.lane_events(seq, lane)
         .unwrap()
         .events
         .iter()
+        .filter(|r| r.kind == EventKindRow::Note)
         .map(|r| r.tick)
         .collect()
 }

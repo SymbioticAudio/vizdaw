@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -378,15 +379,11 @@ impl DocumentModel {
         self.roll_focus_range_in(DetailSlot::Pane)
     }
 
-    /// A block target's range (at least one tick).
+    /// A block target's range, or a region's current window (at least
+    /// one tick).
     pub fn roll_focus_range_in(&self, slot: DetailSlot) -> Option<TickRange> {
-        match self.roll_detail(slot)?.target {
-            EditorTarget::Block { start, end, .. } => Some(TickRange {
-                start,
-                end: end.max(start.saturating_add(1)),
-            }),
-            _ => None,
-        }
+        let target = self.roll_detail(slot)?.target;
+        self.target_ticks(&target)
     }
 
     /// Where a note sounds: its own destination, else its track's.
@@ -607,20 +604,24 @@ impl DocumentModel {
         })
     }
 
-    /// Select All in `slot`'s Piano Roll: every note of its shown tracks.
-    /// Whether there was anything to select.
+    /// Select All in `slot`'s Piano Roll: every note of its shown tracks
+    /// in its scope (a block's or a region's ticks). Whether there was
+    /// anything to select.
     pub fn roll_select_all_in(&mut self, slot: DetailSlot) -> bool {
         let mut s = SelectionRow {
             time_range: None,
             lanes: vec![],
             events: vec![],
         };
+        let scope = self.roll_focus_range_in(slot);
+        let inside = |tick: i64| scope.is_none_or(|r| r.start <= tick && tick < r.end);
         for l in self.roll_lane_notes_in(slot).iter() {
-            if l.notes.is_empty() {
-                continue;
+            let before = s.events.len();
+            s.events
+                .extend(l.notes.iter().filter(|n| inside(n.tick)).map(|n| n.id));
+            if s.events.len() > before {
+                s.lanes.push(l.lane);
             }
-            s.lanes.push(l.lane);
-            s.events.extend(l.notes.iter().map(|n| n.id));
         }
         if s.events.is_empty() {
             return false;
@@ -631,8 +632,10 @@ impl DocumentModel {
 
     /// A Pencil click in the arrangement on track `lane` of `seq` at
     /// `tick`: a MIDI or instrument track is selected and its piano roll
-    /// opens with the Pencil, asked to show the clicked bar. An audio or
-    /// unknown track changes nothing. Whether it opened.
+    /// opens with the Pencil, asked to show the clicked bar, scoped to the
+    /// MIDI region under the click (made there on empty space), else to
+    /// the track. An audio or unknown track changes nothing. Whether it
+    /// opened.
     pub fn pencil_opens_piano_roll(&mut self, seq: u64, lane: u64, tick: i64) -> bool {
         let rows = self.lane_rows(seq);
         let Some(row) = rows.iter().find(|r| r.id == lane) else {
@@ -645,14 +648,42 @@ impl DocumentModel {
             .sequence_info(seq)
             .map(|i| i.meter.clone())
             .unwrap_or_default();
-        let start = bar_at(tick.max(0), &meter).start;
+        let bar = bar_at(tick.max(0), &meter);
+        let start = bar.start;
+        // Empty space gets a one-bar region named after the track, as one
+        // undo step; a click on a region only opens the roll. The roll
+        // opens on the region (Task 14), else on the track: a refused
+        // region (said in plain words) still opens it (ruling R-T14a).
+        // Of overlapping regions, the one starting latest (as drawing's).
+        let at = tick.max(0);
+        let before = self.blocks(lane);
+        let covered = before.iter().any(|b| b.start <= at && at < b.end);
+        let region = if covered {
+            before
+                .iter()
+                .filter(|b| b.kind == BlockKind::MidiRegion && b.start <= at && at < b.end)
+                .max_by_key(|b| b.start)
+                .and_then(|b| b.region)
+        } else if self.insert_empty_region(seq, lane, start, bar.length, &row.name) {
+            let old: HashSet<u64> = before.iter().filter_map(|b| b.region).collect();
+            self.blocks(lane)
+                .iter()
+                .filter(|b| b.kind == BlockKind::MidiRegion)
+                .filter_map(|b| b.region)
+                .find(|r| !old.contains(r))
+        } else {
+            None
+        };
         self.set_tool(Tool::Pencil);
         self.set_selection(SelectionRow {
             time_range: None,
             lanes: vec![LaneRef { seq, lane }],
             events: vec![],
         });
-        let target = EditorTarget::Lane { seq, lane };
+        let target = match region {
+            Some(region) => EditorTarget::Region { seq, lane, region },
+            None => EditorTarget::Lane { seq, lane },
+        };
         self.open_detail(target, Some(DetailEditorKind::PianoRoll));
         let roll = &mut self.editor.rolls.pane;
         roll.reveal_serial += 1;

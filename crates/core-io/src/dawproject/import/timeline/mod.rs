@@ -13,11 +13,14 @@
 //! from `loopStart` to `loopEnd`; nested clips compose and cut to the outer
 //! window. Anything placed before 0 or past the timeline is left out.
 //!
-//! **Re-sharing.** A top-level note clip with a `reference` (or whose
-//! content another clip references), a loop that starts at its
-//! `loopStart`, or a name it shares with clips of identical content becomes
-//! a use of one new sequence, one per destination; the rest go straight
-//! onto their track. A note's channel is kept only when it is not its
+//! **Re-sharing and regions.** A top-level note clip with a `reference` (or
+//! whose content another clip references), a name it shares with clips of
+//! identical content (unless it is an exported region, `vz:r`), or a loop
+//! of an exported use (`vz:e`) becomes a use of one new sequence, one per
+//! destination. Every other top-level note clip becomes one MIDI region
+//! (Task 20): its start, length, name and mute; a loop that starts at its
+//! `loopStart` and repeats a whole number of times is the region's loop
+//! count, any other loop is unrolled into it. A note's channel is kept only when it is not its
 //! track's main one (the one with the most notes).
 //!
 //! **Audio.** Regions take their media item from the converted sources
@@ -66,6 +69,10 @@ pub const BAD_NOTES: &str = "Notes that could not be read";
 pub const VEL_CLAMPED: &str = "Velocities outside 0 to 1 were clamped";
 /// Changed (L5): looped clips whose pass cannot start a sequence.
 pub const UNROLLED: &str = "Looped clips with a different start were unrolled";
+/// Changed (Task 20): looped clips that end partway through a pass (or
+/// repeat more often than a region may loop) became regions of what they
+/// play.
+pub const PART_LOOPS: &str = "Looped clips that end partway through a pass were unrolled";
 /// Note: shared clips split by destination.
 pub const SHARED_SPLIT: &str =
     "Shared clips on tracks with different instruments became separate sequences";
@@ -253,6 +260,14 @@ pub(super) enum Body {
     Region(RegionPlan),
     /// An automation point.
     Auto { at: AutoAt, value: f64 },
+    /// A MIDI region (a top-level note clip, Task 20) and the events it
+    /// owns ([`Body::Midi`] items at absolute ticks inside it).
+    MidiRegion {
+        length: Tick,
+        name: Option<String>,
+        loop_count: LoopCount,
+        events: Vec<Item>,
+    },
 }
 
 /// One item of a track.
@@ -357,6 +372,10 @@ struct Frame {
     /// The innermost named clip's name, in `Tl::clip_names`.
     name: Option<usize>,
     muted: bool,
+    /// The top-level clip is disabled and becomes a muted MIDI region
+    /// ([`Tl::flat_region`]): its MIDI events are not muted (the region
+    /// is), its audio and automation are.
+    off: bool,
     /// The top-level clip's `vz:e`, for what it places straight on its
     /// track.
     tag: Option<u64>,
@@ -374,6 +393,7 @@ impl Frame {
             fades: None,
             name: None,
             muted: false,
+            off: false,
             tag: None,
         }
     }
@@ -438,6 +458,21 @@ struct Reg {
     tag: Option<u64>,
 }
 
+/// A MIDI region on its way to a track: a top-level note clip (Task 20).
+#[derive(Debug, Clone)]
+struct MidiReg {
+    track: usize,
+    tick: i64,
+    /// Its length (one pass of a looped region; > 0).
+    length: i64,
+    name: Option<String>,
+    loop_count: LoopCount,
+    mute: bool,
+    tag: Option<u64>,
+    /// What it owns, at absolute ticks inside `[tick, tick + length)`.
+    evs: Vec<Ev>,
+}
+
 /// An automation point on its way to a track (`None`: the automation
 /// track).
 #[derive(Debug, Clone)]
@@ -479,6 +514,8 @@ struct Cand<'p> {
     mute: bool,
     /// Its `vz:e` ([`Item::tag`]).
     tag: Option<u64>,
+    /// An exported MIDI region (`vz:r`): a region of its own, never shared.
+    as_region: bool,
 }
 
 /// A new sequence before its channels are known.
@@ -562,6 +599,11 @@ struct Tl<'c, 'a, 'p> {
     evs: Vec<Vec<Ev>>,
     clips: Vec<usize>,
     regs: Vec<Reg>,
+    /// The MIDI regions the top-level note clips make.
+    midi_regs: Vec<MidiReg>,
+    /// The top-level clip being flattened into a MIDI region, whose own
+    /// disabling mutes the region rather than its events.
+    region_top: Option<&'p DpClip>,
     autos: Vec<AutoEv<'p>>,
     cands: Vec<Cand<'p>>,
     slots: Vec<RawSeq>,
@@ -616,6 +658,8 @@ impl<'a, 'p> Cx<'a, 'p> {
             evs: vec![Vec::new(); n],
             clips: vec![0; n],
             regs: Vec::new(),
+            midi_regs: Vec::new(),
+            region_top: None,
             autos: Vec::new(),
             cands: Vec::new(),
             slots: Vec::new(),

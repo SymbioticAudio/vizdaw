@@ -13,16 +13,18 @@ use vizdaw_ffi::selection::TickRange;
 
 mod block_drag;
 mod lanes;
+mod region_edges;
 mod tool_machine;
 
 pub use block_drag::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, hit_test, hit_test_rows,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, hit_test, hit_test_rows,
 };
 pub(crate) use lanes::ArrangeLanes;
 pub use lanes::{
     DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup, TempoDrag,
     TempoDragKind, display_rows, tempo_range,
 };
+pub use region_edges::{ArrangeCursor, CORNER_BAND, EDGE_PX, Edge, EdgeDragState, edge_at};
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 
 /// Ticks per quarter note.
@@ -416,17 +418,46 @@ impl Geometry {
     }
 }
 
-/// The mini notes of an events block (Swift `ArrangementView.sketch`):
-/// one 2-point bar per note between the block's start and end, from the
-/// lowest pitch 5 points above the bottom to the highest 5 below the top.
-/// `events` are the track's rows in time order.
-pub fn sketch(b: &BlockRow, r: &Rect, events: &[EventRow], axis: &TimeAxis) -> Vec<Rect> {
+/// The notes a MIDI region's box draws (slice midi-regions Task 9): the
+/// notes its region owns whose tick is in its window `[start, end)`, the
+/// audible ones; hidden (trimmed) notes are left out. None for a block
+/// that is no MIDI region. `events` are the track's rows in time order.
+pub fn region_notes_in(b: &BlockRow, events: &[EventRow]) -> Vec<EventRow> {
+    owned_notes(b, events).cloned().collect()
+}
+
+/// [`region_notes_in`] by reference: what a frame draws, uncopied.
+fn owned_notes<'a>(b: &BlockRow, events: &'a [EventRow]) -> impl Iterator<Item = &'a EventRow> {
+    let region = b.region.filter(|_| b.kind == BlockKind::MidiRegion);
     let from = events.partition_point(|e| e.tick < b.start);
-    let notes: Vec<&EventRow> = events[from..]
+    let end = b.end;
+    events[from..]
         .iter()
-        .take_while(|e| e.tick <= b.end)
-        .filter(|e| e.kind == EventKindRow::Note)
-        .collect();
+        .take_while(move |e| region.is_some() && e.tick < end)
+        .filter(move |e| {
+            e.kind == EventKindRow::Note && region.is_some_and(|r| e.region == Some(r))
+        })
+}
+
+/// The mini notes of a block (Swift `ArrangementView.sketch`): one
+/// 2-point bar per note, from the lowest pitch 5 points above the bottom
+/// to the highest 5 below the top. An events block draws the loose notes
+/// between its start and end, a MIDI region's box its
+/// [`region_notes_in`]; other blocks none. `events` are the track's rows
+/// in time order.
+pub fn sketch(b: &BlockRow, r: &Rect, events: &[EventRow], axis: &TimeAxis) -> Vec<Rect> {
+    let notes: Vec<&EventRow> = match b.kind {
+        BlockKind::Events => {
+            let from = events.partition_point(|e| e.tick < b.start);
+            events[from..]
+                .iter()
+                .take_while(|e| e.tick <= b.end)
+                .filter(|e| e.kind == EventKindRow::Note && e.region.is_none())
+                .collect()
+        }
+        BlockKind::MidiRegion => owned_notes(b, events).collect(),
+        BlockKind::Reference | BlockKind::AudioRegion => return vec![],
+    };
     let (Some(lo), Some(hi)) = (
         notes.iter().map(|n| n.pitch).min(),
         notes.iter().map(|n| n.pitch).max(),
@@ -737,6 +768,18 @@ pub fn a11y_label_in(b: &BlockRow, lane_name: &str, bars: &MeterBars) -> String 
             let n = b.events.len();
             let s = if n == 1 { "" } else { "s" };
             format!("Block on {lane_name}, {bars}, {n} event{s}{muted}")
+        }
+        BlockKind::MidiRegion | BlockKind::AudioRegion => {
+            let kind = if b.kind == BlockKind::MidiRegion {
+                "MIDI"
+            } else {
+                "Audio"
+            };
+            let name = match b.name.as_deref().map(str::trim) {
+                Some(n) if !n.is_empty() => format!(" {n}"),
+                _ => String::new(),
+            };
+            format!("{kind} region{name} on {lane_name}, {bars}{muted}")
         }
     }
 }

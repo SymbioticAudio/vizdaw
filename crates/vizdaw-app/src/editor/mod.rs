@@ -40,16 +40,23 @@ pub enum Tool {
     Arrow,
     Pencil,
     Eraser,
+    /// Splits regions in the arrangement (slice midi-regions Task 11).
+    Split,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 3] = [Tool::Arrow, Tool::Pencil, Tool::Eraser];
+    /// The arrangement's tools, in its tool bar's order.
+    pub const ALL: [Tool; 4] = [Tool::Arrow, Tool::Pencil, Tool::Eraser, Tool::Split];
+
+    /// The tools the editors (piano roll, drum grid, list) offer.
+    pub const EDITOR: [Tool; 3] = [Tool::Arrow, Tool::Pencil, Tool::Eraser];
 
     pub fn title(self) -> &'static str {
         match self {
             Tool::Arrow => "Arrow",
             Tool::Pencil => "Pencil",
             Tool::Eraser => "Eraser",
+            Tool::Split => "Split",
         }
     }
 
@@ -59,6 +66,16 @@ impl Tool {
             Tool::Arrow => "arrow",
             Tool::Pencil => "pencil",
             Tool::Eraser => "eraser",
+            Tool::Split => "split",
+        }
+    }
+
+    /// The tool as the editors and the automation lanes use it: they have
+    /// no Split tool, so it acts as the Arrow there.
+    pub fn in_editor(self) -> Tool {
+        match self {
+            Tool::Split => Tool::Arrow,
+            t => t,
         }
     }
 }

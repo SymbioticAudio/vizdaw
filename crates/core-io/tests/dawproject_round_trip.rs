@@ -1578,3 +1578,126 @@ fn vst3_devices_round_trip() {
     assert_eq!(devices(&pb), devices(&pa));
     assert!(devices(&pa).iter().flatten().all(|d| d.0 == "vst3"));
 }
+
+// ---------------------------------------------------------------- MIDI regions (Task 20)
+
+/// `(tick, length, name, loop count, mute)` of each MIDI region of lane
+/// `name`'s active take, with the `(tick, pitch)` of its audible notes.
+type RegionRow = ((i64, i64, Option<String>, LoopCount, bool), Vec<(i64, u8)>);
+
+fn region_rows(doc: &Document, seq: SeqId, name: &str) -> Vec<RegionRow> {
+    let s = doc.sequence(seq).unwrap();
+    let lane = s.lanes.iter().find(|l| l.name == name).unwrap();
+    let take = lane.active().unwrap();
+    take.events
+        .values()
+        .filter_map(|r| {
+            let EventBody::MidiRegion {
+                length,
+                name,
+                loop_count,
+                ..
+            } = &r.body
+            else {
+                return None;
+            };
+            let end = r.tick + *length;
+            let notes = take
+                .events
+                .values()
+                .filter(|e| e.region == Some(r.id) && r.tick <= e.tick && e.tick < end)
+                .filter_map(|e| match e.body {
+                    EventBody::Note { pitch, .. } => Some((e.tick.0, pitch)),
+                    _ => None,
+                })
+                .collect();
+            Some((
+                (r.tick.0, length.0, name.clone(), *loop_count, r.mute),
+                notes,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn round_trip_keeps_region_boundaries() {
+    use core_model::command::{EventCmd, RegionCmd};
+    use core_model::event::EventSpec;
+    let mut b = Builder::new();
+    let (seq, keys, _, _) = song(&mut b, "Keys");
+    let region = |b: &mut Builder, tick: i64, length: i64, name: &str, notes: &[(i64, u8)]| {
+        let r = b
+            .run(Command::Region(RegionCmd::Insert {
+                seq,
+                lane: keys,
+                tick: Tick(tick),
+                length: Tick(length),
+                name: Some(name.into()),
+                events: notes
+                    .iter()
+                    .map(|(t, p)| EventSpec::new(Tick(*t), EventBody::note(*p, 0x8000, Tick(Q))))
+                    .collect(),
+            }))
+            .unwrap();
+        r.created
+            .iter()
+            .find_map(|i| match i {
+                AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // "Intro", and a copy of it two bars on: the same name and notes.
+    let intro = region(&mut b, 0, BAR, "Intro", &[(0, 60), (2 * Q, 64)]);
+    b.run(Command::Region(RegionCmd::Copy {
+        regions: vec![intro],
+        delta: Tick(2 * BAR),
+        to_lane: None,
+    }))
+    .unwrap();
+    // Two regions side by side with no silence between them.
+    region(&mut b, 4 * BAR, BAR, "Left", &[(4 * BAR + 3 * Q, 62)]);
+    region(&mut b, 5 * BAR, BAR, "Right", &[(5 * BAR, 65)]);
+    // Muted.
+    let muted = region(&mut b, 6 * BAR, BAR, "Quiet", &[(6 * BAR, 67)]);
+    b.run(Command::Event(EventCmd::SetMute {
+        events: vec![muted],
+        mute: true,
+    }))
+    .unwrap();
+    // Looped three times.
+    let looped = region(&mut b, 8 * BAR, BAR, "Loop", &[(8 * BAR + Q, 69)]);
+    b.run(Command::Region(RegionCmd::SetLoop {
+        regions: vec![looped],
+        loop_count: LoopCount::Count(3),
+    }))
+    .unwrap();
+    // Trimmed to one beat: its second note is hidden.
+    let trimmed = region(
+        &mut b,
+        12 * BAR,
+        BAR,
+        "Short",
+        &[(12 * BAR, 71), (12 * BAR + 2 * Q, 72)],
+    );
+    b.run(Command::Region(RegionCmd::Trim {
+        region: trimmed,
+        start: Tick(12 * BAR),
+        length: Tick(Q),
+    }))
+    .unwrap();
+    let doc = b.finish();
+
+    let t = trips_equal(&doc, seq, RegionGain::Apply);
+    let want: Vec<RegionRow> = region_rows(&doc, seq, "Keys")
+        .into_iter()
+        .map(|(r, mut notes)| {
+            // The hidden note is not written.
+            notes.retain(|n| n.1 != 72);
+            (r, notes)
+        })
+        .collect();
+    assert_eq!(want.len(), 7, "{want:#?}");
+    assert_eq!(region_rows(&t.doc, t.seq, "Keys"), want);
+    assert!(uses_on(&t, "Keys").is_empty(), "the copy is not a use");
+}

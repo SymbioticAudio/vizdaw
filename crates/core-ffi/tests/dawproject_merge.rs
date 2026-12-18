@@ -869,6 +869,8 @@ fn untitled_project_merges_from_its_temp_root() {
         .unwrap()
         .events
         .values()
+        // The note, not the MIDI region it was drawn into.
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| e.tick.0)
         .collect();
     assert_eq!(ticks, [Q / 2]);

@@ -47,6 +47,7 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Arrow, "tool.arrow", S, "pointer"),
     (Pencil, "tool.pencil", S, "pencil"),
     (Eraser, "tool.eraser", S, "eraser"),
+    (SplitTool, "tool.split", S, "razor"),
     (Modify, "tool.modify", S, "modify"),
     (LeftPane, "view.left-pane", S, "left-pane"),
     (BottomPane, "view.bottom-pane", S, "bottom-pane"),
@@ -148,8 +149,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 88, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 88);
+    assert_eq!(rows.len(), 89, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 89);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -235,7 +236,11 @@ fn the_sets_are_the_owners() {
         .iter()
         .map(|&t| AppIcon::of_tool(t).role())
         .collect();
-    assert_eq!(tools, ["tool.arrow", "tool.pencil", "tool.eraser"]);
+    assert_eq!(
+        tools,
+        ["tool.arrow", "tool.pencil", "tool.eraser", "tool.split"]
+    );
+    assert_eq!(AppIcon::of_tool(Tool::Split), SplitTool);
     assert_eq!(AppIcon::of_tool(Tool::Arrow), Arrow);
     assert_eq!(AppIcon::of_track(TrackKindRow::Audio), AudioTrack);
     assert_eq!(AppIcon::of_track(TrackKindRow::Instrument), InstrumentTrack);
@@ -275,8 +280,12 @@ fn the_icon_pins_agree() {
     assert!(brand.contains(r#"commit="e6855b94026b6e1018a0e938293e159123effac4""#));
     let readme = read("assets/icons/README.md");
     assert!(readme.contains("symbiotic-design 0.2.4 (commit e6855b9)"));
+    assert!(readme.contains(
+        "`standard/razor.svg` (the Split tool) is from symbiotic-design 0.2.5 (commit 503bf2f)"
+    ));
     let notices = read("../../scripts/third-party-notices.sh");
     assert!(notices.contains("symbiotic-design 0.2.4, icons/standard and icons/angular"));
+    assert!(notices.contains("razor.svg from 0.2.5"));
     assert!(notices.contains("ported from symbiotic-design 0.2.3"));
     for (name, text) in [("brand", brand), ("readme", readme), ("notices", notices)] {
         assert!(!text.contains("fe1e8fe"), "{name}");
@@ -303,7 +312,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 70);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 71);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();

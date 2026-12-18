@@ -38,6 +38,76 @@ pub const REMOVE_CROSSFADE: &str = "region.remove_crossfade";
 pub const OPEN_EXTERNAL: &str = "region.open_external";
 pub const RELOAD_EXTERNAL: &str = "region.reload_external";
 
+/// Edit > Split at Playhead (slice midi-regions Task 12): not a Region
+/// menu entry, so it is not in [`REGION_COMMANDS`]; `commands` routes it.
+pub const SPLIT_AT_PLAYHEAD_ID: &str = "edit.split_at_playhead";
+/// Edit > Join (MIDI regions Task 19): routed as Split at Playhead is.
+pub const JOIN_ID: &str = "edit.join";
+
+// The region block menu's titles (spec: Open in Piano Roll / List / Drum
+// Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference,
+// Takes ▸, Delete). The other entries keep the arrangement's constants.
+pub const OPEN_IN_DRUM_EDITOR: &str = "Open in Drum Editor";
+pub const RENAME: &str = "Rename\u{2026}";
+pub const MUTE: &str = "Mute";
+pub const UNMUTE: &str = "Unmute";
+pub const SPLIT_AT_PLAYHEAD: &str = "Split at Playhead";
+/// Join (MIDI regions Task 19): after Split at Playhead (ruling R11),
+/// enabled with two or more regions selected.
+pub const JOIN: &str = "Join";
+/// Loop ▸ and its entries (MIDI regions Task 18): Off, 2 to 16, Until
+/// next region.
+pub const LOOP: &str = "Loop";
+pub const LOOP_OFF: &str = "Off";
+pub const LOOP_UNTIL_NEXT: &str = "Until next region";
+
+/// Loop ▸'s entries in order: each title and the loop count it sets (1
+/// plays once, 0 until the next region).
+pub fn loop_entries() -> Vec<(String, u32)> {
+    std::iter::once((LOOP_OFF.to_owned(), 1))
+        .chain((2..=16).map(|n| (n.to_string(), n)))
+        .chain(std::iter::once((LOOP_UNTIL_NEXT.to_owned(), 0)))
+        .collect()
+}
+
+/// Split at Playhead for the channel and the menu: the model's split, its
+/// refusal in plain words (the status line says them too).
+pub fn run_split_at_playhead(
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(SPLIT_AT_PLAYHEAD_ID, args)?;
+    if d.gesture_open() {
+        return Err(crate::commands::unavailable(GESTURE_OPEN));
+    }
+    if d.split_at_playhead() {
+        return Ok(ran(d));
+    }
+    let message = d
+        .status()
+        .unwrap_or(core_model::command::region::NOTHING_TO_SPLIT)
+        .to_owned();
+    Err(crate::commands::failed(message))
+}
+
+/// Edit > Join for the channel and the menu (MIDI regions Task 19): the
+/// selected regions joined, or the refusal in plain words (the status
+/// line says them too).
+pub fn run_join(args: &[(String, ArgValue)], d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    check_names(JOIN_ID, args)?;
+    if d.gesture_open() {
+        return Err(crate::commands::unavailable(GESTURE_OPEN));
+    }
+    if d.join_selected_regions() {
+        return Ok(ran(d));
+    }
+    let message = d
+        .status()
+        .unwrap_or(core_model::command::region::JOIN_NEEDS_TWO)
+        .to_owned();
+    Err(crate::commands::failed(message))
+}
+
 /// The Region menu's commands, in menu order (`M/RegionCommands.swift:31-33`,
 /// `S/AppCommands.swift:276-310`).
 pub const REGION_COMMANDS: &[&str] = &[

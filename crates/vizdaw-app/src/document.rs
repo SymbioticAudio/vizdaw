@@ -16,9 +16,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::blocks::BlockRow;
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef, SequenceEdit};
-use vizdaw_ffi::events::{EventRow, SequenceInfo};
+use vizdaw_ffi::events::{EventKindRow, EventRow, SequenceInfo};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
 
@@ -293,7 +293,12 @@ pub struct DocumentModel {
 #[derive(Default)]
 struct LaneReads {
     blocks: OnceLock<Arc<[BlockRow]>>,
+    /// Each looped MIDI region's repeats, by region.
+    ghosts: Mutex<HashMap<u64, Spans>>,
 }
+
+/// Tick spans `[start, end)`, shared.
+type Spans = Arc<[(i64, i64)]>;
 
 /// The `(seq, lane)` reads, each with the snapshot version it was read
 /// at: an older one is read again, and is the answer while the core is
@@ -302,6 +307,25 @@ struct LaneReads {
 struct Reads {
     rows: HashMap<u64, Versioned<LaneRow>>,
     events: HashMap<(u64, u64), Versioned<EventRow>>,
+    /// Whether a sequence holds loose events, and the snapshot version
+    /// it was read at.
+    loose: HashMap<u64, (u64, bool)>,
+    /// The tracks whose events read failed (not Busy), by the snapshot
+    /// version: their empty rows say nothing about what they hold.
+    event_failures: HashMap<(u64, u64), u64>,
+    /// Each open region's window as last read (slice midi-regions Task
+    /// 14): the scope while a read fails.
+    region_windows: HashMap<u64, (i64, i64)>,
+}
+
+/// What a read says of a region's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegionWindow {
+    Found((i64, i64)),
+    /// A good read lacks it.
+    Gone,
+    /// The read failed or the core is busy: the window last read, if any.
+    Unknown(Option<(i64, i64)>),
 }
 
 /// Rows and the snapshot version they were read at.
@@ -460,6 +484,8 @@ impl DocumentModel {
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        // A saved region that is gone opens on its track.
+        model.drop_gone_regions();
         // The windows saved with the project get their editors' models.
         model.slots_changed(crate::editor::SlotStates::new());
         Ok(model)
@@ -538,6 +564,8 @@ impl DocumentModel {
         self.midi_fx_document_changed();
         // Step entry ends the moment its track is gone.
         self.check_step_target();
+        // An editor on a region that is gone shows its track.
+        self.drop_gone_regions();
         self.after_sync();
         // A pruned pane or window: each editor's slot follows (after the
         // gesture's own check, which says why it ended).
@@ -818,6 +846,60 @@ impl DocumentModel {
         read_once(&reads.blocks, || self.session.blocks(seq, lane, rule))
     }
 
+    /// The notes track `lane`'s region box `block` draws: the audible
+    /// notes its MIDI region owns (none for any other block).
+    pub fn region_notes(&self, lane: u64, block: &BlockRow) -> Vec<EventRow> {
+        crate::arrangement::region_notes_in(block, &self.shown_lane_events(lane))
+    }
+
+    /// The lighter copies track `lane`'s block `block` draws after itself:
+    /// each repeat's span `[start, end)` of a looped MIDI region, the
+    /// last of an "until next region" loop cut at the next region (MIDI
+    /// regions Task 18). None for a region that plays once or any other
+    /// block. Read once per snapshot; none while the core cannot answer.
+    pub fn loop_ghosts(&self, lane: u64, block: &BlockRow) -> Arc<[(i64, i64)]> {
+        let Some(region) = block
+            .region
+            .filter(|_| block.kind == BlockKind::MidiRegion && block.loops != 1)
+        else {
+            return Arc::from([]);
+        };
+        let Some((seq, reads)) = self.reads(lane) else {
+            return Arc::from([]);
+        };
+        let mut ghosts = lock(&reads.ghosts);
+        if let Some(spans) = ghosts.get(&region) {
+            return spans.clone();
+        }
+        match self.session.loop_ghosts(seq, lane, region) {
+            Ok(rows) => {
+                let spans: Arc<[(i64, i64)]> = rows.iter().map(|g| (g.start, g.end)).collect();
+                ghosts.insert(region, spans.clone());
+                spans
+            }
+            Err(_) => Arc::from([]),
+        }
+    }
+
+    /// Whether the arrangement offers the block rule: only while the shown
+    /// sequence holds loose events (MIDI regions spec, "The arrangement").
+    /// Read once per snapshot version.
+    pub fn shows_block_rule(&self) -> bool {
+        let Some(seq) = self.selected_seq else {
+            return false;
+        };
+        let version = self.snapshot.version;
+        let mut reads = lock(&self.reads);
+        match reads.loose.get(&seq) {
+            Some((v, loose)) if *v == version => *loose,
+            _ => {
+                let loose = self.session.has_loose_events(seq);
+                reads.loose.insert(seq, (version, loose));
+                loose
+            }
+        }
+    }
+
     /// Track `lane` (of the shown sequence)'s events in time order: see
     /// [`DocumentModel::lane_events`]. None for a track it does not have.
     pub fn shown_lane_events(&self, lane: u64) -> Arc<[EventRow]> {
@@ -852,9 +934,46 @@ impl DocumentModel {
     /// [`DocumentModel::lane_events`] with whether it is this version's.
     pub(crate) fn lane_events_read(&self, seq: u64, lane: u64) -> Read<EventRow> {
         let version = self.snapshot.version;
-        read_at(&mut lock(&self.reads).events, (seq, lane), version, || {
-            self.session.lane_events(seq, lane).map(|e| e.events)
-        })
+        let mut failed = false;
+        let mut reads = lock(&self.reads);
+        let read = read_at(&mut reads.events, (seq, lane), version, || {
+            let r = self.session.lane_events(seq, lane).map(|e| e.events);
+            failed = matches!(r, Err(ref e) if !matches!(e, VizError::Busy { .. }));
+            r
+        });
+        if failed {
+            reads.event_failures.insert((seq, lane), version);
+        }
+        read
+    }
+
+    /// The window of region `region` of track `lane` (slice midi-regions
+    /// Task 14): found, gone (a good read lacks it), or unknown while a
+    /// read fails (with the window last read, if any).
+    pub(crate) fn region_window(&self, seq: u64, lane: u64, region: u64) -> RegionWindow {
+        let read = self.lane_events_read(seq, lane);
+        let found = read
+            .rows
+            .iter()
+            .find(|e| e.id == region && e.kind == EventKindRow::MidiRegion)
+            .map(|e| (e.tick, e.tick.saturating_add(e.duration.max(0))));
+        let mut reads = lock(&self.reads);
+        // Fresh, and not this version's failure's empty rows.
+        let trusted =
+            read.fresh && reads.event_failures.get(&(seq, lane)) != Some(&self.snapshot.version);
+        match found {
+            Some(w) if trusted => {
+                reads.region_windows.insert(region, w);
+                RegionWindow::Found(w)
+            }
+            None if trusted => {
+                reads.region_windows.remove(&region);
+                RegionWindow::Gone
+            }
+            // A busy core's older rows, or none: the last window read
+            // stands, else these rows' own.
+            _ => RegionWindow::Unknown(reads.region_windows.get(&region).copied().or(found)),
+        }
     }
 
     fn reads(&self, lane: u64) -> Option<(u64, &LaneReads)> {

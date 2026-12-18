@@ -132,10 +132,14 @@ pub enum TagKind {
     /// loop splits: the pass of the loop the clip plays in (`p`), so the
     /// clips' passes rise in time order ([`pass_comment`]).
     Pass,
+    /// A note clip that is a MIDI region (`r`): an import keeps it a region
+    /// of its own, never a use of a sequence it shares with clips of the
+    /// same name and content.
+    Region,
 }
 
 impl TagKind {
-    const ALL: [TagKind; 7] = [
+    const ALL: [TagKind; 8] = [
         TagKind::Track,
         TagKind::Strip,
         TagKind::Event,
@@ -143,6 +147,7 @@ impl TagKind {
         TagKind::Device,
         TagKind::Eq,
         TagKind::Pass,
+        TagKind::Region,
     ];
 
     fn letter(self) -> char {
@@ -154,6 +159,7 @@ impl TagKind {
             TagKind::Device => 'd',
             TagKind::Eq => 'q',
             TagKind::Pass => 'p',
+            TagKind::Region => 'r',
         }
     }
 }

@@ -9,7 +9,7 @@ use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, T
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
-pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport. When the composer asks how to do something in VizDAW, search the manual with search_manual and answer from it; offer help_show to point at the command.";
+pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. The region.* commands work on MIDI and audio regions alike. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport. When the composer asks how to do something in VizDAW, search the manual with search_manual and answer from it; offer help_show to point at the command.";
 
 /// Starts a request.
 pub const BEGIN_REQUEST: &str = "begin_request";
@@ -507,7 +507,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             READ_REGIONS,
-            "Read a sequence's audio regions and references: the event ID, track, name, media, start tick, length, gain, fades and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
             &[
                 (
                     "seq",

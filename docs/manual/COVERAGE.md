@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 306. Covered: 306. Flagged: 9.
+Commands: 312. Covered: 312. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -160,6 +160,12 @@ Commands: 306. Covered: 306. Flagged: 9.
 | `region.trim` | Region | Trim Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.split` | Region | Split Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.delete` | Region | Delete Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
+| `region.join` | Region | Join Regions | [midi-regions.md](midi-regions.md) |  |
+| `region.mute` | Region | Mute Region | [midi-regions.md](midi-regions.md) |  |
+| `region.loop` | Region | Loop Region | [midi-regions.md](midi-regions.md) |  |
+| `region.create` | Region | Create Region | [midi-regions.md](midi-regions.md) |  |
+| `edit.split_at_playhead` | Edit | Split at Playhead | [midi-regions.md](midi-regions.md) |  |
+| `edit.join` | Edit | Join | [midi-regions.md](midi-regions.md) |  |
 | `region.set_fades` | Region | Set Region Fades | [audio-regions.md](audio-regions.md) |  |
 | `midi.write_notes` | MIDI | Write Notes | [co-producer.md](co-producer.md) |  |
 | `midi.delete_notes` | MIDI | Delete Notes | [co-producer.md](co-producer.md) |  |
@@ -323,6 +329,5 @@ Commands: 306. Covered: 306. Flagged: 9.
 
 | Command | Page |
 |---|---|
-| `region.join`, `region.mute`, `region.loop`, `region.create` | [midi-regions.md](midi-regions.md) |
 | `track.print_midi_fx` | [midi-effects-print.md](midi-effects-print.md) |
 | Mixer channel-menu commands (Group, Ungroup, New VCA from Selection, Assign/Remove VCA pickers); ids not yet chosen | [mixer-channel-menu.md](mixer-channel-menu.md) |

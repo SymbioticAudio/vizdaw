@@ -1069,3 +1069,329 @@ fn normalize_of_named_regions_ignores_the_selection() {
     }
     assert_eq!(f.normalizations().len(), 1);
 }
+
+// MARK: Split at Playhead (slice midi-regions Task 12)
+
+mod split_at_playhead {
+    use super::*;
+    use vizdaw_app::testing::editor_fake;
+    use vizdaw_ffi::edit::RegionEdit;
+
+    const Q: i64 = 15_360;
+    const BAR: i64 = 4 * Q;
+    const ID: &str = "edit.split_at_playhead";
+
+    fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+        EventRow {
+            duration: length,
+            ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+        }
+    }
+
+    /// Chords (31) holds MIDI regions 5 (bar 1) and 6 (bar 3); Groove (30)
+    /// holds audio region 7 over bar 1. The playhead is at `tick`.
+    fn song(tick: i64) -> (Arc<FakeSession>, DocumentModel) {
+        let f = Arc::new(editor_fake());
+        f.set_blocks(3, 30, vec![]);
+        let mut audio = EventRow::blank(7, 0, EventKindRow::AudioRegion);
+        audio.duration = BAR;
+        audio.media = Some(5);
+        audio.frames = 96_000;
+        f.set_events(3, 30, vec![audio]);
+        f.set_events(
+            3,
+            31,
+            vec![midi_region(5, 0, BAR), midi_region(6, 2 * BAR, BAR)],
+        );
+        f.set_transport(|t| {
+            t.seq = Some(3);
+            t.tick = tick;
+        });
+        let m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        (f, m)
+    }
+
+    fn split(regions: Vec<u64>, at: i64) -> EditCommand {
+        EditCommand::Region {
+            edit: RegionEdit::Split { regions, at },
+        }
+    }
+
+    fn pick(m: &mut DocumentModel, lane: u64, region: u64, adding: bool) {
+        let block = m
+            .blocks(lane)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap();
+        m.select_block(lane, &block, adding);
+    }
+
+    #[test]
+    fn split_at_playhead_splits_selected_regions() {
+        // Playhead in bar 3's region 6; region 5 is not under it.
+        let (f, mut m) = song(2 * BAR + Q);
+        pick(&mut m, 31, 6, false);
+        pick(&mut m, 30, 7, true);
+        f.clear_calls();
+        assert!(m.split_at_playhead());
+        // Only region 6 is under the playhead; one edit, one undo step.
+        assert_eq!(f.edits(), [split(vec![6], 2 * BAR + Q)]);
+        // Two selected regions both under it split together.
+        let (f, mut m) = song(Q);
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 30, 7, true);
+        f.clear_calls();
+        assert!(m.split_at_playhead());
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Split { regions, at },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        assert_eq!((regions, *at), (vec![5, 7], Q));
+    }
+
+    #[test]
+    fn split_at_playhead_with_no_selection_splits_every_region_under_it() {
+        let (f, mut m) = song(Q);
+        assert!(m.selection().events.is_empty());
+        assert!(m.split_at_playhead());
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Split { regions, at },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        assert_eq!((regions, *at), (vec![5, 7], Q), "region 6 is not under it");
+    }
+
+    #[test]
+    fn split_at_playhead_with_nothing_under_it_says_nothing_to_split() {
+        // Between the regions, on an edge, and with a selection none of
+        // whose regions is under the playhead.
+        for tick in [BAR + Q, 0, BAR] {
+            let (f, mut m) = song(tick);
+            assert!(!m.split_at_playhead(), "{tick}");
+            assert_eq!(m.status(), Some("Nothing to split here"), "{tick}");
+            assert!(f.edits().is_empty(), "{tick}");
+        }
+        let (f, mut m) = song(Q);
+        pick(&mut m, 31, 6, false);
+        f.clear_calls();
+        assert!(!m.split_at_playhead());
+        assert_eq!(m.status(), Some("Nothing to split here"));
+        assert!(f.edits().is_empty());
+        // The core's refusal shows in plain words.
+        let (f, mut m) = song(Q);
+        f.set_edit_error(Some(VizError::Model {
+            message: "invalid: too many pieces".into(),
+        }));
+        assert!(!m.split_at_playhead());
+        assert_eq!(m.status(), Some("too many pieces"));
+    }
+
+    #[test]
+    fn the_command_runs_from_the_menu_and_the_channel() {
+        assert!(commands::DOCUMENT_COMMANDS.contains(&ID));
+        let (f, mut m) = song(Q);
+        assert!(commands::enabled(ID, &m));
+        commands::perform_from_menu(ID, &mut m).unwrap();
+        assert_eq!(f.edits().len(), 1);
+        let (f, mut m) = song(Q);
+        commands::run(ID, &[], &mut m).unwrap();
+        assert_eq!(f.edits().len(), 1);
+        let (_, mut m) = song(BAR + Q);
+        let e = commands::run(ID, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Nothing to split here");
+        let e = commands::perform_from_menu(ID, &mut m).unwrap_err();
+        assert_eq!(e.message, "Nothing to split here");
+    }
+}
+
+/// MIDI regions Task 19: Edit > Join joins the selected regions.
+mod join {
+    use super::*;
+    use vizdaw_app::testing::editor_fake;
+    use vizdaw_ffi::edit::RegionEdit;
+
+    const Q: i64 = 15_360;
+    const BAR: i64 = 4 * Q;
+    const ID: &str = "edit.join";
+
+    fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+        EventRow {
+            duration: length,
+            ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+        }
+    }
+
+    /// Chords (31) holds MIDI regions 5 (bar 1) and 6 (bar 3); Groove (30)
+    /// holds audio region 7 over bar 1.
+    fn song() -> (Arc<FakeSession>, DocumentModel) {
+        let f = Arc::new(editor_fake());
+        f.set_blocks(3, 30, vec![]);
+        let mut audio = EventRow::blank(7, 0, EventKindRow::AudioRegion);
+        audio.duration = BAR;
+        audio.media = Some(5);
+        audio.frames = 96_000;
+        f.set_events(3, 30, vec![audio]);
+        f.set_events(
+            3,
+            31,
+            vec![midi_region(5, 0, BAR), midi_region(6, 2 * BAR, BAR)],
+        );
+        let m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        (f, m)
+    }
+
+    fn pick(m: &mut DocumentModel, lane: u64, region: u64, adding: bool) {
+        let block = m
+            .blocks(lane)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap();
+        m.select_block(lane, &block, adding);
+    }
+
+    fn joined(f: &FakeSession) -> Vec<u64> {
+        let [
+            EditCommand::Region {
+                edit: RegionEdit::Join { regions },
+            },
+        ] = &f.edits()[..]
+        else {
+            panic!("{:?}", f.edits())
+        };
+        let mut regions = regions.clone();
+        regions.sort_unstable();
+        regions
+    }
+
+    #[test]
+    fn edit_join_is_enabled_with_two_selected() {
+        assert!(commands::DOCUMENT_COMMANDS.contains(&ID));
+        let (f, mut m) = song();
+        assert!(!commands::enabled(ID, &m), "nothing selected");
+        pick(&mut m, 31, 5, false);
+        assert!(!commands::enabled(ID, &m), "one region");
+        pick(&mut m, 31, 6, true);
+        assert!(commands::enabled(ID, &m), "two regions");
+        f.clear_calls();
+        commands::perform_from_menu(ID, &mut m).unwrap();
+        assert_eq!(joined(&f), vec![5, 6], "one edit, one undo step");
+        // From the channel too.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 31, 6, true);
+        f.clear_calls();
+        commands::run(ID, &[], &mut m).unwrap();
+        assert_eq!(joined(&f), vec![5, 6]);
+    }
+
+    #[test]
+    fn join_with_fewer_than_two_says_so() {
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        f.clear_calls();
+        assert!(!m.join_selected_regions());
+        assert_eq!(m.status(), Some("Select two or more regions to join"));
+        assert!(f.edits().is_empty());
+        let e = commands::run(ID, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Select two or more regions to join");
+    }
+
+    #[test]
+    fn join_shows_the_cores_words_in_the_status_line() {
+        // A refusal: an audio region with a MIDI one.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 30, 7, true);
+        f.set_edit_error(Some(VizError::Model {
+            message: "invalid: Join works on MIDI regions".into(),
+        }));
+        assert!(!m.join_selected_regions());
+        assert_eq!(m.status(), Some("Join works on MIDI regions"));
+        // The hidden notes it brought back.
+        let (f, mut m) = song();
+        pick(&mut m, 31, 5, false);
+        pick(&mut m, 31, 6, true);
+        let mut next = f.snap();
+        next.version += 1;
+        next.edit_notes = vec!["Join brought back 2 hidden notes".into()];
+        f.bump(next);
+        assert!(m.join_selected_regions());
+        assert_eq!(m.status(), Some("Join brought back 2 hidden notes"));
+    }
+
+    /// Fix round 1: through a real session, the core's warning reaches
+    /// the status line.
+    #[test]
+    fn join_brought_back_hidden_notes_says_so_through_a_real_session() {
+        use vizdaw_app::session::DocSession;
+        use vizdaw_ffi::tracks::TrackKindRow;
+        let session = vizdaw_ffi::Session::new_empty().unwrap();
+        let seq = session.snapshot().unwrap().sequences[0].id;
+        session.new_track(seq, TrackKindRow::Midi, None).unwrap();
+        let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+        let lane = m
+            .lane_rows(seq)
+            .iter()
+            .find(|r| r.kind == TrackKindRow::Midi)
+            .unwrap()
+            .id;
+        let note = |tick: i64| EventRow {
+            pitch: 60,
+            velocity: 0x8000,
+            duration: 960,
+            ..EventRow::blank(0, tick, EventKindRow::Note)
+        };
+        // A: two bars with a note in each; trimmed to one, the second
+        // note is hidden. B: bar 3, empty.
+        for (tick, length, events) in [
+            (0, 2 * BAR, vec![note(0), note(BAR + Q)]),
+            (2 * BAR, BAR, vec![]),
+        ] {
+            assert!(m.edit(EditCommand::Region {
+                edit: RegionEdit::Insert {
+                    seq,
+                    lane,
+                    tick,
+                    length,
+                    name: None,
+                    events,
+                },
+            }));
+        }
+        let region_at = |m: &DocumentModel, tick: i64| {
+            m.blocks(lane)
+                .iter()
+                .find(|b| b.start == tick && b.region.is_some())
+                .and_then(|b| b.region)
+                .unwrap()
+        };
+        let (a, b) = (region_at(&m, 0), region_at(&m, 2 * BAR));
+        assert!(m.edit(EditCommand::Region {
+            edit: RegionEdit::Trim {
+                region: a,
+                start: 0,
+                length: BAR,
+            },
+        }));
+        pick(&mut m, lane, a, false);
+        pick(&mut m, lane, b, true);
+        assert!(m.join_selected_regions(), "{:?}", m.status());
+        assert_eq!(m.status(), Some("Join brought back 1 hidden note"));
+    }
+}

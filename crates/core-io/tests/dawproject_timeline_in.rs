@@ -8,8 +8,8 @@ use core_io::dawproject::import::{
     AUDIO_PAST_FILE, AUDIO_TOO_SHORT, AUTOMATION_TRACK, BAD_NOTES, CROSSFADES_PLAIN, DpImport,
     EMPTY_CLIPS, EXPANSION, EXPANSION_FLOOR, EXPRESSION_PAST_END, FORMANT, HELD_STEPS, ImportEnv,
     MAIN_CHANNEL, MIDI_RAMPS, MediaSource, NAMES_CUT, NESTED_TOO_DEEP, NOTES_CUT, OFFLINE,
-    PAST_END, SHARED_AUTOMATION, SHARED_SPLIT, SLOTS, TIME_STRETCH, TOO_MUCH, TRANSPOSE_CLAMPED,
-    UNROLLED, VEL_CLAMPED, VIDEO, WIDE_AUDIO, apply, map,
+    PART_LOOPS, PAST_END, SHARED_AUTOMATION, SHARED_SPLIT, SLOTS, TIME_STRETCH, TOO_MUCH,
+    TRANSPOSE_CLAMPED, UNROLLED, VEL_CLAMPED, VIDEO, WIDE_AUDIO, apply, map,
 };
 use core_io::dawproject::import::{
     CANCEL_EVERY, MAX_NEW_SEQUENCES, MAX_SOUNDING, debug_items_after_pause, debug_items_seen,
@@ -172,9 +172,17 @@ fn lane(a: &Applied, name: &str) -> Lane {
         .unwrap_or_else(|| panic!("no track {name}"))
 }
 
+/// A lane's active-take events, without the MIDI regions the inserted
+/// events were drawn into (note clips become regions in Task 20).
 fn events_of(l: &Lane) -> Vec<Event> {
     l.active()
-        .map(|t| t.events.values().cloned().collect())
+        .map(|t| {
+            t.events
+                .values()
+                .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -340,48 +348,55 @@ fn notes_land_where_the_clips_play() {
     assert_eq!(*velocity, (100.0 / 127.0 * 65_535.0_f64).round() as u16);
 }
 
+/// Task 20: a looped note clip is a MIDI region. Before regions it was a
+/// use of a new sequence (Loop A counted, Loop B filled); a region holds
+/// whole passes as its loop count and anything else as what plays.
 #[test]
-fn looped_clip_becomes_a_looped_use() {
+fn looped_clip_becomes_a_looped_region() {
     let a = hand_timeline();
-    let evs = events(&a, "looped_clip_becomes_a_looped_use");
-    let uses = uses_of(&evs);
-    assert_eq!(uses.len(), 2, "{uses:?}");
-
-    let (tick, id, length, count, mute) = uses[0];
+    let l = lane(&a, "looped_clip_becomes_a_looped_region");
+    assert!(uses_of(&events_of(&l)).is_empty(), "no clip became a use");
+    assert!(named_sequences(&a, "Loop A").is_empty());
+    assert!(named_sequences(&a, "Loop B").is_empty());
+    let one = LoopCount::Count(1);
     assert_eq!(
-        (tick, length, count, mute),
-        (0, None, LoopCount::Count(3), false)
-    );
-    let s = sequence(&a, id);
-    assert_eq!(s.name, "Loop A");
-    assert_eq!(
-        s.length,
-        SeqLength::Locked(Tick(2 * BEAT)),
-        "loopEnd − loopStart"
-    );
-    assert_eq!(notes_of(&seq_events(&s)), vec![(0, 60, BEAT / 2)]);
-
-    let (tick, id, length, count, _) = uses[1];
-    assert_eq!(
-        (tick, length, count),
-        (8 * BEAT, Some(Tick(5 * BEAT)), LoopCount::Fill)
-    );
-    let s = sequence(&a, id);
-    assert_eq!(s.name, "Loop B");
-    assert_eq!(s.length, SeqLength::Locked(Tick(2 * BEAT)));
-
-    // Loop C starts at beat 1 of its content: unrolled onto the track.
-    assert_eq!(
-        notes_of(&evs),
+        midi_regions_of(&l),
         vec![
-            (16 * BEAT, 64, BEAT / 2),
-            (17 * BEAT, 62, BEAT / 2),
-            (18 * BEAT, 64, BEAT / 2),
-            (19 * BEAT, 62, BEAT / 2),
+            // Three whole passes of loopEnd − loopStart.
+            (
+                (
+                    0,
+                    2 * BEAT,
+                    Some("Loop A".into()),
+                    LoopCount::Count(3),
+                    false
+                ),
+                vec![(0, 60, false)]
+            ),
+            // Two and a half passes: what plays, in one region.
+            (
+                (8 * BEAT, 5 * BEAT, Some("Loop B".into()), one, false),
+                vec![
+                    (8 * BEAT, 60, false),
+                    (10 * BEAT, 60, false),
+                    (12 * BEAT, 60, false)
+                ]
+            ),
+            // Loop C starts at beat 1 of its content: unrolled.
+            (
+                (16 * BEAT, 4 * BEAT, Some("Loop C".into()), one, false),
+                vec![
+                    (16 * BEAT, 64, false),
+                    (17 * BEAT, 62, false),
+                    (18 * BEAT, 64, false),
+                    (19 * BEAT, 62, false)
+                ]
+            ),
         ]
     );
     assert!(named_sequences(&a, "Loop C").is_empty());
     has(&a.report, ItemKind::Changed, UNROLLED);
+    has(&a.report, ItemKind::Changed, PART_LOOPS);
 }
 
 #[test]
@@ -1173,12 +1188,19 @@ fn disabled_clips_import_muted() {
     );
     let a = imported(&xml);
     let evs = events(&a, "M");
-    let muted: Vec<(i64, bool)> = evs
-        .iter()
-        .filter(|e| matches!(e.body, EventBody::Note { .. }))
-        .map(|e| (e.tick.0, e.mute))
-        .collect();
-    assert_eq!(muted, vec![(0, true), (4 * BEAT, true)]);
+    // Task 20: a disabled clip is a muted region; what it holds is muted
+    // with it (its notes keep their own mute, off).
+    let one = LoopCount::Count(1);
+    assert_eq!(
+        midi_regions_of(&lane(&a, "M")),
+        vec![
+            ((0, 2 * BEAT, None, one, true), vec![(0, 60, false)]),
+            (
+                (4 * BEAT, 2 * BEAT, None, one, true),
+                vec![(4 * BEAT, 61, false)]
+            ),
+        ]
+    );
     let uses = uses_of(&evs);
     assert_eq!(uses.len(), 2);
     assert_eq!(uses[0].1, uses[1].1, "one sequence");
@@ -1646,5 +1668,130 @@ fn a_last_point_on_a_barline_stays_inside_the_sequence() {
     assert_eq!(
         core_model::query::seq_length(a.h.doc(), a.seq).unwrap(),
         Tick(4 * BEAT)
+    );
+}
+
+/// A MIDI region's row: `(tick, length, name, loop count, mute)`.
+type MidiRegionRow = (i64, i64, Option<String>, LoopCount, bool);
+
+/// Each MIDI region on a lane's active take with the `(tick, pitch, mute)`
+/// of the notes it owns, in time order.
+/// A region's notes: tick, pitch and mute.
+type RegionNotes = Vec<(i64, u8, bool)>;
+
+fn midi_regions_of(l: &Lane) -> Vec<(MidiRegionRow, RegionNotes)> {
+    let take = l.active().expect("an active take");
+    take.events
+        .values()
+        .filter_map(|r| match &r.body {
+            EventBody::MidiRegion {
+                length,
+                name,
+                loop_count,
+                fill_cap,
+            } => {
+                assert_eq!(*fill_cap, None, "an import never sets a fill cap");
+                let notes = take
+                    .events
+                    .values()
+                    .filter(|e| e.region == Some(r.id))
+                    .filter_map(|e| match e.body {
+                        EventBody::Note { pitch, .. } => Some((e.tick.0, pitch, e.mute)),
+                        _ => None,
+                    })
+                    .collect();
+                Some((
+                    (r.tick.0, length.0, name.clone(), *loop_count, r.mute),
+                    notes,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_note_clip_imports_as_a_region() {
+    let note = |time: &str, key: u8| {
+        format!(r#"<Note time="{time}" duration="1" channel="0" key="{key}" vel="0.5"/>"#)
+    };
+    let clips = [
+        // Named: its name.
+        format!(
+            r#"<Clip time="0" duration="4" playStart="0" name="Verse"><Notes>{}{}</Notes></Clip>"#,
+            note("0", 60),
+            note("2", 62)
+        ),
+        // Overlapping the first: its note at beat 2 is its own.
+        format!(
+            r#"<Clip time="2" duration="4" playStart="0"><Notes>{}</Notes></Clip>"#,
+            note("0", 70)
+        ),
+        // Disabled: the region is muted, its notes are not.
+        format!(
+            r#"<Clip time="4" duration="2" playStart="0" enable="false"><Notes>{}</Notes></Clip>"#,
+            note("0", 64)
+        ),
+        // Three whole passes of a two-beat loop: a looped region.
+        format!(
+            r#"<Clip time="8" duration="6" playStart="0" loopStart="0" loopEnd="2" name="Loop"><Notes>{}</Notes></Clip>"#,
+            note("0", 65)
+        ),
+        // Two and a half passes: flattened into one region.
+        format!(
+            r#"<Clip time="16" duration="5" playStart="0" loopStart="0" loopEnd="2"><Notes>{}</Notes></Clip>"#,
+            note("0", 67)
+        ),
+    ]
+    .concat();
+    let xml = project_xml(
+        &note_track("t", "R"),
+        &format!(
+            r#"<Lanes timeUnit="beats"><Lanes track="t"><Clips>{clips}</Clips></Lanes></Lanes>"#
+        ),
+    );
+    let a = imported(&xml);
+    let got = midi_regions_of(&lane(&a, "R"));
+    let one = LoopCount::Count(1);
+    assert_eq!(
+        got,
+        vec![
+            (
+                (0, 4 * BEAT, Some("Verse".into()), one, false),
+                vec![(0, 60, false), (2 * BEAT, 62, false)]
+            ),
+            (
+                (2 * BEAT, 4 * BEAT, None, one, false),
+                vec![(2 * BEAT, 70, false)]
+            ),
+            (
+                (4 * BEAT, 2 * BEAT, None, one, true),
+                vec![(4 * BEAT, 64, false)]
+            ),
+            (
+                (
+                    8 * BEAT,
+                    2 * BEAT,
+                    Some("Loop".into()),
+                    LoopCount::Count(3),
+                    false
+                ),
+                vec![(8 * BEAT, 65, false)]
+            ),
+            (
+                (16 * BEAT, 5 * BEAT, None, one, false),
+                vec![
+                    (16 * BEAT, 67, false),
+                    (18 * BEAT, 67, false),
+                    (20 * BEAT, 67, false)
+                ]
+            ),
+        ]
+    );
+    let evs = events(&a, "R");
+    assert!(uses_of(&evs).is_empty(), "no clip became a use: {evs:?}");
+    assert!(
+        evs.iter().all(|e| e.region.is_some()),
+        "every event is in a region"
     );
 }

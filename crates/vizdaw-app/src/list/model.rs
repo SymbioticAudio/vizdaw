@@ -340,10 +340,7 @@ impl DocumentModel {
                 .map(|l| LaneRef { seq, lane: l.id })
                 .collect(),
         };
-        let range = match t {
-            EditorTarget::Block { start, end, .. } => Some(start..end.max(start.saturating_add(1))),
-            _ => None,
-        };
+        let range = self.target_ticks(&t).map(|r| r.start..r.end);
         let info = self.sequence_info(seq).cloned();
         let input = ListInput {
             lanes: keys
@@ -798,10 +795,7 @@ impl DocumentModel {
         let Some(t) = self.list_target_in(slot) else {
             return 0;
         };
-        let range = match t {
-            EditorTarget::Block { start, end, .. } => Some(start..end.max(start.saturating_add(1))),
-            _ => None,
-        };
+        let range = self.target_ticks(&t).map(|r| r.start..r.end);
         let transport = self.last_transport();
         if !transport.playing
             && transport.seq == Some(t.seq())

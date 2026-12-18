@@ -136,7 +136,8 @@ pub use drum::{
 };
 pub use edit::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, FxActsOnRow, GeneratorRow, LaneEdit,
-    LaneInputRow, LaneRef, MonitorModeRow, QuantizeRow, ReferenceEdit, SequenceEdit, ViewFilterRow,
+    LaneInputRow, LaneRef, MonitorModeRow, QuantizeRow, ReferenceEdit, RegionEdit, SequenceEdit,
+    ViewFilterRow,
 };
 pub use editor::{EditorResize, EditorSize};
 pub use error::VizError;

@@ -138,7 +138,9 @@ fn deleting_a_filled_own_track_asks_and_an_empty_one_does_not() {
     assert!(asks_all(&p), "{p:?}");
     assert_eq!(p.items.len(), 1, "{p:?}");
     assert!(
-        p.items[0].change.starts_with("deleted, with 4 notes"),
+        p.items[0]
+            .change
+            .starts_with("deleted, with 1 region and 4 notes"),
         "{p:?}"
     );
     // An empty track Co-Producer made goes without a yes.
@@ -930,7 +932,12 @@ fn deleting_an_own_track_of_controller_points_asks() {
     let p = preview(&s, delete(seq, lane));
     assert!(asks_all(&p), "{p:?}");
     assert_eq!(p.items.len(), 1, "{p:?}");
-    assert_eq!(p.items[0].change, "deleted, with 3 controller points");
+    // The points are in a region of their own (MIDI regions Task 17
+    // counts it).
+    assert_eq!(
+        p.items[0].change,
+        "deleted, with 1 region and 3 controller points"
+    );
 }
 
 /// Final review I4: pointing Co-Producer's own MIDI track at a MIDI
@@ -1012,4 +1019,120 @@ fn pointing_an_own_track_at_the_composers_instrument_asks() {
     let p = preview(&s, point(own));
     assert!(!p.needs_yes, "{p:?}");
     assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+}
+
+/// MIDI regions Task 17: every region edit on MIDI region `r` (on its
+/// track `lane`), with `to` another track of the region's kind for the
+/// move; the delete last.
+fn midi_region_edits(r: u64, seq: u64, lane: u64) -> Vec<Vec<PlannedRow>> {
+    vec![
+        planned("region.rename", vec![int("event", r), text("name", "Hook")]),
+        planned("region.move", vec![int("event", r), int("tick", 8 * Q)]),
+        planned(
+            "region.trim",
+            vec![int("event", r), int("tick", 0), int("length_ticks", 2 * Q)],
+        ),
+        planned("region.split", vec![int("event", r), int("tick", 2 * Q)]),
+        planned("region.mute", vec![int("event", r), flag("mute", true)]),
+        planned("region.loop", vec![int("event", r), text("loop", "4")]),
+        planned(
+            "region.create",
+            vec![int("seq", seq), int("lane", lane), int("bar", 5)],
+        ),
+        planned("region.delete", vec![int("event", r)]),
+    ]
+}
+
+#[test]
+fn region_edits_on_the_composers_track_ask() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    for plan in midi_region_edits(fx.composers_midi_region, fx.seq, fx.composers_midi) {
+        let p = preview(&s, plan.clone());
+        assert!(asks_all(&p), "{plan:?}: {p:?}");
+    }
+}
+
+#[test]
+fn region_edits_on_its_own_track_are_free() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let mut plans = midi_region_edits(fx.own_midi_region, fx.seq, fx.own_midi);
+    let delete = plans.pop().unwrap();
+    for plan in plans {
+        let p = preview(&s, plan.clone());
+        assert!(!p.needs_yes, "{plan:?}: {p:?}");
+        assert!(!p.items.is_empty(), "{plan:?}: {p:?}");
+        assert!(p.items.iter().all(|i| !i.composers_work), "{plan:?}: {p:?}");
+    }
+    // Deleting takes its notes away: that asks.
+    let p = preview(&s, delete);
+    assert!(p.needs_yes, "{p:?}");
+    assert!(p.items[0].change.contains("deleted"), "{p:?}");
+    // A move onto the composer's track asks.
+    let p = preview(
+        &s,
+        planned(
+            "region.move",
+            vec![
+                int("event", fx.own_midi_region),
+                int("tick", 8 * Q),
+                int("lane", fx.composers_midi),
+            ],
+        ),
+    );
+    assert!(p.needs_yes, "{p:?}");
+}
+
+/// MIDI regions Task 19: joining Co-Producer's own regions takes nothing
+/// away, so it needs no yes; joining the composer's asks.
+#[test]
+fn a_join_is_free_on_its_own_track_and_asks_on_the_composers() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let [a, b] = fx.own_take_regions;
+    let p = preview(
+        &s,
+        planned("region.join", vec![text("events", &format!("{a},{b}"))]),
+    );
+    assert!(!p.needs_yes, "{p:?}");
+    assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+    assert!(p.items[0].change.contains("joined with"), "{p:?}");
+    // A second region on the composer's track, made by the composer.
+    s.edit(
+        vizdaw_ffi::edit::EditCommand::Region {
+            edit: vizdaw_ffi::edit::RegionEdit::Insert {
+                seq: fx.seq,
+                lane: fx.composers_midi,
+                tick: 16 * Q as i64,
+                length: 4 * Q as i64,
+                name: None,
+                events: vec![],
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let second = s
+        .lane_events(fx.seq, fx.composers_midi)
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|e| {
+            e.kind == vizdaw_ffi::events::EventKindRow::MidiRegion
+                && e.id != fx.composers_midi_region
+        })
+        .unwrap()
+        .id;
+    let p = preview(
+        &s,
+        planned(
+            "region.join",
+            vec![text(
+                "events",
+                &format!("{},{second}", fx.composers_midi_region),
+            )],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
 }

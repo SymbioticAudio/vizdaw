@@ -41,7 +41,8 @@ fn region_at(tick: i64, offset: u64, length: u64) -> Command {
 
 /// Sequence 0 (120 BPM) with lane 0; media 0 at 48 kHz; region A (event 0)
 /// at tick 0 for 48 000 frames; region B (event 1) at tick 15 360 (frame
-/// 24 000), so the overlap is 24 000 frames; a note (event 2) at tick 0.
+/// 24 000), so the overlap is 24 000 frames; a note (event 2) at tick 0,
+/// in the MIDI region (event 3) it was drawn into.
 fn doc() -> Document {
     let mut d = run(
         &Document::new(),
@@ -205,7 +206,7 @@ fn crossfade_refusals() {
     );
     // Equal ticks are not "inside".
     let with_c = run(&d, region_at(0, 0, 48_000)).unwrap();
-    let c = EventId(3);
+    let c = EventId(4);
     invalid(
         run(
             &with_c,
@@ -227,7 +228,7 @@ fn crossfade_refusals() {
     invalid(
         run(
             &t2,
-            cross(EventId(3), CrossfadeLength::Frames(10), FadeShape::Linear),
+            cross(EventId(4), CrossfadeLength::Frames(10), FadeShape::Linear),
         ),
         none,
     );
@@ -271,11 +272,11 @@ fn overlaps_follow_the_engine_rule() {
     assert!(crossfade::overlap(&d, NOTE).is_err());
     assert!(crossfade::overlap(&d, EventId(999)).is_err());
 
-    // C (event 3) starts inside A and B and ends at frame 41 250 (F6); E
-    // (event 4) starts exactly where A ends.
+    // C (event 4) starts inside A and B and ends at frame 41 250 (F6); E
+    // (event 5) starts exactly where A ends.
     let d2 = run(&d, region_at(20_000, 0, 10_000)).unwrap();
     let d2 = run(&d2, region_at(30_720, 0, 10_000)).unwrap();
-    let (c, e) = (EventId(3), EventId(4));
+    let (c, e) = (EventId(4), EventId(5));
     let m = crossfade::overlaps(&d2, SeqId(0), &take(&d2));
     assert_eq!(m.get(&A), None);
     assert_eq!(m.get(&B), Some(&b_on_a));
@@ -455,12 +456,12 @@ fn a_region_on_another_track_is_not_a_partner() {
         }),
     )
     .unwrap();
-    // Event 3 starts inside A's time span, but A is on track 0.
-    assert_eq!(crossfade::overlap(&d, EventId(3)).unwrap(), None);
+    // Event 4 starts inside A's time span, but A is on track 0.
+    assert_eq!(crossfade::overlap(&d, EventId(4)).unwrap(), None);
     assert!(
         run(
             &d,
-            cross(EventId(3), CrossfadeLength::Frames(10), FadeShape::Linear)
+            cross(EventId(4), CrossfadeLength::Frames(10), FadeShape::Linear)
         )
         .is_err()
     );
@@ -675,12 +676,12 @@ fn a_different_partner_drops_it() {
     one_warning(&w, "removed");
     assert!(!fades(&a, B).2);
 
-    // C (event 3): inside A, before B, covering B's start.
+    // C (event 4): inside A, before B, covering B's start.
     let (w, a) = step(&d, region_at(14_000, 0, 10_000));
     one_warning(&w, "different region");
     assert!(w[0].starts_with("Crossfade removed"), "{w:?}");
     assert!(!fades(&a, B).2);
-    assert_eq!(crossfade::overlap(&a, B).unwrap().unwrap().with, EventId(3));
+    assert_eq!(crossfade::overlap(&a, B).unwrap().unwrap().with, EventId(4));
 
     // B alone to track 1, onto a long region there.
     let d1 = add_lane(&d);

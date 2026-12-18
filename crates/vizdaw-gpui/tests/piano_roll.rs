@@ -1451,6 +1451,18 @@ impl Setup {
         self.inside(&g)
     }
 
+    /// The strip's button whose label starts with `prefix`: the
+    /// arrangement draws the same region in its own box (slice
+    /// midi-regions Task 9).
+    fn strip_element(&mut self, prefix: &str) -> Element {
+        let strip = self.strip();
+        strip
+            .iter()
+            .find(|e| e.role == "button" && e.label.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix:?} on the strip in {strip:#?}"))
+            .clone()
+    }
+
     /// The stopped poll (every 250 ms) runs the idle tick, then the
     /// window draws.
     fn tick(&mut self) {
@@ -1490,7 +1502,7 @@ fn the_strip_shows_under_the_notes_with_its_buttons_and_region(cx: &mut TestAppC
             (TONE.into(), Some("pending".into())),
         ]
     );
-    let region = s.element("button", TONE);
+    let region = s.strip_element(TONE);
     assert_eq!(region.bounds.origin.x, group.bounds.origin.x + px(64.));
     assert_eq!(
         region.bounds.size.width,
@@ -1567,7 +1579,7 @@ fn m_and_s_click_the_outputs_strip(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_region_click_selects_it(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     s.click_at(point(r.origin.x + px(20.), r.center().y));
     assert_eq!(s.model(|d| d.selection().events.clone()), vec![8]);
     let selected = s.strip().into_iter().find(|e| e.label == TONE).unwrap();
@@ -1584,7 +1596,7 @@ fn shift_click_adds_a_region_to_the_selection(cx: &mut TestAppContext) {
             events: vec![1],
         })
     });
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     s.click_with(
         point(r.origin.x + px(20.), r.center().y),
         Modifiers::shift(),
@@ -1596,7 +1608,7 @@ fn shift_click_adds_a_region_to_the_selection(cx: &mut TestAppContext) {
 fn a_region_drag_moves_it_one_step(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
     s.update_model(|d| d.update_layout(|l| l.snap.enabled = false));
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.origin.x + px(20.), r.center().y);
     s.down(from, Modifiers::none());
     s.move_to(point(from.x + px(80.), from.y), Modifiers::none());
@@ -1623,7 +1635,7 @@ fn a_region_drag_moves_it_one_step(cx: &mut TestAppContext) {
 #[gpui::test]
 fn escape_cancels_a_strip_drag(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.origin.x + px(20.), r.center().y);
     s.down(from, Modifiers::none());
     s.move_to(point(from.x + px(120.), from.y), Modifiers::none());
@@ -1965,7 +1977,7 @@ fn the_expression_toggle_hides_the_pane_and_is_saved(cx: &mut TestAppContext) {
 #[gpui::test]
 fn focus_loss_cancels_a_strip_drag(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.origin.x + px(20.), r.center().y);
     let to = point(from.x + px(120.), from.y);
     s.down(from, Modifiers::none());
@@ -2000,7 +2012,7 @@ impl Setup {
     /// A gain drag on the strip's "tone" region in progress: pressed on
     /// its top edge, 20 points up.
     fn drag_strip_gain(&mut self) -> (gpui::Point<Pixels>, gpui::Point<Pixels>) {
-        let r = self.element("button", TONE).bounds;
+        let r = self.strip_element(TONE).bounds;
         let from = point(r.center().x, r.origin.y + px(1.));
         let to = point(from.x, from.y - px(20.));
         self.down(from, Modifiers::none());
@@ -2033,7 +2045,7 @@ impl Setup {
 fn the_strips_top_edge_drags_the_gain(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
     s.fake.clear_calls();
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.center().x, r.origin.y + px(1.));
     let to = point(from.x, from.y - px(20.));
     s.drag(from, to, Modifiers::none());
@@ -2059,7 +2071,7 @@ fn the_pencil_has_no_strip_handles(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
     s.update_model(|d| d.set_tool(Tool::Pencil));
     s.fake.clear_calls();
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.center().x, r.origin.y + px(1.));
     s.drag(from, point(from.x + px(60.), from.y), Modifiers::none());
     assert_eq!(s.begins(), ["begin_edit(Move Region)"]);
@@ -2135,7 +2147,7 @@ fn cancelling_a_strip_handle_drag_leaves_another_views_gesture(cx: &mut TestAppC
 #[gpui::test]
 fn a_double_press_on_a_strip_handle_still_drags_it(cx: &mut TestAppContext) {
     let mut s = song_roll(cx);
-    let r = s.element("button", TONE).bounds;
+    let r = s.strip_element(TONE).bounds;
     let from = point(r.center().x, r.origin.y + px(1.));
     s.click_with(from, Modifiers::none());
     s.fake.clear_calls();
@@ -2177,11 +2189,7 @@ impl Setup {
 
     /// The strip's "tone" region (its label says its fades).
     fn tone(&mut self) -> Bounds<Pixels> {
-        let all = self.elements();
-        all.iter()
-            .find(|e| e.role == "button" && e.label.starts_with("Region tone on Loop"))
-            .unwrap_or_else(|| panic!("no tone region in {all:#?}"))
-            .bounds
+        self.strip_element("Region tone on Loop").bounds
     }
 
     /// A point in the fade in of the strip's "tone" region.

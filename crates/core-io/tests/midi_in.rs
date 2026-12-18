@@ -284,6 +284,9 @@ fn lane_events(h: &History, seq: SeqId, lane: LaneId) -> Vec<EventSpec> {
         .unwrap()
         .events
         .values()
+        // Not the MIDI regions the events were drawn into (Task 16 makes
+        // the file's own).
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| e.spec())
         .collect()
 }
@@ -1723,4 +1726,221 @@ fn nothing_is_made_for_events_all_past_the_end() {
         1
     );
     assert_eq!(report.summary.tracks, 0);
+}
+
+// ---- regions (Task 16) ----
+
+use core_model::automation::AutomationTarget;
+use core_model::ids::StripId;
+use core_model::midi_region::{SILENCE_GAP, wrap_groups};
+
+/// A region on the active take: `(tick, length, name, owned (tick, pitch))`.
+type Block = (i64, i64, Option<String>, Vec<(i64, u8)>);
+
+fn blocks(h: &History, seq: SeqId, lane: LaneId) -> Vec<Block> {
+    let take = h.doc().lane(seq, lane).unwrap().active().unwrap();
+    let mut out: Vec<Block> = take
+        .events
+        .values()
+        .filter_map(|e| match &e.body {
+            EventBody::MidiRegion { length, name, .. } => {
+                let mut owned: Vec<(i64, u8)> = take
+                    .events
+                    .values()
+                    .filter(|o| o.region == Some(e.id))
+                    .map(|o| match o.body {
+                        EventBody::Note { pitch, .. } => (o.tick.0, pitch),
+                        _ => (o.tick.0, 255),
+                    })
+                    .collect();
+                owned.sort();
+                Some((e.tick.0, length.0, name.clone(), owned))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// One quarter at a 960 file division is 15 360 / 960 = 16 ticks a tick.
+const Q: u64 = 960;
+
+fn one_track(name: &str, notes: &[(u64, u8, u64)]) -> MidiImport {
+    let mut ev = vec![(0, text(0x03, name))];
+    for &(at, p, len) in notes {
+        ev.push((at, on(0, p, 100)));
+        ev.push((at + len, off(0, p, 0)));
+    }
+    ev.sort_by_key(|(t, _)| *t);
+    import(&type1(960, vec![ev]))
+}
+
+#[test]
+fn an_imported_track_gets_a_region_per_silence_group() {
+    let imp = one_track(
+        "Lead",
+        &[(0, 60, Q), (Q, 62, Q), (20 * Q, 64, Q), (21 * Q, 65, Q)],
+    );
+    let (doc, seq, _) = doc_with_track();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    let b = blocks(&h, seq, lanes[0]);
+    let q = 16 * Q as i64;
+    assert_eq!(
+        b,
+        vec![
+            (0, 2 * q, Some("Lead".into()), vec![(0, 60), (q, 62)]),
+            (
+                20 * q,
+                2 * q,
+                Some("Lead".into()),
+                vec![(20 * q, 64), (21 * q, 65)]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn import_onto_a_drop_track_makes_regions_there() {
+    let (doc, seq, drop) = doc_with_track();
+    let imp = one_track("Riff", &[(0, 60, Q), (30 * Q, 61, Q)]);
+    let mut p = place(seq);
+    p.lane = Some(drop);
+    let (h, lanes, _) = apply_to(doc, &imp, &p);
+    assert_eq!(lanes, vec![drop]);
+    let name = h.doc().lane(seq, drop).unwrap().name.clone();
+    let b = blocks(&h, seq, drop);
+    assert_eq!(b.len(), 2);
+    assert!(b.iter().all(|r| r.2.as_deref() == Some(name.as_str())));
+    assert_eq!(b[0].3, vec![(0, 60)]);
+    assert_eq!(b[1].3, vec![(30 * 16 * Q as i64, 61)]);
+}
+
+#[test]
+fn import_onto_a_drop_track_with_regions_keeps_them() {
+    let (doc, seq, drop) = doc_with_track();
+    let first = one_track("Old", &[(0, 50, Q)]);
+    let mut p = place(seq);
+    p.lane = Some(drop);
+    let (h, _, _) = apply_to(doc, &first, &p);
+    let old = blocks(&h, seq, drop);
+    assert_eq!(old.len(), 1);
+    let (h2, _, _) = apply_to(h.doc().clone(), &one_track("New", &[(0, 72, Q)]), &p);
+    let b = blocks(&h2, seq, drop);
+    assert_eq!(b.len(), 2, "the old region stays, a new one joins it");
+    assert!(b.iter().any(|r| r.3 == vec![(0, 50)]));
+    assert!(b.iter().any(|r| r.3 == vec![(0, 72)]));
+}
+
+#[test]
+fn imported_playback_is_unchanged() {
+    let notes_in = [(0, 60, Q), (Q / 2, 62, 3 * Q), (40 * Q, 64, Q / 3)];
+    let imp = one_track("T", &notes_in);
+    let (doc, seq, _) = doc_with_track();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    let mut got = notes(&lane_events(&h, seq, lanes[0]));
+    got.sort();
+    let mut want = notes(&imp.tracks[0].events);
+    want.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn every_event_lands_once_in_the_region_that_covers_it() {
+    let imp = one_track(
+        "T",
+        &[(0, 60, Q), (0, 61, Q), (Q, 62, Q), (50 * Q, 63, 10 * Q)],
+    );
+    let (doc, seq, _) = doc_with_track();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    let take = h.doc().lane(seq, lanes[0]).unwrap().active().unwrap();
+    let mut seen = 0;
+    for e in take.events.values() {
+        if matches!(e.body, EventBody::MidiRegion { .. }) {
+            continue;
+        }
+        seen += 1;
+        let rid = e.region.expect("owned");
+        let r = take.events.values().find(|x| x.id == rid).unwrap();
+        let EventBody::MidiRegion { length, .. } = r.body else {
+            panic!("owner is a region")
+        };
+        assert!(r.tick <= e.tick && e.tick < r.tick + length);
+    }
+    assert_eq!(seen, imp.tracks[0].events.len());
+    assert_eq!(notes(&lane_events(&h, seq, lanes[0])).len(), 4);
+}
+
+#[test]
+fn events_a_gap_apart_start_a_new_region_and_less_stays_together() {
+    // A note 0..Q, then one starting exactly SILENCE_GAP after its end.
+    let gap = SILENCE_GAP.0 / 16;
+    let n = |at: u64| one_track("T", &[(0, 60, Q), (at, 62, Q)]);
+    let (doc, seq, _) = doc_with_track();
+    let (h, l, _) = apply_to(doc.clone(), &n(Q + gap as u64), &place(seq));
+    assert_eq!(blocks(&h, seq, l[0]).len(), 2);
+    let (h, l, _) = apply_to(doc, &n(Q + gap as u64 - 1), &place(seq));
+    assert_eq!(blocks(&h, seq, l[0]).len(), 1);
+}
+
+#[test]
+fn a_track_with_no_events_makes_no_track_and_no_region() {
+    let imp = import(&type1(960, vec![vec![(0, text(0x03, "Empty"))]]));
+    let (doc, seq, _) = doc_with_track();
+    let before = doc.sequence(seq).unwrap().lanes.len();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    assert!(lanes.is_empty());
+    assert_eq!(h.doc().sequence(seq).unwrap().lanes.len(), before);
+}
+
+#[test]
+fn wrap_groups_leaves_non_ownable_events_out_and_keeps_the_rest_once() {
+    let auto = EventSpec::new(
+        Tick(5),
+        EventBody::automation_shaped(
+            AutomationTarget::StripFader(StripId(1)),
+            0.5,
+            Default::default(),
+        ),
+    );
+    assert!(wrap_groups("T", std::slice::from_ref(&auto)).is_empty());
+    let note = |t: i64| EventSpec::new(Tick(t), EventBody::note(60, 100, Tick(10)));
+    let g = wrap_groups("T", &[note(900_000), auto, note(0), note(0)]);
+    assert_eq!(g.len(), 2);
+    assert_eq!(g[0].1.len(), 2);
+    assert_eq!(g[1].1.len(), 1);
+    assert_eq!(g[1].0.tick, Tick(900_000));
+}
+
+#[test]
+fn the_whole_import_is_one_undo_step() {
+    let imp = one_track("Lead", &[(0, 60, Q), (30 * Q, 62, Q)]);
+    let (doc, seq, _) = doc_with_track();
+    let before = doc.clone();
+    let (mut h, _, _) = apply_to(doc, &imp, &place(seq));
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &before);
+}
+
+#[test]
+fn a_pedal_off_on_a_bar_line_adds_no_bar() {
+    // A quarter note, then CC64 off on the next bar line (4/4): one bar,
+    // as before regions, though the region reaches one tick past the CC.
+    let ev = vec![
+        (0, text(0x03, "Keys")),
+        (0, on(0, 60, 100)),
+        (Q, off(0, 60, 0)),
+        (4 * Q, cc(0, 64, 0)),
+    ];
+    let imp = import(&type1(960, vec![ev]));
+    let (doc, seq, _) = doc_with_track();
+    let (h, lanes, _) = apply_to(doc, &imp, &place(seq));
+    let bar = 4 * 16 * Q as i64;
+    let b = blocks(&h, seq, lanes[0]);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!((b[0].0, b[0].1), (0, bar + 1));
+    assert_eq!(
+        core_model::query::seq_length(h.doc(), seq).unwrap(),
+        Tick(bar)
+    );
 }

@@ -7,6 +7,15 @@ use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
 use core_model::event::{EventBody, FadeShape, LoopCount};
 use core_model::ids::{LaneId, SeqId};
+
+/// A loop count as `region.loop` and `sequence.set_reference` take it: 0
+/// for fill (until the next region).
+fn loops(l: &LoopCount) -> u32 {
+    match l {
+        LoopCount::Fill => 0,
+        LoopCount::Count(n) => *n,
+    }
+}
 use core_model::shape::SegmentShape;
 
 /// A reference's read-back.
@@ -25,22 +34,24 @@ pub struct ReferenceReadRow {
     pub transpose: i8,
 }
 
-/// One audio region or reference of a track's active take.
+/// One audio or MIDI region or reference of a track's active take.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct RegionReadRow {
     /// Event id.
     pub event: u64,
     /// Track id.
     pub lane: u64,
-    /// As the lists name it: a region's own name, else its media's; a
-    /// reference's sequence name.
+    /// `"audio"`, `"midi"` or `"reference"` (MIDI regions Task 17).
+    pub kind: String,
+    /// As the lists name it: a region's own name, else its media's (audio)
+    /// or its track's (MIDI); a reference's sequence name.
     pub name: String,
-    /// A region's media; none for a reference.
+    /// An audio region's media; none for a MIDI region or a reference.
     pub media: Option<u64>,
     /// Start, in ticks.
     pub tick: i64,
-    /// A region's length in sample frames of its media; a reference's use
-    /// in ticks.
+    /// An audio region's length in sample frames of its media; a MIDI
+    /// region's in ticks; a reference's use in ticks.
     pub length: u64,
     /// Where in the media the region starts, in frames (0 for a reference).
     pub source_offset: u64,
@@ -58,6 +69,15 @@ pub struct RegionReadRow {
     pub fade_out_shape: String,
     /// Set for a reference.
     pub reference: Option<ReferenceReadRow>,
+    /// Muted (the event's own mute; MIDI regions Task 17).
+    pub mute: bool,
+    /// How often it plays: 1 for an audio region, a MIDI region's or a
+    /// reference's loop count, 0 for until the next region (a reference:
+    /// fill).
+    pub loop_count: u32,
+    /// The events a MIDI region holds, hidden ones included; 0 for the
+    /// others.
+    pub events: u64,
 }
 
 /// A sequence's tempo and meter maps.
@@ -132,7 +152,7 @@ fn db_text(db: f32) -> String {
     }
 }
 
-/// The regions and references of `seq`'s tracks' active takes (`lane`:
+/// The audio and MIDI regions and references of `seq`'s tracks' active takes (`lane`:
 /// that one track), by track then start. An unknown sequence or track, or
 /// a track not in that sequence, is `Model` naming the parameter.
 pub fn regions_of(
@@ -174,6 +194,7 @@ pub fn regions_of(
                     rows.push(RegionReadRow {
                         event: e.id.0,
                         lane: l.id.0,
+                        kind: "audio".into(),
                         name: region_name(doc, e),
                         media: Some(media.0),
                         tick: e.tick.0,
@@ -185,6 +206,33 @@ pub fn regions_of(
                         fade_in_shape: shape_word(fade_in.shape).into(),
                         fade_out_shape: shape_word(fade_out.shape).into(),
                         reference: None,
+                        mute: e.mute,
+                        loop_count: 1,
+                        events: 0,
+                    });
+                }
+                EventBody::MidiRegion {
+                    length, loop_count, ..
+                } => {
+                    let held = take.events.values().filter(|o| o.region == Some(e.id));
+                    rows.push(RegionReadRow {
+                        event: e.id.0,
+                        lane: l.id.0,
+                        kind: "midi".into(),
+                        name: region_name(doc, e),
+                        media: None,
+                        tick: e.tick.0,
+                        length: u64::try_from(length.0).unwrap_or(0),
+                        source_offset: 0,
+                        gain_db: "0".into(),
+                        fade_in_ms: 0,
+                        fade_out_ms: 0,
+                        fade_in_shape: String::new(),
+                        fade_out_shape: String::new(),
+                        reference: None,
+                        mute: e.mute,
+                        loop_count: loops(loop_count),
+                        events: held.count() as u64,
                     });
                 }
                 EventBody::Reference {
@@ -208,6 +256,7 @@ pub fn regions_of(
                     rows.push(RegionReadRow {
                         event: e.id.0,
                         lane: l.id.0,
+                        kind: "reference".into(),
                         name: name.clone(),
                         media: None,
                         tick: e.tick.0,
@@ -222,12 +271,12 @@ pub fn regions_of(
                             target: target.0,
                             target_name: name,
                             length: length.map(|t| t.0),
-                            loop_count: match loop_count {
-                                LoopCount::Fill => 0,
-                                LoopCount::Count(n) => *n,
-                            },
+                            loop_count: loops(loop_count),
                             transpose: *transpose,
                         }),
+                        mute: e.mute,
+                        loop_count: loops(loop_count),
+                        events: 0,
                     });
                 }
                 _ => {}

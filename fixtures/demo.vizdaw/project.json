@@ -1,6 +1,6 @@
 {
   "format": "vizdaw-project",
-  "version": 15,
+  "version": 16,
   "document": {
     "settings": {
       "history_depth": 200,
@@ -146,7 +146,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 8,
@@ -162,6 +163,22 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 12
+                  },
+                  {
+                    "id": 12,
+                    "tick": 0,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Drums",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
@@ -178,7 +195,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 2,
@@ -194,7 +212,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 10,
@@ -210,7 +229,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 3,
@@ -226,7 +246,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 4,
@@ -242,7 +263,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 9,
@@ -258,7 +280,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 5,
@@ -274,7 +297,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 6,
@@ -290,7 +314,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 11,
@@ -306,7 +331,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   },
                   {
                     "id": 7,
@@ -322,7 +348,8 @@
                       "duration": 3840,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 12
                   }
                 ]
               }
@@ -385,7 +412,7 @@
                 "name": "Take 1",
                 "events": [
                   {
-                    "id": 12,
+                    "id": 13,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -425,7 +452,7 @@
                 "name": "Take 1",
                 "events": [
                   {
-                    "id": 13,
+                    "id": 14,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -434,10 +461,26 @@
                       "type": "program",
                       "program": 33,
                       "bank": null
+                    },
+                    "region": 15
+                  },
+                  {
+                    "id": 15,
+                    "tick": 0,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Bass",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 14,
+                    "id": 16,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -450,10 +493,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 15
                   },
                   {
-                    "id": 15,
+                    "id": 17,
                     "tick": 15360,
                     "dest": null,
                     "group_channel": null,
@@ -466,10 +510,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 15
                   },
                   {
-                    "id": 16,
+                    "id": 18,
                     "tick": 30720,
                     "dest": null,
                     "group_channel": null,
@@ -482,10 +527,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 15
                   },
                   {
-                    "id": 17,
+                    "id": 19,
                     "tick": 46080,
                     "dest": null,
                     "group_channel": null,
@@ -498,10 +544,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 15
                   },
                   {
-                    "id": 18,
+                    "id": 20,
                     "tick": 61440,
                     "dest": null,
                     "group_channel": null,
@@ -514,10 +561,26 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 32
+                  },
+                  {
+                    "id": 32,
+                    "tick": 61440,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Bass",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 19,
+                    "id": 21,
                     "tick": 76800,
                     "dest": null,
                     "group_channel": null,
@@ -530,10 +593,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 32
                   },
                   {
-                    "id": 20,
+                    "id": 22,
                     "tick": 92160,
                     "dest": null,
                     "group_channel": null,
@@ -546,10 +610,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 32
                   },
                   {
-                    "id": 21,
+                    "id": 23,
                     "tick": 107520,
                     "dest": null,
                     "group_channel": null,
@@ -562,10 +627,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 32
                   },
                   {
-                    "id": 22,
+                    "id": 24,
                     "tick": 122880,
                     "dest": null,
                     "group_channel": null,
@@ -578,10 +644,26 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 33
+                  },
+                  {
+                    "id": 33,
+                    "tick": 122880,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Bass",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 23,
+                    "id": 25,
                     "tick": 138240,
                     "dest": null,
                     "group_channel": null,
@@ -594,10 +676,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 33
                   },
                   {
-                    "id": 24,
+                    "id": 26,
                     "tick": 153600,
                     "dest": null,
                     "group_channel": null,
@@ -610,10 +693,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 33
                   },
                   {
-                    "id": 25,
+                    "id": 27,
                     "tick": 168960,
                     "dest": null,
                     "group_channel": null,
@@ -626,10 +710,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 33
                   },
                   {
-                    "id": 26,
+                    "id": 28,
                     "tick": 184320,
                     "dest": null,
                     "group_channel": null,
@@ -642,10 +727,26 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 34
+                  },
+                  {
+                    "id": 34,
+                    "tick": 184320,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Bass",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 27,
+                    "id": 29,
                     "tick": 199680,
                     "dest": null,
                     "group_channel": null,
@@ -658,10 +759,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 34
                   },
                   {
-                    "id": 28,
+                    "id": 30,
                     "tick": 215040,
                     "dest": null,
                     "group_channel": null,
@@ -674,10 +776,11 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 34
                   },
                   {
-                    "id": 29,
+                    "id": 31,
                     "tick": 230400,
                     "dest": null,
                     "group_channel": null,
@@ -690,7 +793,8 @@
                       "duration": 13824,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 34
                   }
                 ]
               }
@@ -763,7 +867,7 @@
                 "name": "Take 1",
                 "events": [
                   {
-                    "id": 30,
+                    "id": 35,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -779,7 +883,7 @@
                     }
                   },
                   {
-                    "id": 31,
+                    "id": 36,
                     "tick": 245760,
                     "dest": null,
                     "group_channel": null,
@@ -819,7 +923,7 @@
                 "name": "Take 1",
                 "events": [
                   {
-                    "id": 32,
+                    "id": 37,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -828,10 +932,26 @@
                       "type": "program",
                       "program": 0,
                       "bank": null
+                    },
+                    "region": 38
+                  },
+                  {
+                    "id": 38,
+                    "tick": 0,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 33,
+                    "id": 39,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -840,10 +960,11 @@
                       "type": "cc",
                       "index": 7,
                       "value": 3355443200
-                    }
+                    },
+                    "region": 38
                   },
                   {
-                    "id": 34,
+                    "id": 40,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -856,10 +977,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 38
                   },
                   {
-                    "id": 35,
+                    "id": 41,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -872,10 +994,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 38
                   },
                   {
-                    "id": 36,
+                    "id": 42,
                     "tick": 0,
                     "dest": null,
                     "group_channel": null,
@@ -888,10 +1011,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 38
                   },
                   {
-                    "id": 37,
+                    "id": 43,
                     "tick": 61440,
                     "dest": null,
                     "group_channel": null,
@@ -904,10 +1028,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 76
                   },
                   {
-                    "id": 38,
+                    "id": 44,
                     "tick": 61440,
                     "dest": null,
                     "group_channel": null,
@@ -920,10 +1045,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 76
                   },
                   {
-                    "id": 39,
+                    "id": 45,
                     "tick": 61440,
                     "dest": null,
                     "group_channel": null,
@@ -936,10 +1062,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 76
+                  },
+                  {
+                    "id": 76,
+                    "tick": 61440,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 40,
+                    "id": 46,
                     "tick": 122880,
                     "dest": null,
                     "group_channel": null,
@@ -952,10 +1094,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 77
                   },
                   {
-                    "id": 41,
+                    "id": 47,
                     "tick": 122880,
                     "dest": null,
                     "group_channel": null,
@@ -968,10 +1111,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 77
                   },
                   {
-                    "id": 42,
+                    "id": 48,
                     "tick": 122880,
                     "dest": null,
                     "group_channel": null,
@@ -984,10 +1128,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 77
+                  },
+                  {
+                    "id": 77,
+                    "tick": 122880,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 43,
+                    "id": 49,
                     "tick": 184320,
                     "dest": null,
                     "group_channel": null,
@@ -1000,10 +1160,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 78
                   },
                   {
-                    "id": 44,
+                    "id": 50,
                     "tick": 184320,
                     "dest": null,
                     "group_channel": null,
@@ -1016,10 +1177,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 78
                   },
                   {
-                    "id": 45,
+                    "id": 51,
                     "tick": 184320,
                     "dest": null,
                     "group_channel": null,
@@ -1032,10 +1194,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 78
+                  },
+                  {
+                    "id": 78,
+                    "tick": 184320,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 46,
+                    "id": 52,
                     "tick": 245760,
                     "dest": null,
                     "group_channel": null,
@@ -1048,10 +1226,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 79
                   },
                   {
-                    "id": 47,
+                    "id": 53,
                     "tick": 245760,
                     "dest": null,
                     "group_channel": null,
@@ -1064,10 +1243,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 79
                   },
                   {
-                    "id": 48,
+                    "id": 54,
                     "tick": 245760,
                     "dest": null,
                     "group_channel": null,
@@ -1080,10 +1260,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 79
+                  },
+                  {
+                    "id": 79,
+                    "tick": 245760,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 49,
+                    "id": 55,
                     "tick": 307200,
                     "dest": null,
                     "group_channel": null,
@@ -1096,10 +1292,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 80
                   },
                   {
-                    "id": 50,
+                    "id": 56,
                     "tick": 307200,
                     "dest": null,
                     "group_channel": null,
@@ -1112,10 +1309,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 80
                   },
                   {
-                    "id": 51,
+                    "id": 57,
                     "tick": 307200,
                     "dest": null,
                     "group_channel": null,
@@ -1128,10 +1326,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 80
+                  },
+                  {
+                    "id": 80,
+                    "tick": 307200,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 52,
+                    "id": 58,
                     "tick": 368640,
                     "dest": null,
                     "group_channel": null,
@@ -1144,10 +1358,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 81
                   },
                   {
-                    "id": 53,
+                    "id": 59,
                     "tick": 368640,
                     "dest": null,
                     "group_channel": null,
@@ -1160,10 +1375,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 81
                   },
                   {
-                    "id": 54,
+                    "id": 60,
                     "tick": 368640,
                     "dest": null,
                     "group_channel": null,
@@ -1176,106 +1392,158 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 81
                   },
                   {
-                    "id": 55,
-                    "tick": 430080,
+                    "id": 81,
+                    "tick": 368640,
                     "dest": null,
                     "group_channel": null,
                     "mute": false,
                     "body": {
-                      "type": "note",
-                      "pitch": 60,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
-                    }
-                  },
-                  {
-                    "id": 56,
-                    "tick": 430080,
-                    "dest": null,
-                    "group_channel": null,
-                    "mute": false,
-                    "body": {
-                      "type": "note",
-                      "pitch": 64,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
-                    }
-                  },
-                  {
-                    "id": 57,
-                    "tick": 430080,
-                    "dest": null,
-                    "group_channel": null,
-                    "mute": false,
-                    "body": {
-                      "type": "note",
-                      "pitch": 67,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
-                    }
-                  },
-                  {
-                    "id": 58,
-                    "tick": 491520,
-                    "dest": null,
-                    "group_channel": null,
-                    "mute": false,
-                    "body": {
-                      "type": "note",
-                      "pitch": 60,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
-                    }
-                  },
-                  {
-                    "id": 59,
-                    "tick": 491520,
-                    "dest": null,
-                    "group_channel": null,
-                    "mute": false,
-                    "body": {
-                      "type": "note",
-                      "pitch": 64,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
-                    }
-                  },
-                  {
-                    "id": 60,
-                    "tick": 491520,
-                    "dest": null,
-                    "group_channel": null,
-                    "mute": false,
-                    "body": {
-                      "type": "note",
-                      "pitch": 67,
-                      "velocity": 28672,
-                      "release_velocity": 0,
-                      "duration": 59520,
-                      "attribute": null,
-                      "per_note": []
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
                     "id": 61,
+                    "tick": 430080,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 60,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 82
+                  },
+                  {
+                    "id": 62,
+                    "tick": 430080,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 64,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 82
+                  },
+                  {
+                    "id": 63,
+                    "tick": 430080,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 67,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 82
+                  },
+                  {
+                    "id": 82,
+                    "tick": 430080,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
+                    }
+                  },
+                  {
+                    "id": 64,
+                    "tick": 491520,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 60,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 83
+                  },
+                  {
+                    "id": 65,
+                    "tick": 491520,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 64,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 83
+                  },
+                  {
+                    "id": 66,
+                    "tick": 491520,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "note",
+                      "pitch": 67,
+                      "velocity": 28672,
+                      "release_velocity": 0,
+                      "duration": 59520,
+                      "attribute": null,
+                      "per_note": []
+                    },
+                    "region": 83
+                  },
+                  {
+                    "id": 83,
+                    "tick": 491520,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
+                    }
+                  },
+                  {
+                    "id": 67,
                     "tick": 552960,
                     "dest": null,
                     "group_channel": null,
@@ -1288,10 +1556,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 84
                   },
                   {
-                    "id": 62,
+                    "id": 68,
                     "tick": 552960,
                     "dest": null,
                     "group_channel": null,
@@ -1304,10 +1573,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 84
                   },
                   {
-                    "id": 63,
+                    "id": 69,
                     "tick": 552960,
                     "dest": null,
                     "group_channel": null,
@@ -1320,10 +1590,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 84
+                  },
+                  {
+                    "id": 84,
+                    "tick": 552960,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 64,
+                    "id": 70,
                     "tick": 614400,
                     "dest": null,
                     "group_channel": null,
@@ -1336,10 +1622,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 85
                   },
                   {
-                    "id": 65,
+                    "id": 71,
                     "tick": 614400,
                     "dest": null,
                     "group_channel": null,
@@ -1352,10 +1639,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 85
                   },
                   {
-                    "id": 66,
+                    "id": 72,
                     "tick": 614400,
                     "dest": null,
                     "group_channel": null,
@@ -1368,10 +1656,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 85
+                  },
+                  {
+                    "id": 85,
+                    "tick": 614400,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 67,
+                    "id": 73,
                     "tick": 675840,
                     "dest": null,
                     "group_channel": null,
@@ -1384,10 +1688,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 86
                   },
                   {
-                    "id": 68,
+                    "id": 74,
                     "tick": 675840,
                     "dest": null,
                     "group_channel": null,
@@ -1400,10 +1705,11 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
-                    }
+                    },
+                    "region": 86
                   },
                   {
-                    "id": 69,
+                    "id": 75,
                     "tick": 675840,
                     "dest": null,
                     "group_channel": null,
@@ -1416,10 +1722,26 @@
                       "duration": 59520,
                       "attribute": null,
                       "per_note": []
+                    },
+                    "region": 86
+                  },
+                  {
+                    "id": 86,
+                    "tick": 675840,
+                    "dest": null,
+                    "group_channel": null,
+                    "mute": false,
+                    "body": {
+                      "type": "midi_region",
+                      "length": 61440,
+                      "name": "Chords",
+                      "loop_count": {
+                        "count": 1
+                      }
                     }
                   },
                   {
-                    "id": 70,
+                    "id": 87,
                     "tick": 706560,
                     "dest": null,
                     "group_channel": null,
@@ -1427,10 +1749,11 @@
                     "body": {
                       "type": "pitch_bend",
                       "value": 2415919104
-                    }
+                    },
+                    "region": 86
                   },
                   {
-                    "id": 71,
+                    "id": 88,
                     "tick": 721920,
                     "dest": null,
                     "group_channel": null,
@@ -1438,7 +1761,8 @@
                     "body": {
                       "type": "pitch_bend",
                       "value": 2147483648
-                    }
+                    },
+                    "region": 86
                   }
                 ]
               }
@@ -1483,7 +1807,7 @@
     "counters": {
       "seq": 3,
       "lane": 5,
-      "event": 72,
+      "event": 89,
       "dest": 3,
       "output": 0,
       "media": 0,

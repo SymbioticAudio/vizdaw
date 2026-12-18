@@ -7,3 +7,5 @@
 cc 715b4a19b741b34b9e81e4af8060cff947dc6a9f7c97f58fbd49ec1b88107496 # shrinks to ops = [SetDest { seq: 0, lane: 0, dest: false }]
 cc cce70fe5ae57b84cb50ce8e35712a4afe1babd5a479b8b64e1e9d92b4a4e378c # shrinks to ops = [SetDest { seq: 0, lane: 0, dest: false }]
 cc 96d5271fecdc1b291c9e3fa17a2ee9767bdeb901f1acb784e864819f6bf1760b # private_copy_and_flatten_keep_playback: region fades past a trimmed reference window
+cc ad034285b912ce0d088273d01a6f6197b5a9631e4ae183738dabcad2d2b1894b # shrinks to ops = [Note { seq: 0, lane: 0, beat: 4, pitch: 0, beats: 1 }, Ref { seq: 0, lane: 0, target: 1, beat: 4, len: None, loops: 1, fill: false, transpose: 0 }, Note { seq: 0, lane: 0, beat: 8, pitch: 0, beats: 1 }, Move { ev: 6, beats: 1 }]
+cc 0fb915f7cdb0e82c4e4565ce206fb93c942ffc516b7c17f8b400dd2e25dc1b02 # shrinks to ops = [NewSeq, Ref { seq: 2, lane: 0, target: 4, beat: 0, len: None, loops: 1, fill: false, transpose: 0 }, Note { seq: 4, lane: 0, beat: 2, pitch: 0, beats: 1 }, Move { ev: 0, beats: -2 }, LaneLoop { seq: 0, lane: 0, beats: 1, looped: false }], pick_ev = 0

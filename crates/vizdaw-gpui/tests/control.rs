@@ -1836,6 +1836,9 @@ fn with_chords_block() -> FakeSession {
             label: None,
             ref_seq: None,
             muted: false,
+            region: None,
+            loops: 1,
+            name: None,
         }],
     );
     f
@@ -3948,6 +3951,7 @@ fn region_row(event: u64, lane: u64, name: &str) -> vizdaw_ffi::regions_read::Re
     vizdaw_ffi::regions_read::RegionReadRow {
         event,
         lane,
+        kind: "audio".into(),
         name: name.into(),
         media: Some(4),
         tick: 0,
@@ -3959,6 +3963,9 @@ fn region_row(event: u64, lane: u64, name: &str) -> vizdaw_ffi::regions_read::Re
         fade_in_shape: "linear".into(),
         fade_out_shape: "s_curve".into(),
         reference: None,
+        mute: false,
+        loop_count: 1,
+        events: 0,
     }
 }
 

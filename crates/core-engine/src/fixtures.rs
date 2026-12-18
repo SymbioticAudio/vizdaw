@@ -193,13 +193,15 @@ impl Builder {
         Ok(lane)
     }
 
-    /// Inserts events into a lane's active take.
+    /// Inserts events into a lane's active take; returns their ids in
+    /// spec order (not the MIDI regions the drawing rule made for them).
     pub fn events(
         &mut self,
         seq: SeqId,
         lane: LaneId,
         events: Vec<EventSpec>,
     ) -> Result<Vec<EventId>> {
+        let n = events.len();
         let r = self.run(Command::Event(EventCmd::Insert { seq, lane, events }))?;
         Ok(r.created
             .iter()
@@ -207,6 +209,7 @@ impl Builder {
                 AnyId::Event(e) => Some(*e),
                 _ => None,
             })
+            .take(n)
             .collect())
     }
 

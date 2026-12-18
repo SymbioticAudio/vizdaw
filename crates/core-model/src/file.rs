@@ -1,6 +1,6 @@
 //! The `.vizdaw` package: `project.json`, `Media/` and `Autosave/`.
 //!
-//! `project.json` is `{ "format": "vizdaw-project", "version": 14,
+//! `project.json` is `{ "format": "vizdaw-project", "version": 16,
 //! "document": { … } }`. Loading migrates older versions step by step,
 //! refuses newer ones, rejects unknown fields and runs every integrity
 //! check. Saving writes a temporary file, syncs it, renames it over the old
@@ -28,7 +28,7 @@ use std::sync::Arc;
 /// The `format` tag.
 pub const FORMAT: &str = "vizdaw-project";
 /// The version this build writes.
-pub const VERSION: u64 = 15;
+pub const VERSION: u64 = 16;
 /// The oldest version this build can migrate from.
 pub const FIRST_VERSION: u64 = 1;
 /// The project file name inside a package.
@@ -53,6 +53,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migrate_v12_to_v13,
     migrate_v13_to_v14,
     migrate_v14_to_v15,
+    migrate_v15_to_v16,
 ];
 
 /// The project rate a migrated project gets (5a Ruling 2): the most
@@ -77,6 +78,55 @@ fn fade_frames(tempo: &TempoMap, start: i64, ticks: i64, rate: f64) -> u64 {
     let e = tempo.tick_to_seconds(Tick(start.saturating_add(ticks.max(0))));
     // Float-to-int `as` saturates (and maps NaN to 0).
     ((e - s) * rate).round().max(0.0) as u64
+}
+
+/// Version 15 → 16 (MIDI regions): every take's loose MIDI and text
+/// events are grouped by [`SILENCE_GAP`](crate::midi_region::SILENCE_GAP)
+/// into MIDI regions named after the lane (none when region name rules
+/// refuse the lane's name, e.g. an empty or blank one) that own them, with [`wrap_loose`](crate::midi_region::wrap_loose).
+/// Every take is grouped, active or not. The new regions take event IDs
+/// from `counters.event`, which moves past them, and are written in
+/// `(tick, id)` order among the take's events.
+pub fn migrate_v15_to_v16(mut v: Value) -> Result<Value> {
+    use crate::event::Event;
+    use crate::ids::EventId;
+    let Some(doc) = v.get_mut("document") else {
+        return Ok(v);
+    };
+    let mut next = doc
+        .get("counters")
+        .and_then(|c| c.get("event"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let seqs = doc.get_mut("sequences").and_then(Value::as_array_mut);
+    for s in seqs.into_iter().flatten() {
+        let lanes = s.get_mut("lanes").and_then(Value::as_array_mut);
+        for l in lanes.into_iter().flatten() {
+            let name = l
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(crate::midi_region::region_name_for);
+            let takes = l.get_mut("takes").and_then(Value::as_array_mut);
+            for t in takes.into_iter().flatten() {
+                let Some(raw) = t.get_mut("events") else {
+                    continue;
+                };
+                let mut events: Vec<Event> = serde_json::from_value(raw.take()).map_err(corrupt)?;
+                let mut alloc = || {
+                    let id = EventId(next);
+                    next += 1;
+                    id
+                };
+                crate::midi_region::wrap_loose(&mut events, name.clone(), &mut alloc);
+                events.sort_by_key(Event::key);
+                *raw = serde_json::to_value(events).map_err(corrupt)?;
+            }
+        }
+    }
+    if let Some(c) = doc.get_mut("counters").and_then(Value::as_object_mut) {
+        c.insert("event".into(), Value::from(next));
+    }
+    Ok(v)
 }
 
 /// Version 14 → 15 (MIDI effects on playback): lanes gain an optional

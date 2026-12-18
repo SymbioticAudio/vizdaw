@@ -81,6 +81,9 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         label: None,
         ref_seq: None,
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -93,6 +96,9 @@ fn reference_block(start: i64, end: i64, name: &str) -> BlockRow {
         label: Some(name.into()),
         ref_seq: Some(1),
         muted: false,
+        region: None,
+        loops: 1,
+        name: None,
     }
 }
 
@@ -1683,7 +1689,9 @@ fn an_audio_regions_waveform_goes_from_pending_to_ready(cx: &mut TestAppContext)
         .iter()
         .position(|e| e.label == KICK_LABEL)
         .unwrap_or_else(|| panic!("no region in {:#?}", labels(&kids)));
-    assert_eq!(kids[at - 1].label, "Block on Vox, bar 1, 1 event");
+    // Its box comes first: an audio region's own block (midi-regions
+    // Task 9).
+    assert_eq!(kids[at - 1].label, "Audio region on Vox, bar 1");
     assert_eq!(s.value("button", KICK_LABEL).as_deref(), Some("pending"));
     let region = s.element("button", KICK_LABEL);
     let canvas = s.canvas().bounds;
@@ -1741,8 +1749,7 @@ fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
     use vizdaw_gpui::arrangement::colors::region_fill_of;
     use vizdaw_gpui::strip_palette::{Bar, tokens};
     let f = with_region(None);
-    // A block wider than its region, so each is painted apart.
-    f.set_blocks(3, VOX, vec![events_block(0, 2 * BAR, &[KICK])]);
+    // The region's box is the region's window (slice midi-regions Task 9).
     f.edit_mixer(|m| {
         let mut vox =
             vizdaw_app::testing::strip_row(70, "Vox", StripKindRow::AudioPath { path: 7 });
@@ -1762,9 +1769,7 @@ fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
     assert_ne!(tint, Background::from(region_fill_of(None)));
     let has = |quads: &[gpui::Quad], b: Background| quads.iter().any(|q| q.background == b);
     for on in [false, true] {
-        let block = s
-            .element("button", "Block on Vox, bars 1 to 2, 1 event")
-            .bounds;
+        let block = s.element("button", "Audio region on Vox, bar 1").bounds;
         let region = s.element("button", KICK_LABEL).bounds;
         let in_block = painted_in(&mut s, block.dilate(px(1.)));
         let in_region = painted_in(&mut s, region.dilate(px(1.)));
@@ -2620,7 +2625,7 @@ fn light_mode_ignores_the_handles(cx: &mut TestAppContext) {
     s.fake.clear_calls();
     s.press_and_move(BAND_AT, (240., TOP + 1.), Modifiers::none());
     s.release_with((240., TOP + 1.), Modifiers::none());
-    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Region)");
 }
 
 #[gpui::test]
@@ -2629,7 +2634,7 @@ fn the_body_still_moves_the_block(cx: &mut TestAppContext) {
     s.fake.clear_calls();
     s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
     s.release_with((300., TOP + 24.), Modifiers::none());
-    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Region)");
     assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
     assert!(!s.model(|d| d.gesture_open()));
 }
@@ -3607,4 +3612,335 @@ fn the_wash_is_faint_in_every_theme() {
         let a = wash_alpha(id);
         assert!(a > 0.0 && a <= 0.12, "{id}: {a}");
     }
+}
+
+// Slice midi-regions Task 9: region boxes. The scripted session gives
+// every MIDI and audio region its own block, as the core does.
+
+/// The demo with Chords (31) holding MIDI region 5 "Verse" over bar 1:
+/// notes 1 and 2 in its window, note 3 owned but hidden after it.
+fn with_midi_region() -> FakeSession {
+    let f = demo_fake();
+    let note = |id, tick, pitch| EventRow {
+        pitch,
+        duration: BAR / 8,
+        region: Some(5),
+        ..EventRow::blank(id, tick, EventKindRow::Note)
+    };
+    f.set_events(
+        3,
+        31,
+        vec![
+            EventRow {
+                duration: BAR,
+                region_name: Some("Verse".into()),
+                ..EventRow::blank(5, 0, EventKindRow::MidiRegion)
+            },
+            note(1, 0, 60),
+            note(2, BAR / 2, 64),
+            note(3, BAR + BAR / 4, 72),
+        ],
+    );
+    f
+}
+
+#[gpui::test]
+fn a_region_box_draws_its_name(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.window
+        .read_with(&s.cx, |v, _| v.arrangement().keep_drawn_waves())
+        .unwrap();
+    s.redraw(1);
+    assert!(
+        s.find("button", "MIDI region Verse on Chords, bar 1")
+            .is_some(),
+        "{:#?}",
+        labels(&s.children("group", "Arrangement"))
+    );
+    let drawn = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().drawn_blocks())
+        .unwrap();
+    let verse = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Verse"))
+        .unwrap_or_else(|| panic!("no Verse box in {drawn:#?}"));
+    assert_eq!(verse.rect.width, 160.);
+    assert_eq!(verse.notes.len(), 2, "the hidden note is not drawn");
+    assert!(verse.notes.iter().all(|n| n.max_x() <= verse.rect.max_x()));
+}
+
+/// A region box's menu: the detail editors and Make Reference, never the
+/// reference items.
+fn assert_region_menu(s: &mut Setup, at: (f32, f32)) {
+    s.right_click(at);
+    let items = menu_items(s);
+    // Midi-regions Task 12: Rename…, Mute and Split at Playhead sit
+    // between the editors and Make Reference (the full order is
+    // `a_midi_region_menu_lists_its_entries_in_order`).
+    assert_eq!(
+        items[..2],
+        ["Open in Piano Roll", "Open in List"],
+        "{items:?}"
+    );
+    assert!(items.iter().any(|i| i == MAKE_REFERENCE), "{items:?}");
+    assert!(!items.iter().any(|i| i == RE_POINT_TO), "{items:?}");
+    assert_eq!(items.last().map(String::as_str), Some("Delete"));
+}
+
+#[gpui::test]
+fn a_midi_region_box_menu_offers_the_editors(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    assert_region_menu(&mut s, ON_CHORDS);
+}
+
+#[gpui::test]
+fn an_audio_region_box_menu_offers_the_editors(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    assert_region_menu(&mut s, (80., TOP + 24.));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_region_box_opens_its_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.double_click(ON_CHORDS);
+    assert_eq!(
+        s.model(|d| d.selected_seq()),
+        Some(3),
+        "no reference opened"
+    );
+    // Scoped to the region itself (slice midi-regions Task 14).
+    let region = s.model(|d| d.blocks(31)[0].region).unwrap();
+    assert_eq!(
+        s.model(|d| d.layout().detail.as_ref().map(|d| d.target)),
+        Some(EditorTarget::Region {
+            seq: 3,
+            lane: 31,
+            region
+        })
+    );
+    let t = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region,
+    };
+    assert_eq!(s.model(|d| d.target_range(&t)), Some((0, BAR)));
+}
+
+fn shows_block_rule(s: &mut Setup) -> bool {
+    s.find("menu", "Blocks").is_some()
+}
+
+#[gpui::test]
+fn the_block_rule_hides_once_nothing_is_loose(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    assert!(!shows_block_rule(&mut s), "every note is owned");
+}
+
+#[gpui::test]
+fn the_block_rule_shows_while_something_is_loose(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert!(shows_block_rule(&mut s), "Chords' note 1 is loose");
+}
+
+// Slice midi-regions Task 10: trimming region edges.
+
+/// On region 5's right edge (x 160), below the corner band.
+const VERSE_RIGHT: (f32, f32) = (158., RULER + 48. + 24.);
+
+impl Setup {
+    fn arrange_cursor(&mut self) -> vizdaw_app::arrangement::ArrangeCursor {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().cursor())
+            .unwrap()
+    }
+
+    fn hover(&mut self, at: (f32, f32)) {
+        let at = self.pt(at);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_pointer_shows_a_trim_over_a_region_edge(cx: &mut TestAppContext) {
+    use vizdaw_app::arrangement::{ArrangeCursor, Edge};
+    let mut s = setup(cx, with_midi_region());
+    s.hover(VERSE_RIGHT);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Trim(Edge::Right));
+    s.hover((2., VERSE_RIGHT.1));
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Trim(Edge::Left));
+    s.hover(ON_CHORDS);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+    // Only the Arrow trims.
+    s.model_mut(|d| d.set_tool(Tool::Pencil));
+    s.hover(VERSE_RIGHT);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+}
+
+#[gpui::test]
+fn dragging_a_region_edge_trims_it_in_one_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.fake.clear_calls();
+    // A quarter (40 points) left: the region ends after three quarters.
+    s.press_and_move(VERSE_RIGHT, (118., VERSE_RIGHT.1), Modifiers::none());
+    let line = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().trim_line())
+        .unwrap();
+    assert_eq!(line, Some((1, 3 * BAR / 4)), "the live preview");
+    s.release_with((118., VERSE_RIGHT.1), Modifiers::none());
+    assert_eq!(
+        s.drag_calls(),
+        ["begin_edit(Trim Region)", "edit_gesture", "end_edit"]
+    );
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Region {
+            edit: vizdaw_ffi::edit::RegionEdit::Trim {
+                region: 5,
+                start: 0,
+                length: 3 * BAR / 4,
+            },
+        })
+    );
+    assert_eq!(s.undo_label().as_deref(), Some("Trim Region"));
+    let line = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().trim_line())
+        .unwrap();
+    assert_eq!(line, None);
+}
+
+#[gpui::test]
+fn escape_cancels_a_trim(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.fake.clear_calls();
+    s.press_and_move(VERSE_RIGHT, (118., VERSE_RIGHT.1), Modifiers::none());
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    s.release_with((118., VERSE_RIGHT.1), Modifiers::none());
+    assert_eq!(
+        s.drag_calls(),
+        ["begin_edit(Trim Region)", "edit_gesture", "abort_edit"]
+    );
+    assert_eq!(s.undo_label(), None);
+}
+
+#[gpui::test]
+fn a_click_on_a_region_edge_selects_the_region(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_midi_region());
+    s.click_with(VERSE_RIGHT, Modifiers::none());
+    assert_eq!(s.selection().events, [5]);
+}
+
+// Slice midi-regions Task 11: the Split tool.
+
+/// In region 5 (Verse, bar 1 of Chords), at tick 23 808: a quarter and a
+/// half and a bit, which snaps (quarters) to the half bar.
+const IN_VERSE: (f32, f32) = (62., RULER + 48. + 24.);
+
+#[gpui::test]
+fn the_split_tool_marks_and_cuts_the_region_under_a_click(cx: &mut TestAppContext) {
+    use vizdaw_app::arrangement::ArrangeCursor;
+    use vizdaw_app::editor::Snap;
+    use vizdaw_ffi::edit::RegionEdit;
+    let mut s = setup(cx, with_midi_region());
+    s.model_mut(|d| d.update_layout(|l| l.snap = Snap::default()));
+    s.click("button", "Split");
+    assert_eq!(s.model(|d| d.tool()), Tool::Split);
+    // The pointer marks the cut on the region's row.
+    s.hover(IN_VERSE);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::SplitAt(BAR / 2));
+    let line = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.arrangement().split_line())
+            .unwrap()
+    };
+    assert_eq!(line(&mut s), Some((1, BAR / 2)));
+    s.hover(EMPTY_CHORDS);
+    assert_eq!(s.arrange_cursor(), ArrangeCursor::Default);
+    assert_eq!(line(&mut s), None);
+    // A click cuts there: one command.
+    s.fake.clear_calls();
+    s.click_with(IN_VERSE, Modifiers::none());
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::Split {
+                regions: vec![5],
+                at: BAR / 2
+            },
+        }]
+    );
+    // ⌥-click: pieces of half a bar.
+    let mut s = setup(cx, with_midi_region());
+    s.model_mut(|d| {
+        d.update_layout(|l| l.snap = Snap::default());
+        d.set_tool(Tool::Split);
+    });
+    s.click_with(IN_VERSE, alt());
+    assert_eq!(
+        s.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::SplitEvery {
+                region: 5,
+                every: BAR / 2
+            },
+        }]
+    );
+}
+
+/// MIDI regions Task 18: a looped region draws its repeats as lighter
+/// copies after its box, its mini notes moved along; they are no buttons.
+#[gpui::test]
+fn a_looped_region_draws_lighter_repeats_after_its_box(cx: &mut TestAppContext) {
+    let f = with_midi_region();
+    let mut rows = {
+        use vizdaw_app::session::DocSession;
+        f.lane_events(3, 31).unwrap().events
+    };
+    for r in rows.iter_mut().filter(|r| r.id == 5) {
+        r.ref_loops = 3;
+    }
+    f.set_events(3, 31, rows);
+    let mut s = setup(cx, f);
+    s.window
+        .read_with(&s.cx, |v, _| v.arrangement().keep_drawn_waves())
+        .unwrap();
+    s.redraw(1);
+    let drawn = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().drawn_blocks())
+        .unwrap();
+    let verse = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Verse"))
+        .unwrap_or_else(|| panic!("no Verse box in {drawn:#?}"));
+    assert!(!verse.ghost);
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    assert_eq!(ghosts.len(), 2, "two repeats: {drawn:#?}");
+    for (k, g) in ghosts.iter().enumerate() {
+        let shift = verse.rect.width * (k + 1) as f32;
+        assert_eq!(g.rect.x, verse.rect.x + shift, "{k}");
+        assert_eq!(g.rect.width, verse.rect.width);
+        assert_eq!((g.rect.y, g.rect.height), (verse.rect.y, verse.rect.height));
+        assert_eq!(g.label, None, "no name on a repeat");
+        let notes: Vec<f32> = g.notes.iter().map(|n| n.x - shift).collect();
+        assert_eq!(
+            notes,
+            verse.notes.iter().map(|n| n.x).collect::<Vec<_>>(),
+            "{k}"
+        );
+    }
+    // One button for the region, none for its repeats.
+    let buttons = labels(&s.children("group", "Arrangement"));
+    assert_eq!(
+        buttons
+            .iter()
+            .filter(|(_, l)| l.starts_with("MIDI region Verse"))
+            .count(),
+        1,
+        "{buttons:#?}"
+    );
 }

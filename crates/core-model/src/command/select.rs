@@ -1,15 +1,18 @@
 //! Select-and-modify.
 
+use super::event::{rehome_changed, spans};
 use super::{Context, Report};
 use crate::document::Document;
 use crate::error::Result;
 use crate::event::EventBody;
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
+use crate::midi_region::{expand_regions, rehome, window};
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
 use crate::time::Tick;
 use im::OrdSet;
+use std::collections::BTreeSet;
 
 /// Runs a select-and-modify and returns the new selection.
 pub(crate) fn apply(
@@ -22,11 +25,17 @@ pub(crate) fn apply(
     r: &mut Report,
 ) -> Result<Selection> {
     let base = ctx.selection.retain_existing(d);
-    let everything = Rule::All(Vec::new());
-    let visible: OrdSet<EventId> =
-        filter_events(d, base.events.iter().copied(), &everything, ctx.filter)
-            .into_iter()
-            .collect();
+    // The selection as chosen, regions too, less what the view hides (a
+    // rule would drop the regions).
+    let visible: OrdSet<EventId> = base
+        .events
+        .iter()
+        .copied()
+        .filter(|id| {
+            d.event(*id)
+                .is_ok_and(|(e, loc)| ctx.filter.allows(loc.lane, e.body.kind()))
+        })
+        .collect();
     let chosen: OrdSet<EventId> = match rule {
         None => visible,
         Some(rule) => match mode {
@@ -44,6 +53,12 @@ pub(crate) fn apply(
         },
     };
     let mut targets: Vec<EventId> = chosen.iter().copied().collect();
+    // The MIDI regions chosen (by hand: a rule never chooses one).
+    let regions: BTreeSet<EventId> = targets
+        .iter()
+        .copied()
+        .filter(|id| d.event(*id).is_ok_and(|(e, _)| window(e).is_some()))
+        .collect();
     if let Some(m) = modify {
         if to_copy && matches!(m, Modify::Line(_)) {
             return Err(crate::error::ModelError::invalid(
@@ -58,18 +73,32 @@ pub(crate) fn apply(
                 events: targets.into_iter().collect(),
             });
         }
+        // A chosen region stands for its owned events: Delete takes them
+        // all with it, hidden ones too; every other modify changes its
+        // audible ones and leaves the region itself alone.
+        let delete = matches!(m, Modify::Delete);
+        targets = expand_regions(d, &targets, !delete);
+        if !delete {
+            targets.retain(|id| !regions.contains(id));
+        }
         if to_copy {
             let mut copies = Vec::with_capacity(targets.len());
             for id in &targets {
                 let (ev, loc) = d.event(*id)?;
+                let owner = ev.region;
                 let spec = ev.spec();
                 let new_id = d.counters_mut().alloc_event();
-                d.insert_event(loc.seq, loc.lane, Some(loc.take), spec.with_id(new_id))?;
+                // A copy beside its source shares its region.
+                let mut copy = spec.with_id(new_id);
+                copy.region = owner;
+                d.insert_event(loc.seq, loc.lane, Some(loc.take), copy)?;
                 r.created.push(AnyId::Event(new_id));
                 copies.push(new_id);
             }
             targets = copies;
         }
+        let before = spans(d, &targets)?;
+        let made = r.created.len();
         targets = match m {
             // A tempo line changes no event: the selection stays what it
             // was, not every event under the line (final review Minor 2).
@@ -81,6 +110,30 @@ pub(crate) fn apply(
             Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, &targets, c, r)?,
             _ => apply_modify(d, &targets, m, r)?,
         };
+        // The ownership rule: moved or lengthened events, and events the
+        // modify made, find their region.
+        rehome_changed(d, &before, r)?;
+        let new: Vec<EventId> = r
+            .created
+            .get(made..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| match id {
+                AnyId::Event(e) if d.event(*e).is_ok_and(|(x, _)| x.region.is_none()) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        rehome(d, &new, r)?;
+    }
+    // Regions the modify left in place stay selected (copies are new
+    // events, so a to-copy selection is the copies alone).
+    if !to_copy {
+        let kept: BTreeSet<EventId> = targets.iter().copied().collect();
+        for id in regions {
+            if d.event(id).is_ok() && !kept.contains(&id) {
+                targets.push(id);
+            }
+        }
     }
     Ok(Selection {
         time_range: base.time_range,

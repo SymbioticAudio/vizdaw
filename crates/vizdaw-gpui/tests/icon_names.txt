@@ -27,13 +27,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -93,13 +94,13 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1.1 | text | No Sequence | - | enabled | -
 1.2 | text | Add a sequence to arrange tracks in. | - | enabled | -
 1.0 | button | New Sequence | - | enabled | -
@@ -143,13 +144,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -229,13 +231,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -329,13 +332,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -408,13 +412,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -648,13 +653,13 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -707,13 +712,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -726,8 +732,14 @@
 1.1.1 | menu | Input of Chords | No Input | enabled | -
 1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
-2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
-2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0.0 | button | Audio region on Groove, bar 1 | - | enabled | -
+2.0.1 | button | Audio region on Groove, bar 1 | - | enabled | -
+2.0.2 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.3 | button | Audio region on Groove, bars 1 to 2 | - | enabled | selected
+2.0.4 | button | Region tone on Groove, bar 1, gain 0.0 dB | pending | enabled | -
+2.0.5 | button | Region tone on Groove, bar 1, gain 0.0 dB | pending | enabled | -
+2.0.6 | button | Region tone on Groove, bars 1 to 2, gain 0.0 dB | pending | enabled | selected
+2.0.7 | button | Block on Chords, bar 1, 1 event | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
 4.1 | button | Bottom Pane | Audio Editor | enabled | -
 4.0.0.0 | textfield | Region Gain | 0.0 dB | enabled | -
@@ -787,13 +799,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -806,8 +819,14 @@
 1.1.1 | menu | Input of Chords | No Input | enabled | -
 1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
-2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
-2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0.0 | button | Audio region on Groove, bar 1 | - | enabled | -
+2.0.1 | button | Audio region on Groove, bar 1 | - | enabled | -
+2.0.2 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.3 | button | Audio region on Groove, bars 1 to 2 | - | enabled | -
+2.0.4 | button | Region tone on Groove, bar 1, gain 0.0 dB | pending | enabled | -
+2.0.5 | button | Region tone on Groove, bar 1, gain 0.0 dB | pending | enabled | -
+2.0.6 | button | Region tone on Groove, bars 1 to 2, gain 0.0 dB | pending | enabled | -
+2.0.7 | button | Block on Chords, bar 1, 1 event | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
 4.1 | button | Bottom Pane | Audio Editor | enabled | -
 4.0.0.0 | text | Audio Editor | - | enabled | -
@@ -1139,13 +1158,14 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.6 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -1216,13 +1236,13 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
@@ -1261,13 +1281,13 @@
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
-0.3 | button | Snap | on | enabled | -
-0.4 | button | 1/4 | - | enabled | -
-0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
-0.6 | menu | Light | Automatic | enabled | -
-0.7 | button | Follow | on | enabled | -
-0.8 | button | Zoom Out | - | enabled | -
-0.9 | button | Zoom In | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
 1 | group | Track Headers | - | enabled | -
 1.0 | button | MIDI track, Groove, no destination | - | enabled | -
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -

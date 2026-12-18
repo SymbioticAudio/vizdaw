@@ -10,13 +10,13 @@ use std::sync::Arc;
 use support::{FakeSession, block_row, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Geometry, MachineEvent, Modifiers,
-    Point, TimeAxis, ToolMachine, hit_test,
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, Geometry, MachineEvent,
+    Modifiers, Point, TimeAxis, ToolMachine, hit_test,
 };
 use vizdaw_app::editor::Snap;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::tracks::{AUDIO_ON_MIDI, MIDI_ON_AUDIO};
 use vizdaw_ffi::{LaneInputRow, LaneRow, TrackKindRow};
@@ -60,6 +60,16 @@ fn mv(events: &[u64], delta: i64, to_lane: Option<LaneRef>) -> EditCommand {
     EditCommand::Event {
         edit: EventEdit::Move {
             events: events.to_vec(),
+            delta,
+            to_lane,
+        },
+    }
+}
+
+fn region_mv(regions: &[u64], delta: i64, to_lane: Option<LaneRef>) -> EditCommand {
+    EditCommand::Region {
+        edit: RegionEdit::Move {
+            regions: regions.to_vec(),
             delta,
             to_lane,
         },
@@ -125,13 +135,16 @@ fn drag_delta_snaps_the_block_start() {
 
 #[test]
 fn moves_stay_in_their_lane_or_merge_into_another() {
-    assert_eq!(BlockDrag::command(&[1], &[], A, A, 0, false), None);
     assert_eq!(
-        BlockDrag::command(&[1], &[], A, A, Q, false),
+        BlockDrag::command(&[1], &[], A, A, 0, false, Carries::Events),
+        None
+    );
+    assert_eq!(
+        BlockDrag::command(&[1], &[], A, A, Q, false, Carries::Events),
         Some(mv(&[1], Q, None))
     );
     assert_eq!(
-        BlockDrag::command(&[1], &[], A, B, 0, false),
+        BlockDrag::command(&[1], &[], A, B, 0, false, Carries::Events),
         Some(mv(&[1], 0, Some(B)))
     );
 }
@@ -139,7 +152,7 @@ fn moves_stay_in_their_lane_or_merge_into_another() {
 #[test]
 fn option_copies_shifted_rows_into_the_target_lane() {
     let rows = [row(1, 0), row(2, Q), row(3, 5 * BAR)];
-    let cmd = BlockDrag::command(&[1, 2], &rows, A, B, BAR, true);
+    let cmd = BlockDrag::command(&[1, 2], &rows, A, B, BAR, true, Carries::Events);
     let Some(EditCommand::Event {
         edit: EventEdit::Insert { seq, lane, events },
     }) = cmd
@@ -149,15 +162,15 @@ fn option_copies_shifted_rows_into_the_target_lane() {
     assert_eq!((seq, lane), (3, 31));
     let ticks: Vec<_> = events.iter().map(|e| e.tick).collect();
     assert_eq!(ticks, [BAR, BAR + Q]);
-    assert_eq!(BlockDrag::label(true), "Copy Block");
-    assert_eq!(BlockDrag::label(false), "Move Block");
+    assert_eq!(BlockDrag::label(true, false), "Copy Block");
+    assert_eq!(BlockDrag::label(false, false), "Move Block");
 }
 
 #[test]
 fn option_copies_in_the_same_lane_duplicate_the_shifted_events() {
     let rows = [row(1, 0), row(2, Q), row(3, 5 * BAR)];
     assert_eq!(
-        BlockDrag::command(&[1, 2], &rows, A, A, BAR, true),
+        BlockDrag::command(&[1, 2], &rows, A, A, BAR, true, Carries::Events),
         Some(EditCommand::Event {
             edit: EventEdit::Duplicate {
                 events: vec![1, 2],
@@ -166,8 +179,14 @@ fn option_copies_in_the_same_lane_duplicate_the_shifted_events() {
             }
         })
     );
-    assert_eq!(BlockDrag::command(&[1, 2], &rows, A, A, 0, true), None);
-    assert_eq!(BlockDrag::command(&[9], &rows, A, A, BAR, true), None);
+    assert_eq!(
+        BlockDrag::command(&[1, 2], &rows, A, A, 0, true, Carries::Events),
+        None
+    );
+    assert_eq!(
+        BlockDrag::command(&[9], &rows, A, A, BAR, true, Carries::Events),
+        None
+    );
 }
 
 #[test]
@@ -469,7 +488,14 @@ fn with_groove(
     groove(&mut lanes[0]);
     routed(&mut lanes[1], chords);
     f.set_lanes(3, lanes);
-    f.set_events(3, 31, vec![EventRow::blank(1, 0, event)]);
+    f.set_events(
+        3,
+        31,
+        vec![EventRow {
+            duration: BAR,
+            ..EventRow::blank(1, 0, event)
+        }],
+    );
     let m = DocumentModel::new(f.clone()).unwrap();
     f.clear_calls();
     (f, m, Canvas::new())
@@ -483,6 +509,9 @@ fn to_groove(e: &EditCommand) -> bool {
         EditCommand::Event {
             edit: EventEdit::Insert { lane, .. },
         } => *lane == A.lane,
+        EditCommand::Region {
+            edit: RegionEdit::Move { to_lane, .. } | RegionEdit::Copy { to_lane, .. },
+        } => *to_lane == Some(A),
         _ => false,
     }
 }
@@ -551,7 +580,8 @@ fn an_audio_region_shows_no_target_on_a_midi_or_instrument_track() {
             drag_onto_groove_refused(&f, &mut m, &mut v, modifiers, AUDIO_ON_MIDI);
         }
     }
-    // An audio track takes it.
+    // An audio track takes it: an audio region's block is a region, so
+    // the drag is a region move.
     let (f, mut m, mut v) = kinds(
         TrackKindRow::Audio,
         TrackKindRow::Audio,
@@ -560,7 +590,8 @@ fn an_audio_region_shows_no_target_on_a_midi_or_instrument_track() {
     v.down(&mut m, ON_CHORDS, NONE);
     v.drag(&mut m, p(50., 20.), NONE);
     v.up(&mut m, p(50., 20.), NONE);
-    assert_eq!(f.gesture_edits(), [mv(&[1], 0, Some(A))]);
+    assert_eq!(f.gesture_edits(), [region_mv(&[1], 0, Some(A))]);
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Move Region"));
 }
 
 // Fix round 1.
@@ -706,5 +737,268 @@ fn escape_leaves_another_views_gesture() {
         !f.calls().iter().any(|c| c == "abort_edit"),
         "{:?}",
         f.calls()
+    );
+}
+
+// Slice midi-regions Task 9: region boxes move and copy as regions.
+
+/// A MIDI region row `id` over `[tick, tick + length)`.
+fn midi_region(id: u64, tick: i64, length: i64) -> EventRow {
+    EventRow {
+        duration: length,
+        ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+    }
+}
+
+/// Note `id` at `tick`, owned by `region`.
+fn owned(id: u64, tick: i64, region: u64) -> EventRow {
+    EventRow {
+        region: Some(region),
+        ..row(id, tick)
+    }
+}
+
+/// The arrangement with Chords (31) holding region 5 over bar 1 (owning
+/// note 1) and region 6 over bar 3 (owning note 2), as the core gives
+/// them: one region block each.
+fn two_regions() -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            midi_region(5, 0, BAR),
+            owned(1, 0, 5),
+            midi_region(6, 2 * BAR, BAR),
+            owned(2, 2 * BAR, 6),
+        ],
+    );
+    let m = DocumentModel::new(f.clone()).unwrap();
+    f.clear_calls();
+    (f, m, Canvas::new())
+}
+
+#[test]
+fn dragging_a_region_block_sends_one_region_move() {
+    let (f, mut m, mut v) = two_regions();
+    let kinds: Vec<_> = m.blocks(31).iter().map(|b| b.kind).collect();
+    assert_eq!(kinds, [BlockKind::MidiRegion, BlockKind::MidiRegion]);
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    v.up(&mut m, p(300., 70.), NONE);
+    assert_eq!(
+        f.calls(),
+        ["begin_edit(Move Region)", "edit_gesture", "end_edit"]
+    );
+    let edits = f.gesture_edits();
+    let [
+        EditCommand::Region {
+            edit:
+                RegionEdit::Move {
+                    regions,
+                    delta,
+                    to_lane,
+                },
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("expected one region move, got {edits:?}");
+    };
+    assert!(regions == &[5] && *delta > 0 && to_lane.is_none());
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Move Region"));
+    // Onto another track: one region move there.
+    let (f, mut m, mut v) = two_regions();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(f.gesture_edits(), [region_mv(&[5], 0, Some(A))]);
+}
+
+#[test]
+fn option_dragging_a_region_block_sends_a_region_copy() {
+    let (f, mut m, mut v) = two_regions();
+    v.down(&mut m, ON_CHORDS, OPTION);
+    v.drag(&mut m, p(50., 20.), OPTION);
+    v.up(&mut m, p(50., 20.), OPTION);
+    assert_eq!(
+        f.calls(),
+        ["begin_edit(Copy Region)", "edit_gesture", "end_edit"]
+    );
+    assert_eq!(
+        f.gesture_edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::Copy {
+                regions: vec![5],
+                delta: 0,
+                to_lane: Some(A),
+            },
+        }]
+    );
+    // In its own track: a copy there, never a duplicate of the rows.
+    let (f, mut m, mut v) = two_regions();
+    v.down(&mut m, ON_CHORDS, OPTION);
+    v.drag(&mut m, p(370., 70.), OPTION);
+    v.up(&mut m, p(370., 70.), OPTION);
+    let edits = f.gesture_edits();
+    let [
+        EditCommand::Region {
+            edit: RegionEdit::Copy {
+                regions, to_lane, ..
+            },
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("expected one region copy, got {edits:?}");
+    };
+    assert!(regions == &[5] && to_lane.is_none());
+    assert_eq!(BlockDrag::label(true, true), "Copy Region");
+    assert_eq!(BlockDrag::label(false, true), "Move Region");
+}
+
+#[test]
+fn dragging_selected_regions_carries_them_all() {
+    let (f, mut m, mut v) = two_regions();
+    let blocks = m.blocks(31);
+    m.select_block(31, &blocks[0], false);
+    m.select_block(31, &blocks[1], true);
+    assert_eq!(m.selection().events, [5, 6], "the region events");
+    f.clear_calls();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(f.gesture_edits(), [region_mv(&[5, 6], 0, Some(A))]);
+}
+
+#[test]
+fn a_refused_target_says_why_in_the_status_line() {
+    for (groove, chords, event, words) in [
+        (
+            TrackKindRow::Audio,
+            TrackKindRow::Midi,
+            EventKindRow::MidiRegion,
+            MIDI_ON_AUDIO,
+        ),
+        (
+            TrackKindRow::Midi,
+            TrackKindRow::Audio,
+            EventKindRow::AudioRegion,
+            AUDIO_ON_MIDI,
+        ),
+        (
+            TrackKindRow::Audio,
+            TrackKindRow::Midi,
+            EventKindRow::Note,
+            MIDI_ON_AUDIO,
+        ),
+    ] {
+        let (f, mut m, mut v) = kinds(groove, chords, event);
+        v.down(&mut m, ON_CHORDS, NONE);
+        v.drag(&mut m, p(300., 70.), NONE);
+        assert_eq!(m.status(), None, "{event:?}: its own track takes it");
+        v.drag(&mut m, p(300., 20.), NONE);
+        assert_eq!(m.status(), Some(words), "{event:?}: never silent");
+        assert!(!f.gesture_edits().iter().any(to_groove));
+        // Back over a track that takes it: the words go.
+        v.drag(&mut m, p(300., 70.), NONE);
+        assert_eq!(m.status(), None, "{event:?}");
+        v.up(&mut m, p(300., 70.), NONE);
+        assert_eq!(f.calls().last().unwrap(), "end_edit");
+        // Escape over the refusing track: nothing dropped, no words left.
+        v.down(&mut m, ON_CHORDS, NONE);
+        v.drag(&mut m, p(300., 20.), NONE);
+        assert_eq!(m.status(), Some(words));
+        v.cancel(&mut m);
+        assert_eq!(m.status(), None, "{event:?}: the words go with the drag");
+    }
+}
+
+// Task 9 fix round 1: Select All carries a region with a reference on the
+// same track. An ⌥-drag of them onto another track is one Region Copy
+// naming both (the core copies the region's notes and the reference); a
+// plain drag is one Event Move, which carries the region's notes.
+
+/// Chords (31) holding region 5 over bar 1 (owning note 1) and a
+/// reference (9) over bar 3, everything selected.
+fn region_and_reference() -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    f.set_events(
+        3,
+        31,
+        vec![
+            midi_region(5, 0, BAR),
+            owned(1, 0, 5),
+            EventRow {
+                duration: BAR,
+                ref_seq: Some(2),
+                ..EventRow::blank(9, 2 * BAR, EventKindRow::Reference)
+            },
+        ],
+    );
+    f.set_blocks(3, 31, vec![reference(2 * BAR, 3 * BAR, &[9])]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.arrangement_select_all());
+    f.clear_calls();
+    (f, m, Canvas::new())
+}
+
+#[test]
+fn select_all_then_option_drag_of_a_region_and_a_reference_is_one_region_copy() {
+    for pressed in [ON_CHORDS, p(330., 70.)] {
+        let (f, mut m, mut v) = region_and_reference();
+        v.down(&mut m, pressed, OPTION);
+        v.drag(&mut m, p(pressed.x, 20.), OPTION);
+        v.up(&mut m, p(pressed.x, 20.), OPTION);
+        assert_eq!(
+            f.calls(),
+            ["begin_edit(Copy Region)", "edit_gesture", "end_edit"],
+            "pressed at {pressed:?}"
+        );
+        assert_eq!(
+            f.gesture_edits(),
+            [EditCommand::Region {
+                edit: RegionEdit::Copy {
+                    regions: vec![5, 9],
+                    delta: 0,
+                    to_lane: Some(A),
+                },
+            }],
+            "pressed at {pressed:?}: no insert of a bare region row"
+        );
+    }
+    // A plain drag is one Event Move of both.
+    let (f, mut m, mut v) = region_and_reference();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(
+        f.calls(),
+        ["begin_edit(Move Block)", "edit_gesture", "end_edit"]
+    );
+    assert_eq!(f.gesture_edits(), [mv(&[5, 9], 0, Some(A))]);
+}
+
+#[test]
+fn what_a_drag_carries_picks_its_command() {
+    use EventKindRow as K;
+    assert_eq!(Carries::of(&[K::Note, K::Reference]), Carries::Events);
+    assert_eq!(
+        Carries::of(&[K::MidiRegion, K::AudioRegion]),
+        Carries::Regions
+    );
+    assert_eq!(Carries::of(&[K::MidiRegion, K::Reference]), Carries::Mixed);
+    assert!(Carries::Mixed.region_command(true));
+    assert!(!Carries::Mixed.region_command(false));
+    assert!(Carries::Regions.region_command(false));
+    assert!(!Carries::Events.region_command(true));
+    let rows = [row(1, 0)];
+    assert_eq!(
+        BlockDrag::command(&[5, 1], &rows, A, B, BAR, true, Carries::Mixed),
+        Some(EditCommand::Region {
+            edit: RegionEdit::Copy {
+                regions: vec![5, 1],
+                delta: BAR,
+                to_lane: Some(B),
+            },
+        })
     );
 }

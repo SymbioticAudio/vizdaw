@@ -283,64 +283,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &AudioCmd, r: &mut Report) -> Result<
             store(d, ev)?;
         }
         AudioCmd::Split { event, at } => {
-            let (ev, seq, rate) = region(d, *event)?;
-            let tempo = d.sequence(seq)?.tempo.clone();
-            let EventBody::AudioRegion {
-                media,
-                source_offset,
-                length,
-                gain_db,
-                fade_in,
-                fade_out,
-                name,
-                crossfade,
-            } = ev.body.clone()
-            else {
-                return Ok(());
-            };
-            let secs = tempo.tick_to_seconds(*at) - tempo.tick_to_seconds(ev.tick);
-            let first = (secs * rate).round();
-            if *at <= ev.tick || first < 1.0 || first >= length as f64 {
-                return Err(ModelError::range("split.at", at.0));
-            }
-            crossfade::check_split(d, *event, *at)?;
-            let first = first as u64;
-            let mut a = ev.clone();
-            a.body = EventBody::AudioRegion {
-                media,
-                source_offset,
-                length: first,
-                gain_db,
-                fade_in,
-                fade_out: Fade::default(),
-                name: name.clone(),
-                crossfade,
-            };
-            clamp_fades(&mut a);
-            store(d, a)?;
-            let id = d.counters_mut().alloc_event();
-            let mut b = Event {
-                id,
-                tick: *at,
-                dest: ev.dest,
-                group_channel: ev.group_channel,
-                mute: ev.mute,
-                body: EventBody::AudioRegion {
-                    media,
-                    source_offset: source_offset + first,
-                    length: length - first,
-                    gain_db,
-                    fade_in: Fade::default(),
-                    fade_out,
-                    name,
-                    crossfade: false,
-                },
-            };
-            clamp_fades(&mut b);
-            check_event_fields(d, &b.spec())?;
-            let loc = d.locate(*event)?;
-            d.insert_event(loc.seq, loc.lane, Some(loc.take), b)?;
-            r.created.push(AnyId::Event(id));
+            split_audio(d, *event, *at, r)?;
         }
         AudioCmd::SetName { event, name } => {
             let (mut ev, _, _) = region(d, *event)?;
@@ -570,6 +513,96 @@ pub(crate) fn apply(d: &mut Document, cmd: &AudioCmd, r: &mut Report) -> Result<
 }
 
 /// Whether event `id` is an audio region (an unknown ID is an error).
+/// Frames of audio region `ev` before tick `at`, when `at` cuts it into
+/// two non-empty parts.
+fn split_frames(d: &Document, ev: &Event, rate: f64, seq: SeqId, at: Tick) -> Result<Option<u64>> {
+    let EventBody::AudioRegion { length, .. } = ev.body else {
+        return Ok(None);
+    };
+    let tempo = &d.sequence(seq)?.tempo;
+    let secs = tempo.tick_to_seconds(at) - tempo.tick_to_seconds(ev.tick);
+    let first = (secs * rate).round();
+    if at <= ev.tick || first < 1.0 || first >= length as f64 {
+        return Ok(None);
+    }
+    Ok(Some(first as u64))
+}
+
+/// Whether tick `at` lies strictly inside audio region `event`, so
+/// [`split_audio`] would cut it into two non-empty parts.
+pub(crate) fn splits_audio(d: &Document, event: EventId, at: Tick) -> Result<bool> {
+    let (ev, seq, rate) = region(d, event)?;
+    Ok(split_frames(d, &ev, rate, seq, at)?.is_some())
+}
+
+/// Splits audio region `event` in two at `at` (strictly inside it): the
+/// second part is a new region starting at `at`, whose id is returned.
+pub(crate) fn split_audio(
+    d: &mut Document,
+    event: EventId,
+    at: Tick,
+    r: &mut Report,
+) -> Result<EventId> {
+    let (ev, seq, rate) = region(d, event)?;
+    let EventBody::AudioRegion {
+        media,
+        source_offset,
+        length,
+        gain_db,
+        fade_in,
+        fade_out,
+        name,
+        crossfade,
+    } = ev.body.clone()
+    else {
+        return Err(ModelError::invalid(format!(
+            "{event} is not an audio region"
+        )));
+    };
+    let Some(first) = split_frames(d, &ev, rate, seq, at)? else {
+        return Err(ModelError::range("split.at", at.0));
+    };
+    crossfade::check_split(d, event, at)?;
+    let mut a = ev.clone();
+    a.body = EventBody::AudioRegion {
+        media,
+        source_offset,
+        length: first,
+        gain_db,
+        fade_in,
+        fade_out: Fade::default(),
+        name: name.clone(),
+        crossfade,
+    };
+    clamp_fades(&mut a);
+    store(d, a)?;
+    let id = d.counters_mut().alloc_event();
+    let mut b = Event {
+        id,
+        tick: at,
+        dest: ev.dest,
+        group_channel: ev.group_channel,
+        mute: ev.mute,
+        region: None,
+        body: EventBody::AudioRegion {
+            media,
+            source_offset: source_offset + first,
+            length: length - first,
+            gain_db,
+            fade_in: Fade::default(),
+            fade_out,
+            name,
+            crossfade: false,
+        },
+    };
+    clamp_fades(&mut b);
+    check_event_fields(d, &b.spec())?;
+    let loc = d.locate(event)?;
+    d.insert_event(loc.seq, loc.lane, Some(loc.take), b)?;
+    r.created.push(AnyId::Event(id));
+    Ok(id)
+}
+
 fn is_region(d: &Document, id: EventId) -> Result<bool> {
     Ok(matches!(d.event(id)?.0.body, EventBody::AudioRegion { .. }))
 }
