@@ -21,7 +21,7 @@ pub struct Recipe {
 const BEGIN: &str = "Start a request with begin_request.";
 const END: &str =
     "End the request with end_request, and tell the composer what was added and what changed.";
-const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
+const NO_FITTING: &str = "If list_plugins has no fitting third-party effect, use VizDAW's built-in one (builtin:\u{2026}) and say so.";
 
 /// Ruling 6's six recipes, in its order, with plugin-suite Task 13's
 /// `master_limiter` after `parallel_compression`, then the stems import's
@@ -52,7 +52,7 @@ pub const RECIPES: &[Recipe] = &[
             "Make a bus \"Drums\" with mixer_new_bus.",
             "Plan routing each drum strip to it in one change: the composer sees the list and says yes.",
             "Gain-stage from the fader levels show_mixer reports: aim the loudest drum near \u{2212}6 dB on its fader, and ask the composer to play the song and say what the meters show.",
-            "Put an EQ (builtin:channel-eq) and a compressor from list_plugins on the bus; on its own bus this applies without asking.",
+            "Put an EQ (builtin:channel-eq) and a compressor (builtin:compressor, or one from list_plugins) on the bus; on its own bus this applies without asking.",
             "Offer parallel compression next (parallel_compression).",
             NO_FITTING,
             END,
@@ -73,7 +73,7 @@ pub const RECIPES: &[Recipe] = &[
         title: "Parallel compression",
         steps: &[
             BEGIN,
-            "Make a bus \"Crush\", put a compressor on it set hard (fast attack, high ratio), and plan a send from the source track or bus at 0 dB, post-fader.",
+            "Make a bus \"Crush\", put a compressor on it set hard: builtin:compressor, load its preset \"Drum Smash\" (mixer.load_preset), then set its Mix, param 10, to 100 (mixer.set_param); or one from list_plugins with a fast attack and a high ratio. Then plan a send from the source track or bus at 0 dB, post-fader.",
             "Bring the bus's fader up from \u{2212}\u{221E} until it thickens the sound; start near \u{2212}10 dB.",
             NO_FITTING,
             END,

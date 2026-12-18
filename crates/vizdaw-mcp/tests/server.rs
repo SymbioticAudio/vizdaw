@@ -2893,7 +2893,7 @@ const RECIPE_NAMES: [&str; 9] = [
     "stems_synths",
     "coaching",
 ];
-const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
+const NO_FITTING: &str = "If list_plugins has no fitting third-party effect, use VizDAW's built-in one (builtin:\u{2026}) and say so.";
 
 fn starter_spec() -> Value {
     json!({
@@ -4650,7 +4650,7 @@ fn mix_drums_names_the_channel_eq() {
     let t = text(&m.call("recipes", json!({"name": "mix_drums"})));
     assert!(
         t.contains(
-            "- Put an EQ (builtin:channel-eq) and a compressor from list_plugins on the bus;"
+            "- Put an EQ (builtin:channel-eq) and a compressor (builtin:compressor, or one from list_plugins) on the bus;"
         ),
         "{t}"
     );
@@ -4725,4 +4725,39 @@ fn master_limiter_recipe_is_listed_and_asks() {
     let got = m.result("prompts/get", json!({"name": "master_limiter"}));
     let p = got["messages"][0]["content"]["text"].as_str().unwrap();
     assert!(p.contains("so they say yes"), "{p}");
+}
+
+/// Plugin-suite Task 14: the dynamics recipes name VizDAW's own
+/// compressor, and every bus recipe falls back to the built-ins.
+#[test]
+fn dynamics_recipes_name_the_builtin_compressor() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let drums = text(&m.call("recipes", json!({"name": "mix_drums"})));
+    assert!(
+        drums.contains("a compressor (builtin:compressor, or one from list_plugins) on the bus"),
+        "{drums}"
+    );
+    let crush = text(&m.call("recipes", json!({"name": "parallel_compression"})));
+    assert!(
+        crush.contains(
+            "builtin:compressor, load its preset \"Drum Smash\" (mixer.load_preset), \
+             then set its Mix, param 10, to 100 (mixer.set_param)"
+        ),
+        "{crush}"
+    );
+    for name in [
+        "mix_drums",
+        "shared_reverb",
+        "parallel_compression",
+        "delay_into_reverb",
+    ] {
+        let t = text(&m.call("recipes", json!({"name": name})));
+        assert!(
+            t.contains("use VizDAW's built-in one (builtin:\u{2026})"),
+            "{name}: {t}"
+        );
+        assert!(!t.contains("multi-q only"), "{name}: {t}");
+    }
 }
