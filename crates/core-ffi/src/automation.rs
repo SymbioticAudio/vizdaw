@@ -10,7 +10,6 @@ use core_engine::gesture::{GestureHandles, GestureMsg, Stamped};
 use core_engine::record::Mark;
 use core_model::automation::{
     AutomationMode, AutomationTarget, fader_db, fader_norm, pan_norm, pan_of, strip_of, switch_on,
-    unit,
 };
 use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::Document;
@@ -953,20 +952,33 @@ pub(crate) struct ParamInfo {
     pub name: String,
     /// Its current plain value.
     pub value: Option<f64>,
+    /// How 0–1 maps onto the range (spec §10; linear but for built-ins).
+    pub taper: core_model::automation::ParamTaper,
 }
 
 impl ParamInfo {
-    /// A plain value, normalised by the range.
+    /// Its range and taper.
+    pub fn scale(&self) -> core_model::automation::ParamScale {
+        core_model::automation::ParamScale {
+            min: self.min,
+            max: self.max,
+            stepped: self.stepped,
+            taper: self.taper,
+        }
+    }
+
+    /// A plain value, normalised by the range and taper.
     pub fn norm(&self, plain: f64) -> f64 {
-        norm(plain, self.min, self.max)
+        scaled_norm(plain, &self.scale())
     }
 }
 
-/// Plain value `plain` of a parameter ranging `min`–`max`, normalised
-/// (clamped to 0–1; 0.5 for an empty range).
-pub(crate) fn norm(plain: f64, min: f64, max: f64) -> f64 {
-    if max > min {
-        unit((plain - min) / (max - min))
+/// Plain value `plain` normalised by `scale`'s range and taper (clamped
+/// to 0–1; 0.5 for an empty range). Linear is `(plain − min)/(max − min)`
+/// as before, bit for bit.
+pub(crate) fn scaled_norm(plain: f64, scale: &core_model::automation::ParamScale) -> f64 {
+    if scale.max > scale.min {
+        scale.normalised(plain)
     } else {
         0.5
     }
@@ -1031,6 +1043,7 @@ pub(crate) fn param_info(owner: u64, t: AutomationTarget) -> Option<ParamInfo> {
             automatable: i.automatable,
             name: i.name,
             value: inst.param_value(param),
+            taper: i.taper,
         })
     })
     .ok()

@@ -85,8 +85,16 @@ By command: [[cmd:mixer.add_insert]], [[cmd:mixer.remove_insert]], [[cmd:mixer.m
 
 Each strip has one EQ slot, above the inserts. Click it to open the EQ's window.
 Its menu has **Open**, **Replace…**, **Bypass** (or **Turn On**) and **Remove EQ**. An empty slot shows **EQ ＋**: click it to choose an EQ. [[cmd:mixer.set_eq]] sets or removes it by command.
+Any effect can go in the slot. VizDAW's own is [Channel EQ](channel-eq.md), which is the same on every system.
 
 ## An EQ on every new channel
 
 New channels, buses and the master of new songs can start with an EQ in their EQ slot.
 Turn this on with **Put an EQ on new channels** in Settings ▸ Plug-ins, and choose which EQ under it. Songs you already have are not changed. [[cmd:plugins.new_channel_eq]] and [[cmd:plugins.default_eq]] set the same two settings by command.
+- **Channel EQ** is the default, on macOS, Linux and Windows alike. It is also what new channels get when the EQ you chose is not available; the status line says so.
+- **Multi-Q**, the bundled EQ, is an extra choice on macOS and Linux, where it is installed with VizDAW. Any installed EQ plug-in can be chosen too.
+
+## Songs with Multi-Q on Windows
+
+Multi-Q is not available on Windows. A song that uses Multi-Q opens on Windows with that slot passing audio unchanged; its settings are kept. Saving keeps them too, so the song sounds as before when you open it again on macOS or Linux.
+Use **Replace…** to put Channel EQ there. It starts flat: VizDAW never converts one EQ's settings to another's.

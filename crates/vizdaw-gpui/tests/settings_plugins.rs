@@ -113,8 +113,18 @@ impl Setup {
 
     /// Picks [`gain`] in the open EQ picker.
     fn pick_gain(&mut self) {
-        for item in ["CLAP Plug-ins", "Acme", "Test Gain (CLAP)"] {
-            self.click("menuitem", item);
+        self.open_acme();
+        self.click("menuitem", "Test Gain (CLAP)");
+    }
+
+    /// Opens the picker's CLAP folder, then its maker's. In the test
+    /// window the submenus overlap, so the pointer left on "CLAP
+    /// Plug-ins" may already hover "Acme" open (plugin-suite Task 9: the
+    /// wider "Channel EQ (built in)" item moved them).
+    fn open_acme(&mut self) {
+        self.click("menuitem", "CLAP Plug-ins");
+        if self.find("menuitem", "Test Gain (CLAP)").is_none() {
+            self.click("menuitem", "Acme");
         }
     }
 
@@ -137,24 +147,33 @@ impl Setup {
     }
 }
 
+/// Plugin-suite Task 9: without a bundled EQ (as on Windows) the switch
+/// and the picker work: Channel EQ is built in everywhere.
 #[gpui::test]
-fn plugins_tab_with_no_bundled_eq_says_so_and_disables(cx: &mut TestAppContext) {
+fn plugins_tab_with_no_bundled_eq_still_offers_channel_eq(cx: &mut TestAppContext) {
     let mut s = setup(cx, |c| c.set_bundled(None, false));
-    assert!(s.has_text("This build of VizDAW has no bundled EQ."));
-    assert!(
-        !s.enabled("checkbox", SWITCH),
-        "no EQ at all: the switch is off-limits"
+    assert!(s.enabled("checkbox", SWITCH));
+    assert!(s.enabled("menu", PICKER));
+    assert_eq!(
+        s.find("menu", PICKER).unwrap().value.as_deref(),
+        Some("Channel EQ (built in)")
     );
     #[cfg(feature = "multiq-install")]
-    assert!(!s.enabled("button", "Install the bundled EQ for other apps"));
+    {
+        assert!(s.has_text("This build of VizDAW has no bundled EQ."));
+        assert!(!s.enabled("button", "Install the bundled EQ for other apps"));
+    }
     #[cfg(not(feature = "multiq-install"))]
-    assert!(
-        s.find("button", "Install the bundled EQ for other apps")
-            .is_none()
-    );
+    {
+        assert!(!s.has_text("This build of VizDAW has no bundled EQ."));
+        assert!(
+            s.find("button", "Install the bundled EQ for other apps")
+                .is_none()
+        );
+    }
     // The caption names the default.
     assert!(s.has_text(
-        "New channels, new buses and the master of new projects start with Multi-Q in their EQ slot. Projects you already have are not changed."
+        "New channels, new buses and the master of new projects start with Channel EQ in their EQ slot. Projects you already have are not changed."
     ));
 }
 
@@ -164,7 +183,7 @@ fn the_switch_disables_the_picker(cx: &mut TestAppContext) {
     assert!(s.enabled("menu", PICKER));
     assert_eq!(
         s.find("menu", PICKER).unwrap().value.as_deref(),
-        Some("Multi-Q (built in)")
+        Some("Channel EQ (built in)")
     );
     assert_eq!(
         s.find("checkbox", SWITCH).unwrap().value.as_deref(),
@@ -240,7 +259,9 @@ fn a_failed_write_shows_the_problem_line(cx: &mut TestAppContext) {
 fn the_picker_offers_the_installed_effects_and_sets_the_choice(cx: &mut TestAppContext) {
     let mut s = setup(cx, |c| c.set_eq_choices(vec![gain()]));
     s.click("menu", PICKER);
-    assert!(s.find("menuitem", "Multi-Q (built in)").is_some());
+    assert!(s.find("menuitem", "Channel EQ (built in)").is_some());
+    // No usable Multi-Q here: it is not offered.
+    assert!(s.find("menuitem", "Multi-Q (built in)").is_none());
     // The effects are in their formats' folders, by maker in them.
     assert!(s.find("menuitem", "Test Gain (CLAP)").is_none());
     s.pick_gain();
@@ -252,7 +273,7 @@ fn the_picker_offers_the_installed_effects_and_sets_the_choice(cx: &mut TestAppC
     assert_eq!(
         s.calls("set_default_eq"),
         [
-            "set_default_eq(multi-q)",
+            "set_default_eq(channel-eq)",
             "set_default_eq(clap:vizdaw.test.gain)"
         ]
     );
@@ -281,11 +302,50 @@ fn a_missing_choice_reads_not_available(cx: &mut TestAppContext) {
     assert!(s.find("menuitem", "Test Gain (not available)").is_some());
     // The core's own sentence shows under the picker.
     s.core.set_eq_note(Some("Test Gain is not installed."));
-    s.click("menuitem", "Multi-Q (built in)");
+    s.click("menuitem", "Channel EQ (built in)");
     assert!(s.has_text("Test Gain is not installed."));
     assert_eq!(
         s.find("menu", PICKER).unwrap().value.as_deref(),
+        Some("Channel EQ (built in)")
+    );
+}
+
+/// Plugin-suite Task 9: Multi-Q, where usable, is an ordinary choice
+/// listed right after Channel EQ, outside the format folders.
+#[gpui::test]
+fn multiq_is_offered_after_channel_eq_where_usable(cx: &mut TestAppContext) {
+    let multiq = DefaultEqRow {
+        format: PluginFormatTag::Clap,
+        id: vizdaw_app::plugin_prefs::MULTIQ_CLAP_ID.into(),
+        name: "Multi-Q".into(),
+    };
+    let mut s = setup(cx, |c| c.set_eq_choices(vec![multiq.clone(), gain()]));
+    s.click("menu", PICKER);
+    let items: Vec<String> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(
+        items.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
+        [
+            "Channel EQ (built in)",
+            "Multi-Q (built in)",
+            "CLAP Plug-ins"
+        ]
+    );
+    s.click("menuitem", "Multi-Q (built in)");
+    assert_eq!(
+        s.find("menu", PICKER).unwrap().value.as_deref(),
         Some("Multi-Q (built in)")
+    );
+    assert_eq!(
+        s.calls("set_default_eq"),
+        [
+            "set_default_eq(channel-eq)",
+            "set_default_eq(clap:com.dusk-audio.multi-q)"
+        ]
     );
 }
 
@@ -295,8 +355,7 @@ fn the_choices_are_read_off_the_ui_thread_when_the_tab_shows(cx: &mut TestAppCon
     // Before the read lands nothing claims the choice is missing; after,
     // the item is there.
     s.click("menu", PICKER);
-    s.click("menuitem", "CLAP Plug-ins");
-    s.click("menuitem", "Acme");
+    s.open_acme();
     assert!(s.find("menuitem", "Test Gain (CLAP)").is_some());
     let threads = s.core.read_threads("eq_choices");
     assert_eq!(threads.len(), 1, "read once when the tab showed");

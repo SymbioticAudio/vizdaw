@@ -2456,7 +2456,7 @@ fn plugin_tools_are_listed() {
     let list = tool_named(&mut m, "list_plugins");
     assert_eq!(
         list["description"],
-        "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument. Changes nothing."
+        "List the plug-ins Co-Producer may use: VizDAW's built-in effects first (builtin:<id>, such as builtin:compressor, each with its category: eq, dynamics, reverb, delay, modulation, distortion or utility; they need no install and sound the same on every system), then the built-ins multi-q (the EQ) and built-in-synth, then the installed instruments and effects the composer has not turned off in the Plugin Manager. Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument (builtin:<id> is an effect only). Changes nothing."
     );
     assert_eq!(list["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2466,7 +2466,7 @@ fn plugin_tools_are_listed() {
     let params = tool_named(&mut m, "plugin_params");
     assert_eq!(
         params["description"],
-        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param. Slots are in show_mixer. Changes nothing."
+        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing."
     );
     assert_eq!(params["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2521,7 +2521,7 @@ fn plugin_tools_are_listed() {
         .to_string();
     assert!(
         change.contains(
-            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
+            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
         ),
         "{change}"
     );
@@ -2876,23 +2876,24 @@ fn mixer_view_draws_names_as_text() {
 
 // --- Creative tools, recipes and prompts (plan 8e Task 6, Rulings 6 and 7) ---
 
-const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
+const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Channel EQ, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
 const NOTES_DESCRIPTION: &str = "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";
 const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted.";
-const RECIPE_NAMES: [&str; 8] = [
+const RECIPE_NAMES: [&str; 9] = [
     "starter_project",
     "mix_drums",
     "shared_reverb",
     "parallel_compression",
+    "master_limiter",
     "delay_into_reverb",
     "automation_moves",
     "stems_synths",
     "coaching",
 ];
-const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
+const NO_FITTING: &str = "If list_plugins has no fitting third-party effect, use VizDAW's built-in one (builtin:\u{2026}) and say so.";
 
 fn starter_spec() -> Value {
     json!({
@@ -3894,7 +3895,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     let mut m = Mcp::spawn(d.path());
     let list = text(&m.call("recipes", json!({})));
     let lines: Vec<&str> = list.lines().collect();
-    assert_eq!(lines.len(), 9, "{list}");
+    assert_eq!(lines.len(), 10, "{list}");
     assert_eq!(
         *lines.last().unwrap(),
         "- coaching: Where does my time go, and what could you help with?"
@@ -3912,7 +3913,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     );
     let prompts = m.result("prompts/list", json!({}));
     let prompts = prompts["prompts"].as_array().unwrap();
-    assert_eq!(prompts.len(), 8);
+    assert_eq!(prompts.len(), 9);
     let p = prompts.iter().find(|p| p["name"] == "coaching").unwrap();
     assert!(
         p.get("arguments")
@@ -4581,4 +4582,182 @@ fn notes_with_kinds_reach_the_app() {
         assert!(text(&r).contains("kinds"), "{}", text(&r));
     }
     assert_eq!(app.seen().len(), 1);
+}
+
+/// Plugin-suite Task 7: `list_plugins` names the built-in effects first,
+/// each with its category, and `plugin_params` shows a built-in's value
+/// text, value names, reported values and presets.
+#[test]
+fn list_plugins_tool_text_names_builtins() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let mut comp = plugin_row("builtin:compressor", "Compressor", "", "built_in", "effect");
+    comp["category"] = json!("dynamics");
+    let mut verb = plugin_row("builtin:reverb", "Reverb", "", "built_in", "effect");
+    verb["category"] = json!("reverb");
+    app.script(Answer::Ok(json!({"plugins": [
+        comp,
+        verb,
+        plugin_row("multi-q", "Multi-Q", "", "built_in", "effect"),
+        plugin_row("clap:vizdaw.test.gain", "Test Gain", "Acme", "clap", "effect"),
+    ], "truncated": false})));
+    let t = text(&m.call("list_plugins", json!({})));
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            PLUGINS_HEAD,
+            "- builtin:compressor: Compressor, built in, dynamics, effect",
+            "- builtin:reverb: Reverb, built in, reverb, effect",
+            "- multi-q: Multi-Q, built in, effect",
+            "- clap:vizdaw.test.gain: Test Gain by Acme, effect",
+        ]
+    );
+    app.script(Answer::Ok(json!({
+        "doc": "d1", "slot": 4, "plugin": "builtin:compressor", "running": true,
+        "params": [
+            {"id": 1, "name": "Threshold", "min": -60.0, "max": 0.0, "value": -18.0,
+             "stepped": false, "text": "-18.0 dB"},
+            {"id": 7, "name": "Detector", "min": 0.0, "max": 1.0, "value": 1.0,
+             "stepped": true, "text": "RMS", "choices": ["Peak", "RMS"]},
+            {"id": 9, "name": "Gain Reduction", "min": 0.0, "max": 40.0, "value": 3.5,
+             "stepped": false, "text": "3.5 dB", "read_only": true},
+        ],
+        "presets": ["Gentle Bus", "Vocal", "Drum Smash"],
+    })));
+    let t = text(&m.call("plugin_params", json!({"slot": 4})));
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Slot 4, builtin:compressor:",
+            "- 1: Threshold = \u{2212}18 [-18.0 dB] (\u{2212}60 to 0)",
+            "- 7: Detector = 1 [RMS] (0 to 1, 0 Peak, 1 RMS)",
+            "- 9: Gain Reduction = 3.5 [3.5 dB] (0 to 40, read only)",
+            "Presets (mixer.load_preset): Gentle Bus, Vocal, Drum Smash",
+        ]
+    );
+}
+
+/// Plugin-suite Task 9: the drums recipe puts the built-in Channel EQ on
+/// the bus, not Multi-Q.
+#[test]
+fn mix_drums_names_the_channel_eq() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "mix_drums"})));
+    assert!(
+        t.contains(
+            "- Put an EQ (builtin:channel-eq) and a compressor (builtin:compressor, or one from list_plugins) on the bus;"
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("(multi-q)"), "{t}");
+}
+
+/// Plugin-suite Task 10: the shared reverb recipe names VizDAW's own
+/// reverb and sets it fully wet.
+#[test]
+fn shared_reverb_names_the_builtin_reverb() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "shared_reverb"})));
+    assert!(
+        t.contains("put a reverb on it (builtin:reverb, or one from list_plugins)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("builtin:reverb's Mix is param 2: set it to 100"),
+        "{t}"
+    );
+    assert!(t.contains("mixer.set_param"), "{t}");
+}
+
+/// Plugin-suite Task 11: delay into reverb names VizDAW's own delay,
+/// fully wet.
+#[test]
+fn delay_into_reverb_names_the_builtin_delay() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let t = text(&m.call("recipes", json!({"name": "delay_into_reverb"})));
+    assert!(
+        t.contains("builtin:delay, whose Mix is param 5: set it to 100 with mixer.set_param"),
+        "{t}"
+    );
+    assert!(t.contains("or one from list_plugins"), "{t}");
+}
+
+/// Plugin-suite Task 13: the master limiter recipe is listed, is a
+/// prompt, and asks, because the master is the composer's.
+#[test]
+fn master_limiter_recipe_is_listed_and_asks() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let list = text(&m.call("recipes", json!({})));
+    assert!(
+        list.contains("- master_limiter: Keep the master from clipping"),
+        "{list}"
+    );
+    let t = text(&m.call("recipes", json!({"name": "master_limiter"})));
+    assert_eq!(
+        t,
+        "Keep the master from clipping:\n\
+         - Start a request with begin_request.\n\
+         - Put builtin:limiter on the master with mixer.add_insert and load its preset \
+         \"Master \u{2212}1 dBTP\" with mixer.load_preset in one change: the master is the \
+         composer's, so they say yes.\n\
+         - End the request with end_request, and tell the composer what was added and what changed."
+    );
+    let prompts = m.result("prompts/list", json!({}));
+    assert!(
+        prompts["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "master_limiter"),
+        "{prompts}"
+    );
+    let got = m.result("prompts/get", json!({"name": "master_limiter"}));
+    let p = got["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(p.contains("so they say yes"), "{p}");
+}
+
+/// Plugin-suite Task 14: the dynamics recipes name VizDAW's own
+/// compressor, and every bus recipe falls back to the built-ins.
+#[test]
+fn dynamics_recipes_name_the_builtin_compressor() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let drums = text(&m.call("recipes", json!({"name": "mix_drums"})));
+    assert!(
+        drums.contains("a compressor (builtin:compressor, or one from list_plugins) on the bus"),
+        "{drums}"
+    );
+    let crush = text(&m.call("recipes", json!({"name": "parallel_compression"})));
+    assert!(
+        crush.contains(
+            "builtin:compressor, load its preset \"Drum Smash\" (mixer.load_preset), \
+             then set its Mix, param 10, to 100 (mixer.set_param)"
+        ),
+        "{crush}"
+    );
+    for name in [
+        "mix_drums",
+        "shared_reverb",
+        "parallel_compression",
+        "delay_into_reverb",
+    ] {
+        let t = text(&m.call("recipes", json!({"name": name})));
+        assert!(
+            t.contains("use VizDAW's built-in one (builtin:\u{2026})"),
+            "{name}: {t}"
+        );
+        assert!(!t.contains("multi-q only"), "{name}: {t}");
+    }
 }

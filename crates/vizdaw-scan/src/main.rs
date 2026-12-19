@@ -99,6 +99,7 @@ fn exercise(inst: &mut dyn PluginInstance) -> Result<(), String> {
         params_in: &[],
         params_out: &mut out,
         transport: &transport,
+        sidechain_routed: false,
     };
     let status = proc.process(&mut ctx);
     inst.deactivate(proc);
@@ -142,6 +143,8 @@ fn scan(args: &Args) -> Result<ScanReply, String> {
             exercise(&mut inst)?;
             Ok(ScanReply::Scanned(inst.info().clone()))
         }
+        // Built-ins live in the app; there is nothing on disk to scan.
+        (Format::Builtin, _) => Err("built-in effects are never scanned".into()),
     }
 }
 

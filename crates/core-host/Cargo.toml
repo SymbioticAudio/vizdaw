@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 core-model = { path = "../core-model" }
 core-engine = { path = "../core-engine" }
+# The built-in effects (plug-in suite spec §8).
+core-dsp = { path = "../core-dsp" }
 rtrb = "0.4"
 clack-host = "0.2"
 clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "note-ports", "params", "state", "latency", "gui", "tail", "log", "thread-check", "render", "timer", "posix-fd"] }
@@ -28,6 +30,8 @@ core-fsafe = { path = "../core-fsafe" }
 
 [dev-dependencies]
 core-engine = { path = "../core-engine", features = ["fixtures"] }
+# `tests/builtin.rs`: the `test-gain` unit.
+core-dsp = { path = "../core-dsp", features = ["test-units"] }
 # `tests/vst3_dawproject.rs`: a VST3 state through a DAWproject package.
 core-io = { path = "../core-io" }
 test-plugins = { path = "../test-plugins" }

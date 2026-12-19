@@ -24,7 +24,8 @@ The right pane's **Plug-ins** view is the same browser at full height: a pick go
 
 ## The plug-in browser
 
-The browser has a **Search** field at the top, then one folder per plug-in format, each with a section per maker.
+The browser has a **Search** field at the top, then the **Built-in** folder, then one folder per plug-in format, each with a section per maker.
+The Built-in folder holds VizDAW's own effects: Channel EQ, Compressor, Delay, Gate, Limiter, Modulation, Reverb, Saturator and Utility. They are always there, on every system, and need no scan. See [Built-in Effects](built-in-effects.md).
 Click a folder to open or close it; VizDAW remembers which are open. Typing in Search shows matches from every format. Click a row to pick it, or press Return when the search leaves one row. Escape closes the browser.
 
 ## Plug-in windows
@@ -33,12 +34,13 @@ Each plug-in has a window with its own editor. Double-click an insert, or choose
 - **Bypass** at the top bypasses the plug-in, as one undo step.
 - **Learn** links the parameter you last touched to a MIDI control. See [MIDI Devices and Setup](midi-devices.md).
 - When a plug-in has no editor of its own, or none can be shown, the window lists its parameters with sliders instead.
+- VizDAW's built-in effects use that list, with values in their units, pop-up menus for choices, and a **Preset** pop-up in the header. See [The effect window](built-in-effects.md#the-effect-window).
 
 Close the window with its close button or the close-window key. On Linux, plug-in editors run under X11 or XWayland. [[cmd:mixer.set_param]] sets a plug-in parameter by command.
 
 ## The Plugin Manager
 
-[[cmd:window.plugin_manager]] opens the Plugin Manager, which lists every plug-in VizDAW has found.
+[[cmd:window.plugin_manager]] opens the Plugin Manager, which lists every plug-in VizDAW has found. The built-in effects are not listed there: they cannot be scanned or turned off.
 - The table shows On, Name, Maker (Vendor), Format, Version, Type (Effect or Instrument) and Status. Hover a row to see its file path.
 - **On** turns a plug-in on or off. Turning one off unloads it from every open song at once; its settings in each song are kept. [[cmd:plugins.set_enabled]] does the same by command.
 - **Rescan Selected** and **Rescan All** scan again. [[cmd:plugins.rescan]] scans new or changed plug-ins, or all of them.

@@ -163,6 +163,7 @@ impl Block {
             params_in: params,
             params_out: &mut self.out,
             transport,
+            sidechain_routed: false,
         };
         p.process(&mut ctx)
     }

@@ -1,8 +1,9 @@
 //! Automation events (editors spec §4d, Plan 4d Rulings 2–7).
 
 use core_model::automation::{
-    AutomationTarget, SendIndex, check_value, fader_db, fader_norm, from_u32, pan_norm, pan_of,
-    param_plain, switch_on, to_u32, velocity_scale_percent,
+    AutomationTarget, ParamScale, ParamTaper, ParamUnit, SendIndex, check_value, fader_db,
+    fader_norm, from_u32, pan_norm, pan_of, param_plain, param_text, switch_on, to_u32,
+    velocity_scale_percent,
 };
 use core_model::command::{Command, EventCmd, SequenceCmd, apply};
 use core_model::document::Document;
@@ -198,4 +199,126 @@ fn automated_params_lists_every_automated_parameter_of_a_slot() {
     .doc;
     assert_eq!(automated_params(&d, slot), want);
     assert!(automated_params(&doc_with(vec![]).unwrap(), slot).is_empty());
+}
+
+// Built-in plug-in suite (spec §10): tapers, units and value text.
+
+fn scale(min: f64, max: f64, stepped: bool, taper: ParamTaper) -> ParamScale {
+    ParamScale {
+        min,
+        max,
+        stepped,
+        taper,
+    }
+}
+
+#[test]
+fn linear_scale_matches_param_plain_bit_for_bit() {
+    let ranges = [
+        (0.0, 1.0),
+        (-60.0, 24.0),
+        (20.0, 20_000.0),
+        (0.0, 7.0),
+        (-1.0, 1.0),
+    ];
+    for (min, max) in ranges {
+        for stepped in [false, true] {
+            let s = scale(min, max, stepped, ParamTaper::Linear);
+            for i in 0..=1000 {
+                let n = f64::from(i) / 1000.0;
+                assert_eq!(
+                    s.plain(n).to_bits(),
+                    param_plain(n, min, max, stepped).to_bits(),
+                    "{min}..{max} stepped {stepped} at {n}"
+                );
+            }
+            // Out of range and NaN too.
+            for n in [-0.5, 1.5, f64::NAN] {
+                assert_eq!(
+                    s.plain(n).to_bits(),
+                    param_plain(n, min, max, stepped).to_bits()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn log_scale_midpoint_is_geometric_mean() {
+    let s = scale(10.0, 2000.0, false, ParamTaper::Log);
+    let mid = s.plain(0.5);
+    assert!((mid - (10.0f64 * 2000.0).sqrt()).abs() < 1e-9, "{mid}");
+    assert_eq!(s.plain(0.0), 10.0);
+    assert_eq!(s.plain(1.0), 2000.0);
+    for i in 0..=1000 {
+        let x = f64::from(i) / 1000.0;
+        let back = s.normalised(s.plain(x));
+        assert!((back - x).abs() < 1e-12, "{x} -> {back}");
+    }
+    // The inverse clamps and maps NaN to 0.
+    assert_eq!(s.normalised(1.0), 0.0);
+    assert_eq!(s.normalised(1e9), 1.0);
+    assert_eq!(s.normalised(f64::NAN), 0.0);
+    assert_eq!(s.normalised(-5.0), 0.0);
+    // A stepped log parameter rounds.
+    let st = scale(1.0, 100.0, true, ParamTaper::Log);
+    assert_eq!(st.plain(0.5), 10.0);
+    assert_eq!(st.plain(0.51), st.plain(0.51).round());
+}
+
+#[test]
+fn log_scale_with_nonpositive_min_falls_back_to_linear() {
+    for (min, max) in [(0.0, 100.0), (-10.0, 10.0)] {
+        let log = scale(min, max, false, ParamTaper::Log);
+        let lin = scale(min, max, false, ParamTaper::Linear);
+        for i in 0..=100 {
+            let n = f64::from(i) / 100.0;
+            assert_eq!(log.plain(n).to_bits(), lin.plain(n).to_bits());
+            let p = lin.plain(n);
+            assert_eq!(log.normalised(p).to_bits(), lin.normalised(p).to_bits());
+        }
+    }
+    // The linear inverse: clamped, NaN 0, empty range 0.
+    let lin = scale(-60.0, 24.0, false, ParamTaper::Linear);
+    assert!((lin.normalised(-18.0) - 0.5).abs() < 1e-12);
+    assert_eq!(lin.normalised(100.0), 1.0);
+    assert_eq!(lin.normalised(f64::NAN), 0.0);
+    assert_eq!(
+        scale(3.0, 3.0, false, ParamTaper::Linear).normalised(3.0),
+        0.0
+    );
+}
+
+#[test]
+fn tapers_and_units_default_and_serialise_in_snake_case() {
+    assert_eq!(ParamTaper::default(), ParamTaper::Linear);
+    assert_eq!(ParamUnit::default(), ParamUnit::None);
+    assert_eq!(serde_json::to_string(&ParamTaper::Log).unwrap(), "\"log\"");
+    assert_eq!(
+        serde_json::to_string(&ParamUnit::Seconds).unwrap(),
+        "\"seconds\""
+    );
+}
+
+#[test]
+fn param_text_follows_the_spec() {
+    assert_eq!(param_text(-6.0, ParamUnit::Db, &[], false), "-6.0 dB");
+    assert_eq!(param_text(141.42, ParamUnit::Hz, &[], false), "141 Hz");
+    assert_eq!(param_text(1200.0, ParamUnit::Hz, &[], false), "1.20 kHz");
+    assert_eq!(param_text(18000.0, ParamUnit::Hz, &[], false), "18.0 kHz");
+    assert_eq!(param_text(2.5, ParamUnit::Ms, &[], false), "2.50 ms");
+    assert_eq!(param_text(37.5, ParamUnit::Ms, &[], false), "37.5 ms");
+    assert_eq!(param_text(375.0, ParamUnit::Ms, &[], false), "375 ms");
+    assert_eq!(param_text(1.5, ParamUnit::Seconds, &[], false), "1.50 s");
+    assert_eq!(param_text(30.0, ParamUnit::Percent, &[], false), "30%");
+    assert_eq!(param_text(4.0, ParamUnit::Ratio, &[], false), "4.0:1");
+    let c = vec!["Room".to_string(), "Hall".into(), "Plate".into()];
+    assert_eq!(param_text(1.4, ParamUnit::None, &c, true), "Hall");
+    assert_eq!(param_text(9.0, ParamUnit::None, &c, true), "Plate");
+    assert_eq!(param_text(0.123, ParamUnit::None, &[], false), "0.12");
+    // Beyond the plan's list: a negative or NaN choice is the first, a
+    // plain stepped value is whole, as today's window shows it.
+    assert_eq!(param_text(-3.0, ParamUnit::None, &c, true), "Room");
+    assert_eq!(param_text(f64::NAN, ParamUnit::None, &c, true), "Room");
+    assert_eq!(param_text(2.6, ParamUnit::None, &[], true), "3");
 }

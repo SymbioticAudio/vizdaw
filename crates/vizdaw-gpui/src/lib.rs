@@ -128,9 +128,9 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
         cx.defer(|cx| settings_window::open_settings(None, cx));
     });
     cx.set_global(licences_window::LicencesFolder(
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| vizdaw_app::licences::bundled_folder(&exe, cfg!(target_os = "macos"))),
+        std::env::current_exe().ok().and_then(|exe| {
+            vizdaw_app::licences::bundled_folder(&exe, vizdaw_app::licences::LicenceOs::current())
+        }),
     ));
     cx.on_action(|_: &licences_window::OpenLicences, cx| cx.defer(licences_window::open_licences));
     // The alert works with no project open (a store alert).

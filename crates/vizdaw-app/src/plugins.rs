@@ -95,12 +95,22 @@ pub fn format_label(format: PluginFormatTag) -> &'static str {
         PluginFormatTag::Au => "AU",
         PluginFormatTag::Clap => "CLAP",
         PluginFormatTag::Vst3 => "VST3",
+        PluginFormatTag::Builtin => "Built-in",
     }
 }
 
 /// The formats, in the order every picker lists their folders. (A Linux
 /// catalog has no AU, so its pickers have no such folder.)
 pub const FORMATS: [PluginFormatTag; 3] = [
+    PluginFormatTag::Au,
+    PluginFormatTag::Clap,
+    PluginFormatTag::Vst3,
+];
+
+/// The folders a plug-in picker lists, in order: VizDAW's built-in
+/// effects first, then [`FORMATS`].
+pub const PICKER_FORMATS: [PluginFormatTag; 4] = [
+    PluginFormatTag::Builtin,
     PluginFormatTag::Au,
     PluginFormatTag::Clap,
     PluginFormatTag::Vst3,
@@ -121,6 +131,7 @@ pub fn format_folder(format: PluginFormatTag) -> &'static str {
         PluginFormatTag::Au => "AU Plug-ins",
         PluginFormatTag::Clap => "CLAP Plug-ins",
         PluginFormatTag::Vst3 => "VST3 Plug-ins",
+        PluginFormatTag::Builtin => "Built-in",
     }
 }
 

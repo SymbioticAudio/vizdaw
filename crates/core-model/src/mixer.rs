@@ -40,6 +40,8 @@ pub enum PluginFormat {
     Clap,
     /// VST3 (song format 12 and later).
     Vst3,
+    /// One of VizDAW's own built-in effects (song format 17 and later).
+    Builtin,
 }
 
 /// `text` as a VST3 class ID: exactly 32 hexadecimal digits, given back in
@@ -58,7 +60,8 @@ pub struct PluginRef {
     /// Format.
     pub format: PluginFormat,
     /// AU: `type/subtype/manufacturer` four-char codes; CLAP: plugin id;
-    /// VST3: the class ID as 32 upper-case hexadecimal digits.
+    /// VST3: the class ID as 32 upper-case hexadecimal digits; built-in:
+    /// the unit ID (not validated here).
     pub id: String,
     /// Display name.
     pub name: String,

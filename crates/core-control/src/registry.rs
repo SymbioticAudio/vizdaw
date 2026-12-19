@@ -372,7 +372,7 @@ const PLUGINS_DEFAULT_EQ_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "plugin",
     kind: ParamKind::Text,
     required: true,
-    help: "multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see the Plugin Manager).",
+    help: "builtin:channel-eq (the default), multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see the Plugin Manager).",
 }];
 
 /// `settings.co_producer`'s parameter (plan 8a Ruling 10).
@@ -499,6 +499,8 @@ pub const MIXER_IDS: &[&str] = &[
     "mixer.set_sidechain",
     "mixer.replace_insert",
     "automation.set_mode",
+    // Plugin-suite Task 6.
+    "mixer.load_preset",
     "track.set_instrument",
     "track.new_plugin_instrument",
 ];
@@ -674,7 +676,7 @@ const PLUGIN_REF: ParamSpec = ParamSpec {
     name: "plugin",
     kind: ParamKind::Text,
     required: true,
-    help: "multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
+    help: "multi-q, builtin:<id> of a built-in effect (such as builtin:compressor), or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
 };
 
 /// `mixer.add_insert` (plan 8d Ruling 1).
@@ -714,7 +716,7 @@ const MIXER_SET_BYPASS_PARAMS: &[ParamSpec] = &[
 const MIXER_SET_EQ_PARAMS: &[ParamSpec] = &[
     MIXER_STRIP,
     ParamSpec {
-        help: "The strip's EQ: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins); `none` removes the EQ.",
+        help: "The strip's EQ: multi-q, builtin:<id> of a built-in effect (such as builtin:channel-eq), or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins); `none` removes the EQ.",
         ..PLUGIN_REF
     },
 ];
@@ -734,7 +736,7 @@ const MIXER_SET_SIDECHAIN_PARAMS: &[ParamSpec] = &[
 const MIXER_REPLACE_INSERT_PARAMS: &[ParamSpec] = &[
     MIXER_SLOT,
     ParamSpec {
-        help: "The effect that takes the insert's place: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
+        help: "The effect that takes the insert's place: multi-q, builtin:<id> of a built-in effect, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
         ..PLUGIN_REF
     },
 ];
@@ -756,6 +758,18 @@ const MIXER_SET_PARAM_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Text,
         required: true,
         help: "The value as text, such as \"0.75\", within the parameter's own range; a stepped parameter takes whole values.",
+    },
+];
+
+/// `mixer.load_preset` (plugin-suite Task 6): a built-in effect's
+/// factory preset by name.
+const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "preset",
+        kind: ParamKind::Text,
+        required: true,
+        help: "A preset name, as plugin_params lists it.",
     },
 ];
 
@@ -1087,13 +1101,15 @@ pub fn automation_target(text: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(refuse()) }
 }
 
-/// Ruling 3's shape of a plug-in reference: `multi-q`, `clap:<id>`,
+/// Ruling 3's shape of a plug-in reference (plugin-suite Task 7 adds
+/// `builtin:<id>`, a built-in effect; the app refuses one as an
+/// instrument): `multi-q`, `clap:<id>`,
 /// `au:<id>` or `vst3:<id>` with a non-empty rest (and `built-in-synth` when
 /// `instrument`), at most [`PLUGIN_REF_MAX`] characters, with no control,
 /// bidi or line-separator character. Resolving it is the app's.
 pub fn plugin_ref(text: &str, instrument: bool) -> Result<(), String> {
     let named = text == "multi-q" || (instrument && text == "built-in-synth");
-    let prefixed = ["clap:", "au:", "vst3:"]
+    let prefixed = ["clap:", "au:", "vst3:", "builtin:"]
         .iter()
         .any(|p| text.strip_prefix(p).is_some_and(|rest| !rest.is_empty()));
     if text.chars().count() > PLUGIN_REF_MAX || text.chars().any(crate::request::refused_in_name) {
@@ -1107,7 +1123,7 @@ pub fn plugin_ref(text: &str, instrument: bool) -> Result<(), String> {
     Err(if instrument {
         "must be built-in-synth, multi-q, clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID>".into()
     } else {
-        "must be multi-q, clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID>".into()
+        "must be multi-q, builtin:<id>, clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID>".into()
     })
 }
 
@@ -6031,6 +6047,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             None,
             true,
         ))
+    },
+    // Plugin-suite Task 6: one undo step, every value of the preset.
+    CommandSpec {
+        class: Class::Change,
+        params: MIXER_LOAD_PRESET_PARAMS,
+        ..key_only(cmd("mixer.load_preset", "Mixer", "Load Preset", None, true))
     },
     CommandSpec {
         class: Class::Remove,

@@ -40,6 +40,8 @@ pub fn state_entry(n: usize, format: PluginFormat) -> String {
         PluginFormat::Au => "aupreset",
         PluginFormat::Clap => "clap-preset",
         PluginFormat::Vst3 => "vstpreset",
+        // Built-in slots are not exported (`Chan::slots` leaves them out).
+        PluginFormat::Builtin => "builtin-state",
     };
     format!("plugins/{n:03}.{ext}")
 }

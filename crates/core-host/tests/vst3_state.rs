@@ -53,6 +53,7 @@ fn level_with(p: &mut dyn AudioProcessor, params: &[ParamChange]) -> f32 {
         params_in: params,
         params_out: &mut out,
         transport: &BlockInfo::default(),
+        sidechain_routed: false,
     };
     p.process(&mut ctx);
     outputs[0][0]

@@ -1,9 +1,11 @@
-//! The chosen default EQ (plan 6g-2 Task 1, Rulings 2–5): new channels get
-//! the user's choice when the catalog says it is a usable effect, else
-//! Multi-Q with a note, else nothing; new buses get it too, and so does the
-//! master of a new project, while opened projects keep their strips. The
-//! catalog lookup of Multi-Q is replaced by `bundled::debug_set_multiq`;
-//! the choice is looked up in the test-plugins bundle. Offline only.
+//! The chosen default EQ (plan 6g-2 Task 1, Rulings 2–5; plugin-suite
+//! Task 9): new channels get the user's choice when it is a usable effect,
+//! else the built-in Channel EQ (with a note when a choice falls back), on
+//! every system; new buses get it too, and so does the master of a new
+//! project, while opened projects keep their strips. Multi-Q is an
+//! ordinary choice where usable. The catalog lookup of Multi-Q is replaced
+//! by `bundled::debug_set_multiq`; the choice is looked up in the
+//! test-plugins bundle. Offline only.
 
 use core_model::mixer::{PluginFormat, PluginRef};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -67,11 +69,19 @@ fn choice(id: &str, name: &str) -> DefaultEqRow {
 }
 
 fn fallback(name: &str) -> String {
-    format!("{name} is not available, so new channels get Multi-Q.")
+    format!("{name} is not available, so new channels get Channel EQ.")
 }
 
-const NEITHER: &str =
-    "Test Gain is not available, and neither is Multi-Q, so new channels get no EQ.";
+/// The built-in Channel EQ's id.
+const CHANNEL_EQ: &str = "channel-eq";
+
+fn multiq_choice() -> DefaultEqRow {
+    DefaultEqRow {
+        format: PluginFormatTag::Clap,
+        id: mq().id,
+        name: "Multi-Q".into(),
+    }
+}
 
 fn first_seq(s: &Session) -> u64 {
     s.snapshot().unwrap().sequences[0].id
@@ -162,7 +172,7 @@ fn chosen_eq_falls_back_with_a_note() {
     enable_gain(false);
     assert_eq!(default_eq_note(), Some(fallback("Test Gain")));
     let (s, snap) = with_audio_track();
-    assert_eq!(eq_id(&audio_strip(&s)), Some(mq().id));
+    assert_eq!(eq_id(&audio_strip(&s)).as_deref(), Some(CHANNEL_EQ));
     let want = fallback("Test Gain");
     assert_eq!(snap.edit_notes.iter().filter(|w| **w == want).count(), 1);
     s.close().unwrap();
@@ -184,7 +194,7 @@ fn chosen_eq_falls_back_with_a_note() {
             id.len()
         );
         let (s, snap) = with_audio_track();
-        assert_eq!(eq_id(&audio_strip(&s)), Some(mq().id));
+        assert_eq!(eq_id(&audio_strip(&s)).as_deref(), Some(CHANNEL_EQ));
         assert!(snap.edit_notes.contains(&fallback("Test Gain")));
         s.close().unwrap();
     }
@@ -197,16 +207,16 @@ fn chosen_eq_falls_back_with_a_note() {
     assert!(snap.edit_notes.contains(&fallback(&cut)));
     s.close().unwrap();
 
-    // Multi-Q unusable too: no EQ, no step line, the Settings sentence.
+    // Multi-Q unusable too (as on Windows): Channel EQ all the same.
     set_default_eq(Some(choice("vizdaw.test.unknown", "Test Gain")));
     debug_set_multiq(None);
-    assert_eq!(bundled::new_strip_eq(), None);
-    assert_eq!(bundled::fallback_note(), None);
+    assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+    assert_eq!(bundled::fallback_note(), Some(fallback("Test Gain")));
     let (s, snap) = with_audio_track();
-    assert_eq!(eq_id(&audio_strip(&s)), None);
-    no_fallback_line(&snap);
+    assert_eq!(eq_id(&audio_strip(&s)).as_deref(), Some(CHANNEL_EQ));
+    assert!(snap.edit_notes.contains(&fallback("Test Gain")));
     s.close().unwrap();
-    assert_eq!(default_eq_note().as_deref(), Some(NEITHER));
+    assert_eq!(default_eq_note(), Some(fallback("Test Gain")));
 
     // The switch off: no note.
     set_new_channel_eq(false);
@@ -236,10 +246,10 @@ fn new_projects_master_gets_it() {
         depth: BitDepthRow::Int24,
     };
     let s = Session::new_empty().unwrap();
-    check(&s, Some(mq().id));
+    check(&s, Some(CHANNEL_EQ.into()));
     s.close().unwrap();
     let s = Session::new_project(format).unwrap();
-    check(&s, Some(mq().id));
+    check(&s, Some(CHANNEL_EQ.into()));
     s.close().unwrap();
 
     // The chosen EQ, too.
@@ -268,6 +278,8 @@ fn new_projects_master_gets_it() {
 fn existing_projects_keep_their_strips() {
     let _g = serial();
     debug_set_multiq(None);
+    // A project made with no EQ on new channels.
+    set_new_channel_eq(false);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Old.vizdaw");
     let s = Session::new_empty().unwrap();
@@ -277,6 +289,7 @@ fn existing_projects_keep_their_strips() {
     s.add_bus("Bus 1".into()).unwrap();
     s.save_as(path.display().to_string()).unwrap();
     s.close().unwrap();
+    set_new_channel_eq(true);
 
     debug_set_multiq(Some(mq()));
     let s = Session::open(path.display().to_string()).unwrap();
@@ -287,7 +300,7 @@ fn existing_projects_keep_their_strips() {
     let before = strips(&s);
 
     s.add_bus("Bus 2".into()).unwrap();
-    assert_eq!(eq_id(&bus(&s, "Bus 2")), Some(mq().id));
+    assert_eq!(eq_id(&bus(&s, "Bus 2")).as_deref(), Some(CHANNEL_EQ));
     assert_eq!(eq_id(&bus(&s, "Bus 1")), None);
     assert_eq!(eq_id(&master(&s)), None);
     assert_eq!(eq_id(&audio_strip(&s)), None);
@@ -295,5 +308,87 @@ fn existing_projects_keep_their_strips() {
     s.undo().unwrap();
     assert_eq!(strips(&s), before);
     s.close().unwrap();
+    debug_clear_multiq();
+}
+
+/// Plugin-suite Task 9: with no choice, new channels get Channel EQ, with
+/// or without a usable Multi-Q (as on Windows), and no note.
+#[test]
+fn no_choice_means_channel_eq_on_every_system() {
+    let _g = serial();
+    for multiq in [None, Some(mq())] {
+        debug_set_multiq(multiq.clone());
+        assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+        assert_eq!(bundled::fallback_note(), None);
+        assert_eq!(default_eq_note(), None);
+        let (s, snap) = with_audio_track();
+        assert_eq!(eq_id(&audio_strip(&s)).as_deref(), Some(CHANNEL_EQ));
+        assert_eq!(
+            audio_strip(&s).eq.unwrap().plugin.format,
+            PluginFormatTag::Builtin,
+            "{multiq:?}"
+        );
+        no_fallback_line(&snap);
+        s.close().unwrap();
+    }
+    let c = bundled::channel_eq();
+    assert_eq!(
+        (c.format, c.id.as_str(), c.name.as_str()),
+        (PluginFormat::Builtin, CHANNEL_EQ, "Channel EQ")
+    );
+    // The switch off: none.
+    set_new_channel_eq(false);
+    assert_eq!(bundled::new_strip_eq(), None);
+    set_new_channel_eq(true);
+    debug_clear_multiq();
+}
+
+/// Plugin-suite Task 9: a chosen EQ that is not usable gives Channel EQ
+/// and its note, in Settings and on the step.
+#[test]
+fn an_unusable_choice_falls_back_to_channel_eq_with_its_note() {
+    let _g = serial();
+    debug_set_multiq(None);
+    set_default_eq(Some(gain()));
+    enable_gain(false);
+    assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+    assert_eq!(
+        default_eq_note().as_deref(),
+        Some("Test Gain is not available, so new channels get Channel EQ.")
+    );
+    let (s, snap) = with_audio_track();
+    assert_eq!(eq_id(&audio_strip(&s)).as_deref(), Some(CHANNEL_EQ));
+    assert!(snap.edit_notes.contains(&fallback("Test Gain")));
+    s.close().unwrap();
+    // Multi-Q chosen where its bundle is missing: Channel EQ, with a note.
+    set_default_eq(Some(multiq_choice()));
+    assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+    assert_eq!(default_eq_note(), Some(fallback("Multi-Q")));
+    enable_gain(true);
+    set_default_eq(None);
+    debug_clear_multiq();
+}
+
+/// Plugin-suite Task 9: Multi-Q is an ordinary choice where usable.
+#[test]
+fn multiq_is_an_ordinary_choice_where_usable() {
+    let _g = serial();
+    debug_set_multiq(Some(mq()));
+    set_default_eq(Some(multiq_choice()));
+    assert_eq!(bundled::new_strip_eq(), Some(mq()));
+    assert_eq!(default_eq_note(), None);
+    let (s, snap) = with_audio_track();
+    assert_eq!(eq_id(&audio_strip(&s)), Some(mq().id));
+    no_fallback_line(&snap);
+    s.close().unwrap();
+    // A built-in choice is usable everywhere.
+    set_default_eq(Some(DefaultEqRow {
+        format: PluginFormatTag::Builtin,
+        id: CHANNEL_EQ.into(),
+        name: "Channel EQ".into(),
+    }));
+    assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+    assert_eq!(default_eq_note(), None);
+    set_default_eq(None);
     debug_clear_multiq();
 }

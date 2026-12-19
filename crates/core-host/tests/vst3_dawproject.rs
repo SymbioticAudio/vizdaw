@@ -44,6 +44,7 @@ fn one_block(p: &mut dyn AudioProcessor) {
         params_in: &[],
         params_out: &mut out,
         transport: &BlockInfo::default(),
+        sidechain_routed: false,
     });
 }
 

@@ -163,6 +163,7 @@ fn a_full_scan_records_each_class() {
     let names: Vec<String> = cat
         .browser(PluginKind::Effect)
         .into_iter()
+        .filter(|r| r.plugin.format == PluginFormat::Vst3)
         .map(|r| r.plugin.name)
         .collect();
     assert_eq!(names, ["Test Bank", "Test Gain", "Test NaN", "Test View"]);

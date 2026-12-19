@@ -29,18 +29,9 @@ fn running_params(session: u64, slot: PluginInstanceId) -> Result<Option<Vec<Par
         Some(
             infos
                 .into_iter()
-                .map(|i| ParamRow {
-                    id: i.id.0,
-                    value: inst.param_value(i.id).unwrap_or(i.default),
-                    name: i.name,
-                    module: i.module,
-                    min: i.min,
-                    max: i.max,
-                    default: i.default,
-                    stepped: i.stepped,
-                    automatable: i.automatable,
-                    hidden: i.hidden,
-                    read_only: i.read_only,
+                .map(|i| {
+                    let value = inst.param_value(i.id).unwrap_or(i.default);
+                    ParamRow::from_info(i, value)
                 })
                 .collect(),
         )
@@ -98,6 +89,10 @@ pub struct CoProducerParamsRow {
     /// Its parameters with their current values, without hidden ones, at
     /// most [`MAX_PARAMS`]; empty while not running.
     pub params: Vec<ParamRow>,
+    /// A built-in effect's factory presets, for `mixer.load_preset`
+    /// (plugin-suite Task 7); empty for every other plug-in.
+    #[uniffi(default)]
+    pub presets: Vec<String>,
 }
 
 /// Co-Producer's reads of the mixer (plan 8d Task 3).
@@ -122,11 +117,17 @@ impl Session {
                     .take(MAX_PARAMS)
                     .collect::<Vec<_>>()
             });
+            let presets = if p.plugin.format == core_model::mixer::PluginFormat::Builtin {
+                core_host::builtin::preset_names(&p.plugin.id)
+            } else {
+                Vec::new()
+            };
             Ok(CoProducerParamsRow {
                 slot,
                 plugin,
                 running: params.is_some(),
                 params: params.unwrap_or_default(),
+                presets,
             })
         })
     }

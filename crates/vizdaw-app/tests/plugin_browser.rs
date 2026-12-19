@@ -815,3 +815,41 @@ fn the_pane_pick_without_a_strip_says_select_a_track() {
     );
     assert!(g.add_inserts().is_empty());
 }
+
+/// Plugin-suite Task 5: the built-ins' folder, "Built-in", comes before
+/// every format's, its one maker VizDAW.
+#[test]
+fn the_builtin_folder_comes_first_with_maker_vizdaw() {
+    let mut rows = rows();
+    let mut comp = catalog_row(
+        "Compressor",
+        "VizDAW",
+        PluginFormatTag::Builtin,
+        PluginKindTag::Effect,
+        PluginStatusRow::Ok,
+    );
+    comp.plugin.id = "compressor".into();
+    comp.path = "builtin:compressor".into();
+    let mut delay = comp.clone();
+    delay.plugin.id = "delay".into();
+    delay.plugin.name = "Delay".into();
+    delay.path = "builtin:delay".into();
+    // Listed last: the folder order is the format's, not the rows'.
+    rows.extend([delay, comp]);
+    let m = PluginBrowserModel::new(PluginKindTag::Effect, rows);
+    let folders = m.folders("", &[]);
+    assert_eq!(folders[0].format, PluginFormatTag::Builtin);
+    assert_eq!(folders[0].title(), "Built-in");
+    let makers: Vec<&str> = folders[0].makers.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(makers, ["VizDAW"]);
+    assert_eq!(names(&folders[0].makers), ["Compressor", "Delay"]);
+    assert!(
+        folders[1..]
+            .iter()
+            .all(|f| f.format != PluginFormatTag::Builtin)
+    );
+    // A search reaches into it.
+    let hit = m.folders("comp", &[]);
+    assert_eq!(hit[0].format, PluginFormatTag::Builtin);
+    assert_eq!(names(&hit[0].makers), ["Compressor"]);
+}

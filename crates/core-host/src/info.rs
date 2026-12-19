@@ -1,6 +1,7 @@
 //! What a plugin is: ports, parameters, latency and tail (spec §5). The
 //! scanner prints it as JSON and the catalog stores it, so it is serde.
 
+use core_model::automation::{ParamTaper, ParamUnit};
 use core_model::mixer::{ParamId, PluginRef};
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +67,26 @@ pub struct ParamInfo {
     /// supplies it.
     #[serde(default, skip_serializing)]
     pub read_only: bool,
+    /// How 0–1 maps onto the range (built-ins; linear for every other
+    /// format, and then not written, so catalogue JSON is unchanged).
+    #[serde(default, skip_serializing_if = "is_linear")]
+    pub taper: ParamTaper,
+    /// The unit its value is shown in (built-ins; none otherwise, not
+    /// written).
+    #[serde(default, skip_serializing_if = "is_unitless")]
+    pub unit: ParamUnit,
+    /// The names of a stepped parameter's values, for values `0..len`
+    /// (built-ins; empty otherwise, not written).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+fn is_linear(t: &ParamTaper) -> bool {
+    *t == ParamTaper::Linear
+}
+
+fn is_unitless(u: &ParamUnit) -> bool {
+    *u == ParamUnit::None
 }
 
 /// How long a plugin keeps sounding after its input stops.

@@ -136,4 +136,8 @@ pub struct ProcessCtx<'a> {
     pub params_out: &'a mut ParamOut,
     /// Transport facts at the block's first frame.
     pub transport: &'a BlockInfo,
+    /// A source is routed to the sidechain this block. When false the
+    /// sidechain channels are zeros the plug-in must not detect on (a
+    /// built-in falls back to its own input).
+    pub sidechain_routed: bool,
 }

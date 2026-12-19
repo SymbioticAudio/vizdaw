@@ -1,9 +1,11 @@
-//! New channels get the bundled EQ (plan 6g Task 3, Rulings 3–8): the
+//! New channels get the default EQ (plan 6g Task 3, Rulings 3–8): the
 //! first audio track's output path, the first built-in-synth track's strip
-//! and each plug-in instrument's strip get Multi-Q in their EQ slot while
-//! the "Put an EQ on new channels" switch is on and Multi-Q is usable. The
-//! catalog lookup is replaced by `bundled::debug_set_multiq`, except in the
-//! `bundled_multiq_` test, which needs the built plug-in. Offline only.
+//! and each plug-in instrument's strip get it in their EQ slot while the
+//! "Put an EQ on new channels" switch is on. Here Multi-Q is chosen
+//! (plugin-suite Task 9: an ordinary choice), so it is used where usable
+//! and Channel EQ stands in where not. The catalog lookup is replaced by
+//! `bundled::debug_set_multiq`, except in the `bundled_multiq_` test,
+//! which needs the built plug-in. Offline only.
 
 #![recursion_limit = "256"]
 
@@ -19,14 +21,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::bundled::{self, debug_clear_multiq, debug_set_multiq};
 use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::{
-    BitDepthRow, JobStateRow, MidiImportRequestRow, PluginFormatTag, PluginRefRow,
+    BitDepthRow, DefaultEqRow, JobStateRow, MidiImportRequestRow, PluginFormatTag, PluginRefRow,
     ProjectFormatRow, Session, StripKindRow, StripRow, TrackKindRow, new_channel_eq,
-    set_new_channel_eq,
+    set_default_eq, set_new_channel_eq,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// One test at a time; offline; the switch on and the override cleared.
+/// One test at a time; offline; the switch on, Multi-Q chosen and the
+/// override cleared.
 fn serial() -> MutexGuard<'static, ()> {
     let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     force_offline();
@@ -34,6 +37,11 @@ fn serial() -> MutexGuard<'static, ()> {
     reset_host();
     vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
     set_new_channel_eq(true);
+    set_default_eq(Some(DefaultEqRow {
+        format: PluginFormatTag::Clap,
+        id: mq().id,
+        name: "Multi-Q".into(),
+    }));
     debug_clear_multiq();
     g
 }
@@ -101,8 +109,8 @@ fn check_channels(s: &Session, want: Option<&str>) -> usize {
     n
 }
 
-/// The steps `new_tracks_get_multiq` and `no_default_when_multiq_is_unusable`
-/// share: answers the session.
+/// The steps `new_tracks_get_multiq` and
+/// `channel_eq_when_multiq_is_unusable` share: answers the session.
 fn build_tracks(want: Option<&str>) -> Arc<Session> {
     let s = Session::new_empty().unwrap();
     let seq = first_seq(&s);
@@ -147,17 +155,28 @@ fn new_tracks_get_multiq() {
     debug_clear_multiq();
 }
 
+/// Plugin-suite Task 9: Multi-Q chosen but not usable (as on Windows):
+/// Channel EQ stands in, and the step says so.
 #[test]
-fn no_default_when_multiq_is_unusable() {
+fn channel_eq_when_multiq_is_unusable() {
     let _g = serial();
     debug_set_multiq(None);
     assert_eq!(bundled::multiq(), None);
-    assert_eq!(bundled::new_strip_eq(), None);
-    let s = build_tracks(None);
-    let snap = s.snapshot().unwrap();
-    for w in snap.warnings.iter().chain(snap.edit_notes.iter()) {
-        assert!(!w.contains("Multi-Q") && !w.contains("EQ"), "{w}");
-    }
+    assert_eq!(bundled::new_strip_eq(), Some(bundled::channel_eq()));
+    let note = "Multi-Q is not available, so new channels get Channel EQ.";
+    assert_eq!(bundled::fallback_note().as_deref(), Some(note));
+    // Each step that fills an EQ carries the note.
+    let s = Session::new_empty().unwrap();
+    let snap = s
+        .new_track(first_seq(&s), TrackKindRow::Audio, None)
+        .unwrap();
+    assert!(
+        snap.edit_notes.iter().any(|w| w == note),
+        "{:?}",
+        snap.edit_notes
+    );
+    s.close().unwrap();
+    let s = build_tracks(Some("Channel EQ"));
     s.close().unwrap();
     debug_clear_multiq();
 }

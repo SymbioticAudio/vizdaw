@@ -68,7 +68,8 @@ use std::path::{Component, Path, PathBuf};
 /// slice Task 16 adds the mixer extras (`mixer.set_sidechain`,
 /// `mixer.replace_insert` and `automation.set_mode`); MIDI regions Task 17
 /// widens the region edits to MIDI regions and adds `region.mute` and
-/// `region.create`; Task 18 adds `region.loop`; Task 19 `region.join`.
+/// `region.create`; Task 18 adds `region.loop`; Task 19 `region.join`;
+/// plugin-suite Task 6 adds `mixer.load_preset`.
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -183,6 +184,7 @@ pub const TRANSLATED: &[&str] = &[
     "mixer.set_sidechain",
     "mixer.replace_insert",
     "automation.set_mode",
+    "mixer.load_preset",
 ];
 
 /// The change and remove commands with their own preview branch, not a

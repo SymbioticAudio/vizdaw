@@ -145,8 +145,8 @@ fn content(t: &Take) -> Vec<(EventId, Tick)> {
 }
 
 #[test]
-fn this_build_writes_version_16() {
-    assert_eq!(VERSION, 16);
+fn this_build_writes_version_17() {
+    assert_eq!(VERSION, 17);
 }
 
 #[test]
@@ -175,9 +175,9 @@ fn a_v15_song_opens_with_its_notes_in_regions() {
     assert_eq!(owned_by(t, EventId(5)), vec![EventId(2), EventId(3)]);
     // The notes themselves are unchanged.
     assert_eq!(content(t), content(&takes(&old)[0]));
-    // It saves as version 16 and loads back the same.
+    // It saves as version 17 and loads back the same.
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 16"));
+    assert!(text.contains("\"version\": 17"));
     assert_eq!(from_json(&text).unwrap(), d);
 }
 
@@ -458,12 +458,12 @@ fn the_raw_migration_writes_regions_in_tick_order() {
 }
 
 #[test]
-fn version_17_is_refused_as_newer() {
+fn a_newer_version_is_refused() {
     let mut v: Value = serde_json::from_str(&to_json(&song("S")).unwrap()).unwrap();
-    v["version"] = json!(17);
+    v["version"] = json!(VERSION + 1);
     assert_eq!(
         from_json(&v.to_string()),
-        Err(ModelError::NewerFormat { found: 17 })
+        Err(ModelError::NewerFormat { found: VERSION + 1 })
     );
 }
 

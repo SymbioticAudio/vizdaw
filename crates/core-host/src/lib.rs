@@ -21,6 +21,7 @@
 )]
 
 pub mod adapt;
+pub mod builtin;
 pub mod bundled;
 pub mod catalog;
 pub mod clap;

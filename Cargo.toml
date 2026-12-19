@@ -56,3 +56,8 @@ opt-level = 3
 # thread, and the font tests load a 142 MB font.
 [profile.dev.package.rustysynth]
 opt-level = 3
+
+# The built-in effects (plug-in suite spec §8): a debug app runs nine units
+# in real time.
+[profile.dev.package.core-dsp]
+opt-level = 3

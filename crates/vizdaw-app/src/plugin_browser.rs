@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::{CatalogRowFfi, PluginKindTag};
 
-use crate::plugins::{FORMATS, format_folder, format_label};
+use crate::plugins::{PICKER_FORMATS, format_folder, format_label};
 
 /// The empty list with no search (`S/PluginBrowserView.swift:20`).
 pub const NO_PLUGINS: &str = "No plugins found. Scan in Window > Plugin Manager.";
@@ -33,7 +33,7 @@ pub struct FormatFolder {
 }
 
 impl FormatFolder {
-    /// "AU Plug-ins", "CLAP Plug-ins" or "VST3 Plug-ins".
+    /// "Built-in", "AU Plug-ins", "CLAP Plug-ins" or "VST3 Plug-ins".
     pub fn title(&self) -> &'static str {
         format_folder(self.format)
     }
@@ -56,7 +56,8 @@ impl PluginBrowserModel {
         &self.rows
     }
 
-    /// The folders the popover shows for `search`, in [`FORMATS`] order
+    /// The folders the popover shows for `search`, in [`PICKER_FORMATS`]
+    /// order (Built-in first)
     /// (none for a format with no match): the `closed` ones are shut, but
     /// a search shows every match.
     pub fn folders(&self, search: &str, closed: &[PluginFormatTag]) -> Vec<FormatFolder> {
@@ -87,7 +88,7 @@ impl PluginBrowserModel {
         rows: &[CatalogRowFfi],
         search: &str,
     ) -> impl Iterator<Item = (PluginFormatTag, Vec<(String, Vec<CatalogRowFfi>)>)> {
-        FORMATS.into_iter().filter_map(move |format| {
+        PICKER_FORMATS.into_iter().filter_map(move |format| {
             let of: Vec<CatalogRowFfi> = rows
                 .iter()
                 .filter(|r| r.plugin.format == format)

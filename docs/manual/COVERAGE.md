@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 312. Covered: 312. Flagged: 9.
+Commands: 313. Covered: 313. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -252,7 +252,7 @@ Commands: 312. Covered: 312. Flagged: 9.
 | `track.delete_take` | Track | Delete Take | [tracks.md](tracks.md) |  |
 | `plugins.new_channel_eq` | Settings | Put an EQ on New Channels | [mixer.md](mixer.md) |  |
 | `plugins.install_multiq` | Settings | (bundled EQ installer; registry title names the EQ) | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) | macOS only and only in builds with the bundled EQ feature; not registered otherwise, so named in the page body but not in its front matter. |
-| `plugins.default_eq` | Settings | EQ for New Channels | [mixer.md](mixer.md) |  |
+| `plugins.default_eq` | Settings | EQ for New Channels | [mixer.md](mixer.md), [channel-eq.md](channel-eq.md) |  |
 | `selection.set` | Edit | Set Selection | [arrange-window.md](arrange-window.md) | Script/Co-Producer only; needs ids a key cannot give. |
 | `sequence.show` | Sequence | Show Sequence | [sequences.md](sequences.md) |  |
 | `media.users` | Media | Media Users | [media-pool.md](media-pool.md) |  |
@@ -294,14 +294,15 @@ Commands: 312. Covered: 312. Flagged: 9.
 | `mixer.add_send` | Mixer | Add Send | [mixer.md](mixer.md) |  |
 | `mixer.set_send` | Mixer | Set Send | [mixer.md](mixer.md) |  |
 | `mixer.remove_send` | Mixer | Remove Send | [mixer.md](mixer.md) |  |
-| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md) |  |
+| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
 | `mixer.remove_insert` | Mixer | Remove Insert | [mixer.md](mixer.md) |  |
 | `mixer.move_insert` | Mixer | Move Insert | [mixer.md](mixer.md) |  |
 | `mixer.set_bypass` | Mixer | Bypass Insert | [mixer.md](mixer.md) |  |
-| `mixer.set_eq` | Mixer | Set EQ | [mixer.md](mixer.md) |  |
-| `mixer.set_sidechain` | Mixer | Set Sidechain | [mixer.md](mixer.md) |  |
+| `mixer.set_eq` | Mixer | Set EQ | [mixer.md](mixer.md), [channel-eq.md](channel-eq.md) |  |
+| `mixer.set_sidechain` | Mixer | Set Sidechain | [mixer.md](mixer.md), [compressor.md](compressor.md), [gate.md](gate.md) |  |
 | `mixer.replace_insert` | Mixer | Replace Insert | [mixer.md](mixer.md) |  |
-| `mixer.set_param` | Mixer | Set Plug-in Parameter | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) |  |
+| `mixer.set_param` | Mixer | Set Plug-in Parameter | [instruments-and-plug-ins.md](instruments-and-plug-ins.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.load_preset` | Mixer | Load Preset | [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
 | `mixer.remove_bus` | Mixer | Remove Bus | [mixer.md](mixer.md) |  |
 | `mixer.new_group` | Mixer | Group | [groups-and-vcas.md](groups-and-vcas.md), [mixer-channel-menu.md](mixer-channel-menu.md) |  |
 | `mixer.rename_group` | Mixer | Rename Group | [groups-and-vcas.md](groups-and-vcas.md) |  |

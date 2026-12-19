@@ -5163,8 +5163,24 @@ fn gpui_a_format_switched_off_is_not_offered_or_scanned_but_still_loads() {
     let label = "Add an effect to Master";
     let plus = wait_in_tree(&mut app, &mixer, label, |n| find_role(n, "button", label));
     app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
-    let empty = "No plugins found. Scan in Window > Plugin Manager.";
-    wait_in_tree(&mut app, &mixer, empty, |n| find_role(n, "text", empty));
+    // plugin-suite: built-ins are never format-switched, so the browser
+    // lists the Built-in folder alone instead of "No plugins found".
+    let rows = wait_in_tree(&mut app, &mixer, "the Built-in folder", |n| {
+        find_role(n, "disclosure", "Built-in")?;
+        let rows = children_of(n, "Plugin Browser")?;
+        find_role(&rows, "button", "Channel EQ")?;
+        Some(rows)
+    });
+    let offered: Vec<&Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["role"] == "button" && n["value"] != "Built-in")
+        .collect();
+    assert!(
+        offered.is_empty(),
+        "only built-ins are offered: {offered:?}"
+    );
     app.call("ui.key", json!({"window": mixer, "key": "escape"}));
     let strip = strip_named(&mixer_state(&mut app, &w), "Built-in Synth")["id"].clone();
     let e = app.call_err(
@@ -11110,7 +11126,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    assert_eq!(project["version"], 16);
+    // Song format v17: plugin-suite adds the Builtin plug-in format.
+    assert_eq!(project["version"], 17);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");

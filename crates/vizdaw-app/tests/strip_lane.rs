@@ -31,6 +31,10 @@ fn param_row(id: u64, name: &str, min: f64, max: f64, stepped: bool) -> ParamRow
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
+        text: String::new(),
     }
 }
 
@@ -644,4 +648,23 @@ fn the_line_pickers_lanes_round_trip_their_line_targets() {
             "{lane:?}"
         );
     }
+}
+
+/// Plugin-suite Task 5: a built-in's lane maps by its taper and labels in
+/// its unit (HPF Freq, 10–2000 Hz log: mid-lane is 141 Hz); a choice
+/// parameter labels with its name; a plain plug-in keeps the plain text.
+#[test]
+fn lane_text_uses_taper_and_unit() {
+    use vizdaw_ffi::snapshot::{ParamTaperTag, ParamUnitTag};
+    let t = T::PluginParam { slot: 9, param: 2 };
+    let mut hpf = param_row(2, "HPF Freq", 10., 2000., false);
+    hpf.taper = ParamTaperTag::Log;
+    hpf.unit = ParamUnitTag::Hz;
+    assert_eq!(automation_text(&t, 0.5, Some(&hpf)), "141 Hz");
+    assert_eq!(automation_text(&t, 1.0, Some(&hpf)), "2.00 kHz");
+    let mut mode = param_row(3, "Mode", 0., 2., true);
+    mode.choices = vec!["A".into(), "B".into(), "C".into()];
+    assert_eq!(automation_text(&t, 0.5, Some(&mode)), "B");
+    let plain = param_row(4, "Plain", 0., 100., false);
+    assert_eq!(automation_text(&t, 0.5, Some(&plain)), plain_text(50.));
 }

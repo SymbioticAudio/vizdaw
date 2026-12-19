@@ -9,7 +9,7 @@ use core_model::file::{
     FORMAT, Migration, VERSION, autosave, from_json, list_autosaves, load, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8,
     migrate_v8_to_v9, migrate_v9_to_v10, migrate_v12_to_v13, migrate_v13_to_v14,
-    migrate_v14_to_v15, migrate_v15_to_v16, run_migrations, save, to_json,
+    migrate_v14_to_v15, migrate_v15_to_v16, migrate_v16_to_v17, run_migrations, save, to_json,
 };
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::history::Timestamp;
@@ -671,7 +671,7 @@ fn a_strip_colour_round_trips_and_none_is_not_written() {
 /// destination without a MIDI mix has the default one).
 #[test]
 fn version_5_projects_migrate_to_version_6() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(5);
@@ -689,7 +689,7 @@ fn version_5_projects_migrate_to_version_6() {
 /// lane or destination without MPE has none).
 #[test]
 fn version_6_projects_migrate_to_version_7() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(6);
@@ -708,7 +708,7 @@ fn version_6_projects_migrate_to_version_7() {
 /// without a name have none).
 #[test]
 fn version_7_projects_migrate_to_version_8() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(7);
@@ -888,7 +888,7 @@ fn overlapping_doc() -> Document {
 /// `crossfade` key.
 #[test]
 fn version_8_projects_migrate_to_version_9() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let d = overlapping_doc();
     let text = to_json(&d).unwrap();
     assert!(text.contains(&format!("\"version\": {VERSION}")));
@@ -999,10 +999,10 @@ fn marked_doc() -> Document {
 
 #[test]
 fn marks_round_trip_and_version_10() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let d = marked_doc();
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 16"));
+    assert!(text.contains("\"version\": 17"));
     let v: Value = serde_json::from_str(&text).unwrap();
     let lanes = v["document"]["sequences"][0]["lanes"].as_array().unwrap();
     assert_eq!(lanes[0].get("co_producer"), None);
@@ -1030,10 +1030,10 @@ fn marks_round_trip_and_version_10() {
 
     // A newer file is refused as before.
     let mut v14: Value = serde_json::from_str(&text).unwrap();
-    v14["version"] = json!(17);
+    v14["version"] = json!(18);
     assert!(matches!(
         from_json(&v14.to_string()),
-        Err(ModelError::NewerFormat { found: 17 })
+        Err(ModelError::NewerFormat { found: 18 })
     ));
 }
 
@@ -1064,7 +1064,7 @@ fn set_loop(d: &Document, seq: SeqId, range: Option<LoopRange>) -> Document {
 
 #[test]
 fn a_version_12_song_loads_unchanged_and_saves_without_a_loop_range() {
-    assert_eq!(VERSION, 16);
+    assert_eq!(VERSION, 17);
     let text = v12_demo();
     let v12: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v12["version"], json!(12));
@@ -1078,13 +1078,15 @@ fn a_version_12_song_loads_unchanged_and_saves_without_a_loop_range() {
     let saved = to_json(&d).unwrap();
     assert_eq!(without_version(&saved)["format"], json!(FORMAT));
     let v13: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(v13["version"], json!(16));
+    assert_eq!(v13["version"], json!(17));
     assert!(!saved.contains("loop_range"), "{saved}");
     // Version 14 writes tempo shapes where version 12 wrote ramp flags,
-    // and version 16 groups the loose MIDI into regions.
+    // version 16 groups the loose MIDI into regions, and version 17
+    // (built-in plug-ins) changes nothing.
     let steps = migrate_v13_to_v14(without_version(&text))
         .and_then(migrate_v14_to_v15)
         .and_then(migrate_v15_to_v16)
+        .and_then(migrate_v16_to_v17)
         .unwrap();
     assert_eq!(without_version(&saved), steps);
     // And it loads back the same in this build, from a package too.
@@ -1117,7 +1119,7 @@ fn a_loop_range_round_trips() {
     assert_eq!(back, d);
     assert_eq!(back.sequence(song).unwrap().loop_range, Some(range));
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], json!(16));
+    assert_eq!(v["version"], json!(17));
     for s in v["document"]["sequences"].as_array().unwrap() {
         if s["id"] == json!(song.0) {
             assert_eq!(
@@ -1136,11 +1138,11 @@ fn a_loop_range_round_trips() {
     // Cleared, the key goes again.
     let cleared = set_loop(&d, song, None);
     assert!(!to_json(&cleared).unwrap().contains("loop_range"));
-    // A build that knows format 16 refuses 17 with its message.
+    // A build that knows format 17 refuses 18 with its message.
     let mut v14 = v.clone();
-    v14["version"] = json!(17);
+    v14["version"] = json!(18);
     let refused = from_json(&v14.to_string());
-    assert_eq!(refused, Err(ModelError::NewerFormat { found: 17 }));
+    assert_eq!(refused, Err(ModelError::NewerFormat { found: 18 }));
     assert!(refused.unwrap_err().to_string().contains("newer"));
 }
 

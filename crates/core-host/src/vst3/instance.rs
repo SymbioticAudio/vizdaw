@@ -222,6 +222,9 @@ impl Vst3Instance {
                 automatable: p.can_automate,
                 hidden: p.hidden,
                 read_only: p.read_only,
+                taper: Default::default(),
+                unit: Default::default(),
+                choices: Vec::new(),
             })
             .collect();
         if note_input && inputs.is_empty() {

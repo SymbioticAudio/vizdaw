@@ -101,3 +101,13 @@ Not yet seen on screen. Open, on an unlocked Mac:
 - [ ] The Add Surface sheet at 420 wide, for each type.
 - [ ] The MIDI Learn banner in the mixer, in the Keys tab and in a plug-in window.
 - [ ] The MIDI Learn Maps sheet at 640 wide, in a dark and a light theme.
+
+## Built-in effects (plug-in suite)
+
+Not yet seen on screen. Open, on an unlocked Mac:
+
+- [ ] The insert browser and the Plug-ins view: the **Built-in** folder first, maker VizDAW, nine rows in name order; Search finds them; the Plugin Manager does not list them.
+- [ ] A choice row (Reverb Model, Delay Division, Saturator Oversampling) as a pop-up of its choice texts; a pick changes the value and is one undo step.
+- [ ] The **Preset** pop-up in a built-in effect's window header: the unit's presets; picking one sets the rows and shows its name; moving a slider afterwards clears the name.
+- [ ] A log slider at mid-travel reads the geometric mean of its range (Channel EQ HMF Freq 500 Hz–20 kHz at the middle ≈ 3.16 kHz), with its unit in the value text.
+- [ ] The gain-reduction row on the Compressor, Limiter and Gate: a level bar that moves while audio plays and cannot be dragged.

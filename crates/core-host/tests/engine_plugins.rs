@@ -611,6 +611,9 @@ fn probe_effect() -> (core_host::adapt::PluginEffect, Seen) {
         automatable: true,
         hidden: false,
         read_only: false,
+        taper: Default::default(),
+        unit: Default::default(),
+        choices: Vec::new(),
     };
     let port = |name: &str, role| AudioPortInfo {
         name: name.into(),
@@ -799,6 +802,9 @@ impl InsertFactory for ProbeFactory {
                     automatable: true,
                     hidden: false,
                     read_only: false,
+                    taper: Default::default(),
+                    unit: Default::default(),
+                    choices: Vec::new(),
                 })
                 .collect(),
             latency: 0,

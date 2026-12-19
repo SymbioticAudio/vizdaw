@@ -1286,6 +1286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-dsp"
+version = "27.2.0"
+dependencies = [
+ "core-dsp",
+ "core-engine",
+ "proptest",
+]
+
+[[package]]
 name = "core-editor"
 version = "27.2.0"
 dependencies = [
@@ -1315,6 +1324,7 @@ version = "27.2.0"
 dependencies = [
  "blake3",
  "core-control",
+ "core-dsp",
  "core-editor",
  "core-engine",
  "core-ffi",
@@ -1394,6 +1404,7 @@ version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
+ "core-dsp",
  "core-engine",
  "core-fsafe",
  "core-io",

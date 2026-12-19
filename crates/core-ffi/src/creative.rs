@@ -16,8 +16,7 @@ use crate::mixer_chores::PluginLookup;
 use crate::tracks::{TrackKindRow, track_kind};
 use core_control::registry::{self, ArgValue, CREATIVE_IDS};
 use core_model::automation::{
-    AutomationTarget, fader_db, fader_norm, pan_norm, pan_of, param_plain, strip_of, switch_on,
-    target_exists,
+    AutomationTarget, fader_db, fader_norm, pan_norm, pan_of, strip_of, switch_on, target_exists,
 };
 use core_model::command::{AutomationWrite, Command, EventCmd};
 use core_model::diff::{bar_of, shown_name};
@@ -162,7 +161,27 @@ enum Scale {
         min: f64,
         max: f64,
         stepped: bool,
+        /// Its taper (spec §10): a log parameter's stored 0–1 is
+        /// geometric.
+        taper: core_model::automation::ParamTaper,
     },
+}
+
+impl Scale {
+    /// A plug-in parameter's range and taper.
+    fn param_scale(
+        min: f64,
+        max: f64,
+        stepped: bool,
+        taper: core_model::automation::ParamTaper,
+    ) -> core_model::automation::ParamScale {
+        core_model::automation::ParamScale {
+            min,
+            max,
+            stepped,
+            taper,
+        }
+    }
 }
 
 /// The text `t` is spelled with (`fader:<strip>` and so on).
@@ -244,6 +263,7 @@ fn scale_of(
                 min: row.min,
                 max: row.max,
                 stepped: row.stepped,
+                taper: row.taper.into(),
             }
         }
         // The creative grammar (`registry::automation_target`) has no
@@ -339,6 +359,7 @@ fn convert(t: AutomationTarget, scale: &Scale, value: f64) -> Result<f64, VizErr
             min,
             max,
             stepped,
+            taper,
         } => {
             if !(min.is_finite() && max.is_finite() && (*min..=*max).contains(&value)) {
                 return Err(bad(format!(
@@ -351,7 +372,7 @@ fn convert(t: AutomationTarget, scale: &Scale, value: f64) -> Result<f64, VizErr
                 return Err(bad(format!("{name} takes whole values.")));
             }
             if max > min {
-                Ok(((value - min) / (max - min)).clamp(0.0, 1.0))
+                Ok(Scale::param_scale(*min, *max, *stepped, *taper).normalised(value))
             } else {
                 Ok(0.0)
             }
@@ -383,8 +404,12 @@ fn from_stored(scale: &Scale, v: f64) -> f64 {
             }
         }
         Scale::Param {
-            min, max, stepped, ..
-        } => param_plain(v, *min, *max, *stepped),
+            min,
+            max,
+            stepped,
+            taper,
+            ..
+        } => Scale::param_scale(*min, *max, *stepped, *taper).plain(v),
     }
 }
 
