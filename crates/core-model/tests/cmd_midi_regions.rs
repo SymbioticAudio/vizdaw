@@ -531,6 +531,40 @@ fn split_moves_later_events_right_and_shortens_crossing_notes() {
     assert_eq!(notes, 4, "no note is made on the right");
 }
 
+/// A region `[BAR, 3 * BAR)` owning a hidden note at 0 that runs two bars
+/// and a beat (it crosses `2 * BAR`). Returns `(doc, region, hidden)`.
+fn hidden_crossing() -> (Document, EventId, EventId) {
+    let d = song();
+    let (d, ids) = insert(
+        &d,
+        L0,
+        vec![EventSpec::new(
+            Tick(BAR),
+            EventBody::midi_region(Tick(2 * BAR)),
+        )],
+    );
+    let region = ids[0];
+    let long = EventSpec::new(Tick(0), EventBody::note(70, 0x8000, Tick(2 * BAR + Q)));
+    let (d, hidden) = place_owned(&d, long, region);
+    assert_eq!(played(&d), vec![], "the note is hidden");
+    (d, region, hidden)
+}
+
+#[test]
+fn split_keeps_the_length_of_a_hidden_note_crossing_the_cut() {
+    for cmd in [|r| split(vec![r], 2 * BAR), |r| split_every(r, BAR)] {
+        let (d, region, hidden) = hidden_crossing();
+        let d = run(&d, cmd(region)).doc;
+        assert_eq!(ev(&d, hidden).region, Some(region));
+        assert_eq!(ev(&d, hidden).tick, Tick(0));
+        assert_eq!(duration_of(&d, hidden), Tick(2 * BAR + Q), "not shortened");
+        assert_eq!(played(&d), vec![], "still hidden");
+        // Trimming the left piece open shows the note at its full length.
+        let d = run(&d, trim(region, 0, 3 * BAR)).doc;
+        assert_eq!(played(&d), vec![(0, 70, 2 * BAR + Q)]);
+    }
+}
+
 #[test]
 fn split_outside_the_open_interval_says_nothing_to_split() {
     let (d, region, ..) = riff();
