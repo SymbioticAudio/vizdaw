@@ -351,7 +351,7 @@ impl<'p> Tl<'_, '_, 'p> {
             (None, LoopCount::Count(n)) if c.looped => Some(n),
             _ => None,
         };
-        let (length, loop_count, evs) = match counted {
+        let (length, loop_count, mut evs) = match counted {
             Some(n) => {
                 let evs = c
                     .pass
@@ -371,6 +371,14 @@ impl<'p> Tl<'_, '_, 'p> {
                 (c.total.max(1), LoopCount::Count(1), self.unrolled(c, false))
             }
         };
+        // Its hidden notes, unless its passes were unrolled over them.
+        if counted.is_some() || !c.looped {
+            evs.extend(c.hidden.iter().map(|e| Ev {
+                tick: e.tick.saturating_add(c.tick),
+                tag: c.tag,
+                ..e.clone()
+            }));
+        }
         self.midi_regs.push(MidiReg {
             track: c.track,
             tick: c.tick,

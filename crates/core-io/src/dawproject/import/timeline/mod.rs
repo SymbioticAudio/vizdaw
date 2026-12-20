@@ -379,6 +379,9 @@ struct Frame {
     /// The top-level clip's `vz:e`, for what it places straight on its
     /// track.
     tag: Option<u64>,
+    /// One pass of an exported MIDI region's clip: its notes outside the
+    /// window go to [`Tl::hidden`] whole instead of being left out.
+    hidden: bool,
 }
 
 impl Frame {
@@ -395,6 +398,7 @@ impl Frame {
             muted: false,
             off: false,
             tag: None,
+            hidden: false,
         }
     }
 
@@ -469,7 +473,8 @@ struct MidiReg {
     loop_count: LoopCount,
     mute: bool,
     tag: Option<u64>,
-    /// What it owns, at absolute ticks inside `[tick, tick + length)`.
+    /// What it owns, at absolute ticks: inside `[tick, tick + length)`,
+    /// or outside it for the notes its window hides.
     evs: Vec<Ev>,
 }
 
@@ -506,6 +511,9 @@ struct Cand<'p> {
     n: usize,
     /// One pass of it, from tick 0.
     pass: Vec<Ev>,
+    /// The notes its window hides (an exported MIDI region's), from tick
+    /// 0: outside `[0, len)`.
+    hidden: Vec<Ev>,
     /// The pass's length (> 0).
     len: i64,
     /// How long it plays.
@@ -608,6 +616,9 @@ struct Tl<'c, 'a, 'p> {
     cands: Vec<Cand<'p>>,
     slots: Vec<RawSeq>,
     pass: Vec<Ev>,
+    /// The notes outside the window of the pass being flattened, when its
+    /// frame keeps them ([`Frame::hidden`]).
+    hidden: Vec<Ev>,
     /// The pass held audio or automation (so the clip is not shared).
     pass_other: bool,
     /// The media items made so far ([`media_plans`]).
@@ -664,6 +675,7 @@ impl<'a, 'p> Cx<'a, 'p> {
             cands: Vec::new(),
             slots: Vec::new(),
             pass: Vec::new(),
+            hidden: Vec::new(),
             pass_other: false,
             book: MediaBook::new(sources),
             clip_names: Vec::new(),
