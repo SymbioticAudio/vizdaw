@@ -1744,7 +1744,7 @@ fn note_rows(c: &DpClip) -> Vec<(f64, i32, f64)> {
 }
 
 #[test]
-fn each_region_exports_as_one_note_clip_with_hidden_notes_left_out() {
+fn each_region_exports_as_one_note_clip_with_hidden_notes_outside_its_play_window() {
     let mut b = Builder::new();
     let synth = b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
     let (seq, keys) = b.sequence("Song", "Keys", Some(synth)).unwrap();
@@ -1783,10 +1783,16 @@ fn each_region_exports_as_one_note_clip_with_hidden_notes_left_out() {
     );
     assert_eq!(
         note_rows(&c[0]),
-        vec![(0.0, 60, 1.0), (1.0, 64, 1.0)],
-        "the hidden note is left out, the sounding one cut at the end"
+        vec![(0.0, 60, 1.0), (1.0, 64, 1.0), (3.0, 62, 1.0)],
+        "the hidden note is kept whole, the sounding one cut at the end"
+    );
+    assert_eq!(
+        (c[0].play_start, c[0].play_stop),
+        (Some(0.0), Some(2.0)),
+        "only the window plays"
     );
     assert_eq!(note_rows(&c[1]), vec![(1.0, 65, 1.0)]);
+    assert_eq!((c[1].play_start, c[1].play_stop), (Some(0.0), None));
     assert_eq!(count(&x.report, ItemKind::LeftOut, MUTED_NOTES), 0);
 }
 

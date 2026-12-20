@@ -755,8 +755,9 @@ pub(crate) fn split_midi(
 /// inside its window); returns the new pieces left to right. The region
 /// keeps the part before the first cut. An owned event goes to the piece
 /// its raw tick falls in (events before the region stay with it, events
-/// past its end go to the last piece), and a note crossing the next cut
-/// after its tick is shortened to end there. Each new piece keeps the
+/// past its end go to the last piece), and an audible note (raw tick in
+/// the window) crossing the next cut after its tick is shortened to end
+/// there; a hidden note keeps its length. Each new piece keeps the
 /// region's name, mute and overrides, with a loop count of 1.
 fn split_midi_at(
     d: &mut Document,
@@ -834,7 +835,11 @@ fn split_midi_at(
         };
         let mut changed = owner != e.region;
         e.region = owner;
+        // Only an audible note is cut: a hidden one keeps its length so
+        // trimming open again shows it whole.
+        let audible = start <= e.tick && e.tick < end;
         if let (Some(next), EventBody::Note { duration, .. }) = (cuts.get(p), &mut e.body)
+            && audible
             && e.tick + *duration > *next
         {
             *duration = *next - e.tick;

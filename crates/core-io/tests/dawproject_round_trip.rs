@@ -1689,15 +1689,134 @@ fn round_trip_keeps_region_boundaries() {
     let doc = b.finish();
 
     let t = trips_equal(&doc, seq, RegionGain::Apply);
-    let want: Vec<RegionRow> = region_rows(&doc, seq, "Keys")
-        .into_iter()
-        .map(|(r, mut notes)| {
-            // The hidden note is not written.
-            notes.retain(|n| n.1 != 72);
-            (r, notes)
-        })
-        .collect();
+    let want: Vec<RegionRow> = region_rows(&doc, seq, "Keys");
     assert_eq!(want.len(), 7, "{want:#?}");
     assert_eq!(region_rows(&t.doc, t.seq, "Keys"), want);
     assert!(uses_on(&t, "Keys").is_empty(), "the copy is not a use");
+}
+
+/// Each MIDI region of track `name` with the notes its window hides:
+/// `(tick, length, name)` and each note's `(tick, pitch, duration)`.
+type HiddenRow = ((i64, i64, Option<String>), Vec<(i64, u8, i64)>);
+
+fn hidden_rows(doc: &Document, seq: SeqId, name: &str) -> Vec<HiddenRow> {
+    let s = doc.sequence(seq).unwrap();
+    let lane = s.lanes.iter().find(|l| l.name == name).unwrap();
+    let take = lane.active().unwrap();
+    take.events
+        .values()
+        .filter_map(|r| {
+            let EventBody::MidiRegion { length, name, .. } = &r.body else {
+                return None;
+            };
+            let end = r.tick + *length;
+            let notes = take
+                .events
+                .values()
+                .filter(|e| e.region == Some(r.id) && !(r.tick <= e.tick && e.tick < end))
+                .filter_map(|e| match e.body {
+                    EventBody::Note {
+                        pitch, duration, ..
+                    } => Some((e.tick.0, pitch, duration.0)),
+                    _ => None,
+                })
+                .collect();
+            Some(((r.tick.0, length.0, name.clone()), notes))
+        })
+        .collect()
+}
+
+#[test]
+fn hidden_notes_survive_a_round_trip() {
+    use core_model::command::RegionCmd;
+    use core_model::event::EventSpec;
+    let mut b = Builder::new();
+    let (seq, keys, _, _) = song(&mut b, "Keys");
+    // A region over `span` with `notes` (tick, pitch, length), trimmed to
+    // `window`.
+    let region = |b: &mut Builder,
+                  span: (i64, i64),
+                  window: (i64, i64),
+                  name: &str,
+                  notes: &[(i64, u8, i64)]| {
+        let r = b
+            .run(Command::Region(RegionCmd::Insert {
+                seq,
+                lane: keys,
+                tick: Tick(span.0),
+                length: Tick(span.1),
+                name: Some(name.into()),
+                events: notes
+                    .iter()
+                    .map(|(t, p, d)| {
+                        EventSpec::new(Tick(*t), EventBody::note(*p, 0x8000, Tick(*d)))
+                    })
+                    .collect(),
+            }))
+            .unwrap();
+        let id = r
+            .created
+            .iter()
+            .find_map(|i| match i {
+                AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap();
+        b.run(Command::Region(RegionCmd::Trim {
+            region: id,
+            start: Tick(window.0),
+            length: Tick(window.1),
+        }))
+        .unwrap();
+        id
+    };
+    // Hidden notes before and after the window, one long enough to reach
+    // into it.
+    region(
+        &mut b,
+        (0, 3 * BAR),
+        (BAR, BAR),
+        "Middle",
+        &[
+            (Q, 60, 2 * Q),
+            (2 * Q, 61, 3 * Q),
+            (BAR + Q, 62, Q),
+            (2 * BAR + Q, 64, 3 * Q),
+        ],
+    );
+    // Every note hidden: it plays nothing.
+    region(
+        &mut b,
+        (4 * BAR, 2 * BAR),
+        (4 * BAR, BAR),
+        "Silent",
+        &[(5 * BAR + Q, 65, Q)],
+    );
+    // Looped twice, with a hidden note past its window.
+    let looped = region(
+        &mut b,
+        (8 * BAR, 2 * BAR),
+        (8 * BAR, BAR),
+        "Loop",
+        &[(8 * BAR, 67, Q), (9 * BAR + 2 * Q, 69, 2 * Q)],
+    );
+    b.run(Command::Region(RegionCmd::SetLoop {
+        regions: vec![looped],
+        loop_count: LoopCount::Count(2),
+    }))
+    .unwrap();
+    let doc = b.finish();
+
+    let want = hidden_rows(&doc, seq, "Keys");
+    assert_eq!(
+        want.iter().map(|(_, n)| n.len()).collect::<Vec<_>>(),
+        vec![3, 1, 1],
+        "{want:#?}"
+    );
+    let t = trips_equal(&doc, seq, RegionGain::Apply);
+    assert_eq!(hidden_rows(&t.doc, t.seq, "Keys"), want);
+    assert_eq!(
+        region_rows(&t.doc, t.seq, "Keys"),
+        region_rows(&doc, seq, "Keys")
+    );
 }

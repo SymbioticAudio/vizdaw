@@ -246,6 +246,15 @@ struct Live {
     /// Its bytes: a blob whose ID is unchanged but whose bytes differ (a
     /// hash collision from a hostile file) is loaded again, not skipped.
     applied_bytes: Option<Arc<[u8]>>,
+    /// The state blob it last refused to load (a newer build's, or one
+    /// an updated plug-in cannot read), until a state loads or is adopted.
+    refused: Option<StateBlobId>,
+    /// While set and the document still stores `refused`, a capture keeps
+    /// that blob rather than storing what the instance plays (its
+    /// defaults or an older state) over it. Cleared once the user changes
+    /// the instance: a parameter edit, or its own change (a preset it
+    /// loads). A sync that tries the refused blob again leaves it as is.
+    keep_refused: bool,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
     base: BTreeMap<ParamId, f64>,
@@ -715,6 +724,8 @@ impl PluginHost {
             return Err(HostError::NotFound(format!("instance {id} is not loaded")));
         };
         note_own_values(id, live, &want.params, &automated);
+        // Its own change is the user's: a refused state gives way to it.
+        live.keep_refused = false;
         // Adopted now: nothing left to report.
         live.own_pending = false;
         live.own_at = None;
@@ -822,6 +833,7 @@ impl PluginHost {
                 id.0,
                 trace::values(&[(param, value)])
             );
+            l.keep_refused = false;
             if push(l, param, value) {
                 l.sent.insert(param, value);
                 l.pending.insert(
@@ -1228,6 +1240,8 @@ impl PluginHost {
             processor: None,
             applied_state: None,
             applied_bytes: None,
+            refused: None,
+            keep_refused: false,
             base: BTreeMap::new(),
             defaults: None,
             sent: BTreeMap::new(),
@@ -1245,7 +1259,11 @@ impl PluginHost {
                     live.applied_state = Some(*sid);
                     live.applied_bytes = Some(bytes.clone());
                 }
-                Err(e) => r.rejected_state.push((id, e.to_string())),
+                Err(e) => {
+                    live.refused = Some(*sid);
+                    live.keep_refused = true;
+                    r.rejected_state.push((id, e.to_string()));
+                }
             }
         }
         live.base = current_values(live.inst.as_mut());
@@ -1473,6 +1491,7 @@ impl PluginHost {
         if live.open.is_empty() && live.own_pending {
             live.own_pending = false;
             if note_own_values(id, live, &want.params, &want.automated) {
+                live.keep_refused = false;
                 live.own_at = Some(Instant::now());
             }
         }
@@ -1763,6 +1782,16 @@ impl PluginHost {
         let State::Live(live) = state else {
             return Err(HostError::NotFound(format!("instance {id} is not loaded")));
         };
+        // A state it refused stays as stored: what it plays instead is not
+        // what the user saved.
+        let stored = history.doc().plugin_slot(id).and_then(|s| s.state);
+        if let Some(blob) = live
+            .refused
+            .filter(|b| live.keep_refused && stored == Some(*b))
+        {
+            crate::plugin_trace!("host", "slot={} capture kept a refused state", id.0);
+            return Ok(blob);
+        }
         let overlay = overlay_of(history.doc(), id);
         let keep = keep_for(live, overlay.as_ref(), automated);
         let bytes = live.inst.save_state()?;
@@ -1976,6 +2005,8 @@ fn adopt_blob(
 ) {
     live.applied_state = Some(blob);
     live.applied_bytes = history.doc().state_arc(blob);
+    live.refused = None;
+    live.keep_refused = false;
     // The overlay, and values the document had not caught up with, are
     // now part of the state; a kept parameter's are not.
     let sent = std::mem::take(&mut live.sent);
@@ -2174,6 +2205,8 @@ fn collect_gestures(
                 }
             }
             ParamEvent::Value(p, v) => {
+                // An edit in its window: a refused state gives way to it.
+                l.keep_refused = false;
                 l.sent.insert(p, v);
                 l.pending.insert(
                     p,
@@ -2254,7 +2287,16 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     id.0,
                     bytes.len()
                 );
-                if l.inst.load_state(bytes).is_ok() {
+                if l.inst.load_state(bytes).is_err() {
+                    // Tried again (every sync while it is wanted): the
+                    // user's changes since still count.
+                    if l.refused != Some(*sid) {
+                        l.refused = Some(*sid);
+                        l.keep_refused = true;
+                    }
+                } else {
+                    l.refused = None;
+                    l.keep_refused = false;
                     l.applied_state = Some(*sid);
                     l.applied_bytes = Some(bytes.clone());
                     l.base = current_values(l.inst.as_mut());
