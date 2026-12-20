@@ -447,3 +447,106 @@ fn state_from_a_newer_build_is_refused() {
         .unwrap();
     assert_eq!(g.param_value(GAIN), Some(-9.0));
 }
+
+/// A Test Gain insert whose stored state is `bytes`, loaded by a host
+/// that refused it.
+fn with_refused_state(
+    bytes: &[u8],
+) -> (
+    core_model::history::History,
+    PluginInstanceId,
+    PluginHost,
+    core_model::ids::StateBlobId,
+) {
+    let (doc, _song, slot) = with_insert(builtin_ref("test-gain").unwrap());
+    let mut hist = core_model::history::History::new(doc);
+    let blob = hist.capture_state(slot, bytes).unwrap();
+    let mut host = PluginHost::new(SR, 4096).unwrap();
+    host.sync(hist.doc());
+    let r = host.wait_ready(Duration::from_secs(30));
+    assert_eq!(r.loaded, vec![slot], "{r:?}");
+    assert_eq!(r.rejected_state.len(), 1, "{r:?}");
+    assert_eq!(r.rejected_state[0].0, slot);
+    (hist, slot, host, blob)
+}
+
+fn stored(hist: &core_model::history::History, slot: PluginInstanceId) -> Vec<u8> {
+    let id = hist.doc().plugin_slot(slot).unwrap().state.unwrap();
+    hist.doc().state_arc(id).unwrap().to_vec()
+}
+
+#[test]
+fn a_refused_state_survives_a_save() {
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-6.0],[77,0.5]]}"#;
+    for bytes in [&newer[..], b"not a state at all"] {
+        let (mut hist, slot, mut host, blob) = with_refused_state(bytes);
+        assert_eq!(host.capture(&mut hist, slot).unwrap(), blob);
+        assert!(host.capture_all(&mut hist, &Default::default()).is_empty());
+        host.idle();
+        assert_eq!(host.capture(&mut hist, slot).unwrap(), blob);
+        assert_eq!(stored(&hist, slot), bytes, "the song keeps the original");
+    }
+}
+
+#[test]
+fn a_user_edit_after_a_refused_state_is_saved() {
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
+    // A parameter edit.
+    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    host.set_param(slot, GAIN, -12.0);
+    // The app records it; the sync that follows tries the refused state
+    // again, and the edit still counts.
+    hist.execute(
+        &core_model::command::Command::Mixer(core_model::command::MixerCmd::SetPluginParams {
+            slot,
+            params: vec![(GAIN, -12.0)],
+        }),
+        &core_model::selection::ViewFilter::default(),
+    )
+    .unwrap();
+    host.sync(hist.doc());
+    assert_ne!(host.capture(&mut hist, slot).unwrap(), blob);
+    let text = String::from_utf8(stored(&hist, slot)).unwrap();
+    assert!(text.contains("\"version\":1"), "{text}");
+    // No block has carried it yet: the overlay keeps it.
+    let params = &hist.doc().plugin_slot(slot).unwrap().params;
+    assert_eq!(params.get(&GAIN), Some(&-12.0));
+    // A preset the plug-in loads itself.
+    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    let (mut engine, renderer) = Engine::new(
+        EngineConfig::new(SR),
+        Box::new(OfflineSinks::new(1 << 16).with_tone()),
+    )
+    .unwrap();
+    engine.set_insert_factory(Box::new(host.factory()));
+    let song = find_sequence(hist.doc(), "Song").unwrap();
+    engine.load(hist.doc(), song).unwrap();
+    let mut be = OfflineBackend::new(SR, 256);
+    be.start(renderer).unwrap();
+    engine.play().unwrap();
+    be.block(256);
+    host.instance(slot).unwrap().load_preset(1).unwrap();
+    be.block(256);
+    let r = host.service(&mut engine, hist.doc(), song).unwrap();
+    assert_eq!(r.params_changed, vec![slot], "{r:?}");
+    assert_ne!(host.capture(&mut hist, slot).unwrap(), blob);
+    let text = String::from_utf8(stored(&hist, slot)).unwrap();
+    assert!(text.contains("[1,-6.0]"), "{text}");
+    assert!(text.contains("\"version\":1"), "{text}");
+    // A state that loads (an undoable state change).
+    let (mut hist, slot, mut host, _) = with_refused_state(newer);
+    hist.execute(
+        &core_model::command::Command::Mixer(core_model::command::MixerCmd::SetPluginState {
+            slot,
+            bytes: std::sync::Arc::from(
+                &br#"{"unit":"test-gain","version":1,"params":[[1,-3.0]]}"#[..],
+            ),
+        }),
+        &core_model::selection::ViewFilter::default(),
+    )
+    .unwrap();
+    host.sync(hist.doc());
+    host.capture(&mut hist, slot).unwrap();
+    let text = String::from_utf8(stored(&hist, slot)).unwrap();
+    assert!(text.contains("[1,-3.0]"), "{text}");
+}
