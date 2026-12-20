@@ -330,7 +330,7 @@ impl DocumentModel {
     /// first. Whether the document changed.
     pub fn tempo_click(&mut self, seq: u64, hit: LaneHit, tool: Tool) -> bool {
         let rows = self.tempo_rows(seq);
-        let new = match (tool, hit) {
+        let new = match (tool.in_editor(), hit) {
             (Tool::Pencil, LaneHit::Empty { tick, value }) => {
                 let tick = self.tempo_snap(seq, tick).max(0);
                 added(&rows, tick, value)
@@ -482,8 +482,9 @@ impl DocumentModel {
     /// The drag `press` begins on the tempo lane, shown in `view`.
     fn start_tempo_drag(&self, seq: u64, press: LanePress, view: &LaneView) -> Option<TempoDrag> {
         let rows = self.tempo_rows(seq);
+        // The Split tool acts as the Arrow on the tempo lane.
         let kind = match (press.tool, press.hit) {
-            (Tool::Arrow, LaneHit::Point(i)) => {
+            (Tool::Arrow | Tool::Split, LaneHit::Point(i)) => {
                 rows.get(i)?;
                 TempoDragKind::Move {
                     index: i,
@@ -491,7 +492,7 @@ impl DocumentModel {
                     dv: 0.,
                 }
             }
-            (Tool::Arrow, LaneHit::Segment(i)) => {
+            (Tool::Arrow | Tool::Split, LaneHit::Segment(i)) => {
                 rows.get(i + 1)?;
                 if press.modifiers.option {
                     TempoDragKind::Bend {
@@ -503,7 +504,7 @@ impl DocumentModel {
                     TempoDragKind::Shift { seg: i, dv: 0. }
                 }
             }
-            (Tool::Arrow, LaneHit::Empty { .. }) => TempoDragKind::Nothing,
+            (Tool::Arrow | Tool::Split, LaneHit::Empty { .. }) => TempoDragKind::Nothing,
             (Tool::Pencil, _) => TempoDragKind::Draw { points: vec![] },
             (Tool::Eraser, _) => TempoDragKind::Erase,
         };

@@ -170,6 +170,8 @@ impl From<EventKindRow> for ListKind {
             EventKindRow::Reference => ListKind::Reference,
             EventKindRow::AudioRegion => ListKind::AudioRegion,
             EventKindRow::Automation => ListKind::Automation,
+            // Never listed (the rows skip MIDI regions); a region kind.
+            EventKindRow::MidiRegion => ListKind::AudioRegion,
         }
     }
 }
@@ -597,6 +599,10 @@ pub fn build_rows(input: &ListInput, filter: &ListFilter) -> Vec<ListRow> {
     }
     for (li, lane) in input.lanes.iter().enumerate() {
         for e in lane.events.iter().filter(|e| in_range(e.tick)) {
+            // A MIDI region is the box around its events, not a list row.
+            if e.kind == EventKindRow::MidiRegion {
+                continue;
+            }
             let dest = e.dest.or(lane.dest);
             if !filter.shows(e.kind.into(), dest) {
                 continue;
@@ -855,6 +861,7 @@ impl ListText {
                     .and_then(|s| c.seq_names.get(&s).cloned())
                     .unwrap_or_else(|| "Sequence".into()),
                 EventKindRow::AudioRegion => "Audio".into(),
+                EventKindRow::MidiRegion => "MIDI".into(),
                 // Swift `ListRows.swift:369`.
                 EventKindRow::Automation => e
                     .automation
@@ -922,6 +929,7 @@ impl ListText {
                     format!("{loops} {sign}{}", e.ref_transpose)
                 }
                 EventKindRow::AudioRegion => format!("{:.1} dB", e.gain_db),
+                EventKindRow::MidiRegion => String::new(),
                 // Swift `ListRows.swift:394`.
                 EventKindRow::Automation => {
                     e.automation.map(|a| percent(a.value)).unwrap_or_default()

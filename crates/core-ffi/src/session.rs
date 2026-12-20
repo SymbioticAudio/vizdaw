@@ -18,7 +18,7 @@ use crate::snapshot::{
     DocSnapshot, IdleUpdate, LaneRow, SlotRow, TransportState, lane_rows, position_bbu, seconds,
     seq_id, seq_rows, warnings,
 };
-use crate::snapshot::{ParamRow, ParamValue, PluginRefRow};
+use crate::snapshot::{ParamRow, ParamValue, PluginPresetsRow, PluginRefRow};
 use crate::surfaces::{
     LearnMapRow, LearnModeRow, LearnSourceRow, SurfaceEventRow, SurfaceStateRow,
 };
@@ -38,7 +38,7 @@ use core_model::document::DestKind;
 use core_model::document::Document;
 use core_model::file;
 use core_model::history::{History, Timestamp};
-use core_model::ids::{DestId, LaneId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -3197,18 +3197,9 @@ impl Session {
                 let infos = inst.info().params.clone();
                 infos
                     .into_iter()
-                    .map(|i| ParamRow {
-                        id: i.id.0,
-                        value: inst.param_value(i.id).unwrap_or(i.default),
-                        name: i.name,
-                        module: i.module,
-                        min: i.min,
-                        max: i.max,
-                        default: i.default,
-                        stepped: i.stepped,
-                        automatable: i.automatable,
-                        hidden: i.hidden,
-                        read_only: i.read_only,
+                    .map(|i| {
+                        let value = inst.param_value(i.id).unwrap_or(i.default);
+                        ParamRow::from_info(i, value)
                     })
                     .collect()
             })
@@ -3229,6 +3220,27 @@ impl Session {
             plugins::with(self.id, |p| {
                 if let Some(p) = p {
                     p.set_param(PluginInstanceId(slot), ParamId(param), value);
+                }
+            })
+        })
+    }
+
+    /// Slot `slot`'s factory presets and the one its values match now
+    /// (plugin-suite Task 6): a built-in's; empty for any other plug-in
+    /// and while the slot is not running.
+    pub fn plugin_presets(&self, slot: u64) -> Result<PluginPresetsRow, VizError> {
+        ffi_guard(|| {
+            plugins::with(self.id, |p| {
+                let Some(inst) = p.and_then(|p| p.instance(PluginInstanceId(slot))) else {
+                    return PluginPresetsRow::default();
+                };
+                if inst.info().plugin.format != core_model::mixer::PluginFormat::Builtin {
+                    return PluginPresetsRow::default();
+                }
+                let got = inst.presets();
+                PluginPresetsRow {
+                    names: got.names,
+                    current: got.current.and_then(|i| u32::try_from(i).ok()),
                 }
             })
         })
@@ -4595,6 +4607,32 @@ impl Session {
         rule: crate::blocks::BlockRule,
     ) -> Result<Vec<crate::blocks::BlockRow>, VizError> {
         ffi_guard(|| crate::blocks::blocks(self.lock_inner().doc(), SeqId(seq), LaneId(lane), rule))
+    }
+
+    /// Whether any track of sequence `seq` holds loose events (ones no
+    /// MIDI region owns, as in an unmigrated song), so the block rule
+    /// still groups something; false for an unknown sequence.
+    pub fn has_loose_events(&self, seq: u64) -> bool {
+        crate::blocks::has_loose_events(self.lock_inner().doc(), SeqId(seq))
+    }
+
+    /// Each repeat's span after MIDI region `region` on track `lane` of
+    /// `seq`, in time order: the lighter copies drawn after a looped
+    /// region (MIDI regions Task 18). None for a region that plays once.
+    pub fn loop_ghosts(
+        &self,
+        seq: u64,
+        lane: u64,
+        region: u64,
+    ) -> Result<Vec<crate::selection::TickRange>, VizError> {
+        ffi_guard(|| {
+            crate::blocks::loop_ghosts(
+                self.lock_inner().doc(),
+                SeqId(seq),
+                LaneId(lane),
+                EventId(region),
+            )
+        })
     }
 }
 
@@ -6108,8 +6146,17 @@ impl Session {
                     edit_all_hook(label, i);
                     crate::tracks::check_placement(inner.history.doc(), c)?;
                     let r = inner.history.execute(c, &ViewFilter::default())?;
+                    // The step's notes, not the MIDI regions they were
+                    // drawn into.
+                    let doc = inner.history.doc();
                     created.extend(r.created.iter().filter_map(|a| match a {
-                        core_model::ids::AnyId::Event(e) => Some(*e),
+                        core_model::ids::AnyId::Event(e)
+                            if !doc.event(*e).is_ok_and(|(x, _)| {
+                                matches!(x.body, core_model::event::EventBody::MidiRegion { .. })
+                            }) =>
+                        {
+                            Some(*e)
+                        }
                         _ => None,
                     }));
                 }
@@ -9711,7 +9758,7 @@ impl Session {
         let Some(info) = crate::automation::param_info(self.id, t) else {
             return;
         };
-        let plain = core_model::automation::param_plain(v, info.min, info.max, info.stepped);
+        let plain = info.scale().plain(v);
         let _ = plugins::with(self.id, |p| {
             if let Some(p) = p {
                 p.set_param(slot, param, plain);
@@ -10159,8 +10206,7 @@ impl Session {
         let Some(info) = crate::automation::param_info(self.id, t) else {
             return;
         };
-        let plain =
-            core_model::automation::param_plain(touching.value, info.min, info.max, info.stepped);
+        let plain = info.scale().plain(touching.value);
         let cmd = Command::Mixer(MixerCmd::SetPluginParams {
             slot,
             params: vec![(param, plain)],
@@ -10248,7 +10294,15 @@ impl Session {
                 for slot in slots {
                     if let Some(inst) = p.instance(slot) {
                         for i in &inst.info().params {
-                            out.insert((slot, i.id), (i.min, i.max));
+                            out.insert(
+                                (slot, i.id),
+                                core_model::automation::ParamScale {
+                                    min: i.min,
+                                    max: i.max,
+                                    stepped: i.stepped,
+                                    taper: i.taper,
+                                },
+                            );
                         }
                     }
                 }
@@ -10278,8 +10332,8 @@ impl Session {
                     ParamEvent::End(p) => (p, PluginMove::End),
                 };
                 let m = match (ranges.get(&(*slot, param)), m) {
-                    (Some(&(min, max)), PluginMove::Value(v)) => {
-                        PluginMove::Value(crate::automation::norm(v, min, max))
+                    (Some(scale), PluginMove::Value(v)) => {
+                        PluginMove::Value(crate::automation::scaled_norm(v, scale))
                     }
                     (Some(_), m) => m,
                     (None, PluginMove::End) if busy => PluginMove::End,
@@ -10474,7 +10528,7 @@ impl Session {
             }) else {
                 continue;
             };
-            let plain = core_model::automation::param_plain(v, info.min, info.max, info.stepped);
+            let plain = info.scale().plain(v);
             let _ = plugins::with(self.id, |p| {
                 if let Some(p) = p {
                     p.set_param(slot, param, plain);
@@ -11311,7 +11365,7 @@ impl Session {
             else {
                 continue;
             };
-            let plain = core_model::automation::param_plain(v, info.min, info.max, info.stepped);
+            let plain = info.scale().plain(v);
             let _ = plugins::with(self.id, |p| {
                 if let Some(p) = p {
                     p.set_param(slot, param, plain);
@@ -14434,7 +14488,15 @@ impl Session {
                     let infos = all
                         .skip(skip)
                         .take(8)
-                        .map(|i| (i.id, i.name.clone(), i.min, i.max, i.stepped))
+                        .map(|i| {
+                            let scale = core_model::automation::ParamScale {
+                                min: i.min,
+                                max: i.max,
+                                stepped: i.stepped,
+                                taper: i.taper,
+                            };
+                            (i.id, i.name.clone(), scale, i.unit, i.choices.clone())
+                        })
                         .collect::<Vec<_>>();
                     (infos, n)
                 })
@@ -14443,15 +14505,21 @@ impl Session {
         .unwrap_or_default();
         let views = infos
             .into_iter()
-            .map(|(id, name, min, max, stepped)| {
+            .map(|(id, name, scale, unit, choices)| {
                 let target = AutomationTarget::PluginParam(slot, id);
                 let value = self.surface_heard(inner, target, cached);
-                let plain = core_model::automation::param_plain(value, min, max, stepped);
+                let plain = scale.plain(value);
                 core_surface::ParamView {
                     target,
                     name,
                     value,
-                    text: format!("{plain:.2}"),
+                    // A built-in's unit and choice names; any other
+                    // plug-in's plain number, as before.
+                    text: if unit == core_model::automation::ParamUnit::None && choices.is_empty() {
+                        format!("{plain:.2}")
+                    } else {
+                        core_model::automation::param_text(plain, unit, &choices, scale.stepped)
+                    },
                 }
             })
             .collect();

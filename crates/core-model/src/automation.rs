@@ -308,3 +308,119 @@ pub fn param_plain(v: f64, min: f64, max: f64, stepped: bool) -> f64 {
     let p = min + unit(v) * (max - min);
     if stepped { p.round() } else { p }
 }
+
+/// How a parameter's normalised 0–1 maps onto its plain range (built-in
+/// plug-in suite spec §10). CLAP, VST3 and AU parameters are linear.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamTaper {
+    /// `plain = min + n·(max − min)`.
+    #[default]
+    Linear,
+    /// `plain = min·(max/min)^n`; a range with `min <= 0` falls back to
+    /// linear.
+    Log,
+}
+
+/// The unit a parameter's value is shown in (spec §10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamUnit {
+    /// No unit: a plain number.
+    #[default]
+    None,
+    /// Decibels.
+    Db,
+    /// Hertz (kilohertz from 1000).
+    Hz,
+    /// Milliseconds.
+    Ms,
+    /// Seconds.
+    Seconds,
+    /// Percent.
+    Percent,
+    /// A ratio `x:1`.
+    Ratio,
+}
+
+/// A parameter's range and taper: the one place automation's 0–1 maps to
+/// a plain value and back (spec §10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamScale {
+    /// The smallest plain value.
+    pub min: f64,
+    /// The largest plain value.
+    pub max: f64,
+    /// Whether plain values are whole numbers.
+    pub stepped: bool,
+    /// How 0–1 spreads over the range.
+    pub taper: ParamTaper,
+}
+
+impl ParamScale {
+    /// Whether the log taper applies: asked for, with a positive range.
+    fn is_log(&self) -> bool {
+        self.taper == ParamTaper::Log && self.min > 0.0 && self.max > self.min
+    }
+
+    /// The plain value of normalised `n` (NaN and out-of-range clamp to
+    /// 0–1). Linear is [`param_plain`] bit for bit; log is
+    /// `min·(max/min)^n`. A stepped parameter rounds.
+    pub fn plain(&self, normalised: f64) -> f64 {
+        if !self.is_log() {
+            return param_plain(normalised, self.min, self.max, self.stepped);
+        }
+        let p = self.min * (self.max / self.min).powf(unit(normalised));
+        // `powf` may land a hair outside the range at the ends.
+        let p = p.clamp(self.min, self.max);
+        if self.stepped { p.round() } else { p }
+    }
+
+    /// The normalised 0–1 of `plain`, the inverse of [`plain`](Self::plain),
+    /// clamped to 0–1; NaN and an empty range give 0.
+    pub fn normalised(&self, plain: f64) -> f64 {
+        let n = if self.is_log() {
+            if plain <= self.min {
+                0.0
+            } else {
+                (plain / self.min).ln() / (self.max / self.min).ln()
+            }
+        } else if self.max > self.min {
+            (plain - self.min) / (self.max - self.min)
+        } else {
+            0.0
+        };
+        unit(n)
+    }
+}
+
+/// A parameter's value as text (spec §10, exact): a choice's name; dB with
+/// one decimal; Hz below 1000, kHz with two decimals below 10 000 and one
+/// above; ms with two, one or no decimals below 10, below 100 and above;
+/// seconds with two; percent and plain stepped values whole; a ratio as
+/// `x.x:1`; any other value with two decimals.
+pub fn param_text(plain: f64, unit: ParamUnit, choices: &[String], stepped: bool) -> String {
+    if let Some(last) = choices.len().checked_sub(1) {
+        let i = if plain.is_nan() {
+            0
+        } else {
+            // Float-to-int `as` saturates.
+            (plain.round().max(0.0) as usize).min(last)
+        };
+        return choices.get(i).cloned().unwrap_or_default();
+    }
+    match unit {
+        ParamUnit::Db => format!("{plain:.1} dB"),
+        ParamUnit::Hz if plain < 1000.0 => format!("{plain:.0} Hz"),
+        ParamUnit::Hz if plain < 10_000.0 => format!("{:.2} kHz", plain / 1000.0),
+        ParamUnit::Hz => format!("{:.1} kHz", plain / 1000.0),
+        ParamUnit::Ms if plain < 10.0 => format!("{plain:.2} ms"),
+        ParamUnit::Ms if plain < 100.0 => format!("{plain:.1} ms"),
+        ParamUnit::Ms => format!("{plain:.0} ms"),
+        ParamUnit::Seconds => format!("{plain:.2} s"),
+        ParamUnit::Percent => format!("{plain:.0}%"),
+        ParamUnit::Ratio => format!("{plain:.1}:1"),
+        ParamUnit::None if stepped => format!("{}", plain.round() as i64),
+        ParamUnit::None => format!("{plain:.2}"),
+    }
+}

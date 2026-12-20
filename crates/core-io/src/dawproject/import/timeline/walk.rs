@@ -147,9 +147,10 @@ impl<'p> Tl<'_, '_, 'p> {
         // use's first claim: a copy of the passes in another container on
         // the same track is ignored and counted.
         let comment = c.named.comment.as_deref();
-        let passes: Vec<u64> = comment
-            .map(|c| strip_tags(c).1)
-            .unwrap_or_default()
+        let tags = comment.map(|c| strip_tags(c).1).unwrap_or_default();
+        // An exported MIDI region: never shared (Task 20).
+        let as_region = tags.iter().any(|(k, _)| *k == TagKind::Region);
+        let passes: Vec<u64> = tags
             .into_iter()
             .filter(|(k, _)| *k == TagKind::Pass)
             .map(|(_, p)| p)
@@ -158,9 +159,13 @@ impl<'p> Tl<'_, '_, 'p> {
             self.cx.claims.ignored = self.cx.claims.ignored.saturating_add(extra);
         }
         let pass = passes.first().copied();
-        let named = self
-            .cx
-            .named_beside(None, &[], comment, &[TagKind::Event], &[TagKind::Pass]);
+        let named = self.cx.named_beside(
+            None,
+            &[],
+            comment,
+            &[TagKind::Event],
+            &[TagKind::Pass, TagKind::Region],
+        );
         if named.is_none() && pass.is_some() {
             // A pass of no use.
             self.cx.claims.ignored = self.cx.claims.ignored.saturating_add(1);
@@ -219,9 +224,10 @@ impl<'p> Tl<'_, '_, 'p> {
         if lp.is_some() && !looped {
             self.cx.add(ItemKind::Changed, UNROLLED, None);
         }
-        let candidate = (shared.is_some() || looped || name.is_some()) && (lp.is_none() || looped);
+        let candidate =
+            (shared.is_some() || looped || name.is_some() || as_region) && (lp.is_none() || looped);
         if !candidate || content.is_none() {
-            return self.flatten(Work::C(c, *f, 0), To::Track(Some(track)));
+            return self.flat_region(c, f, track, name);
         }
         // One pass.
         let mut pf = *f;
@@ -242,7 +248,7 @@ impl<'p> Tl<'_, '_, 'p> {
         };
         let len = pass_end.saturating_sub(start);
         if pass_end >= END || len <= 0 || total <= 0 {
-            return self.flatten(Work::C(c, *f, 0), To::Track(Some(track)));
+            return self.flat_region(c, f, track, name);
         }
         self.pass.clear();
         self.pass_other = false;
@@ -251,15 +257,15 @@ impl<'p> Tl<'_, '_, 'p> {
         }
         if self.pass_other {
             self.pass.clear();
-            return self.flatten(Work::C(c, *f, 0), To::Track(Some(track)));
+            return self.flat_region(c, f, track, name);
         }
         let mut pass = std::mem::take(&mut self.pass);
         for e in &mut pass {
             e.tick = e.tick.saturating_sub(start);
         }
         let kind = match shared {
-            Some(id) => Kind::Ref(id),
-            None => Kind::Name(name.clone()),
+            Some(id) if !as_region => Kind::Ref(id),
+            _ => Kind::Name(name.clone()),
         };
         self.cands.push(Cand {
             track,
@@ -273,6 +279,60 @@ impl<'p> Tl<'_, '_, 'p> {
             looped,
             mute: f.muted || c.enable == Some(false),
             tag,
+            as_region,
+        });
+        Ok(())
+    }
+
+    /// Top-level clip `c` of frame `f` on track `track`, flattened as it
+    /// plays into one MIDI region (Task 20): the clip's span from its start
+    /// (to its end, else its last event's), named `name` and muted when the
+    /// clip is disabled (its events are not). A clip that places no MIDI
+    /// makes no region, unless it is an empty note clip.
+    pub(super) fn flat_region(
+        &mut self,
+        c: &'p DpClip,
+        f: &Frame,
+        track: usize,
+        name: Option<String>,
+    ) -> Result<(), IoError> {
+        let before = self.evs.get(track).map_or(0, Vec::len);
+        self.region_top = Some(c);
+        let done = self.flatten(Work::C(c, *f, 0), To::Track(Some(track)));
+        self.region_top = None;
+        done?;
+        let evs: Vec<Ev> = self
+            .evs
+            .get_mut(track)
+            .map(|v| v.split_off(before.min(v.len())))
+            .unwrap_or_default();
+        let notes = matches!(c.content.as_deref(), Some(DpTimeline::Notes(_)));
+        let Some(start) = self.at(f, c.time).filter(|t| (0..END).contains(t)) else {
+            return Ok(());
+        };
+        if evs.is_empty() && !notes {
+            return Ok(());
+        }
+        let end = match c.duration {
+            Some(d) if d.is_finite() && d >= 0.0 => {
+                self.at(f, c.time + d).map_or(END, |e| e.min(END))
+            }
+            _ => start,
+        };
+        // Every event inside, a point on the last tick too.
+        let end = evs
+            .iter()
+            .map(|e| ev_end(e).max(e.tick.saturating_add(1)))
+            .fold(end, i64::max);
+        self.midi_regs.push(MidiReg {
+            track,
+            tick: start,
+            length: end.saturating_sub(start).max(1),
+            name,
+            loop_count: LoopCount::Count(1),
+            mute: f.muted || c.enable == Some(false),
+            tag: f.tag,
+            evs,
         });
         Ok(())
     }
@@ -370,6 +430,7 @@ impl<'p> Tl<'_, '_, 'p> {
             fout: c.fade_out.filter(|v| v.is_finite() && *v >= 0.0),
             unit: c.fade_time_unit.unwrap_or(f.unit),
         });
+        let top = self.region_top.is_some_and(|t| std::ptr::eq(t, c));
         let name = match c.named.name.as_deref().map(|n| clean_name(n).0) {
             Some(n) if !n.is_empty() => {
                 self.clip_names.push(n);
@@ -387,7 +448,9 @@ impl<'p> Tl<'_, '_, 'p> {
                 cut: None,
                 fades,
                 name,
-                muted: f.muted || c.enable == Some(false),
+                // A clip that becomes a MIDI region carries its own mute.
+                muted: f.muted || (c.enable == Some(false) && !top),
+                off: f.off || (c.enable == Some(false) && top),
                 tag: f.tag,
             },
             start,

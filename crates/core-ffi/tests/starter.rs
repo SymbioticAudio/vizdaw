@@ -32,6 +32,9 @@ const NONE: &str = "clap:vizdaw.test.none";
 const STAMP: &str = "2026-11-17 10-00";
 const BAR: i64 = 61_440;
 const SHARED: &str = "Tracks on the Built-in Synth share its one sound for now.";
+/// The built-in Channel EQ's id: the default EQ and the stand-in
+/// (plugin-suite Task 9).
+const CHANNEL_EQ: &str = "channel-eq";
 
 /// One test at a time; offline; a catalog holding only the test plug-ins;
 /// the fake Multi-Q; "Put an EQ on new channels" on, so buses get the
@@ -293,7 +296,7 @@ fn a_starter_sets_up_sounds_and_routing() {
     for b in [reverb, delay] {
         assert_eq!(
             b.eq.as_ref().map(|e| e.plugin.id.as_str()),
-            Some(MULTIQ_CLAP_ID)
+            Some(CHANNEL_EQ)
         );
     }
 
@@ -427,8 +430,8 @@ fn starters_fall_back_to_built_ins() {
     assert!(!plays_builtin(&d, "Drums (Co-Producer)"));
     assert_eq!(row.tracks[1].plays, "Built-in Synth");
 
-    // An effect turned off in the Plugin Manager: Multi-Q in its place,
-    // on a song whose new strips get no EQ.
+    // An effect turned off in the Plugin Manager: Channel EQ in its place
+    // (plugin-suite Task 9), on a song whose new strips get no EQ.
     set_new_channel_eq(false);
     let s = new_song();
     enable("vizdaw.test.gain", false);
@@ -437,16 +440,16 @@ fn starters_fall_back_to_built_ins() {
     let row = row.unwrap();
     assert_eq!(
         row.lines,
-        vec!["Reverb: Test Gain is turned off in the Plugin Manager.; Multi-Q is in its place."]
+        vec!["Reverb: Test Gain is turned off in the Plugin Manager.; Channel EQ is in its place."]
     );
     let d = doc(&s);
     let reverb = strip_named(&d, "Reverb (Co-Producer)");
-    assert_eq!(insert_ids(&d, reverb.id), vec![MULTIQ_CLAP_ID]);
-    assert_eq!(row.buses[0].effects, vec!["Multi-Q"]);
+    assert_eq!(insert_ids(&d, reverb.id), vec![CHANNEL_EQ]);
+    assert_eq!(row.buses[0].effects, vec!["Channel EQ"]);
     assert!(reverb.eq.is_none());
 
-    // With Multi-Q as the default EQ, the bus's EQ stands in: no second
-    // Multi-Q, and the line says so.
+    // With Channel EQ as the default EQ, the bus's EQ stands in: no
+    // second Channel EQ, and the line says so.
     set_new_channel_eq(true);
     let s = new_song();
     enable("vizdaw.test.gain", false);
@@ -456,7 +459,7 @@ fn starters_fall_back_to_built_ins() {
     assert_eq!(
         row.lines,
         vec![
-            "Reverb: Test Gain is turned off in the Plugin Manager.; its Multi-Q EQ is in its place."
+            "Reverb: Test Gain is turned off in the Plugin Manager.; its Channel EQ is in its place."
         ]
     );
     let d = doc(&s);
@@ -464,12 +467,12 @@ fn starters_fall_back_to_built_ins() {
     assert!(insert_ids(&d, reverb.id).is_empty());
     assert_eq!(
         reverb.eq.as_ref().map(|e| e.plugin.id.as_str()),
-        Some(MULTIQ_CLAP_ID)
+        Some(CHANNEL_EQ)
     );
     assert!(row.buses[0].effects.is_empty());
     set_new_channel_eq(false);
 
-    // Two unusable effects on one strip: one Multi-Q, one left out.
+    // Two unusable effects on one strip: one Channel EQ, one left out.
     let s = new_song();
     let spec = with_track(
         synthwave(),
@@ -481,17 +484,18 @@ fn starters_fall_back_to_built_ins() {
     assert_eq!(
         row.lines,
         vec![
-            "Lead: No installed plug-in is clap:vizdaw.test.none.; Multi-Q is in its place.",
+            "Lead: No installed plug-in is clap:vizdaw.test.none.; Channel EQ is in its place.",
             "Lead: No installed plug-in is clap:vizdaw.test.none2.; left out.",
         ]
     );
     let d = doc(&s);
     assert_eq!(
         insert_ids(&d, strip_of_track(&d, "Lead (Co-Producer)")),
-        vec![MULTIQ_CLAP_ID]
+        vec![CHANNEL_EQ]
     );
 
-    // With no Multi-Q in the build, the unusable effect is left out.
+    // With no Multi-Q in the build (as on Windows), Channel EQ still
+    // stands in: it is built in everywhere.
     let s = new_song();
     debug_set_multiq(None);
     let row = start(&s, &with_track(synthwave(), 3, "effects", json!([NONE])));
@@ -499,10 +503,13 @@ fn starters_fall_back_to_built_ins() {
     let row = row.unwrap();
     assert_eq!(
         row.lines,
-        vec!["Lead: No installed plug-in is clap:vizdaw.test.none.; left out."]
+        vec!["Lead: No installed plug-in is clap:vizdaw.test.none.; Channel EQ is in its place."]
     );
     let d = doc(&s);
-    assert!(insert_ids(&d, strip_of_track(&d, "Lead (Co-Producer)")).is_empty());
+    assert_eq!(
+        insert_ids(&d, strip_of_track(&d, "Lead (Co-Producer)")),
+        vec![CHANNEL_EQ]
+    );
 
     // An effect given as an instrument: the Built-in Synth.
     let s = new_song();
@@ -616,11 +623,11 @@ fn starters_never_fail_over_a_plugin() {
     assert_eq!(
         row.lines,
         vec![
-            format!("Echo: {why}; Multi-Q is in its place."),
+            format!("Echo: {why}; Channel EQ is in its place."),
             format!("Echo: {why}; left out."),
             format!("Keys: {why}; it plays the Built-in Synth instead."),
-            format!("Keys: {why}; Multi-Q is in its place."),
-            format!("Vox: {why}; Multi-Q is in its place."),
+            format!("Keys: {why}; Channel EQ is in its place."),
+            format!("Vox: {why}; Channel EQ is in its place."),
             SHARED.to_string(),
         ]
     );
@@ -810,4 +817,50 @@ fn starter_result_json() {
             "lines": ["Reverb: x; Multi-Q is in its place."]
         })
     );
+}
+
+/// Plugin-suite Task 9: Channel EQ, the default EQ, stands in for an
+/// unusable effect on every system: in the strip's EQ slot when the strip
+/// has one, else as an insert, never twice.
+#[test]
+fn channel_eq_stands_in_for_an_unusable_effect() {
+    if !in_temp_home("channel_eq_stands_in_for_an_unusable_effect") {
+        return;
+    }
+    let _g = serial();
+    for multiq in [None, Some(multi_q())] {
+        debug_set_multiq(multiq);
+        // New strips get Channel EQ: it stands in from the EQ slot.
+        set_new_channel_eq(true);
+        let s = new_song();
+        let row = start(
+            &s,
+            &with_track(synthwave(), 3, "effects", json!([NONE, NONE])),
+        )
+        .unwrap();
+        let why = "No installed plug-in is clap:vizdaw.test.none.";
+        assert_eq!(
+            row.lines,
+            vec![
+                format!("Lead: {why}; its Channel EQ is in its place."),
+                format!("Lead: {why}; left out."),
+            ]
+        );
+        let d = doc(&s);
+        let lead = strip_of_track(&d, "Lead (Co-Producer)");
+        assert!(insert_ids(&d, lead).is_empty());
+        // No EQ on new strips: one Channel EQ insert.
+        set_new_channel_eq(false);
+        let s = new_song();
+        let row = start(&s, &with_track(synthwave(), 3, "effects", json!([NONE]))).unwrap();
+        assert_eq!(
+            row.lines,
+            vec![format!("Lead: {why}; Channel EQ is in its place.")]
+        );
+        let d = doc(&s);
+        let lead = strip_of_track(&d, "Lead (Co-Producer)");
+        assert_eq!(insert_ids(&d, lead), vec![CHANNEL_EQ]);
+        set_new_channel_eq(true);
+    }
+    debug_set_multiq(Some(multi_q()));
 }

@@ -16,7 +16,9 @@ use gpui::{
     rgb,
 };
 use vizdaw_app::plugin_browser::PluginBrowserModel;
-use vizdaw_app::plugin_prefs::{InstallOutcome, NO_BUNDLED_EQ, PluginPrefs, eq_of};
+use vizdaw_app::plugin_prefs::{
+    CHANNEL_EQ_NAME, InstallOutcome, NO_BUNDLED_EQ, PluginPrefs, eq_of, is_multiq,
+};
 use vizdaw_app::plugins::{format_folder, format_label, platform_formats};
 use vizdaw_app::session::CoreCalls;
 use vizdaw_ffi::bundled::DefaultEqRow;
@@ -43,6 +45,8 @@ fn format_switch(format: PluginFormatTag) -> (&'static str, &'static str) {
         PluginFormatTag::Au => ("settings-use-au", "Use AU plug-ins"),
         PluginFormatTag::Clap => ("settings-use-clap", "Use CLAP plug-ins"),
         PluginFormatTag::Vst3 => ("settings-use-vst3", "Use VST3 plug-ins"),
+        // Built-ins are always on; no switch lists them.
+        PluginFormatTag::Builtin => ("settings-use-builtin", "Use built-in effects"),
     }
 }
 
@@ -71,21 +75,31 @@ fn pick_eq(choice: Option<DefaultEqRow>) -> Pick {
     })
 }
 
-/// The picker's face: what is chosen.
+/// A built-in item's title: "Channel EQ (built in)".
+fn built_in(name: &str) -> String {
+    format!("{name} (built in)")
+}
+
+/// The picker's face: what is chosen (plugin-suite Task 9: no choice is
+/// Channel EQ; Multi-Q shows as built in).
 fn eq_face(p: &PluginPrefs, read: bool) -> String {
-    match (p.default_eq(), p.bundled_eq_name()) {
-        (Some(c), _) if p.default_eq_available() || !read => {
-            format!("{} ({})", c.name, format_label(c.format))
+    match p.default_eq() {
+        Some(c) if p.default_eq_available() || !read => {
+            if c.format == PluginFormatTag::Clap && c.id == vizdaw_app::plugin_prefs::MULTIQ_CLAP_ID
+            {
+                built_in(&c.name)
+            } else {
+                format!("{} ({})", c.name, format_label(c.format))
+            }
         }
-        (Some(c), _) => format!("{} (not available)", c.name),
-        (None, Some(name)) => format!("{name} (built in)"),
-        (None, None) => "Multi-Q".to_owned(),
+        Some(c) => format!("{} (not available)", c.name),
+        None => built_in(CHANNEL_EQ_NAME),
     }
 }
 
-/// The picker's menu: the built-in EQ, the installed effects in their
-/// formats' folders and their makers' in those (as the plug-in browser has
-/// them), and the chosen one when it is missing.
+/// The picker's menu: Channel EQ, Multi-Q where usable, the installed
+/// effects in their formats' folders and their makers' in those (as the
+/// plug-in browser has them), and the chosen one when it is missing.
 fn eq_items(p: &PluginPrefs, read: bool) -> Vec<CascadeEntry> {
     let chosen = p.default_eq();
     let item = |title: String, checked: bool, choice: Option<DefaultEqRow>| CascadeEntry::Item {
@@ -95,11 +109,18 @@ fn eq_items(p: &PluginPrefs, read: bool) -> Vec<CascadeEntry> {
         icon: None,
         pick: pick_eq(choice),
     };
-    let mut items = vec![];
-    if let Some(name) = p.bundled_eq_name() {
-        items.push(item(format!("{name} (built in)"), chosen.is_none(), None));
+    let mut items = vec![item(built_in(CHANNEL_EQ_NAME), chosen.is_none(), None)];
+    let (multiq, installed): (Vec<CatalogRowFfi>, Vec<CatalogRowFfi>) = p
+        .eq_choices()
+        .iter()
+        .cloned()
+        .partition(|r| is_multiq(&r.plugin));
+    for r in multiq.into_iter().take(1) {
+        let c = eq_of(&r.plugin);
+        let checked = chosen.is_some_and(|d| d.format == c.format && d.id == c.id);
+        items.push(item(built_in(&c.name), checked, Some(c)));
     }
-    for (format, makers) in PluginBrowserModel::by_format(p.eq_choices(), "") {
+    for (format, makers) in PluginBrowserModel::by_format(&installed, "") {
         let effect = |r: CatalogRowFfi| {
             let c = eq_of(&r.plugin);
             let checked = chosen.is_some_and(|d| d.format == c.format && d.id == c.id);
@@ -278,7 +299,8 @@ impl SettingsWindow {
                 eq_items(p, self.eqs_read),
                 eq_face(p, self.eqs_read),
                 p.new_channel_eq(),
-                p.bundled_eq_name().is_some() || !p.eq_choices().is_empty(),
+                // Plugin-suite Task 9: Channel EQ is always there.
+                true,
                 p.bundled_eq_name().map(str::to_owned),
                 p.can_install(),
                 p.note().map(str::to_owned),
@@ -359,7 +381,7 @@ impl SettingsWindow {
                     scope,
                 ));
         }
-        if bundled.is_none() {
+        if MULTIQ_INSTALL_OFFERED && bundled.is_none() {
             body = body.child(
                 div()
                     .text_color(rgb(t.state_warning))

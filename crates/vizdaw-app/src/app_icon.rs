@@ -57,6 +57,8 @@ pub enum AppIcon {
     Arrow,
     Pencil,
     Eraser,
+    /// The arrangement's Split tool (`Split` is the view's split).
+    SplitTool,
     /// The Strip Chart's Modify mode.
     Modify,
     LeftPane,
@@ -161,6 +163,7 @@ impl AppIcon {
         AppIcon::Arrow,
         AppIcon::Pencil,
         AppIcon::Eraser,
+        AppIcon::SplitTool,
         AppIcon::Modify,
         AppIcon::LeftPane,
         AppIcon::BottomPane,
@@ -288,6 +291,7 @@ impl AppIcon {
             AppIcon::Arrow => ("tool.arrow", Standard, icon_file!(Standard, "pointer")),
             AppIcon::Pencil => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
             AppIcon::Eraser => ("tool.eraser", Standard, icon_file!(Standard, "eraser")),
+            AppIcon::SplitTool => ("tool.split", Standard, icon_file!(Standard, "razor")),
             AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "modify")),
             AppIcon::LeftPane => (
                 "view.left-pane",
@@ -579,6 +583,7 @@ impl AppIcon {
             Tool::Arrow => AppIcon::Arrow,
             Tool::Pencil => AppIcon::Pencil,
             Tool::Eraser => AppIcon::Eraser,
+            Tool::Split => AppIcon::SplitTool,
         }
     }
 

@@ -749,3 +749,86 @@ fn a_touch_with_a_value_keeps_its_path_over_a_mode_change() {
         Some("Set Automation Mode")
     );
 }
+
+/// A running built-in `test-gain` on the demo's synth, playing (so its
+/// processor runs and reports what it holds): (session, slot).
+fn running_builtin() -> (Arc<Session>, u64) {
+    let s = Session::new_demo().unwrap();
+    let synth = s.mixer().unwrap().strips[0].id;
+    s.add_insert(
+        synth,
+        None,
+        PluginRefRow {
+            format: PluginFormatTag::Builtin,
+            id: "test-gain".into(),
+            name: "Test Gain".into(),
+            vendor: "VizDAW".into(),
+            version: "1".into(),
+        },
+    )
+    .unwrap();
+    let id = s.plugin_slots().unwrap()[0].id;
+    let song = s
+        .snapshot()
+        .unwrap()
+        .sequences
+        .iter()
+        .find(|r| r.name == "Song")
+        .unwrap()
+        .id;
+    s.play(song).unwrap();
+    idle_until(&s, |s| {
+        s.plugin_slots().unwrap()[0].status == SlotStatus::Live
+            && !s.params(id).unwrap().is_empty()
+            && s.transport().unwrap().playing
+    });
+    (s, id)
+}
+
+/// Built-in rows carry their taper, unit, choice names and value text
+/// (plugin-suite Task 5; spec §10).
+#[test]
+fn param_rows_carry_taper_unit_choices_and_text() {
+    use vizdaw_ffi::snapshot::{ParamTaperTag, ParamUnitTag};
+    let _g = serial();
+    let (s, id) = running_builtin();
+    let freq = param(&s, id, 2);
+    assert_eq!(freq.taper, ParamTaperTag::Log);
+    assert_eq!(freq.unit, ParamUnitTag::Hz);
+    assert_eq!(freq.text, "1.00 kHz");
+    assert!(freq.choices.is_empty());
+    let mode = param(&s, id, 3);
+    assert_eq!(mode.choices, ["A", "B", "C"]);
+    assert!(mode.stepped, "a choice parameter is stepped");
+    assert_eq!(mode.text, "A");
+    let gain = param(&s, id, 1);
+    assert_eq!(
+        (gain.taper, gain.unit),
+        (ParamTaperTag::Linear, ParamUnitTag::Db)
+    );
+    assert_eq!(gain.text, "0.0 dB");
+    let gr = param(&s, id, 5);
+    assert!(gr.read_only);
+}
+
+/// A typed value is plain and reaches the plug-in as typed; a gesture's
+/// 0–1 on a log parameter lands on the geometric mean at mid-travel.
+#[test]
+fn typed_value_on_a_log_param_reaches_the_plugin_plain() {
+    use vizdaw_ffi::AutomationTargetRow as Target;
+    use vizdaw_ffi::automation::GesturePhaseRow as Phase;
+    let _g = serial();
+    let (s, id) = running_builtin();
+    s.set_param(id, 2, 141.42).unwrap();
+    idle_until(&s, |s| (param(s, id, 2).value - 141.42).abs() < 1e-9);
+    assert_eq!(param(&s, id, 2).text, "141 Hz");
+    // Stopped: the static path, one undo step.
+    s.stop().unwrap();
+    let t = Target::PluginParam { slot: id, param: 2 };
+    s.gesture(t, Phase::Touch { value: Some(0.5) }).unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    s.gesture(t, Phase::Value { value: 0.5 }).unwrap();
+    s.gesture(t, Phase::Release).unwrap();
+    let mean = (20.0f64 * 20_000.0).sqrt();
+    idle_until(&s, |s| (param(s, id, 2).value - mean).abs() < 1e-6);
+}

@@ -257,11 +257,29 @@ pub fn trim_command(
     start_room: u64,
     snap: &dyn Fn(u64) -> u64,
 ) -> Option<EditCommand> {
-    if !(dx.is_finite() && frames_per_point.is_finite() && frames_per_point > 0. && r.frames > 0) {
+    if !(dx.is_finite() && frames_per_point.is_finite() && frames_per_point > 0.) {
         return None;
     }
     let raw = (f64::from(dx) * frames_per_point).round();
     let delta = raw.clamp(-1e15, 1e15) as i64;
+    trim_frames(r, h, delta, media_frames, start_room, snap)
+}
+
+/// [`trim_command`] for a move of `delta` media frames (the arrangement's
+/// edge trim converts its ticks to frames first, slice midi-regions Task
+/// 10): the same bounds, snap and command. Callers hold `delta` within
+/// ±1e15 frames.
+pub fn trim_frames(
+    r: &EventRow,
+    h: AudioHandle,
+    delta: i64,
+    media_frames: u64,
+    start_room: u64,
+    snap: &dyn Fn(u64) -> u64,
+) -> Option<EditCommand> {
+    if r.frames == 0 {
+        return None;
+    }
     let len = frames(r.frames);
     let offset = frames(r.source_offset);
     let trim = |front_frames, back_frames| {

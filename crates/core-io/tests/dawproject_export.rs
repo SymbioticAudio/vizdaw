@@ -7,9 +7,9 @@ use common::xmllint::schema_check;
 use core_engine::fixtures::{BAR, Builder, Q};
 use core_io::IoError;
 use core_io::dawproject::export::{
-    CANCEL_EVERY, ClipRule, DpExport, EARLY_MARKERS, ExportEnv, ExportOptions, RegionGain,
-    SEQUENCE_COMMENTS, UNPLAYED_STRIPS, check, debug_cancel_after, debug_items_after_cancel,
-    export, file_name,
+    BUILTIN_LEFT_OUT, CANCEL_EVERY, ClipRule, DpExport, EARLY_MARKERS, ExportEnv, ExportOptions,
+    RegionGain, SEQUENCE_COMMENTS, UNPLAYED_STRIPS, check, debug_cancel_after,
+    debug_items_after_cancel, export, file_name,
 };
 use core_io::dawproject::plugins::{NoPlist, PlistCodec, state_entry};
 use core_io::dawproject::record::{ObjectRef, Record, SNAPSHOT_FORMAT, Snapshot, projection};
@@ -1561,4 +1561,43 @@ fn vst3_inserts_export_as_vst3_plugins() {
         d.state.as_ref().map(|f| f.path.as_str()),
         Some("plugins/001.vstpreset")
     );
+}
+
+/// Plugin-suite Task 5: a built-in effect has no DAWproject device: its
+/// slot is left out of the channel, one report line per slot (named by
+/// its channel, the strip "Synth", as the file names it), and the file
+/// still validates with the other inserts in place.
+#[test]
+fn builtin_slots_are_left_out_of_dawproject_with_a_line() {
+    let mut b = Builder::new();
+    let (dest, _) = b.plugin_dest("Synth", synth_ref()).unwrap();
+    let (seq, _keys) = b.sequence("Song", "Keys", Some(dest)).unwrap();
+    let strip = b.strip_of(StripKind::Instrument(dest)).unwrap();
+    let comp = PluginRef {
+        format: PluginFormat::Builtin,
+        id: "compressor".into(),
+        name: "Compressor".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    b.insert(strip, comp).unwrap();
+    b.insert(strip, delay_ref()).unwrap();
+    let x = run(&b.finish(), seq);
+    validates(&x);
+    let it = item(&x.report, ItemKind::LeftOut, BUILTIN_LEFT_OUT);
+    assert_eq!(BUILTIN_LEFT_OUT, "VizDAW built-in effects");
+    assert_eq!(it.count, 1);
+    assert_eq!(
+        it.details,
+        vec!["Built-in effect on track 'Synth': Compressor (not in DAWproject)".to_string()]
+    );
+    let p = read_back(&x);
+    let devices: Vec<&str> = tracks(&p)
+        .into_iter()
+        .filter_map(|t| t.channel.as_deref())
+        .flat_map(|c| c.devices.iter())
+        .map(|d| d.device_name.as_str())
+        .collect();
+    assert!(!devices.contains(&"Compressor"), "{devices:?}");
+    assert!(devices.contains(&"Delay"), "{devices:?}");
 }

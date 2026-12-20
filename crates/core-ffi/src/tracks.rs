@@ -7,13 +7,13 @@ use crate::events::{EventKindRow, bad, kind_row};
 use crate::snapshot::LaneRow;
 use core_model::command::lane::LaneCmd;
 use core_model::command::routing::RoutingCmd;
-use core_model::command::{AudioCmd, Command, EventCmd, Report};
+use core_model::command::{AudioCmd, Command, EventCmd, RegionCmd, Report};
 use core_model::document::{DestKind, Document};
-use core_model::event::EventBody;
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, LaneId, OutputPathId, PluginInstanceId, SeqId};
 use core_model::lane::{InputChannels, Lane, LaneInput, MonitorMode};
 use core_model::mixer::{BUILTIN_SYNTH_REF, PluginRef, PluginSlot};
+use core_model::placement::{self, TrackKind};
 use core_model::selection::ViewFilter;
 
 /// What a track is for, as the track header's icon shows it.
@@ -27,7 +27,7 @@ pub enum TrackKindRow {
     Midi,
 }
 
-/// The kind of lane `lane` of `seq`; the first rule that matches wins:
+/// The kind of lane `lane` of `seq` ([`core_model::placement::track_kind`]):
 /// an audio input is Audio; a built-in synth or plugin instrument
 /// destination is Instrument; an external destination is Midi; an output
 /// path or audio regions in the active take are Audio; otherwise Midi.
@@ -36,36 +36,17 @@ pub(crate) fn track_kind(
     seq: SeqId,
     lane: LaneId,
 ) -> Result<TrackKindRow, VizError> {
-    let l = doc.lane(seq, lane)?;
-    if matches!(l.input, Some(LaneInput::Audio { .. })) {
-        return Ok(TrackKindRow::Audio);
-    }
-    if let Some(d) = l.midi_dest.and_then(|d| doc.instruments().get(&d)) {
-        match &d.kind {
-            DestKind::PluginInstrument { .. } => return Ok(TrackKindRow::Instrument),
-            k if k.is_builtin_synth() => return Ok(TrackKindRow::Instrument),
-            k if k.is_external() => return Ok(TrackKindRow::Midi),
-            _ => {}
-        }
-    }
-    let regions = l.active().is_some_and(|t| {
-        t.events
-            .values()
-            .any(|e| matches!(e.body, EventBody::AudioRegion { .. }))
-    });
-    if l.audio_out.is_some() || regions {
-        return Ok(TrackKindRow::Audio);
-    }
-    Ok(TrackKindRow::Midi)
+    Ok(match placement::track_kind(doc, seq, lane)? {
+        TrackKind::Audio => TrackKindRow::Audio,
+        TrackKind::Instrument => TrackKindRow::Instrument,
+        TrackKind::Midi => TrackKindRow::Midi,
+    })
 }
 
-/// Slice s88 Task 14a (owner bug B-002): the refusal of MIDI events on an
-/// audio track.
-pub const MIDI_ON_AUDIO: &str = "A MIDI region goes only on a MIDI or instrument track.";
-
-/// Slice s88 Task 14a (owner bug B-002): the refusal of an audio region on
-/// a MIDI or instrument track.
-pub const AUDIO_ON_MIDI: &str = "An audio region goes only on an audio track.";
+/// Slice s88 Task 14a (owner bug B-002): the refusals of MIDI events on an
+/// audio track and of an audio region on a MIDI or instrument track; they
+/// live in core-model (MIDI regions ruling R5).
+pub use core_model::placement::{AUDIO_ON_MIDI, MIDI_ON_AUDIO};
 
 /// The sentence refusing events of `kinds` on a track of kind `track`;
 /// `None` when every one may go there (slice s88 Task 14a). A `blank`
@@ -121,6 +102,27 @@ pub(crate) fn check_placement(doc: &Document, cmd: &Command) -> Result<(), VizEr
         Command::Audio(AudioCmd::Insert { seq, lane, .. }) => {
             (*seq, *lane, vec![EventKindRow::AudioRegion])
         }
+        Command::Region(
+            RegionCmd::Move {
+                regions,
+                to_lane: Some((seq, lane)),
+                ..
+            }
+            | RegionCmd::Copy {
+                regions,
+                to_lane: Some((seq, lane)),
+                ..
+            },
+        ) => (
+            *seq,
+            *lane,
+            regions
+                .iter()
+                .filter_map(|e| doc.event(*e).ok())
+                .filter(|(_, at)| (at.seq, at.lane) != (*seq, *lane))
+                .map(|(e, _)| kind_row(&e.body))
+                .collect(),
+        ),
         _ => return Ok(()),
     };
     check_kinds(doc, seq, lane, kinds)
@@ -147,13 +149,7 @@ pub(crate) fn check_kinds(
 /// counts its row shows). A track with no routing that holds notes is
 /// not blank: audio would make it an audio track under its own notes.
 pub(crate) fn lane_is_blank(l: &Lane) -> bool {
-    l.input.is_none()
-        && l.midi_dest.is_none()
-        && l.audio_out.is_none()
-        && l.active().is_none_or(|t| {
-            let (midi, regions, _) = crate::snapshot::take_counts(t);
-            midi == 0 && regions == 0
-        })
+    placement::lane_is_blank(l)
 }
 
 /// [`lane_is_blank`] from a track's row, as the snapshot gives it.

@@ -1,7 +1,8 @@
 //! Co-Producer's recipes (plan 8e Ruling 6): written-down steps Claude
 //! follows with the Co-Producer commands, served from one table both as
 //! the `recipes` tool and as MCP prompts. No recipe writes notes, and no
-//! recipe names a plug-in, maker or product.
+//! recipe names a third-party plug-in, maker or product; they may name
+//! VizDAW's own effects (`builtin:<id>`).
 
 use crate::rpc::{self, RpcError};
 use serde_json::{Map, Value, json};
@@ -20,9 +21,10 @@ pub struct Recipe {
 const BEGIN: &str = "Start a request with begin_request.";
 const END: &str =
     "End the request with end_request, and tell the composer what was added and what changed.";
-const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
+const NO_FITTING: &str = "If list_plugins has no fitting third-party effect, use VizDAW's built-in one (builtin:\u{2026}) and say so.";
 
-/// Ruling 6's six recipes, in its order, then the stems import's
+/// Ruling 6's six recipes, in its order, with plugin-suite Task 13's
+/// `master_limiter` after `parallel_compression`, then the stems import's
 /// `stems_synths`, then plan 8f's `coaching`.
 pub const RECIPES: &[Recipe] = &[
     Recipe {
@@ -36,7 +38,7 @@ pub const RECIPES: &[Recipe] = &[
             "Choose a typical tempo and meter, and markers for the sections (Intro, Verse, Chorus, Bridge, Outro).",
             "Call starter_project once.",
             "Never write notes or beats.",
-            "Read its lines aloud: they say which roles fell back to the Built-in Synth or Multi-Q.",
+            "Read its lines aloud: they say which roles fell back to the Built-in Synth or Channel EQ.",
             "To choose the Built-in Synth's one sound, use destination.set_sound through change.",
             END,
         ],
@@ -50,7 +52,7 @@ pub const RECIPES: &[Recipe] = &[
             "Make a bus \"Drums\" with mixer_new_bus.",
             "Plan routing each drum strip to it in one change: the composer sees the list and says yes.",
             "Gain-stage from the fader levels show_mixer reports: aim the loudest drum near \u{2212}6 dB on its fader, and ask the composer to play the song and say what the meters show.",
-            "Put an EQ (multi-q) and a compressor from list_plugins on the bus; on its own bus this applies without asking.",
+            "Put an EQ (builtin:channel-eq) and a compressor (builtin:compressor, or one from list_plugins) on the bus; on its own bus this applies without asking.",
             "Offer parallel compression next (parallel_compression).",
             NO_FITTING,
             END,
@@ -61,7 +63,7 @@ pub const RECIPES: &[Recipe] = &[
         title: "A shared reverb bus",
         steps: &[
             BEGIN,
-            "Make a bus \"Reverb\", put a reverb from list_plugins on it, set its mix parameter fully wet with plugin_params and mixer.set_param, and plan one send from each chosen track at about \u{2212}12 dB, post-fader, in one change.",
+            "Make a bus \"Reverb\", put a reverb on it (builtin:reverb, or one from list_plugins), set it fully wet with mixer.set_param (builtin:reverb's Mix is param 2: set it to 100; for another reverb, find its mix parameter with plugin_params), and plan one send from each chosen track at about \u{2212}12 dB, post-fader, in one change.",
             NO_FITTING,
             END,
         ],
@@ -71,9 +73,18 @@ pub const RECIPES: &[Recipe] = &[
         title: "Parallel compression",
         steps: &[
             BEGIN,
-            "Make a bus \"Crush\", put a compressor on it set hard (fast attack, high ratio), and plan a send from the source track or bus at 0 dB, post-fader.",
+            "Make a bus \"Crush\", put a compressor on it set hard: builtin:compressor, load its preset \"Drum Smash\" (mixer.load_preset), then set its Mix, param 10, to 100 (mixer.set_param); or one from list_plugins with a fast attack and a high ratio. Then plan a send from the source track or bus at 0 dB, post-fader.",
             "Bring the bus's fader up from \u{2212}\u{221E} until it thickens the sound; start near \u{2212}10 dB.",
             NO_FITTING,
+            END,
+        ],
+    },
+    Recipe {
+        name: "master_limiter",
+        title: "Keep the master from clipping",
+        steps: &[
+            BEGIN,
+            "Put builtin:limiter on the master with mixer.add_insert and load its preset \"Master \u{2212}1 dBTP\" with mixer.load_preset in one change: the master is the composer's, so they say yes.",
             END,
         ],
     },
@@ -82,7 +93,7 @@ pub const RECIPES: &[Recipe] = &[
         title: "Delay into reverb",
         steps: &[
             BEGIN,
-            "Make or reuse the \"Reverb\" bus, make a bus \"Delay\" with a delay plug-in fully wet, route \"Delay\" to \"Reverb\" with mixer.set_output (both are Co-Producer's, so no question), and plan sends to \"Delay\" from the chosen tracks.",
+            "Make or reuse the \"Reverb\" bus, make a bus \"Delay\" with a delay on it set fully wet (builtin:delay, whose Mix is param 5: set it to 100 with mixer.set_param; or one from list_plugins, with its mix parameter from plugin_params), route \"Delay\" to \"Reverb\" with mixer.set_output (both are Co-Producer's, so no question), and plan sends to \"Delay\" from the chosen tracks.",
             NO_FITTING,
             END,
         ],
@@ -257,7 +268,7 @@ mod tests {
 
     #[test]
     fn every_recipe_begins_and_ends_a_request() {
-        assert_eq!(RECIPES.len(), 8);
+        assert_eq!(RECIPES.len(), 9);
         for r in RECIPES {
             // Coaching reads the time records and starts no request.
             if r.name == "coaching" {

@@ -362,7 +362,7 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
     assert!(!p.needs_yes, "{p:?}");
     assert_eq!(
         p.items[0].change,
-        "4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
+        "1 region → 2 regions, 4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
     );
     // Onto the composer's track: asks.
     assert!(preview(&s, import(&fx, fx.composers_midi, 0)).needs_yes);
@@ -602,4 +602,36 @@ fn midi_writes_refuse_hostile_input() {
             row.id
         );
     }
+}
+
+/// Task 16: Co-Producer's import lands as MIDI regions, the file's notes
+/// each in the region that covers them.
+#[test]
+fn co_producer_import_midi_makes_regions() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let before = events(&s, fx.seq, fx.own_midi, EventKindRow::MidiRegion).len();
+    run(&s, import(&fx, fx.own_midi, 40 * Q));
+    let all = s.lane_events(fx.seq, fx.own_midi).unwrap().events;
+    let regions: Vec<&EventRow> = all
+        .iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion && e.tick >= (40 * Q) as i64)
+        .collect();
+    assert_eq!(
+        events(&s, fx.seq, fx.own_midi, EventKindRow::MidiRegion).len(),
+        before + regions.len()
+    );
+    assert_eq!(regions.len(), 1, "the file's two notes are one group");
+    let r = regions[0];
+    let covered: Vec<i64> = notes(&s, fx.seq, fx.own_midi)
+        .iter()
+        .filter(|n| n.tick >= (40 * Q) as i64)
+        .map(|n| n.tick)
+        .collect();
+    assert_eq!(covered.len(), 2);
+    assert!(
+        covered
+            .iter()
+            .all(|t| r.tick <= *t && *t < r.tick + r.duration)
+    );
 }

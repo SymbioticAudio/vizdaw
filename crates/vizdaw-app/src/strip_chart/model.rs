@@ -130,11 +130,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The one target `events` automate, when they are all automation points
 /// of it (Ruling 10); `None` for an empty track, notes or more than one
-/// target (`M/StripChartModel.swift:254-262`).
+/// target (`M/StripChartModel.swift:254-262`). MIDI region rows are boxes
+/// around events, not events, and are ignored.
 pub fn only_target(events: &[EventRow]) -> Option<AutomationTargetRow> {
-    let first = events.first()?.automation.as_ref()?.target;
-    events
+    let mut shown = events
         .iter()
+        .filter(|e| e.kind != EventKindRow::MidiRegion)
+        .peekable();
+    let first = shown.peek()?.automation.as_ref()?.target;
+    shown
         .all(|e| {
             e.kind == EventKindRow::Automation
                 && e.automation.as_ref().map(|a| a.target) == Some(first)

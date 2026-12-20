@@ -34,7 +34,8 @@ use core_engine::input_fx::{CENTER, Expr, LiveMsg, up7, up32};
 use core_engine::midi1::Midi1Msg;
 use core_engine::mpe::MpeDecoder;
 use core_model::command::{
-    Command, DrumCmd, EventCmd, LaneCmd, Report as CmdReport, RoutingCmd, SequenceCmd, SettingsCmd,
+    Command, DrumCmd, EventCmd, LaneCmd, RegionCmd, Report as CmdReport, RoutingCmd, SequenceCmd,
+    SettingsCmd,
 };
 use core_model::document::{DestKind, Document, MAX_INFO_BYTES};
 use core_model::error::ModelError;
@@ -43,6 +44,7 @@ use core_model::history::History;
 use core_model::ids::{AnyId, DestId, DrumRowId, LaneId, SeqId};
 use core_model::lane::valid_name;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
+use core_model::midi_region::{ownable, wrap_groups};
 use core_model::mixer::BUILTIN_SYNTH_REF;
 use core_model::mpe::{DEFAULT_BEND_RANGE, MAX_MEMBERS, MpeConfig, MpeZone};
 use core_model::rules::MAX_TICKS;
@@ -455,7 +457,38 @@ pub fn apply(
                 notes = notes.saturating_add(1);
             }
         }
-        run(h, Command::Event(EventCmd::Insert { seq, lane, events }))?;
+        // The ownable events go in as regions, one per silence group
+        // (R13); the others are inserted as they are. One transaction, so
+        // one undo step.
+        let name = h.doc().lane(seq, lane)?.name.clone();
+        let (own, rest): (Vec<EventSpec>, Vec<EventSpec>) =
+            events.into_iter().partition(|e| ownable(&e.body));
+        if !rest.is_empty() {
+            run(
+                h,
+                Command::Event(EventCmd::Insert {
+                    seq,
+                    lane,
+                    events: rest,
+                }),
+            )?;
+        }
+        for (region, events) in wrap_groups(&name, &own) {
+            let EventBody::MidiRegion { length, name, .. } = region.body else {
+                continue;
+            };
+            run(
+                h,
+                Command::Region(RegionCmd::Insert {
+                    seq,
+                    lane,
+                    tick: region.tick,
+                    length,
+                    name,
+                    events,
+                }),
+            )?;
+        }
         if new && t.drum {
             let r = run(
                 h,

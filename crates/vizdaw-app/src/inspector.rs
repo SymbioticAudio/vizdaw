@@ -144,18 +144,80 @@ impl DocumentModel {
         let rate = file_rate
             .or_else(|| self.project_info().map(|i| i.format.sample_rate))
             .unwrap_or(0);
-        rows(
+        let mut out = rows(
             self.focus_lanes().first().copied(),
             region,
             name.as_deref(),
             dests,
             strips,
             f64::from(rate),
-        )
+        );
+        // A single selected MIDI region shows its name field (slice
+        // midi-regions Task 12); it has no gain or fades.
+        if region.is_none()
+            && let Some(block) = self.selected_midi_region()
+        {
+            out.push(InspectorRow {
+                label: "Region".into(),
+                value: block.name.unwrap_or_else(|| "Region".to_owned()),
+                kind: InspectorRowKind::RegionName,
+            });
+        }
+        out
+    }
+
+    /// The block of MIDI region `region` on the shown sequence's tracks.
+    fn midi_region_block(&self, region: u64) -> Option<vizdaw_ffi::blocks::BlockRow> {
+        self.lanes().iter().find_map(|l| {
+            self.blocks(l.id)
+                .iter()
+                .find(|b| {
+                    b.kind == vizdaw_ffi::blocks::BlockKind::MidiRegion && b.region == Some(region)
+                })
+                .cloned()
+        })
+    }
+
+    /// The MIDI region the inspector shows: the only selected event, when
+    /// it is a MIDI region.
+    fn selected_midi_region(&self) -> Option<vizdaw_ffi::blocks::BlockRow> {
+        let [id] = self.selection().events.as_slice() else {
+            return None;
+        };
+        self.midi_region_block(*id)
+    }
+
+    /// The region the inspector's name field edits, with the placeholder
+    /// shown for an unnamed one: the edited audio region (its file's
+    /// name), or the single selected MIDI region ("Region").
+    pub fn inspected_region(&self) -> Option<(u64, String)> {
+        if let Some(r) = self.edited_region() {
+            return Some((
+                r.row.id,
+                r.media.map_or_else(|| "Region".to_owned(), |m| m.name),
+            ));
+        }
+        self.selected_midi_region()
+            .and_then(|b| b.region)
+            .map(|r| (r, "Region".to_owned()))
+    }
+
+    /// Region `event`'s own name ("" without one).
+    fn own_region_name(&self, event: u64) -> String {
+        match self.edited_region() {
+            Some(r) if r.row.id == event => r.row.region_name.unwrap_or_default(),
+            _ => self
+                .midi_region_block(event)
+                .and_then(|b| b.name)
+                .unwrap_or_default(),
+        }
     }
 
     /// Names region `event` (empty clears the name): one undo step.
     pub fn rename_region(&mut self, event: u64, name: &str) -> bool {
+        if self.midi_region_block(event).is_some() {
+            return self.rename_region_block(event, name);
+        }
         self.edit(EditCommand::Audio {
             edit: AudioEdit::SetName {
                 event,
@@ -173,10 +235,7 @@ impl DocumentModel {
         {
             return d.text.clone();
         }
-        match self.edited_region() {
-            Some(r) if r.row.id == event => r.row.region_name.unwrap_or_default(),
-            _ => String::new(),
-        }
+        self.own_region_name(event)
     }
 
     pub fn edit_region_name(&mut self, event: u64, text: &str) {
@@ -188,11 +247,7 @@ impl DocumentModel {
         }
         // Another region's draft is committed first: it never carries over.
         self.commit_region_name();
-        let name = self
-            .edited_region()
-            .filter(|r| r.row.id == event)
-            .and_then(|r| r.row.region_name)
-            .unwrap_or_default();
+        let name = self.own_region_name(event);
         self.region_name_draft = Some(RegionNameDraft {
             event,
             text: text.to_owned(),

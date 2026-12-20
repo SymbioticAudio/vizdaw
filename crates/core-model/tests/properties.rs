@@ -517,7 +517,24 @@ fn naive(
                 if (lt < lo && !is_ref) || lt >= hi {
                     continue;
                 }
-                naive_event(d, lane, e, lt, offset, lo, hi, tr, out);
+                // A MIDI region on the take is a window: an event it owns
+                // plays only with its raw tick inside, and a note is cut at
+                // its end. Generated regions never loop. An owner not on
+                // the take leaves the event loose.
+                let owner = e
+                    .region
+                    .and_then(|id| take.events.values().find(|x| x.id == id));
+                let mut cut = hi;
+                if let Some(r) = owner {
+                    if let EventBody::MidiRegion { length, .. } = r.body {
+                        let end = r.tick.0 + length.0;
+                        if r.mute || e.tick < r.tick || e.tick.0 >= end {
+                            continue;
+                        }
+                        cut = hi.min(end + k * period.unwrap_or(0) + lane.play_shift.0);
+                    }
+                }
+                naive_event(d, lane, e, lt, offset, lo, cut, tr, out);
             }
         }
     }

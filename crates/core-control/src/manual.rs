@@ -20,9 +20,22 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../docs/manual/automation.md"),
     ),
     (
+        "built-in-effects.md",
+        include_str!("../../../docs/manual/built-in-effects.md"),
+    ),
+    (
+        "channel-eq.md",
+        include_str!("../../../docs/manual/channel-eq.md"),
+    ),
+    (
         "co-producer.md",
         include_str!("../../../docs/manual/co-producer.md"),
     ),
+    (
+        "compressor.md",
+        include_str!("../../../docs/manual/compressor.md"),
+    ),
+    ("delay.md", include_str!("../../../docs/manual/delay.md")),
     (
         "drum-grid.md",
         include_str!("../../../docs/manual/drum-grid.md"),
@@ -31,6 +44,7 @@ pub const SOURCES: &[(&str, &str)] = &[
         "editors.md",
         include_str!("../../../docs/manual/editors.md"),
     ),
+    ("gate.md", include_str!("../../../docs/manual/gate.md")),
     (
         "getting-started.md",
         include_str!("../../../docs/manual/getting-started.md"),
@@ -48,6 +62,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     (
         "instruments-and-plug-ins.md",
         include_str!("../../../docs/manual/instruments-and-plug-ins.md"),
+    ),
+    (
+        "limiter.md",
+        include_str!("../../../docs/manual/limiter.md"),
     ),
     (
         "list-editor.md",
@@ -84,8 +102,17 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("mixer.md", include_str!("../../../docs/manual/mixer.md")),
     ("modify.md", include_str!("../../../docs/manual/modify.md")),
     (
+        "modulation.md",
+        include_str!("../../../docs/manual/modulation.md"),
+    ),
+    (
         "recording.md",
         include_str!("../../../docs/manual/recording.md"),
+    ),
+    ("reverb.md", include_str!("../../../docs/manual/reverb.md")),
+    (
+        "saturator.md",
+        include_str!("../../../docs/manual/saturator.md"),
     ),
     (
         "sequences.md",
@@ -116,6 +143,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     (
         "troubleshooting.md",
         include_str!("../../../docs/manual/troubleshooting.md"),
+    ),
+    (
+        "utility.md",
+        include_str!("../../../docs/manual/utility.md"),
     ),
 ];
 

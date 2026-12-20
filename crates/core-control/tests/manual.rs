@@ -25,15 +25,12 @@ fn sources_match_the_manual_folder() {
 
 #[test]
 fn front_matter_reads_lists_and_status() {
-    let text = manual_text("midi-regions.md");
+    let text = manual_text("midi-effects-print.md");
     let (fm, body) = front_matter(&text).expect("front matter");
-    assert_eq!(fm.title, "MIDI Regions and the Split Tool");
+    assert_eq!(fm.title, "Print MIDI Effects");
     assert_eq!(fm.status, Status::Upcoming);
-    assert_eq!(
-        fm.planned_commands,
-        ["region.join", "region.mute", "region.loop", "region.create"]
-    );
-    assert!(body.trim_start().starts_with("# MIDI Regions"));
+    assert_eq!(fm.planned_commands, ["track.print_midi_fx"]);
+    assert!(body.trim_start().starts_with("# Print MIDI Effects"));
     let text = manual_text("themes.md");
     let (fm, _) = front_matter(&text).expect("front matter");
     assert_eq!(fm.commands, ["ui.theme"]);

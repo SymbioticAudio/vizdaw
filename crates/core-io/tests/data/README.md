@@ -381,7 +381,7 @@ byte, and the hand-written fixtures the typed model is tested against.
   cases):
   - `notes_land_where_the_clips_play`: a clip at beat 4, `playStart` 1,
     `playStop` 3, notes at 0.5, 1, 2.5 and 3 (keys 60 to 63, a beat each);
-  - `looped_clip_becomes_a_looped_use`: "Loop A" (loop 0–2, 6 beats), "Loop
+  - `looped_clip_becomes_a_looped_region`: "Loop A" (loop 0–2, 6 beats), "Loop
     B" (loop 0–2, 5 beats, at 8) and "Loop C" (`playStart` 1, loop 0–2, 4
     beats, at 16; keys 62 at 0 and 64 at 1);
   - `alias_clips_share_one_sequence`: a clip whose `Notes id="riff"` a

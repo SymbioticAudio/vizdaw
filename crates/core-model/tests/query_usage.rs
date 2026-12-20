@@ -28,6 +28,30 @@ fn insert(d: &Document, seq: u64, lane: u64, specs: Vec<EventSpec>) -> Document 
 
 /// dest0 = MIDI endpoint group 1 channel 9, dest1 = plugin; media0 = 1 s at
 /// 48 kHz; seq0 (lane0, dest0) and seq1 (lane1, no dest).
+/// `d` without MIDI regions or owners, as an unmigrated song.
+fn loose(d: &Document) -> Document {
+    let mut repr = DocumentRepr::from(d.clone());
+    for s in &mut repr.sequences {
+        for lane in s.lanes.iter_mut() {
+            for take in lane.takes.iter_mut() {
+                let keys: Vec<_> = take.events.keys().copied().collect();
+                for k in keys {
+                    let region = take
+                        .events
+                        .get(&k)
+                        .is_some_and(|e| matches!(e.body, EventBody::MidiRegion { .. }));
+                    if region {
+                        take.events.remove(&k);
+                    } else if let Some(e) = take.events.get_mut(&k) {
+                        e.region = None;
+                    }
+                }
+            }
+        }
+    }
+    Document::from_parts(repr).unwrap()
+}
+
 fn base() -> Document {
     let d = Document::from_parts(DocumentRepr {
         settings: Settings::default(),
@@ -132,7 +156,11 @@ fn point_event_on_the_song_end_plays() {
     use core_model::query::flatten;
     use core_model::selection::ViewFilter;
     let cc = EventSpec::new(Tick(PPQ * 4), EventBody::Cc { index: 7, value: 1 });
-    let d = insert(&base(), 0, 0, vec![cc]);
+    // A loose point, as in an unmigrated song: a drawn one gets a
+    // whole-bar MIDI region, whose end is the song's end instead.
+    let drawn = insert(&base(), 0, 0, vec![cc]);
+    assert_eq!(seq_length(&drawn, SeqId(0)).unwrap(), Tick(PPQ * 8));
+    let d = loose(&drawn);
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(PPQ * 4));
     let played = |d: &Document| -> Vec<Tick> {
         flatten(d, SeqId(0), None, &ViewFilter::default())
@@ -260,14 +288,15 @@ fn routing_resolution_with_and_without_overrides() {
             group_channel: Some((4, 5))
         }
     );
+    // Event 4 is the MIDI region the first four were drawn into.
     assert_eq!(
-        r(4),
+        r(5),
         Routing {
             dest: None,
             group_channel: None
         }
     );
-    assert_eq!(unresolved_events(&d), vec![EventId(4)]);
+    assert_eq!(unresolved_events(&d), vec![EventId(5)]);
 }
 
 #[test]

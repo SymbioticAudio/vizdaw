@@ -567,7 +567,7 @@ rule()
 texts("the DAWproject schemas", [("LICENSE", need(os.path.join(root, "crates/core-io/tests/data/dawproject/LICENSE")))])
 
 rule()
-lines.append("Interface icons (crates/vizdaw-app/assets/icons: symbiotic-design 0.2.4, icons/standard and icons/angular)")
+lines.append("Interface icons (crates/vizdaw-app/assets/icons: symbiotic-design 0.2.4, icons/standard and icons/angular; razor.svg from 0.2.5)")
 lines.append("Licence: MIT")
 lines.append("The branded glyph artwork of that repository is not included.")
 rule()
@@ -578,6 +578,19 @@ lines.append("Interface controls (crates/vizdaw-gpui/src/controls: knob, fader, 
 lines.append("Licence: MIT")
 rule()
 texts("the interface controls", [("LICENSE", need(os.path.join(root, "crates/vizdaw-gpui/src/controls/LICENSE")))])
+
+rule()
+lines.append("Ported DSP code (crates/core-dsp: from the reference Rust DAW and its sister DSP library)")
+lines.append("Licence: MIT")
+lines.append("Source and changes: scripts/licence-texts/dsp-port-a/SOURCE, dsp-port-b/SOURCE")
+rule()
+for port in ("dsp-port-a", "dsp-port-b"):
+    pins = read_pins(os.path.join(VENDORED, port))
+    if not pins.get("commit"):
+        die(f"scripts/licence-texts/{port}/SOURCE lacks commit")
+    lines.append(f"{port}: commit {pins['commit']}")
+lines.append("")
+texts("the ported DSP code", [(f"{p}/LICENSE", need(os.path.join(VENDORED, p, "LICENSE"))) for p in ("dsp-port-a", "dsp-port-b")])
 
 aaf = need(os.path.join(root, "crates/core-io/src/aaf/metadict.rs"))
 header = []

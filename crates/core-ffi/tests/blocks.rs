@@ -1,7 +1,10 @@
 //! Arrangement blocks (spec §3.1, §6): each rule, reference isolation.
+//! The rule groups loose events only (MIDI regions are their own blocks,
+//! `midi_regions.rs`), so these songs drop their regions, as unmigrated
+//! songs have none.
 
 use core_engine::fixtures::{Builder, Q};
-use core_model::document::Document;
+use core_model::document::{Document, DocumentRepr};
 use core_model::event::{EventBody, EventSpec};
 use core_model::ids::{EventId, LaneId, SeqId};
 use core_model::time::Tick;
@@ -9,6 +12,30 @@ use std::time::Instant;
 use vizdaw_ffi::{BlockKind, BlockRow, BlockRule, Session};
 
 const BAR: i64 = 4 * Q;
+
+/// `d` without MIDI regions or owners, as an unmigrated song.
+fn loose(d: Document) -> Document {
+    let mut repr = DocumentRepr::from(d);
+    for s in &mut repr.sequences {
+        for lane in s.lanes.iter_mut() {
+            for take in lane.takes.iter_mut() {
+                let keys: Vec<_> = take.events.keys().copied().collect();
+                for k in keys {
+                    let region = take
+                        .events
+                        .get(&k)
+                        .is_some_and(|e| matches!(e.body, EventBody::MidiRegion { .. }));
+                    if region {
+                        take.events.remove(&k);
+                    } else if let Some(e) = take.events.get_mut(&k) {
+                        e.region = None;
+                    }
+                }
+            }
+        }
+    }
+    Document::from_parts(repr).unwrap()
+}
 
 /// Lane "L" of sequence "S" with `notes` `(tick, duration)`, plus a
 /// sequence "Sub" (one bar) referenced at each tick of `refs`.
@@ -23,7 +50,7 @@ fn lane(notes: &[(i64, i64)], refs: &[i64]) -> (Document, SeqId, LaneId, Vec<Eve
     for t in refs {
         ids.push(b.reference(seq, lane, *t, sub, 1, 0).unwrap());
     }
-    (b.finish(), seq, lane, ids)
+    (loose(b.finish()), seq, lane, ids)
 }
 
 fn run(doc: Document, seq: SeqId, lane: LaneId, rule: BlockRule) -> Vec<BlockRow> {
@@ -121,7 +148,7 @@ fn a_block_of_muted_events_is_muted() {
     let mut c = EventSpec::new(Tick(Q), EventBody::note(62, 0x8000, Tick(Q)));
     c.mute = true;
     b.events(seq, l, vec![a, c]).unwrap();
-    let blocks = run(b.finish(), seq, l, BlockRule::WholeLane);
+    let blocks = run(loose(b.finish()), seq, l, BlockRule::WholeLane);
     assert!(blocks[0].muted);
 }
 
@@ -134,7 +161,7 @@ fn silence_gap_blocks_of_100_000_notes() {
         .map(|i| EventSpec::new(Tick(i * Q / 8), EventBody::note(60, 0x8000, Tick(Q / 8))))
         .collect();
     b.events(seq, l, specs).unwrap();
-    let s = Session::from_document(b.finish()).unwrap();
+    let s = Session::from_document(loose(b.finish())).unwrap();
     let start = Instant::now();
     let blocks = s
         .blocks(seq.0, l.0, BlockRule::SilenceGap { ticks: Q })

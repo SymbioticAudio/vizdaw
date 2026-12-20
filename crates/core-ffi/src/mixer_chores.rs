@@ -59,7 +59,7 @@ fn is_multiq(format: PluginFormat, id: &str) -> bool {
     match format {
         PluginFormat::Clap => id == MULTIQ_CLAP_ID,
         PluginFormat::Au => id == MULTIQ_AU_ID,
-        PluginFormat::Vst3 => false,
+        PluginFormat::Vst3 | PluginFormat::Builtin => false,
     }
 }
 
@@ -79,6 +79,9 @@ pub fn resolve_plugin(text: &str, want: PluginKind) -> Result<PluginRef, VizErro
             PluginKind::Effect => "Built-in Synth is an instrument, not an effect.".into(),
             PluginKind::Instrument => "Built-in Synth is built in, not a plug-in.".into(),
         });
+    }
+    if let Some(id) = text.strip_prefix("builtin:") {
+        return resolve_builtin(text, id, want);
     }
     let named = if text == MULTI_Q {
         None
@@ -111,6 +114,21 @@ pub fn resolve_plugin(text: &str, want: PluginKind) -> Result<PluginRef, VizErro
             })
         }
     }
+}
+
+/// A built-in effect `builtin:<id>` (plugin-suite Task 7): never
+/// scanned, never off, effects only.
+fn resolve_builtin(text: &str, id: &str, want: PluginKind) -> Result<PluginRef, VizError> {
+    let Some(r) = core_host::builtin::builtin_ref(id) else {
+        return refuse(format!("No built-in effect is {}.", shown_name(text)));
+    };
+    if want == PluginKind::Instrument {
+        return refuse(format!(
+            "{} is an effect, not an instrument.",
+            shown_name(&r.name)
+        ));
+    }
+    Ok(r)
 }
 
 /// The catalog's preferred entry of `format`/`id` when usable as `want`.
@@ -164,6 +182,7 @@ pub fn plugin_ref_text(p: &PluginRef) -> String {
         PluginFormat::Clap => format!("clap:{}", p.id),
         PluginFormat::Au => format!("au:{}", p.id),
         PluginFormat::Vst3 => format!("vst3:{}", p.id),
+        PluginFormat::Builtin => format!("builtin:{}", p.id),
     }
 }
 
@@ -171,7 +190,7 @@ pub fn plugin_ref_text(p: &PluginRef) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoProducerPluginRow {
     /// The reference text to pass back: `multi-q`, `built-in-synth`,
-    /// `clap:<id>` or `au:<id>`.
+    /// `builtin:<id>`, `clap:<id>`, `au:<id>` or `vst3:<id>`.
     pub plugin: String,
     /// Its name, safe to show.
     pub name: String,
@@ -192,6 +211,11 @@ pub struct CoProducerPluginRow {
     /// Co-Producer may use it: [`resolve_plugin`] gives it. The others are
     /// listed so Co-Producer can say why they are not offered.
     pub usable: bool,
+    /// A built-in effect's category (plugin-suite Task 7): `eq`,
+    /// `dynamics`, `reverb`, `delay`, `modulation`, `distortion` or
+    /// `utility`; empty for every other plug-in.
+    #[uniffi(default)]
+    pub category: String,
 }
 
 /// The status word and blocklist flag of a catalog status (gap slice
@@ -234,6 +258,24 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
     let wants = |k: PluginKindTag| kind.is_none_or(|w| w == k);
     let mut rows = Vec::new();
     if wants(PluginKindTag::Effect) {
+        // Plugin-suite Task 7: VizDAW's built-in effects first.
+        for r in core_host::catalog::builtin_rows() {
+            let p = &r.plugin;
+            rows.push(CoProducerPluginRow {
+                plugin: plugin_ref_text(p),
+                name: shown_name(&p.name),
+                maker: String::new(),
+                format: "built_in".into(),
+                kind: PluginKindTag::Effect,
+                version: shown_name(&p.version),
+                status: "ok".into(),
+                blocklisted: false,
+                usable: true,
+                category: core_host::builtin::category_word(&p.id)
+                    .unwrap_or_default()
+                    .into(),
+            });
+        }
         if let Some(mq) = bundled::multiq() {
             rows.push(CoProducerPluginRow {
                 plugin: MULTI_Q.into(),
@@ -245,6 +287,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                 status: "ok".into(),
                 blocklisted: false,
                 usable: true,
+                category: String::new(),
             });
         }
     }
@@ -259,6 +302,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
             status: "ok".into(),
             blocklisted: false,
             usable: true,
+            category: String::new(),
         });
     }
     let mut found: Vec<CoProducerPluginRow> = crate::catalog::with(|c| {
@@ -279,12 +323,14 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                         PluginFormat::Au => "au".into(),
                         PluginFormat::Clap => "clap".into(),
                         PluginFormat::Vst3 => "vst3".into(),
+                        PluginFormat::Builtin => "built_in".into(),
                     },
                     kind: k,
                     version: shown_name(&e.plugin.version),
                     status: status.into(),
                     blocklisted,
                     usable: usable(c, e),
+                    category: String::new(),
                 })
             })
             .collect()
@@ -1204,6 +1250,27 @@ pub fn commands_for(
                 slot,
                 params: vec![pair],
             })]
+        }
+        "mixer.load_preset" => {
+            // Plugin-suite Task 6: every value of the preset, one step.
+            let (slot, _) = slot_of(doc, id, args)?;
+            let plugin = doc
+                .plugin_slot(slot)
+                .map(|s| s.plugin.clone())
+                .ok_or_else(|| bad(format!("This song has no slot {}.", slot.0)))?;
+            if plugin.format != PluginFormat::Builtin {
+                return Err(bad("Presets of that plug-in are not available here."));
+            }
+            let preset = need_text(id, args, "preset")?;
+            let params =
+                core_host::builtin::preset_values(&plugin.id, preset).ok_or_else(|| {
+                    bad(format!(
+                        "{} has no preset {}.",
+                        shown_name(&plugin.name),
+                        shown_name(preset)
+                    ))
+                })?;
+            vec![mix(MixerCmd::SetPluginParams { slot, params })]
         }
         "mixer.remove_bus" => {
             let s = strip_of(doc, need_strip(id, args)?)?;

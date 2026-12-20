@@ -469,7 +469,7 @@ impl DocumentModel {
         clicks: u32,
         m: Modifiers,
     ) {
-        let handle = if self.tool() == Tool::Arrow {
+        let handle = if self.tool().in_editor() == Tool::Arrow {
             handle_hit(at, &f.lines, &f.axis)
         } else {
             None

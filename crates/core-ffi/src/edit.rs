@@ -12,7 +12,8 @@ use crate::events::{
 };
 use crate::snapshot::KeySlotRow;
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, FadeEdge, LaneCmd, ReferenceCmd, SequenceCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, FadeEdge, LaneCmd, ReferenceCmd, RegionCmd,
+    SequenceCmd,
 };
 use core_model::ids::{DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, TakeId};
 use core_model::lane::QuantizeSpec;
@@ -132,6 +133,11 @@ pub enum EditCommand {
     Drum {
         /// The edit.
         edit: crate::drum::DrumEdit,
+    },
+    /// MIDI and audio region edits (slice midi-regions).
+    Region {
+        /// The edit.
+        edit: RegionEdit,
     },
 }
 
@@ -942,6 +948,93 @@ pub enum AudioEdit {
     },
 }
 
+/// Mirrors `core_model::command::RegionCmd`: region edits, each one undo
+/// step. Move and Copy carry a MIDI region's owned events, hidden ones
+/// included.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum RegionEdit {
+    /// Insert a MIDI region `[tick, tick + length)` into a track's active
+    /// take, owning `events` (each ownable, its tick inside the window);
+    /// no events makes an empty region.
+    Insert {
+        /// Sequence.
+        seq: u64,
+        /// Track.
+        lane: u64,
+        /// The region's start.
+        tick: i64,
+        /// The region's length (>= 1).
+        length: i64,
+        /// The region's name.
+        name: Option<String>,
+        /// The events it owns.
+        events: Vec<EventRow>,
+    },
+    /// Move regions in time, and optionally onto another track.
+    Move {
+        /// The regions (MIDI or audio).
+        regions: Vec<u64>,
+        /// Time offset.
+        delta: i64,
+        /// Destination track (`None`: each stays on its own).
+        to_lane: Option<LaneRef>,
+    },
+    /// Copy regions moved by `delta`, optionally onto another track.
+    Copy {
+        /// The regions (MIDI or audio).
+        regions: Vec<u64>,
+        /// Time offset of the copies.
+        delta: i64,
+        /// Destination track (`None`: each copy goes beside its source).
+        to_lane: Option<LaneRef>,
+    },
+    /// Set a MIDI region's start and length; its events stay where they
+    /// are.
+    Trim {
+        /// The MIDI region.
+        region: u64,
+        /// The new start.
+        start: i64,
+        /// The new length (>= 1).
+        length: i64,
+    },
+    /// Split each region with `at` strictly inside it in two.
+    Split {
+        /// The regions (MIDI or audio).
+        regions: Vec<u64>,
+        /// The split point.
+        at: i64,
+    },
+    /// Split a region into pieces of length `every` (at most 256 pieces).
+    SplitEvery {
+        /// The region (MIDI or audio).
+        region: u64,
+        /// The piece length (>= 1).
+        every: i64,
+    },
+    /// Rename a MIDI or audio region (`None` or blank clears the name).
+    SetName {
+        /// The region.
+        region: u64,
+        /// The new name.
+        name: Option<String>,
+    },
+    /// Set how MIDI regions repeat (an audio region refuses the edit).
+    SetLoop {
+        /// The MIDI regions.
+        regions: Vec<u64>,
+        /// How many times each plays: 1 once (Loop Off), 0 until the next
+        /// region.
+        loops: u32,
+    },
+    /// Join two or more MIDI regions on one track and take into the
+    /// earliest (MIDI regions Task 19).
+    Join {
+        /// The MIDI regions.
+        regions: Vec<u64>,
+    },
+}
+
 /// How long an [`AudioEdit::Crossfade`] is (mirrors
 /// `core_model::command::CrossfadeLength`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -996,6 +1089,7 @@ pub fn to_command(c: &EditCommand) -> Result<Command, VizError> {
         }
         EditCommand::Settings { edit } => Command::Settings(crate::modify::settings_cmd(edit)?),
         EditCommand::Drum { edit } => Command::Drum(crate::drum::drum_cmd(edit)),
+        EditCommand::Region { edit } => Command::Region(region_cmd(edit)?),
     })
 }
 
@@ -1498,4 +1592,73 @@ fn audio_cmd(e: &AudioEdit) -> AudioCmd {
             event: EventId(*event),
         },
     }
+}
+
+fn region_cmd(e: &RegionEdit) -> Result<RegionCmd, VizError> {
+    Ok(match e {
+        RegionEdit::Insert {
+            seq,
+            lane,
+            tick,
+            length,
+            name,
+            events,
+        } => RegionCmd::Insert {
+            seq: SeqId(*seq),
+            lane: LaneId(*lane),
+            tick: Tick(*tick),
+            length: Tick(*length),
+            name: name.clone(),
+            events: events.iter().map(spec).collect::<Result<_, _>>()?,
+        },
+        RegionEdit::Move {
+            regions,
+            delta,
+            to_lane,
+        } => RegionCmd::Move {
+            regions: ids(regions),
+            delta: Tick(*delta),
+            to_lane: to_lane.as_ref().map(lane_ref),
+        },
+        RegionEdit::Copy {
+            regions,
+            delta,
+            to_lane,
+        } => RegionCmd::Copy {
+            regions: ids(regions),
+            delta: Tick(*delta),
+            to_lane: to_lane.as_ref().map(lane_ref),
+        },
+        RegionEdit::Trim {
+            region,
+            start,
+            length,
+        } => RegionCmd::Trim {
+            region: EventId(*region),
+            start: Tick(*start),
+            length: Tick(*length),
+        },
+        RegionEdit::Split { regions, at } => RegionCmd::Split {
+            regions: ids(regions),
+            at: Tick(*at),
+        },
+        RegionEdit::SplitEvery { region, every } => RegionCmd::SplitEvery {
+            region: EventId(*region),
+            every: Tick(*every),
+        },
+        RegionEdit::SetName { region, name } => RegionCmd::SetName {
+            region: EventId(*region),
+            name: name.clone(),
+        },
+        RegionEdit::SetLoop {
+            regions,
+            loops: n_loops,
+        } => RegionCmd::SetLoop {
+            regions: ids(regions),
+            loop_count: loops(*n_loops),
+        },
+        RegionEdit::Join { regions } => RegionCmd::Join {
+            regions: ids(regions),
+        },
+    })
 }

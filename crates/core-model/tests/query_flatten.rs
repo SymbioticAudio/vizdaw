@@ -172,13 +172,14 @@ fn nested_events_use_inner_routing_and_carry_their_path() {
         (r[0].dest, r[0].group_channel),
         (Some(DestId(1)), Some((2, 5)))
     );
+    // The reference is event 2: event 1 is the note's MIDI region.
     assert_eq!(
         r[0].path,
         vec![
             PathStep {
                 seq: SeqId(0),
                 lane: LaneId(0),
-                event: EventId(1)
+                event: EventId(2)
             },
             PathStep {
                 seq: SeqId(1),

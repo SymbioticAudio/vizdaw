@@ -739,3 +739,39 @@ fn tempo_rows_show_ramp_jump_or_the_curve() {
     assert_eq!(tempo.len(), info.tempo.len());
     assert_eq!(tempo[1].shape, SegmentShapeRow::SCurve { bend: 300 });
 }
+
+/// A MIDI region is the box around its events: the list shows its notes
+/// (which name it as their owner) and never the region itself, under any
+/// filter (slice midi-regions Task 8).
+#[test]
+fn the_list_does_not_show_region_rows() {
+    let region = EventRow {
+        duration: 4 * Q,
+        region_name: Some("Verse".into()),
+        ..ev(10, 0, EventKindRow::MidiRegion)
+    };
+    let note = EventRow {
+        region: Some(10),
+        pitch: 60,
+        velocity: 0x8000,
+        duration: Q,
+        ..ev(11, Q, EventKindRow::Note)
+    };
+    let input = ListInput {
+        lanes: vec![lane(LANE_A, vec![region, note], 5)],
+        range: None,
+        info: None,
+    };
+    for filter in [
+        ListFilter::default(),
+        serde_json::from_str::<ListFilter>("{}").unwrap(),
+    ] {
+        let rows = build_rows(&input, &filter);
+        assert_eq!(ids(&rows), ["e11"]);
+    }
+    let ranged = ListInput {
+        range: Some(0..2 * Q),
+        ..input
+    };
+    assert_eq!(ids(&build_rows(&ranged, &ListFilter::default())), ["e11"]);
+}

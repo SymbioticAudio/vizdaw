@@ -203,6 +203,10 @@ fn no_refusal_text_names_a_third_party_product() {
         "core-surface/src",
         "core-io/src",
         "vizdaw-mcp/src",
+        // Built-in effect names, parameters and presets (plug-in suite
+        // spec §18).
+        "core-dsp/src",
+        "core-host/src/builtin",
     ] {
         rust_files(&root.join(d), &mut files);
     }

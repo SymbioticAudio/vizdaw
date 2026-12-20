@@ -413,9 +413,10 @@ fn short_first_bar(s: &Sequence, report: &mut Report) {
 
 /// Whether a MIDI file carries this kind of event.
 fn carried(b: &EventBody) -> bool {
+    // A MIDI region is a window, not content: what it plays is written.
     !matches!(
         b,
-        EventBody::AudioRegion { .. } | EventBody::Automation { .. }
+        EventBody::AudioRegion { .. } | EventBody::Automation { .. } | EventBody::MidiRegion { .. }
     )
 }
 

@@ -33,6 +33,10 @@ fn serial() -> MutexGuard<'static, ()> {
     force_offline();
     reset_host();
     set_free_bytes(None);
+    // Plugin-suite Task 9: new channels would get a live Channel EQ, whose
+    // state capture shows in the whole-document comparisons here; these
+    // tests are about the songs' own edits, as before (no EQ).
+    vizdaw_ffi::set_new_channel_eq(false);
     g
 }
 
@@ -414,7 +418,7 @@ fn previews_list_exactly_what_changes() {
 
     let p = preview(&s, &pkg, vec![delete(seq, vox)]);
     assert_eq!(p.items[0].thing, format!("Track 3, {old}"));
-    assert_eq!(p.items[0].change, "deleted, with 4 notes");
+    assert_eq!(p.items[0].change, "deleted, with 1 region and 4 notes");
     assert!(p.needs_yes);
 
     let p = preview(&s, &pkg, vec![planned("file.save", vec![])]);

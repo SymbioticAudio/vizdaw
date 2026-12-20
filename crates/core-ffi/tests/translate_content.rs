@@ -219,7 +219,9 @@ fn the_sheet_words_rows_and_takes_plainly() {
             "track.delete_take",
             take_args(&fx, fx.own_take, vec![])
         )),
-        "take \"Take 2\" deleted, with 4 notes"
+        // MIDI regions Task 19: the fixture's take holds a second,
+        // empty region, for a join.
+        "take \"Take 2\" deleted, with 2 regions and 4 notes"
     );
 }
 

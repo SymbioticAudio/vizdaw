@@ -4,14 +4,15 @@
 
 use std::collections::BTreeSet;
 
+use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ViewFilterRow};
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, ViewFilterRow};
 use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
-use super::{DocumentModel, empty_selection};
+use super::{DocumentModel, RegionWindow, empty_selection};
 use crate::alerts::error_message;
 use crate::arrangement::bar_at;
 use crate::editor::{
@@ -19,6 +20,9 @@ use crate::editor::{
     SlotStates, Tool,
 };
 use crate::view::StripFocus;
+
+/// What the core's refusals start with (`ModelError::Invalid`).
+const INVALID: &str = "invalid: ";
 
 impl DocumentModel {
     pub fn editor(&self) -> &EditorModel {
@@ -360,14 +364,115 @@ impl DocumentModel {
     /// sequence): the detail opens on it in the last-used editor (the
     /// Piano Roll at first), which stays the last-used one.
     pub fn open_block_detail(&mut self, lane: u64, block: &BlockRow) {
-        let Some(seq) = self.selected_seq else { return };
-        let target = EditorTarget::Block {
-            seq,
-            lane,
-            start: block.start,
-            end: block.end,
-        };
-        self.open_detail(target, None);
+        self.open_block_detail_with(lane, block, None);
+    }
+
+    /// [`DocumentModel::open_block_detail`] in `kind` (`None`: the
+    /// last-used editor; the block menu's "Open in …" names one).
+    pub fn open_block_detail_with(
+        &mut self,
+        lane: u64,
+        block: &BlockRow,
+        kind: Option<DetailEditorKind>,
+    ) {
+        if let Some(target) = self.block_target(lane, block) {
+            self.open_detail(target, kind);
+        }
+    }
+
+    /// What block `block` of track `lane` (of the shown sequence) opens
+    /// on: a MIDI region scopes to the region (its window read live), any
+    /// other block to its ticks. `None` with no sequence shown.
+    pub fn block_target(&self, lane: u64, block: &BlockRow) -> Option<EditorTarget> {
+        let seq = self.selected_seq?;
+        Some(match block.region {
+            Some(region) if block.kind == BlockKind::MidiRegion => {
+                EditorTarget::Region { seq, lane, region }
+            }
+            _ => EditorTarget::Block {
+                seq,
+                lane,
+                start: block.start,
+                end: block.end,
+            },
+        })
+    }
+
+    /// `t`'s ticks `[start, end)`: a region's current window, a block's
+    /// start and end, `None` for a track or a sequence. While a read of
+    /// a region's track fails (or the core is busy) its window is the one
+    /// last read; `None` when it is gone or none was ever read.
+    pub fn target_range(&self, t: &EditorTarget) -> Option<(i64, i64)> {
+        match *t {
+            EditorTarget::Block { start, end, .. } => Some((start, end)),
+            EditorTarget::Region { seq, lane, region } => {
+                match self.region_window(seq, lane, region) {
+                    RegionWindow::Found(w) => Some(w),
+                    RegionWindow::Unknown(w) => w,
+                    RegionWindow::Gone => None,
+                }
+            }
+            EditorTarget::Lane { .. } | EditorTarget::Sequence { .. } => None,
+        }
+    }
+
+    /// `t`'s range as the editors read it (at least one tick). A region
+    /// with no window known (gone, or never read) is an empty range, so
+    /// nothing in the track counts as in scope (⌘A selects nothing,
+    /// never the whole track).
+    pub(crate) fn target_ticks(&self, t: &EditorTarget) -> Option<TickRange> {
+        match self.target_range(t) {
+            Some((start, end)) => Some(TickRange {
+                start,
+                end: end.max(start.saturating_add(1)),
+            }),
+            None if matches!(t, EditorTarget::Region { .. }) => {
+                Some(TickRange { start: 0, end: 0 })
+            }
+            None => None,
+        }
+    }
+
+    /// `t`, or its track once a good read shows its region gone; a failed
+    /// or busy read keeps it.
+    pub(crate) fn live_target(&self, t: EditorTarget) -> EditorTarget {
+        match t {
+            EditorTarget::Region { seq, lane, region }
+                if self.region_window(seq, lane, region) == RegionWindow::Gone =>
+            {
+                EditorTarget::Lane { seq, lane }
+            }
+            _ => t,
+        }
+    }
+
+    /// Every slot whose region is gone (an undo, a delete) shows its
+    /// track instead. The caller follows with the slots' change.
+    pub(crate) fn drop_gone_regions(&mut self) {
+        let l = self.layout();
+        let stale = l
+            .detail
+            .iter()
+            .map(|d| d.target)
+            .chain(l.windows.iter().map(|w| w.detail.target))
+            .any(|t| self.live_target(t) != t);
+        if !stale {
+            return;
+        }
+        let pane = l.detail.as_ref().map(|d| self.live_target(d.target));
+        let windows: Vec<EditorTarget> = l
+            .windows
+            .iter()
+            .map(|w| self.live_target(w.detail.target))
+            .collect();
+        self.editor.update_layout(|l| {
+            if let (Some(d), Some(t)) = (l.detail.as_mut(), pane) {
+                d.target = t;
+            }
+            for (w, t) in l.windows.iter_mut().zip(windows) {
+                w.detail.target = t;
+            }
+        });
     }
 
     /// What the slots show changed from `before` (the pane's detail, or
@@ -402,7 +507,7 @@ impl DocumentModel {
     }
 
     /// `t`'s title: the sequence; with a track "<Seq> › <Track>"; a block
-    /// adds ", bar N" or ", bars A–B".
+    /// (or a region, at its current window) adds ", bar N" or ", bars A–B".
     pub fn target_title(&self, t: &EditorTarget) -> String {
         let seq = t.seq();
         let seq_name = self
@@ -420,7 +525,7 @@ impl DocumentModel {
                 .map_or_else(|| "Track".to_owned(), |l| l.name.clone())
         };
         let lane_name = name(&self.lane_rows(seq));
-        let EditorTarget::Block { start, end, .. } = *t else {
+        let Some((start, end)) = self.target_range(t) else {
             return format!("{seq_name} \u{203a} {lane_name}");
         };
         let meter = self
@@ -449,5 +554,223 @@ impl DocumentModel {
         if self.session.set_ui_layout(json.clone()).is_ok() {
             self.editor.ui_json = Some(json);
         }
+    }
+
+    // MARK: The Split tool (slice midi-regions Task 11)
+
+    /// A Split tool click on block `index` of track `lane` at `tick`
+    /// (snapped when Snap is on). With `option` the region is cut into
+    /// pieces of length (tick − its start); otherwise the clicked region
+    /// is cut at the tick, with every selected region when it is among
+    /// them. One undo step. A cut outside a region, or the core's
+    /// refusal, is the status line's, in plain words. Whether it applied.
+    pub fn split_click(&mut self, lane: u64, index: usize, tick: i64, option: bool) -> bool {
+        let Some(block) = self.blocks(lane).get(index).cloned() else {
+            return false;
+        };
+        let region = block
+            .region
+            .filter(|_| matches!(block.kind, BlockKind::MidiRegion | BlockKind::AudioRegion));
+        let at = self.split_tick(tick, &self.layout().snap);
+        let inside = |b: &BlockRow| b.start < at && at < b.end;
+        let edit = match region {
+            Some(region) if option && inside(&block) => RegionEdit::SplitEvery {
+                region,
+                every: at - block.start,
+            },
+            Some(region) if !option => {
+                let regions = if self.selection.events.contains(&region) {
+                    self.selected_region_blocks(region)
+                } else {
+                    vec![block]
+                };
+                if !regions.iter().any(inside) {
+                    return self.nothing_to_split();
+                }
+                RegionEdit::Split {
+                    regions: regions.iter().filter_map(|b| b.region).collect(),
+                    at,
+                }
+            }
+            _ => return self.nothing_to_split(),
+        };
+        self.region_edit(edit)
+    }
+
+    /// An empty MIDI region `[tick, tick + length)` on track `lane`, named
+    /// `name`: one undo step. The core's refusal is the status line's, in
+    /// plain words. Whether it applied.
+    pub(crate) fn insert_empty_region(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        tick: i64,
+        length: i64,
+        name: &str,
+    ) -> bool {
+        self.region_edit(RegionEdit::Insert {
+            seq,
+            lane,
+            tick,
+            length,
+            name: Some(name.to_owned()).filter(|n| !n.is_empty()),
+            events: vec![],
+        })
+    }
+
+    /// One region edit, one undo step. The core's refusals read
+    /// "invalid: …": the status shows the words. Whether it applied.
+    fn region_edit(&mut self, edit: RegionEdit) -> bool {
+        if self.edit(EditCommand::Region { edit }) {
+            return true;
+        }
+        if let Some(plain) = self
+            .status()
+            .and_then(|s| s.strip_prefix(INVALID))
+            .map(str::to_owned)
+        {
+            self.say(plain);
+        }
+        false
+    }
+
+    /// Edit > Split at Playhead (slice midi-regions Task 12): the selected
+    /// regions (MIDI and audio) that the playhead is strictly inside, or
+    /// with none selected every region under it on the shown tracks. The
+    /// playhead is the transport's tick when it stands on the shown
+    /// sequence (else bar 1). Nothing under it says "Nothing to split
+    /// here". One undo step. Whether it applied.
+    pub fn split_at_playhead(&mut self) -> bool {
+        let Some(seq) = self.selected_seq() else {
+            return self.nothing_to_split();
+        };
+        let _ = self.poll_transport();
+        let t = self.last_transport();
+        let at = if t.seq == Some(seq) { t.tick } else { 0 };
+        let regions: Vec<BlockRow> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| self.blocks(l.id).to_vec())
+            .filter(|b| matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion))
+            .collect();
+        let chosen = |b: &BlockRow| b.region.is_some_and(|r| self.selection.events.contains(&r));
+        let any_selected = regions.iter().any(chosen);
+        let hit: Vec<u64> = regions
+            .iter()
+            .filter(|b| !any_selected || chosen(b))
+            .filter(|b| b.start < at && at < b.end)
+            .filter_map(|b| b.region)
+            .collect();
+        if hit.is_empty() {
+            return self.nothing_to_split();
+        }
+        self.region_edit(RegionEdit::Split { regions: hit, at })
+    }
+
+    /// The selected regions (MIDI and audio) on the shown tracks, each
+    /// once, in track and block order.
+    pub fn selected_regions(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for l in self.lanes() {
+            for b in self.blocks(l.id).iter() {
+                if !matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion) {
+                    continue;
+                }
+                if let Some(r) = b.region.filter(|r| self.selection.events.contains(r))
+                    && !out.contains(&r)
+                {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
+    /// selected regions joined into one, one undo step. Fewer than two
+    /// says "Select two or more regions to join"; the core's refusals
+    /// (audio, more than one track, a loop) and the hidden notes it
+    /// brought back show in the status line. Whether it applied.
+    pub fn join_selected_regions(&mut self) -> bool {
+        let regions = self.selected_regions();
+        if regions.len() < 2 {
+            self.say(core_model::command::region::JOIN_NEEDS_TWO.to_owned());
+            return false;
+        }
+        self.region_edit(RegionEdit::Join { regions })
+    }
+
+    /// Region menu > Mute or Unmute for region block `block`: its region
+    /// event's mute flips, with every other selected region's when the
+    /// block is one of them (all take the block's new state). One undo
+    /// step. Whether it applied.
+    pub fn toggle_region_mute(&mut self, block: &BlockRow) -> bool {
+        let mut events = block.events.clone();
+        if let Some(region) = block.region.filter(|r| self.selection.events.contains(r)) {
+            events = self
+                .selected_region_blocks(region)
+                .iter()
+                .flat_map(|b| b.events.clone())
+                .collect();
+        }
+        self.edit(EditCommand::Event {
+            edit: EventEdit::SetMute {
+                events,
+                mute: !block.muted,
+            },
+        })
+    }
+
+    /// Region menu > Loop ▸ (MIDI regions Task 18): MIDI region `block`
+    /// plays `loops` times (1 once, 0 until the next region), with every
+    /// other selected MIDI region when the block is one of them. An audio
+    /// region is refused in words. One undo step. Whether it applied.
+    pub fn set_region_loop(&mut self, block: &BlockRow, loops: u32) -> bool {
+        let Some(region) = block.region.filter(|_| block.kind == BlockKind::MidiRegion) else {
+            self.say(core_model::command::region::LOOP_MIDI_ONLY.to_owned());
+            return false;
+        };
+        let mut regions = vec![region];
+        if self.selection.events.contains(&region) {
+            regions = self
+                .selected_region_blocks(region)
+                .iter()
+                .filter(|b| b.kind == BlockKind::MidiRegion)
+                .filter_map(|b| b.region)
+                .collect();
+        }
+        self.region_edit(RegionEdit::SetLoop { regions, loops })
+    }
+
+    /// Region menu > Rename… and the Inspector for a MIDI region: the
+    /// region's name (blank clears it) through `RegionEdit::SetName`. One
+    /// undo step. Whether it applied.
+    pub fn rename_region_block(&mut self, region: u64, name: &str) -> bool {
+        let name = name.trim();
+        self.region_edit(RegionEdit::SetName {
+            region,
+            name: (!name.is_empty()).then(|| name.to_owned()),
+        })
+    }
+
+    fn nothing_to_split(&mut self) -> bool {
+        self.say(NOTHING_TO_SPLIT.into());
+        false
+    }
+
+    /// The region blocks of the shown sequence whose region is selected,
+    /// `first`'s block first.
+    fn selected_region_blocks(&self, first: u64) -> Vec<BlockRow> {
+        let mut out: Vec<BlockRow> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| self.blocks(l.id).to_vec())
+            .filter(|b| {
+                matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
+                    && b.region.is_some_and(|r| self.selection.events.contains(&r))
+            })
+            .collect();
+        out.sort_by_key(|b| b.region != Some(first));
+        out
     }
 }

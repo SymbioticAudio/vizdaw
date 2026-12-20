@@ -936,7 +936,9 @@ fn hostile_tags_never_match_twice() {
         }
     }
     let took = start.elapsed();
-    assert!(took.as_secs() < 2, "{took:?}");
+    // A guard against quadratic work, in a debug build on a shared CI
+    // runner. Each clip is a region now, which costs time linearly.
+    assert!(took.as_secs_f64() < 5.0, "{took:?}");
 }
 
 #[test]

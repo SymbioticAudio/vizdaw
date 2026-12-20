@@ -59,6 +59,14 @@ Window ▸ Song Notes opens the file. For untitled songs, notes and copies are k
 **Count where my time goes** in Settings ▸ Co-Producer counts time spent composing, recording, editing and mixing, per song and across songs. It is off until you turn it on.
 The records stay on this computer, outside your songs. Your assistant sees totals only when you ask. **Delete All Time Records…** deletes them all. [[cmd:settings.co_producer_metrics]] and [[cmd:settings.delete_time_records]] do the same by command; Co-Producer cannot run them.
 
+## Built-in effects
+
+Co-Producer can use VizDAW's [built-in effects](built-in-effects.md) on any system, so its recipes work even when you have no third-party plug-ins. It names them `builtin:` and the effect's ID, such as `builtin:compressor` or `builtin:channel-eq`.
+- Its plug-in list shows the built-in effects first, each with a category: EQ, dynamics, reverb, delay, modulation, distortion or utility. When no installed plug-in fits a job, it uses a built-in one and says so.
+- Reading an effect's parameters gives their units, choices and, for built-in effects, preset names. It can read Gain Reduction to tell you how hard a compressor is working.
+- `mixer.load_preset` loads a built-in effect's preset by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
+- Recipes such as a drum bus, a shared reverb or a delay into a reverb name the built-in effects. "Keep the master from clipping" puts the Limiter on the master; the master is yours, so it asks first.
+
 ## Note writing commands
 
 These commands write MIDI with exact values. Co-Producer uses them, through a preview, for parts and edits you ask for.

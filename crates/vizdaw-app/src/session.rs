@@ -161,6 +161,12 @@ pub trait DocSession: Send + Sync {
     fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError>;
     /// The arrangement blocks of one track.
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError>;
+    /// Whether any track of `seq` holds loose events (ones no MIDI region
+    /// owns), so the block rule still groups something.
+    fn has_loose_events(&self, seq: u64) -> bool;
+    /// Each repeat's span after looped MIDI region `region` on track
+    /// `lane` of `seq` (MIDI regions Task 18).
+    fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError>;
     /// One track's events, in time order (the arrangement's note sketch).
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError>;
     /// Sequence `seq`'s markers, in order.
@@ -540,6 +546,9 @@ pub trait DocSession: Send + Sync {
     /// Slot `slot`'s parameters with their values (empty while it is not
     /// running).
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError>;
+    /// Slot `slot`'s factory presets and the one it holds now (a running
+    /// built-in; empty for any other).
+    fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError>;
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`
@@ -887,6 +896,12 @@ impl DocSession for Session {
     }
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         Session::blocks(self, seq, lane, rule)
+    }
+    fn has_loose_events(&self, seq: u64) -> bool {
+        Session::has_loose_events(self, seq)
+    }
+    fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError> {
+        Session::loop_ghosts(self, seq, lane, region)
     }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {
         Session::lane_events(self, seq, lane)
@@ -1339,6 +1354,9 @@ impl DocSession for Session {
     }
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError> {
         Session::params(self, slot)
+    }
+    fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError> {
+        Session::plugin_presets(self, slot)
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         Session::open_editor(self, slot, parent, scale)

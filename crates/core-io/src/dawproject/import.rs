@@ -1591,7 +1591,8 @@ impl<'a, 'p> Cx<'a, 'p> {
                 Err(e) => Err(e.to_string()),
                 Ok(raw) => match format {
                     // A `.vstpreset` is carried as is (host track H1).
-                    PluginFormat::Clap | PluginFormat::Vst3 => Ok(raw),
+                    // (Import never makes a built-in slot.)
+                    PluginFormat::Clap | PluginFormat::Vst3 | PluginFormat::Builtin => Ok(raw),
                     PluginFormat::Au => {
                         let bin = self.env.plist.to_binary(&raw);
                         drop(raw);

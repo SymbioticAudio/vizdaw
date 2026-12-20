@@ -39,31 +39,32 @@ use std::time::{Duration, Instant};
 use core_model::tempo::TempoMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign,
-    TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
+    ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task,
+    TextAlign, TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
-    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, DisplayRow,
-    Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace, LoopGrab, MachineEvent,
-    MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection, TEMPO_LANE_HEIGHT,
-    TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
-    grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
+    self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
+    DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
+    LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
+    TEMPO_LANE_HEIGHT, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
+    bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
     LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of, tempo_points,
 };
 use vizdaw_app::drop_import::dropped_files;
-use vizdaw_app::editor::{
-    BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
-};
+use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
+use vizdaw_app::region_commands::{
+    JOIN, JOIN_ID, LOOP, MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE, loop_entries,
+};
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -282,6 +283,9 @@ pub mod colors {
     pub const BODY_SHADE: f32 = 0.10;
     /// The mini notes' alpha.
     pub const SKETCH_ALPHA: f32 = 0.55;
+    /// A looped region's repeats: its fill, outline and mini notes at
+    /// this much of their alpha (MIDI regions Task 18).
+    pub const GHOST_ALPHA: f32 = 0.45;
     /// An audio region's waveform: `region_line` at this alpha (Swift
     /// `RegionPalette.waveform`).
     pub const WAVEFORM_ALPHA: f32 = 0.65;
@@ -325,6 +329,8 @@ pub struct Arrangement {
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The waveforms the last frame drew: a test seam.
     drawn: Rc<RefCell<Vec<DrawnWave>>>,
+    /// The blocks the last frame drew: a test seam, kept with `drawn`.
+    drawn_blocks: Rc<RefCell<Vec<DrawnBlock>>>,
     /// Whether frames keep `drawn` (tests only).
     keep_drawn: Rc<Cell<bool>>,
     rows_built: Cell<usize>,
@@ -335,6 +341,15 @@ pub struct Arrangement {
     block_drag: Option<BlockDragState>,
     /// The region handle drag in progress.
     handle_drag: Option<HandleDrag>,
+    /// The region edge trim in progress (slice midi-regions Task 10).
+    edge_drag: Option<EdgeDragState>,
+    /// The trim's live preview: the moved edge's display row and tick.
+    trim_line: Option<(usize, i64)>,
+    /// Where the Split tool would cut under the pointer: the region's
+    /// display row and the tick (slice midi-regions Task 11).
+    split_line: Option<(usize, i64)>,
+    /// The pointer's shape over the body.
+    cursor: ArrangeCursor,
     /// The serial of the last gesture this canvas opened: its final edit
     /// may still wait on Busy once the drag is over.
     own_gesture: Option<u64>,
@@ -387,6 +402,10 @@ struct BlockMenu {
     open: Vec<usize>,
     /// A reference's Re-point To targets: (sequence, name).
     targets: Vec<(u64, String)>,
+    /// The block's track is a drum track (Open in Drum Editor).
+    drum: bool,
+    /// Two or more regions were selected when it opened (Join).
+    joinable: bool,
 }
 
 /// A right click in the ruler: where it opened, the shown sequence then,
@@ -472,12 +491,17 @@ impl Arrangement {
             playhead: Rc::default(),
             brace: Rc::default(),
             drawn: Rc::default(),
+            drawn_blocks: Rc::default(),
             keep_drawn: Rc::default(),
             rows_built: Cell::new(0),
             _auto_scroll: None,
             machine: ToolMachine::new(),
             block_drag: None,
             handle_drag: None,
+            edge_drag: None,
+            trim_line: None,
+            split_line: None,
+            cursor: ArrangeCursor::Default,
             own_gesture: None,
             pointer: None,
             block_menu: None,
@@ -490,6 +514,21 @@ impl Arrangement {
             light_open: false,
             drew_light: Rc::default(),
         }
+    }
+
+    /// The pointer's shape over the body now.
+    pub fn cursor(&self) -> ArrangeCursor {
+        self.cursor
+    }
+
+    /// The trim's live preview: the moved edge's display row and tick.
+    pub fn trim_line(&self) -> Option<(usize, i64)> {
+        self.trim_line
+    }
+
+    /// The Split tool's cut under the pointer: display row and tick.
+    pub fn split_line(&self) -> Option<(usize, i64)> {
+        self.split_line
     }
 
     /// A handle drag's readout and where it shows (body points).
@@ -630,6 +669,13 @@ impl Arrangement {
         self.drawn.borrow().clone()
     }
 
+    /// The blocks the last frame drew, in canvas points: a test seam
+    /// ([`Self::keep_drawn_waves`] keeps them too).
+    #[doc(hidden)]
+    pub fn drawn_blocks(&self) -> Vec<DrawnBlock> {
+        self.drawn_blocks.borrow().clone()
+    }
+
     /// The rows of `count` tracks the body shows, partly or wholly, for a
     /// body at least `fallback` high (the window's height).
     pub(crate) fn visible_rows(&self, count: usize, fallback: f32) -> std::ops::Range<usize> {
@@ -758,12 +804,15 @@ impl Arrangement {
             range: self.preview().or(state.selection),
             // A brace being dragged is in the accent.
             brace: self.brace_preview().map(|r| (r, true)).or(state.brace),
+            // The Split tool's cut is drawn as a trim's edge is.
+            trim: self.trim_line.or(self.split_line),
         };
         let readout = self.readout();
         let layout = self.layout.clone();
         let playhead = self.playhead.clone();
         let brace = self.brace.clone();
         let drawn = self.drawn.clone();
+        let drawn_blocks = self.drawn_blocks.clone();
         let keep_drawn = self.keep_drawn.clone();
         let drew_light = self.drew_light.clone();
         let weak = cx.entity().downgrade();
@@ -798,6 +847,7 @@ impl Arrangement {
                 drew_light.set(prepared.light);
                 if keep_drawn.get() {
                     *drawn.borrow_mut() = prepared.drawn_waves();
+                    *drawn_blocks.borrow_mut() = prepared.drawn_blocks();
                 }
                 // The waveforms not held yet are asked for after the
                 // frame, off the UI thread (render reads none).
@@ -859,6 +909,12 @@ impl Arrangement {
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| this.block_menu_press(e, cx)),
             )
+            .on_mouse_move(
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    this.arrangement_hover(e.position, cx)
+                }),
+            )
+            .cursor(cursor_style(self.cursor))
             // GPUI's drop listener carries no position: the mouse is where
             // the files were let go.
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -1013,6 +1069,9 @@ pub struct ToolbarState {
     pub tool: Tool,
     pub snap: Snap,
     pub block_rule: BlockRuleSetting,
+    /// The block rule picker shows: the shown sequence holds loose events
+    /// ([`DocumentModel::shows_block_rule`]).
+    pub show_block_rule: bool,
     pub light_mode: LightMode,
     pub follow: bool,
     /// The Back button's title: "◀ " and the parent's name.
@@ -1025,6 +1084,7 @@ impl ToolbarState {
             tool: doc.tool(),
             snap: doc.layout().snap,
             block_rule: doc.layout().block_rule,
+            show_block_rule: doc.shows_block_rule(),
             light_mode: doc.layout().light_mode,
             follow: doc.layout().follow,
             back: doc.back_title(),
@@ -1052,7 +1112,43 @@ fn block_menu(
         })
     };
     let mut items = vec![];
-    if menu.block.kind == BlockKind::Events {
+    // Events blocks and region boxes (MIDI and audio) get the detail
+    // editors; only a reference gets the reference items.
+    if matches!(
+        menu.block.kind,
+        BlockKind::MidiRegion | BlockKind::AudioRegion
+    ) {
+        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Loop ▸
+        // (a MIDI region's), Split at Playhead, Join (with two or more
+        // regions selected), Make Reference, then Takes and Delete below.
+        items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
+        if menu.drum {
+            items.push(choose(OPEN_IN_DRUM_EDITOR));
+        }
+        items.extend([
+            choose(RENAME),
+            choose(if menu.block.muted { UNMUTE } else { MUTE }),
+        ]);
+        if menu.block.kind == BlockKind::MidiRegion {
+            // Off, 2 to 16, Until next region; the current one checked.
+            let entries = loop_entries()
+                .into_iter()
+                .map(|(title, loops)| {
+                    let view = view.clone();
+                    CascadeEntry::item(title, move |_, cx| {
+                        view.update(cx, |v, cx| v.block_menu_loop(loops, cx)).ok();
+                    })
+                    .checked(menu.block.loops == loops)
+                })
+                .collect();
+            items.push(CascadeEntry::submenu(LOOP, entries));
+        }
+        items.extend([
+            choose(SPLIT_AT_PLAYHEAD),
+            choose(JOIN).enabled(menu.joinable),
+            choose(MAKE_REFERENCE),
+        ]);
+    } else if menu.block.kind != BlockKind::Reference {
         items.extend([
             choose(OPEN_IN_PIANO_ROLL),
             choose(OPEN_IN_LIST),
@@ -1322,17 +1418,19 @@ pub(crate) fn bar_icon_text_button(
         .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
-/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 104
-/// points wide): one icon button per tool, the current one selected. The
-/// arrangement's tool bar and the piano roll's bar share the tool.
+/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden): one
+/// icon button per tool of `tools`, the current one selected. The
+/// arrangement's tool bar offers all four ([`Tool::ALL`]), the piano
+/// roll's bar the editors' three ([`Tool::EDITOR`]); they share the tool.
 pub(crate) fn tool_picker(
     id: &'static str,
+    tools: &[Tool],
     current: Tool,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> gpui::Div {
     let mut picker = div().flex().flex_row().flex_none().gap(px(1.));
-    for tool in Tool::ALL {
+    for &tool in tools {
         picker = picker.child(
             bar_icon_button(
                 (id, tool as usize),
@@ -1360,7 +1458,7 @@ pub(crate) fn toolbar(
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let picker = tool_picker("tool", state.tool, scope, cx);
+    let picker = tool_picker("tool", &Tool::ALL, state.tool, scope, cx);
     let back = state.back.as_deref().map(|title| {
         crate::sheet_host::with_help(
             bar_button("back", title, title, 100., false, None, scope),
@@ -1494,7 +1592,7 @@ pub(crate) fn toolbar(
         .child(picker)
         .child(toggle)
         .child(division)
-        .child(blocks)
+        .children(state.show_block_rule.then_some(blocks))
         .child(light)
         .child(follow)
         .child(div().flex_1())
@@ -1776,12 +1874,29 @@ pub struct DrawnWave {
     pub rows: Arc<OverviewRows>,
 }
 
+/// A block a frame drew: its rect in canvas points, its label, its mini
+/// notes, and whether it is a looped region's repeat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawnBlock {
+    pub rect: Rect,
+    pub label: Option<String>,
+    pub notes: Vec<Rect>,
+    /// A looped region's lighter repeat (MIDI regions Task 18).
+    pub ghost: bool,
+}
+
+/// A looped region's repeat spans `[start, end)` in ticks.
+pub type GhostSpans = Arc<[(i64, i64)]>;
+
 /// One track's row.
 pub struct RowState {
     /// Its place among the shown sequence's tracks.
     pub index: usize,
     pub name: String,
     pub blocks: Arc<[BlockRow]>,
+    /// The lighter repeats after each looped MIDI region's box: the
+    /// block's index and each repeat's span (MIDI regions Task 18).
+    pub ghosts: Vec<(usize, GhostSpans)>,
     pub events: Arc<[EventRow]>,
     /// Its audio regions near the view, with their names and waveforms
     /// as held.
@@ -1887,7 +2002,8 @@ impl ArrangementState {
             .zip(tints)
             .map(|((l, index), tint)| {
                 let blocks = doc.blocks(l.id);
-                let sketched = blocks.iter().any(|b| b.kind == BlockKind::Events);
+                // Mini notes and audio regions are read from the rows.
+                let sketched = blocks.iter().any(|b| b.kind != BlockKind::Reference);
                 let events = if sketched {
                     doc.shown_lane_events(l.id)
                 } else {
@@ -1915,10 +2031,18 @@ impl ArrangementState {
                         }
                     })
                     .collect();
+                let ghosts = blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.kind == BlockKind::MidiRegion && b.loops != 1)
+                    .map(|(at, b)| (at, doc.loop_ghosts(l.id, b)))
+                    .filter(|(_, g)| !g.is_empty())
+                    .collect();
                 RowState {
                     index,
                     name: l.name.clone(),
                     events,
+                    ghosts,
                     blocks,
                     regions,
                     tint,
@@ -2060,6 +2184,9 @@ struct Scene {
     range: Option<TickRange>,
     /// The loop brace in the ruler's band, and whether it is bright.
     brace: Option<(TickRange, bool)>,
+    /// A region trim's live preview: the moved edge's display row and
+    /// tick.
+    trim: Option<(usize, i64)>,
 }
 
 /// One frame, laid out in canvas points (y = 0 is the ruler's top).
@@ -2081,6 +2208,8 @@ struct Prepared {
     tempo: Option<TempoDraw>,
     /// Outlines only: no fills, sketches, labels or regions.
     light: bool,
+    /// A region trim's edge line, over the blocks.
+    trim: Option<Rect>,
 }
 
 /// The tempo lane laid out for painting, in canvas points: drawn as an
@@ -2298,6 +2427,8 @@ struct BlockDraw {
     regions: Vec<RegionDraw>,
     /// Its track's strip colour.
     tint: Option<Bar>,
+    /// A looped region's repeat: drawn lighter, its outline dashed.
+    ghost: bool,
 }
 
 impl Scene {
@@ -2352,13 +2483,22 @@ impl Scene {
             // The row's blocks, then its regions (Swift
             // `ArrangementView.accessibilityItems`).
             let mut regions = vec![];
-            for b in row.blocks.iter() {
+            for (at, b) in row.blocks.iter().enumerate() {
                 let mut rect = g.block_rect(b, i, axis);
                 rect.y += RULER_HEIGHT;
+                // A looped region's repeats draw lighter after it, under
+                // whatever follows; they are no blocks of their own.
+                let spans = row.ghosts.iter().find(|(x, _)| *x == at);
+                let mut drawn = None;
+                if let Some((_, spans)) = spans {
+                    let d = self.block(b, rect, row, state, light);
+                    blocks.extend(self.ghosts(&d, spans, (b, i), &body));
+                    drawn = Some(d);
+                }
                 if !rect.intersects(&body) {
                     continue;
                 }
-                let mut drawn = self.block(b, rect, row, state, light);
+                let mut drawn = drawn.unwrap_or_else(|| self.block(b, rect, row, state, light));
                 recorder.record(
                     "button",
                     &a11y_label_in(b, &row.name, &state.bars),
@@ -2366,7 +2506,7 @@ impl Scene {
                     true,
                     drawn.selected,
                 );
-                if b.kind == BlockKind::Events {
+                if holds_audio(b) {
                     for r in row.regions.iter().filter(|r| b.events.contains(&r.row.id)) {
                         if let Some(d) = self.region(r, row, &body, state) {
                             regions.push((r, d.rect, d.selected, d.offline));
@@ -2450,6 +2590,14 @@ impl Scene {
             let x = axis.x(r.start);
             (x, (axis.x(r.end) - x).max(2.), bright)
         });
+        // A trim in progress: a line where the moved edge lands, as tall
+        // as its row's boxes.
+        let trim = self.trim.map(|(row, tick)| Rect {
+            x: axis.x(tick),
+            y: RULER_HEIGHT + self.geometry.row_top(row) + Geometry::BLOCK_INSET,
+            width: 1.,
+            height: (self.geometry.lane_height - 2. * Geometry::BLOCK_INSET).max(1.),
+        });
         Prepared {
             time,
             separators,
@@ -2461,6 +2609,7 @@ impl Scene {
             band,
             tempo,
             light,
+            trim,
         }
     }
 
@@ -2625,7 +2774,7 @@ impl Scene {
             if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
-            for b in row.blocks.iter().filter(|b| b.kind == BlockKind::Events) {
+            for b in row.blocks.iter().filter(|b| holds_audio(b)) {
                 let mut rect = g.block_rect(b, i, &self.axis);
                 rect.y += RULER_HEIGHT;
                 if !rect.intersects(&body) {
@@ -2741,14 +2890,25 @@ impl Scene {
         let selected =
             !b.events.is_empty() && b.events.iter().all(|e| state.selected_events.contains(e));
         let wide = rect.width > 24.;
+        // A MIDI region's box names its region; an audio region's name is
+        // drawn with its region.
+        let label = match b.kind {
+            BlockKind::Reference => Some(format!("\u{21bb} {}", b.label.as_deref().unwrap_or(""))),
+            BlockKind::MidiRegion => b
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
+            BlockKind::Events | BlockKind::AudioRegion => None,
+        };
         BlockDraw {
             rect,
             reference,
             muted: b.muted,
             selected,
             light,
-            label: (reference && wide && !light)
-                .then(|| format!("\u{21bb} {}", b.label.as_deref().unwrap_or(""))),
+            label: label.filter(|_| wide && !light),
             sketch: if !reference && wide && !light {
                 sketch(b, &rect, &row.events, &self.axis)
             } else {
@@ -2756,8 +2916,66 @@ impl Scene {
             },
             regions: vec![],
             tint: row.tint,
+            ghost: false,
         }
     }
+
+    /// The lighter copies of block `b` (drawn as `drawn`) over each repeat
+    /// span in `spans` on display row `row`, in `body`: its fill and mini
+    /// notes moved along, each cut at its repeat's end.
+    fn ghosts(
+        &self,
+        drawn: &BlockDraw,
+        spans: &[(i64, i64)],
+        (b, row): (&BlockRow, usize),
+        body: &Rect,
+    ) -> Vec<BlockDraw> {
+        let g = &self.geometry;
+        spans
+            .iter()
+            .filter_map(|&(start, end)| {
+                let span = BlockRow {
+                    start,
+                    end,
+                    ..b.clone()
+                };
+                let mut rect = g.block_rect(&span, row, &self.axis);
+                rect.y += RULER_HEIGHT;
+                if !rect.intersects(body) {
+                    return None;
+                }
+                let dx = rect.x - drawn.rect.x;
+                let sketch = drawn
+                    .sketch
+                    .iter()
+                    .map(|n| Rect { x: n.x + dx, ..*n })
+                    .filter(|n| n.x < rect.x + rect.width)
+                    .map(|n| Rect {
+                        width: n.width.min(rect.x + rect.width - n.x),
+                        ..n
+                    })
+                    .collect();
+                Some(BlockDraw {
+                    rect,
+                    reference: false,
+                    muted: drawn.muted,
+                    selected: false,
+                    label: None,
+                    sketch,
+                    light: drawn.light,
+                    regions: vec![],
+                    tint: drawn.tint,
+                    ghost: true,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Block `b` draws the audio regions it holds: an audio region's box, or
+/// an events block of an older script.
+fn holds_audio(b: &BlockRow) -> bool {
+    matches!(b.kind, BlockKind::Events | BlockKind::AudioRegion)
 }
 
 pub(crate) fn with_alpha(c: u32, alpha: f32) -> Hsla {
@@ -2765,6 +2983,19 @@ pub(crate) fn with_alpha(c: u32, alpha: f32) -> Hsla {
 }
 
 impl Prepared {
+    /// The blocks this frame draws.
+    fn drawn_blocks(&self) -> Vec<DrawnBlock> {
+        self.blocks
+            .iter()
+            .map(|b| DrawnBlock {
+                rect: b.rect,
+                label: b.label.clone(),
+                notes: b.sketch.clone(),
+                ghost: b.ghost,
+            })
+            .collect()
+    }
+
     /// The waveforms this frame draws, takes first.
     fn drawn_waves(&self) -> Vec<DrawnWave> {
         let takes = self.takes.iter().flat_map(|t| {
@@ -2834,6 +3065,12 @@ impl Prepared {
             }
             for t in &self.takes {
                 paint_take(t, o, window);
+            }
+            if let Some(t) = &self.trim {
+                window.paint_quad(fill(
+                    rect(t.x, t.y, t.width, t.height),
+                    rgb(colors::selection()),
+                ));
             }
             if let Some(t) = &self.tempo {
                 paint_tempo(t, &self.time, o, window);
@@ -3008,7 +3245,10 @@ fn paint_block(
     cx: &mut App,
 ) {
     let r = b.rect;
-    let fill_colour = colors::block_fill(b.reference, b.muted, b.tint);
+    let mut fill_colour = colors::block_fill(b.reference, b.muted, b.tint);
+    if b.ghost {
+        fill_colour = fill_colour.opacity(colors::GHOST_ALPHA);
+    }
     let line = if b.reference {
         colors::reference()
     } else {
@@ -3019,6 +3259,11 @@ fn paint_block(
     } else {
         (line, 1.)
     };
+    let line = if b.ghost {
+        with_alpha(line, colors::GHOST_ALPHA)
+    } else {
+        rgb(line).into()
+    };
     window.paint_quad(quad(
         rect(r.x + 0.5, r.y + 0.5, r.width - 1., r.height - 1.),
         px(crate::appearance::corner(colors::RADIUS)),
@@ -3028,18 +3273,23 @@ fn paint_block(
             fill_colour
         },
         px(width),
-        rgb(line),
-        if b.muted {
+        line,
+        if b.muted || b.ghost {
             BorderStyle::Dashed
         } else {
             BorderStyle::Solid
         },
     ));
     let inside = rect(r.x, r.y, r.width, r.height);
+    let sketch_alpha = if b.ghost {
+        colors::SKETCH_ALPHA * colors::GHOST_ALPHA
+    } else {
+        colors::SKETCH_ALPHA
+    };
     for n in &b.sketch {
         window.paint_quad(fill(
             rect(n.x, n.y, n.width, n.height),
-            with_alpha(colors::label(), colors::SKETCH_ALPHA),
+            with_alpha(colors::label(), sketch_alpha),
         ));
     }
     if let Some(text) = &b.label {
@@ -3317,24 +3567,39 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
         let mut handle = self.arrangement.handle_drag.take();
+        let mut edge = self.arrangement.edge_drag.take();
         let mut grab = self.arrangement.lane_grab.take();
-        let idle = drag.is_none() && handle.is_none();
-        let opened = self.with_model(cx, |d| {
-            d.handle_drag_events(&mut handle, &events, |h| match h {
-                ArrangementHit::Handle(h) => Some(h),
-                _ => None,
-            });
-            d.block_drag_events(&mut drag, &events, &frame);
-            lane_drag_events(d, &mut grab, &events, &frame);
-            (idle && (drag.is_some() || handle.is_some()))
-                .then(|| d.gesture_serial())
-                .flatten()
+        let idle = drag.is_none() && handle.is_none() && edge.is_none();
+        // The pointer the trim's preview follows: the last move's.
+        let to = events.iter().rev().find_map(|e| match e {
+            MachineEvent::Move { to, .. } | MachineEvent::End { to, .. } => Some(*to),
+            _ => None,
         });
+        let (opened, line) = self
+            .with_model(cx, |d| {
+                d.handle_drag_events(&mut handle, &events, |h| match h {
+                    ArrangementHit::Handle(h) => Some(h),
+                    _ => None,
+                });
+                d.edge_drag_events(&mut edge, &events, &frame);
+                d.block_drag_events(&mut drag, &events, &frame);
+                lane_drag_events(d, &mut grab, &events, &frame);
+                let opened = (idle && (drag.is_some() || handle.is_some() || edge.is_some()))
+                    .then(|| d.gesture_serial())
+                    .flatten();
+                (opened, edge.as_ref().map(|e| trim_line(d, e, &frame, to)))
+            })
+            .unzip();
         let a = &mut self.arrangement;
         a.block_drag = drag;
         a.handle_drag = handle;
+        a.edge_drag = edge;
+        a.trim_line = line.flatten().flatten();
         a.lane_grab = grab;
         a.own_gesture = opened.flatten().or(a.own_gesture);
+        if let Some(e) = &a.edge_drag {
+            a.cursor = ArrangeCursor::Trim(e.edge);
+        }
         for e in events {
             if let MachineEvent::Click {
                 hit,
@@ -3366,7 +3631,9 @@ impl DocumentWindow {
             if tool == Tool::Pencil
                 && let Some(seq) = d.selected_seq()
                 && let Some(lane) = match &hit {
-                    ArrangementHit::Block { lane, .. } => Some(*lane),
+                    ArrangementHit::Block { lane, .. } | ArrangementHit::Edge { lane, .. } => {
+                        Some(*lane)
+                    }
                     ArrangementHit::Empty { lane, .. } => *lane,
                     ArrangementHit::Handle(_)
                     | ArrangementHit::Lane { .. }
@@ -3377,14 +3644,27 @@ impl DocumentWindow {
                 return;
             }
             match hit {
-                ArrangementHit::Block { lane, index } => {
+                // The Split tool cuts the region (slice midi-regions Task
+                // 11); ⌥ cuts it into equal pieces. A double click's second
+                // click would land on the cut, so only the first one cuts.
+                ArrangementHit::Block { lane, index }
+                | ArrangementHit::Edge { lane, index, .. }
+                    if tool == Tool::Split =>
+                {
+                    if clicks == 1 {
+                        d.split_click(lane, index, tick, modifiers.option);
+                    }
+                }
+                // A click on a region's edge is one on its box.
+                ArrangementHit::Block { lane, index }
+                | ArrangementHit::Edge { lane, index, .. } => {
                     let Some(block) = d.blocks(lane).get(index).cloned() else {
                         return;
                     };
                     if tool == Tool::Eraser {
                         d.edit(delete(&block));
                     } else if clicks >= 2 {
-                        if block.kind == BlockKind::Events {
+                        if block.kind != BlockKind::Reference {
                             d.open_block_detail(lane, &block);
                         } else {
                             d.open_reference(&block);
@@ -3423,6 +3703,41 @@ impl DocumentWindow {
         });
     }
 
+    /// The pointer over the canvas with no press: a trim cursor over a
+    /// region's edge zone with the Arrow (slice midi-regions Task 10); with
+    /// the Split tool over a region, a line where it would cut (Task 11).
+    fn arrangement_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.arrangement.pressing() {
+            return;
+        }
+        let at = self.arrangement.body_point(at);
+        let found = if at.y < 0. {
+            Some((ArrangeCursor::Default, None))
+        } else {
+            let s = self.app().read(cx);
+            s.store.document(self.doc()).map(|d| {
+                self.arrangement.set_top_band(d.arrange_top_band());
+                let frame = self.arrangement.frame();
+                let cursor = d.arrange_cursor(&frame, at, d.tool(), &d.layout().snap);
+                let line = match cursor {
+                    ArrangeCursor::SplitAt(tick) => frame
+                        .geometry
+                        .row_at(at.y, d.arrange_rows().len())
+                        .map(|row| (row, tick)),
+                    _ => None,
+                };
+                (cursor, line)
+            })
+        };
+        if let Some((c, line)) = found
+            && (c != self.arrangement.cursor || line != self.arrangement.split_line)
+        {
+            self.arrangement.cursor = c;
+            self.arrangement.split_line = line;
+            cx.notify();
+        }
+    }
+
     /// The pointer moved to window point `at` during a press below the
     /// ruler: the machine drags (past the dead zone a drag begins), and
     /// near an edge the view scrolls.
@@ -3449,11 +3764,14 @@ impl DocumentWindow {
         if !self.arrangement.pressing() {
             return;
         }
+        let window_at = at;
         let at = self.arrangement.body_point(at);
         self.arrangement.pointer = None;
         self.arrangement._auto_scroll = None;
         let events = self.arrangement.machine.up(at, machine_modifiers(m));
         self.machine_events(events, cx);
+        // A trim's cursor gives way to what the pointer is over now.
+        self.arrangement_hover(window_at, cx);
         // An Exact Mode drag opens the panel.
         self.present_modify_if_wanted(cx);
         cx.notify();
@@ -3481,8 +3799,12 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut machine = std::mem::take(&mut self.arrangement.machine);
         let mut drag = self.arrangement.block_drag.take();
+        let mut edge = self.arrangement.edge_drag.take();
+        self.arrangement.trim_line = None;
         let grabbed = self.arrangement.lane_grab.take().is_some();
         self.with_model(cx, |d| {
+            // A trim goes with its gesture: nothing is sent.
+            d.cancel_edge_drag(&mut edge);
             d.cancel_block_drag(&mut machine, &mut drag, own, &frame);
             if grabbed {
                 d.lane_cancel();
@@ -3590,7 +3912,7 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
-        let Some(ArrangementHit::Block { lane, index }) = hit else {
+        let Some((lane, index)) = hit.as_ref().and_then(ArrangementHit::block) else {
             cx.notify();
             return;
         };
@@ -3604,15 +3926,19 @@ impl DocumentWindow {
                     .into_iter()
                     .map(|q| (q.id, q.name))
                     .collect();
-            Some((block, targets))
+            let drum = d.lanes().iter().any(|l| l.id == lane && l.is_drum);
+            let joinable = vizdaw_app::commands::enabled(JOIN_ID, d);
+            Some((block, targets, drum, joinable))
         });
-        if let Some(Some((block, targets))) = block {
+        if let Some(Some((block, targets, drum, joinable))) = block {
             self.arrangement.block_menu = Some(BlockMenu {
                 lane,
                 block,
                 at: e.position,
                 open: vec![],
                 targets,
+                drum,
+                joinable,
             });
         }
         cx.notify();
@@ -3660,7 +3986,27 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
+        if title == RENAME {
+            if let Some(region) = menu.block.region {
+                let name = menu.block.name.clone().unwrap_or_default();
+                crate::sheets::rename_region::show(self, region, &name, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         self.with_model(cx, |d| match title {
+            OPEN_IN_DRUM_EDITOR => {
+                open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::DrumGrid)
+            }
+            MUTE | UNMUTE => {
+                d.toggle_region_mute(&menu.block);
+            }
+            SPLIT_AT_PLAYHEAD => {
+                d.split_at_playhead();
+            }
+            JOIN => {
+                d.join_selected_regions();
+            }
             OPEN_IN_PIANO_ROLL => {
                 open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::PianoRoll)
             }
@@ -3682,6 +4028,16 @@ impl DocumentWindow {
                 d.edit(delete(&menu.block));
             }
         });
+        cx.notify();
+    }
+
+    /// A Loop ▸ entry of the open block menu: its region plays `loops`
+    /// times (1 once, 0 until the next region).
+    fn block_menu_loop(&mut self, loops: u32, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.block_menu.take() else {
+            return;
+        };
+        self.with_model(cx, |d| d.set_region_loop(&menu.block, loops));
         cx.notify();
     }
 
@@ -3917,6 +4273,7 @@ impl DocumentWindow {
                 geometry: a.geometry(),
                 range: None,
                 brace: None,
+                trim: None,
             };
             scene.wants(&state, bounds)
         };
@@ -4041,12 +4398,39 @@ fn delete(block: &BlockRow) -> EditCommand {
 /// Opens the detail editor on `block` of track `lane` in `kind`, which
 /// becomes the last-used editor (the block menu's "Open in ...").
 fn open_block_detail(d: &mut DocumentModel, lane: u64, block: &BlockRow, kind: DetailEditorKind) {
-    let Some(seq) = d.selected_seq() else { return };
-    let target = EditorTarget::Block {
-        seq,
-        lane,
-        start: block.start,
-        end: block.end,
-    };
-    d.open_detail(target, Some(kind));
+    d.open_block_detail_with(lane, block, Some(kind));
+}
+
+/// Where trim `e` puts its moved edge with the pointer at `to`: the
+/// track's display row and the tick (`None` with no pointer, or with its
+/// track out of the rows).
+fn trim_line(
+    d: &DocumentModel,
+    e: &EdgeDragState,
+    frame: &ArrangementFrame,
+    to: Option<model::Point>,
+) -> Option<(usize, i64)> {
+    let to = to?;
+    let row = d.arrange_rows().iter().position(|r| {
+        *r == DisplayRow::Track {
+            lane: e.source.lane,
+        }
+    })?;
+    let (start, end) = d.edge_preview(e, frame, to.x);
+    Some((
+        row,
+        match e.edge {
+            model::Edge::Left => start,
+            model::Edge::Right => end,
+        },
+    ))
+}
+
+/// The arrangement's pointer shapes as GPUI's: a trim is the left-right
+/// resize.
+fn cursor_style(c: ArrangeCursor) -> CursorStyle {
+    match c {
+        ArrangeCursor::Trim(_) => CursorStyle::ResizeLeftRight,
+        ArrangeCursor::Default | ArrangeCursor::SplitAt(_) => CursorStyle::Arrow,
+    }
 }

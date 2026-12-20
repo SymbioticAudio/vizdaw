@@ -765,6 +765,17 @@ pub fn plan(c: &Captured<'_>) -> Result<Option<RecordPass>, String> {
         .map(|(a, b)| (tick_at(a), tick_at(b)))
         .filter(|(a, b)| a < b)
         .collect();
+    // The ticks a pass (or, with `None`, every kept pass) was heard over:
+    // its MIDI's region spans this (MIDI regions plan Task 15).
+    let hull = |pass: Option<usize>| -> Option<(Tick, Tick)> {
+        pieces
+            .iter()
+            .filter(|p| kept.contains(&p.pass) && pass.is_none_or(|x| x == p.pass))
+            .filter_map(|p| window(p, &c.range))
+            .map(|(a, b)| (tick_at(a), tick_at(b)))
+            .filter(|(a, b)| a < b)
+            .reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))
+    };
     let takes_from_passes = c.looped && c.passes_as_takes;
     let mut media = Vec::new();
     let mut lanes: BTreeMap<LaneId, LaneRecord> = BTreeMap::new();
@@ -850,6 +861,7 @@ pub fn plan(c: &Captured<'_>) -> Result<Option<RecordPass>, String> {
                 let content = RecordedContent {
                     events: events.remove(p).unwrap_or_default(),
                     regions: Vec::new(),
+                    window: hull(Some(*p)),
                 };
                 rec.takes.push((take_name(*lane, k), content));
             }
@@ -863,6 +875,7 @@ pub fn plan(c: &Captured<'_>) -> Result<Option<RecordPass>, String> {
                 rec.clear = windows.clone();
             }
             rec.active.events = all;
+            rec.active.window = hull(None);
         }
     }
     let lanes: Vec<LaneRecord> = lanes

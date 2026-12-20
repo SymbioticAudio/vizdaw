@@ -118,7 +118,15 @@ pub struct CatalogRowFfi {
 #[uniffi::export]
 pub fn set_plugin_formats_off(formats: Vec<PluginFormatTag>) {
     let _ = ffi_guard(|| {
-        with(|c| c.set_formats_off(formats.into_iter().map(Into::into)));
+        // Built-ins are always on: never a format that is off.
+        with(|c| {
+            c.set_formats_off(
+                formats
+                    .into_iter()
+                    .filter(|f| *f != PluginFormatTag::Builtin)
+                    .map(Into::into),
+            )
+        });
         Ok(())
     });
 }

@@ -103,6 +103,17 @@ its slice.
 | M78 | Print or Save as PDF (Manual page and Keyboard Shortcuts window): press Print or Save as PDF… in each, then choose Save as PDF in the browser's print dialog and open the file | The default browser opens its print dialog; the saved PDF holds the page or the list of shortcuts with the current keys and reads cleanly | open |
 | M79 | A user keys file: in Settings › Keys record a new key for Window › Mixer (or Load… a keys file that holds one); then search "mixer window" in the Manual, follow a command link on a page, and open Keyboard Shortcuts | The new key shows on the search result, in the link's key chip and in the Shortcuts row; the old key does not show anywhere; Edit in Settings › on that row opens Settings › Keys at the command | open |
 | M80 | The ignored end-to-end tests: with the app built, run `VIZDAW_E2E_APP=target/VizDAW-GPUI.app cargo test -p vizctl --test e2e_gpui gpui_help -- --ignored --nocapture`, and the same with `gpui_shortcuts` and `gpui_manual_search` in place of `gpui_help` | The tests pass | open |
+| M81 | Open a song saved before 27.2 with MIDI on several tracks and play it | Notes show as named region boxes split at 4-beat gaps. It plays exactly as before. | open |
+| M82 | Arrow-drag a MIDI region along its track, then ⌥-drag it, then drag it onto another MIDI track | It moves, copies, and moves tracks with its notes. Automation stays. Each is one Undo. | open |
+| M83 | Drag a MIDI region onto an audio track | It refuses, and the status line says why. | open |
+| M84 | Trim a MIDI region's left and right edges, then drag them back out | Trimmed notes go silent and come back. The cursor shows trim over the 6 px edges. Audio regions trim the same, and their fade corners still work. | open |
+| M85 | Split tool: click inside a MIDI region, an audio region, and ⌥-click a 4-bar MIDI region one bar in | Each splits at the line shown (snapped with Snap on). ⌥-click makes 4 one-bar regions. A note crossing the cut is shortened. | open |
+| M86 | Edit ▸ Split at Playhead with nothing selected, then Edit ▸ Join on two selected MIDI regions with two trimmed notes between | It splits everything under the playhead. Join makes one region, and the status line says "Join brought back 2 hidden notes". | open |
+| M87 | Region menu: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
+| M88 | Pencil on empty space of a MIDI track, draw notes, and double-click another region | A one-bar region appears and its piano roll opens. Notes drawn outside any region get a bar region. Double-click opens that region only. | open |
+| M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
+| M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
+| M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
 
 ## Linux (your desktop)
 
@@ -180,6 +191,8 @@ its slice.
 | L71 | Co-Producer and curves (Linux, XWayland), with Co-Producer on: ask it to change a curve shape (the approval is shown, say yes, then no), to insert a curved tempo change, to show and hide the tempo lane, and to open a track's lanes | Co-Producer changes a curve shape only after the approval sheet (a no leaves it); it inserts a curved tempo change as a named undo step; the tempo lane and a track's lanes show and hide with no approval | open |
 | L72 | As M66–M74 (Linux, XWayland; Ctrl for ⌘ where it differs) | As written there | open |
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
+| L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
+| L75 | As M89–M91 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 
@@ -237,3 +250,24 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W46 | Co-Producer and curves (Windows), with Co-Producer on: ask it to change a curve shape (the approval is shown, say yes, then no), to insert a curved tempo change, to show and hide the tempo lane, and to open a track's lanes | Co-Producer changes a curve shape only after the approval sheet (a no leaves it); it inserts a curved tempo change as a named undo step; the tempo lane and a track's lanes show and hide with no approval | open |
 | W47 | As M66–M74 (Windows; Ctrl for ⌘ where it differs) | As written there | open |
 | W48 | As M75–M80 (Windows; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own menu at the item; Print or Save as PDF opens the browser's print dialog and saves a PDF) | As written there | open |
+| W49 | As M81–M88 | Windows (Ctrl for ⌘). | open |
+| W50 | As M89–M91 | Windows. | open |
+
+## Built-in effects (any system)
+
+The nine built-in effects (plug-in suite slice). Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| P1 | Channel EQ: Flat, then each preset on a mixed loop | Each one sounds like its name, with no clicks when switching | open |
+| P2 | Reverb: each model and preset on a dry piano, on a bus at Mix 100 | Room, Hall and Plate are distinct and smooth. No metallic ring at Decay 4 s | open |
+| P3 | Delay: Dotted Eighth at 100 bpm, then change the tempo | The echoes stay in time. The change glides, with no click | open |
+| P4 | Utility: Mono, Swap L/R and Flip Polarity on a stereo loop | Each one does what it says. The defaults sound identical to off | open |
+| P5 | Limiter: Master −1 dBTP on a loud mix, then bounce | It holds −1 dBTP with no pumping. The bounce matches playback | open |
+| P6 | Compressor: Gentle Bus on a mix; Sidechain Pump on a pad keyed from the kick | It glues gently. The pad ducks on each kick | open |
+| P7 | Modulation: each preset on a clean guitar or electric piano | Chorus, flanger and phaser are distinct, with no zipper noise when sweeping Rate | open |
+| P8 | Gate: Drum Gate on a tom with bleed; Keyed Trance Gate from a hi-hat | No chatter. The pad opens on each hat | open |
+| P9 | Saturator: each curve at drive 18 on a bass, then Oversampling Off against 4× | Warm to crunchy. 4× is cleaner on the top end | open |
+| P10 | Automate a filter or frequency parameter, and watch the lane | The lane label shows Hz. The sweep sounds smooth | open |
+| P11 | Windows: a new song's new channel | It has Channel EQ in its EQ slot | open |
+| P12 | Windows: open a song made on macOS with Multi-Q, save, and reopen on macOS | On Windows the EQ passes audio. Back on macOS, Multi-Q has its settings | open |

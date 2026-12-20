@@ -25,6 +25,7 @@ pub mod project_settings;
 pub mod reference;
 pub mod relink;
 pub mod rename_media;
+pub mod rename_region;
 pub mod rename_take;
 pub mod report;
 pub mod sequence_comment;

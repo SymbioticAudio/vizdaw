@@ -2,7 +2,8 @@
 //! Ruling 10): with the bundled Multi-Q usable (the catalog lookup replaced
 //! by `bundled::debug_set_multiq`) and the switch on, the channel with an
 //! `Equalizer` gets the mapped Multi-Q in its EQ slot in place of the flat
-//! default, and the channel with none keeps the default. Offline only.
+//! default, and the channel with none keeps the default (plugin-suite
+//! Task 9: Channel EQ). Offline only.
 
 #![recursion_limit = "256"]
 
@@ -142,14 +143,14 @@ fn equalizer_import_replaces_the_default() {
 
     let plain = strip_of("Plain");
     let def = plain.eq.as_ref().expect("the flat default");
-    assert_eq!(def.plugin, mq());
+    assert_eq!(def.plugin, vizdaw_ffi::bundled::channel_eq());
     assert!(def.params.is_empty());
 
-    // No orphan default: the only Multi-Q slots are these two and the new
-    // project's master (plan 6g-2 Ruling 2).
+    // No orphan default (plan 6g-2 Ruling 2): the new project's master
+    // has the default too.
     let master = doc.mixer().strip(doc.mixer().master()).unwrap();
     let master_eq = master.eq.as_ref().expect("the new project's master EQ");
-    assert_eq!(master_eq.plugin, mq());
+    assert_eq!(master_eq.plugin, vizdaw_ffi::bundled::channel_eq());
     let mut multiqs: Vec<_> = doc
         .mixer()
         .strips()
@@ -159,9 +160,8 @@ fn equalizer_import_replaces_the_default() {
         .map(|slot| slot.id)
         .collect();
     multiqs.sort();
-    let mut want_ids = vec![eq.id, def.id, master_eq.id];
-    want_ids.sort();
-    assert_eq!(multiqs, want_ids);
+    // Plugin-suite Task 9: the only Multi-Q is the mapped one.
+    assert_eq!(multiqs, vec![eq.id]);
     for id in multiqs {
         assert!(doc.find_slot(id).is_some());
     }

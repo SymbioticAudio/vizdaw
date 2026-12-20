@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use vizdaw_app::licences::{
-    AGPL_LINE, LicencesModel, MISSING, MISSING_LINUX, PRODUCT_LINE, UNREADABLE, bundled_folder,
+    AGPL_LINE, LicenceOs, LicencesModel, MISSING, MISSING_LINUX, PRODUCT_LINE, UNREADABLE,
+    bundled_folder,
 };
 
 fn folder(files: &[(&str, &str)]) -> TempDir {
@@ -105,14 +106,39 @@ fn an_unreadable_file_says_so() {
 #[test]
 fn the_folder_is_per_platform() {
     assert_eq!(
-        bundled_folder(Path::new("/A/VizDAW.app/Contents/MacOS/vizdaw-gpui"), true),
+        bundled_folder(
+            Path::new("/A/VizDAW.app/Contents/MacOS/vizdaw-gpui"),
+            LicenceOs::Mac
+        ),
         Some(PathBuf::from("/A/VizDAW.app/Contents/Resources/Licences"))
     );
     assert_eq!(
-        bundled_folder(Path::new("/opt/vizdaw/bin/vizdaw-gpui"), false),
+        bundled_folder(Path::new("/opt/vizdaw/bin/vizdaw-gpui"), LicenceOs::Other),
         Some(PathBuf::from("/opt/vizdaw/share/vizdaw/Licences"))
     );
-    assert_eq!(bundled_folder(Path::new("/"), false), None);
+    assert_eq!(bundled_folder(Path::new("/"), LicenceOs::Other), None);
+}
+
+#[test]
+fn windows_licences_sit_beside_the_exe() {
+    let p = bundled_folder(Path::new("C:/VizDAW/VizDAW.exe"), LicenceOs::Windows).unwrap();
+    assert_eq!(p, Path::new("C:/VizDAW").join("licences"));
+}
+
+#[test]
+fn mac_and_linux_folders_are_unchanged() {
+    assert_eq!(
+        bundled_folder(
+            Path::new("/A/VizDAW.app/Contents/MacOS/VizDAW"),
+            LicenceOs::Mac
+        )
+        .unwrap(),
+        Path::new("/A/VizDAW.app/Contents/Resources/Licences")
+    );
+    assert_eq!(
+        bundled_folder(Path::new("/usr/bin/vizdaw"), LicenceOs::Other).unwrap(),
+        Path::new("/usr/share/vizdaw/Licences")
+    );
 }
 
 #[test]

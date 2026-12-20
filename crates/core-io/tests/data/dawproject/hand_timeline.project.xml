@@ -17,7 +17,7 @@
     <Track id="n1" name="notes_land_where_the_clips_play" contentType="notes">
       <Channel id="n1c" role="regular" destination="mc"/>
     </Track>
-    <Track id="n2" name="looped_clip_becomes_a_looped_use" contentType="notes">
+    <Track id="n2" name="looped_clip_becomes_a_looped_region" contentType="notes">
       <Channel id="n2c" role="regular" destination="mc"/>
     </Track>
     <Track id="n3" name="alias_clips_share_one_sequence" contentType="notes">

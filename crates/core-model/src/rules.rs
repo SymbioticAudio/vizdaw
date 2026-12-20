@@ -278,6 +278,21 @@ pub fn check_event_fields(doc: &Document, ev: &EventSpec) -> Result<()> {
             let fades = fade_in.length_frames.saturating_add(fade_out.length_frames);
             need(fades <= *length, "region.fades", fades)?;
         }
+        EventBody::MidiRegion {
+            length,
+            name,
+            loop_count,
+            ..
+        } => {
+            need(length.0 >= 1, "region.length", length.0)?;
+            check_ticks("region.length", length.0)?;
+            if let Some(n) = name {
+                check_region_name(n)?;
+            }
+            if let LoopCount::Count(n) = loop_count {
+                need((1..=MAX_LOOPS).contains(n), "region.loop_count", n)?;
+            }
+        }
         EventBody::Automation { value, shape, .. } => {
             need(
                 crate::automation::check_value(*value),

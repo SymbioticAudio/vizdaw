@@ -546,15 +546,24 @@ impl Catalog {
         rows
     }
 
-    /// What the plugin browser lists for `kind`: usable plugins (OK or not
-    /// validated), hidden when disabled, blocklisted or missing (spec §9),
-    /// or when their format is off.
+    /// What the plugin browser lists for `kind`: for effects, VizDAW's
+    /// built-in effects first (never scanned, never off; path
+    /// `builtin:<id>`); then usable plugins (OK or not validated), hidden
+    /// when disabled, blocklisted or missing (spec §9), or when their
+    /// format is off.
     pub fn browser(&self, kind: PluginKind) -> Vec<CatalogRow> {
-        self.rows()
-            .into_iter()
-            .filter(|r| r.kind == Some(kind) && !r.plugin.id.is_empty() && !r.format_off)
-            .filter(|r| matches!(r.status, PluginStatus::Ok | PluginStatus::NotValidated))
-            .collect()
+        let mut out = if kind == PluginKind::Effect {
+            builtin_rows()
+        } else {
+            Vec::new()
+        };
+        out.extend(
+            self.rows()
+                .into_iter()
+                .filter(|r| r.kind == Some(kind) && !r.plugin.id.is_empty() && !r.format_off)
+                .filter(|r| matches!(r.status, PluginStatus::Ok | PluginStatus::NotValidated)),
+        );
+        out
     }
 
     /// Tells `host` where every plugin lives and which ones are
@@ -611,4 +620,25 @@ impl Catalog {
         }
         marks.0 = now;
     }
+}
+
+/// The built-in effects as browser rows, in the registry's (name) order.
+pub fn builtin_rows() -> Vec<CatalogRow> {
+    core_dsp::registry()
+        .iter()
+        .filter_map(|d| crate::builtin::builtin_ref(d.id))
+        .map(|plugin| CatalogRow {
+            source: Source {
+                format: PluginFormat::Builtin,
+                path: PathBuf::from(format!("builtin:{}", plugin.id)),
+                version: plugin.version.clone(),
+                mtime: 0,
+            },
+            plugin,
+            kind: Some(PluginKind::Effect),
+            status: PluginStatus::Ok,
+            enabled: true,
+            format_off: false,
+        })
+        .collect()
 }

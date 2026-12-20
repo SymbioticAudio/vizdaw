@@ -37,6 +37,7 @@ impl<'p> Tl<'_, '_, 'p> {
             .iter()
             .map(|c| c.track)
             .chain(self.slots.iter().map(|s| s.track))
+            .chain(self.midi_regs.iter().map(|r| r.track))
         {
             if let Some(u) = midi_used.get_mut(t) {
                 *u = true;
@@ -95,6 +96,9 @@ impl<'p> Tl<'_, '_, 'p> {
         for s in &seqs {
             s.evs.iter().for_each(|e| count(s.track, e));
         }
+        for r in &self.midi_regs {
+            r.evs.iter().for_each(|e| count(r.track, e));
+        }
         let main: Vec<u8> = counts
             .iter()
             .map(|c| {
@@ -129,6 +133,34 @@ impl<'p> Tl<'_, '_, 'p> {
                         tag: e.tag,
                     });
                 }
+            }
+        }
+
+        // MIDI regions, each with what it owns.
+        for mut r in std::mem::take(&mut self.midi_regs) {
+            pair_banks(&mut r.evs, &mut || self.cx.tick())?;
+            let m = main.get(r.track).copied().unwrap_or(0);
+            if let Some(out) = items.get_mut(r.track) {
+                out.push(Item {
+                    tick: Tick(r.tick),
+                    mute: r.mute,
+                    body: Body::MidiRegion {
+                        length: Tick(r.length),
+                        name: r.name,
+                        loop_count: r.loop_count,
+                        events: r
+                            .evs
+                            .into_iter()
+                            .map(|e| Item {
+                                tick: Tick(e.tick),
+                                mute: e.mute,
+                                body: Body::Midi(e.body, gc(m, e.ch)),
+                                tag: e.tag,
+                            })
+                            .collect(),
+                    },
+                    tag: r.tag,
+                });
             }
         }
 
@@ -264,6 +296,17 @@ impl<'p> Tl<'_, '_, 'p> {
     /// [`UNROLLED`]).
     fn unroll(&mut self, c: &Cand<'_>) {
         self.count(ItemKind::Changed, UNROLLED);
+        let evs = self.unrolled(c, true);
+        if let Some(v) = self.evs.get_mut(c.track) {
+            v.extend(evs);
+        }
+    }
+
+    /// The events candidate `c` plays, at absolute ticks: its pass
+    /// repeated for a looped clip, cut where the clip ends; with `muted`,
+    /// each carries the clip's mute too. Each spends the walk's budget.
+    fn unrolled(&mut self, c: &Cand<'_>, muted: bool) -> Vec<Ev> {
+        let mut out = Vec::new();
         let passes = if c.looped && c.len > 0 {
             c.total.saturating_add(c.len - 1) / c.len
         } else {
@@ -279,11 +322,11 @@ impl<'p> Tl<'_, '_, 'p> {
                     continue;
                 }
                 if !self.spend() {
-                    return;
+                    return out;
                 }
                 let mut e = Ev {
                     tick: tick.saturating_add(c.tick),
-                    mute: e.mute || c.mute,
+                    mute: e.mute || (muted && c.mute),
                     tag: c.tag,
                     ..e.clone()
                 };
@@ -293,16 +336,57 @@ impl<'p> Tl<'_, '_, 'p> {
                     duration.0 = end - tick;
                     self.count(ItemKind::Changed, NOTES_CUT);
                 }
-                if let Some(v) = self.evs.get_mut(c.track) {
-                    v.push(e);
-                }
+                out.push(e);
             }
         }
+        out
+    }
+
+    /// Candidate `c` as a MIDI region of its own (Task 20): a looped clip
+    /// that repeats its pass a whole number of times is a looped region of
+    /// one pass; any other loop is unrolled into a region of the clip's
+    /// length ([`PART_LOOPS`]); a plain clip is a region of its length.
+    fn region_of(&mut self, c: &Cand<'_>) {
+        let counted = match looped_use(c.total, c.len) {
+            (None, LoopCount::Count(n)) if c.looped => Some(n),
+            _ => None,
+        };
+        let (length, loop_count, evs) = match counted {
+            Some(n) => {
+                let evs = c
+                    .pass
+                    .iter()
+                    .map(|e| Ev {
+                        tick: e.tick.saturating_add(c.tick),
+                        tag: c.tag,
+                        ..e.clone()
+                    })
+                    .collect();
+                (c.len, LoopCount::Count(n), evs)
+            }
+            None => {
+                if c.looped {
+                    self.count(ItemKind::Changed, PART_LOOPS);
+                }
+                (c.total.max(1), LoopCount::Count(1), self.unrolled(c, false))
+            }
+        };
+        self.midi_regs.push(MidiReg {
+            track: c.track,
+            tick: c.tick,
+            length,
+            name: c.name.clone(),
+            loop_count,
+            mute: c.mute,
+            tag: c.tag,
+            evs,
+        });
     }
 
     /// Groups the candidates (spec §7.4): clips that play one timeline,
     /// or share a name and have the same content, are one sequence per
-    /// destination; a lone named clip goes straight onto its track.
+    /// destination; a lone clip, and every exported region, is a MIDI
+    /// region of its own (Task 20).
     pub(super) fn group(
         &mut self,
         plan: &Plan,
@@ -314,6 +398,14 @@ impl<'p> Tl<'_, '_, 'p> {
             members: Vec<usize>,
         }
         let mut cands = std::mem::take(&mut self.cands);
+        // Exported MIDI regions are regions again, whatever they share.
+        let (regions, rest): (Vec<Cand<'p>>, Vec<Cand<'p>>) =
+            cands.into_iter().partition(|c| c.as_region);
+        for c in &regions {
+            self.tick()?;
+            self.region_of(c);
+        }
+        cands = rest;
         let mut groups: Vec<Group> = Vec::new();
         let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
         for (ci, c) in cands.iter().enumerate() {
@@ -343,21 +435,17 @@ impl<'p> Tl<'_, '_, 'p> {
             let Some(first) = cands.get(g.first) else {
                 continue;
             };
+            // A looped use VizDAW exported (it names its event) stays a
+            // use; any other lone clip is a region (Task 20).
             let shared = matches!(first.kind, Kind::Ref(_))
                 || g.members
                     .iter()
-                    .any(|&m| cands.get(m).is_some_and(|c| c.looped))
+                    .any(|&m| cands.get(m).is_some_and(|c| c.looped && c.tag.is_some()))
                 || (g.members.len() >= 2 && matches!(first.kind, Kind::Name(Some(_))));
             if !shared {
                 for &m in &g.members {
-                    let Some(c) = cands.get(m) else { continue };
-                    if let Some(v) = self.evs.get_mut(c.track) {
-                        v.extend(c.pass.iter().map(|e| Ev {
-                            tick: e.tick.saturating_add(c.tick),
-                            mute: e.mute || c.mute,
-                            tag: c.tag,
-                            ..e.clone()
-                        }));
+                    if let Some(c) = cands.get(m) {
+                        self.region_of(c);
                     }
                 }
                 continue;

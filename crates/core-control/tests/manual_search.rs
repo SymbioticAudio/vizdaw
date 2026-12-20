@@ -54,8 +54,14 @@ fn excerpts_are_short_and_marked() {
 
 #[test]
 fn upcoming_hits_say_so() {
+    let hits = search("print midi effects", 10);
+    assert!(
+        hits.iter()
+            .any(|h| h.page == "midi-effects-print" && h.upcoming)
+    );
+    // A page that has shipped is not marked.
     let hits = search("split tool", 10);
-    assert!(hits.iter().any(|h| h.page == "midi-regions" && h.upcoming));
+    assert!(hits.iter().any(|h| h.page == "midi-regions" && !h.upcoming));
 }
 
 #[test]
