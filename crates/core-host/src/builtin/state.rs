@@ -23,7 +23,8 @@ pub(crate) fn encode(d: &UnitDescriptor, values: &[f64]) -> Vec<u8> {
 /// The values (by parameter index) `data` gives unit `d`: an id it does
 /// not know is ignored, a missing one takes its default, NaN (or any
 /// non-number) its default, and values out of range clamp. A state of
-/// another unit, or not a state at all, is refused.
+/// another unit, of a newer state version, or not a state at all, is
+/// refused.
 pub(crate) fn decode(d: &UnitDescriptor, data: &[u8]) -> Result<Vec<f64>, HostError> {
     let v: Value = serde_json::from_slice(data)
         .map_err(|e| HostError::StateRejected(format!("not a built-in effect's state: {e}")))?;
@@ -34,6 +35,22 @@ pub(crate) fn decode(d: &UnitDescriptor, data: &[u8]) -> Result<Vec<f64>, HostEr
             unit.unwrap_or("an unknown unit"),
             d.id
         )));
+    }
+    // A later build's state is refused, not read down: reading it would
+    // drop what this build does not know, and the next save would write
+    // the reduced state over it. No version is version 1.
+    let version = v.get("version").map_or(Some(1), Value::as_u64);
+    match version {
+        Some(n) if n <= u64::from(d.state_version) => {}
+        _ => {
+            return Err(HostError::StateRejected(format!(
+                "the state of {} has version {}, newer than (or unknown to) \
+                 this build, which reads up to version {}",
+                d.id,
+                v.get("version").map_or_else(String::new, Value::to_string),
+                d.state_version
+            )));
+        }
     }
     let mut values: Vec<f64> = d.params.iter().map(|p| p.default).collect();
     let pairs = v.get("params").and_then(Value::as_array);

@@ -426,3 +426,24 @@ fn gain_reduction_reads_back_through_param_value() {
     assert!((gr + 6.0).abs() < 1e-4, "{gr}");
     assert!(inst.set_params(&[(GR, -30.0)]).is_ok());
 }
+
+#[test]
+fn state_from_a_newer_build_is_refused() {
+    let mut g = test_gain();
+    g.set_params(&[(GAIN, -3.0)]).unwrap();
+    // A later build's state: its values must not be read down (and then
+    // saved without what this build does not know).
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-6.0],[77,0.5]]}"#;
+    match g.load_state(newer) {
+        Err(HostError::StateRejected(why)) => assert!(why.contains("newer"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(g.param_value(GAIN), Some(-3.0), "nothing changed");
+    // The current version, and a state without one, still load.
+    g.load_state(br#"{"unit":"test-gain","version":1,"params":[[1,-6.0]]}"#)
+        .unwrap();
+    assert_eq!(g.param_value(GAIN), Some(-6.0));
+    g.load_state(br#"{"unit":"test-gain","params":[[1,-9.0]]}"#)
+        .unwrap();
+    assert_eq!(g.param_value(GAIN), Some(-9.0));
+}
