@@ -8,8 +8,9 @@
 //! - each top-level MIDI region is a note clip of its own (its name, start,
 //!   length and mute; looped when it repeats a counted number of times,
 //!   plain with what plays when it fills, R17), holding the events it plays
-//!   (hidden ones are left out, cut notes are cut); loose top-level MIDI
-//!   events go into note clips by the [`ClipRule`];
+//!   (cut notes are cut) and its hidden notes outside its play window
+//!   (`playStart`/`playStop`, or the loop) so an import keeps them hidden;
+//!   loose top-level MIDI events go into note clips by the [`ClipRule`];
 //! - events inside a reference use make that use's clip, looped when every
 //!   pass is the same, else unrolled;
 //! - every region is an audio clip of its own (one inside a use too);
@@ -33,7 +34,8 @@ use core_model::document::{DestKind, Destination, Document};
 use core_model::event::{Event, EventBody, FadeShape, LoopCount, PerNoteKind};
 use core_model::ids::{DestId, EventId, MediaId, VcaId};
 use core_model::meter::MeterMap;
-use core_model::query::{PathStep, ResolvedEvent, loop_ghosts, seq_length};
+use core_model::midi_region::window;
+use core_model::query::{PathStep, ResolvedEvent, loop_ghosts, resolve, seq_length};
 use core_model::shape::SegmentShape;
 use core_model::time::{BarBeatUnit, Tick};
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,6 +402,33 @@ fn together(mut items: Vec<DpTimeline>) -> Option<DpTimeline> {
     }
 }
 
+/// The events of a region's clip with its hidden notes `hid` that lie
+/// outside the clip's window `[start, end)`, in time order, and where its
+/// content starts: at `start`, or at the earliest of those notes before
+/// it.
+fn with_hidden<'e>(
+    evs: &[Ev<'e>],
+    hid: &'e [ResolvedEvent],
+    (start, end): (i64, i64),
+) -> (i64, Vec<Ev<'e>>) {
+    let outside: Vec<Ev<'e>> = hid
+        .iter()
+        .filter(|h| h.tick.0 < start || h.tick.0 >= end)
+        .collect();
+    if outside.is_empty() {
+        return (start, evs.to_vec());
+    }
+    let from = outside
+        .iter()
+        .map(|h| h.tick.0)
+        .min()
+        .unwrap_or(start)
+        .min(start);
+    let mut all: Vec<Ev<'e>> = evs.iter().copied().chain(outside).collect();
+    all.sort_by_key(|r| r.tick);
+    (from, all)
+}
+
 /// A note clip: `time duration playStart="0"`.
 fn note_clip(time: f64, duration: f64, content: Option<DpTimeline>) -> DpClip {
     DpClip {
@@ -720,6 +749,14 @@ impl Arr<'_, '_, '_, '_, '_> {
     /// that plays. `owned` holds each region's played top-level events: the
     /// events its window hides are not among them. A region that plays
     /// nothing is an empty note clip, so its place comes back.
+    ///
+    /// The notes a region's window hides go into its clip's content too,
+    /// outside the part that plays: a plain clip's content then starts at
+    /// the earliest of them and `playStart`/`playStop` mark the window; a
+    /// looped clip's loop is the window. They keep their raw tick (with
+    /// the track's play shift and pass) and their whole length. A plain
+    /// clip unrolling several passes holds none (they would play there),
+    /// nor does any clip hold one that would fall inside its window.
     fn region_clips(
         &mut self,
         p: &Part<'_>,
@@ -735,6 +772,23 @@ impl Arr<'_, '_, '_, '_, '_> {
             Some(t) if lane.looped && t.0 > 0 => Some(t.0),
             _ => None,
         };
+        // The notes each region's window hides, in take order.
+        let windows: BTreeMap<EventId, (Tick, Tick)> = take
+            .events
+            .values()
+            .filter_map(|e| window(e).map(|w| (e.id, w)))
+            .collect();
+        let mut hidden: BTreeMap<EventId, Vec<&Event>> = BTreeMap::new();
+        for h in take.events.values() {
+            self.ticker.tick()?;
+            let Some((r, (start, end))) = h.region.and_then(|r| windows.get(&r).map(|w| (r, *w)))
+            else {
+                continue;
+            };
+            if matches!(h.body, EventBody::Note { .. }) && !(start <= h.tick && h.tick < end) {
+                hidden.entry(r).or_default().push(h);
+            }
+        }
         for e in take.events.values() {
             self.ticker.tick()?;
             let EventBody::MidiRegion {
@@ -793,16 +847,35 @@ impl Arr<'_, '_, '_, '_, '_> {
                     && lt >= l.origin
                     && end_play == full
                     && same_passes(&evs, lt, len, count);
+                // This pass's hidden notes, where they lie.
+                let shift = lane.play_shift.0.saturating_add(base);
+                let hid: Vec<ResolvedEvent> = hidden
+                    .get(&e.id)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|h| ResolvedEvent {
+                        tick: Tick(h.tick.0.saturating_add(shift)),
+                        seconds: 0.0,
+                        dest: None,
+                        group_channel: resolve(l.doc, lane, h).group_channel,
+                        audio_out: None,
+                        body: h.body.clone(),
+                        path: Vec::new(),
+                    })
+                    .collect();
                 let (start, mut clip) = if looped {
                     let pass0: Vec<Ev<'_>> = evs
                         .iter()
                         .copied()
                         .filter(|r| r.tick.0 < lt.saturating_add(len))
                         .collect();
-                    let content = self.content(&pass0, lt)?;
+                    let (from, all) = with_hidden(&pass0, &hid, (lt, lt.saturating_add(len)));
+                    let content = self.content(&all, from)?;
                     let mut c = note_clip(self.rel(lt), beats(Tick(total)), content);
-                    c.loop_start = Some(0.0);
-                    c.loop_end = Some(beats(Tick(len)));
+                    let ls = beats(Tick(lt.saturating_sub(from)));
+                    c.play_start = Some(ls);
+                    c.loop_start = Some(ls);
+                    c.loop_end = Some(ls + beats(Tick(len)));
                     (lt, c)
                 } else {
                     let lo = evs.iter().map(|r| r.tick.0).min().unwrap_or(lt);
@@ -814,15 +887,20 @@ impl Arr<'_, '_, '_, '_, '_> {
                         .unwrap_or(end_play)
                         .max(end_play)
                         .max(points_end(&evs));
-                    let content = self.content(&evs, start)?;
-                    (
-                        start,
-                        note_clip(
-                            self.rel(start),
-                            beats(Tick(end.saturating_sub(start).max(1))),
-                            content,
-                        ),
-                    )
+                    // Several passes unrolled would play a hidden note.
+                    let hid = if total == len { &hid[..] } else { &[] };
+                    let (from, all) = with_hidden(&evs, hid, (start, end));
+                    let content = self.content(&all, from)?;
+                    let duration = beats(Tick(end.saturating_sub(start).max(1)));
+                    let mut c = note_clip(self.rel(start), duration, content);
+                    if from < start {
+                        let ps = beats(Tick(start - from));
+                        c.play_start = Some(ps);
+                        c.play_stop = Some(ps + duration);
+                    } else if all.len() > evs.len() {
+                        c.play_stop = Some(duration);
+                    }
+                    (start, c)
                 };
                 if clip.content.is_none() {
                     clip.content = Some(Box::new(DpTimeline::Notes(DpNotes {

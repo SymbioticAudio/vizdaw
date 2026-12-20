@@ -251,16 +251,26 @@ impl<'p> Tl<'_, '_, 'p> {
             return self.flat_region(c, f, track, name);
         }
         self.pass.clear();
+        self.hidden.clear();
         self.pass_other = false;
+        // An exported region's notes outside its window are its hidden
+        // notes.
+        let mut hf = fr;
+        hf.hidden = as_region;
         if let Some(t) = content {
-            self.flatten(Work::T(t, fr, 1), To::Pass)?;
+            self.flatten(Work::T(t, hf, 1), To::Pass)?;
         }
         if self.pass_other {
             self.pass.clear();
+            self.hidden.clear();
             return self.flat_region(c, f, track, name);
         }
         let mut pass = std::mem::take(&mut self.pass);
         for e in &mut pass {
+            e.tick = e.tick.saturating_sub(start);
+        }
+        let mut hidden = std::mem::take(&mut self.hidden);
+        for e in &mut hidden {
             e.tick = e.tick.saturating_sub(start);
         }
         let kind = match shared {
@@ -274,6 +284,7 @@ impl<'p> Tl<'_, '_, 'p> {
             name,
             n,
             pass,
+            hidden,
             len,
             total,
             looped,
@@ -452,6 +463,7 @@ impl<'p> Tl<'_, '_, 'p> {
                 muted: f.muted || (c.enable == Some(false) && !top),
                 off: f.off || (c.enable == Some(false) && top),
                 tag: f.tag,
+                hidden: false,
             },
             start,
             start_s: self.clock.secs(start),

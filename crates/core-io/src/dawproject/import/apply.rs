@@ -1287,13 +1287,18 @@ fn midi_regions_in(
             tags.push(e.tag);
         }
         notes = notes.saturating_add(count_notes(specs.iter().map(|e| &e.body)));
+        // Inserted over every event it owns, then trimmed to its window
+        // so the ones outside it are hidden again.
+        let (tick, end) = (at(it.tick), at(it.tick) + *length);
+        let lo = specs.iter().map(|e| e.tick).fold(tick, Tick::min);
+        let hi = specs.iter().map(|e| e.tick + Tick(1)).fold(end, Tick::max);
         let r = run(
             h,
             Command::Region(RegionCmd::Insert {
                 seq,
                 lane,
-                tick: at(it.tick),
-                length: *length,
+                tick: lo,
+                length: hi - lo,
                 name: name.clone(),
                 events: specs,
             }),
@@ -1306,6 +1311,16 @@ fn midi_regions_in(
         let Some(region) = made.next() else {
             return Err(ModelError::invalid("no MIDI region was created"));
         };
+        if (lo, hi) != (tick, end) {
+            run(
+                h,
+                Command::Region(RegionCmd::Trim {
+                    region,
+                    start: tick,
+                    length: *length,
+                }),
+            )?;
+        }
         for (e, tag) in made.zip(tags) {
             if let Some(tag) = tag {
                 origins.events.insert(e, tag);

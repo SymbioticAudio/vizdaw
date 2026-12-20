@@ -22,16 +22,30 @@ impl<'p> Tl<'_, '_, 'p> {
                 self.left_out(BAD_NOTES);
                 continue;
             }
-            let Some(start) = self.start_at(f, note.time) else {
+            // Outside an exported region's window: one of its hidden
+            // notes, kept whole.
+            let hidden = f.hidden
+                && to == To::Pass
+                && self
+                    .at(f, note.time)
+                    .is_some_and(|t| (0..END).contains(&t) && !(f.lo..f.hi).contains(&t));
+            let start = if hidden {
+                self.at(f, note.time)
+            } else {
+                self.start_at(f, note.time)
+            };
+            let Some(start) = start else {
                 continue;
             };
             let Some(mut end) = self.at(f, note.time + note.duration) else {
                 self.left_out(BAD_NOTES);
                 continue;
             };
-            let cut = end > f.hi;
+            // A hidden note is cut only where the song can end.
+            let limit = if hidden { END } else { f.hi };
+            let cut = end > limit;
             if cut {
-                end = f.hi;
+                end = limit;
                 self.count(ItemKind::Changed, NOTES_CUT);
             }
             let duration = end.saturating_sub(start).max(0);
@@ -45,6 +59,8 @@ impl<'p> Tl<'_, '_, 'p> {
             let velocity = scale(self, vel);
             let release_velocity = scale(self, rel);
             let mut per_note: Vec<PerNoteCtl> = Vec::new();
+            // What its expression puts in the pass is hidden with it.
+            let mark = self.pass.len();
             if let Some(content) = note.content.as_deref() {
                 self.expression(
                     content,
@@ -58,23 +74,27 @@ impl<'p> Tl<'_, '_, 'p> {
                 )?;
             }
             per_note.sort_by_key(|c| c.offset);
-            self.put(
-                to,
-                Ev {
-                    tick: start,
-                    ch,
-                    mute: f.muted,
-                    tag: f.tag,
-                    body: EventBody::Note {
-                        pitch,
-                        velocity,
-                        release_velocity,
-                        duration: Tick(duration),
-                        attribute: None,
-                        per_note: per_note.into_iter().collect(),
-                    },
+            let ev = Ev {
+                tick: start,
+                ch,
+                mute: f.muted,
+                tag: f.tag,
+                body: EventBody::Note {
+                    pitch,
+                    velocity,
+                    release_velocity,
+                    duration: Tick(duration),
+                    attribute: None,
+                    per_note: per_note.into_iter().collect(),
                 },
-            );
+            };
+            if hidden {
+                let moved = self.pass.split_off(mark.min(self.pass.len()));
+                self.hidden.extend(moved);
+                self.hidden.push(ev);
+            } else {
+                self.put(to, ev);
+            }
         }
         Ok(())
     }
