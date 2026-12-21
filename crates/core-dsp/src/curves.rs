@@ -201,7 +201,7 @@ mod tests {
             let set = [(1, 12.0), (2, f64::from(curve)), (4, 20_000.0), (7, 0.0)];
             let out = |x| saturator_out(at("saturator", &set), x);
             let drawn = (out(0.5) - out(-0.5)) / 2.0;
-            let heard = 10f64.powf(measured("saturator", &set, 100.0, -6.0206) / 20.0);
+            let heard = 10f64.powf(measured("saturator", &set, 1000.0, -6.0206) / 20.0);
             assert!((drawn - heard).abs() < 0.03, "{curve}: {drawn} {heard}");
         }
         assert_eq!(saturator_out(at("saturator", &[(3, 80.0)]), 0.0), 0.0);
