@@ -2020,6 +2020,9 @@ fn deleted_folder_reused(g: &Serial, scratch: &Scratch) {
         let first = scratch.0.join("Untitled Song 1");
         let a = untitled(g, d.doc.clone());
         assert_eq!(take_package(&a, &d), first);
+        // `remove_dir_all` fails while a writer adds files to the folder:
+        // the user's delete comes once the overview is written.
+        overviews_settle(&a);
         std::fs::remove_dir_all(&first).unwrap();
         let b = untitled(g, d.doc.clone());
         assert_eq!(take_package(&b, &d), first);
@@ -2039,6 +2042,22 @@ fn deleted_folder_reused(g: &Serial, scratch: &Scratch) {
         assert_eq!(tree(&first), before, "{step}");
         b.close().unwrap();
         assert_eq!(names(&scratch.0), Vec::<String>::new(), "{step}");
+    }
+}
+
+/// Runs `idle` until the overview worker has been idle across two ticks.
+fn overviews_settle(s: &Session) {
+    let until = Instant::now() + common::wait_limit();
+    loop {
+        s.idle().unwrap();
+        if s.debug_overviews_idle() {
+            s.idle().unwrap();
+            if s.debug_overviews_idle() {
+                return;
+            }
+        }
+        assert!(Instant::now() < until, "the overview worker never settled");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

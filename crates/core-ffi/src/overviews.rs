@@ -594,7 +594,7 @@ fn ensure_one(sh: &Shared, w: &Want) -> Ensured {
         // A want gone meanwhile (a Save As moved the package away, the
         // item was relinked) writes nothing: its package may be removed.
         if lock(&sh.state).wanted.get(&w.media) == Some(w) {
-            let _ = ov.write(&p);
+            let _ = ov.write_in(&w.package);
         }
     } else if let Some(st) = stamp {
         ov = ov.with_stamp(st);
