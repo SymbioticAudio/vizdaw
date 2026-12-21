@@ -815,6 +815,8 @@ fn a_click_selects_a_block_and_shift_adds(cx: &mut TestAppContext) {
     assert!(s.drag_calls().is_empty(), "a click is not a drag");
 }
 
+/// On a track's row the click focuses the track (its channel strip shows,
+/// also for a track with nothing on it); below the rows nothing is left.
 #[gpui::test]
 fn a_click_on_empty_space_clears_unless_shift(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_blocks());
@@ -823,11 +825,14 @@ fn a_click_on_empty_space_clears_unless_shift(cx: &mut TestAppContext) {
     assert_eq!(s.selection().events, vec![1, 2], "⇧ keeps the selection");
     s.click_with(EMPTY_CHORDS, Modifiers::none());
     let sel = s.selection();
-    assert!(sel.events.is_empty() && sel.lanes.is_empty() && sel.time_range.is_none());
+    assert!(sel.events.is_empty() && sel.time_range.is_none());
+    let lanes: Vec<u64> = sel.lanes.iter().map(|l| l.lane).collect();
+    assert_eq!(lanes, [31], "the clicked row's track");
     // Below every row too.
     s.click_with(ON_CHORDS, Modifiers::none());
     s.click_with(BELOW_ROWS, Modifiers::none());
-    assert!(s.selection().events.is_empty());
+    let sel = s.selection();
+    assert!(sel.events.is_empty() && sel.lanes.is_empty());
 }
 
 /// Exact Mode (slice 10b Task 8): the drag is put back and the
