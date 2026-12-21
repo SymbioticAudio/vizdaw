@@ -570,14 +570,38 @@ impl Overview {
         Ok(p)
     }
 
+    /// Writes the overview into `package`'s cache folder, making the
+    /// folders under `package` one level at a time but never `package`
+    /// itself: a song folder deleted meanwhile is not made again (an
+    /// ownerless copy would hold its name and number).
+    pub fn write_in(&self, package: &Path) -> Result<(), MediaError> {
+        let path = Self::path(package, &self.hash)
+            .ok_or_else(|| MediaError::Io(format!("{}: not a hash", self.hash)))?;
+        let mut dir = package.to_path_buf();
+        for part in Path::new(DIR).components() {
+            dir.push(part);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.write_into(&dir, &path)
+    }
+
     /// Writes the overview to `path` through a temp file beside it and a
     /// rename (an overview is a cache: replacing one is fine).
     pub fn write(&self, path: &Path) -> Result<(), MediaError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = path
             .parent()
             .ok_or_else(|| MediaError::Io(format!("{}: no folder", path.display())))?;
         std::fs::create_dir_all(dir)?;
+        self.write_into(dir, path)
+    }
+
+    /// [`Overview::write`] into `dir`, which must exist: it makes no folder.
+    fn write_into(&self, dir: &Path, path: &Path) -> Result<(), MediaError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let ch = usize::from(self.channels).max(1);
         let mut out = Vec::with_capacity(
             HEADER_BYTES
@@ -789,6 +813,23 @@ mod tests {
         assert!(lo <= -0.25);
         let (lo, _) = o.range(0, 3900, 4100).unwrap();
         assert!(lo <= -1.5 && lo > -1.5 - 1e-4, "{lo}");
+    }
+
+    /// A song folder the user deleted while its overview was being built
+    /// stays deleted: the write makes only the cache folders inside it.
+    #[test]
+    fn write_in_never_makes_a_removed_package_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _) = file(dir.path(), "c.caf", 900, &[]);
+        let o = build(&p, &no_cancel()).unwrap();
+        let package = dir.path().join("Untitled Song 1");
+        std::fs::create_dir(&package).unwrap();
+        o.write_in(&package).unwrap();
+        let at = Overview::path(&package, &o.hash).unwrap();
+        assert_eq!(Overview::read(&at).unwrap(), o);
+        std::fs::remove_dir_all(&package).unwrap();
+        assert!(o.write_in(&package).is_err());
+        assert!(!package.exists());
     }
 
     #[test]
