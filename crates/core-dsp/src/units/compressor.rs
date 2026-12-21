@@ -224,6 +224,29 @@ fn blend(a: f64, b: f64, m: f32) -> f64 {
     }
 }
 
+/// The reduction in dB (≤ 0) `d` dB over the threshold: none below the
+/// knee, a parabola inside it, `slope · d` above (`slope` = 1/ratio − 1).
+#[inline]
+pub(crate) fn reduction_db(d: f64, slope: f64, knee: f64) -> f64 {
+    if knee > 0.0 && 2.0 * d.abs() <= knee {
+        let e = d + 0.5 * knee;
+        slope * e * e / (2.0 * knee)
+    } else if d > 0.0 {
+        slope * d
+    } else {
+        0.0
+    }
+}
+
+/// Makeup plus, when `auto`, half the reduction a 0 dB level gets, in dB.
+pub(crate) fn makeup_db(makeup: f64, auto: bool, threshold: f64, ratio: f64) -> f64 {
+    let mut db = makeup;
+    if auto {
+        db += -0.5 * threshold * (1.0 - 1.0 / ratio);
+    }
+    db
+}
+
 /// The gain computer's settings.
 #[derive(Debug, Clone, Copy)]
 struct Curve {
@@ -242,15 +265,7 @@ impl Curve {
     /// above it (`d` = level − threshold).
     #[inline]
     fn reduction(&self, x: f64) -> f64 {
-        let d = x - self.threshold;
-        if self.knee > 0.0 && 2.0 * d.abs() <= self.knee {
-            let e = d + 0.5 * self.knee;
-            self.slope * e * e / (2.0 * self.knee)
-        } else if d > 0.0 {
-            self.slope * d
-        } else {
-            0.0
-        }
+        reduction_db(x - self.threshold, self.slope, self.knee)
     }
 
     /// One frame of ballistics toward `target`.
@@ -419,12 +434,12 @@ impl Compressor {
 
     /// Makeup plus Auto Makeup, as a gain.
     fn makeup_target(&self) -> f32 {
-        let mut db = self.value(MAKEUP);
-        if self.on(AUTO_MAKEUP) == 1.0 {
-            let ratio = self.value(RATIO);
-            db += -0.5 * self.value(THRESHOLD) * (1.0 - 1.0 / ratio);
-        }
-        db_to_gain(db)
+        db_to_gain(makeup_db(
+            self.value(MAKEUP),
+            self.on(AUTO_MAKEUP) == 1.0,
+            self.value(THRESHOLD),
+            self.value(RATIO),
+        ))
     }
 
     fn update_curve(&mut self) {
