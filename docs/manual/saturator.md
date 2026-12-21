@@ -10,6 +10,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 
 The Saturator adds harmonics by driving the sound into a curve, from gentle warmth to hard crunch. Use it to make a bass speak on small speakers, add tape-like weight to drums, or dirty up a synth.
 
+## The panel
+
+The first picture is the curve: what comes out for what goes in. The second is a sine wave before (dashed) and after it. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Drive** (ID 1): 0 to 36 dB, default 6 dB. How hard the sound is pushed into the curve.

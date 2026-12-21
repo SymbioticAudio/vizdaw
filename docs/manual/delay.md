@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 Delay repeats a sound as echoes: a quick slapback on a vocal, dotted-eighth echoes on a guitar, or long throws at the end of a phrase.
 With **Sync** on, the echoes follow the song's tempo. **Ping-Pong** bounces them between left and right.
 
+## The panel
+
+The picture shows the echoes, the left side up and the right side down, over beats with **Sync** on and over seconds with it off. A bar's height is its level, down to −60 dB. Pick the division in the grid: dotted, straight or triplet notes. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Sync** (ID 1): Off (0) or On (1), default On. On: the echo time is a note value at the song's tempo. Off: it is **Time** in ms.

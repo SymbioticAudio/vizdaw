@@ -25,6 +25,7 @@ use vizdaw_ffi::{EditorResize, EditorSize};
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
 use crate::mixer::MixerModel;
+use crate::plugin_panel::PanelKind;
 
 pub use crate::mixer::BYPASS_FAILED;
 
@@ -156,6 +157,8 @@ pub struct PluginWindowModel {
     presets: Vec<String>,
     /// The preset whose every value the slot holds now.
     current_preset: Option<usize>,
+    /// A built-in shows its panel (the app's `pluginPanels` preference).
+    show_panel: bool,
 }
 
 impl PluginWindowModel {
@@ -179,6 +182,7 @@ impl PluginWindowModel {
             live: HashMap::new(),
             presets: vec![],
             current_preset: None,
+            show_panel: true,
         };
         w.refresh(doc);
         w
@@ -267,6 +271,81 @@ impl PluginWindowModel {
             Some(SlotStatus::Placeholder { reason }) => Some(reason),
             _ => None,
         }
+    }
+
+    /// The panel this plug-in has, shown or not (a built-in's, running and
+    /// without an editor of its own).
+    pub fn has_panel(&self) -> Option<PanelKind> {
+        if self.editor_size.is_some() {
+            return None;
+        }
+        PanelKind::of(self.row.as_ref()?, &self.params)
+    }
+
+    /// The panel the window shows; `None` shows the parameter list.
+    pub fn panel(&self) -> Option<PanelKind> {
+        self.has_panel().filter(|_| self.show_panel)
+    }
+
+    /// Shows the panel, or the parameter list; whether that changed.
+    pub fn set_show_panel(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.show_panel, on) != on
+    }
+
+    /// A running built-in's values read again (the window's tick); whether
+    /// any moved. A value set here reaches it at its next audio block,
+    /// after the read its change caused, and what it reports (Gain
+    /// Reduction) moves without a change. One being dragged keeps its
+    /// place; a refused read keeps the last.
+    pub fn follow_values(&mut self, doc: &DocumentModel) -> bool {
+        if !self.is_live() || !self.is_builtin() {
+            return false;
+        }
+        let Ok(now) = doc.session().params(self.slot) else {
+            return false;
+        };
+        let (mut moved, mut set) = (false, false);
+        for p in &mut self.params {
+            if self.live.contains_key(&p.id) {
+                continue;
+            }
+            if let Some(n) = now.iter().find(|n| n.id == p.id)
+                && n.value.to_bits() != p.value.to_bits()
+            {
+                p.clone_from(n);
+                moved = true;
+                set |= !p.read_only;
+            }
+        }
+        if set {
+            self.read_presets(doc);
+        }
+        moved
+    }
+
+    fn is_builtin(&self) -> bool {
+        self.row
+            .as_ref()
+            .is_some_and(|r| r.plugin.format == vizdaw_ffi::snapshot::PluginFormatTag::Builtin)
+    }
+
+    /// A built-in's presets (no call for any other plug-in); false when
+    /// the read was refused.
+    fn read_presets(&mut self, doc: &DocumentModel) -> bool {
+        if !self.is_builtin() {
+            self.presets.clear();
+            self.current_preset = None;
+            return true;
+        }
+        let Ok(p) = doc.session().plugin_presets(self.slot) else {
+            return false;
+        };
+        self.presets = p.names;
+        self.current_preset = p
+            .current
+            .map(|i| i as usize)
+            .filter(|i| *i < self.presets.len());
+        true
     }
 
     /// The parameters a user sees (not hidden).
@@ -403,11 +482,14 @@ impl PluginWindowModel {
     }
 
     /// The window's content size in points: the editor under the header,
-    /// or the parameter list (400 wide, 30 a row plus 30, at most 420; 360
+    /// a built-in's panel, or the parameter list (400 wide, 30 a row plus 30, at most 420; 360
     /// × 120 when empty) under it.
     pub fn content_size(&self) -> (f64, f64) {
         if let Some(s) = self.editor_size {
             return (f64::from(s.width), f64::from(s.height) + HEADER_HEIGHT);
+        }
+        if let Some(panel) = self.panel() {
+            return panel.content();
         }
         let n = self.params.iter().filter(|p| !p.hidden).count();
         if n == 0 {
@@ -471,26 +553,7 @@ impl PluginWindowModel {
             Err(_) => ok = false,
         }
         self.forget_gone(doc, slot_gone, present.as_ref());
-        // A built-in's presets (no call for any other plug-in).
-        let builtin = self
-            .row
-            .as_ref()
-            .is_some_and(|r| r.plugin.format == vizdaw_ffi::snapshot::PluginFormatTag::Builtin);
-        if builtin {
-            match session.plugin_presets(self.slot) {
-                Ok(p) => {
-                    self.presets = p.names;
-                    self.current_preset = p
-                        .current
-                        .map(|i| i as usize)
-                        .filter(|i| *i < self.presets.len());
-                }
-                Err(_) => ok = false,
-            }
-        } else {
-            self.presets.clear();
-            self.current_preset = None;
-        }
+        ok &= self.read_presets(doc);
         if ok {
             doc.plugin_news.params_changed.remove(&self.slot);
             self.seen = Some((doc.snapshot().version, doc.slots_version()));

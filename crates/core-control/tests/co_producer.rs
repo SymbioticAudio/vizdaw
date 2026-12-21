@@ -249,6 +249,7 @@ const SPEC_REFUSED: &[&str] = &[
     "file.close",
     "file.save_as",
     "plugins.new_channel_eq",
+    "plugins.show_panels",
     "audio.set",
     "ui.theme",
     "ui.view_arrange",

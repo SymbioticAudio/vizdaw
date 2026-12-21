@@ -65,6 +65,7 @@ mod linux;
 mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod other;
+mod panel;
 mod trace;
 mod view;
 #[cfg(windows)]
@@ -364,6 +365,18 @@ impl PluginWindows {
         Some(f(m, d))
     }
 
+    /// Every plug-in window shows its panel, or its list; whether any
+    /// changed.
+    fn set_show_panels(&mut self, on: bool) -> bool {
+        self.entries.iter_mut().fold(false, |changed, e| {
+            let now = match &mut e.model {
+                Model::Plugin(m) => m.set_show_panel(on) && m.has_panel().is_some(),
+                Model::Synth(_) => false,
+            };
+            changed | now
+        })
+    }
+
     // Registering and closing.
 
     /// Registers (`doc`, `subject`)'s window as `token`, its model read at
@@ -566,6 +579,9 @@ impl PluginWindows {
                 } else if m.editor_size().is_none() && (!e.tried_live || m.open_owed()) {
                     step.open = e.attached;
                 }
+                if m.follow_values(d) {
+                    step.changed = true;
+                }
                 if m.take_editor_resize(d).is_some() {
                     step.changed = true;
                 }
@@ -753,7 +769,9 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
     }
     let token = app.update(cx, |s, _| s.new_token());
     let registered = app.update(cx, |s, _| {
-        s.plugin_windows.register(doc, subject, token, &mut s.store)
+        let made = s.plugin_windows.register(doc, subject, token, &mut s.store);
+        s.plugin_windows.set_show_panels(s.plugins.show_panels());
+        made
     });
     if !registered {
         return None;
@@ -1217,7 +1235,13 @@ fn ensure_ticking(cx: &mut App) {
 /// tick has stopped).
 pub fn tick(cx: &mut App) -> bool {
     let app = AppState::global(cx);
-    app.update(cx, |s, _| s.plugin_windows.retry_pending(&mut s.store));
+    app.update(cx, |s, cx| {
+        s.plugin_windows.retry_pending(&mut s.store);
+        // The command changes only the preference.
+        if s.plugin_windows.set_show_panels(s.plugins.show_panels()) {
+            cx.notify();
+        }
+    });
     let tokens: Vec<WindowToken> = app
         .read(cx)
         .plugin_windows
@@ -1278,6 +1302,16 @@ pub fn tick(cx: &mut App) -> bool {
         app.update(cx, |s, _| s.plugin_windows.ticking = false);
     }
     more
+}
+
+impl AppState {
+    /// The built-ins show their panels, or their parameter lists: every
+    /// open window now, and it is saved.
+    pub fn set_show_panels(&mut self, on: bool) {
+        // A write that failed holds for this run, as the other settings.
+        let _ = self.plugins.set_show_panels(on, &mut self.prefs);
+        self.plugin_windows.set_show_panels(on);
+    }
 }
 
 /// Quitting by any path (the app menu, the system) closes every editor

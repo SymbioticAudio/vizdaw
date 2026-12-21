@@ -30,8 +30,9 @@ Every parameter has a control on the panel. A control that does nothing at the c
 - **Curves are the DSP's own.** `core_dsp::curves` calls the units' coefficient, gain-computer and shaper functions.
 - **Editing** uses the parameter gestures the list uses: a drag is one undo step, also when it moves two parameters.
   A double-click sets the default. Arrow keys step a focused knob (Shift: ten times).
-- **Gain reduction** is read on the windows' tick while the window is open (it was only read after an edit).
-- **Accessibility.** Knobs and handles are `slider`s with the parameter's name and text; switches are `button`s.
+- **Values** are read on the windows' tick while a built-in's window is open: a setting reaches the plug-in at its next
+  audio block, after the read its change caused, and gain reduction moves with no change at all.
+- **Accessibility.** Knobs and handles are `slider`s with the parameter's name and text; switches are `checkbox`es and choices `radio`s in a `radiogroup`.
 - **Co-Producer** needs nothing new: every parameter is already set by `mixer.set_param`.
 
 ## Not here

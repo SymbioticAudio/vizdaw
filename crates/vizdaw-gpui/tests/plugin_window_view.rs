@@ -8,8 +8,9 @@ mod mixer_support;
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, point, px};
 use mixer_support::{Setup, setup};
 use vizdaw_app::learn;
+use vizdaw_app::plugin_panel::PanelKind;
 use vizdaw_app::plugin_window::{LEARN_HELP, NO_PARAMETERS};
-use vizdaw_app::testing::{FakeSession, dest_row, mixer_fake, slot_row};
+use vizdaw_app::testing::{FakeSession, builtin_slot, dest_row, mixer_fake, slot_row};
 use vizdaw_ffi::automation::GesturePhaseRow;
 use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::mixer::DestRow;
@@ -542,4 +543,193 @@ fn a_choice_row_is_a_menu_and_each_pick_is_one_undo_step(cx: &mut TestAppContext
         "one click, one undo step"
     );
     assert!(w.find("menuitem", "A").is_none(), "the pick closes it");
+}
+
+/// Insert 10 is the built-in `kind` at its defaults.
+fn panel_fake(kind: PanelKind) -> FakeSession {
+    let f = mixer_fake();
+    let (row, params) = builtin_slot(10, kind.id());
+    f.edit_mixer(|m| m.strips[0].inserts = vec![row]);
+    f.set_params(10, params);
+    f
+}
+
+fn target(param: u64) -> AutomationTargetRow {
+    AutomationTargetRow::PluginParam { slot: 10, param }
+}
+
+/// The gestures sent since the last look, by parameter: how many touches,
+/// values and releases.
+fn gestures(s: &Setup) -> std::collections::BTreeMap<u64, [usize; 3]> {
+    let mut all = std::collections::BTreeMap::new();
+    for g in s.fake.gestures() {
+        let AutomationTargetRow::PluginParam { param, .. } = g.0 else {
+            continue;
+        };
+        let n: &mut [usize; 3] = all.entry(param).or_default();
+        n[match g.1 {
+            GesturePhaseRow::Touch { .. } => 0,
+            GesturePhaseRow::Value { .. } => 1,
+            _ => 2,
+        }] += 1;
+    }
+    all
+}
+
+/// Every parameter of every built-in has its control on the panel, inside
+/// the window, in each of the six themes; a theme picked while the window
+/// is open restyles it.
+#[gpui::test]
+fn each_panel_holds_every_parameter_in_every_theme(cx: &mut TestAppContext) {
+    for kind in PanelKind::ALL {
+        let (_, params) = builtin_slot(10, kind.id());
+        let mut s = setup(cx, panel_fake(kind));
+        let mut w = open(&mut s, Subject::Plugin(10));
+        let (width, height) = kind.content();
+        for theme in vizdaw_app::theme::themes() {
+            s.app.update(&mut s.cx, |a, cx| a.set_theme(&theme.id, cx));
+            let all = w.elements();
+            for p in &params {
+                let of: Vec<&Element> = all.iter().filter(|e| e.label == p.name).collect();
+                assert!(!of.is_empty(), "{kind:?} {}: no {}", theme.id, p.name);
+                for e in of {
+                    let (from, to) = (e.bounds.origin, e.bounds.bottom_right());
+                    assert!(
+                        from.x >= px(0.)
+                            && from.y >= px(37.)
+                            && to.x <= px(width as f32)
+                            && to.y <= px(height as f32),
+                        "{kind:?} {}: {} at {:?}",
+                        theme.id,
+                        p.name,
+                        e.bounds
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_panel_knob_drags_resets_and_steps(cx: &mut TestAppContext) {
+    let mut s = setup(cx, panel_fake(PanelKind::Compressor));
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let knob = w.element("slider", "Threshold");
+    assert_eq!(knob.value.as_deref(), Some("-20.0 dB"));
+    let at = knob.bounds.center();
+    s.fake.clear_gestures();
+    // A press alone changes nothing.
+    w.cx.simulate_click(at, Modifiers::none());
+    assert!(gestures(&s).is_empty());
+    // 50 points of the 200: a quarter of 60 dB.
+    w.cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    for i in 1..=5 {
+        let to = point(at.x, at.y + px(10. * i as f32));
+        w.cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    }
+    w.cx.simulate_mouse_up(
+        point(at.x, at.y + px(50.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(gestures(&s)[&1], [1, 5, 1], "one undo step");
+    let last = s.fake.gestures().into_iter().rev().find_map(|g| match g.1 {
+        GesturePhaseRow::Value { value } => Some(value),
+        _ => None,
+    });
+    assert!(
+        (last.unwrap() - (40. / 60. - 0.25)).abs() < 1e-6,
+        "{last:?}"
+    );
+    // The arrow keys step the focused knob, each its own undo step.
+    s.fake.clear_gestures();
+    w.cx.simulate_keystrokes("up shift-down");
+    assert_eq!(gestures(&s)[&1], [2, 2, 2]);
+    // A double-click: the default.
+    s.fake.clear_gestures();
+    w.cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    assert_eq!(gestures(&s)[&1], [1, 1, 1]);
+}
+
+/// A band's handle moves its frequency and gain in one drag; a drag along
+/// one direction leaves the other parameter alone.
+#[gpui::test]
+fn an_eq_handle_drags_what_it_moves_along(cx: &mut TestAppContext) {
+    let mut s = setup(cx, panel_fake(PanelKind::ChannelEq));
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let (width, height) = PanelKind::ChannelEq.content();
+    w.cx.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+    assert!(!w.element("slider", "High-Pass handle").enabled, "off");
+    let at = w.element("slider", "Mid handle").bounds.center();
+    s.fake.clear_gestures();
+    w.cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_move(
+        point(at.x + px(40.), at.y),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(gestures(&s).keys().copied().collect::<Vec<_>>(), [11]);
+    let to = point(at.x + px(40.), at.y - px(30.));
+    w.cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    let sent = gestures(&s);
+    assert_eq!(sent[&11], [1, 2, 1]);
+    assert_eq!(sent[&12], [1, 1, 1]);
+    assert!(w.element("button", "Mid").selected, "its band is chosen");
+}
+
+#[gpui::test]
+fn the_switch_shows_the_list_and_is_kept(cx: &mut TestAppContext) {
+    let mut s = setup(cx, panel_fake(PanelKind::Limiter));
+    let mut w = open(&mut s, Subject::Plugin(10));
+    assert!(w.element("radio", "Panel").selected);
+    assert!(w.find("slider", "Ceiling handle").is_some());
+    w.click("radio", "List");
+    assert!(w.element("radio", "List").selected);
+    assert!(w.find("slider", "Ceiling handle").is_none());
+    assert!(w.find("slider", "Ceiling").is_some(), "its row");
+    assert!(!s.app.read_with(&s.cx, |a, _| a.plugins.show_panels()));
+    // A plug-in that is not a built-in has no switch.
+    let mut s = setup(cx, fake());
+    let mut w = open(&mut s, Subject::Plugin(10));
+    assert!(w.find("radio", "Panel").is_none());
+}
+
+/// Gain Reduction moves, and a value set elsewhere lands, with no change
+/// of the document to say so.
+#[gpui::test]
+fn the_tick_follows_a_builtins_values(cx: &mut TestAppContext) {
+    let mut s = setup(cx, panel_fake(PanelKind::Compressor));
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let (_, mut params) = builtin_slot(10, "compressor");
+    params[0].value = -31.;
+    params[10].value = -6.5;
+    s.fake.set_params(10, params);
+    s.cx.update(|_, cx| plugin_windows::tick(cx));
+    assert_eq!(
+        w.element("slider", "Gain Reduction").value.as_deref(),
+        Some("-6.5 dB, read-only")
+    );
+    assert_eq!(
+        w.element("slider", "Threshold").value.as_deref(),
+        Some("-31.0 dB")
+    );
+}
+
+#[gpui::test]
+fn a_switch_and_a_choice_on_a_panel_are_one_step_each(cx: &mut TestAppContext) {
+    let mut s = setup(cx, panel_fake(PanelKind::Delay));
+    let mut w = open(&mut s, Subject::Plugin(10));
+    s.fake.clear_gestures();
+    w.click("checkbox", "Ping-Pong");
+    w.click("radio", "1/8 dotted");
+    let sent = gestures(&s);
+    assert_eq!((sent[&6], sent[&2]), ([1, 1, 1], [1, 1, 1]));
+    assert!(s.fake.gestures().iter().any(|g| g.0 == target(2)));
 }

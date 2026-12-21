@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.set_sidechain, mixer.load_pr
 The Gate silences a sound when it falls below a threshold: the bleed between tom hits, the hiss between phrases. At a low **Ratio** it is a gentle expander that only lowers quiet parts.
 It can also listen to another track, its **key**, and open only when the key plays. That is how a pad is chopped into a rhythm by a hi-hat.
 
+## The panel
+
+The curve shows the level that comes out for each level that goes in while the gate is closed. The shaded band is the hysteresis: an open gate closes at its left edge. Drag the handle left or right to set **Threshold**. The **GR** meter shows the gain reduction. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Threshold** (ID 1): −90 to 0 dB, default −40 dB. The gate opens when the level reaches this.
