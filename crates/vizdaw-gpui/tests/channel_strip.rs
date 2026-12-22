@@ -404,6 +404,67 @@ fn a_bypass_in_the_left_pane_edits_the_focused_track(cx: &mut TestAppContext) {
     );
 }
 
+/// An instrument track's effect opens and goes from the left pane.
+#[gpui::test]
+fn a_left_pane_slot_click_opens_settings_and_removes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, two_on_the_synth());
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("ui.view_arrange"));
+    s.cx.run_until_parked();
+    select(&mut s, 40);
+    s.click("button", "Transpose, +12");
+    s.click("button", "Remove Transpose");
+    assert_eq!(s.fake.edits(), [chain_edit(40, vec![])]);
+}
+
+/// A slot's right-click menu changes the effect in its place (its bypass
+/// kept), bypasses it and removes it.
+#[gpui::test]
+fn a_slot_menu_changes_bypasses_and_removes(cx: &mut TestAppContext) {
+    let f = two_on_the_synth();
+    let mut a = lane_row(40, "A", false);
+    a.midi_dest = Some(5);
+    a.input_fx = vec![semitones(12, true), semitones(7, false)];
+    f.set_lanes(3, vec![a]);
+    let mut s = setup(cx, f);
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("ui.view_arrange"));
+    s.cx.run_until_parked();
+    select(&mut s, 40);
+    let chord = InputFxRow {
+        kind: InputFxKindRow::Chord {
+            intervals: vec![4, 7],
+        },
+        bypass: true,
+    };
+
+    s.right_click("button", "Transpose, +12");
+    s.click("menuitem", "Change To");
+    s.click("menuitem", "Chord");
+    assert_eq!(
+        s.fake.edits(),
+        [chain_edit(40, vec![chord, semitones(7, false)])]
+    );
+    assert!(s.titles().is_empty(), "the menu closed");
+
+    s.right_click("button", "Transpose, +7");
+    s.click("menuitem", "Bypass");
+    let last = |s: &Setup| s.fake.edits().last().cloned();
+    match last(&s) {
+        Some(EditCommand::Lane {
+            edit: LaneEdit::SetInputFx { chain, .. },
+        }) => assert_eq!(chain[1], semitones(7, true)),
+        e => panic!("{e:?}"),
+    }
+    s.right_click("button", "Transpose, +7");
+    s.click("menuitem", "Remove Transpose");
+    match last(&s) {
+        Some(EditCommand::Lane {
+            edit: LaneEdit::SetInputFx { chain, .. },
+        }) => assert_eq!(chain.len(), 1),
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(s.fake.edits().len(), 3, "one edit each");
+}
+
 /// 10e Outcome 5: a click in one window opens and edits that window's
 /// document only.
 #[gpui::test]

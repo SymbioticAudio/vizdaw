@@ -53,7 +53,7 @@ With Snap on, clicks, drags and new events land on the grid. Choose the grid siz
 
 ## Work in the arrangement
 
-- **Click** a block or region to select it; Shift-click adds to the selection. Click empty space to clear it.
+- **Click** a block or region to select it; Shift-click adds to the selection. Click empty space on a track to clear it and select that track, so its channel strip shows even before anything is recorded. Click below the tracks to select nothing.
 - **Drag** with the Arrow to move a block or region. Hold Option (Alt on Linux and Windows) to copy it. Drop it on another track to move it there.
 - **Double-click** a block to open it in the bottom pane's editor.
 - **Eraser:** click a block to delete its events.

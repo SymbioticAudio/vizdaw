@@ -14,7 +14,7 @@ use vizdaw_app::input_fx::settings::{
     DIVISIONS, FEELS, FxSlider, added_interval, euclid_dots, euclid_hits, euclid_own,
     euclid_rotation, euclid_steps, next_interval, pitch_title,
 };
-use vizdaw_app::input_fx::{self, CHAIN_FULL, InputFxName as N, ONE_QUANTIZE};
+use vizdaw_app::input_fx::{self, ADD_FIRST, CHAIN_FULL, InputFxName as N, ONE_QUANTIZE};
 use vizdaw_app::mixer::MixerPlacement as P;
 use vizdaw_app::mixer::layout::RowHeights;
 use vizdaw_ffi::edit::{EditCommand, FxActsOnRow, LaneEdit};
@@ -94,11 +94,40 @@ fn last(f: &FakeSession) -> Option<Vec<InputFxRow>> {
     }
 }
 
+/// The one step a chain's first effect is: the chain, and Playback.
+fn first_add(chain: Vec<InputFxRow>) -> Vec<(String, Vec<EditCommand>)> {
+    let (seq, lane) = (3, 31);
+    let edits = [
+        LaneEdit::SetInputFx { seq, lane, chain },
+        LaneEdit::SetFxActsOn {
+            seq,
+            lane,
+            acts_on: FxActsOnRow::Playback,
+        },
+    ];
+    let cmds = edits.map(|edit| EditCommand::Lane { edit }).to_vec();
+    vec![(ADD_FIRST.to_owned(), cmds)]
+}
+
+/// Owner 2026-12-21: the first effect is heard on the notes already
+/// there; a chain that has effects keeps its mode.
+#[test]
+fn the_first_effect_turns_to_playback_and_later_ones_do_not() {
+    let (f, mut m) = model(vec![]);
+    m.midi_fx_add(N::Transpose);
+    assert_eq!(f.edit_alls(), first_add(vec![up12()]));
+    assert!(f.edits().is_empty(), "one step");
+    let (f, mut m) = model(vec![up12()]);
+    m.midi_fx_add(N::Transpose);
+    assert!(f.edit_alls().is_empty());
+    assert_eq!(last(&f), Some(vec![up12(), up12()]));
+}
+
 #[test]
 fn add_remove_reorder_and_bypass_are_one_edit_each() {
     let (f, mut m) = model(vec![]);
     m.midi_fx_add(N::Arpeggiator);
-    assert_eq!(last(&f), Some(vec![arp()]));
+    assert_eq!(f.edit_alls(), first_add(vec![arp()]));
     assert_eq!(m.input_fx().selected(), Some(0));
     let (f, mut m) = model(vec![arp()]);
     m.midi_fx_add(N::Transpose);
@@ -588,8 +617,8 @@ fn euclidean_is_offered_and_defaults() {
     let (f, mut m) = model(vec![]);
     m.midi_fx_add(N::Euclidean);
     assert_eq!(
-        last(&f),
-        Some(vec![row(input_fx::default_kind(N::Euclidean), false)])
+        f.edit_alls(),
+        first_add(vec![row(input_fx::default_kind(N::Euclidean), false)])
     );
 }
 

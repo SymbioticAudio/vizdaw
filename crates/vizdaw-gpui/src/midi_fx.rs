@@ -5,7 +5,8 @@
 //!
 //! - A slot is an insert's face: the bypass dot (its own button), the
 //!   title (struck through while bypassed) and the settings in one line. A
-//!   click on it shows its settings popover; the dot is a plain toggle.
+//!   click on it shows its settings popover; the dot is a plain toggle. A
+//!   right-click opens its menu: Change To, Bypass, Remove.
 //! - "+" pops up the effect menu under it; with the control channel on,
 //!   neither it nor a slot opens anything (the status line says so, the
 //!   model's rule).
@@ -279,6 +280,43 @@ fn effect_entries(mixer: &MixerRef, lane: u64) -> Vec<MenuEntry> {
         .collect()
 }
 
+/// Effect `i`'s right-click menu: Change To ▸ (each effect; its own is
+/// checked), Bypass or Turn On, Remove.
+fn slot_entries(mixer: &MixerRef, lane: u64, i: usize, row: &InputFxRow) -> Vec<MenuEntry> {
+    let name = title(&row.kind);
+    let change = InputFxName::ALL
+        .iter()
+        .map(|&n| {
+            let mx = mixer.clone();
+            let to = title(&default_kind(n));
+            MenuEntry::item(to, move |_, cx| {
+                mx.with(cx, |_, d| {
+                    focus(d, lane);
+                    d.midi_fx_replace(i, n);
+                });
+            })
+            .checked(to == name)
+        })
+        .collect();
+    let (bypassing, removing) = (mixer.clone(), mixer.clone());
+    vec![
+        MenuEntry::submenu("Change To", true, change),
+        MenuEntry::item(
+            if row.bypass { "Turn On" } else { "Bypass" },
+            move |_, cx| {
+                bypassing.with(cx, |_, d| d.midi_fx_toggle_bypass(i, lane));
+            },
+        ),
+        MenuEntry::Separator,
+        MenuEntry::item(format!("Remove {name}"), move |_, cx| {
+            removing.with(cx, |_, d| {
+                focus(d, lane);
+                d.midi_fx_remove(i);
+            });
+        }),
+    ]
+}
+
 /// The dashed "+" (Swift `StripAddFace`), a `button` labelled `label`;
 /// enabled when `menu` is given.
 fn plus_face(
@@ -385,6 +423,7 @@ fn slot(
         title_el = title_el.line_through();
     }
     let (click_mixer, click_view, press_view) = (mixer.clone(), view.downgrade(), view.downgrade());
+    let menu_view = view.downgrade();
     let face = div()
         .id(gpui::ElementId::Name(
             format!("midi-fx-slot:{key}:{i}").into(),
@@ -428,6 +467,14 @@ fn slot(
                 .update(cx, |v, cx| v.press_fx(key, id, i, e.position.y, cx))
                 .ok();
         })
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            menu_view
+                .update(cx, |v, cx| {
+                    v.open_menu(key, StripMenu::MidiFxSlot(i), cx);
+                })
+                .ok();
+            cx.stop_propagation();
+        })
         .on_click(move |_, _, cx| {
             if dragged(&click_view, cx) {
                 return;
@@ -446,6 +493,16 @@ fn slot(
     let mut holder = div().relative().size_full().child(face);
     if shows {
         holder = holder.children(popover(view, id, i, row, scope, window, cx));
+    }
+    if view.read(cx).menu == Some((key, StripMenu::MidiFxSlot(i))) {
+        holder = holder.children(popup(
+            view,
+            "mixer-midi-fx-slot-menu",
+            slot_entries(&mixer, id, i, row),
+            scope,
+            window,
+            cx,
+        ));
     }
     holder.into_any_element()
 }

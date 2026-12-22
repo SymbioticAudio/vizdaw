@@ -16,6 +16,7 @@ Each MIDI or instrument track has a chain of up to eight effects, in the **MIDI 
 - Click **+** under the MIDI FX heading and choose an effect. It goes at the end of the chain.
 - Drag an effect up or down to change the order. Notes pass through the chain from top to bottom.
 - Click an effect to open its settings. The top row has its title, **Bypass** and **Remove**.
+- Right-click an effect for its menu: **Change To ▸** puts another effect in its place, **Bypass** or **Turn On**, and **Remove**.
 - Click the dot at an effect's left to bypass it or turn it back on. A bypassed effect's title is struck through.
 
 Each slot shows the effect's settings in one line, such as "Up 1/16 · 1 oct · 50%". Every change is one undo step. [[cmd:lane.set_input_fx]] sets the whole chain by command.
@@ -26,7 +27,9 @@ The switch at the right of the MIDI FX heading chooses what the chain acts on: *
 - **Input:** the effects act on what you play live. What you hear is what gets recorded.
 - **Playback:** the effects act on the notes the track plays back. Recording keeps what you actually played, and the effects stay live, so you can change them later. The heading shows a play mark in this mode.
 
-[[cmd:lane.set_fx_acts_on]] sets it by command. Songs made before this setting existed open in Input mode.
+The first effect you add to a track sets the switch to Playback, so you hear it on the notes already there. Click the switch for Input. An Undo takes back both.
+
+[[cmd:lane.set_fx_acts_on]] sets it by command. Adding effects by command does not change it. Songs made before this setting existed open in Input mode.
 
 ## Arpeggiator
 

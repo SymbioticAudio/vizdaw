@@ -202,6 +202,9 @@ pub enum StripMenu {
     /// The MIDI FX section's effect menu, under its "+"; the key is the
     /// strip's (`midi_fx_key` for a MIDI strip).
     MidiFx,
+    /// MIDI effect `n`'s (from 0) menu: Change To, Bypass, Remove; keyed
+    /// as [`StripMenu::MidiFx`].
+    MidiFxSlot(usize),
     /// The left pane's MIDI strip's name, the focused track's
     /// destination menu; the key is the strip's (`midi_fx_key`), and
     /// [`DestMenu`] says which track it was opened on.
@@ -232,7 +235,7 @@ impl StripMenu {
             StripMenu::Vca | StripMenu::VcaMode => ColumnKey::Vca(id),
             // A MIDI strip's section keys by `midi_fx_key`: a destination
             // (top bits 10) or, with none, its track (11).
-            StripMenu::MidiFx | StripMenu::MidiDest => match id >> 62 {
+            StripMenu::MidiFx | StripMenu::MidiFxSlot(_) | StripMenu::MidiDest => match id >> 62 {
                 2 => ColumnKey::Dest(id & !(1 << 63)),
                 3 => ColumnKey::Track(id & !(3 << 62)),
                 _ => ColumnKey::Strip(id),
@@ -4208,7 +4211,7 @@ impl MenuEntry {
         self
     }
 
-    fn submenu(title: impl Into<String>, enabled: bool, items: Vec<MenuEntry>) -> Self {
+    pub(crate) fn submenu(title: impl Into<String>, enabled: bool, items: Vec<MenuEntry>) -> Self {
         MenuEntry::Submenu {
             title: title.into(),
             enabled,
