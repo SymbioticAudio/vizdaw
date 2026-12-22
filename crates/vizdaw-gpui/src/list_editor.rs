@@ -34,7 +34,6 @@ use vizdaw_app::list::{
     ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
     ValueResolution,
 };
-use vizdaw_app::select_modify::PanelTask;
 
 use crate::detail_pane;
 use crate::registry::RegistryScope;
@@ -58,10 +57,6 @@ pub const SHOW: &str = "Show";
 pub const SHOW_EVERYTHING: &str = "Show Everything";
 pub const SAVE_AS_DEFAULT: &str = "Save as Default";
 pub const FRAME_RATE: &str = "SMPTE Frame Rate";
-/// The bar's Select and Modify button (Swift `S/ListEditorPane.swift:102`).
-pub const MODIFY: &str = "Modify\u{2026}";
-const MODIFY_HELP: &str = "Select and Modify, hiding the kinds this list hides";
-
 /// The Columns menu's toggles, in Swift's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColumnToggle {
@@ -194,6 +189,8 @@ pub struct ListEditor {
     anchor: Option<String>,
     /// The model's cursor the selection last followed.
     seen_cursor: Option<String>,
+    /// The document's selected events the rows last followed.
+    seen_events: Vec<u64>,
     /// The rows' scroll, in points.
     scroll: f32,
     /// A row to bring into view at the next draw.
@@ -202,6 +199,8 @@ pub struct ListEditor {
     body: Rc<Cell<Bounds<Pixels>>>,
     editing: Option<CellEdit>,
     pub(crate) menu: Option<BarMenu>,
+    /// Its open Modify menu.
+    pub(crate) modify: Option<crate::modify_menu::ModifyMenu>,
     rows_drawn: Cell<usize>,
 }
 
@@ -214,11 +213,13 @@ impl ListEditor {
             selected_set: HashSet::new(),
             anchor: None,
             seen_cursor: None,
+            seen_events: Vec::new(),
             scroll: 0.,
             scroll_to: None,
             body: Rc::default(),
             editing: None,
             menu: None,
+            modify: None,
             rows_drawn: Cell::new(0),
         }
     }
@@ -251,7 +252,7 @@ impl ListEditor {
 
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some()
+        self.menu.take().is_some() | self.modify.take().is_some()
     }
 
     fn set_selected(&mut self, ids: Vec<String>) {
@@ -271,8 +272,10 @@ impl ListEditor {
             .and_then(|l| l.cursor())
             .map(str::to_owned);
         if cursor == self.seen_cursor {
+            self.follow_events(d);
             return;
         }
+        self.seen_events = d.selection().events.clone();
         self.seen_cursor = cursor.clone();
         match cursor {
             Some(c) => {
@@ -287,6 +290,33 @@ impl ListEditor {
                 self.anchor = None;
             }
         }
+    }
+
+    /// The selected rows are the song's selected events when something
+    /// else selected them (another editor, a paste, a rule): Modify, Copy
+    /// and Delete act on just what the table shows selected.
+    fn follow_events(&mut self, d: &DocumentModel) {
+        let events = &d.selection().events;
+        if *events == self.seen_events {
+            return;
+        }
+        self.seen_events = events.clone();
+        let chosen: HashSet<u64> = events.iter().copied().collect();
+        let rows = d.list_rows_in(self.slot);
+        let ids: Vec<String> = rows
+            .iter()
+            .filter(|r| match &r.source {
+                ListSource::Event { row, .. } => chosen.contains(&row.id),
+                _ => false,
+            })
+            .map(|r| r.id().to_owned())
+            .collect();
+        if ids.len() == self.selected.len() && ids.iter().all(|i| self.selected_set.contains(i)) {
+            return;
+        }
+        self.anchor = ids.first().cloned();
+        self.scroll_to = ids.first().cloned();
+        self.set_selected(ids);
     }
 
     /// The rows' area height, `fallback` before the first draw.
@@ -671,21 +701,12 @@ fn bar(
             cx,
         ));
     }
-    // Swift `S/ListEditorPane.swift:102-103`.
-    let modify = crate::sheet_host::with_help(
-        bar_button("list-modify", MODIFY, MODIFY, 70., scope),
-        MODIFY_HELP,
-    )
-    .on_click(cx.listener(|this, _, _, cx| {
-        let slot = this.list_editor.slot;
-        this.list_editor.menu = None;
-        let doc = this.doc();
-        this.with_model(cx, |d| {
-            let filter = d.list_filter_in(slot).view_filter();
-            d.open_modify(PanelTask::Change, filter);
-        });
-        cx.defer(move |cx| crate::modify_panel::open_modify_panel(doc, cx));
-    }));
+    let modify = crate::modify_menu::button(
+        crate::modify_menu::ModifyIn::List,
+        editor.modify.as_ref(),
+        scope,
+        cx,
+    );
     let count = format!("{} rows", state.count);
     div()
         .flex()
@@ -1074,7 +1095,14 @@ fn row(
         });
     }
     let id = r.id.clone();
-    d.child(div().flex_1().h_full().on_mouse_down(
+    let clicked = r.id.clone();
+    d.on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            this.list_right_press(&clicked, e, window, cx)
+        }),
+    )
+    .child(div().flex_1().h_full().on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
             this.list_press(&id, None, e, window, cx)
@@ -1189,6 +1217,32 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// The rows were chosen here: the song's selection follows them, not
+    /// the other way round (a tempo row or a note's points select no
+    /// event of their own).
+    fn list_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(events) = self.read_model(cx, |d| d.selection().events.clone()) {
+            self.list_editor.seen_events = events;
+        }
+    }
+
+    /// A right-click on row `id`: it is selected unless it is already,
+    /// then the Modify menu opens at the pointer.
+    fn list_right_press(
+        &mut self,
+        id: &str,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.list_editor.selected_set.contains(id) {
+            self.list_press(id, None, e, window, cx);
+        }
+        window.prevent_default();
+        self.focus_list_table(window, cx);
+        self.open_modify_menu(crate::modify_menu::ModifyIn::List, Some(e.position), cx);
+    }
+
     /// The selection as it is now (the cursor may have moved since the
     /// last draw).
     fn list_follow(&mut self, cx: &mut Context<Self>) {
@@ -1280,6 +1334,7 @@ impl DocumentWindow {
             d.list_set_cursor_in(slot, cursor);
             d.list_select_in(slot, &ids);
         });
+        self.list_seen(cx);
     }
 
     /// Return in the table: the selected row's Position is edited.
@@ -1327,6 +1382,7 @@ impl DocumentWindow {
             d.list_set_cursor_in(slot, Some(last));
             d.list_select_in(slot, &ids);
         });
+        self.list_seen(cx);
     }
 
     /// ⌘↓ in the table: the selected row, if it is a reference, opens its

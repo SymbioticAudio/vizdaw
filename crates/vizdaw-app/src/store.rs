@@ -241,6 +241,8 @@ pub struct DocumentStore {
     /// The document whose learn the core waits on, shared by every
     /// document's learn model (a newer learn replaces the older).
     learn_owner: crate::learn::LearnOwner,
+    /// What Copy and Cut took, for every open song.
+    clipboard: crate::clipboard::Clipboard,
     /// Makes each new document's external editor tools (slice 10g): the
     /// fakes unless the app asks for the live ones, a fresh set per
     /// document so a late open failure stays on its own document.
@@ -292,6 +294,7 @@ impl DocumentStore {
             surface_focus: None,
             has_surfaces: false,
             learn_owner: Default::default(),
+            clipboard: Default::default(),
             external_tools: Box::new(crate::external::ExternalTools::default),
             note_input: NoteInputHub::new(),
         }
@@ -425,6 +428,7 @@ impl DocumentStore {
                 model.inputs.attach(self.core.clone(), &self.input_sources);
                 model.inputs.set_claimed_ports(self.claimed_ports.clone());
                 model.learn.share_owner(self.learn_owner.clone());
+                model.clipboard = self.clipboard.clone();
                 model.set_external_tools((self.external_tools)());
                 let id = DocId(self.next_id);
                 self.next_id += 1;

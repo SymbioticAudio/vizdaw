@@ -54,7 +54,7 @@ With Snap on, clicks, drags and new events land on the grid. Choose the grid siz
 ## Work in the arrangement
 
 - **Click** a block or region to select it; Shift-click adds to the selection. Click empty space on a track to clear it and select that track, so its channel strip shows even before anything is recorded. Click below the tracks to select nothing.
-- **Drag** with the Arrow to move a block or region. Hold Option (Alt on Linux and Windows) to copy it. Drop it on another track to move it there.
+- **Drag** with the Arrow to move a block or region. Hold Option (Alt on Linux and Windows) to copy it. Drop it on another track to move it there. You can also copy, paste and duplicate: see [Editors](editors.md).
 - **Double-click** a block to open it in the bottom pane's editor.
 - **Eraser:** click a block to delete its events.
 - **Right-click** a block for its menu: Open in Piano Roll, Open in List, Make Reference, Takes ▸ and Delete. A reference block has Open Sequence, Parameters…, Make Private Copy, Flatten and Re-point To ▸ instead.

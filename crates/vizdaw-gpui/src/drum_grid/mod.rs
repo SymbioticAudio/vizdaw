@@ -49,6 +49,7 @@ use crate::arrangement::{TOOL_SEGMENT, bar_icon_button, colors};
 use crate::detail_pane;
 use crate::icons::{self, Face};
 use crate::list_editor::{Entry, bar_menu};
+use crate::modify_menu::{self, ModifyIn};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::strip_chart::picker;
@@ -122,7 +123,7 @@ impl DrumMenu {
 pub struct DrumGridView {
     /// The pane's grid, or an editor window's.
     pub(crate) slot: DetailSlot,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     axis: TimeAxis,
     /// The bands' vertical scroll.
     offset: f32,
@@ -133,6 +134,8 @@ pub struct DrumGridView {
     /// The target the view last scrolled to.
     shown_target: Option<EditorTarget>,
     pub(crate) menu: Option<DrumMenu>,
+    /// Its open Modify menu.
+    pub(crate) modify: Option<crate::modify_menu::ModifyMenu>,
     /// The grid left its pane since the last draw: the window drops its
     /// stroke before the view starts afresh.
     detach_pending: bool,
@@ -157,6 +160,7 @@ impl DrumGridView {
             mounted: false,
             shown_target: None,
             menu: None,
+            modify: None,
             detach_pending: false,
             press: None,
             ruler: None,
@@ -195,7 +199,9 @@ impl DrumGridView {
 
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some() | self.headers.menu.take().is_some()
+        self.menu.take().is_some()
+            | self.modify.take().is_some()
+            | self.headers.menu.take().is_some()
     }
 
     /// Before drawing: whether the grid shows (the pane's detail is the
@@ -367,7 +373,7 @@ pub(crate) fn render(
 ) -> AnyElement {
     let bar = bar(view, &state, &mut scope.container(), window, cx);
     let body = if state.lanes.is_empty() {
-        empty_state(&state, &mut scope.container(), cx)
+        empty_state(&state, &view.focus, &mut scope.container(), cx)
     } else {
         body(view, &state, &mut scope.container(), window, cx)
     };
@@ -438,10 +444,13 @@ fn unavailable(title: &str, text: &str, scope: &mut RegistryScope) -> gpui::Div 
 /// Instrument track of the sequence can be opened as drums.
 fn empty_state(
     state: &DrumGridState,
+    focus: &gpui::FocusHandle,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let area = div()
+        // The keyboard is here while there is no canvas to have it.
+        .track_focus(focus)
         .flex()
         .flex_col()
         .flex_1()
@@ -755,7 +764,8 @@ fn bar(
         this.drum_grid.close_menu();
         this.with_model(cx, |d| d.drum_add_row_in(slot));
     }));
-    row = row.child(add_row).child(div().flex_1());
+    let modify = modify_menu::button(ModifyIn::Drum, view.modify.as_ref(), scope, cx);
+    row = row.child(add_row).child(modify).child(div().flex_1());
 
     // The current track's menu.
     if let Some(t) = &state.track {

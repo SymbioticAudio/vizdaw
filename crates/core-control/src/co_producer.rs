@@ -128,6 +128,7 @@ pub const TRANSLATED: &[&str] = &[
     "region.set_gain",
     "region.rename",
     "region.move",
+    "region.copy",
     "region.trim",
     "region.split",
     "region.delete",
@@ -218,6 +219,7 @@ pub const OWN_BRANCHES: &[&str] = &[
 pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| TRANSLATED.iter().chain(OWN_BRANCHES).copied().collect());
 
+const CLIPBOARD: &str = "acts on the selection and the clipboard; Co-Producer names what it copies with region.copy, midi.write_notes and midi.delete_notes";
 const NUDGE: &str = "nudges the selection: use midi.move_notes or region.move";
 const MODIFY: &str = "modifies the selection: use the matching modify.*_notes command";
 const PANEL: &str = "panel memory, not an edit of named notes";
@@ -318,6 +320,14 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "surface.learn",
         "waits for a hardware message; nothing to preview",
+    ),
+    ("edit.cut", CLIPBOARD),
+    ("edit.copy", CLIPBOARD),
+    ("edit.paste", CLIPBOARD),
+    ("edit.duplicate", CLIPBOARD),
+    (
+        "edit.select_all",
+        "changes what is selected, not named notes",
     ),
     (
         "edit.split_at_playhead",
@@ -458,6 +468,11 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         id: "region.move",
+        params: REGION_AT,
+        message: REGION_AT_MESSAGE,
+    },
+    Target {
+        id: "region.copy",
         params: REGION_AT,
         message: REGION_AT_MESSAGE,
     },

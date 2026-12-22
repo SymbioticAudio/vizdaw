@@ -8,8 +8,9 @@ use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
 use crate::midi_region::{copy_events, expand_regions, rehome, uncap, uncap_if_placed};
 use crate::modify::scale_step;
-use crate::placement::region_refusal;
+use crate::placement::{TrackKind, region_refusal};
 use crate::rules::{check_event, check_event_fields};
+use crate::selection::Selection;
 use crate::shape::SegmentShape;
 use crate::time::Tick;
 use std::collections::BTreeSet;
@@ -157,7 +158,42 @@ pub enum EventCmd {
         /// What it becomes.
         spec: EventSpec,
     },
+    /// Put copied events on tracks' active takes. An event whose owner is
+    /// pasted with it belongs to that region's copy; the others go by the
+    /// drawing rule, as inserted ones do. The pasted regions and the
+    /// events no pasted region owns become the selection.
+    Paste {
+        /// Sequence.
+        seq: SeqId,
+        /// The tracks, each with what it gets.
+        tracks: Vec<PasteTrack>,
+    },
 }
+
+/// What [`EventCmd::Paste`] puts on one track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PasteTrack {
+    /// The track.
+    pub lane: LaneId,
+    /// Its events.
+    pub events: Vec<PasteEvent>,
+}
+
+/// One copied event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PasteEvent {
+    /// Its key among the events pasted on the same track.
+    pub key: u64,
+    /// The key of the MIDI region that owned it, if any.
+    pub owner: Option<u64>,
+    /// The event, at the tick it lands on.
+    pub spec: EventSpec,
+}
+
+/// The refusal of a Paste with nothing in it.
+pub const NOTHING_TO_PASTE: &str = "There is nothing to paste.";
+/// The refusal of notes and other MIDI events pasted on an audio track.
+pub const EVENTS_ON_AUDIO: &str = "MIDI events go only on a MIDI or instrument track.";
 
 impl EventCmd {
     /// Stable command name.
@@ -180,6 +216,7 @@ impl EventCmd {
             EventCmd::SetPerNote { .. } => "Set Per-Note Values",
             EventCmd::SetShape { .. } => "Set Curve Shape",
             EventCmd::Replace { .. } => "Edit Event",
+            EventCmd::Paste { .. } => "Paste",
         }
     }
 }
@@ -415,12 +452,85 @@ fn duplicate_events(
     rehome(d, &ids, r)
 }
 
+/// Pastes `tracks` ([`EventCmd::Paste`]); the selection it makes.
+pub(crate) fn paste(
+    d: &mut Document,
+    seq: SeqId,
+    tracks: &[PasteTrack],
+    r: &mut Report,
+) -> Result<Selection> {
+    if tracks.iter().all(|t| t.events.is_empty()) {
+        return Err(ModelError::invalid(NOTHING_TO_PASTE));
+    }
+    // Every refusal of a track before anything lands.
+    for t in tracks {
+        let lane = d.lane(seq, t.lane)?;
+        let audio = !crate::placement::lane_is_blank(lane)
+            && crate::placement::track_kind(d, seq, t.lane)? == TrackKind::Audio;
+        for e in &t.events {
+            if let Some(why) = region_refusal(d, seq, t.lane, &e.spec.body) {
+                return Err(ModelError::invalid(why));
+            }
+            if audio && crate::midi_region::ownable(&e.spec.body) {
+                return Err(ModelError::invalid(EVENTS_ON_AUDIO));
+            }
+        }
+    }
+    let mut out = Selection::default();
+    for t in tracks {
+        let mut ids = std::collections::BTreeMap::new();
+        for e in &t.events {
+            let id = d.counters_mut().alloc_event();
+            if ids.insert(e.key, id).is_some() {
+                return Err(ModelError::invalid("two pasted events share a key"));
+            }
+        }
+        let regions: BTreeSet<u64> = t
+            .events
+            .iter()
+            .filter(|e| matches!(e.spec.body, EventBody::MidiRegion { .. }))
+            .map(|e| e.key)
+            .collect();
+        let mut made = Vec::with_capacity(t.events.len());
+        for e in &t.events {
+            let mut spec = e.spec.clone();
+            uncap(&mut spec.body);
+            check_event(d, seq, &spec)?;
+            // Every key went in above.
+            let Some(&id) = ids.get(&e.key) else { continue };
+            let owner = e
+                .owner
+                .filter(|o| regions.contains(o) && crate::midi_region::ownable(&spec.body))
+                .and_then(|o| ids.get(&o).copied());
+            let mut ev = spec.with_id(id);
+            ev.region = owner;
+            d.insert_event(seq, t.lane, None, ev)?;
+            r.created.push(AnyId::Event(id));
+            ensure_drum_row(d, id, r)?;
+            made.push(id);
+            if owner.is_none() {
+                out.events.insert(id);
+            }
+        }
+        // Owned copies are carried with their region; the rest join the
+        // region under them or get one.
+        rehome(d, &made, r)?;
+        if !made.is_empty() {
+            out.lanes.insert((seq, t.lane));
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<()> {
     let expanded = targets(d, cmd);
     let expanded = expanded.as_deref();
     match cmd {
         EventCmd::Insert { seq, lane, events } => {
             insert_specs(d, *seq, *lane, events, r)?;
+        }
+        EventCmd::Paste { seq, tracks } => {
+            paste(d, *seq, tracks, r)?;
         }
         EventCmd::Delete { events } => {
             let events = expanded.unwrap_or(events);

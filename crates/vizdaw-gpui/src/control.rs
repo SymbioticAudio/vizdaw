@@ -2084,6 +2084,11 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     // As the keyboard: off macOS a ⌃ chord a ⌘ chord owns runs the ⌘ one.
     let chord = menus::owner(&chord, s.keys.keymap(), cfg!(target_os = "macos")).unwrap_or(chord);
     let id = s.keys.keymap().lookup(chord, step_entry, reserve);
+    // A text field takes these before the pane does, so they go in as the
+    // keys they are.
+    if id.is_some_and(menus::text_key) {
+        return None;
+    }
     // Step entry's keys win over the List's and the Piano Roll's own
     // (Delete is Delete Last Step there too, as Swift's key monitor).
     if step_entry && id.is_some_and(|id| STEP_COMMANDS.contains(&id)) {

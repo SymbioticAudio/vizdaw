@@ -3217,6 +3217,24 @@ const REGION_MOVE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+/// `region.copy`: [`REGION_MOVE_PARAMS`], for a copy.
+const REGION_COPY_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where the copy starts, in ticks (15360 per quarter note).",
+    },
+    opt_id_param(
+        "lane",
+        "A track of the region's kind (audio for an audio region, MIDI or instrument for a MIDI region) in the same sequence to put the copy on; none puts it on the region's own track. A MIDI region's copy has copies of its notes.",
+    ),
+];
+
 /// `region.trim` (gap slice Task 7, H2): frames for an audio region;
 /// MIDI regions Task 17 adds ticks for a MIDI region. The translator
 /// refuses a pair that does not match the region's kind.
@@ -4176,6 +4194,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         ..cmd("edit.redo", "Edit", "Redo", Some("⇧⌘Z"), true)
     },
+    // Edit in panes (27.2.0): on the selected events, in the pane that
+    // has the keys. A text field takes these keys first.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.cut", "Edit", "Cut", Some("⌘X"), true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.copy", "Edit", "Copy", Some("⌘C"), true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.paste", "Edit", "Paste", Some("⌘V"), true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.duplicate", "Edit", "Duplicate", Some("⌘D"), true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("edit.select_all", "Edit", "Select All", Some("⌘A"), true)
+    },
     CommandSpec {
         class: Class::Change,
         ..cmd(
@@ -5048,6 +5088,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: REGION_MOVE_PARAMS,
         ..key_only(cmd("region.move", "Region", "Move Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_COPY_PARAMS,
+        ..key_only(cmd("region.copy", "Region", "Copy Region", None, true))
     },
     CommandSpec {
         class: Class::Change,

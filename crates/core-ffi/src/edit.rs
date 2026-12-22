@@ -12,8 +12,8 @@ use crate::events::{
 };
 use crate::snapshot::KeySlotRow;
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, FadeEdge, LaneCmd, ReferenceCmd, RegionCmd,
-    SequenceCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, FadeEdge, LaneCmd, PasteEvent, PasteTrack,
+    ReferenceCmd, RegionCmd, SequenceCmd,
 };
 use core_model::ids::{DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, TakeId};
 use core_model::lane::QuantizeSpec;
@@ -280,6 +280,25 @@ pub enum EventEdit {
         /// What it becomes (its ID is ignored).
         row: EventRow,
     },
+    /// Put copied rows on tracks' active takes and select them. A row's
+    /// `id` is its key among its track's rows, and `region` the key of the
+    /// region that owned it: with that region pasted too, the copy belongs
+    /// to its copy.
+    Paste {
+        /// Sequence.
+        seq: u64,
+        /// The tracks, each with its rows at the ticks they land on.
+        tracks: Vec<PasteTrackRow>,
+    },
+}
+
+/// What [`EventEdit::Paste`] puts on one track.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PasteTrackRow {
+    /// The track.
+    pub lane: u64,
+    /// Its rows.
+    pub events: Vec<EventRow>,
 }
 
 /// Mirrors `core_model::command::ReferenceCmd` (`loop_count` 0 = Fill).
@@ -1204,6 +1223,28 @@ fn event_cmd(e: &EventEdit) -> Result<EventCmd, VizError> {
         EventEdit::Replace { event, row } => EventCmd::Replace {
             event: EventId(*event),
             spec: spec(row)?,
+        },
+        EventEdit::Paste { seq, tracks } => EventCmd::Paste {
+            seq: SeqId(*seq),
+            tracks: tracks
+                .iter()
+                .map(|t| {
+                    Ok(PasteTrack {
+                        lane: LaneId(t.lane),
+                        events: t
+                            .events
+                            .iter()
+                            .map(|e| {
+                                Ok(PasteEvent {
+                                    key: e.id,
+                                    owner: e.region,
+                                    spec: spec(e)?,
+                                })
+                            })
+                            .collect::<Result<_, VizError>>()?,
+                    })
+                })
+                .collect::<Result<_, VizError>>()?,
         },
     })
 }
