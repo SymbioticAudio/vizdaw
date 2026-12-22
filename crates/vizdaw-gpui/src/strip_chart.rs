@@ -67,6 +67,7 @@ use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::detail_pane;
 use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
+use crate::modify_menu::ModifyIn;
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors as bar_colors};
@@ -232,7 +233,7 @@ struct RulerDrag {
 /// saved; the zoom it shows is the layout's.
 pub struct StripChart {
     slot: ChartSlot,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     axis: TimeAxis,
     /// The rows' vertical scroll.
     offset: f32,
@@ -243,6 +244,8 @@ pub struct StripChart {
     /// The target the view last scrolled to.
     shown_target: Option<EditorTarget>,
     pub(crate) menu: Option<ChartMenu>,
+    /// Its open Modify menu.
+    pub(crate) modify: Option<crate::modify_menu::ModifyMenu>,
     /// The row menu's open submenus.
     pub(crate) menu_path: Vec<usize>,
     /// The segment menu's segment (set while that menu is open).
@@ -280,6 +283,7 @@ impl StripChart {
             mounted: false,
             shown_target: None,
             menu: None,
+            modify: None,
             menu_path: Vec::new(),
             segment: None,
             curves: Rc::default(),
@@ -409,7 +413,7 @@ impl StripChart {
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.menu_path.clear();
-        self.menu.take().is_some()
+        self.menu.take().is_some() | self.modify.take().is_some()
     }
 
     /// What the chart shows when it shows: the pane's detail while it is a
@@ -1052,7 +1056,7 @@ impl Prepared {
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             self.time.paint_grid(o, window);
             let accent = tokens::value_bar();
-            let picked = colors::region_selected();
+            let picked = colors::selected_ink();
             for row in &self.rows {
                 window.paint_quad(fill(
                     rect(0., r + row.top + row.height - 1., w, 1.),
@@ -1518,6 +1522,8 @@ impl DocumentWindow {
             Some((lane, d.strip_shape_menu(slot, lane, at)?))
         });
         let Some(Some((lane, menu))) = found else {
+            // Off a segment: the Modify menu, for the selected events.
+            self.open_modify_menu(ModifyIn::Chart(slot), Some(e.position), cx);
             return;
         };
         let c = self.chart_mut(slot);
@@ -1842,6 +1848,9 @@ fn bar(
     }
     row = row.child(mode);
 
+    let modify =
+        crate::modify_menu::button(ModifyIn::Chart(slot), chart.modify.as_ref(), scope, cx);
+
     // A picker and, while open, its menu.
     let mut add = |row: gpui::Div,
                    which: ChartMenu,
@@ -1963,6 +1972,8 @@ fn bar(
         s.step = v
     });
     row = add(row, ChartMenu::Step, STEP, &t, &t, 110., e, scope);
+
+    row = row.child(modify);
 
     // The Track menu of a sequence target (Ruling 13).
     if let Some((name, tracks)) = &state.tracks {

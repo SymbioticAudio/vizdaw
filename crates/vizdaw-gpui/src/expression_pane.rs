@@ -152,7 +152,7 @@ impl Prepared {
                         with_alpha(colour, SHADE_ALPHA),
                     ));
                     let (ink, width) = if n.selected {
-                        (colors::region_selected(), 2.)
+                        (colors::selected_ink(), 2.5)
                     } else {
                         (colour, 1.5)
                     };

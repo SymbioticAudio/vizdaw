@@ -182,13 +182,14 @@
 4.0.3.0.3 | button | Keyboard | on | enabled | -
 4.0.3.0.4 | button | Tracks | - | enabled | -
 4.0.3.0.5 | button | Insert Into: Chords | - | enabled | -
-4.0.3.0.6 | button | Exact | off | enabled | -
-4.0.3.0.7 | button | Audio | on | enabled | -
-4.0.3.0.8 | button | Expression | on | enabled | -
-4.0.3.0.9 | button | Shorter Rows | - | enabled | -
-4.0.3.0.10 | button | Taller Rows | - | enabled | -
-4.0.3.0.11 | button | Zoom Out | - | enabled | -
-4.0.3.0.12 | button | Zoom In | - | enabled | -
+4.0.3.0.6 | button | Modify Menu | - | enabled | -
+4.0.3.0.7 | button | Exact | off | enabled | -
+4.0.3.0.8 | button | Audio | on | enabled | -
+4.0.3.0.9 | button | Expression | on | enabled | -
+4.0.3.0.10 | button | Shorter Rows | - | enabled | -
+4.0.3.0.11 | button | Taller Rows | - | enabled | -
+4.0.3.0.12 | button | Zoom Out | - | enabled | -
+4.0.3.0.13 | button | Zoom In | - | enabled | -
 4.0.3.1 | group | Keyboard | - | enabled | -
 4.0.3.2.0 | button | Note C4, bar 1 beat 1, velocity 64 | - | enabled | -
 4.0.3.2.1 | button | Note E4, bar 1 beat 2, velocity 64 | - | enabled | -
@@ -267,7 +268,7 @@
 4.0.3.1 | button | Insert Kind | - | enabled | -
 4.0.3.2 | button | Columns | - | enabled | -
 4.0.3.3 | button | Show | - | enabled | -
-4.0.3.4 | button | Modify… | - | enabled | -
+4.0.3.4 | button | Modify Menu | - | enabled | -
 4.0.3.5 | text | 2 rows | - | enabled | -
 4.0.3.6.0 | text | Position | - | enabled | -
 4.0.3.6.1 | text | Length | - | enabled | -
@@ -367,11 +368,12 @@
 4.0.3.0.0 | button | Draw | - | enabled | selected
 4.0.3.0.1 | button | Modify | - | enabled | -
 4.0.3.0.2 | button | Erase | - | enabled | -
-4.0.3.0.3 | menu | Shape | Straight | enabled | -
-4.0.3.0.4 | menu | Step | 1/32 | enabled | -
-4.0.3.0.7 | text | Rows: 1 | - | enabled | -
-4.0.3.0.5 | button | Decrease Rows | - | disabled | -
-4.0.3.0.6 | button | Increase Rows | - | enabled | -
+4.0.3.0.4 | menu | Shape | Straight | enabled | -
+4.0.3.0.5 | menu | Step | 1/32 | enabled | -
+4.0.3.0.3 | button | Modify Menu | - | enabled | -
+4.0.3.0.8 | text | Rows: 1 | - | enabled | -
+4.0.3.0.6 | button | Decrease Rows | - | disabled | -
+4.0.3.0.7 | button | Increase Rows | - | enabled | -
 4.0.3.1.1 | menu | Row 1 | Velocity | enabled | -
 4.0.3.1.2 | button | Velocity 64, bar 1 beat 1 | - | enabled | -
 4.0.3.1.3 | button | Velocity 64, bar 1 beat 2 | - | enabled | -
@@ -458,7 +460,8 @@
 4.0.3.0.6 | button | Decrease Velocity | - | enabled | -
 4.0.3.0.7 | button | Increase Velocity | - | enabled | -
 4.0.3.0.9 | button | Add Row | - | enabled | -
-4.0.3.0.10 | menu | Track | Drums: Off | enabled | -
+4.0.3.0.10 | button | Modify Menu | - | enabled | -
+4.0.3.0.11 | menu | Track | Drums: Off | enabled | -
 4.0.3.1.0.0 | button | Kick, C2, Drums, Kit | - | enabled | -
 4.0.3.1.0.1 | button | Snare, D2, Drums, Kit | - | enabled | -
 4.0.3.1.0.2 | button | Clap, D#2, Perc, Kit | - | enabled | -

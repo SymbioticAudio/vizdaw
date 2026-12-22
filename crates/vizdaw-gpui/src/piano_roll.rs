@@ -65,6 +65,7 @@ use crate::expression_pane::{self, ExpressionState};
 use crate::fade_menu::FadeMenu;
 use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
+use crate::modify_menu::{self, ModifyIn};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
@@ -162,6 +163,8 @@ pub struct PianoRoll {
     /// The Pencil reveal last applied.
     revealed: Option<u64>,
     pub(crate) menu: Option<RollMenu>,
+    /// Its open Modify menu.
+    pub(crate) modify: Option<crate::modify_menu::ModifyMenu>,
     /// The detail was a Piano Roll at the last draw.
     mounted: bool,
     notes_drawn: Rc<Cell<usize>>,
@@ -218,6 +221,7 @@ impl PianoRoll {
             centred_on: None,
             revealed: None,
             menu: None,
+            modify: None,
             mounted: false,
             notes_drawn: Rc::default(),
             playhead: Rc::default(),
@@ -318,7 +322,7 @@ impl PianoRoll {
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         let strip = self.strip_menu.take().is_some();
-        self.menu.take().is_some() || strip
+        self.menu.take().is_some() | self.modify.take().is_some() | strip
     }
 
     /// The notes' area height (under the ruler) at the last draw.
@@ -760,6 +764,7 @@ fn bar(
             cx,
         ));
     }
+    let modify = modify_menu::button(ModifyIn::Roll, roll.modify.as_ref(), scope, cx);
     // Swift `S/PianoRollPane.swift:68-69`: the editor's Exact Mode, as
     // Modify › Exact Mode and ⌃⌘E.
     let exact = bar_icon_toggle(
@@ -843,6 +848,7 @@ fn bar(
         .child(keyboard)
         .child(tracks)
         .child(insert)
+        .child(modify)
         .child(exact)
         .child(audio)
         .child(expression)
@@ -1019,6 +1025,10 @@ fn note_canvas(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, window, cx| this.roll_mouse_down(e, window, cx)),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| this.roll_right_down(e, window, cx)),
+        )
         .on_mouse_move(
             cx.listener(|this, e: &MouseMoveEvent, _, cx| this.roll_hover(e.position, cx)),
         )
@@ -1183,16 +1193,18 @@ impl Prepared {
             }
             for n in &self.notes {
                 let r = n.rect;
-                let (line, width) = if n.selected {
-                    (colors::region_selected(), 2.)
-                } else {
-                    (colors::region_line(), 1.)
-                };
                 let (nw, nh) = ((r.width - 1.).max(0.), (r.height - 1.).max(0.));
+                let colour = colors::swatch(n.colour);
+                let (face, line, width) = if n.selected {
+                    let (face, ring) = colors::selected_note(nw.min(nh));
+                    (face, colour, ring)
+                } else {
+                    (with_alpha(colour, n.alpha), colors::region_line(), 1.)
+                };
                 window.paint_quad(quad(
                     rect(r.x + 0.5, r.y + 0.5, nw, nh),
                     px(crate::appearance::corner(colors::RADIUS.min(nh / 2.))),
-                    with_alpha(colors::swatch(n.colour), n.alpha),
+                    face,
                     px(width),
                     rgb(line),
                     BorderStyle::Solid,
@@ -1391,6 +1403,32 @@ impl DocumentWindow {
         self.with_roll_pointer(cx, |d, p, f| {
             d.roll_mouse_down_in(slot, p, f, at, clicks, m)
         });
+    }
+
+    /// A right-click on the notes: the Modify menu, for the note under the
+    /// pointer (selected first when it is not) or for the selected ones.
+    fn roll_right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.piano_roll.focus, cx);
+        let r = &self.piano_roll;
+        let p = r.content_point(e.position);
+        if p.y < 0. || r.pressing() {
+            return;
+        }
+        let slot = r.slot;
+        let (axis, pitch, w, h) = (r.axis, r.pitch, r.width(), r.body_height());
+        self.with_model(cx, |d| {
+            let frame = d.roll_frame_in(slot, axis, pitch, w, h);
+            if let vizdaw_app::piano_roll::RollHit::Note(n) = d.roll_hit_in(slot, &frame, p)
+                && !d.selection().events.contains(&n.row.id)
+            {
+                d.set_selection(SelectionRow {
+                    time_range: None,
+                    lanes: vec![n.lane],
+                    events: vec![n.row.id],
+                });
+            }
+        });
+        self.open_modify_menu(ModifyIn::Roll, Some(e.position), cx);
     }
 
     /// The pointer over the canvas with no press: its shape follows what

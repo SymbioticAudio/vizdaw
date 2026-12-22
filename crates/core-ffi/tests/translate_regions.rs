@@ -67,6 +67,10 @@ fn move_to_lane(event: u64, tick: u64, lane: u64) -> Vec<PlannedRow> {
     )
 }
 
+fn copy_to(event: u64, tick: u64) -> Vec<PlannedRow> {
+    planned("region.copy", vec![int("event", event), int("tick", tick)])
+}
+
 fn trim(event: u64, start: u64, length: u64) -> Vec<PlannedRow> {
     planned(
         "region.trim",
@@ -592,6 +596,33 @@ fn midi_label(s: &Session, seq: u64, lane: u64, event: u64) -> String {
                 .name
         });
     format!("region \"{name}\"")
+}
+
+#[test]
+fn region_copy_leaves_the_region_and_copies_its_notes() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, r) = (fx.seq, fx.own_midi, fx.own_midi_region);
+    let start = the_midi_region(&s, seq, lane, r).tick;
+    let before = ticks(&owned(&s, seq, lane, r));
+    run(&s, copy_to(r, 32 * Q));
+    assert_eq!(the_midi_region(&s, seq, lane, r).tick, start);
+    assert_eq!(ticks(&owned(&s, seq, lane, r)), before);
+    let regions = midi_regions(&s, seq, lane);
+    assert_eq!(regions.len(), 2);
+    let copy = regions.iter().find(|x| x.id != r).unwrap();
+    assert_eq!(copy.tick, (32 * Q) as i64);
+    assert_eq!(
+        ticks(&owned(&s, seq, lane, copy.id)),
+        before
+            .iter()
+            .map(|t| t - start + (32 * Q) as i64)
+            .collect::<Vec<_>>()
+    );
+    // One undo step takes the copy and its notes away.
+    s.undo().unwrap();
+    assert_eq!(midi_regions(&s, seq, lane).len(), 1);
+    assert_eq!(ticks(&owned(&s, seq, lane, r)), before);
 }
 
 #[test]

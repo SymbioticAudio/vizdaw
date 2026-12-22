@@ -16,6 +16,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::automation::automation_suspended;
 
 use crate::alerts::error_message;
+pub use crate::clipboard::CLIPBOARD_COMMANDS;
 pub use crate::destination_commands::DESTINATION_COMMANDS;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
@@ -42,6 +43,11 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.redo",
     "edit.split_at_playhead",
     "edit.join",
+    "edit.cut",
+    "edit.copy",
+    "edit.paste",
+    "edit.duplicate",
+    "edit.select_all",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -576,6 +582,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         "edit.split_at_playhead" => doc.selected_seq().is_some() && !doc.gesture_open(),
         // MIDI regions Task 19: two or more regions selected.
         "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
+        _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
@@ -668,6 +675,9 @@ pub fn perform_from_menu_in(
     }
     if id == crate::region_commands::JOIN_ID {
         return crate::region_commands::run_join(&[], doc).map_err(|e| refused(doc, e));
+    }
+    if CLIPBOARD_COMMANDS.contains(&id) {
+        return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
@@ -899,6 +909,9 @@ pub fn run_in(
     }
     if id == crate::region_commands::JOIN_ID {
         return crate::region_commands::run_join(args, doc);
+    }
+    if CLIPBOARD_COMMANDS.contains(&id) {
+        return crate::clipboard::run(id, args, doc);
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);

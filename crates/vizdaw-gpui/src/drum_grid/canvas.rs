@@ -233,6 +233,13 @@ pub(super) fn grid_canvas(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, window, cx| this.drum_mouse_down(e, window, cx)),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                window.focus(&this.drum_grid.focus, cx);
+                this.open_modify_menu(crate::modify_menu::ModifyIn::Drum, Some(e.position), cx);
+            }),
+        )
         .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
             if e.keystroke.key == "escape" && this.cancel_drum(cx) {
                 cx.stop_propagation();
@@ -571,16 +578,19 @@ impl Prepared {
                             ));
                         }
                         for s in shapes {
-                            let (line, width) = match s.outline {
-                                Some(true) => (rgb(colors::region_selected()).into(), 2.),
-                                Some(false) => (rgb(colors::region_line()).into(), 1.),
-                                None => (Hsla::transparent_black(), 0.),
-                            };
                             let q = s.rect;
+                            let (face, line, width) = match s.outline {
+                                Some(true) => {
+                                    let (face, ring) = colors::selected_note(q.w.min(q.h));
+                                    (face, s.fill.opacity(1. / s.fill.a.max(0.01)), ring)
+                                }
+                                Some(false) => (s.fill, rgb(colors::region_line()).into(), 1.),
+                                None => (s.fill, Hsla::transparent_black(), 0.),
+                            };
                             window.paint_quad(quad(
                                 rect(q.x, q.y, q.w, q.h),
                                 px(crate::appearance::corner(colors::RADIUS.min(q.h / 2.))),
-                                s.fill,
+                                face,
                                 px(width),
                                 line,
                                 BorderStyle::Solid,

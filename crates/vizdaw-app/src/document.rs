@@ -266,6 +266,11 @@ pub struct DocumentModel {
     /// The extend every grid's strokes call (`None`: the core's; a test
     /// seam).
     pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
+    /// The app's clipboard, and this song's number in it.
+    pub(crate) clipboard: crate::clipboard::Clipboard,
+    pub(crate) clip_home: u64,
+    /// The pane that has the keys.
+    pub(crate) edit_pane: crate::clipboard::EditPane,
     /// The bottom pane's Audio Editor: its zoom, height and Peak (slice
     /// 10f).
     pub(crate) audio: crate::audio_editor::model::AudioEditorModel,
@@ -468,6 +473,9 @@ impl DocumentModel {
             drum_grids: Default::default(),
             active_drum_grid: None,
             drum_extend: None,
+            clipboard: Default::default(),
+            clip_home: crate::clipboard::new_home(),
+            edit_pane: Default::default(),
             audio: Default::default(),
             zero_crossings: true,
             region_prefs: Default::default(),

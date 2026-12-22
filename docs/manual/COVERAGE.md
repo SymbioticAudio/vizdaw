@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 313. Covered: 313. Flagged: 9.
+Commands: 319. Covered: 319. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -157,6 +157,7 @@ Commands: 313. Covered: 313. Flagged: 9.
 | `region.set_gain` | Region | Set Region Gain | [audio-regions.md](audio-regions.md) |  |
 | `region.rename` | Region | Rename Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.move` | Region | Move Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
+| `region.copy` | Region | Copy Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.trim` | Region | Trim Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.split` | Region | Split Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.delete` | Region | Delete Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
@@ -164,6 +165,11 @@ Commands: 313. Covered: 313. Flagged: 9.
 | `region.mute` | Region | Mute Region | [midi-regions.md](midi-regions.md) |  |
 | `region.loop` | Region | Loop Region | [midi-regions.md](midi-regions.md) |  |
 | `region.create` | Region | Create Region | [midi-regions.md](midi-regions.md) |  |
+| `edit.cut` | Edit | Cut | [editors.md](editors.md) |  |
+| `edit.copy` | Edit | Copy | [editors.md](editors.md) |  |
+| `edit.paste` | Edit | Paste | [editors.md](editors.md) |  |
+| `edit.duplicate` | Edit | Duplicate | [editors.md](editors.md) |  |
+| `edit.select_all` | Edit | Select All | [editors.md](editors.md) |  |
 | `edit.split_at_playhead` | Edit | Split at Playhead | [midi-regions.md](midi-regions.md) |  |
 | `edit.join` | Edit | Join | [midi-regions.md](midi-regions.md) |  |
 | `region.set_fades` | Region | Set Region Fades | [audio-regions.md](audio-regions.md) |  |

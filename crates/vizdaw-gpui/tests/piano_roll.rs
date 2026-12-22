@@ -338,6 +338,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
             "Keyboard",
             "Tracks",
             "Insert Into: Chords",
+            "Modify Menu",
             "Exact",
             "Audio",
             "Expression",

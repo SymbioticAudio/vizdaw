@@ -24,19 +24,10 @@ use vizdaw_gpui::menus::{ItemSpec, menu_model};
 use vizdaw_gpui::registry::{Does, Element};
 use vizdaw_gpui::{AppState, DocumentWindow, RunCommand};
 
-/// Menu items that run no registered command: the app menu's own items,
-/// and the text fields' edit items. Quit is the app's own (it is no
+/// Menu items that run no registered command: the app menu's own items.
+/// Quit is the app's own (it is no
 /// document's command).
-pub const MENU_EXCEPTIONS: &[&str] = &[
-    "app.quit",
-    "app.about",
-    "app.licences",
-    "app.settings",
-    "edit.cut",
-    "edit.copy",
-    "edit.paste",
-    "edit.select_all",
-];
+pub const MENU_EXCEPTIONS: &[&str] = &["app.quit", "app.about", "app.licences", "app.settings"];
 
 /// Modify › Templates › ‹name›: runs `modify.template` with the name, so
 /// it is a registered command with an argument, not an exception; this

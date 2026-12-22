@@ -34,6 +34,7 @@ use gpui::{
 };
 use vizdaw_app::alerts::{AlertItem, error_message};
 use vizdaw_app::app_icon::AppIcon;
+use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::commands;
 use vizdaw_app::editor::{DetailSlot, MainView, PaneSide, PaneView, ViewLayouts};
 use vizdaw_app::marker_list::{MarkerList, MarkerListRow};
@@ -55,6 +56,7 @@ use crate::channel_strip_pane;
 use crate::controls::MixerRef;
 use crate::detail_pane::{self, DetailPaneState};
 use crate::drum_grid::{DrumGridState, DrumGridView};
+use crate::edit_focus::{self, Opened};
 use crate::frame_stats::{self, FrameStats};
 use crate::icons;
 use crate::list_editor::{ListEditor, ListState};
@@ -163,6 +165,11 @@ pub struct DocumentWindow {
     pub(crate) controllers_chart: StripChart,
     /// The bottom pane's Drum Grid.
     pub(crate) drum_grid: DrumGridView,
+    /// What the bottom pane last showed; `None` before the first draw.
+    pub(crate) opened: Option<Opened>,
+    /// The pane that had this window's keyboard at the last draw, while
+    /// the window was in front.
+    pub(crate) had_keys: Option<EditPane>,
     /// The bottom pane's Audio Editor (slice 10f), in either main view.
     pub(crate) audio_editor: AudioEditorView,
     /// The size of the pane host's area (under the transport bar, above
@@ -590,6 +597,8 @@ impl DocumentWindow {
             strip_chart: StripChart::new(ChartSlot::from(slot), cx),
             controllers_chart: StripChart::new(ChartSlot::Controllers, cx),
             drum_grid: DrumGridView::new(slot, cx),
+            opened: None,
+            had_keys: None,
             audio_editor: AudioEditorView::new(cx),
             regions: Rc::default(),
             fit_log: Rc::default(),
@@ -936,6 +945,8 @@ impl DocumentWindow {
             self.region_command(&RegionCommand::menu(action.id.clone()), window, cx);
             return;
         }
+        self.sync_edit_pane(window, cx);
+        let editor = self.pane_editor(cx);
         let doc = self.doc;
         // From an editor window, the Editors menu acts on it (Ruling 2).
         let torn = self.kind.torn();
@@ -958,6 +969,11 @@ impl DocumentWindow {
         });
         if action.id.starts_with("transport.") {
             self.after_transport(window, cx);
+        }
+        // An editor this opened has the keys at once, not a draw later.
+        let now = self.pane_editor(cx);
+        if now != editor && now.is_some() && self.window_kind() == WindowKind::Document {
+            self.focus_pane(EditPane::Detail(DetailSlot::Pane), window, cx);
         }
         match (result, lane) {
             // A key's Assign to VCA or Remove from VCA: the VCA picker at
@@ -1944,34 +1960,6 @@ impl DocumentWindow {
         self.with_shuttle(cx, |sh, d| sh.key_up(d));
     }
 
-    /// Edit > Select All (⌘A) with no text field holding the keyboard (a
-    /// field handles it first, deeper in the tree): every event of the
-    /// view that has the keyboard. The main window's arrangement takes it
-    /// too when the window itself has it; a view with nothing to select
-    /// does nothing.
-    fn select_all_events(
-        &mut self,
-        _: &crate::text_input::SelectAll,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.piano_roll.focus.is_focused(window) {
-            let slot = self.piano_roll.slot;
-            self.with_model(cx, |d| d.roll_select_all_in(slot));
-        } else if self.list_editor.focus_handle().is_focused(window) {
-            self.list_select_all(cx);
-        } else if self.drum_grid.has_keyboard(window) {
-            let slot = self.drum_grid.slot;
-            self.with_model(cx, |d| d.drum_select_all_in(slot));
-        } else if self.audio_editor.focus_handle().is_focused(window) {
-            self.with_model(cx, |d| d.audio_select_all());
-        } else if self.arrangement.focus_handle().is_focused(window)
-            || self.focus.is_focused(window)
-        {
-            self.with_model(cx, |d| d.arrangement_select_all());
-        }
-    }
-
     pub fn play_stop(&mut self, _: &PlayStop, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc;
         self.app.update(cx, |s, cx| {
@@ -2287,6 +2275,7 @@ impl DocumentWindow {
             window,
             cx,
         );
+        let lit = self.read_model(cx, |d| d.edit_pane());
         let no_sequence = self
             .read_model(cx, |d| d.selected_seq().is_none())
             .unwrap_or(false);
@@ -2340,6 +2329,11 @@ impl DocumentWindow {
                             cx,
                         ))
                 })
+                // Only while another pane could have the keys.
+                .when(
+                    lit == Some(EditPane::Arrange) && frames.bottom.is_some(),
+                    |d| d.child(edit_focus::outline()),
+                )
         };
         // The left pane's Channel Strip is a placement while the focused
         // track has a strip (or the mixer is still to be read); otherwise
@@ -2380,13 +2374,20 @@ impl DocumentWindow {
                 && let Some(chart) = controlled.take()
             {
                 // The focused track's chart (`S/PaneViews.swift:223-235`).
-                crate::strip_chart::render(
+                let chart = crate::strip_chart::render(
                     &self.controllers_chart,
                     chart,
                     &mut scope.container(),
                     window,
                     cx,
+                );
+                edit_focus::pane_frame(
+                    div().flex().flex_col().flex_1().min_h_0().child(chart),
+                    EditPane::Controllers,
+                    lit == Some(EditPane::Controllers),
+                    cx,
                 )
+                .into_any_element()
             } else {
                 panes::content(
                     view,
@@ -2415,6 +2416,8 @@ impl DocumentWindow {
         if !plugins_shown && self.plugins_pane.focused(window, cx) {
             window.blur(cx);
         }
+        let has_detail = parts.pane.detail.is_some();
+        let has_audio = parts.audio.is_some();
         let bottom = {
             // A hidden pane, or an editor under another view, stays
             // mounted, recorded nowhere.
@@ -2477,8 +2480,18 @@ impl DocumentWindow {
                         .when(!chosen, |d| d.h(px(0.)).overflow_hidden().invisible())
                         .child(editor),
                 )
-                .children(other)
-                .into_any_element();
+                .children(other);
+            let edits = if chosen {
+                has_detail.then_some(EditPane::Detail(DetailSlot::Pane))
+            } else {
+                (host.setup.bottom.view == PaneView::AudioEditor && has_audio)
+                    .then_some(EditPane::Audio)
+            };
+            let content = match edits {
+                Some(p) => edit_focus::pane_frame(content, p, lit == Some(p), cx),
+                None => content,
+            }
+            .into_any_element();
             panes::frame(
                 PaneSide::Bottom,
                 frames.bottom,
@@ -2509,6 +2522,13 @@ impl DocumentWindow {
             .child(bottom)
             .children(sides)
             .children(dividers)
+    }
+}
+
+impl DocumentWindow {
+    /// What this window is.
+    pub(crate) fn window_kind(&self) -> WindowKind {
+        self.kind
     }
 }
 
@@ -2571,7 +2591,24 @@ impl DocumentWindow {
             .on_action(cx.listener(Self::region_command))
             .on_action(cx.listener(Self::run_mixer_item))
             .on_action(cx.listener(Self::run_modify_template))
-            .on_action(cx.listener(Self::select_all_events))
+            .on_action(cx.listener(|this, _: &crate::text_input::Cut, window, cx| {
+                this.edit_in_pane(clipboard::CUT, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::text_input::Copy, window, cx| {
+                    this.edit_in_pane(clipboard::COPY, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::text_input::Paste, window, cx| {
+                    this.edit_in_pane(clipboard::PASTE, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::text_input::SelectAll, window, cx| {
+                    this.edit_in_pane(clipboard::SELECT_ALL, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::play_stop))
             .on_action(cx.listener(Self::stop_and_return))
             .on_action(cx.listener(Self::save))
@@ -2819,6 +2856,7 @@ impl DocumentWindow {
         }
         self.sync_list_focus(listed.is_some(), window, cx);
         self.sync_roll_focus(roll_mounted, window, cx);
+        self.follow_focus(window, cx);
         self.follow_status(&status, window, cx);
         if let Some((_, _, title)) = &shown
             && *title != self.title
@@ -2851,14 +2889,16 @@ impl DocumentWindow {
                 window,
                 cx,
             );
-            div()
+            let body = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .child(header)
                 .child(detail_pane::divider())
-                .child(editor)
+                .child(editor);
+            // The window's one pane: no line needed.
+            edit_focus::pane_frame(body, EditPane::Detail(slot), false, cx)
         });
         let content = self
             .root(cx)
@@ -3097,8 +3137,19 @@ impl Render for DocumentWindow {
         }
         self.sync_list_focus(listed.is_some() && editor_shown, window, cx);
         self.sync_roll_focus(roll_mounted && editor_shown, window, cx);
+        let opened = if editor_shown {
+            self.read_model(cx, |d| {
+                d.detail_in(DetailSlot::Pane)
+                    .map(|x| Opened::Editor(x.kind, x.target))
+            })
+            .flatten()
+        } else {
+            audio.is_some().then_some(Opened::Audio)
+        };
+        self.follow_edit_pane(opened.unwrap_or(Opened::Nothing), window, cx);
         if !editor_shown {
             self.piano_roll.menu = None;
+            self.piano_roll.modify = None;
             self.strip_chart.close_menu();
         }
         if frames.right.is_none() || controlled.is_none() {
