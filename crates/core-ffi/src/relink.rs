@@ -243,12 +243,30 @@ fn own_files(lost: &[Lost]) -> Vec<Option<(u64, u128)>> {
         .collect()
 }
 
+/// Whether `f` has the name and the duration (within
+/// 1 ms) of `l`.
+fn same_name_and_length(importer: &dyn MediaImporter, f: &Path, l: &Lost) -> bool {
+    let stem = f
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if stem != l.stem && stem != l.name {
+        return false;
+    }
+    importer.probe(f).is_ok_and(|info| {
+        let secs = info.frames as f64 / info.sample_rate.max(1.0);
+        (secs - l.seconds).abs() <= 0.001
+    })
+}
+
 /// The "Search folder…" job (Ruling 10): matches `lost` items to files in
 /// `folder` by content hash, then by stem or name with a duration within
 /// 1 ms, and relinks each match; an item without one is a problem. An
 /// item's own file never matches it, and an item whose content changed
 /// matches only by hash (final review I1). One file may serve every item
-/// of its hash (Task 6 review m5).
+/// of its hash (Task 6 review m5). A match that can't be relinked gives way
+/// to the next file of that name and duration no other item has; with none,
+/// the first one's problem is the item's.
 #[allow(clippy::too_many_arguments)]
 pub fn search(
     importer: &dyn MediaImporter,
@@ -308,23 +326,11 @@ pub fn search(
         if found.iter().all(Option::is_some) {
             break;
         }
-        let stem = f
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
         for (k, l) in lost.iter().enumerate() {
-            if l.changed
-                || !found.get(k).is_some_and(Option::is_none)
-                || (stem != l.stem && stem != l.name)
-                || is_own(k, f)
-            {
+            if l.changed || !found.get(k).is_some_and(Option::is_none) || is_own(k, f) {
                 continue;
             }
-            let Ok(info) = importer.probe(f) else {
-                continue;
-            };
-            let secs = info.frames as f64 / info.sample_rate.max(1.0);
-            if (secs - l.seconds).abs() <= 0.001 {
+            if same_name_and_length(importer, f, l) {
                 if let Some(slot) = found.get_mut(k) {
                     *slot = Some(f.clone());
                 }
@@ -338,7 +344,8 @@ pub fn search(
     // One file in `Media/` per found file (5b final review m2, Task 6
     // N1): items of one hash share the copy made for the first of them.
     let mut copies: BTreeMap<PathBuf, Result<RelinkFile, String>> = BTreeMap::new();
-    for (l, f) in lost.iter().zip(found) {
+    let mut taken: BTreeSet<PathBuf> = found.iter().flatten().cloned().collect();
+    for (k, (l, f)) in lost.iter().zip(found).enumerate() {
         let Some(f) = f else {
             out.push((
                 l.media,
@@ -352,16 +359,43 @@ pub fn search(
             continue;
         }
         let base = done;
-        let r = relink_file(
-            importer,
-            root,
-            &f,
-            format,
-            named,
-            unapplied,
-            &mut |p| progress.store(((base + p) / n).to_bits(), Ordering::Relaxed),
-            cancel,
-        );
+        let relink = |f: &Path| {
+            relink_file(
+                importer,
+                root,
+                f,
+                format,
+                named,
+                unapplied,
+                &mut |p| progress.store(((base + p) / n).to_bits(), Ordering::Relaxed),
+                cancel,
+            )
+        };
+        let mut r = relink(&f);
+        let mut from = f;
+        if !l.changed && !matches!(r, Ok(_) | Err(MediaError::Cancelled)) {
+            for other in &files {
+                if cancel.load(Ordering::Relaxed) {
+                    r = Err(MediaError::Cancelled);
+                    break;
+                }
+                if taken.contains(other)
+                    || is_own(k, other)
+                    || !same_name_and_length(importer, other, l)
+                {
+                    continue;
+                }
+                let again = relink(other);
+                if matches!(again, Ok(_) | Err(MediaError::Cancelled)) {
+                    // Its copy is kept under its own name: another item of
+                    // the first file's hash must not get this one.
+                    taken.insert(other.clone());
+                    from = other.clone();
+                    r = again;
+                    break;
+                }
+            }
+        }
         done += 1.0;
         match r {
             Err(MediaError::Cancelled) => {
@@ -370,7 +404,7 @@ pub fn search(
             }
             r => {
                 let r = r.map_err(|e| e.to_string());
-                copies.insert(f, r.clone());
+                copies.insert(from, r.clone());
                 out.push((l.media, r.map_err(|e| format!("{}: {e}", l.name))));
             }
         }
