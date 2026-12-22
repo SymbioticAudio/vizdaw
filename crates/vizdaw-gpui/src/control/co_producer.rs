@@ -64,8 +64,13 @@ use crate::app_state::{AppState, WindowEntry};
 use crate::shell::DocumentWindow;
 
 /// The developer channel's Co-Producer commands [`super::handle`] sends
-/// here: the sheet's test hook and the creative command.
-pub const DEVELOPER_IDS: [&str; 3] = [ANSWER_HOOK, "automation.write", "automation.set_shape"];
+/// here: the sheet's test hook and the creative commands.
+pub const DEVELOPER_IDS: [&str; 4] = [
+    ANSWER_HOOK,
+    "automation.write",
+    "automation.set_shape",
+    "automation.thin",
+];
 
 /// The settings the developer channel runs here ([`run_app_wide`]); the
 /// Co-Producer socket may not run them, nor the sheet's hook.

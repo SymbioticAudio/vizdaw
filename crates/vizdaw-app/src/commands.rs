@@ -48,6 +48,9 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.paste",
     "edit.duplicate",
     "edit.select_all",
+    "automation.thin_low",
+    "automation.thin_medium",
+    "automation.thin_high",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -583,6 +586,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         // MIDI regions Task 19: two or more regions selected.
         "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
+        _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
@@ -678,6 +682,9 @@ pub fn perform_from_menu_in(
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
+    if crate::thin::thinning_of(id).is_some() {
+        return crate::thin::run(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
@@ -912,6 +919,9 @@ pub fn run_in(
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, args, doc);
+    }
+    if crate::thin::thinning_of(id).is_some() {
+        return crate::thin::run(id, args, doc);
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);

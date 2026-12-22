@@ -20,12 +20,7 @@ fn item<'a>(
     menu: &str,
     title: &str,
 ) -> (&'a str, &'a str, Option<&'a str>, bool) {
-    let spec = m
-        .menus
-        .iter()
-        .find(|s| s.title == menu)
-        .unwrap_or_else(|| panic!("no menu {menu}"));
-    spec.items
+    menu_of(m, menu)
         .iter()
         .find_map(|i| match i {
             ItemSpec::Command {
@@ -57,7 +52,7 @@ fn demo_doc() -> DocumentModel {
 }
 
 #[test]
-fn the_menu_model_follows_the_swift_order() {
+fn the_menu_model_has_its_thirteen_menus_in_order() {
     let keymap = Keymap::default();
     let doc = demo_doc();
     for front in [None, Some(&doc)] {
@@ -71,12 +66,10 @@ fn the_menu_model_follows_the_swift_order() {
                 "View",
                 "Editors",
                 "Modify",
-                "Sequence",
                 "Track",
-                "Region",
-                "Drum",
+                "Audio",
+                "MIDI",
                 "Transport",
-                "Step",
                 "Automation",
                 "Window",
                 "Help"
@@ -108,7 +101,7 @@ fn the_menu_model_follows_the_swift_order() {
             Some("Join"),
         ]
     );
-    let track: Vec<Option<&str>> = m.menus[7]
+    let track: Vec<Option<&str>> = m.menus[6]
         .items
         .iter()
         .map(|i| match i {
@@ -166,7 +159,7 @@ fn the_menu_model_follows_the_swift_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(13),
+        ids(11),
         [
             Some("window.mixer"),
             Some("window.plugin_manager"),
@@ -174,9 +167,32 @@ fn the_menu_model_follows_the_swift_order() {
             Some("window.song_notes"),
         ]
     );
-    // Swift `AppCommands.swift:354-365`.
+    // The MIDI menu: the editors, then what were three menus.
+    let midi = |title: &str| -> Vec<Option<&str>> {
+        menu_of(&m, title)
+            .iter()
+            .map(|i| match i {
+                ItemSpec::Command { id, .. } => Some(*id),
+                ItemSpec::Submenu { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
     assert_eq!(
-        ids(11),
+        midi("MIDI"),
+        [
+            Some("editors.piano_roll"),
+            Some("editors.list"),
+            Some("editors.strip_chart"),
+            Some("editors.drum_grid"),
+            None,
+            Some("Sequence"),
+            Some("Drum"),
+            Some("Step Entry"),
+        ]
+    );
+    assert_eq!(
+        midi("Step Entry"),
         [
             Some("step.entry"),
             None,
@@ -193,13 +209,6 @@ fn the_menu_model_follows_the_swift_order() {
             Some("step.rest"),
             Some("step.delete_last"),
         ]
-    );
-    assert!(
-        m.menus[11]
-            .items
-            .iter()
-            .all(|i| matches!(i, ItemSpec::Command { .. } | ItemSpec::Separator)),
-        "dividers only"
     );
     assert_eq!(
         ids(4),
@@ -233,11 +242,11 @@ fn the_menu_model_follows_the_swift_order() {
 /// Their keys are bare chords: they act in the document window only where
 /// no text field has the keyboard (there ⌥-arrows move its cursor), and
 /// the Select and Modify panel does not take them.
-/// Slice 10g Ruling 8: the Region menu after Track and before Drum, with
-/// Swift's separator before the external pair (`S/AppCommands.swift:
-/// 276-310`); with nothing selected every item is off.
+/// The Audio menu after Track and before MIDI: the region commands, with
+/// a separator before the external pair, then the Audio Editor; with
+/// nothing selected every region item is off.
 #[test]
-fn the_region_menu_follows_the_track_menu() {
+fn the_audio_menu_follows_the_track_menu() {
     let keymap = Keymap::default();
     let doc = demo_doc();
     assert!(doc.selection().events.is_empty());
@@ -246,9 +255,9 @@ fn the_region_menu_follows_the_track_menu() {
     let track = t.iter().position(|t| *t == "Track").unwrap();
     assert_eq!(
         &t[track - 1..track + 3],
-        ["Sequence", "Track", "Region", "Drum"]
+        ["Modify", "Track", "Audio", "MIDI"]
     );
-    let items: Vec<Option<(&str, &str, bool)>> = menu_of(&m, "Region")
+    let items: Vec<Option<(&str, &str, bool)>> = menu_of(&m, "Audio")
         .iter()
         .map(|i| match i {
             ItemSpec::Command {
@@ -277,11 +286,13 @@ fn the_region_menu_follows_the_track_menu() {
             None,
             Some(("region.open_external", "Open in External Editor", false)),
             Some(("region.reload_external", "Reload External Edit", false)),
+            None,
+            Some(("editors.audio_editor", "Audio Editor", true)),
         ]
     );
     // With no document the menu is there, all off.
     let none = menu_model(None, &keymap);
-    assert!(menu_of(&none, "Region").iter().all(|i| match i {
+    assert!(menu_of(&none, "Audio").iter().all(|i| match i {
         ItemSpec::Command { enabled, .. } => !enabled,
         _ => true,
     }));
@@ -685,16 +696,13 @@ fn the_transport_menu_lists_every_transport_command() {
 
 /// `item`'s check mark.
 fn checked(m: &MenuModel, menu: &str, title: &str) -> Option<bool> {
-    m.menus
+    menu_of(m, menu)
         .iter()
-        .find(|s| s.title == menu)
-        .and_then(|s| {
-            s.items.iter().find_map(|i| match i {
-                ItemSpec::Command {
-                    title: t, checked, ..
-                } if t == title => Some(*checked),
-                _ => None,
-            })
+        .find_map(|i| match i {
+            ItemSpec::Command {
+                title: t, checked, ..
+            } if t == title => Some(*checked),
+            _ => None,
         })
         .unwrap_or_else(|| panic!("no item {title} in {menu}"))
 }
@@ -865,12 +873,22 @@ fn groups_doc() -> DocumentModel {
     d
 }
 
+/// The items of menu `title`, or of the submenu of that name.
 fn menu_of<'a>(m: &'a MenuModel, title: &str) -> &'a [ItemSpec] {
-    &m.menus
+    let sub = |items: &'a [ItemSpec]| {
+        items.iter().find_map(|i| match i {
+            ItemSpec::Submenu {
+                title: t, items, ..
+            } if t == title => Some(items.as_slice()),
+            _ => None,
+        })
+    };
+    m.menus
         .iter()
         .find(|s| s.title == title)
+        .map(|s| s.items.as_slice())
+        .or_else(|| m.menus.iter().find_map(|s| sub(&s.items)))
         .unwrap_or_else(|| panic!("no menu {title}"))
-        .items
 }
 
 #[test]
@@ -921,7 +939,26 @@ fn the_automation_menu_sets_the_selected_strips_and_suspends() {
             Some(automation_suspended_now())
         )
     );
-    assert_eq!(items.len(), 9);
+    assert_eq!(items[9], ItemSpec::Separator);
+    assert_eq!(items.len(), 11);
+    // Thin Automation, the same in both menus.
+    let thin = menu_of(&m, "Thin Automation");
+    let rows: Vec<(&str, &str)> = thin
+        .iter()
+        .map(|i| match i {
+            ItemSpec::Command { id, title, .. } => (*id, title.as_str()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("automation.thin_low", "Low"),
+            ("automation.thin_medium", "Medium"),
+            ("automation.thin_high", "High"),
+        ]
+    );
+    assert!(menu_of(&m, "Modify").contains(&items[10]));
     doc.set_selected_strips([0].into());
     let m = menu_model(Some(&doc), &keymap);
     assert!(matches!(
@@ -1907,7 +1944,10 @@ const STEP_TITLES: [&str; 12] = [
 ];
 
 fn step_enabled(m: &MenuModel) -> Vec<bool> {
-    STEP_TITLES.iter().map(|t| item(m, "Step", t).3).collect()
+    STEP_TITLES
+        .iter()
+        .map(|t| item(m, "Step Entry", t).3)
+        .collect()
 }
 
 /// The Step menu's titles and keys come from the registry; its checks
@@ -1922,7 +1962,7 @@ fn the_step_menu_takes_the_registry_and_checks_the_step_state() {
         .iter()
         .zip(vizdaw_app::step_entry::STEP_COMMANDS)
     {
-        let (got, _, keys, _) = item(&m, "Step", t);
+        let (got, _, keys, _) = item(&m, "Step Entry", t);
         assert_eq!(got, *id);
         let c = registry::find(id).unwrap();
         assert_eq!(c.title, *t);
@@ -1930,7 +1970,10 @@ fn the_step_menu_takes_the_registry_and_checks_the_step_state() {
         assert_eq!(keys.map(String::from), want, "{id}");
     }
     let checks = |m: &MenuModel| -> Vec<Option<bool>> {
-        STEP_TITLES.iter().map(|t| checked(m, "Step", t)).collect()
+        STEP_TITLES
+            .iter()
+            .map(|t| checked(m, "Step Entry", t))
+            .collect()
     };
     let (f, n) = (Some(false), None);
     assert_eq!(checks(&m), [f, f, f, f, f, f, f, f, f, n, n, n]);
@@ -2067,6 +2110,8 @@ mod modify_menu {
                 None,
                 Some("modify.again"),
                 Some("Templates"),
+                None,
+                Some("Thin Automation"),
                 None,
                 Some("modify.exact_mode"),
             ]
@@ -2300,16 +2345,13 @@ fn the_app_menu_starts_with_about_then_licences() {
     assert_eq!(keys, None);
 }
 
-/// Sequence sits between Modify and Track (`S/AppCommands.swift:255-264`):
-/// Make Reference from Selection and Back, which waits for a parent.
+/// The MIDI menu's Sequence submenu: Make Reference from Selection and
+/// Back, which waits for a parent.
 #[test]
-fn the_sequence_menu_sits_between_modify_and_track() {
+fn the_sequence_submenu_makes_a_reference_and_goes_back() {
     let keymap = Keymap::default();
     let doc = demo_doc();
     let m = menu_model(Some(&doc), &keymap);
-    let t = titles(&m);
-    let at = t.iter().position(|t| *t == "Sequence").unwrap();
-    assert_eq!(&t[at - 1..at + 2], ["Modify", "Sequence", "Track"]);
     let (id, _, keys, _) = item(&m, "Sequence", "Make Reference from Selection");
     assert_eq!((id, keys), ("sequence.make_reference", Some("⌥⌘R")));
     let (id, _, keys, enabled) = item(&m, "Sequence", "Back to Parent Sequence");

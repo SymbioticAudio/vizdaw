@@ -48,6 +48,7 @@ pub mod shape;
 pub mod state;
 pub mod strip;
 pub mod tempo;
+pub mod thin;
 pub mod time;
 
 pub use error::{ModelError, Result};

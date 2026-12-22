@@ -23,7 +23,7 @@ pub const TYPED_VELOCITY: u16 = 100 << 9;
 /// Step entry cannot start, or take a step, while playing.
 pub const PLAYING: &str = "Stop playing to enter steps.";
 /// A step key while step entry is off.
-pub const OFF: &str = "Step entry is off (Step > Step Entry).";
+pub const OFF: &str = "Step entry is off (MIDI > Step Entry).";
 /// Step entry ended because another sequence is shown.
 pub const SEQUENCE_CHANGED: &str = "Step entry ended: the sequence changed.";
 /// Step entry ended because its track was deleted.

@@ -448,10 +448,11 @@ fn thinning_stays_within_its_tolerance() {
             for (f, v) in samples.iter() {
                 let i = kept.partition_point(|k| k.0 <= *f);
                 let (a, b) = (kept[i.saturating_sub(1)], kept[i.min(kept.len() - 1)]);
+                // As playback draws it: straight in the stored value.
                 let line = if b.0 == a.0 {
                     y(a.1)
                 } else {
-                    y(a.1) + (y(b.1) - y(a.1)) * (*f - a.0) as f64 / (b.0 - a.0) as f64
+                    y(a.1 + (b.1 - a.1) * (*f - a.0) as f64 / (b.0 - a.0) as f64)
                 };
                 assert!(
                     (y(*v) - line).abs() <= tol + 1e-9,

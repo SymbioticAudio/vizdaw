@@ -567,6 +567,17 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             text("points", &format!("0:-6 {}:0", 4 * Q)),
         ],
     )?;
+    // Three points on a line: the middle one can go (`automation.thin`).
+    s.run_creative(
+        "automation.write".into(),
+        vec![
+            int("seq", seq),
+            text("target", &format!("pan:{own_bus}")),
+            int("start", 0),
+            int("end", 8 * Q as u64),
+            text("points", &format!("0:0 {}:10 {}:20", 2 * Q, 4 * Q)),
+        ],
+    )?;
     let own_audio_2 = new_track(&s, seq, TrackKindRow::Audio)?;
     // Gap slice Task 12: a drum track with two rows, and a track with two
     // takes, the second playing and holding the notes.
@@ -908,6 +919,16 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 int("start", 0),
                 int("end", 8 * Q as u64),
                 text("shape", "ease_in"),
+            ],
+        ),
+        one(
+            "automation.thin",
+            vec![
+                seq.clone(),
+                text("target", &format!("pan:{}", fx.own_bus)),
+                int("start", 0),
+                int("end", 8 * Q as u64),
+                text("amount", "high"),
             ],
         ),
         one("region.set_fade_shape", {

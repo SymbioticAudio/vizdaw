@@ -1,6 +1,7 @@
 //! Event commands, plus the shared edit helper and drum-row auto-creation.
 
 use super::Report;
+use crate::automation::AutomationTarget;
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
@@ -12,6 +13,7 @@ use crate::placement::{TrackKind, region_refusal};
 use crate::rules::{check_event, check_event_fields};
 use crate::selection::Selection;
 use crate::shape::SegmentShape;
+use crate::thin::Thinning;
 use crate::time::Tick;
 use std::collections::BTreeSet;
 
@@ -150,6 +152,16 @@ pub enum EventCmd {
         /// The shape.
         shape: SegmentShape,
     },
+    /// Remove the automation points their lines can lose
+    /// ([`crate::thin`]).
+    ThinAutomation {
+        /// The points that may go.
+        events: Vec<EventId>,
+        /// How closely the rest follow the original.
+        thinning: Thinning,
+        /// The targets that hold each value, besides mute and solo.
+        stepped: BTreeSet<AutomationTarget>,
+    },
     /// Replace an event's position, routing, mute and body, keeping its ID
     /// and lane; the kind cannot change (plan 4c: one list edit).
     Replace {
@@ -215,6 +227,7 @@ impl EventCmd {
             EventCmd::TransposeInScale { .. } => "Transpose in Scale",
             EventCmd::SetPerNote { .. } => "Set Per-Note Values",
             EventCmd::SetShape { .. } => "Set Curve Shape",
+            EventCmd::ThinAutomation { .. } => "Thin Automation",
             EventCmd::Replace { .. } => "Edit Event",
             EventCmd::Paste { .. } => "Paste",
         }
@@ -619,6 +632,11 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
                 Ok(())
             })?
         }
+        EventCmd::ThinAutomation {
+            events,
+            thinning,
+            stepped,
+        } => crate::thin::thin_events(d, events, *thinning, stepped, r)?,
         EventCmd::SetDest { events, dest } => edit_events(d, events, r, |e| {
             e.dest = *dest;
             Ok(())

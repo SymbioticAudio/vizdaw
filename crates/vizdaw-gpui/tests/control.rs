@@ -3214,7 +3214,7 @@ fn step_entry_and_the_marks_reach_state_get_editor(cx: &mut TestAppContext) {
         refusal(run_id(&s, cx, "step.eighth", json!({}))),
         (
             ErrorCode::Unavailable,
-            "Step entry is off (Step > Step Entry).".into()
+            "Step entry is off (MIDI > Step Entry).".into()
         )
     );
     ok(run_id(&s, cx, "transport.fast_forward", json!({})));

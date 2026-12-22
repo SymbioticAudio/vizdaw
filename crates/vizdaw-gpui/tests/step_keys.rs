@@ -454,9 +454,17 @@ fn step_menu(s: &mut Setup) -> Vec<vizdaw_gpui::menus::ItemSpec> {
         .expect("the menus are shown")
         .menus
         .into_iter()
-        .find(|m| m.title == "Step")
-        .expect("a Step menu")
+        .find(|m| m.title == "MIDI")
+        .expect("a MIDI menu")
         .items
+        .into_iter()
+        .find_map(|i| match i {
+            vizdaw_gpui::menus::ItemSpec::Submenu { title, items, .. } if title == "Step Entry" => {
+                Some(items)
+            }
+            _ => None,
+        })
+        .expect("a Step Entry submenu")
 }
 
 /// Runs menu item `id` as its platform menu item does.
