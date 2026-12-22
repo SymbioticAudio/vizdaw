@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 Modulation moves a sound with a slow wave: a **Chorus** thickens it, a **Flanger** gives the jet-plane sweep, and a **Phaser** a softer, swirling one. Choose the effect with **Mode**.
 Use it on clean guitar, electric piano, pads and synths.
 
+## The panel
+
+The picture shows two sweeps, the left side solid and the right side dashed: of the delay time for the chorus and the flanger, of the centre frequency for the phaser. **Spread** moves the two apart. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Mode** (ID 1): Chorus (0), Flanger (1) or Phaser (2), default Chorus. Changing it fades over 10 ms.

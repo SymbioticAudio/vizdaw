@@ -45,6 +45,8 @@ pub const MAX_EFFECTS: usize = 8;
 /// The status line after a click from the control channel.
 pub const SECTION_ON_CHANNEL: &str =
     "MIDI FX opens a menu or a popover: use lane.set_input_fx over the control channel.";
+/// The undo step of a chain's first effect (the name of its other adds).
+pub const ADD_FIRST: &str = "Set Input Effects";
 /// The status line after an add past the bound.
 pub const CHAIN_FULL: &str = "A chain holds at most 8 effects.";
 /// The status line after a second Input Quantize.
@@ -425,9 +427,26 @@ impl DocumentModel {
             return false;
         }
         self.input_fx.sending = true;
-        let sent = self.edit(EditCommand::Lane {
+        let edit = EditCommand::Lane {
             edit: LaneEdit::SetInputFx { seq, lane, chain },
-        });
+        };
+        // The first effect of a chain acts on playback, so it is heard on
+        // the notes already there (owner 2026-12-21); one step with the
+        // add. The switch still turns it to live input.
+        let first =
+            self.midi_fx_committed().is_empty() && self.midi_fx_acts_on(lane) == FxActsOnRow::Input;
+        let sent = if first {
+            let mode = EditCommand::Lane {
+                edit: LaneEdit::SetFxActsOn {
+                    seq,
+                    lane,
+                    acts_on: FxActsOnRow::Playback,
+                },
+            };
+            self.edit_all(vec![edit, mode], ADD_FIRST)
+        } else {
+            self.edit(edit)
+        };
         self.input_fx.sending = false;
         sent
     }
@@ -547,6 +566,27 @@ impl DocumentModel {
         });
         if self.midi_fx_send(rows) {
             self.input_fx.select(Some(at));
+        }
+    }
+
+    /// Puts `n`'s default in place of row `i`, which keeps its place and
+    /// its bypass: one edit. Nothing for the same effect; refused for a
+    /// second Input Quantize: the status line says why.
+    pub fn midi_fx_replace(&mut self, i: usize, n: InputFxName) {
+        let mut rows = self.midi_fx_committed();
+        let kind = default_kind(n);
+        let same = |k: &InputFxKindRow| std::mem::discriminant(k) == std::mem::discriminant(&kind);
+        if rows.get(i).is_none_or(|r| same(&r.kind)) {
+            return;
+        }
+        if n == InputFxName::InputQuantize && rows.iter().any(|r| same(&r.kind)) {
+            self.set_status(Some(ONE_QUANTIZE.into()));
+            return;
+        }
+        rows[i].kind = kind;
+        if self.midi_fx_send(rows) {
+            self.input_fx.draft = None;
+            self.input_fx.select(Some(i));
         }
     }
 

@@ -5431,6 +5431,50 @@ fn slots_mut(m: &mut MixerSnapshot) -> impl Iterator<Item = &mut SlotRow> {
     })
 }
 
+/// Slot `id` holding the built-in `unit` ("compressor"), and that unit's
+/// own parameters at their defaults.
+pub fn builtin_slot(id: u64, unit: &str) -> (SlotRow, Vec<ParamRow>) {
+    use core_dsp::{Taper, Unit};
+    use vizdaw_ffi::snapshot::{ParamTaperTag, ParamUnitTag};
+    let desc = core_dsp::descriptor(unit).expect("a built-in unit");
+    let mut row = slot_row(id, desc.name);
+    row.plugin.format = PluginFormatTag::Builtin;
+    row.plugin.id = unit.into();
+    let params = desc
+        .params
+        .iter()
+        .map(|p| ParamRow {
+            id: p.id.into(),
+            name: p.name.into(),
+            module: String::new(),
+            min: p.min,
+            max: p.max,
+            default: p.default,
+            value: p.default,
+            stepped: !p.choices.is_empty(),
+            automatable: !p.read_only,
+            hidden: false,
+            read_only: p.read_only,
+            taper: match p.taper {
+                Taper::Linear => ParamTaperTag::Linear,
+                Taper::Log => ParamTaperTag::Log,
+            },
+            unit: match p.unit {
+                Unit::None => ParamUnitTag::None,
+                Unit::Db => ParamUnitTag::Db,
+                Unit::Hz => ParamUnitTag::Hz,
+                Unit::Ms => ParamUnitTag::Ms,
+                Unit::Seconds => ParamUnitTag::Seconds,
+                Unit::Percent => ParamUnitTag::Percent,
+                Unit::Ratio => ParamUnitTag::Ratio,
+            },
+            choices: p.choices.iter().map(|c| (*c).to_owned()).collect(),
+            text: String::new(),
+        })
+        .collect();
+    (row, params)
+}
+
 /// A live, not bypassed CLAP slot named `name` ("V" its vendor), with
 /// everything else defaulted.
 pub fn slot_row(id: u64, name: &str) -> SlotRow {

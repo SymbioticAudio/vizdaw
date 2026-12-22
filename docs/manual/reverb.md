@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 Reverb puts a sound in a space: a small room, a concert hall or a bright metal plate.
 The usual way is one Reverb on a bus at **Mix** 100%, with sends from the tracks that need it, so they share one space. On a single track, keep **Mix** lower to blend the space with the dry sound.
 
+## The panel
+
+The graph shows the tail falling to −60 dB after the pre-delay. The dashed line is the tail at 8 kHz, which **HF Damping** shortens. Drag the handle left or right to set **Decay**. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Model** (ID 1): Room (0), Hall (1) or Plate (2), default Room. The kind of space. Changing it fades the old tail out and the new model in, so the tail is cut short rather than doubled.

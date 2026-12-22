@@ -917,6 +917,14 @@ impl DocumentWindow {
             crate::sheets::customize_transport::show(self, window, cx);
             return;
         }
+        // An app setting, not the document's.
+        if action.id.as_ref() == "plugins.show_panels" {
+            self.app.update(cx, |s, cx| {
+                s.set_show_panels(!s.plugins.show_panels());
+                cx.notify();
+            });
+            return;
+        }
         // Close Detail Editor in an editor window closes that window, as
         // Close Window does (owner ruling 2026-12-01).
         if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {

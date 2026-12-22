@@ -246,6 +246,14 @@ impl Curve {
     }
 }
 
+/// The shaper's wet output for `x`: `f(g·x + b) − f(b)` (module docs), with
+/// Curve, Drive in dB and Asymmetry in percent as plain values.
+pub(crate) fn shape(curve: f64, drive_db: f64, asymmetry: f64, x: f64) -> f64 {
+    let c = Curve::of(curve);
+    let b = 0.5 * asymmetry / 100.0;
+    c.f(10f64.powf(drive_db / 20.0) * x + b) - c.f(b)
+}
+
 /// The `saturator` effect.
 pub(crate) struct Saturator {
     values: [f64; 7],

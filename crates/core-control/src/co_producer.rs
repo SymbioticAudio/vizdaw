@@ -305,6 +305,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("audio.set", NOT_FOR_CO_PRODUCER),
     ("ui.theme", NOT_FOR_CO_PRODUCER),
     ("plugins.new_channel_eq", NOT_FOR_CO_PRODUCER),
+    ("plugins.show_panels", NOT_FOR_CO_PRODUCER),
     #[cfg(feature = "multiq-install")]
     ("plugins.install_multiq", NOT_FOR_CO_PRODUCER),
     ("plugins.default_eq", NOT_FOR_CO_PRODUCER),

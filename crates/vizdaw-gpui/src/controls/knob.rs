@@ -205,6 +205,34 @@ pub fn knob(
         .into_any_element()
 }
 
+/// A knob's face alone, at `value` from `origin` (0–1): what it holds and
+/// how it is dragged are the caller's.
+pub fn plain_knob(
+    value: f64,
+    origin: f64,
+    size: KnobSize,
+    function: Rgba,
+    focused: bool,
+) -> AnyElement {
+    let drawing = Drawing {
+        value,
+        origin,
+        size,
+        function,
+        focused,
+        touched: false,
+    };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| drawing.paint(bounds, window, cx),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 struct Drawing {
     value: f64,
     origin: f64,

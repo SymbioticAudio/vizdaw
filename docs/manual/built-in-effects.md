@@ -1,7 +1,7 @@
 ---
 title: Built-in Effects
 topic: built-in-effects
-commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
+commands: [mixer.add_insert, mixer.set_param, mixer.load_preset, plugins.show_panels]
 ---
 
 # Built-in Effects
@@ -26,7 +26,15 @@ Built-in effects are not listed in the Plugin Manager: they are always there and
 
 ## The effect window
 
-A built-in effect's window lists its parameters, one row each, under the usual header with **Bypass** and **Learn**.
+A built-in effect opens on its panel: knobs and switches with a picture of what the settings do, under the usual header with **Bypass** and **Learn**. The panel takes its colours, knobs and lettering from the theme you picked, and changes with it.
+- Drag a knob up or down. Hold ⌥ (Alt) to move ten times finer. Double-click it for its default. With a knob selected, the arrow keys step it, and ⇧ makes ten steps.
+- Drag a round handle on a picture to set what it stands for, such as an EQ band's frequency and gain together. One drag is one undo step. Double-click a handle for its default.
+- A control that changes nothing at the current settings is dimmed, such as the Delay's **Time** while **Sync** is on. You can still set it.
+- The Compressor, Limiter and Gate show a **GR** meter: how many dB the effect is turning the sound down now.
+
+**Panel | List** at the right of the header switches every built-in effect between its panel and a plain list of its parameters. VizDAW remembers it. [[cmd:plugins.show_panels]] does the same, and you can give it a key.
+
+In the list, each parameter has a row:
 - A slider row shows its value with a unit, such as "2.20 s", "4.00 kHz" or "35%".
 - Frequency and time sliders move evenly in ratio, so the middle of a 20 Hz to 20 kHz slider is about 632 Hz. Small values get as much travel as large ones.
 - A row with a few choices, such as a reverb's model, is a pop-up menu of those choices.

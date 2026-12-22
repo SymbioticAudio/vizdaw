@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 Utility is a set of small fixes: trim a level, balance left against right, narrow or widen the stereo image, check a mix in mono, flip polarity, swap channels or remove a DC offset.
 At its default settings it passes the sound through bit for bit.
 
+## The panel
+
+The fan shows the stereo width, with the normal width dashed. Its line is the balance: drag its handle left or right to set it. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Gain** (ID 1): −60 to +24 dB, default 0 dB.

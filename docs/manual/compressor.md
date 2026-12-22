@@ -12,6 +12,10 @@ The Compressor turns loud parts down so a part sits steadily in the mix: an even
 It can also listen to another track, its **key**, and turn this one down whenever the key is loud. That is how a pad ducks under a kick.
 Both sides are compressed together, by whichever is louder, so the stereo image stays put.
 
+## The panel
+
+The curve shows the level that comes out for each level that goes in, with the makeup gain. Drag its handle left or right to set **Threshold**. The **GR** meter shows the gain reduction. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Threshold** (ID 1): −60 to 0 dB, default −20 dB. Levels above this are turned down.

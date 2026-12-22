@@ -3678,9 +3678,14 @@ impl DocumentWindow {
                         d.select_region(h.lane, h.row.id, modifiers.shift);
                     }
                 }
-                ArrangementHit::Empty { .. } => {
+                // On a track's row it focuses the track, so an empty track
+                // (nothing recorded yet) shows its channel strip too.
+                ArrangementHit::Empty { lane, .. } => {
                     if !modifiers.shift {
                         d.clear_selection();
+                        if let Some(lane) = lane {
+                            d.select_track(lane, false);
+                        }
                     }
                 }
                 // A click on a lane: the Arrow selects a point, the Pencil

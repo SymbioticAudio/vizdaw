@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 core-control = { path = "../core-control" }
+# The built-ins' curves, for their panels (no audio code runs here).
+core-dsp = { path = "../core-dsp" }
 core-ffi = { path = "../core-ffi" }
 core-fsafe = { path = "../core-fsafe" }
 core-model = { path = "../core-model" }

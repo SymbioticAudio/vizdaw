@@ -12,6 +12,10 @@ Channel EQ shapes the tone of a track, bus or the master: cut rumble, tame a box
 It has a high-pass filter, a low shelf, three bell bands (low mid, mid and high mid), a high shelf and a low-pass filter, with input and output gain. It is the EQ that new channels get when **Put an EQ on new channels** is on, on every system. See [The EQ slot](mixer.md#the-eq-slot).
 At its default settings Channel EQ passes the sound through bit for bit: a band at 0 dB and a filter that is off do nothing at all.
 
+## The panel
+
+The graph shows the whole EQ's response from 20 Hz to 20 kHz. Drag handles **1** to **5** to set a band's frequency and gain, and **H** or **L** to move a filter that is on. The band you touched last is outlined and its own curve is shaded. **Graph** switches the scale between ±12 and ±24 dB; the wider one comes by itself when a band's gain is over 12 dB. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Input** (ID 1): −24 to +24 dB, default 0 dB. Gain before the EQ.
