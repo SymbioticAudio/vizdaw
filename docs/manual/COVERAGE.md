@@ -87,6 +87,7 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `sequence.back` | Sequence | Back to Parent Sequence | [sequences.md](sequences.md) |  |
 | `drum.add_row` | Drum | Add Drum Row | [drum-grid.md](drum-grid.md) |  |
 | `drum.rename_row` | Drum | Rename Drum Row | [drum-grid.md](drum-grid.md) |  |
+| `drum.set_row_note` | Drum | Set Drum Row Note | [drum-grid.md](drum-grid.md) |  |
 | `drum.show_velocity` | Drum | Show Velocity | [drum-grid.md](drum-grid.md) |  |
 | `drum.split_row` | Drum | Split Row to Own Track | [drum-grid.md](drum-grid.md) |  |
 | `drum.remove_row` | Drum | Remove Drum Row | [drum-grid.md](drum-grid.md) |  |
@@ -256,6 +257,8 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `track.duplicate` | Track | Duplicate Track | [tracks.md](tracks.md) |  |
 | `track.delete` | Track | Delete Track | [tracks.md](tracks.md) |  |
 | `track.rename` | Track | Rename Track | [tracks.md](tracks.md) |  |
+| `track.select_previous` | Track | Select Previous Track | [tracks.md](tracks.md) |  |
+| `track.select_next` | Track | Select Next Track | [tracks.md](tracks.md) |  |
 | `track.make_mine` | Track | Make Mine | [tracks.md](tracks.md) |  |
 | `track.choose_take` | Track | Choose Take | [tracks.md](tracks.md) |  |
 | `track.rename_take` | Track | Rename Take | [tracks.md](tracks.md) |  |

@@ -11,8 +11,8 @@
 //! moved to another drum track, or split into a track of its own (the
 //! core decides). Escape during a drag ends it and the release drops
 //! nothing; Escape without one cancels the grid's stroke. A secondary
-//! click selects the row and opens its menu: Rename…, Show Velocity,
-//! Split Row to Own Track and Remove Row.
+//! click selects the row and opens its menu: Rename…, Change Note…, Show
+//! Velocity, Split Row to Own Track and Remove Row.
 //!
 //! A drop and the menu act on the row pressed, by track and row ID, never
 //! on the row now at its index (Review Focus 2). In the tree the headers
@@ -45,6 +45,9 @@ use crate::transport_bar::colors as bar_colors;
 
 /// The row menu (`E/DrumRowHeaderView.swift:222-236`).
 pub const RENAME: &str = "Rename\u{2026}";
+/// Opens the note list, as a press on the row's note does.
+pub const CHANGE_NOTE: &str = "Change Note\u{2026}";
+pub const NOTE_HELP: &str = "Choose the MIDI note this row plays";
 pub const SHOW_VELOCITY: &str = "Show Velocity";
 pub const SPLIT_ROW: &str = "Split Row to Own Track";
 pub const REMOVE_ROW: &str = "Remove Row";
@@ -104,6 +107,8 @@ pub(super) struct Headers {
     pub(super) drag: Option<HeaderDrag>,
     pub(super) menu: Option<RowMenu>,
     pub(super) rename: Option<DrumRename>,
+    /// The open note list: its row, and where it opened.
+    pub(super) notes: Option<(DrumRowKey, Point<Pixels>)>,
 }
 
 impl Headers {
@@ -114,6 +119,7 @@ impl Headers {
             drag: None,
             menu: None,
             rename: None,
+            notes: None,
         }
     }
 
@@ -240,25 +246,57 @@ pub(super) fn row_headers(
                             .child(format!(" \u{b7} {d}")),
                     );
                 }
+                let note_label = format!("Note of {}", row_label(l, r));
                 let note = div()
+                    .id(("drum-row-note", n))
                     .absolute()
                     .left(px(w - NOTE.0))
                     .top(px(CAPTION.1))
                     .w(px(NOTE.1))
                     .h(px(LINE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(rgb(bar_colors::button()))
+                    .cursor_pointer()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_xs()
                     .font_family(DIGITS)
-                    .text_color(rgb(bar_colors::dim()))
+                    .text_color(rgb(bar_colors::text()))
+                    // A press here is the note's, not the row's drag.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.header_mouse_down(e, window, cx);
+                            this.drum_grid.headers.drag = None;
+                            if this.drum_renaming().is_some() {
+                                this.end_drum_rename(false, true, window, cx);
+                            }
+                            this.drum_grid.headers.notes = Some((key, e.position));
+                            cx.notify();
+                        }),
+                    )
                     .child(PitchName::name(r.note));
+                let note = crate::sheet_host::with_help(note, NOTE_HELP);
                 let mut band = band;
                 if selected {
                     band = band.bg(with_alpha(colors::selection(), SELECTED_ALPHA));
                 }
-                bands = bands.child(band.child(text).child(note).child(separator).child(
-                    scope.control_selected("button", &row_label(l, r), true, None, selected),
-                ));
+                bands = bands.child(
+                    band.child(text)
+                        .child(separator)
+                        .child(scope.control_selected(
+                            "button",
+                            &row_label(l, r),
+                            true,
+                            None,
+                            selected,
+                        ))
+                        .child(note.child(scope.control("button", &note_label, true))),
+                );
             }
             DrumBandKindRow::NewLane => {}
         }
@@ -374,7 +412,95 @@ pub(super) fn row_headers(
     if let Some(m) = h.menu {
         el = el.children(row_menu(m, &mut scope.container(), window, cx));
     }
+    if let Some((key, at)) = h.notes {
+        el = el.children(note_list(
+            state,
+            key,
+            at,
+            &mut scope.container(),
+            window,
+            cx,
+        ));
+    }
     el.into_any_element()
+}
+
+/// The note list of row `key` at its press: every note with its drum
+/// name, the row's checked and in view; one another row of the track
+/// plays cannot be picked. Nothing for a row gone since.
+fn note_list(
+    state: &DrumGridState,
+    key: DrumRowKey,
+    at: Point<Pixels>,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &mut Context<DocumentWindow>,
+) -> Vec<AnyElement> {
+    let Some((l, r)) = indexes(&state.lanes, key) else {
+        return vec![];
+    };
+    let rows = &state.lanes[l].rows;
+    let row = &rows[r];
+    let size = window.viewport_size();
+    let backdrop = deferred(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .id("drum-note-list-backdrop")
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.drum_grid.headers.notes = None;
+                    cx.notify();
+                })),
+        ),
+    )
+    .with_priority(1)
+    .into_any_element();
+    let mut list = menu_list("drum-note-list", scope);
+    for note in 0..=127u8 {
+        let current = note == row.note;
+        let holder = rows
+            .iter()
+            .find(|x| x.id != row.id && x.note == note && x.dest == row.dest);
+        let pitch = PitchName::name(note);
+        let drum = vizdaw_ffi::drum::drum_row_name(note)
+            .ok()
+            .filter(|_| (35..=81).contains(&note));
+        let mut title = format!("{pitch} \u{b7} {note}");
+        if let Some(d) = drum {
+            title = format!("{title} \u{b7} {d}");
+        }
+        if let Some(h) = holder {
+            title = format!("{title} (used by {})", h.name);
+        }
+        let mark = if current { "\u{2713} " } else { "    " };
+        let enabled = holder.is_none();
+        let item = div()
+            .id(("drum-note", usize::from(note)))
+            .relative()
+            .px_3()
+            .py_1()
+            .child(format!("{mark}{title}"))
+            .child(scope.control_selected("menuitem", &title, enabled, None, current));
+        let item = if enabled {
+            item.cursor_pointer()
+                .hover(|s| s.bg(rgb(bar_colors::button())))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let slot = this.drum_grid.slot;
+                    this.drum_grid.headers.notes = None;
+                    this.with_model(cx, |d| d.drum_set_row_note_in(slot, key, note));
+                    cx.notify();
+                }))
+        } else {
+            item.text_color(rgb(bar_colors::disabled()))
+        };
+        list = list.row(item, current);
+    }
+    let list = deferred(popup_anchor().position(at).child(list))
+        .with_priority(2)
+        .into_any_element();
+    vec![backdrop, list]
 }
 
 /// The row menu at its press (`E/DrumRowHeaderView.swift:222-236`).
@@ -403,6 +529,7 @@ fn row_menu(
     let mut list = menu_list("drum-row-menu", scope);
     let items = [
         Some((RENAME, false)),
+        Some((CHANGE_NOTE, false)),
         Some((SHOW_VELOCITY, m.shown)),
         None,
         Some((SPLIT_ROW, false)),
@@ -484,6 +611,7 @@ impl DocumentWindow {
         // A press in the headers makes this grid the Drum menu's.
         self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
+        self.drum_grid.headers.notes = None;
         self.drum_grid.headers.drag = None;
         window.focus(&self.drum_grid.headers.focus, cx);
         // The keyboard is placed here (or in the rename field).
@@ -565,6 +693,7 @@ impl DocumentWindow {
         self.end_drum_stroke(cx);
         self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
+        self.drum_grid.headers.notes = None;
         window.focus(&self.drum_grid.headers.focus, cx);
         window.prevent_default();
         let Some((lane, row, key)) = self.header_row(e.position, cx) else {
@@ -607,6 +736,7 @@ impl DocumentWindow {
         }
         match title {
             RENAME => self.begin_drum_rename(m.key, window, cx),
+            CHANGE_NOTE => self.drum_grid.headers.notes = Some((m.key, m.at)),
             SHOW_VELOCITY => {
                 let show = !m.shown;
                 self.with_model(cx, |d| d.drum_show_velocity_in(slot, Some(show)));

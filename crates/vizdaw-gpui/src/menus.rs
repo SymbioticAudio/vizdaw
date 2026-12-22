@@ -279,6 +279,11 @@ pub const UNMODIFIED_KEYS: &str = "DocumentWindow && !TextInput";
 pub const STEP_CONTEXT: &str = "StepEntry";
 /// The identifier while "reserve number row" keeps the row the locators'.
 pub const RESERVE_CONTEXT: &str = "ReserveNumberRow";
+/// The identifier while the Arrange window has the keyboard.
+pub const ARRANGE_CONTEXT: &str = "ArrangeKeys";
+/// Where the keys that step the selected track act: the editors, the
+/// sliders and the text fields keep their arrows.
+pub const ARRANGE_KEYS: &str = "DocumentWindow && ArrangeKeys && !TextInput";
 /// Where step entry's keys act: in a document window with step entry on,
 /// never while a text field has focus. Bound after the global keys, they
 /// win the same keystroke (GPUI takes the later of two equally deep
@@ -307,12 +312,16 @@ pub fn us_layout(id: &str) -> bool {
 }
 
 /// The key context of the document window's root: step entry on, the
-/// number row reserved, a US layout.
-pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool) -> String {
+/// number row reserved, a US layout, the Arrange window with the keys.
+pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange: bool) -> String {
     let mut c = WINDOW_CONTEXT.to_owned();
     if us {
         c.push(' ');
         c.push_str(US_LAYOUT_CONTEXT);
+    }
+    if arrange {
+        c.push(' ');
+        c.push_str(ARRANGE_CONTEXT);
     }
     if step_entry {
         c.push(' ');
@@ -978,6 +987,9 @@ pub fn menu_model_in(
                     cmd("track.duplicate"),
                     cmd("track.delete"),
                     cmd("track.rename"),
+                    ItemSpec::Separator,
+                    cmd("track.select_previous"),
+                    cmd("track.select_next"),
                     // `S/AppCommands.swift:273-274`.
                     ItemSpec::Separator,
                     cmd("track.make_mine"),
@@ -1325,6 +1337,8 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             let modified = chord.mods & (COMMAND | CONTROL) != 0;
             let context = if modified {
                 WINDOW_CONTEXT
+            } else if commands::TRACK_STEPS.contains(&id) {
+                ARRANGE_KEYS
             } else {
                 UNMODIFIED_KEYS
             };

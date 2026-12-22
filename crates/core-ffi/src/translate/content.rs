@@ -122,6 +122,38 @@ pub(crate) fn rename_row(
     })])
 }
 
+/// `drum.set_row_note`.
+pub(crate) fn set_row_note(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let (seq, lane, row) = row_of(id, doc, args)?;
+    let note = opt_int(id, args, "pitch")?
+        .and_then(|p| u8::try_from(p).ok())
+        .filter(|p| *p <= 127)
+        .ok_or_else(|| model(format!("{id}: `pitch` must be from 0 to 127")))?;
+    let l = drum_track(doc, seq, lane).map_err(|_| model(format!("{id}: {NOT_DRUM}")))?;
+    let rows = || l.drum.iter().flat_map(|d| d.rows.iter());
+    let old = rows()
+        .find(|r| r.id == row)
+        .ok_or_else(|| model(format!("{id}: `row` names no row of that track")))?;
+    if old.note == note {
+        return Err(model(format!("{id}: the row plays that note already")));
+    }
+    if rows().any(|r| r.id != row && r.matches(note, old.dest)) {
+        return Err(model(format!("{id}: `pitch` already has a row")));
+    }
+    Ok(vec![Command::Drum(DrumCmd::SetRowNote {
+        seq,
+        lane,
+        row,
+        note,
+        name: core_editor::drum::followed_name(&old.name, old.note, note),
+    })])
+}
+
 /// `drum.split_row` and `drum.remove_row`.
 pub(crate) fn split_or_remove_row(
     doc: &Document,

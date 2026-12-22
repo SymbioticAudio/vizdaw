@@ -1196,6 +1196,11 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             a.push(text("name", "Kick 2"));
             a
         }),
+        one("drum.set_row_note", {
+            let mut a = drum_row.clone();
+            a.push(int("pitch", 35));
+            a
+        }),
         one("drum.split_row", drum_row.clone()),
         one("drum.remove_row", drum_row),
         one("track.choose_take", take(fx.own_first_take)),

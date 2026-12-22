@@ -1968,6 +1968,17 @@ fn key_strokes(
                 sent += 2;
                 continue;
             }
+            // These scroll the window to the track, as the keyboard's do.
+            if commands::TRACK_STEPS.contains(&id)
+                && let Some(h) = entry.document_window()
+            {
+                h.update(cx, |v, window, cx| {
+                    v.run_command(&crate::RunCommand::new(id), window, cx)
+                })
+                .map_err(|_| gone())?;
+                sent += 2;
+                continue;
+            }
             let ran = match app_wide(id, &[], cx) {
                 Some(r) => r,
                 None => run_command(id, &[], entry, cx),
@@ -2087,6 +2098,17 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     // A text field takes these before the pane does, so they go in as the
     // keys they are.
     if id.is_some_and(menus::text_key) {
+        return None;
+    }
+    // The bare arrows step the track only in the Arrange window
+    // (`menus::ARRANGE_KEYS`).
+    if id.is_some_and(|id| vizdaw_app::commands::TRACK_STEPS.contains(&id))
+        && !m.command
+        && !m.control
+        && s.store
+            .document(entry.doc)
+            .is_some_and(|d| d.edit_pane() != vizdaw_app::clipboard::EditPane::Arrange)
+    {
         return None;
     }
     // Step entry's keys win over the List's and the Piano Roll's own

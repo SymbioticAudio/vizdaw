@@ -171,6 +171,19 @@ pub enum DrumEdit {
         /// New name.
         name: String,
     },
+    /// Give a row another note, its hits with it.
+    SetRowNote {
+        /// Sequence.
+        seq: u64,
+        /// Lane.
+        lane: u64,
+        /// Row.
+        row: u64,
+        /// New note, 0 to 127.
+        note: u8,
+        /// The row's new name; none keeps it.
+        name: Option<String>,
+    },
     /// Show or hide a row's velocity lane.
     ShowVelocity {
         /// Sequence.
@@ -271,6 +284,19 @@ pub fn drum_cmd(e: &DrumEdit) -> DrumCmd {
             seq: s(seq),
             lane: LaneId(*lane),
             row: DrumRowId(*row),
+            name: name.clone(),
+        },
+        DrumEdit::SetRowNote {
+            seq,
+            lane,
+            row,
+            note,
+            name,
+        } => DrumCmd::SetRowNote {
+            seq: s(seq),
+            lane: LaneId(*lane),
+            row: DrumRowId(*row),
+            note: *note,
             name: name.clone(),
         },
         DrumEdit::ShowVelocity {
@@ -860,6 +886,19 @@ pub fn drum_quantize_title(quantize: Option<QuantizeRow>) -> Result<String, VizE
 #[uniffi::export]
 pub fn drum_nudged(shift: i64, steps: i64) -> Result<i64, VizError> {
     ffi_guard(|| Ok(grid::nudged(shift, steps)))
+}
+
+/// The drum name of `note` ("Kick"), else the note's own name.
+#[uniffi::export]
+pub fn drum_row_name(note: u8) -> Result<String, VizError> {
+    ffi_guard(|| Ok(grid::row_name(note)))
+}
+
+/// The name row `name` gets as its note goes from `old` to `new`; none
+/// keeps it.
+#[uniffi::export]
+pub fn drum_followed_name(name: String, old: u8, new: u8) -> Result<Option<String>, VizError> {
+    ffi_guard(|| Ok(grid::followed_name(&name, old, new)))
 }
 
 /// The row Add Row makes in a lane whose rows use `used` notes.

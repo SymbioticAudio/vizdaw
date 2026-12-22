@@ -776,6 +776,17 @@ impl Arrangement {
         self.width()
     }
 
+    /// Scrolls just enough to show the whole of track row `row`.
+    pub(crate) fn reveal_row(&mut self, row: usize) {
+        let lane = self.geometry().lane_height;
+        let body = self.body_height() - self.top_band.get();
+        if body <= 0. {
+            return;
+        }
+        let top = row as f32 * lane;
+        self.vertical_offset = self.vertical_offset.max(top + lane - body).min(top).max(0.);
+    }
+
     /// Keeps the vertical offset inside `rows` tracks and the add row.
     fn clamp_vertical(&mut self, rows: usize) {
         let body = self.body_height();

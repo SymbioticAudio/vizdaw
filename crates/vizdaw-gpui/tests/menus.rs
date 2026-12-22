@@ -120,6 +120,9 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("track.delete"),
             Some("track.rename"),
             None,
+            Some("track.select_previous"),
+            Some("track.select_next"),
+            None,
             Some("track.make_mine"),
         ]
     );
@@ -466,6 +469,9 @@ fn the_track_menu_ends_with_make_mine() {
             Some("Delete Track"),
             Some("Rename Track"),
             None,
+            Some("Select Previous Track"),
+            Some("Select Next Track"),
+            None,
             Some("Make Mine"),
         ]
     );
@@ -554,6 +560,13 @@ fn single_keys_are_off_in_text_fields() {
             .map(|c| KeyBindingContextPredicate::parse(&c).unwrap());
             let p = b.predicate();
             assert!(step.iter().any(|c| p.as_deref() == Some(c)), "{p:?}");
+            continue;
+        }
+        // Up and Down step the track only in the Arrange window.
+        let keys = b.keystrokes();
+        if keys.len() == 1 && matches!(keys[0].key(), "up" | "down") {
+            let arrange = KeyBindingContextPredicate::parse(menus::ARRANGE_KEYS).unwrap();
+            assert_eq!(b.predicate().as_deref(), Some(&arrange));
             continue;
         }
         checked += 1;
