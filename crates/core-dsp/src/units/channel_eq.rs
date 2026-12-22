@@ -204,6 +204,54 @@ static PRESETS: [Preset; 7] = [
     },
 ];
 
+/// A pass's sections at `freq` and slope index `slope` (6 to 24 dB/oct), and
+/// how many of them run.
+fn pass_sections(high: bool, freq: f64, slope: usize, sr: f64) -> ([Coeffs; 2], usize) {
+    let (k1, k2) = if high {
+        (FilterKind::HighPass1, FilterKind::HighPass)
+    } else {
+        (FilterKind::LowPass1, FilterKind::LowPass)
+    };
+    let second = |q: f64| Coeffs::design(k2, freq, q, 0.0, sr);
+    let first = || Coeffs::design(k1, freq, FRAC_1_SQRT_2, 0.0, sr);
+    let qs = butterworth_qs(slope + 1);
+    let q_at = |i: usize| qs.get(i).copied().unwrap_or(FRAC_1_SQRT_2);
+    match slope {
+        0 => ([first(), Coeffs::IDENTITY], 1),
+        2 => ([first(), second(q_at(0))], 2),
+        3 => ([second(q_at(0)), second(q_at(1))], 2),
+        _ => ([second(q_at(0)), Coeffs::IDENTITY], 1),
+    }
+}
+
+/// The kinds of the five bands.
+const BAND_KINDS: [FilterKind; 5] = [
+    FilterKind::LowShelf,
+    FilterKind::Peak,
+    FilterKind::Peak,
+    FilterKind::Peak,
+    FilterKind::HighShelf,
+];
+
+/// The bands, the passes' sections (identity when off) and Input plus
+/// Output in dB, at the settings `value` gives by parameter ID.
+pub(crate) fn response(value: &dyn Fn(u32) -> f64, sr: f64) -> ([Coeffs; 5], [Coeffs; 4], f64) {
+    let mut first = BANDS_FROM as u32 + 1;
+    let bands = BAND_KINDS.map(|kind| {
+        let id = first;
+        first += 3;
+        Coeffs::design(kind, value(id), value(id + 2), value(id + 1), sr)
+    });
+    let pass = |high: bool, on: u32| {
+        if value(on) < 0.5 {
+            return [Coeffs::IDENTITY; 2];
+        }
+        pass_sections(high, value(on + 1), value(on + 2).round() as usize, sr).0
+    };
+    let ([a, b], [c, d]) = (pass(true, 2), pass(false, 20));
+    (bands, [a, b, c, d], value(1) + value(23))
+}
+
 /// The unit's description.
 pub(crate) static DESCRIPTOR: UnitDescriptor = UnitDescriptor {
     id: "channel-eq",
@@ -362,22 +410,7 @@ impl Pass {
 
     /// Designs the path in use at the current frequency and slope.
     fn design(&mut self, sr: f64) {
-        let (k1, k2) = if self.high {
-            (FilterKind::HighPass1, FilterKind::HighPass)
-        } else {
-            (FilterKind::LowPass1, FilterKind::LowPass)
-        };
-        let f = self.freq.value();
-        let second = |q: f64| Coeffs::design(k2, f, q, 0.0, sr);
-        let first = || Coeffs::design(k1, f, FRAC_1_SQRT_2, 0.0, sr);
-        let qs = butterworth_qs(self.slope + 1);
-        let q_at = |i: usize| qs.get(i).copied().unwrap_or(FRAC_1_SQRT_2);
-        let (cs, n) = match self.slope {
-            0 => ([first(), Coeffs::IDENTITY], 1),
-            2 => ([first(), second(q_at(0))], 2),
-            3 => ([second(q_at(0)), second(q_at(1))], 2),
-            _ => ([second(q_at(0)), Coeffs::IDENTITY], 1),
-        };
+        let (cs, n) = pass_sections(self.high, self.freq.value(), self.slope, sr);
         for side in &mut self.cur.filt {
             for (b, c) in side.iter_mut().zip(cs) {
                 b.coeffs = c;

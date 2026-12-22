@@ -245,6 +245,32 @@ fn size_factor(percent: f64) -> f64 {
     SIZE_MIN + (SIZE_MAX - SIZE_MIN) * percent / 100.0
 }
 
+/// The seconds the tail takes to fall 60 dB at `freq` Hz: every pass of a
+/// line costs its feedback gain and the damping filter's loss there; the
+/// lines share their energy (Hadamard mixing), so the losses are averaged
+/// over the lines' lengths.
+pub(crate) fn decay_at(
+    model: f64,
+    decay: f64,
+    size: f64,
+    damping_hz: f64,
+    freq: f64,
+    sample_rate: f64,
+) -> f64 {
+    let rt60 = decay.max(0.05);
+    let a = (-TAU * damping_hz / sample_rate).exp();
+    // |(1 − a) / (1 − a·z⁻¹)| at `freq`, in dB (≤ 0).
+    let w = TAU * freq / sample_rate;
+    let loss = 10.0 * ((1.0 - a).powi(2) / (1.0 - 2.0 * a * w.cos() + a * a)).log10();
+    let (mut lost, mut secs) = (0.0, 0.0);
+    for ms in tuning(model.round().max(0.0) as usize).delays_ms {
+        let s = ms * size_factor(size) * 0.001;
+        lost += 60.0 * s / rt60 - loss;
+        secs += s;
+    }
+    60.0 * secs / lost.max(1e-9)
+}
+
 /// The tuning of model `m` (a bad index reads as Room).
 fn tuning(m: usize) -> &'static Tuning {
     TUNINGS.get(m).copied().unwrap_or(&ROOM_TUNING)

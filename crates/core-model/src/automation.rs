@@ -395,7 +395,7 @@ impl ParamScale {
 }
 
 /// A parameter's value as text (spec §10, exact): a choice's name; dB with
-/// one decimal; Hz below 1000, kHz with two decimals below 10 000 and one
+/// one decimal; Hz with two decimals below 10 and whole below 1000, kHz with two decimals below 10 000 and one
 /// above; ms with two, one or no decimals below 10, below 100 and above;
 /// seconds with two; percent and plain stepped values whole; a ratio as
 /// `x.x:1`; any other value with two decimals.
@@ -411,6 +411,7 @@ pub fn param_text(plain: f64, unit: ParamUnit, choices: &[String], stepped: bool
     }
     match unit {
         ParamUnit::Db => format!("{plain:.1} dB"),
+        ParamUnit::Hz if plain < 10.0 => format!("{plain:.2} Hz"),
         ParamUnit::Hz if plain < 1000.0 => format!("{plain:.0} Hz"),
         ParamUnit::Hz if plain < 10_000.0 => format!("{:.2} kHz", plain / 1000.0),
         ParamUnit::Hz => format!("{:.1} kHz", plain / 1000.0),

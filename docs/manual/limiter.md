@@ -11,6 +11,10 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset]
 The Limiter keeps a signal under a ceiling, most often on the master so a mix never clips. **Input Gain** pushes the level up into it to make a mix louder.
 It looks 5 ms ahead, so it turns the level down smoothly before a peak arrives instead of clipping it.
 
+## The panel
+
+The curve shows the level that comes out for each level that goes in. Drag its handle up or down to set **Ceiling**, the dashed line. The **GR** meter shows the gain reduction. See [The effect window](built-in-effects.md#the-effect-window).
+
 ## Parameters
 
 - **Input Gain** (ID 1): 0 to +24 dB, default 0 dB. Gain before limiting.

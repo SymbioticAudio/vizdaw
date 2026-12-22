@@ -6699,6 +6699,7 @@ name = "vizdaw-app"
 version = "27.2.0"
 dependencies = [
  "core-control",
+ "core-dsp",
  "core-ffi",
  "core-fsafe",
  "core-model",

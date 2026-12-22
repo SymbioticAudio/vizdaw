@@ -358,6 +358,14 @@ const NEW_CHANNEL_EQ_PARAMS: &[ParamSpec] = &[ParamSpec {
     help: "Put an EQ on new channels (on) or not (off).",
 }];
 
+/// `plugins.show_panels`'s parameter.
+const SHOW_PANELS_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "on",
+    kind: ParamKind::Flag,
+    required: false,
+    help: "Show the built-in plug-ins' panels (on) or their parameter lists (off); without it, the other one.",
+}];
+
 /// `plugins.install_multiq`'s parameter (plan 6g Task 4).
 #[cfg(feature = "multiq-install")]
 const INSTALL_MULTIQ_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -5572,6 +5580,16 @@ pub const COMMANDS: &[CommandSpec] = &[
             "plugins.new_channel_eq",
             "Settings",
             "Put an EQ on New Channels",
+            None,
+            false,
+        ))
+    },
+    CommandSpec {
+        params: SHOW_PANELS_PARAMS,
+        ..key_only(cmd(
+            "plugins.show_panels",
+            "Settings",
+            "Show Plug-in Panels",
             None,
             false,
         ))

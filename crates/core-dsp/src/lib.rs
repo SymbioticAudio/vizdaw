@@ -20,6 +20,7 @@
     )
 )]
 
+pub mod curves;
 pub mod dsp;
 mod params;
 #[cfg(feature = "testing")]

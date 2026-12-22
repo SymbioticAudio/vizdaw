@@ -752,7 +752,8 @@ The reference Rust DAW's waveshaper, plus a **new 2×/4× oversampler**.
   - The rows are synthetic, from `Catalog::browser` (path `builtin:<id>`). They are never scanned, disabled or
     format-switched.
   - The Plugin Manager does not list them.
-- **Custom panels later** (27.3, in the symbiotic-design look):
+- **Custom panels** (planned for 27.3, moved to 27.2 by the owner on 2026-12-21, for all nine units: see
+  `2026-12-21-plugin-panels-design.md`):
   - a shared gain-reduction meter and transfer curve for the Compressor, Limiter and Gate;
   - an EQ curve for the Channel EQ, from the ported analytic biquad response;
   - light panels for the Reverb (decay graph) and Delay (division grid).

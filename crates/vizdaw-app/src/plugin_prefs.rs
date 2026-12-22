@@ -20,6 +20,7 @@ use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 
 use crate::alerts::error_message;
 use crate::commands::Ran;
+use crate::plugin_panel::PANELS_KEY;
 use crate::plugins::FORMATS;
 use crate::prefs::Prefs;
 use crate::session::CoreCalls;
@@ -50,6 +51,7 @@ pub const PLUGIN_COMMANDS: &[&str] = &[
     "plugins.new_channel_eq",
     "plugins.install_multiq",
     "plugins.default_eq",
+    "plugins.show_panels",
 ];
 
 /// What [`PluginPrefs::read`] found: the installed effects and the
@@ -75,6 +77,8 @@ pub enum InstallOutcome {
 #[derive(Debug, Clone)]
 pub struct PluginPrefs {
     new_channel_eq: bool,
+    /// Built-ins show their panel.
+    show_panels: bool,
     default_eq: Option<DefaultEqRow>,
     eq_choices: Vec<CatalogRowFfi>,
     note: Option<String>,
@@ -201,6 +205,7 @@ impl Default for PluginPrefs {
     fn default() -> Self {
         PluginPrefs {
             new_channel_eq: true,
+            show_panels: true,
             default_eq: None,
             eq_choices: Vec::new(),
             note: None,
@@ -224,6 +229,10 @@ impl PluginPrefs {
             .raw(NEW_CHANNEL_EQ_KEY)
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let show_panels = prefs
+            .raw(PANELS_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let default_eq = match prefs.raw(EQ_KEY) {
             None => None,
             Some(v) => {
@@ -240,6 +249,7 @@ impl PluginPrefs {
         core.set_default_eq(default_eq.clone());
         PluginPrefs {
             new_channel_eq,
+            show_panels,
             default_eq,
             eq_choices: Vec::new(),
             note: None,
@@ -251,6 +261,18 @@ impl PluginPrefs {
             closed_folders: read_formats(prefs, CLOSED_FOLDERS_KEY),
             formats_off,
         }
+    }
+
+    /// Built-in plug-ins show their panel (else the parameter list).
+    pub fn show_panels(&self) -> bool {
+        self.show_panels
+    }
+
+    /// Shows the built-ins' panels, or their lists, and saves it (a failed
+    /// write is the error; the choice holds for this run).
+    pub fn set_show_panels(&mut self, on: bool, prefs: &mut Prefs) -> Result<(), String> {
+        self.show_panels = on;
+        prefs.set_raw(PANELS_KEY, Value::Bool(on))
     }
 
     /// The formats switched off (Settings › Plug-ins).
@@ -551,6 +573,14 @@ pub fn run_plugins_with(
     };
     let write = |r: Result<(), String>| r.map_err(|m| ControlError::new(ErrorCode::Failed, m));
     match id {
+        "plugins.show_panels" => {
+            let on = flag("on").unwrap_or(!model.show_panels());
+            write(model.set_show_panels(on, prefs))?;
+            Ok(ran(format!(
+                "built-in plug-ins show {}",
+                if on { "panels" } else { "lists" }
+            )))
+        }
         "plugins.new_channel_eq" => {
             let on = flag("on").ok_or_else(|| ControlError::params(id, "`on` is required"))?;
             write(model.set_new_channel_eq(on, prefs, core))?;

@@ -214,6 +214,12 @@ struct Law {
     hold: u32,
 }
 
+/// A closed gate's settled gain in dB, `under` dB (≤ 0) from its
+/// threshold: the expander curve, floored at `range`.
+pub(crate) fn closed_db(under: f64, ratio_m1: f64, range: f64) -> f64 {
+    (under * ratio_m1).clamp(-range.max(0.0), 0.0)
+}
+
 impl Law {
     /// The target gain of a closed gate at `level` (linear): the expander
     /// curve, floored at the range. Exactly 1 at Ratio 1 or Range 0.
