@@ -154,6 +154,7 @@ pub const TRANSLATED: &[&str] = &[
     "marker.move",
     "drum.add_row",
     "drum.rename_row",
+    "drum.set_row_note",
     "drum.split_row",
     "drum.remove_row",
     "track.choose_take",
@@ -227,6 +228,7 @@ const FADE_TO_CURSOR: &str = "fades the selection to the playhead: use region.se
 const SET_LOCATOR: &str = "sets a locator at the playhead: use locator.set";
 const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
 const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
+const TRACK_STEP: &str = "changes which track is selected; Co-Producer names tracks";
 const MAKE_MINE: &str = "only the composer takes a track over";
 const NOT_FOR_CO_PRODUCER: &str =
     "a non-goal of the gap slice (spec §3): Co-Producer never runs it";
@@ -291,6 +293,8 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "app-wide: suspends automation in every open song",
     ),
     ("track.make_mine", MAKE_MINE),
+    ("track.select_previous", TRACK_STEP),
+    ("track.select_next", TRACK_STEP),
     ("mixer.make_mine", MAKE_MINE),
     ("transport.record", NOT_FOR_CO_PRODUCER),
     ("record.keep_pass", NOT_FOR_CO_PRODUCER),
@@ -582,6 +586,11 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         id: "drum.rename_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "drum.set_row_note",
         params: DRUM_ROW,
         message: DRUM_ROW_MESSAGE,
     },

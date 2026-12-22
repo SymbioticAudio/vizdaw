@@ -167,6 +167,7 @@ pub const TABLE: &[Entry] = &[
     chore("marker.move"),
     entry_of("drum.add_row", content::add_row),
     entry_of("drum.rename_row", content::rename_row),
+    entry_of("drum.set_row_note", content::set_row_note),
     entry_of("drum.split_row", content::split_or_remove_row),
     entry_of("drum.remove_row", content::split_or_remove_row),
     entry_of("track.choose_take", content::take),

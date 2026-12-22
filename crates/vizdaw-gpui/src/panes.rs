@@ -359,6 +359,10 @@ pub struct HostState {
     pub nothing_focused: bool,
     /// What the left pane's Channel Strip view shows.
     pub left_strip: LeftStrip,
+    /// The mixer is older than the document: what `left_strip` says of a
+    /// new track is not known yet, so the strip's placement, whose poll
+    /// reads the mixer again, stays (or comes) until it has caught up.
+    pub mixer_behind: bool,
     /// The Markers view's rows, read only while the right pane shows it:
     /// they follow the snapshot's markers and the layout's locators.
     pub markers: Vec<MarkerListRow>,
@@ -453,6 +457,7 @@ impl HostState {
             current: PaneSide::ALL.map(|s| Choice::current(s, l)),
             nothing_focused: d.focus_lanes().is_empty(),
             left_strip,
+            mixer_behind: d.mixer().is_some_and(|m| m.needs_refresh(d)),
             markers: if right.shown && right.view == PaneView::Markers {
                 MarkerList::of(d)
             } else {
@@ -476,6 +481,7 @@ impl HostState {
             ],
             nothing_focused: true,
             left_strip: LeftStrip::Nothing,
+            mixer_behind: false,
             markers: vec![],
             inspector: vec![],
             inspector_region: None,
@@ -484,6 +490,12 @@ impl HostState {
 
     pub fn choice(&self, side: PaneSide) -> Choice {
         self.current[side as usize]
+    }
+
+    /// The left strip's placement shows: for a strip, or to catch the
+    /// mixer up on the focused track.
+    pub fn strip_placed(&self) -> bool {
+        self.left_strip.placed() || (self.mixer_behind && !self.nothing_focused)
     }
 
     /// The bottom pane's view is its editor (shown or not).

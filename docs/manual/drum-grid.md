@@ -1,7 +1,7 @@
 ---
 title: The Drum Grid
 topic: drum-grid
-commands: [editors.drum_grid, editors.drum_grid_window, drum.add_row, drum.rename_row, drum.show_velocity, drum.split_row, drum.remove_row, drum.timeline]
+commands: [editors.drum_grid, editors.drum_grid_window, drum.add_row, drum.rename_row, drum.set_row_note, drum.show_velocity, drum.split_row, drum.remove_row, drum.timeline]
 ---
 
 # The Drum Grid
@@ -16,10 +16,11 @@ Each row plays one note, such as a kick or a snare, and can play on its own dest
 The row headers at the left show each row's name, the destination its notes play on (dimmed when it is the track's own), and its note number.
 - [[cmd:drum.add_row]] adds a row with the next free drum note. The bar's **Add Row** button does the same.
 - [[cmd:drum.rename_row]] renames a row. You can also double-click its name.
+- [[cmd:drum.set_row_note]] changes the MIDI note a row plays: click the note at the right of the row header and choose from the list. The row's hits move with it. A note another row already plays cannot be chosen. A row still named after its old note takes the new note's name.
 - [[cmd:drum.remove_row]] removes the selected row and its hits.
 - [[cmd:drum.split_row]] moves the selected row's hits to a new track of their own, for example to process the snare separately.
 
-Right-click a row header for Rename…, Show Velocity, Split Row to Own Track and Remove Row. Drag a row to reorder it, to move it to another drum track, or out of the grid to split it to its own track.
+Right-click a row header for Rename…, Change Note…, Show Velocity, Split Row to Own Track and Remove Row. Drag a row to reorder it, to move it to another drum track, or out of the grid to split it to its own track.
 
 ## Paint and erase hits
 

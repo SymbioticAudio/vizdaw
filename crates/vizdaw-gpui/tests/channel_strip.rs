@@ -11,6 +11,7 @@ mod mixer_support;
 
 use gpui::{Entity, TestAppContext, point, px};
 use mixer_support::{Setup, setup};
+use vizdaw_app::commands;
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_app::testing::{FakeSession, dest_row, ext_dest, lane_row, mixer_fake, strip_row};
 use vizdaw_ffi::automation::GesturePhaseRow as G;
@@ -138,6 +139,47 @@ fn a_selected_track_shows_the_strip_it_plays_through(cx: &mut TestAppContext) {
     select(&mut s, 44);
     assert!(s.fader_labels().is_empty());
     assert_eq!(s.value("text", "Name").as_deref(), Some("Empty"));
+}
+
+/// A new track is selected before the mixer was read again (the read came
+/// back busy, or simply later): the pane shows its strip once the mixer
+/// has it, whatever was shown before.
+#[gpui::test]
+fn a_new_track_picked_before_the_mixer_is_read_gets_its_strip(cx: &mut TestAppContext) {
+    for from in [40, 44] {
+        let mut s = arrange(cx);
+        // The mixer is read, then the pane shows `from`.
+        select(&mut s, 40);
+        select(&mut s, from);
+        s.fake.edit_mixer(|m| {
+            m.strips.insert(
+                2,
+                strip_row(8, "Audio 2", StripKindRow::AudioPath { path: 10 }),
+            )
+        });
+        let mut lanes = s.model(|d| d.lanes().to_vec());
+        let mut new = lane_row(46, "New", false);
+        new.kind = TrackKindRow::Audio;
+        new.audio_out = Some(10);
+        lanes.push(new);
+        s.fake.set_lanes(3, lanes);
+        let mut next = s.fake.snap();
+        next.version += 1;
+        s.fake.bump(next);
+        let doc = s.doc();
+        s.app.update(&mut s.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                commands::run("track.new_midi", &[], d).unwrap();
+                d.select_track(46, false);
+            });
+            cx.notify();
+        });
+        s.cx.run_until_parked();
+        s.cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        s.cx.run_until_parked();
+        assert_eq!(s.fader_labels(), ["Fader of Audio 2"], "from {from:?}");
+    }
 }
 
 #[gpui::test]
@@ -767,4 +809,70 @@ fn the_channel_strip_pane_reports_nothing(cx: &mut TestAppContext) {
         before,
         "the pane's strip says nothing"
     );
+}
+
+/// Up and Down in the Arrange window select the track above and below, and
+/// the strip follows; at either end the track stays. With an editor's or
+/// a text field's keyboard they are not the tracks'.
+#[gpui::test]
+fn up_and_down_step_the_selected_track(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    let doc = s.doc();
+    let picked = |s: &mut Setup| {
+        s.model(|d| {
+            d.selection()
+                .lanes
+                .iter()
+                .map(|l| l.lane)
+                .collect::<Vec<_>>()
+        })
+    };
+    s.cx.simulate_keystrokes("down");
+    assert_eq!(picked(&mut s), [40], "none selected: the first");
+    assert_eq!(s.fader_labels(), ["Fader of Synth"]);
+    s.cx.simulate_keystrokes("up");
+    assert_eq!(picked(&mut s), [40], "the top");
+    s.cx.simulate_keystrokes("down");
+    assert_eq!(picked(&mut s), [41]);
+    assert_eq!(s.fader_labels(), ["Fader of Audio 1"]);
+    s.cx.simulate_keystrokes("down down down down down down down");
+    assert_eq!(picked(&mut s), [44], "the bottom");
+    s.cx.simulate_keystrokes("up");
+    assert_eq!(picked(&mut s), [43]);
+    // Several selected: from the end the key points at.
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| {
+            d.select_track(41, false);
+            d.select_track(45, true);
+        });
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    s.cx.simulate_keystrokes("down");
+    assert_eq!(picked(&mut s), [42]);
+    // The Piano Roll has the keyboard: its arrows are its own.
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("editors.piano_roll"));
+    s.cx.run_until_parked();
+    let before = picked(&mut s);
+    s.cx.simulate_keystrokes("up");
+    assert_eq!(picked(&mut s), before);
+}
+
+/// A track out of view is scrolled to, down and up.
+#[gpui::test]
+fn stepping_to_a_track_out_of_view_scrolls_to_it(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    s.cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(320.)));
+    s.cx.run_until_parked();
+    let offset = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.arrangement().vertical_offset())
+            .unwrap()
+    };
+    s.cx.simulate_keystrokes("down");
+    assert_eq!(offset(&mut s), 0.);
+    s.cx.simulate_keystrokes("down down down down down down");
+    assert!(offset(&mut s) > 0., "the last track is scrolled to");
+    s.cx.simulate_keystrokes("up up up up up up");
+    assert_eq!(offset(&mut s), 0., "and the first");
 }

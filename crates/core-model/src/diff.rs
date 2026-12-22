@@ -1026,6 +1026,18 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
     for r in &new_rows {
         match old_rows.iter().find(|o| o.id == r.id) {
             None => parts.push(format!("{} added", drum_row(&r.name))),
+            Some(o) if o.note != r.note => {
+                let mut p = format!(
+                    "{} plays {}, not {}",
+                    drum_row(&o.name),
+                    crate::command::event::note_name(r.note),
+                    crate::command::event::note_name(o.note)
+                );
+                if o.name != r.name {
+                    p = format!("{p}, and is {}", renamed(&r.name));
+                }
+                parts.push(p);
+            }
             Some(o) if o.name != r.name => {
                 parts.push(format!("{} {}", drum_row(&o.name), renamed(&r.name)))
             }

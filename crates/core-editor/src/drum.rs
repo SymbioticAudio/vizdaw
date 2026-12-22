@@ -657,6 +657,13 @@ pub fn row_name(note: u8) -> String {
     }
 }
 
+/// The name row `name` gets when its note goes from `old` to `new`: a
+/// name that only said the old note says the new one; `None` keeps a name
+/// the user gave.
+pub fn followed_name(name: &str, old: u8, new: u8) -> Option<String> {
+    (name == row_name(old) || name == note_name(old)).then(|| row_name(new))
+}
+
 /// The order Add Row tries notes in: the usual kit first, then the rest
 /// of General MIDI percussion, then every other note.
 const PREFERRED: [u8; 12] = [36, 38, 42, 46, 39, 49, 51, 45, 47, 50, 37, 44];

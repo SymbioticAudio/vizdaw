@@ -818,6 +818,37 @@ impl DocumentModel {
         });
     }
 
+    /// Selects the track below (`down`) or above the selected ones: the
+    /// first or the last track with none selected, and the same track at
+    /// either end.
+    pub fn step_track(&mut self, down: bool) {
+        let Some(last) = self.lanes().len().checked_sub(1) else {
+            return;
+        };
+        let picked: Vec<usize> = self
+            .lanes()
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                self.selection
+                    .lanes
+                    .iter()
+                    .any(|r| r.lane == l.id && Some(r.seq) == self.selected_seq)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let to = match (picked.first(), picked.last(), down) {
+            (_, Some(l), true) => (l + 1).min(last),
+            (Some(f), _, false) => f.saturating_sub(1),
+            (_, None, true) => 0,
+            (None, _, false) => last,
+        };
+        if picked != [to] {
+            let lane = self.lanes()[to].id;
+            self.select_track(lane, false);
+        }
+    }
+
     /// Sets the selection's time range (the Edit In and Out fields); the
     /// tracks and events stay. A failure is the status, as for
     /// [`DocumentModel::set_selection`].
