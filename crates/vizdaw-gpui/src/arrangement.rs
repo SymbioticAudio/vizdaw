@@ -229,7 +229,19 @@ pub mod colors {
     pub fn region_line() -> u32 {
         current().graph.line.rgb
     }
-    /// A selected region's or note's outline (`graph.handleSelected`).
+    /// A selected note's face, bar or point: the theme's strongest ink,
+    /// which stands out from the canvas and from every track's colour.
+    pub fn selected_ink() -> u32 {
+        current().text.primary.rgb
+    }
+    /// A selected note `size` points across: its face, and how wide the
+    /// ring in its track's colour is (thin on a small one, so the face
+    /// still shows).
+    pub fn selected_note(size: f32) -> (Hsla, f32) {
+        let ring = if size < 7. { 1. } else { 2. };
+        (rgb(selected_ink()).into(), ring)
+    }
+    /// A selected region's outline (`graph.handleSelected`).
     pub fn region_selected() -> u32 {
         current().graph.handle_selected.rgb
     }

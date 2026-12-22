@@ -5,7 +5,10 @@
 //! new whole-bar region named after the track.
 
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, Context, EventCmd, LaneCmd, SequenceCmd, apply, apply_in};
+use core_model::command::{
+    Command, Context, EVENTS_ON_AUDIO, EventCmd, LaneCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack,
+    SequenceCmd, apply, apply_in,
+};
 use core_model::document::{Document, DocumentRepr};
 use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
@@ -616,4 +619,110 @@ fn a_region_moved_with_its_notes_carries_them_hidden_or_not() {
     );
     assert_eq!(audible(&d), vec![(2 * BAR + Q, 60)]);
     assert_eq!(ev(&d, h).region, Some(r));
+}
+
+// Paste.
+
+fn pasted(key: u64, owner: Option<u64>, spec: EventSpec) -> PasteEvent {
+    PasteEvent { key, owner, spec }
+}
+
+fn paste(events: Vec<PasteEvent>) -> Command {
+    Command::Event(EventCmd::Paste {
+        seq: SeqId(0),
+        tracks: vec![PasteTrack {
+            lane: LaneId(0),
+            events,
+        }],
+    })
+}
+
+/// A pasted region keeps its own notes, a hidden one too, whatever region
+/// lies under them, and is the selection.
+#[test]
+fn a_pasted_region_owns_its_events_and_is_selected() {
+    let (d, _) = insert(&song(), vec![region(0, 8 * BAR)]);
+    let a = apply(
+        &d,
+        &paste(vec![
+            // The owner may come after what it owns.
+            pasted(5, Some(9), note(2 * BAR + Q, Q)),
+            pasted(6, Some(9), note(5 * BAR, Q)),
+            pasted(9, None, region(2 * BAR, BAR)),
+        ]),
+    )
+    .unwrap();
+    let sel = a.selection.unwrap();
+    assert_eq!(sel.events.len(), 1);
+    let home = *sel.events.iter().next().unwrap();
+    assert_eq!(
+        window(&ev(&a.doc, home)),
+        Some((Tick(2 * BAR), Tick(3 * BAR)))
+    );
+    let owned: Vec<Tick> = a
+        .report
+        .created
+        .iter()
+        .filter_map(|id| match id {
+            AnyId::Event(e) if *e != home => Some(ev(&a.doc, *e)),
+            _ => None,
+        })
+        .map(|e| {
+            assert_eq!(e.region, Some(home));
+            e.tick
+        })
+        .collect();
+    assert_eq!(owned, [Tick(2 * BAR + Q), Tick(5 * BAR)]);
+    assert!(core_model::rules::validate(&a.doc).is_empty());
+}
+
+/// Notes pasted without their region join the one under them, or get one;
+/// the notes are the selection, not the region made for them.
+#[test]
+fn pasted_notes_join_the_region_under_them_and_are_selected() {
+    let (d, ids) = insert(&song(), vec![region(0, BAR)]);
+    let a = apply(
+        &d,
+        &paste(vec![
+            pasted(1, Some(77), note(Q, Q)),
+            pasted(2, Some(77), note(6 * BAR, Q)),
+        ]),
+    )
+    .unwrap();
+    let sel: Vec<EventId> = a.selection.unwrap().events.iter().copied().collect();
+    assert_eq!(sel.len(), 2);
+    assert_eq!(ev(&a.doc, sel[0]).region, Some(ids[0]));
+    let made = ev(&a.doc, sel[1]).region.unwrap();
+    assert!(!sel.contains(&made) && made != ids[0]);
+    assert!(core_model::rules::validate(&a.doc).is_empty());
+}
+
+#[test]
+fn paste_refuses_what_a_track_cannot_hold() {
+    let d = song();
+    let why =
+        |r: core_model::error::Result<core_model::command::Applied>| r.unwrap_err().to_string();
+    assert!(why(apply(&d, &paste(vec![]))).contains(NOTHING_TO_PASTE));
+    let two = paste(vec![
+        pasted(1, None, note(0, Q)),
+        pasted(1, None, note(Q, Q)),
+    ]);
+    assert!(apply(&d, &two).is_err(), "two events with one key");
+    let audio = apply(
+        &d,
+        &Command::Lane(LaneCmd::SetInput {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            input: Some(core_model::lane::LaneInput::Audio {
+                channels: core_model::lane::InputChannels::Mono(0),
+                return_of: None,
+            }),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let notes = paste(vec![pasted(1, None, note(0, Q))]);
+    assert!(why(apply(&audio, &notes)).contains(EVENTS_ON_AUDIO));
+    let regions = paste(vec![pasted(1, None, region(0, BAR))]);
+    assert!(apply(&audio, &regions).is_err());
 }

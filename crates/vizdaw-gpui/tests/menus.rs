@@ -101,6 +101,7 @@ fn the_menu_model_follows_the_swift_order() {
             Some("Cut"),
             Some("Copy"),
             Some("Paste"),
+            Some("Duplicate"),
             Some("Select All"),
             None,
             Some("Split at Playhead"),
@@ -557,9 +558,17 @@ fn single_keys_are_off_in_text_fields() {
     assert!(checked >= 2);
     // Every document command's chords are bound.
     for id in commands::DOCUMENT_COMMANDS {
+        // Cut, Copy, Paste and Select All are bound with the text fields'
+        // own actions, so a field takes them first.
+        let window = KeyBindingContextPredicate::parse(menus::WINDOW_CONTEXT).unwrap();
+        let action = menus::action_for(id);
         let n = all
             .iter()
-            .filter(|b| b.action().partial_eq(&menus::RunCommand::new(*id)))
+            .filter(|b| b.action().partial_eq(action.as_ref()))
+            .filter(|b| {
+                matches!(action.name(), n if n.contains("RunCommand"))
+                    || b.predicate().as_deref() == Some(&window)
+            })
             .count();
         assert_eq!(n, Keymap::default().chords(id).len(), "{id}");
     }

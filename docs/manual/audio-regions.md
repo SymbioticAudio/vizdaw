@@ -1,7 +1,7 @@
 ---
 title: Audio Regions
 topic: audio-regions
-commands: [editors.audio_editor, region.normalize, region.fade_in_to_cursor, region.fade_out_from_cursor, region.remove_fades, region.crossfade, region.remove_crossfade, region.set_fade_shape, region.open_external, region.reload_external, region.set_gain, region.rename, region.move, region.trim, region.split, region.delete, region.set_fades]
+commands: [editors.audio_editor, region.normalize, region.fade_in_to_cursor, region.fade_out_from_cursor, region.remove_fades, region.crossfade, region.remove_crossfade, region.set_fade_shape, region.open_external, region.reload_external, region.set_gain, region.rename, region.move, region.trim, region.split, region.delete, region.set_fades, region.copy]
 ---
 
 # Audio Regions
@@ -58,6 +58,7 @@ These commands do what the handles and the Audio Editor do. They are for Co-Prod
 - [[cmd:region.set_gain]] sets a region's gain in dB.
 - [[cmd:region.rename]] renames a region. An empty name shows its media's name again.
 - [[cmd:region.move]] moves a region to a new start, and optionally to another audio track.
+- [[cmd:region.copy]] puts a copy of a region at a new start, and optionally on another audio track.
 - [[cmd:region.trim]] sets which part of its media the region plays.
 - [[cmd:region.split]] splits a region in two at a point inside it.
 - [[cmd:region.delete]] deletes a region.

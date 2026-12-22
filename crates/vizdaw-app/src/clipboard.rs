@@ -1,0 +1,513 @@
+//! Cut, Copy, Paste, Duplicate and Select All for the song's events: notes
+//! and other MIDI events, automation points, and MIDI and audio regions.
+//!
+//! They act on the selected events and never on a shaded time range. The
+//! pane that has the keys ([`EditPane`]) says which track Paste puts them
+//! on and what Select All selects. The clipboard is the app's: every open
+//! song shares it. Text fields keep the system's own.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use core_control::ControlError;
+use core_control::registry::ArgValue;
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, PasteTrackRow};
+use vizdaw_ffi::events::{EventKindRow, EventRow};
+use vizdaw_ffi::selection::SelectionRow;
+
+use crate::commands::{Ran, check_names, failed, ran, unavailable};
+use crate::document::DocumentModel;
+use crate::editor::{DetailEditorKind, DetailSlot, GESTURE_OPEN};
+use crate::position::Bbu;
+use crate::strip_chart::ChartSlot;
+
+pub const CUT: &str = "edit.cut";
+pub const COPY: &str = "edit.copy";
+pub const PASTE: &str = "edit.paste";
+pub const DUPLICATE: &str = "edit.duplicate";
+pub const SELECT_ALL: &str = "edit.select_all";
+/// The commands [`run`] handles, in menu order.
+pub const CLIPBOARD_COMMANDS: &[&str] = &[CUT, COPY, PASTE, DUPLICATE, SELECT_ALL];
+
+/// The status with nothing selected.
+pub const NOTHING_SELECTED: &str = "Select notes, points or regions first.";
+/// The status of a Paste with an empty clipboard.
+pub const EMPTY: &str = "There is nothing to paste: copy something first.";
+/// The status of a Paste with no track to put it on.
+pub const NO_TRACK: &str = "Select a track to paste onto.";
+/// The status of a Paste of several tracks too near the last one.
+pub const TOO_FEW_TRACKS: &str = "There are not enough tracks below the selected one.";
+/// The status of a Paste of what belongs to the song it came from.
+pub const OTHER_SONG: &str =
+    "Audio regions, sequence blocks and automation can be pasted only into their own song.";
+/// The status of a Select All that found nothing.
+pub const NOTHING_HERE: &str = "There is nothing to select here.";
+
+/// The pane that has the keys: what Paste and Select All act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditPane {
+    /// The arrange window (and the track headers).
+    #[default]
+    Arrange,
+    /// The editor of the bottom pane or of an editor window.
+    Detail(DetailSlot),
+    /// The Controllers pane's Strip Chart.
+    Controllers,
+    /// The Audio Editor.
+    Audio,
+}
+
+/// What Copy took from one track.
+#[derive(Debug, Clone, PartialEq)]
+struct ClipTrack {
+    lane: LaneRef,
+    /// How many tracks below the first copied one it was.
+    below: usize,
+    /// Its events, with their IDs and owners.
+    rows: Vec<EventRow>,
+}
+
+/// Copied events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    /// The song they came from.
+    home: u64,
+    tracks: Vec<ClipTrack>,
+    /// The first event's tick.
+    start: i64,
+    /// How far Duplicate moves them.
+    span: i64,
+}
+
+impl Clip {
+    /// Whether it holds what only its own song knows: media, sequences or
+    /// automation targets.
+    fn needs_home(&self) -> bool {
+        self.rows().any(|r| {
+            matches!(
+                r.kind,
+                EventKindRow::AudioRegion | EventKindRow::Reference | EventKindRow::Automation
+            )
+        })
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &EventRow> {
+        self.tracks.iter().flat_map(|t| &t.rows)
+    }
+}
+
+/// The app's clipboard: each document holds the same one.
+#[derive(Debug, Clone, Default)]
+pub struct Clipboard(Arc<Mutex<Option<Arc<Clip>>>>);
+
+impl Clipboard {
+    fn get(&self) -> Option<Arc<Clip>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, clip: Clip) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(clip));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.get().is_none()
+    }
+}
+
+/// A song's own number, never used again (an ID in a clip from a closed
+/// song must not name something in another).
+pub(crate) fn new_home() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl DocumentModel {
+    /// The pane that has the keys.
+    pub fn edit_pane(&self) -> EditPane {
+        self.edit_pane
+    }
+
+    /// `pane` took the keys.
+    pub fn set_edit_pane(&mut self, pane: EditPane) {
+        self.edit_pane = pane;
+    }
+
+    /// Whether Paste has something to paste.
+    pub fn can_paste(&self) -> bool {
+        !self.clipboard.is_empty()
+    }
+
+    /// The selected events as a clip: a selected region brings the events
+    /// it owns. `None` with none selected.
+    fn selected_clip(&self) -> Option<Clip> {
+        let selection = self.selection();
+        if selection.events.is_empty() {
+            return None;
+        }
+        let chosen: HashSet<u64> = selection.events.iter().copied().collect();
+        // The events are on one sequence: a selected track's, or the shown
+        // one.
+        let mut seqs: Vec<u64> = selection.lanes.iter().map(|l| l.seq).collect();
+        seqs.extend(self.selected_seq());
+        seqs.dedup();
+        for seq in seqs {
+            let mut tracks: Vec<ClipTrack> = Vec::new();
+            let mut first = None;
+            for (index, lane) in self.lane_rows(seq).iter().enumerate() {
+                let rows: Vec<EventRow> = self
+                    .lane_events(seq, lane.id)
+                    .iter()
+                    .filter(|r| {
+                        chosen.contains(&r.id) || r.region.is_some_and(|o| chosen.contains(&o))
+                    })
+                    .cloned()
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let first = *first.get_or_insert(index);
+                tracks.push(ClipTrack {
+                    lane: LaneRef { seq, lane: lane.id },
+                    below: index - first,
+                    rows,
+                });
+            }
+            if !tracks.is_empty() {
+                return Some(self.clip_of(tracks));
+            }
+        }
+        None
+    }
+
+    fn clip_of(&self, tracks: Vec<ClipTrack>) -> Clip {
+        // What a pasted region owns moves with it: only what stands by
+        // itself says where the clip starts and ends.
+        let mut start = i64::MAX;
+        let mut end = i64::MIN;
+        let mut whole = false;
+        for t in &tracks {
+            let keys: HashSet<u64> = t.rows.iter().map(|r| r.id).collect();
+            for r in &t.rows {
+                if r.region.is_some_and(|o| keys.contains(&o)) {
+                    continue;
+                }
+                whole |= matches!(
+                    r.kind,
+                    EventKindRow::MidiRegion | EventKindRow::AudioRegion | EventKindRow::Reference
+                );
+                start = start.min(r.tick);
+                end = end.max(self.end_of(t.lane, r));
+            }
+        }
+        let length = (end - start).max(1);
+        // Notes rarely fill their last beat: whole beats keep the copy in
+        // time.
+        let beat = core_model::time::PPQ;
+        let span = if whole {
+            length
+        } else {
+            (length + beat - 1) / beat * beat
+        };
+        Clip {
+            home: self.clip_home,
+            tracks,
+            start,
+            span,
+        }
+    }
+
+    /// Where `row` ends, in ticks.
+    fn end_of(&self, lane: LaneRef, row: &EventRow) -> i64 {
+        let block = matches!(
+            row.kind,
+            EventKindRow::AudioRegion | EventKindRow::Reference
+        );
+        if block
+            && self.selected_seq() == Some(lane.seq)
+            && let Some(b) = self
+                .blocks(lane.lane)
+                .iter()
+                .find(|b| b.events.contains(&row.id))
+        {
+            return b.end;
+        }
+        row.tick + row.duration.max(0)
+    }
+
+    /// Edit > Copy: the selected events. Whether there were any.
+    pub fn copy_selection(&mut self) -> bool {
+        match self.selected_clip() {
+            Some(clip) => {
+                self.clipboard.set(clip);
+                true
+            }
+            None => self.no_clip(NOTHING_SELECTED),
+        }
+    }
+
+    /// Edit > Cut: Copy, then the events go, as one undo step.
+    pub fn cut_selection(&mut self) -> bool {
+        let Some(clip) = self.selected_clip() else {
+            return self.no_clip(NOTHING_SELECTED);
+        };
+        let events = clip.rows().map(|r| r.id).collect();
+        let cut = EditCommand::Event {
+            edit: EventEdit::Delete { events },
+        };
+        // The clipboard changes only when the events went.
+        if !self.change(|s| s.edit_all("Cut", vec![cut])) {
+            return false;
+        }
+        self.clipboard.set(clip);
+        true
+    }
+
+    /// Edit > Duplicate: a copy of the selected events right after them,
+    /// on their own tracks. The clipboard stays as it is.
+    pub fn duplicate_selection(&mut self) -> bool {
+        let Some(clip) = self.selected_clip() else {
+            return self.no_clip(NOTHING_SELECTED);
+        };
+        let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
+        self.put(&clip, &lanes, clip.span, "Duplicate")
+    }
+
+    /// Edit > Paste: the clip's first event lands on the playhead, on the
+    /// track the pane with the keys edits (in the arrange window the
+    /// selected one); more tracks go below it, as far apart as they were,
+    /// or, in an editor, back on their own tracks.
+    /// What was pasted is selected.
+    pub fn paste_clip(&mut self) -> bool {
+        let Some(clip) = self.clipboard.get() else {
+            return self.no_clip(EMPTY);
+        };
+        if clip.home != self.clip_home && clip.needs_home() {
+            return self.no_clip(OTHER_SONG);
+        }
+        let Some(first) = self.paste_lane(&clip) else {
+            return self.no_clip(NO_TRACK);
+        };
+        let rows = self.lane_rows(first.seq);
+        let Some(base) = rows.iter().position(|l| l.id == first.lane) else {
+            return self.no_clip(NO_TRACK);
+        };
+        // An editor of several tracks puts each one's events back on it.
+        let own = self.edit_pane != EditPane::Arrange
+            && clip.tracks.len() > 1
+            && clip.home == self.clip_home
+            && clip
+                .tracks
+                .iter()
+                .all(|t| t.lane.seq == first.seq && rows.iter().any(|l| l.id == t.lane.lane));
+        let lanes: Option<Vec<LaneRef>> = clip
+            .tracks
+            .iter()
+            .map(|t| {
+                if own {
+                    return Some(t.lane);
+                }
+                rows.get(base + t.below).map(|l| LaneRef {
+                    seq: first.seq,
+                    lane: l.id,
+                })
+            })
+            .collect();
+        let Some(lanes) = lanes else {
+            return self.no_clip(TOO_FEW_TRACKS);
+        };
+        let _ = self.poll_transport();
+        let t = self.last_transport();
+        let at = if t.seq == Some(first.seq) { t.tick } else { 0 };
+        if !self.put(&clip, &lanes, at - clip.start, "Paste") {
+            return false;
+        }
+        // It may land outside what an editor shows: say where it went.
+        let meter = self
+            .sequence_info(first.seq)
+            .map(|i| i.meter.clone())
+            .unwrap_or_default();
+        self.say(format!("Pasted at {}.", Bbu::of(at, &meter).text()));
+        true
+    }
+
+    /// The track Paste starts on.
+    fn paste_lane(&self, clip: &Clip) -> Option<LaneRef> {
+        let edited = match self.edit_pane {
+            EditPane::Arrange => None,
+            EditPane::Audio => self.edited_region().map(|r| LaneRef {
+                seq: r.lane.0,
+                lane: r.lane.1,
+            }),
+            EditPane::Controllers => self.chart_lane(ChartSlot::Controllers),
+            EditPane::Detail(slot) => {
+                let detail = self.detail_in(slot)?;
+                let whole = || {
+                    let seq = detail.target.seq();
+                    match detail.target.lane() {
+                        Some(lane) => Some(LaneRef { seq, lane }),
+                        None => self
+                            .selection()
+                            .lanes
+                            .iter()
+                            .find(|l| l.seq == seq)
+                            .copied(),
+                    }
+                };
+                match detail.kind {
+                    DetailEditorKind::PianoRoll => self.roll_edit_lane_in(slot),
+                    DetailEditorKind::StripChart => self.chart_lane(slot.into()),
+                    DetailEditorKind::List => whole(),
+                    DetailEditorKind::DrumGrid => whole().or_else(|| {
+                        let lane = self.drum_lanes_in(slot).first()?.lane;
+                        Some(LaneRef {
+                            seq: detail.target.seq(),
+                            lane,
+                        })
+                    }),
+                }
+            }
+        };
+        let seq = self.selected_seq();
+        edited
+            .or_else(|| {
+                Some(LaneRef {
+                    seq: seq?,
+                    lane: self.selected_lane()?,
+                })
+            })
+            // With no track selected, back where it came from.
+            .or_else(|| {
+                clip.tracks
+                    .first()
+                    .map(|t| t.lane)
+                    .filter(|l| clip.home == self.clip_home && Some(l.seq) == seq)
+            })
+    }
+
+    fn chart_lane(&self, slot: ChartSlot) -> Option<LaneRef> {
+        self.strip_lane(slot)
+            .map(|(seq, lane)| LaneRef { seq, lane })
+    }
+
+    /// Puts `clip` on `lanes` (one per track of the clip), moved by
+    /// `delta`, as one step named `label`.
+    fn put(&mut self, clip: &Clip, lanes: &[LaneRef], delta: i64, label: &str) -> bool {
+        let Some(seq) = lanes.first().map(|l| l.seq) else {
+            return false;
+        };
+        let home = clip.home == self.clip_home;
+        let mut tracks: BTreeMap<u64, Vec<EventRow>> = BTreeMap::new();
+        for (t, lane) in clip.tracks.iter().zip(lanes) {
+            tracks
+                .entry(lane.lane)
+                .or_default()
+                .extend(t.rows.iter().map(|r| EventRow {
+                    tick: r.tick + delta,
+                    // Another song's destinations are not this one's.
+                    dest: r.dest.filter(|_| home),
+                    ..r.clone()
+                }));
+        }
+        let tracks = tracks
+            .into_iter()
+            .map(|(lane, events)| PasteTrackRow { lane, events })
+            .collect();
+        let paste = EditCommand::Event {
+            edit: EventEdit::Paste { seq, tracks },
+        };
+        self.change(|s| s.edit_all(label, vec![paste]))
+    }
+
+    /// Edit > Select All in the pane that has the keys. Whether there was
+    /// anything to select.
+    pub fn select_all_in_pane(&mut self) -> bool {
+        let found = match self.edit_pane {
+            EditPane::Arrange => self.arrangement_select_all(),
+            EditPane::Audio => self.audio_select_all(),
+            EditPane::Controllers => self.strip_select_all(ChartSlot::Controllers),
+            EditPane::Detail(slot) => match self.detail_in(slot).map(|d| d.kind) {
+                Some(DetailEditorKind::PianoRoll) => self.roll_select_all_in(slot),
+                Some(DetailEditorKind::StripChart) => self.strip_select_all(slot.into()),
+                Some(DetailEditorKind::DrumGrid) => self.drum_select_all_in(slot),
+                Some(DetailEditorKind::List) => {
+                    let ids: Vec<String> = self
+                        .list_rows_in(slot)
+                        .iter()
+                        .map(|r| r.id().to_owned())
+                        .collect();
+                    self.list_select_in(slot, &ids);
+                    !ids.is_empty()
+                }
+                None => self.arrangement_select_all(),
+            },
+        };
+        found || self.no_clip(NOTHING_HERE)
+    }
+
+    /// Every event the rows of `slot`'s chart show.
+    fn strip_select_all(&mut self, slot: ChartSlot) -> bool {
+        let Some(lane) = self.chart_lane(slot) else {
+            return false;
+        };
+        let mut events: Vec<u64> = Vec::new();
+        for row in self.strip_rows(slot) {
+            events.extend(self.strip_values(slot, row).iter().filter_map(|v| v.id));
+        }
+        events.sort_unstable();
+        events.dedup();
+        if events.is_empty() {
+            return false;
+        }
+        self.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![lane],
+            events,
+        });
+        true
+    }
+
+    fn no_clip(&mut self, why: &str) -> bool {
+        self.say(why.to_owned());
+        false
+    }
+}
+
+/// Whether `id` can run now.
+pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
+    if doc.selected_seq().is_none() || doc.gesture_open() {
+        return false;
+    }
+    match id {
+        PASTE => doc.can_paste(),
+        SELECT_ALL => true,
+        _ => !doc.selection().events.is_empty(),
+    }
+}
+
+/// Runs one of [`CLIPBOARD_COMMANDS`] for the menu, a key or the channel;
+/// a refusal is in plain words (the status line says them too).
+pub fn run(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(id, args)?;
+    if doc.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let done = match id {
+        CUT => doc.cut_selection(),
+        COPY => doc.copy_selection(),
+        PASTE => doc.paste_clip(),
+        DUPLICATE => doc.duplicate_selection(),
+        _ => doc.select_all_in_pane(),
+    };
+    if done {
+        return Ok(ran(doc));
+    }
+    Err(failed(doc.status().unwrap_or(NOTHING_SELECTED).to_owned()))
+}

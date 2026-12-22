@@ -1,7 +1,7 @@
 ---
 title: MIDI Regions and the Split Tool
 topic: midi-regions
-commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join]
+commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join, region.copy]
 ---
 
 # MIDI Regions and the Split Tool
@@ -58,6 +58,6 @@ Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI fil
 
 ## For Co-Producer and scripts
 
-The region commands [[cmd:region.rename]], [[cmd:region.move]], [[cmd:region.trim]], [[cmd:region.split]] and [[cmd:region.delete]] work on MIDI regions as well as audio ones.
+The region commands [[cmd:region.rename]], [[cmd:region.move]], [[cmd:region.copy]], [[cmd:region.trim]], [[cmd:region.split]] and [[cmd:region.delete]] work on MIDI regions as well as audio ones.
 [[cmd:region.join]] joins regions, [[cmd:region.mute]] mutes or unmutes one, [[cmd:region.loop]] sets its loop, and [[cmd:region.create]] makes an empty MIDI region. These four have no menu item of their own; bind a key to them in Settings › Keys.
 Co-Producer may change its own tracks' regions freely and asks before changing yours.

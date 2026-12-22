@@ -9,6 +9,7 @@ commands: [modify.select_by_rule, modify.transpose, modify.quantize, modify.chan
 ## What Modify does
 
 The Modify menu edits many events at once by rule: select the notes you want, then transpose, quantize, change or move them in one step.
+You can open it from the menu bar, from the **Modify ▾** button in the Piano Roll, List, Strip Chart and Drum Grid, or with a right-click in those editors. It is the same menu everywhere.
 Every Modify task opens the Select and Modify panel, a small window for the front song. Each Apply is one undo step.
 
 ## Open the panel

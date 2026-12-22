@@ -141,6 +141,7 @@ pub const TABLE: &[Entry] = &[
     entry_of("region.set_gain", regions::set_gain),
     entry_of("region.rename", regions::rename),
     entry_of("region.move", regions::move_region),
+    entry_of("region.copy", regions::copy_region),
     entry_of("region.trim", regions::trim),
     entry_of("region.split", regions::split),
     entry_of("region.delete", regions::delete),

@@ -22,7 +22,9 @@ use core_model::command::region::{
     JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE, LOOP_MIDI_ONLY,
     UNLOOP_BETWEEN_TO_JOIN, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
 };
-use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, RegionCmd};
+use core_model::command::{
+    AudioCmd, Command, CrossfadeLength, EventCmd, PasteEvent, PasteTrack, RegionCmd,
+};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
 use core_model::event::{Event, EventBody, Fade, FadeShape, LoopCount};
 use core_model::ids::{EventId, LaneId, SeqId};
@@ -195,21 +197,15 @@ pub(crate) fn rename(
     }])
 }
 
-/// `region.move`: the region starts at `tick`, on `lane` (a track of
-/// its kind in its sequence: audio for an audio region, MIDI or
-/// instrument for a MIDI region) when given. A MIDI region takes every
-/// note it holds with it, hidden ones too.
-pub(crate) fn move_region(
+/// Where `region.move` and `region.copy` put a region: its `tick`, and
+/// `lane` when it names another track than `loc`'s (of the region's kind).
+fn landing(
     doc: &Document,
     id: &str,
     args: &[(String, ArgValue)],
-    _host: &dyn PluginLookup,
-) -> Result<Vec<Command>, VizError> {
-    let r = region(id, doc, args)?;
-    let (event, loc) = match &r {
-        Target::Audio(a) => (a.event, a.loc),
-        Target::Midi { event, loc, .. } => (*event, *loc),
-    };
+    r: &Target,
+    loc: EventLoc,
+) -> Result<(i64, Option<(SeqId, LaneId)>), VizError> {
     let tick = need_int(id, args, "tick")?;
     if !(0..MAX_TICKS).contains(&tick) {
         return Err(model(format!(
@@ -225,7 +221,7 @@ pub(crate) fn move_region(
                 )));
             }
             let audio = crate::tracks::track_kind(doc, loc.seq, lane)? == TrackKindRow::Audio;
-            match (&r, audio) {
+            match (r, audio) {
                 (Target::Audio(_), false) => {
                     return Err(model(format!("{id}: `lane` must be an audio track")));
                 }
@@ -240,6 +236,25 @@ pub(crate) fn move_region(
         }
         _ => None,
     };
+    Ok((tick, to_lane))
+}
+
+/// `region.move`: the region starts at `tick`, on `lane` (a track of
+/// its kind in its sequence: audio for an audio region, MIDI or
+/// instrument for a MIDI region) when given. A MIDI region takes every
+/// note it holds with it, hidden ones too.
+pub(crate) fn move_region(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = region(id, doc, args)?;
+    let (event, loc) = match &r {
+        Target::Audio(a) => (a.event, a.loc),
+        Target::Midi { event, loc, .. } => (*event, *loc),
+    };
+    let (tick, to_lane) = landing(doc, id, args, &r, loc)?;
     let delta = Tick(tick) - event.tick;
     if delta == Tick(0) && to_lane.is_none() {
         return Ok(Vec::new());
@@ -265,6 +280,56 @@ pub(crate) fn move_region(
             })
         }
     }])
+}
+
+/// `region.copy`: a copy of the region starts at `tick`, on `lane` when
+/// given ([`move_region`]'s rules); a MIDI region's copy holds copies of
+/// every note it holds.
+pub(crate) fn copy_region(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = region(id, doc, args)?;
+    let (region, event, loc) = match &r {
+        Target::Audio(a) => (a.id, a.event, a.loc),
+        Target::Midi { id, event, loc, .. } => (*id, *event, *loc),
+    };
+    let (tick, to_lane) = landing(doc, id, args, &r, loc)?;
+    let delta = Tick(tick) - event.tick;
+    if matches!(r, Target::Midi { .. }) {
+        let (lo, hi) = carried_span(doc, region, loc);
+        if lo.0.saturating_add(delta.0) < 0 || hi.0.saturating_add(delta.0) >= MAX_TICKS {
+            return Err(model(format!(
+                "{id}: `tick` would put the copy's notes off the timeline"
+            )));
+        }
+    }
+    let events: Vec<PasteEvent> = doc
+        .lane(loc.seq, loc.lane)
+        .ok()
+        .and_then(|l| l.takes.iter().find(|t| t.id == loc.take))
+        .into_iter()
+        .flat_map(|t| t.events.values())
+        .filter(|e| e.id == region || e.region == Some(region))
+        .map(|e| {
+            let mut spec = e.spec();
+            spec.tick = spec.tick + delta;
+            PasteEvent {
+                key: e.id.0,
+                owner: e.region.map(|r| r.0),
+                spec,
+            }
+        })
+        .collect();
+    Ok(vec![Command::Event(EventCmd::Paste {
+        seq: loc.seq,
+        tracks: vec![PasteTrack {
+            lane: to_lane.map_or(loc.lane, |(_, lane)| lane),
+            events,
+        }],
+    })])
 }
 
 /// The earliest and latest tick of MIDI region `region` and the events it

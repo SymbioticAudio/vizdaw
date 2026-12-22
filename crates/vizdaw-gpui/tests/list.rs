@@ -830,8 +830,8 @@ fn the_windows_keys_do_nothing_while_a_file_panel_is_up(cx: &mut TestAppContext)
     );
 }
 
-/// Swift `S/ListEditorPane.swift:102`: the bar's Modify… opens Change
-/// Values, Apply hiding the kinds the list hides.
+/// The bar's Modify ▾ is the Modify menu; its Change Values opens the
+/// panel, Apply hiding the kinds the list hides.
 #[gpui::test]
 fn the_list_bars_modify_opens_change_values_with_the_lists_filter(cx: &mut TestAppContext) {
     let mut s = list_view(cx);
@@ -839,7 +839,8 @@ fn the_list_bars_modify_opens_change_values_with_the_lists_filter(cx: &mut TestA
     s.click("menuitem", "Note");
     let filter = s.model(|d| d.list_filter().view_filter());
     assert!(filter.is_some(), "the list hides notes");
-    s.click("button", "Modify\u{2026}");
+    s.click("button", "Modify Menu");
+    s.click("menuitem", "Change Values\u{2026}");
     let doc = s.doc();
     let open = s
         .app
@@ -1306,4 +1307,98 @@ fn a_per_note_row_edits_only_position_and_data(cx: &mut TestAppContext) {
         assert_eq!(role(c), "text", "{c} is read-only");
     }
     assert_eq!(cells.len(), 11, "{cells:?}");
+}
+
+/// The rows follow a selection made elsewhere, so Modify, Copy and Delete
+/// act on what the table shows.
+#[gpui::test]
+fn the_rows_follow_a_selection_made_elsewhere(cx: &mut TestAppContext) {
+    let mut s = list_view(cx);
+    s.click_row(FIRST);
+    assert_eq!(s.selected(), ["e1"]);
+    s.update_model(|d| {
+        d.set_selection(vizdaw_ffi::selection::SelectionRow {
+            time_range: None,
+            lanes: vec![vizdaw_ffi::edit::LaneRef { seq: 3, lane: 31 }],
+            events: vec![2],
+        })
+    });
+    assert_eq!(s.selected(), ["e2"]);
+}
+
+/// An editor that opens has the keys: Select All and Copy act in it at
+/// once, and Paste goes to its track.
+#[gpui::test]
+fn an_editor_that_opens_takes_the_keys(cx: &mut TestAppContext) {
+    use vizdaw_app::clipboard::EditPane;
+    use vizdaw_app::editor::DetailSlot;
+    let mut s = list_view(cx);
+    assert_eq!(
+        s.model(|d| d.edit_pane()),
+        EditPane::Detail(DetailSlot::Pane)
+    );
+    s.keys(&secondary("a"));
+    assert_eq!(s.selected().len(), s.model(|d| d.list_rows().len()));
+    s.keys(&secondary("c"));
+    assert!(s.model(|d| d.can_paste()));
+    s.keys(&secondary("v"));
+    let edits = s.fake.edit_alls();
+    let (label, cmds) = edits.last().expect("a paste");
+    assert_eq!(label, "Paste");
+    let [
+        EditCommand::Event {
+            edit: EventEdit::Paste { seq: 3, tracks },
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].lane, 31);
+}
+
+/// The same Modify menu is in every editor's bar.
+#[gpui::test]
+fn every_editor_has_the_same_modify_menu(cx: &mut TestAppContext) {
+    let mut s = list_view(cx);
+    let mut first: Option<Vec<String>> = None;
+    for kind in [
+        DetailEditorKind::List,
+        DetailEditorKind::PianoRoll,
+        DetailEditorKind::StripChart,
+        DetailEditorKind::DrumGrid,
+    ] {
+        s.update_model(|d| d.open_detail(EditorTarget::Lane { seq: 3, lane: 31 }, Some(kind)));
+        s.click("button", "Modify Menu");
+        let items: Vec<String> = s
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| e.label)
+            .collect();
+        assert!(
+            items.iter().any(|i| i.starts_with("Transpose")),
+            "{items:?}"
+        );
+        assert_eq!(*first.get_or_insert(items.clone()), items, "{kind:?}");
+        s.keys("escape");
+    }
+}
+
+/// With no drum track to show, the Drum Grid still has the keys: Select
+/// All says there is nothing, and other keys reach the window.
+#[gpui::test]
+fn an_empty_drum_grid_still_answers_keys(cx: &mut TestAppContext) {
+    let mut s = list_view(cx);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    s.keys(&secondary("a"));
+    assert_eq!(
+        s.model(|d| d.status().map(str::to_owned)).as_deref(),
+        Some(vizdaw_app::clipboard::NOTHING_HERE)
+    );
 }

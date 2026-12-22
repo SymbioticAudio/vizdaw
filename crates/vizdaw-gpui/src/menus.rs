@@ -576,6 +576,11 @@ pub fn key_text(id: &str, keymap: &Keymap, mac: bool) -> Option<String> {
         .map(|c| c.text())
 }
 
+/// Whether `id` is an Edit command a text field takes first.
+pub(crate) fn text_key(id: &str) -> bool {
+    matches!(id, EDIT_CUT | EDIT_COPY | EDIT_PASTE | EDIT_SELECT_ALL)
+}
+
 /// The commands whose chords the window binds ([`bindings`]): the
 /// document, editor, view, mixer, Modify, Sequence and Region commands,
 /// and the transport commands but the held keys and the slice 1 ones.
@@ -591,6 +596,10 @@ fn bound_ids() -> Vec<&'static str> {
     });
     DOCUMENT_COMMANDS
         .iter()
+        .filter(|id| {
+            // Bound with the text fields' own actions.
+            !text_key(id)
+        })
         .chain(ROUTED_EDITOR_COMMANDS)
         .chain(&DRUM_COMMANDS)
         .chain(VIEW_COMMANDS)
@@ -849,6 +858,7 @@ pub fn menu_model_in(
                     slice1(EDIT_CUT, "Cut", Some("x"), keymap),
                     slice1(EDIT_COPY, "Copy", Some("c"), keymap),
                     slice1(EDIT_PASTE, "Paste", Some("v"), keymap),
+                    cmd("edit.duplicate"),
                     slice1(EDIT_SELECT_ALL, "Select All", Some("a"), keymap),
                     ItemSpec::Separator,
                     cmd("edit.split_at_playhead"),
@@ -1006,7 +1016,7 @@ pub fn menu_model_in(
 /// The Modify menu (Swift `S/AppCommands.swift:228-254`): the five panel
 /// tasks, Modify Again (titled by what it repeats), the saved templates
 /// (off with none), Exact Mode with its check mark.
-fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+pub(crate) fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
     let cmd = |id| command(id, front, keymap);
     let templates: Vec<ItemSpec> = front
         .map(|d| d.modify_templates())
@@ -1248,11 +1258,14 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     keys.extend(crate::arrangement::bindings());
     // Select All in the window: a field's own binding is deeper and wins
     // while it has the keyboard; otherwise the focused view's events.
-    keys.push(KeyBinding::new(
-        secondary!("a"),
-        text_input::SelectAll,
-        Some(WINDOW_CONTEXT),
-    ));
+    // The same goes for Cut, Copy and Paste.
+    let ctx = Some(WINDOW_CONTEXT);
+    fixed_keys(&mut keys, keymap, EDIT_CUT, ctx, || text_input::Cut);
+    fixed_keys(&mut keys, keymap, EDIT_COPY, ctx, || text_input::Copy);
+    fixed_keys(&mut keys, keymap, EDIT_PASTE, ctx, || text_input::Paste);
+    fixed_keys(&mut keys, keymap, EDIT_SELECT_ALL, ctx, || {
+        text_input::SelectAll
+    });
     // Rewind and Fast Forward are held keys: the window's key handler
     // steps them per key-down and lands on key-up. Their keypad twins
     // (Keypad- and Keypad+) are not bound: GPUI does not tell the keypad

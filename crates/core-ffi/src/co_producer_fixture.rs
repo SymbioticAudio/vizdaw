@@ -1041,6 +1041,14 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             ],
         ),
         one(
+            "region.copy",
+            vec![
+                region.clone(),
+                int("tick", 4 * Q as u64),
+                int("lane", fx.own_audio_2),
+            ],
+        ),
+        one(
             "region.trim",
             vec![
                 region.clone(),
@@ -1346,6 +1354,14 @@ pub fn midi_region_cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
     vec![
         one(
             "region.move",
+            vec![
+                region(),
+                int("tick", 8 * Q as u64),
+                int("lane", fx.own_synth_midi),
+            ],
+        ),
+        one(
+            "region.copy",
             vec![
                 region(),
                 int("tick", 8 * Q as u64),

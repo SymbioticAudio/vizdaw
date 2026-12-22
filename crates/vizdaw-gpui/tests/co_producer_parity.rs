@@ -437,6 +437,7 @@ fn midi_region_edits_preview_what_they_apply(cx: &mut TestAppContext) {
         ids,
         [
             "region.move",
+            "region.copy",
             "region.trim",
             "region.split",
             "region.mute",

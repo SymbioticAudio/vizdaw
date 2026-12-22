@@ -18,7 +18,7 @@ pub(crate) mod strips;
 
 pub use audio::{AudioCmd, CrossfadeLength, FadeEdge};
 pub use drum::DrumCmd;
-pub use event::EventCmd;
+pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
 pub use groups::GroupCmd;
 pub use lane::LaneCmd;
 pub use media::{MediaCmd, MediaSwap};
@@ -206,6 +206,9 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         Command::Lane(c) => {
             lane::apply(&mut d, c, &mut report)?;
             None
+        }
+        Command::Event(EventCmd::Paste { seq, tracks }) => {
+            Some(event::paste(&mut d, *seq, tracks, &mut report)?)
         }
         Command::Event(c) => {
             event::apply(&mut d, c, &mut report)?;

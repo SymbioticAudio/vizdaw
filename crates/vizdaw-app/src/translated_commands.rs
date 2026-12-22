@@ -25,6 +25,7 @@ pub const IDS: &[&str] = &[
     "region.set_gain",
     "region.rename",
     "region.move",
+    "region.copy",
     "region.trim",
     "region.split",
     "region.delete",

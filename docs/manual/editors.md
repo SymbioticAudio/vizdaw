@@ -1,7 +1,7 @@
 ---
 title: Editors and the Piano Roll
 topic: editors
-commands: [editors.piano_roll, editors.list, editors.strip_chart, editors.drum_grid, editors.piano_roll_window, editors.list_window, editors.strip_chart_window, editors.drum_grid_window, editors.close_detail, editors.nudge_earlier, editors.nudge_later, editors.nudge_up, editors.nudge_down]
+commands: [editors.piano_roll, editors.list, editors.strip_chart, editors.drum_grid, editors.piano_roll_window, editors.list_window, editors.strip_chart_window, editors.drum_grid_window, editors.close_detail, editors.nudge_earlier, editors.nudge_later, editors.nudge_up, editors.nudge_down, edit.cut, edit.copy, edit.paste, edit.duplicate, edit.select_all]
 ---
 
 # Editors and the Piano Roll
@@ -47,6 +47,23 @@ The bar at its top holds the tools (Arrow, Pencil, Eraser), the **Keyboard** tog
 - **Delete** removes the selected notes.
 
 A note sounds when you press it. Click the keyboard at the left to hear a pitch. Click the ruler to move the playhead; drag along it to select a time range.
+
+## Copy, paste and duplicate
+
+These work in the pane that has the keys: the arrange window, or an editor in the bottom pane or in its own window. Opening an editor gives it the keys, and so does a click anywhere in its pane. A thin line shows which pane has them.
+
+- [[cmd:edit.copy]] copies the selected notes, controllers, points or regions. [[cmd:edit.cut]] also takes them out.
+- [[cmd:edit.paste]] puts the copy at the playhead, on the track the editor works on. In the arrange window it goes on the selected track. The status line says where it landed.
+- [[cmd:edit.duplicate]] puts a copy straight after the selection, without touching what you copied before.
+- [[cmd:edit.select_all]] selects everything in the pane.
+
+A region brings its notes with it. What you paste is selected, so you can move or change it at once, and each paste is one undo step. If you copied from several tracks, the copy goes on the same number of tracks, counted down from the one you paste onto.
+You can paste notes and controllers into another open song. Audio regions, sequence blocks and automation can be pasted only into the song they came from.
+While you type in a text field, these keys work on its text instead.
+
+## The Modify button
+
+Every editor has a **Modify ▾** button with the same items as the Modify menu, and a right-click in the editor opens it too. It works on the selected notes. See [Modify](modify.md).
 
 ## Scroll and zoom in the Piano Roll
 
