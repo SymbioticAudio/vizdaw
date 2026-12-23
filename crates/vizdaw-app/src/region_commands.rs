@@ -43,6 +43,14 @@ pub const RELOAD_EXTERNAL: &str = "region.reload_external";
 pub const SPLIT_AT_PLAYHEAD_ID: &str = "edit.split_at_playhead";
 /// Edit > Join (MIDI regions Task 19): routed as Split at Playhead is.
 pub const JOIN_ID: &str = "edit.join";
+/// Edit > Mute or Unmute Regions and Rename Region: the region menu's
+/// Mute and Rename… on the selection, so keys can be bound to them.
+pub const MUTE_REGIONS_ID: &str = "edit.mute_regions";
+pub const RENAME_REGION_ID: &str = "edit.rename_region";
+/// The dialog Rename Region asks with, which the window shows.
+pub const RENAME_REGION_DIALOG: &str = "Rename Region";
+const SELECT_A_REGION: &str = "Select a region first.";
+const SELECT_ONE_TO_RENAME: &str = "Select one region to rename.";
 
 // The region block menu's titles (spec: Open in Piano Roll / List / Drum
 // Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference,
@@ -105,6 +113,53 @@ pub fn run_join(args: &[(String, ArgValue)], d: &mut DocumentModel) -> Result<Ra
         .status()
         .unwrap_or(core_model::command::region::JOIN_NEEDS_TWO)
         .to_owned();
+    Err(crate::commands::failed(message))
+}
+
+/// Edit > Mute or Unmute Regions: every selected region takes the
+/// opposite of the first one's mute, one undo step.
+pub fn run_mute_regions(
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(MUTE_REGIONS_ID, args)?;
+    if d.gesture_open() {
+        return Err(crate::commands::unavailable(GESTURE_OPEN));
+    }
+    let Some(block) = d
+        .selected_regions()
+        .first()
+        .and_then(|r| d.region_block(*r))
+    else {
+        return Err(crate::commands::unavailable(SELECT_A_REGION));
+    };
+    if d.toggle_region_mute(&block) {
+        return Ok(ran(d));
+    }
+    let message = d.status().unwrap_or(SELECT_A_REGION).to_owned();
+    Err(crate::commands::failed(message))
+}
+
+/// Edit > Rename Region: the one selected region takes `name` (empty
+/// clears it); without one it asks with [`RENAME_REGION_DIALOG`].
+pub fn run_rename_region(
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(RENAME_REGION_ID, args)?;
+    if d.gesture_open() {
+        return Err(crate::commands::unavailable(GESTURE_OPEN));
+    }
+    let [region] = d.selected_regions()[..] else {
+        return Err(crate::commands::unavailable(SELECT_ONE_TO_RENAME));
+    };
+    let Some((_, ArgValue::Text(name))) = args.iter().find(|(n, _)| n == "name") else {
+        return Err(ControlError::dialog(RENAME_REGION_DIALOG, &["name"]));
+    };
+    if d.rename_region_block(region, name) {
+        return Ok(ran(d));
+    }
+    let message = d.status().unwrap_or(SELECT_ONE_TO_RENAME).to_owned();
     Err(crate::commands::failed(message))
 }
 

@@ -3216,6 +3216,14 @@ const REGION_RENAME_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `edit.rename_region`: the selected region's.
+const EDIT_RENAME_REGION_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "name",
+    kind: ParamKind::Text,
+    required: false,
+    help: "The selected region's new name (answers the Rename Region dialog); empty clears it.",
+}];
+
 /// `region.move` (gap slice Task 7, H2).
 const REGION_MOVE_PARAMS: &[ParamSpec] = &[
     REGION_EVENT,
@@ -4268,6 +4276,29 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         ..cmd("edit.join", "Edit", "Join", None, true)
+    },
+    // The region menu's Mute and Rename… on the selection, so keys can
+    // be bound to them.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "edit.mute_regions",
+            "Edit",
+            "Mute or Unmute Regions",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: EDIT_RENAME_REGION_PARAMS,
+        dialogs: &[DialogSpec {
+            name: "Rename Region",
+            when: "always",
+            always: true,
+            answered_by: &["name"],
+        }],
+        ..cmd("edit.rename_region", "Edit", "Rename Region", None, true)
     },
     cmd("window.mixer", "Window", "Mixer", Some("⌥⌘M"), true),
     cmd(

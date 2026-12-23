@@ -99,6 +99,8 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             None,
             Some("Split at Playhead"),
             Some("Join"),
+            Some("Mute or Unmute Regions"),
+            Some("Rename Region"),
         ]
     );
     let track: Vec<Option<&str>> = m.menus[6]

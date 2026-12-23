@@ -882,3 +882,54 @@ fn join_from_the_menus_joins_the_selected_regions(cx: &mut TestAppContext) {
     assert_eq!(w.fake.edits().len(), 2, "{:?}", w.fake.edits());
     assert_eq!(w.fake.edits().last(), Some(&joined(vec![5, 6])));
 }
+
+/// Edit > Mute or Unmute Regions, so a key can be bound to it: the
+/// selected regions all take the opposite of the first one's mute, as
+/// the region menu's Mute; with none selected it says so.
+#[gpui::test]
+fn mute_regions_acts_on_the_selection(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[5], &[]);
+    w.menu("edit.mute_regions");
+    assert_eq!(w.fake.edits(), [set_mute(&[5], true)]);
+    // 6 is muted already: alone it unmutes, after 5 it mutes with it.
+    w.pick(&app, &[6], &[]);
+    w.menu("edit.mute_regions");
+    assert_eq!(w.fake.edits().last(), Some(&set_mute(&[6], false)));
+    w.pick(&app, &[5, 6], &[]);
+    w.menu("edit.mute_regions");
+    assert_eq!(w.fake.edits().last(), Some(&set_mute(&[5, 6], true)));
+    w.pick(&app, &[], &[]);
+    w.menu("edit.mute_regions");
+    assert_eq!(w.fake.edits().len(), 3, "nothing selected, no edit");
+}
+
+/// Edit > Rename Region… opens the region menu's own sheet on the one
+/// selected region.
+#[gpui::test]
+fn rename_region_opens_the_sheet_on_the_selection(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[5, 6], &[]);
+    w.menu("edit.rename_region");
+    assert_eq!(w.sheet(), None, "two regions: which one?");
+    w.pick(&app, &[5], &[]);
+    w.menu("edit.rename_region");
+    assert_eq!(w.sheet().as_deref(), Some("Rename Region"));
+    let field = w.node("textfield", "Region name").expect("the field");
+    assert_eq!(field["value"], "Verse");
+    w.type_text("Chorus");
+    w.keys("enter");
+    assert_eq!(
+        w.fake.edits(),
+        [EditCommand::Region {
+            edit: RegionEdit::SetName {
+                region: 5,
+                name: Some("Chorus".into())
+            }
+        }]
+    );
+}
