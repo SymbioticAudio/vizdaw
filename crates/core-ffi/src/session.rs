@@ -2641,6 +2641,11 @@ impl Session {
                 // another way.
                 if let Some(old) = inner.path.clone() {
                     if package_key(&old) != claim.key {
+                        let not_carried = {
+                            let _g = lock(&SAVE_LOCK);
+                            crate::notes::carry(&old, &p)
+                        };
+                        inner.news.problems.extend(not_carried);
                         release_package(&old, self.id);
                     }
                 }

@@ -318,6 +318,39 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn save_as_takes_the_notes_along() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = |n: &str| dir.path().join(format!("{n}.vizdaw"));
+    let s = Session::new_empty().unwrap();
+    let save = |n: &str| s.save_as(pkg(n).display().to_string()).unwrap();
+    save("A");
+    let mine = "# A\nthe bridge is too long\n";
+    write(&pkg("A").join(NOTES_FILE), mine.as_bytes());
+
+    save("B");
+    assert_eq!(text_of(&pkg("B").join(NOTES_FILE)), mine);
+    assert_eq!(
+        text_of(&pkg("A").join(NOTES_FILE)),
+        mine,
+        "the old song's stay"
+    );
+    assert!(s.idle().unwrap().problems.is_empty());
+
+    // Notes already in the new place are never replaced, and that is said.
+    write(&pkg("C").join(NOTES_FILE), b"other notes\n");
+    save("C");
+    assert_eq!(text_of(&pkg("C").join(NOTES_FILE)), "other notes\n");
+    let said = s.idle().unwrap().problems;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("A.vizdaw") || said[0].contains("B.vizdaw"),
+        "{said:?}"
+    );
+    s.close().unwrap();
+}
+
+#[test]
 fn first_save_moves_notes_and_copies() {
     let _g = serial();
     let dir = tempfile::tempdir().unwrap();

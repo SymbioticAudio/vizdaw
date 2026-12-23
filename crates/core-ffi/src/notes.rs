@@ -565,6 +565,37 @@ fn move_notes(stand_in: &Path, package: &Path) -> Result<(), String> {
     std::fs::remove_file(&src).map_err(|e| e.to_string())
 }
 
+/// Save As of the song in `old` to `new`: its notes are copied along, and
+/// `old` keeps its own. Notes already in `new` are never replaced. What was
+/// not carried gives a problem line.
+pub fn carry(old: &Path, new: &Path) -> Option<String> {
+    let (src, dst) = (old.join(NOTES_FILE), new.join(NOTES_FILE));
+    let why = match plain(&src) {
+        Ok(false) => return None,
+        Ok(true) => match std::fs::read(&src).and_then(|bytes| {
+            create_new(&dst, &bytes).or_else(|e| {
+                // The same notes are there already: nothing to say.
+                let same = e.kind() == ErrorKind::AlreadyExists
+                    && plain(&dst).unwrap_or(false)
+                    && std::fs::read(&dst).is_ok_and(|b| b == bytes);
+                if same { Ok(()) } else { Err(e) }
+            })
+        }) {
+            Ok(()) => return None,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                "the new place already has notes".to_owned()
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    Some(format!(
+        "The song's notes were not copied by Save As and stay in {}: {}.",
+        src.display(),
+        why.trim_end_matches('.')
+    ))
+}
+
 /// Ruling 7: an untitled song's notes, copies and the state blobs they use
 /// moved from its stand-in into `package`, never replacing a file and
 /// removing a source only once its copy is whole; empty stand-in folders
