@@ -251,9 +251,11 @@ struct Live {
     refused: Option<StateBlobId>,
     /// While set and the document still stores `refused`, a capture keeps
     /// that blob rather than storing what the instance plays (its
-    /// defaults or an older state) over it. Cleared once the user changes
-    /// the instance: a parameter edit, or its own change (a preset it
-    /// loads). A sync that tries the refused blob again leaves it as is.
+    /// defaults or an older state) over it. Parameter edits stay in the
+    /// overlay, over that blob, so a version that reads it gets both.
+    /// Cleared by the instance's own change (a preset it loads), which an
+    /// overlay cannot hold, and by a state that loads. A sync that tries
+    /// the refused blob again leaves it as is.
     keep_refused: bool,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
@@ -833,7 +835,6 @@ impl PluginHost {
                 id.0,
                 trace::values(&[(param, value)])
             );
-            l.keep_refused = false;
             if push(l, param, value) {
                 l.sent.insert(param, value);
                 l.pending.insert(
@@ -1783,14 +1784,14 @@ impl PluginHost {
             return Err(HostError::NotFound(format!("instance {id} is not loaded")));
         };
         // A state it refused stays as stored: what it plays instead is not
-        // what the user saved.
+        // what the user saved. The user's edits stay in the overlay.
         let stored = history.doc().plugin_slot(id).and_then(|s| s.state);
         if let Some(blob) = live
             .refused
             .filter(|b| live.keep_refused && stored == Some(*b))
         {
             crate::plugin_trace!("host", "slot={} capture kept a refused state", id.0);
-            return Ok(blob);
+            return keep_refused_state(live, want, history, id, blob, automated);
         }
         let overlay = overlay_of(history.doc(), id);
         let keep = keep_for(live, overlay.as_ref(), automated);
@@ -2020,6 +2021,41 @@ fn adopt_blob(
     want.params = keep;
 }
 
+/// A capture of `live`, which refused the stored blob `blob`: the blob
+/// stays, and values the document has not caught up with (a move still
+/// under the mouse) join the overlay, as a capture otherwise folds them
+/// into the state. Not those in `automated`: they are no static values,
+/// and the static value the refused blob holds is not known.
+fn keep_refused_state(
+    live: &mut Live,
+    want: &mut Want,
+    history: &mut History,
+    id: PluginInstanceId,
+    blob: StateBlobId,
+    automated: &BTreeSet<ParamId>,
+) -> Result<StateBlobId, HostError> {
+    let unrecorded: BTreeMap<ParamId, f64> = live
+        .pending
+        .iter()
+        .filter(|(p, v)| !automated.contains(p) && v.value.is_finite())
+        .map(|(p, v)| (*p, v.value))
+        .collect();
+    let Some(bytes) = history.doc().state_arc(blob) else {
+        return Ok(blob);
+    };
+    if unrecorded.is_empty() {
+        return Ok(blob);
+    }
+    let mut overlay = overlay_of(history.doc(), id).unwrap_or_default();
+    overlay.extend(&unrecorded);
+    history
+        .capture_state_keeping(id, &bytes, &overlay)
+        .map_err(|e| HostError::StateRejected(e.to_string()))?;
+    live.pending.retain(|p, _| !unrecorded.contains_key(p));
+    want.params = overlay;
+    Ok(blob)
+}
+
 /// Slot `id`'s overlay in `doc`.
 fn overlay_of(doc: &Document, id: PluginInstanceId) -> Option<BTreeMap<ParamId, f64>> {
     doc.plugin_slot(id)
@@ -2205,8 +2241,6 @@ fn collect_gestures(
                 }
             }
             ParamEvent::Value(p, v) => {
-                // An edit in its window: a refused state gives way to it.
-                l.keep_refused = false;
                 l.sent.insert(p, v);
                 l.pending.insert(
                     p,

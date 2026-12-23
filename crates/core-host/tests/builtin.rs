@@ -488,31 +488,82 @@ fn a_refused_state_survives_a_save() {
     }
 }
 
-#[test]
-fn a_user_edit_after_a_refused_state_is_saved() {
-    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
-    // A parameter edit.
-    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
-    host.set_param(slot, GAIN, -12.0);
-    // The app records it; the sync that follows tries the refused state
-    // again, and the edit still counts.
+fn set_gain(hist: &mut core_model::history::History, slot: PluginInstanceId, v: f64) {
     hist.execute(
         &core_model::command::Command::Mixer(core_model::command::MixerCmd::SetPluginParams {
             slot,
-            params: vec![(GAIN, -12.0)],
+            params: vec![(GAIN, v)],
         }),
         &core_model::selection::ViewFilter::default(),
     )
     .unwrap();
+}
+
+/// An edit after a refused state keeps both: the song's original state (a
+/// later plug-in version may read it) and the edit, over it.
+#[test]
+fn a_user_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
+    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    host.set_param(slot, GAIN, -12.0);
+    // The app records it; the sync that follows tries the refused state
+    // again.
+    set_gain(&mut hist, slot, -12.0);
     host.sync(hist.doc());
-    assert_ne!(host.capture(&mut hist, slot).unwrap(), blob);
-    let text = String::from_utf8(stored(&hist, slot)).unwrap();
-    assert!(text.contains("\"version\":1"), "{text}");
-    // No block has carried it yet: the overlay keeps it.
+    for _ in 0..2 {
+        assert_eq!(host.capture(&mut hist, slot).unwrap(), blob);
+        assert_eq!(stored(&hist, slot), newer, "the original stays");
+        let params = &hist.doc().plugin_slot(slot).unwrap().params;
+        assert_eq!(params.get(&GAIN), Some(&-12.0), "and so does the edit");
+        host.sync(hist.doc());
+    }
+    // The song opened again: still refused, with the edit applied.
+    let mut again = PluginHost::new(SR, 4096).unwrap();
+    again.sync(hist.doc());
+    let r = again.wait_ready(Duration::from_secs(30));
+    assert_eq!(r.rejected_state.len(), 1, "{r:?}");
+    let held = again.instance(slot).unwrap().param_value(GAIN);
+    assert_eq!(held, Some(-12.0));
+    assert_eq!(again.capture(&mut hist, slot).unwrap(), blob);
+    assert_eq!(stored(&hist, slot), newer);
+    // An undo of the edit leaves the original state alone.
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    assert_eq!(host.capture(&mut hist, slot).unwrap(), blob);
+    assert_eq!(stored(&hist, slot), newer);
+    let params = &hist.doc().plugin_slot(slot).unwrap().params;
+    assert_eq!(params.get(&GAIN), None);
+}
+
+/// A value the running plug-in was sent that the song does not have yet
+/// (a move still under the mouse) goes into the overlay on a save.
+#[test]
+fn a_save_after_a_refused_state_keeps_a_value_not_recorded_yet() {
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
+    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    host.set_param(slot, GAIN, -12.0);
+    assert_eq!(host.capture(&mut hist, slot).unwrap(), blob);
+    assert_eq!(stored(&hist, slot), newer);
     let params = &hist.doc().plugin_slot(slot).unwrap().params;
     assert_eq!(params.get(&GAIN), Some(&-12.0));
-    // A preset the plug-in loads itself.
+    assert!(host.uncommitted(slot).is_empty());
+    // One an open pass writes as automation is not a static value.
     let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    host.set_param(slot, GAIN, -12.0);
+    let riding = std::collections::BTreeSet::from([GAIN]);
+    assert_eq!(host.capture_with(&mut hist, slot, &riding).unwrap(), blob);
+    assert_eq!(stored(&hist, slot), newer);
+    assert!(hist.doc().plugin_slot(slot).unwrap().params.is_empty());
+}
+
+#[test]
+fn a_new_state_after_a_refused_one_replaces_it() {
+    let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
+    // A preset the plug-in loads itself, also after an edit.
+    let (mut hist, slot, mut host, blob) = with_refused_state(newer);
+    host.set_param(slot, GAIN, -12.0);
+    set_gain(&mut hist, slot, -12.0);
+    host.sync(hist.doc());
     let (mut engine, renderer) = Engine::new(
         EngineConfig::new(SR),
         Box::new(OfflineSinks::new(1 << 16).with_tone()),
