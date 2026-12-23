@@ -7,6 +7,7 @@
 //! model's rename ends from anywhere else.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use core_control::bindings::{self, Chord, Keymap};
@@ -17,12 +18,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::sequences::{NEW_SEQUENCE, Section, key_slot_text, slot_at};
+use vizdaw_app::sequences::{NEW_SEQUENCE, Section, clash_message, key_slot_text, slot_at};
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::snapshot::SeqRow;
 
+use crate::app_state::AppState;
 use crate::cascade_menu::{CascadeEntry, cascade, cascade_above};
-use crate::icons::Face;
+use crate::icons::{Face, icon};
 use crate::media_pool::button;
 use crate::registry::RegistryScope;
 use crate::sheet_host::{Ask, ButtonRole, SheetButton, with_help};
@@ -33,6 +35,8 @@ use vizdaw_app::app_icon::AppIcon;
 
 /// The slot text's help (`S/SequenceSidebar.swift:105`).
 pub const KEY_SLOT_HELP: &str = "Keyboard slot";
+/// What to do about a slot whose key a command has.
+pub const SLOT_CLASH_HINT: &str = "Choose another keyboard slot.";
 /// The rename field's placeholder (`:81`).
 pub const NAME_PLACEHOLDER: &str = "Name";
 
@@ -118,8 +122,19 @@ pub fn uses_help(n: u32) -> String {
     format!("Used by {n} reference(s)")
 }
 
-/// A row's value in the tree: its comment, slot and uses, as they show.
-pub fn row_value(r: &SeqRow) -> String {
+/// Why `r`'s keyboard slot does nothing: a command has its key, and a
+/// command wins ([`slot_pressed`]). The sheet refuses such a slot, but a
+/// song saved before the command had that key can hold one. `None` for no
+/// slot and for one that works.
+fn slot_problem(r: &SeqRow, keys: &Keymap) -> Option<String> {
+    let slot = r.keyboard_slot.as_ref()?;
+    let holder = keys.slot_clash(&slot.key, slot.modifiers & 15)?;
+    Some(format!("{} {SLOT_CLASH_HINT}", clash_message(slot, holder)))
+}
+
+/// A row's value in the tree: its comment, slot (and what is wrong with
+/// it) and uses, as they show.
+pub fn row_value(r: &SeqRow, slot_problem: Option<&str>) -> String {
     let mut parts = vec![];
     if !r.comment.is_empty() {
         parts.push(r.comment.clone());
@@ -128,6 +143,7 @@ pub fn row_value(r: &SeqRow) -> String {
     if !slot.is_empty() {
         parts.push(slot);
     }
+    parts.extend(slot_problem.map(str::to_owned));
     if r.use_count > 0 {
         parts.push(uses_help(r.use_count));
     }
@@ -346,6 +362,16 @@ pub(crate) fn render(
             all: vec![],
         });
     let me = cx.entity().downgrade();
+    // Worked out here: a key bound in Settings changes the answer.
+    let problems: HashMap<u64, String> = {
+        let keys = AppState::global(cx).read(cx).keys.keymap();
+        shown
+            .sections
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|r| Some((r.id, slot_problem(r, keys)?)))
+            .collect()
+    };
     let renaming = view.sequences.rename.as_ref();
     let mut list = div()
         .id("sequences")
@@ -377,6 +403,7 @@ pub(crate) fn render(
                 name: r.name.clone(),
             };
             let selected = shown.selected == Some(id);
+            let problem = problems.get(&id).map(String::as_str);
             let field = renaming.filter(|e| e.seq == id).map(|e| &e.field);
             let mut name_col = div().flex().flex_col().flex_1().min_w_0();
             name_col = match field {
@@ -466,15 +493,32 @@ pub(crate) fn render(
                 );
             if r.keyboard_slot.is_some() {
                 let slot = key_slot_text(r.keyboard_slot.as_ref());
+                let help = problem.unwrap_or(KEY_SLOT_HELP).to_owned();
+                let mut text = div()
+                    .id(("sequence-slot", id))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_xs();
+                if problem.is_some() {
+                    // On the selection's colour the warning tint is hard
+                    // to read: the mark alone says it there.
+                    text = text
+                        .when(!selected, |d| d.text_color(rgb(colors::warning())))
+                        .child(icon(scope, AppIcon::Warning, 12.));
+                }
                 line = line.child(with_help(
-                    div()
-                        .id(("sequence-slot", id))
-                        .relative()
-                        .flex_none()
-                        .text_xs()
-                        .child(slot.clone())
-                        .child(scope.control_with("text", &slot, true, Some(KEY_SLOT_HELP), false)),
-                    KEY_SLOT_HELP,
+                    text.child(slot.clone()).child(scope.control_with(
+                        "text",
+                        &slot,
+                        true,
+                        Some(&help),
+                        false,
+                    )),
+                    help,
                 ));
             }
             if r.use_count > 0 {
@@ -502,7 +546,13 @@ pub(crate) fn render(
                 ));
             }
             line = line
-                .child(scope.control_selected("row", &r.name, true, Some(&row_value(r)), selected))
+                .child(scope.control_selected(
+                    "row",
+                    &r.name,
+                    true,
+                    Some(&row_value(r, problem)),
+                    selected,
+                ))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     // A click inside the open field is the field's.
                     if this.sequences.rename.as_ref().is_some_and(|x| x.seq == id) {

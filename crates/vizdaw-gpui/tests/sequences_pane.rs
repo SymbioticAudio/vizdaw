@@ -304,6 +304,24 @@ fn a_row_shows_its_comment_and_slot(cx: &mut TestAppContext) {
     );
 }
 
+/// A slot a command has (from a song saved before that command had the
+/// key): the command wins, so the row says why the slot does nothing.
+#[gpui::test]
+fn a_row_says_when_a_command_has_its_slot(cx: &mut TestAppContext) {
+    let mut groove = seq(2, "Groove", false, 0);
+    // Go to Locator 3's key.
+    groove.keyboard_slot = Some(KeySlotRow {
+        key: "3".into(),
+        modifiers: 0,
+    });
+    let mut s = setup(cx, FakeSession::new(vec![seq(1, "Song", true, 0), groove]));
+    let help = s.get("text", "3").value.unwrap_or_default();
+    assert!(help.starts_with("3 is the key of \u{201C}"), "{help}");
+    assert!(help.ends_with("Choose another keyboard slot."), "{help}");
+    let value = s.get("row", "Groove").value.unwrap_or_default();
+    assert!(value.contains(&help), "{value}");
+}
+
 #[gpui::test]
 fn the_saved_order_orders_each_section(cx: &mut TestAppContext) {
     let mut s = setup(cx, editor_fake());
