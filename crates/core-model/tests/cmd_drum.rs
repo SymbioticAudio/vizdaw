@@ -854,3 +854,70 @@ fn move_row_rehomes_its_notes_on_the_target() {
     assert_eq!(moved, 4);
     assert!(validate(&d).is_empty(), "{:?}", validate(&d));
 }
+
+/// A row's new note takes its notes along in every take, leaves the other
+/// rows alone, and cannot be one another row plays.
+#[test]
+fn a_rows_note_changes_with_its_notes() {
+    let d = run(
+        &kit(),
+        drum(DrumCmd::MarkDrumLane {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            drum: true,
+        }),
+    )
+    .unwrap();
+    let before = rows(&d, 0);
+    let (first, second) = (before[0].clone(), before[1].clone());
+    let id = d
+        .lane(SeqId(0), LaneId(0))
+        .unwrap()
+        .drum
+        .as_ref()
+        .unwrap()
+        .rows[0]
+        .id;
+    let set = |note: u8, name: Option<&str>| {
+        drum(DrumCmd::SetRowNote {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            row: id,
+            note,
+            name: name.map(str::to_owned),
+        })
+    };
+    let pitches = |d: &Document| -> Vec<u8> {
+        let lane = d.lane(SeqId(0), LaneId(0)).unwrap();
+        let mut p: Vec<u8> = lane
+            .takes
+            .iter()
+            .flat_map(|t| t.events.values())
+            .filter(|e| e.dest == first.1)
+            .filter_map(|e| match e.body {
+                EventBody::Note { pitch, .. } => Some(pitch),
+                _ => None,
+            })
+            .collect();
+        p.sort_unstable();
+        p
+    };
+    let old = pitches(&d);
+    let n = old.iter().filter(|p| **p == first.0).count();
+    assert!(n > 0, "the row has notes");
+    let a = run(&d, set(99, Some("Shaker"))).unwrap();
+    assert_eq!(validate(&a), Vec::<String>::new());
+    assert_eq!(rows(&a, 0).len(), before.len(), "no row made or lost");
+    assert_eq!(rows(&a, 0)[0], (99, first.1, "Shaker".to_string()));
+    assert_eq!(rows(&a, 0)[1..], before[1..]);
+    assert_eq!(pitches(&a).iter().filter(|p| **p == 99).count(), n);
+    assert_eq!(pitches(&a).iter().filter(|p| **p == first.0).count(), 0);
+    assert_eq!(rows(&run(&d, set(99, None)).unwrap(), 0)[0].2, first.2);
+    assert!(run(&d, set(128, None)).is_err());
+    if second.1 == first.1 {
+        assert!(matches!(
+            run(&d, set(second.0, None)),
+            Err(ModelError::Invalid { .. })
+        ));
+    }
+}

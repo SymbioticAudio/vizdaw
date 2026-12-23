@@ -58,7 +58,7 @@ pub(crate) fn outline() -> gpui::Div {
 impl DocumentWindow {
     /// The pane whose view has this window's keyboard; `None` while a
     /// text field or another control has it.
-    fn focused_pane(&self, window: &Window) -> Option<EditPane> {
+    pub(crate) fn focused_pane(&self, window: &Window) -> Option<EditPane> {
         if self.piano_roll.focus.is_focused(window) {
             Some(EditPane::Detail(self.piano_roll.slot))
         } else if self.list_editor.focus_handle().is_focused(window) {

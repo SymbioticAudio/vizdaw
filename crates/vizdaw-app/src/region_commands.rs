@@ -1,4 +1,4 @@
-//! The Region menu's commands (slice 10g Task 1; Swift
+//! The Audio menu's region commands (slice 10g Task 1; Swift
 //! `M/RegionCommands.swift` and the arms of
 //! `M/ControlCommands.swift:618-631`): Normalize…, the fades to and from
 //! the cursor, Remove Fades, Crossfade, Remove Crossfade, the external
@@ -108,7 +108,7 @@ pub fn run_join(args: &[(String, ArgValue)], d: &mut DocumentModel) -> Result<Ra
     Err(crate::commands::failed(message))
 }
 
-/// The Region menu's commands, in menu order (`M/RegionCommands.swift:31-33`,
+/// The Audio menu's region commands, in menu order (`M/RegionCommands.swift:31-33`,
 /// `S/AppCommands.swift:276-310`).
 pub const REGION_COMMANDS: &[&str] = &[
     NORMALIZE,
@@ -696,7 +696,7 @@ fn normalize_dialog() -> ControlError {
     ControlError::dialog(NORMALIZE_TITLE, &["peak_db"])
 }
 
-/// Region › Crossfade: the stamped default length, or the overlap if
+/// Audio › Crossfade: the stamped default length, or the overlap if
 /// shorter, equal power, as one edit (`M/RegionCommands.swift:163-172`).
 fn menu_crossfade(d: &mut DocumentModel) -> Result<Ran, ControlError> {
     if d.gesture_open() {
@@ -717,7 +717,7 @@ fn menu_crossfade(d: &mut DocumentModel) -> Result<Ran, ControlError> {
     Ok(ran(d))
 }
 
-/// Region › Remove Crossfade: the fade in stays as a plain one
+/// Audio › Remove Crossfade: the fade in stays as a plain one
 /// (`M/RegionCommands.swift:175-183`).
 fn menu_remove_crossfade(d: &mut DocumentModel) -> Result<Ran, ControlError> {
     if d.gesture_open() {

@@ -23,6 +23,8 @@ Each Modify menu item opens the panel on its task:
 
 The panel's Task picker switches between them. While the panel is in front, Return is Apply, and the song's menu keys still work.
 
+The menu also has **Thin Automation ▸**, which works at once, without the panel; see [Automation](automation.md).
+
 ## The Select half
 
 The Select half finds events by conditions, inside the tracks and time range you selected.

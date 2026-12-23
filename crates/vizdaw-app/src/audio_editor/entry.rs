@@ -28,7 +28,7 @@ impl AudioEditorEntry {
     /// The Crossfade box of a region without one (plan 6c,
     /// `M/AudioEditorEntry.swift:15`).
     pub const NO_CROSSFADE_HINT: &'static str =
-        "This region has no crossfade. Use Region \u{203A} Crossfade.";
+        "This region has no crossfade. Use Audio \u{203A} Crossfade.";
     /// `M/AudioEditorEntry.swift:16`.
     pub const TIME_HINT: &'static str = "Type a time like 0:01.250, 1.25 s or 1250 ms.";
     /// `M/AudioEditorEntry.swift:17`.

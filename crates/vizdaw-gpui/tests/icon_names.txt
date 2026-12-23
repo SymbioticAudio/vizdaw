@@ -463,8 +463,11 @@
 4.0.3.0.10 | button | Modify Menu | - | enabled | -
 4.0.3.0.11 | menu | Track | Drums: Off | enabled | -
 4.0.3.1.0.0 | button | Kick, C2, Drums, Kit | - | enabled | -
-4.0.3.1.0.1 | button | Snare, D2, Drums, Kit | - | enabled | -
-4.0.3.1.0.2 | button | Clap, D#2, Perc, Kit | - | enabled | -
+4.0.3.1.0.1 | button | Note of Kick, C2, Drums, Kit | - | enabled | -
+4.0.3.1.0.2 | button | Snare, D2, Drums, Kit | - | enabled | -
+4.0.3.1.0.3 | button | Note of Snare, D2, Drums, Kit | - | enabled | -
+4.0.3.1.0.4 | button | Clap, D#2, Perc, Kit | - | enabled | -
+4.0.3.1.0.5 | button | Note of Clap, D#2, Perc, Kit | - | enabled | -
 4.0.3.1.0 | group | Drum Rows | - | enabled | -
 4.0.3.1.1.0 | button | Kick, bar 1 beat 1, on, velocity 100 | - | enabled | -
 4.0.3.1.1.1 | button | Kick, bar 1 beat 1 tick 3840, off | - | enabled | -

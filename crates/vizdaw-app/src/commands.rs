@@ -48,6 +48,9 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.paste",
     "edit.duplicate",
     "edit.select_all",
+    "automation.thin_low",
+    "automation.thin_medium",
+    "automation.thin_high",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -55,7 +58,12 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "track.delete",
     "track.rename",
     "track.make_mine",
+    "track.select_previous",
+    "track.select_next",
 ];
+
+/// The commands that select the track above or below.
+pub const TRACK_STEPS: &[&str] = &["track.select_previous", "track.select_next"];
 
 /// The registry IDs of the editor commands `run` handles (the detail pane,
 /// the bottom pane that holds it, the grid and the nudges). The menus, keys
@@ -583,6 +591,8 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         // MIDI regions Task 19: two or more regions selected.
         "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
+        _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
+        _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
@@ -678,6 +688,12 @@ pub fn perform_from_menu_in(
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
+    if crate::thin::thinning_of(id).is_some() {
+        return crate::thin::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
+    if TRACK_STEPS.contains(&id) {
+        return run_track_step(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
@@ -913,10 +929,33 @@ pub fn run_in(
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, args, doc);
     }
+    if crate::thin::thinning_of(id).is_some() {
+        return crate::thin::run(id, args, doc);
+    }
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);
     }
+    if TRACK_STEPS.contains(&id) {
+        return run_track_step(id, args, doc);
+    }
     run_track(id, args, doc, true)
+}
+
+/// Select Previous or Next Track: a selection, so no undo step.
+fn run_track_step(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(id, args)?;
+    if let Some(e) = wait_refusal(doc) {
+        return Err(e);
+    }
+    if doc.lanes().is_empty() {
+        return Err(unavailable("There are no tracks to select."));
+    }
+    doc.step_track(id == "track.select_next");
+    Ok(ran(doc))
 }
 
 /// A Track command (New, Duplicate, Delete, Rename, Make Mine) with the

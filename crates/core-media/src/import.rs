@@ -734,6 +734,22 @@ pub fn import_checked(
     )
 }
 
+/// What an import says of a source replaced while it was read.
+pub const CHANGED: &str = "the file changed while it was being imported; import it again";
+
+/// Tells one file from another put in its place: its stamp, and its inode
+/// where there is one. `None` when it can't be read.
+fn identity(path: &Path) -> Option<(Stamp, u64)> {
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok()?.ino()
+    };
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((Stamp::of(path).ok()?, inode))
+}
+
 /// The conversion both share; `check`, when given, also sets the budget.
 #[allow(clippy::too_many_arguments)]
 fn import_within(
@@ -747,6 +763,7 @@ fn import_within(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Vec<Imported>, MediaError> {
+    let probed = identity(source);
     let info = importer.probe(source)?;
     if info.channels == 0 {
         return Err(MediaError::Unsupported("a file with no channels".into()));
@@ -828,6 +845,15 @@ fn import_within(
             Ok(())
         };
         let frames = importer.decode(source, format.sample_rate, &mut sink, cancel)?;
+        // `decode` opens the file again. One of another shape put in its
+        // place since the probe would be written with the wrong channels or
+        // at the wrong speed. A file only touched or grown is fine.
+        if identity(source) != probed {
+            let now = importer.probe(source)?;
+            if (now.channels, now.sample_rate) != (info.channels, info.sample_rate) {
+                return Err(MediaError::Refused(CHANGED.into()));
+            }
+        }
         if frames == 0 {
             return Err(MediaError::Unsupported("the file holds no audio".into()));
         }

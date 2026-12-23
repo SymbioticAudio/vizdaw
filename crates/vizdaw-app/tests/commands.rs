@@ -332,8 +332,8 @@ fn rename_from_the_menu_asks_for_the_name() {
 fn every_document_command_is_in_the_registry() {
     assert_eq!(
         DOCUMENT_COMMANDS.len(),
-        16,
-        "plus edit.split_at_playhead, edit.join and the five clipboard commands"
+        21,
+        "plus edit.split_at_playhead, edit.join, the two track steps, the five clipboard commands and the three Thin Automation ones"
     );
     for id in DOCUMENT_COMMANDS {
         let spec = registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));

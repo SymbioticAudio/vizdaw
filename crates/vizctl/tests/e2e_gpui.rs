@@ -6491,7 +6491,7 @@ fn wait_for_role_value(app: &mut App, w: &Value, role: &str, label: &str, value:
 }
 
 /// The first node with this role, label and value. Off macOS the window
-/// draws its own menu bar, whose "View", "Step" and "Track" menus share a
+/// draws its own menu bar, whose "View" and "Track" menus share a
 /// label with an editor bar's pickers, so the value is part of the match.
 fn find_role_value(nodes: &Value, role: &str, label: &str, value: &str) -> Option<Value> {
     nodes.as_array().into_iter().flatten().find_map(|n| {

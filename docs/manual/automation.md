@@ -1,7 +1,7 @@
 ---
 title: Automation
 topic: automation
-commands: [automation.mode.off, automation.mode.read, automation.mode.touch, automation.mode.latch, automation.mode.write, automation.mode.trim, automation.suspend, automation.set_mode, automation.gesture, automation.release_all, automation.write, automation.set_shape, ui.automation_lane]
+commands: [automation.mode.off, automation.mode.read, automation.mode.touch, automation.mode.latch, automation.mode.write, automation.mode.trim, automation.suspend, automation.set_mode, automation.gesture, automation.release_all, automation.write, automation.set_shape, automation.thin_low, automation.thin_medium, automation.thin_high, automation.thin, ui.automation_lane]
 ---
 
 # Automation
@@ -62,10 +62,22 @@ Right-click a segment to choose its shape. Option-drag (Alt-drag on Linux and Wi
 
 When a song is exported as DAWproject or AAF, curves are written as many straight points, so they play the same in other programs.
 
+## Thin Automation
+
+Automation written from a moving fader or knob can hold far more points than its shape needs. Thin Automation takes out the ones it can do without; peaks stay, and it sounds the same.
+Select the points to thin. With none selected, it thins the lanes open on the selected track, or the automation rows of the Strip Chart you are in. Then choose Automation ▸ Thin Automation ▸, or the same in the Modify menu:
+- [[cmd:automation.thin_low]] stays closest: within 0.04 dB on faders and sends, 0.1% elsewhere.
+- [[cmd:automation.thin_medium]] stays within 0.1 dB, or 0.25%.
+- [[cmd:automation.thin_high]] removes the most: within 0.2 dB, or 0.5%.
+
+Both ends of a curved or held segment stay. Mute, solo and other switches lose only repeats. The status line says how many points went, and Undo brings them back.
+**Thin Out** in the Select and Modify panel is another thing: it removes every event closer than a spacing you type, peaks too.
+
 ## Automation by command
 
 These are for Co-Producer and scripts.
 - [[cmd:automation.write]] writes a list of points for one control over a range, with an optional shape. Co-Producer shows it as a preview first.
 - [[cmd:automation.set_shape]] changes the shape of the segments of one control within a range.
+- [[cmd:automation.thin]] thins one control's points within a range by a low, medium or high amount.
 - [[cmd:automation.gesture]] touches, moves and releases a control as a hand would, so the strip's mode writes it.
 - [[cmd:automation.release_all]] lets go of every control a script is still holding, for example after a script stopped in the middle of a move.

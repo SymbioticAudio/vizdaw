@@ -372,21 +372,29 @@ fn a_sequence_without_drum_tracks_offers_its_tracks(cx: &mut TestAppContext) {
     assert!(!s.has("text", "Choose a Track"));
 }
 
+/// The items of the MIDI menu's submenu `title`.
+fn midi_submenu(m: &vizdaw_gpui::menus::MenuModel, title: &str) -> Vec<ItemSpec> {
+    m.menus
+        .iter()
+        .find(|m| m.title == "MIDI")
+        .expect("a MIDI menu")
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ItemSpec::Submenu {
+                title: t, items, ..
+            } if t == title => Some(items.clone()),
+            _ => None,
+        })
+        .expect("the submenu")
+}
+
 #[gpui::test]
 fn the_drum_menu_is_in_the_menu_bar(cx: &mut TestAppContext) {
     let mut s = drums_grid(cx);
     let m = s.menu_model();
-    let titles: Vec<&str> = m.menus.iter().map(|m| m.title.as_str()).collect();
-    // After Track and the Region menu (slice 10g Ruling 8).
-    let track = titles.iter().position(|t| *t == "Track").unwrap();
-    assert_eq!(
-        titles[track + 1..track + 3],
-        ["Region", "Drum"],
-        "{titles:?}"
-    );
-    let drum = &m.menus[track + 2];
+    let drum = midi_submenu(&m, "Drum");
     let items: Vec<(Option<&str>, Option<bool>)> = drum
-        .items
         .iter()
         .map(|i| match i {
             ItemSpec::Command { title, checked, .. } => (Some(title.as_str()), *checked),
@@ -425,8 +433,8 @@ fn the_drum_menu_is_in_the_menu_bar(cx: &mut TestAppContext) {
     s.cx.run_until_parked();
     assert_eq!(s.value("menu", "View").as_deref(), Some("Timeline"));
     let m = s.menu_model();
-    let drum = m.menus.iter().find(|m| m.title == "Drum").unwrap();
-    assert!(drum.items.iter().any(|i| matches!(
+    let drum = midi_submenu(&m, "Drum");
+    assert!(drum.iter().any(|i| matches!(
         i,
         ItemSpec::Command { title, checked: Some(true), .. } if title == "Timeline View"
     )));
@@ -891,8 +899,9 @@ fn drum(edit: DrumEdit) -> EditCommand {
 }
 
 /// The row menu's items, in order (`E/DrumRowHeaderView.swift:222-236`).
-const ROW_MENU: [&str; 4] = [
+const ROW_MENU: [&str; 5] = [
     "Rename\u{2026}",
+    "Change Note\u{2026}",
     "Show Velocity",
     "Split Row to Own Track",
     "Remove Row",
@@ -1012,7 +1021,7 @@ fn a_row_header_drag_moves_the_row_and_a_double_click_renames(cx: &mut TestAppCo
     assert_eq!(s.edits().len(), n + 1);
     assert_eq!(s.drum_renaming(), None);
     assert!(s.model(|d| d.transport_keys_enabled()));
-    // The row menu, a separator after its second item.
+    // The row menu, a separator after its third item.
     let kick = s.header_at(20., 30.);
     s.right_click_at(kick);
     let items = s.menu_items();
@@ -1022,10 +1031,10 @@ fn a_row_header_drag_moves_the_row_and_a_double_click_renames(cx: &mut TestAppCo
     );
     let gap = |a: &Element, b: &Element| f32::from(b.bounds.top() - a.bounds.bottom());
     assert!(
-        gap(&items[1], &items[2]) > gap(&items[0], &items[1]),
+        gap(&items[2], &items[3]) > gap(&items[0], &items[1]),
         "a separator after Show Velocity"
     );
-    assert!(gap(&items[2], &items[3]) < gap(&items[1], &items[2]));
+    assert!(gap(&items[3], &items[4]) < gap(&items[2], &items[3]));
     s.keys("escape");
     assert!(s.menu_items().is_empty(), "Escape closes the menu");
     // The tree.
@@ -1033,6 +1042,7 @@ fn a_row_header_drag_moves_the_row_and_a_double_click_renames(cx: &mut TestAppCo
         s.row_buttons()
             .iter()
             .map(|e| e.label.as_str())
+            .filter(|l| !l.starts_with("Note of "))
             .collect::<Vec<_>>(),
         [
             "Kick, C2, Drums, Kit",
@@ -1040,10 +1050,15 @@ fn a_row_header_drag_moves_the_row_and_a_double_click_renames(cx: &mut TestAppCo
             "Clap, D#2, Perc, Kit"
         ]
     );
-    let selected: Vec<bool> = s.row_buttons().iter().map(|e| e.selected).collect();
+    let named = |s: &mut Setup| -> Vec<_> {
+        let mut rows = s.row_buttons();
+        rows.retain(|e| !e.label.starts_with("Note of "));
+        rows
+    };
+    let selected: Vec<bool> = named(&mut s).iter().map(|e| e.selected).collect();
     assert_eq!(selected, [true, false, false], "Kick was selected last");
     // Pressing one selects it (a real click at its centre).
-    let clap = s.row_buttons()[2].clone();
+    let clap = named(&mut s)[2].clone();
     s.click_at(clap.bounds.center(), 1);
     assert_eq!(
         s.model(|d| d.drum_selected_row()),
@@ -1292,4 +1307,48 @@ fn select_all_with_no_hits_does_nothing(cx: &mut TestAppContext) {
     s.keys("secondary-a");
     assert!(s.model(|d| d.selection().events.is_empty()));
     assert!(!s.fake.calls().iter().any(|c| c == "set_selection"));
+}
+
+/// A press on a row's note opens every note, the row's checked and one
+/// another row plays off; a pick sends one edit, and a name that only
+/// said the old note follows. The row menu's Change Note… opens it too.
+#[gpui::test]
+fn a_rows_note_is_picked_from_its_list(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    let label = s
+        .elements()
+        .iter()
+        .find(|e| e.role == "button" && e.label.starts_with("Note of Kick"))
+        .expect("the Kick row's note")
+        .label
+        .clone();
+    s.click("button", &label);
+    assert_eq!(s.drum_renaming(), None);
+    let items = s.menu_items();
+    assert_eq!(items.len(), 128);
+    assert!(items[36].selected);
+    assert!(
+        items[36].label.ends_with("36 \u{b7} Kick"),
+        "{}",
+        items[36].label
+    );
+    assert!(!items[38].enabled, "{} is Snare's", items[38].label);
+    // It opens at the row's note, so the ones above it can be reached.
+    let bass = items[35].label.clone();
+    s.click("menuitem", &bass);
+    assert_eq!(
+        s.edits(),
+        [drum(DrumEdit::SetRowNote {
+            seq: 3,
+            lane: 40,
+            row: 1,
+            note: 35,
+            name: Some("Acoustic Bass Drum".into()),
+        })]
+    );
+    assert!(s.menu_items().is_empty(), "the list closed");
+    let kick = s.header_at(20., 30.);
+    s.right_click_at(kick);
+    s.click("menuitem", "Change Note\u{2026}");
+    assert_eq!(s.menu_items().len(), 128);
 }

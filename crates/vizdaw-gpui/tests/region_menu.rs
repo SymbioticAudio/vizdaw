@@ -407,12 +407,14 @@ fn a_bound_key_with_no_editor_says_so_and_never_asks(cx: &mut TestAppContext) {
 fn region_items(m: &MenuModel) -> Vec<(&'static str, bool)> {
     m.menus
         .iter()
-        .find(|s| s.title == "Region")
-        .expect("a Region menu")
+        .find(|s| s.title == "Audio")
+        .expect("an Audio menu")
         .items
         .iter()
         .filter_map(|i| match i {
-            ItemSpec::Command { id, enabled, .. } => Some((*id, *enabled)),
+            ItemSpec::Command { id, enabled, .. } if id.starts_with("region.") => {
+                Some((*id, *enabled))
+            }
             _ => None,
         })
         .collect()

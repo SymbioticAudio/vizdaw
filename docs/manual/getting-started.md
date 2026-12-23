@@ -40,11 +40,13 @@ On Linux and Windows the menu bar is drawn at the top of each song window. On ma
 - **Edit:** Undo, Redo, Cut, Copy, Paste and Select All.
 - **View:** the Arrange and Mix views, the three panes, and Customize Transport Bar….
 - **Editors:** the Piano Roll, List, Strip Chart, Drum Grid and Audio Editor, the nudges and Snap.
-- **Modify:** Select by Rule, Transpose, Quantize, Change Values, Move, Modify Again, templates and Exact Mode.
-- **Sequence:** make a reference from a selection, and go back to the parent sequence.
-- **Track, Region, Drum:** track, audio region and drum row commands.
-- **Transport, Step:** playback, recording, markers, the click and step entry.
-- **Automation, Mixer, Window:** automation modes, groups and VCAs, and the other windows.
+- **Modify:** Select by Rule, Transpose, Quantize, Change Values, Move, Modify Again, templates, Thin Automation and Exact Mode.
+- **Track:** make, duplicate, rename and delete tracks.
+- **Audio:** Normalize, fades, crossfades, your sample editor and the Audio Editor.
+- **MIDI:** the MIDI editors, and submenus for Sequence, Drum and Step Entry.
+- **Transport:** playback, recording, markers and the click.
+- **Automation:** automation modes and Thin Automation.
+- **Window:** the Mixer and the other windows.
 
 ## Undo and Redo
 

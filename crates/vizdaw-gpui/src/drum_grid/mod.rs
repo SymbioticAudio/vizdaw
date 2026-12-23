@@ -45,7 +45,7 @@ use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::selection::TickRange;
 
 use crate::appearance::ThemedCorners as _;
-use crate::arrangement::{TOOL_SEGMENT, bar_icon_button, colors};
+use crate::arrangement::{TOOL_SEGMENT, bar_icon_button, bar_icon_text_button, colors};
 use crate::detail_pane;
 use crate::icons::{self, Face};
 use crate::list_editor::{Entry, bar_menu};
@@ -70,6 +70,7 @@ pub const LENGTH: &str = "Length";
 /// `S/DrumGridPane.swift:123-128`.
 pub const ADD_ROW: &str = "Add Row";
 /// `S/DrumGridPane.swift:126`.
+const ADD_ROW_WIDTH: f32 = 84.;
 pub const ADD_ROW_HELP: &str = "Add Drum Row";
 /// `S/DrumGridPane.swift:159`.
 pub const TRACK: &str = "Track";
@@ -202,6 +203,7 @@ impl DrumGridView {
         self.menu.take().is_some()
             | self.modify.take().is_some()
             | self.headers.menu.take().is_some()
+            | self.headers.notes.take().is_some()
     }
 
     /// Before drawing: whether the grid shows (the pane's detail is the
@@ -748,13 +750,15 @@ fn bar(
 
     // Add Row.
     let add_row = crate::sheet_host::with_help(
-        transport_bar::cluster_button(
+        // Named: a bare + here reads as part of the velocity stepper.
+        bar_icon_text_button(
             "drum-add-row",
-            Face::Icon(AppIcon::Add),
+            AppIcon::Add,
             ADD_ROW,
+            ADD_ROW,
+            ADD_ROW_WIDTH,
+            false,
             None,
-            true,
-            bar_colors::button(),
             scope,
         ),
         ADD_ROW_HELP,

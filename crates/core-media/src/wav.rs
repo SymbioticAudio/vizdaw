@@ -216,6 +216,9 @@ impl WavReader {
             if ch.starts_with(b"data") {
                 break match ds64_size {
                     Some(big) if size == u32::MAX => big,
+                    // A streaming writer that never knew the size: the
+                    // audio runs to the end of the file, past 4 GiB too.
+                    None if size == u32::MAX => u64::MAX,
                     _ => u64::from(size),
                 };
             }

@@ -1,4 +1,4 @@
-//! Region › Normalize… (slice 10g Task 5; Swift `normalize`,
+//! Audio › Normalize… (slice 10g Task 5; Swift `normalize`,
 //! `S/AppCommands.swift:509-519`, a `TextPanel`): the title "Normalize",
 //! its message, one field labelled "Peak level in dB" holding the default
 //! level, and `Cancel` and `Normalize` (the default). The field has the
@@ -141,7 +141,7 @@ impl Sheet for NormalizeSheet {
     }
 }
 
-/// Region › Normalize…: the sheet on `view`'s window, its field taking
+/// Audio › Normalize…: the sheet on `view`'s window, its field taking
 /// the keyboard (none while another sheet is up, or under the control
 /// channel).
 pub fn show(

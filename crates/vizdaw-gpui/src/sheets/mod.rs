@@ -1,5 +1,5 @@
 //! The document sheets of the File menu (slices 7b Tasks 4–6 and 7c),
-//! Region › Normalize… (slice 10g), Takes › Rename… (slice 10h), the
+//! Audio › Normalize… (slice 10g), Takes › Rename… (slice 10h), the
 //! Media Pool's Rename Media and copies offer (slice 10j), Co-Producer's
 //! approval sheet (slice 10l) and Import Stems Folder, each a
 //! [`crate::sheet_host::Sheet`].

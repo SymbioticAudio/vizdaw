@@ -279,6 +279,11 @@ pub const UNMODIFIED_KEYS: &str = "DocumentWindow && !TextInput";
 pub const STEP_CONTEXT: &str = "StepEntry";
 /// The identifier while "reserve number row" keeps the row the locators'.
 pub const RESERVE_CONTEXT: &str = "ReserveNumberRow";
+/// The identifier while the Arrange window has the keyboard.
+pub const ARRANGE_CONTEXT: &str = "ArrangeKeys";
+/// Where the keys that step the selected track act: the editors, the
+/// sliders and the text fields keep their arrows.
+pub const ARRANGE_KEYS: &str = "DocumentWindow && ArrangeKeys && !TextInput";
 /// Where step entry's keys act: in a document window with step entry on,
 /// never while a text field has focus. Bound after the global keys, they
 /// win the same keystroke (GPUI takes the later of two equally deep
@@ -307,12 +312,16 @@ pub fn us_layout(id: &str) -> bool {
 }
 
 /// The key context of the document window's root: step entry on, the
-/// number row reserved, a US layout.
-pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool) -> String {
+/// number row reserved, a US layout, the Arrange window with the keys.
+pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange: bool) -> String {
     let mut c = WINDOW_CONTEXT.to_owned();
     if us {
         c.push(' ');
         c.push_str(US_LAYOUT_CONTEXT);
+    }
+    if arrange {
+        c.push(' ');
+        c.push_str(ARRANGE_CONTEXT);
     }
     if step_entry {
         c.push(' ');
@@ -794,10 +803,10 @@ fn close_detail(front: Option<&DocumentModel>, keymap: &Keymap, torn_front: bool
     item
 }
 
-/// The Region menu's items (`S/AppCommands.swift:276-310`): each of
+/// The Audio menu (owner, 2026-12-21: it was Region): each of
 /// `REGION_COMMANDS` in order, a separator before Open in External
-/// Editor.
-fn region_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+/// Editor, then the Audio Editor.
+fn audio_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
     let mut items = Vec::new();
     for &id in REGION_COMMANDS {
         if id == vizdaw_app::region_commands::OPEN_EXTERNAL {
@@ -805,7 +814,61 @@ fn region_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec>
         }
         items.push(command(id, front, keymap));
     }
+    items.push(ItemSpec::Separator);
+    items.push(command("editors.audio_editor", front, keymap));
     items
+}
+
+/// The MIDI menu (owner, 2026-12-21): the MIDI editors, then what the
+/// Sequence, Drum and Step menus held, each in a submenu.
+fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+    let cmd = |id| command(id, front, keymap);
+    let sub = |title: &str, items| ItemSpec::Submenu {
+        title: title.to_owned(),
+        enabled: front.is_some(),
+        items,
+    };
+    vec![
+        cmd("editors.piano_roll"),
+        cmd("editors.list"),
+        cmd("editors.strip_chart"),
+        cmd("editors.drum_grid"),
+        ItemSpec::Separator,
+        sub(
+            "Sequence",
+            vec![cmd("sequence.make_reference"), cmd("sequence.back")],
+        ),
+        sub(
+            "Drum",
+            vec![
+                cmd("drum.add_row"),
+                cmd("drum.show_velocity"),
+                cmd("drum.split_row"),
+                cmd("drum.remove_row"),
+                ItemSpec::Separator,
+                cmd("drum.timeline"),
+            ],
+        ),
+        sub(
+            "Step Entry",
+            vec![
+                cmd("step.entry"),
+                ItemSpec::Separator,
+                cmd("step.whole"),
+                cmd("step.half"),
+                cmd("step.quarter"),
+                cmd("step.eighth"),
+                cmd("step.sixteenth"),
+                cmd("step.thirty_second"),
+                ItemSpec::Separator,
+                cmd("step.dot"),
+                cmd("step.triplet"),
+                cmd("step.tie"),
+                cmd("step.rest"),
+                cmd("step.delete_last"),
+            ],
+        ),
+    ]
 }
 
 fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
@@ -914,11 +977,6 @@ pub fn menu_model_in(
                 ],
             ),
             menu("Modify", modify_items(front, keymap)),
-            // `S/AppCommands.swift:255-264`.
-            menu(
-                "Sequence",
-                vec![cmd("sequence.make_reference"), cmd("sequence.back")],
-            ),
             menu(
                 "Track",
                 vec![
@@ -929,49 +987,17 @@ pub fn menu_model_in(
                     cmd("track.duplicate"),
                     cmd("track.delete"),
                     cmd("track.rename"),
+                    ItemSpec::Separator,
+                    cmd("track.select_previous"),
+                    cmd("track.select_next"),
                     // `S/AppCommands.swift:273-274`.
                     ItemSpec::Separator,
                     cmd("track.make_mine"),
                 ],
             ),
-            // After Track and before Drum, with Swift's separator before
-            // the external pair; no default keys (slice 10g Ruling 8;
-            // `S/AppCommands.swift:276-310`).
-            menu("Region", region_items(front, keymap)),
-            // After Track (Plan 10d Ruling 7). No default keys (Plan 4e
-            // Ruling 13). Swift `S/AppCommands.swift:311-318`.
-            menu(
-                "Drum",
-                vec![
-                    cmd("drum.add_row"),
-                    cmd("drum.show_velocity"),
-                    cmd("drum.split_row"),
-                    cmd("drum.remove_row"),
-                    ItemSpec::Separator,
-                    cmd("drum.timeline"),
-                ],
-            ),
+            menu("Audio", audio_items(front, keymap)),
+            menu("MIDI", midi_items(front, keymap)),
             menu("Transport", transport_items(front, keymap)),
-            // Swift `AppCommands.swift:354-365`.
-            menu(
-                "Step",
-                vec![
-                    cmd("step.entry"),
-                    ItemSpec::Separator,
-                    cmd("step.whole"),
-                    cmd("step.half"),
-                    cmd("step.quarter"),
-                    cmd("step.eighth"),
-                    cmd("step.sixteenth"),
-                    cmd("step.thirty_second"),
-                    ItemSpec::Separator,
-                    cmd("step.dot"),
-                    cmd("step.triplet"),
-                    cmd("step.tie"),
-                    cmd("step.rest"),
-                    cmd("step.delete_last"),
-                ],
-            ),
             menu(
                 "Automation",
                 vec![
@@ -984,6 +1010,8 @@ pub fn menu_model_in(
                     cmd("automation.mode.trim"),
                     ItemSpec::Separator,
                     cmd("automation.suspend"),
+                    ItemSpec::Separator,
+                    thin_menu(front, keymap),
                 ],
             ),
             // The Media Pool and Song Notes follow the Plugin Manager
@@ -1041,8 +1069,30 @@ pub(crate) fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Ve
             items: templates,
         },
         ItemSpec::Separator,
+        thin_menu(front, keymap),
+        ItemSpec::Separator,
         cmd("modify.exact_mode"),
     ]
+}
+
+/// Thin Automation's submenu, in the Automation and Modify menus: Low,
+/// Medium and High.
+fn thin_menu(front: Option<&DocumentModel>, keymap: &Keymap) -> ItemSpec {
+    let items = vizdaw_app::thin::THIN
+        .iter()
+        .map(|&(id, _, short)| {
+            let mut item = command(id, front, keymap);
+            if let ItemSpec::Command { title, .. } = &mut item {
+                *title = short.to_owned();
+            }
+            item
+        })
+        .collect();
+    ItemSpec::Submenu {
+        title: vizdaw_app::thin::MENU.into(),
+        enabled: front.is_some_and(vizdaw_app::thin::enabled),
+        items,
+    }
 }
 
 /// Runs selection operation `op` on `doc`'s mixer and its selected strips
@@ -1287,6 +1337,8 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             let modified = chord.mods & (COMMAND | CONTROL) != 0;
             let context = if modified {
                 WINDOW_CONTEXT
+            } else if commands::TRACK_STEPS.contains(&id) {
+                ARRANGE_KEYS
             } else {
                 UNMODIFIED_KEYS
             };
