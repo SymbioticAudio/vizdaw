@@ -2591,6 +2591,19 @@ const DRUM_RENAME_ROW_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `drum.set_row_note`.
+const DRUM_ROW_NOTE_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    id_param("lane", "The drum track."),
+    id_param("row", "The row."),
+    ParamSpec {
+        name: "pitch",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: true,
+        help: "The row's new note, 0 to 127. Its hits move with it.",
+    },
+];
+
 /// `track.rename`.
 const TRACK_RENAME_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
@@ -4570,6 +4583,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         ))
     },
     CommandSpec {
+        class: Class::Change,
+        params: DRUM_ROW_NOTE_PARAMS,
+        ..key_only(cmd(
+            "drum.set_row_note",
+            "Drum",
+            "Set Drum Row Note",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
         params: ON,
         ..cmd("drum.show_velocity", "Drum", "Show Velocity", None, true)
     },
@@ -5597,6 +5621,26 @@ pub const COMMANDS: &[CommandSpec] = &[
             answered_by: &["name"],
         }],
         ..cmd("track.rename", "Track", "Rename Track", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "track.select_previous",
+            "Track",
+            "Select Previous Track",
+            Some("↑"),
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "track.select_next",
+            "Track",
+            "Select Next Track",
+            Some("↓"),
+            true,
+        )
     },
     // Plan 8b Ruling 1: the composer's act alone, so refused to Co-Producer.
     CommandSpec {

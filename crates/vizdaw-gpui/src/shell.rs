@@ -970,6 +970,19 @@ impl DocumentWindow {
         if action.id.starts_with("transport.") {
             self.after_transport(window, cx);
         }
+        if commands::TRACK_STEPS.contains(&action.id.as_ref())
+            && let Some(Some(lane)) = lane
+            && let Some(row) = self
+                .read_model(cx, |d| {
+                    // An open automation lane is a row too.
+                    d.arrange_rows()
+                        .iter()
+                        .position(|r| *r == vizdaw_app::arrangement::DisplayRow::Track { lane })
+                })
+                .flatten()
+        {
+            self.arrangement.reveal_row(row);
+        }
         // An editor this opened has the keys at once, not a draw later.
         let now = self.pane_editor(cx);
         if now != editor && now.is_some() && self.window_kind() == WindowKind::Document {
@@ -2336,13 +2349,14 @@ impl DocumentWindow {
                 )
         };
         // The left pane's Channel Strip is a placement while the focused
-        // track has a strip (or the mixer is still to be read); otherwise
-        // the pane shows a note and the placement goes, ending its drag.
+        // track has a strip (or the mixer is still to be read, or read
+        // again); otherwise the pane shows a note and the placement goes,
+        // ending its drag.
         let strip_mixer = self.place_mixer(
             MixerPlacement::Strip,
             frames.of(PaneSide::Left).is_some()
                 && host.setup.left.view == PaneView::Strip
-                && host.left_strip.placed(),
+                && host.strip_placed(),
             window,
             cx,
         );
@@ -2542,22 +2556,29 @@ impl DocumentWindow {
     /// The root's key context: step entry on adds [`menus::STEP_CONTEXT`],
     /// "reserve number row" [`menus::RESERVE_CONTEXT`], a US keyboard
     /// layout [`menus::US_LAYOUT_CONTEXT`] (read each render; a layout
-    /// change redraws the window).
-    fn key_context(&self, cx: &App) -> String {
+    /// change redraws the window), the Arrange window with the keyboard
+    /// [`menus::ARRANGE_CONTEXT`].
+    fn key_context(&self, window: &Window, cx: &App) -> String {
         let s = self.app.read(cx);
         let step = s
             .store
             .document(self.doc)
             .is_some_and(DocumentModel::step_entry_on);
         let us = menus::us_layout(&s.keyboard_layout_id(cx));
-        menus::window_context(step, s.keys.reserve_number_row(&s.prefs), us)
+        // An open menu has the arrows.
+        let menu = self
+            .menu_bar
+            .as_ref()
+            .is_some_and(|m| m.open_menu().is_some());
+        let arrange = !menu && self.focused_pane(window) == Some(EditPane::Arrange);
+        menus::window_context(step, s.keys.reserve_number_row(&s.prefs), us, arrange)
     }
 
     /// The window's root: its key context, focus, key handlers and
     /// actions, filling the window.
-    fn root(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn root(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         crate::co_producer::probe::watch_input(div())
-            .key_context(self.key_context(cx).as_str())
+            .key_context(self.key_context(window, cx).as_str())
             .track_focus(&self.focus)
             // A held Escape acts once: the repeats stop here, before any
             // canvas, header or menu handler below sees them. macOS and
@@ -2727,7 +2748,7 @@ impl DocumentWindow {
             panes::mixer(content, &scope)
         });
         let content = self
-            .root(cx)
+            .root(window, cx)
             .children(menu_bar)
             .child(
                 div()
@@ -2901,7 +2922,7 @@ impl DocumentWindow {
             edit_focus::pane_frame(body, EditPane::Detail(slot), false, cx)
         });
         let content = self
-            .root(cx)
+            .root(window, cx)
             .children(menu_bar)
             .children(body)
             .when_some(status, |d, status| {
@@ -3262,7 +3283,7 @@ impl Render for DocumentWindow {
         // After the regions, so their paths stay put as bars come and go.
         let bars = banners::render(banners, &mut root, cx);
         let content = self
-            .root(cx)
+            .root(window, cx)
             .children(menu_bar)
             .when_some(bar, |d, bar| {
                 d.child(transport_bar::render(

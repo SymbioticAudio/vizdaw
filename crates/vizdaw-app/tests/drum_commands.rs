@@ -262,11 +262,13 @@ fn the_explicit_forms_run_through_the_table() {
         vec![("name".into(), ArgValue::Text("Kick 2".into()))],
     ]
     .concat();
+    let note = [row.clone(), vec![int("pitch", 41)]].concat();
     for (id, args) in [
         ("drum.add_row", track),
         ("drum.split_row", row.clone()),
         ("drum.remove_row", row),
         ("drum.rename_row", rename),
+        ("drum.set_row_note", note),
     ] {
         f.clear_calls();
         let ran = commands::run(id, &args, &mut m);
