@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::{
     DrumEdit, DrumGridLayoutRow, DrumGridSettingsRow, DrumLaneRow, DrumRowRow, DrumSpotRow,
-    drum_grid_layout, drum_grid_spot,
+    drum_grid_cells, drum_grid_hits_at, drum_grid_layout, drum_grid_spot,
 };
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
-use super::DrumGridSettings;
+use super::{DrumGridSettings, DrumView};
 use crate::alerts::error_message;
 use crate::document::DocumentModel;
 use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates};
@@ -114,6 +114,41 @@ impl DocumentModel {
     pub fn drum_focus_range_in(&self, slot: DetailSlot) -> Option<TickRange> {
         let target = self.drum_target(slot)?;
         self.target_ticks(&target)
+    }
+
+    /// Selects what `slot`'s row `row` of track `lane` shows at tick `at`,
+    /// unless one of it is selected already: the hits of the cell in the
+    /// matrix, those under `at` in the timeline (`grab`: a hit's least
+    /// width). Nothing there keeps the selection.
+    pub fn drum_select_hit_in(
+        &mut self,
+        slot: DetailSlot,
+        lane: usize,
+        row: usize,
+        at: i64,
+        grab: i64,
+    ) {
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return;
+        };
+        let lanes = self.drum_lanes_in(slot);
+        let Some(l) = lanes.get(lane) else { return };
+        let Some(r) = l.rows.get(row) else { return };
+        let set = self.drum_settings();
+        let found = match set.view {
+            DrumView::Matrix => drum_grid_cells(r.hits.clone(), at, at.saturating_add(1), set.step)
+                .map(|c| c.into_iter().flat_map(|c| c.hits).collect()),
+            DrumView::Timeline => drum_grid_hits_at(r.hits.clone(), at, grab),
+        };
+        let events: Vec<u64> = found.unwrap_or_default();
+        if events.is_empty() || events.iter().any(|e| self.selection().events.contains(e)) {
+            return;
+        }
+        self.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![LaneRef { seq, lane: l.lane }],
+            events,
+        });
     }
 
     /// Select All in `slot`'s Drum Grid: every hit of its drum tracks in

@@ -411,6 +411,46 @@ impl DocumentModel {
         row.values(&self.strip_events(slot), tempo)
     }
 
+    /// Selects the event drawn on `row` at tick `at`, unless it is selected
+    /// already: of those starting within `[at - before, at + after]` the
+    /// nearest, and of several at its tick (a chord's bars) the one whose
+    /// value is nearest `value`. Where one of those is selected, or nothing
+    /// is there, the selection stays.
+    pub fn strip_select_at(
+        &mut self,
+        slot: ChartSlot,
+        row: StripLane,
+        at: StripPoint,
+        (before, after): (i64, i64),
+    ) {
+        let Some((seq, lane)) = self.strip_lane(slot) else {
+            return;
+        };
+        let near: Vec<(u64, i64, i64)> = self
+            .strip_values(slot, row)
+            .into_iter()
+            .filter(|v| {
+                v.tick >= at.tick.saturating_sub(before) && v.tick <= at.tick.saturating_add(after)
+            })
+            .filter_map(|v| Some((v.id?, v.tick, v.value)))
+            .collect();
+        let Some(tick) = near.iter().map(|v| v.1).min_by_key(|t| t.abs_diff(at.tick)) else {
+            return;
+        };
+        let here = || near.iter().filter(|v| v.1 == tick);
+        if here().any(|v| self.selection().events.contains(&v.0)) {
+            return;
+        }
+        let Some(id) = here().min_by_key(|v| v.2.abs_diff(at.value)).map(|v| v.0) else {
+            return;
+        };
+        self.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![LaneRef { seq, lane }],
+            events: vec![id],
+        });
+    }
+
     /// The write in progress on `row` (Plan 5e-2 Ruling 9): the session's
     /// preview of its target while `playing_seq` is the chart's sequence;
     /// empty for other rows, when stopped, while another sequence plays,

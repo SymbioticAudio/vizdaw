@@ -1522,7 +1522,26 @@ impl DocumentWindow {
             Some((lane, d.strip_shape_menu(slot, lane, at)?))
         });
         let Some(Some((lane, menu))) = found else {
-            // Off a segment: the Modify menu, for the selected events.
+            // Off a segment: the Modify menu, for the selected events. An
+            // event under the pointer that is not selected is selected
+            // first, as in the Piano Roll.
+            let slop = |points: f32| {
+                let t = frame.axis.ticks_per_point() * f64::from(points);
+                t.ceil() as i64
+            };
+            // A bar is drawn from its tick on.
+            let reach = (slop(BAR_WIDTH + 1.), slop(DOT));
+            self.with_model(cx, |d| {
+                let rows = d.strip_rows(slot);
+                let Some(row) = frame.row_at(at.1, rows.len()) else {
+                    return;
+                };
+                let Some(&lane) = rows.get(row) else { return };
+                if !frame.in_title(at.0, at.1, row) {
+                    let value = frame.scale(row, lane).value_at(at.1);
+                    d.strip_select_at(slot, lane, StripPoint { tick, value }, reach);
+                }
+            });
             self.open_modify_menu(ModifyIn::Chart(slot), Some(e.position), cx);
             return;
         };
