@@ -195,6 +195,29 @@ fn a_data_size_past_the_end_is_cut_to_whole_frames() {
     assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25]);
 }
 
+/// A writer that streams can't go back to fill its sizes in: 0xFFFFFFFF
+/// says "to the end of the file", past 4 GiB too.
+#[test]
+fn a_streamed_wav_past_four_gigabytes_is_read_to_its_end() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.wav");
+    let mut b = wav(&plain(1, 1, 48_000, 16), &[], &[]);
+    b[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    // A sparse file: 4 GiB of silence, then one sample.
+    let mut f = std::fs::File::create(&p).unwrap();
+    f.write_all(&b).unwrap();
+    f.seek(SeekFrom::Start(b.len() as u64 + (1u64 << 32)))
+        .unwrap();
+    f.write_all(&le16(&[16384])).unwrap();
+    drop(f);
+    let r = WavReader::open(&p).unwrap();
+    assert_eq!(r.info().frames, (1 << 31) + 1);
+    let mut out = [9.0; 2];
+    assert_eq!(r.read(1 << 31, &mut out, &mut Vec::new()).unwrap(), 1);
+    assert_eq!(out[0], 0.5);
+}
+
 #[test]
 fn a_file_cut_after_opening_reads_short() {
     let dir = tempfile::tempdir().unwrap();
@@ -659,6 +682,75 @@ mod importer {
                 .unwrap_or(0);
             assert_eq!(n, 0, "{d} holds files");
         }
+    }
+
+    /// Replaces the file with `with` once it has been probed.
+    struct Swap<'a> {
+        with: &'a Path,
+    }
+
+    impl MediaImporter for Swap<'_> {
+        fn probe(&self, p: &Path) -> Result<core_media::import::SourceInfo, MediaError> {
+            let info = FileImporter.probe(p)?;
+            // Gone after the first time.
+            let _ = std::fs::rename(self.with, p);
+            Ok(info)
+        }
+
+        fn decode(
+            &self,
+            p: &Path,
+            rate: u32,
+            sink: &mut dyn FnMut(&[f32]) -> Result<(), MediaError>,
+            cancel: &AtomicBool,
+        ) -> Result<u64, MediaError> {
+            FileImporter.decode(p, rate, sink, cancel)
+        }
+    }
+
+    fn swapped(first: (u32, u16), then: (u32, u16)) -> Result<Vec<Imported>, MediaError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, new) = (dir.path().join("a.wav"), dir.path().join("new.wav"));
+        wav24(&src, first.0, first.1, 4800);
+        wav24(&new, then.0, then.1, 6000);
+        let pkg = dir.path().join("P.vizdaw");
+        let format = AudioFormat {
+            sample_rate: 48_000,
+            depth: BitDepth::Int24,
+        };
+        let r = import_file(
+            &Swap { with: &new },
+            &src,
+            &pkg,
+            format,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        );
+        if r.is_err() {
+            media_is_empty(&pkg);
+        }
+        r
+    }
+
+    #[test]
+    fn a_file_replaced_by_one_of_another_shape_is_refused() {
+        for (first, then) in [
+            ((48_000, 1), (48_000, 2)),
+            ((48_000, 2), (48_000, 1)),
+            ((48_000, 2), (48_000, 6)),
+            ((48_000, 2), (44_100, 2)),
+        ] {
+            match swapped(first, then) {
+                Err(MediaError::Refused(m)) => assert!(m.contains("changed"), "{m}"),
+                other => panic!("{first:?} to {then:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_by_one_of_the_same_shape_imports() {
+        let made = swapped((48_000, 2), (48_000, 2)).unwrap();
+        assert_eq!((made[0].channels, made[0].length_frames), (2, 6000));
     }
 
     #[test]

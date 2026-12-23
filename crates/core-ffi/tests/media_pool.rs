@@ -915,6 +915,49 @@ fn search_takes_the_first_of_two_files_sharing_the_name() {
     s.close().unwrap();
 }
 
+/// A file of the right name and duration that can't be relinked (here, too
+/// many channels) gives way to a later one that can; with no other, its own
+/// problem is what the item shows.
+#[test]
+fn search_passes_over_a_match_it_cannot_relink() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = caf(
+        &dir.path().join("in/b.caf"),
+        48_000,
+        2,
+        4800,
+        BitDepth::Int24,
+        0.25,
+    );
+    let (s, pkg, id) = saved_demo_with(dir.path(), &src);
+    std::fs::remove_file(pkg.join(&row(&s, id).path)).unwrap();
+    s.recheck_media().unwrap();
+    let folder = dir.path().join("found");
+    std::fs::create_dir_all(folder.join("p")).unwrap();
+    wav(&folder.join("p/b.wav"), 4, 4800);
+    let search = || wait(&s, s.search_media(folder.display().to_string()).unwrap());
+    let j = search();
+    assert!(j.created.is_empty(), "{j:?}");
+    assert!(format!("{j:?}").contains("channels"), "{j:?}");
+    let good = caf(
+        &folder.join("q/b.caf"),
+        48_000,
+        2,
+        4800,
+        BitDepth::Int24,
+        0.75,
+    );
+    let j = search();
+    assert_eq!(j.created, vec![id], "{j:?}");
+    let r = row(&s, id);
+    assert_eq!(r.offline, None);
+    assert_eq!(
+        hash_file(&pkg.join(&r.path)).unwrap(),
+        hash_file(&good).unwrap()
+    );
+    s.close().unwrap();
+}
+
 /// Task 1 carry: a file with no audio is refused clearly, whether it is
 /// copied in or already in `Media/`.
 #[test]
