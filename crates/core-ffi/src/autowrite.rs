@@ -28,6 +28,8 @@ use core_model::automation::{AutomationMode, AutomationTarget, fader_db, fader_n
 use core_model::command::{AutomationWrite, MAX_WRITE_POINTS};
 use core_model::ids::SeqId;
 use core_model::shape::{AUTOMATION_BAKE_TOL, SegmentShape, split_curve_outside};
+pub use core_model::thin::Thinning;
+use core_model::thin::{is_db, keep};
 use core_model::time::Tick;
 
 /// The writing mode a gesture was made in, carried as the stamp's tag (0:
@@ -76,44 +78,6 @@ impl WriteMode {
             AutomationMode::Trim => Some(WriteMode::Trim),
         }
     }
-}
-
-/// How closely written automation follows the gesture (Ruling 12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Thinning {
-    /// The finest.
-    Low,
-    /// The spec's tolerances.
-    #[default]
-    Medium,
-    /// The coarsest.
-    High,
-}
-
-impl Thinning {
-    /// Ruling 12: 0.04/0.1/0.2 dB for fader and send targets,
-    /// 0.001/0.0025/0.005 otherwise.
-    pub fn tolerance(self, target: AutomationTarget) -> f64 {
-        match (self, is_db(target)) {
-            (Thinning::Low, true) => 0.04,
-            (Thinning::Medium, true) => 0.1,
-            (Thinning::High, true) => 0.2,
-            (Thinning::Low, false) => 0.001,
-            (Thinning::Medium, false) => 0.0025,
-            (Thinning::High, false) => 0.005,
-        }
-    }
-}
-
-/// A level in dB (a fader, a VCA's included, or a send): thinned in dB, Trim offsets it in
-/// dB (Rulings 11, 12).
-fn is_db(target: AutomationTarget) -> bool {
-    matches!(
-        target,
-        AutomationTarget::StripFader(_)
-            | AutomationTarget::SendLevel(..)
-            | AutomationTarget::VcaFader(_)
-    )
 }
 
 /// What one pass captured, and what the writer reads of the document.
@@ -682,78 +646,13 @@ pub fn writes(c: &AutoCapture<'_>) -> Vec<TargetWrite> {
     made.into_iter().map(|(_, _, _, w)| w).collect()
 }
 
-/// Ramer–Douglas–Peucker on vertical distance (Ruling 12): in dB when `db`
-/// (normalised fader values), keeping only changes when `stepped`; the
-/// first and last samples always stay; on equal maximum distance the
-/// earliest index splits; iterative, with an explicit stack (pre-flight
-/// M7).
+/// The samples written automation keeps (Ruling 12): [`core_model::thin`],
+/// with positions in frames.
 pub fn thin(samples: &[(u64, f64)], tolerance: f64, db: bool, stepped: bool) -> Vec<(u64, f64)> {
-    let n = samples.len();
-    if n <= 2 {
-        return samples.to_vec();
-    }
-    if stepped {
-        let mut prev: Option<f64> = None;
-        return samples
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| {
-                let changed = prev.is_none_or(|p| p != s.1);
-                prev = Some(s.1);
-                changed || *i + 1 == n
-            })
-            .map(|(_, s)| *s)
-            .collect();
-    }
-    let y: Vec<f64> = samples
-        .iter()
-        .map(|s| if db { fader_db(s.1) } else { s.1 })
-        .collect();
-    let at = |i: usize| -> (f64, f64) {
-        (
-            samples.get(i).map_or(0.0, |s| s.0 as f64),
-            y.get(i).copied().unwrap_or(0.0),
-        )
-    };
-    let mut keep = vec![false; n];
-    for i in [0, n - 1] {
-        if let Some(k) = keep.get_mut(i) {
-            *k = true;
-        }
-    }
-    let mut stack: Vec<(usize, usize)> = vec![(0, n - 1)];
-    while let Some((a, b)) = stack.pop() {
-        if b <= a.saturating_add(1) {
-            continue;
-        }
-        let ((xa, ya), (xb, yb)) = (at(a), at(b));
-        let mut best: Option<(usize, f64)> = None;
-        for i in a + 1..b {
-            let (x, v) = at(i);
-            let line = if xb > xa {
-                ya + (yb - ya) * (x - xa) / (xb - xa)
-            } else {
-                ya
-            };
-            let d = (v - line).abs();
-            // Strictly greater: the earliest of equal distances splits.
-            if best.is_none_or(|(_, m)| d > m) {
-                best = Some((i, d));
-            }
-        }
-        if let Some((i, d)) = best
-            && d > tolerance
-        {
-            if let Some(k) = keep.get_mut(i) {
-                *k = true;
-            }
-            stack.push((i, b));
-            stack.push((a, i));
-        }
-    }
+    let line: Vec<(f64, f64)> = samples.iter().map(|s| (s.0 as f64, s.1)).collect();
     samples
         .iter()
-        .zip(keep)
+        .zip(keep(&line, tolerance, db, stepped))
         .filter(|(_, k)| *k)
         .map(|(s, _)| *s)
         .collect()

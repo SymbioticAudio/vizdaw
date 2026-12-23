@@ -26,6 +26,7 @@ use core_model::ids::{LaneId, SeqId};
 use core_model::mixer::{GAIN_FLOOR_DB, GAIN_MAX_DB};
 use core_model::query::routing::resolve;
 use core_model::shape::{DEFAULT_BEND, SegmentShape};
+use core_model::thin::Thinning;
 use core_model::time::Tick;
 
 /// The most notes or points one read gives (plan 8e Rulings 3 and 7).
@@ -527,8 +528,51 @@ fn set_shape_commands(
     })])
 }
 
-/// The core-model commands for `automation.write` and
-/// `automation.set_shape` (CREATIVE_IDS), in
+/// The thinning an `amount` argument of `automation.thin` names.
+fn amount_arg(id: &str, args: &[(String, ArgValue)]) -> Result<Thinning, VizError> {
+    match arg(args, "amount") {
+        None => Ok(Thinning::Medium),
+        Some(ArgValue::Text(t)) if t == "low" => Ok(Thinning::Low),
+        Some(ArgValue::Text(t)) if t == "medium" => Ok(Thinning::Medium),
+        Some(ArgValue::Text(t)) if t == "high" => Ok(Thinning::High),
+        _ => Err(bad(format!("{id}: {}", registry::AMOUNT_REFUSED))),
+    }
+}
+
+/// `automation.thin`: one `ThinAutomation` over the active-take points of
+/// `target` in `start..=end` of sequence `seq`.
+fn thin_commands(
+    doc: &Document,
+    seq: SeqId,
+    target: AutomationTarget,
+    range: (Tick, Tick),
+    thinning: Thinning,
+    stepped: bool,
+) -> Result<Vec<Command>, VizError> {
+    let mut events = Vec::new();
+    for lane in &doc.sequence(seq)?.lanes {
+        let Some(take) = lane.active() else { continue };
+        events.extend(take.events.values().filter_map(|e| match e.body {
+            EventBody::Automation { target: et, .. }
+                if et == target && e.tick >= range.0 && e.tick <= range.1 =>
+            {
+                Some(e.id)
+            }
+            _ => None,
+        }));
+    }
+    if events.is_empty() {
+        return Err(bad(core_model::thin::NOTHING_TO_THIN));
+    }
+    Ok(vec![Command::Event(EventCmd::ThinAutomation {
+        events,
+        thinning,
+        stepped: stepped.then_some(target).into_iter().collect(),
+    })])
+}
+
+/// The core-model commands for `automation.write`,
+/// `automation.set_shape` and `automation.thin` (CREATIVE_IDS), in
 /// order; Ruling 1's refusals, all found from `doc` (and `host`) before
 /// any command is built. `args` are the registry's, read by name and
 /// checked again.
@@ -555,6 +599,17 @@ pub fn commands_for(
     if id == "automation.set_shape" {
         let shape = shape_arg(id, args)?;
         return set_shape_commands(doc, seq, target, (start_tick, end_tick), shape);
+    }
+    if id == "automation.thin" {
+        let thinning = amount_arg(id, args)?;
+        // A parameter that holds its values must not be thinned as a ramp:
+        // only its running plug-in says which it is.
+        let stepped = matches!(
+            scale_of(doc, target, host)?,
+            Scale::Switch | Scale::Param { stepped: true, .. }
+        );
+        let range = (start_tick, end_tick);
+        return thin_commands(doc, seq, target, range, thinning, stepped);
     }
     let list = registry::point_list(need_text(id, args, "points")?, start, end).map_err(bad)?;
     let scale = scale_of(doc, target, host)?;

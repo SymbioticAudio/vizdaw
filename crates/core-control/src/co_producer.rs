@@ -99,6 +99,7 @@ pub const TRANSLATED: &[&str] = &[
     "track.set_instrument",
     "automation.write",
     "automation.set_shape",
+    "automation.thin",
     "region.set_fade_shape",
     "destination.set_sound",
     "lane.set_output",
@@ -228,6 +229,7 @@ const FADE_TO_CURSOR: &str = "fades the selection to the playhead: use region.se
 const SET_LOCATOR: &str = "sets a locator at the playhead: use locator.set";
 const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
 const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
+const THIN: &str = "thins the selected points: use automation.thin";
 const TRACK_STEP: &str = "changes which track is selected; Co-Producer names tracks";
 const MAKE_MINE: &str = "only the composer takes a track over";
 const NOT_FOR_CO_PRODUCER: &str =
@@ -282,6 +284,9 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "automation.gesture",
         "a live control gesture: use automation.write",
     ),
+    ("automation.thin_low", THIN),
+    ("automation.thin_medium", THIN),
+    ("automation.thin_high", THIN),
     ("automation.mode.off", AUTOMATION_MODE),
     ("automation.mode.read", AUTOMATION_MODE),
     ("automation.mode.touch", AUTOMATION_MODE),

@@ -112,6 +112,7 @@ pub const TABLE: &[Entry] = &[
     mixer("track.set_instrument"),
     creative("automation.write"),
     creative("automation.set_shape"),
+    creative("automation.thin"),
     fixes("region.set_fade_shape"),
     fixes("destination.set_sound"),
     fixes("lane.set_output"),

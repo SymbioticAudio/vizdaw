@@ -218,7 +218,7 @@ fn fade_frames_reads_ms_seconds_and_frames() {
     );
     assert_eq!(
         E::NO_CROSSFADE_HINT,
-        "This region has no crossfade. Use Region \u{203A} Crossfade."
+        "This region has no crossfade. Use Audio \u{203A} Crossfade."
     );
 }
 

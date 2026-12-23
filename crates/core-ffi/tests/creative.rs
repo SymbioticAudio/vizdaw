@@ -667,6 +667,43 @@ fn set_shape_sets_range_one_undo() {
     t.s.close().unwrap();
 }
 
+/// `automation.thin` drops the points a line does not need, in one undo
+/// step, and says what it is about in the preview.
+#[test]
+fn thin_drops_the_points_a_line_does_not_need() {
+    if !in_temp_home("thin_drops_the_points_a_line_does_not_need") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let target = format!("pan:{}", t.drums);
+    s.co_producer_begin("pan".into()).unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.write",
+            write(t.seq, &target, "0:0 15360:10 30720:20 46080:80 61440:0"),
+        )],
+    )
+    .unwrap();
+    s.co_producer_end().unwrap();
+    let args = |amount: &str| {
+        let mut a = set_shape(t.seq, &target, 0, 61_440, "");
+        a.pop();
+        a.push(text("amount", amount));
+        a
+    };
+    s.co_producer_begin("fewer points".into()).unwrap();
+    assert!(co_producer_step(s, vec![planned("automation.thin", args("lots"))]).is_err());
+    co_producer_step(s, vec![planned("automation.thin", args("low"))]).unwrap();
+    s.co_producer_end().unwrap();
+    assert_eq!(read_shapes(&t, &target).len(), 4);
+    s.undo().unwrap();
+    assert_eq!(read_shapes(&t, &target).len(), 5);
+    t.s.close().unwrap();
+}
+
 /// Review I4: "bars 1-5 ease in" with a point exactly at bar 5 bends
 /// bars 1-5 only; the segment from bar 5 on keeps its shape.
 #[test]

@@ -203,6 +203,15 @@ pub enum EventEdit {
         /// The shape.
         shape: crate::events::SegmentShapeRow,
     },
+    /// Remove the automation points their lines can lose.
+    ThinAutomation {
+        /// The points that may go.
+        events: Vec<u64>,
+        /// How closely the rest follow the original.
+        thinning: crate::automation::ThinningRow,
+        /// The targets that hold each value, besides mute and solo.
+        stepped: Vec<crate::events::AutomationTargetRow>,
+    },
     /// Set or clear the destination override.
     SetDest {
         /// The events.
@@ -1158,6 +1167,18 @@ fn event_cmd(e: &EventEdit) -> Result<EventCmd, VizError> {
         EventEdit::SetShape { events, shape } => EventCmd::SetShape {
             events: ids(events),
             shape: crate::events::shape_of(*shape),
+        },
+        EventEdit::ThinAutomation {
+            events,
+            thinning,
+            stepped,
+        } => EventCmd::ThinAutomation {
+            events: ids(events),
+            thinning: (*thinning).into(),
+            stepped: stepped
+                .iter()
+                .map(|t| crate::events::automation_target_of(*t))
+                .collect(),
         },
         EventEdit::SetDest { events, dest } => EventCmd::SetDest {
             events: ids(events),

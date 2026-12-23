@@ -1019,7 +1019,11 @@ const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
 
 /// Plan 8e Ruling 1's creative commands: automation writes. Note writing
 /// has its own `midi.*` commands (gap slice), not listed here.
-pub const CREATIVE_IDS: &[&str] = &["automation.write", "automation.set_shape"];
+pub const CREATIVE_IDS: &[&str] = &[
+    "automation.write",
+    "automation.set_shape",
+    "automation.thin",
+];
 
 /// The most points in one point list (plan 8e Ruling 1).
 pub const MAX_POINTS: usize = 1024;
@@ -3920,6 +3924,27 @@ const AUTOMATION_SET_SHAPE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// What `automation.thin` says about an `amount` it does not know.
+pub const AMOUNT_REFUSED: &str = "`amount` must be low, medium or high";
+
+/// The names an `amount` argument of `automation.thin` may take.
+pub const AMOUNT_NAMES: [&str; 3] = ["low", "medium", "high"];
+
+/// `automation.thin`: the range and target of `automation.write`, and how
+/// much may go.
+const AUTOMATION_THIN_PARAMS: &[ParamSpec] = &[
+    AUTOMATION_SEQ,
+    AUTOMATION_TARGET,
+    AUTOMATION_START,
+    AUTOMATION_END,
+    ParamSpec {
+        name: "amount",
+        kind: ParamKind::Text,
+        required: false,
+        help: "low, medium (default) or high: how far the line may move, 0.04, 0.1 or 0.2 dB for fader and send, 0.1, 0.25 or 0.5 % otherwise. Peaks and curved segments stay.",
+    },
+];
+
 /// `ui.automation_lane`: which lane of which track the arrange view shows.
 const UI_AUTOMATION_LANE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -5369,6 +5394,19 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Thinning written automation, through a preview too. The menu's three
+    // act on the selection.
+    CommandSpec {
+        class: Class::Change,
+        params: AUTOMATION_THIN_PARAMS,
+        ..key_only(cmd(
+            "automation.thin",
+            "Mixer",
+            "Thin Automation",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         class: Class::Change,
         ..cmd("automation.mode.off", "Automation", "Off", None, true)
@@ -5392,6 +5430,36 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         ..cmd("automation.mode.trim", "Automation", "Trim", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "automation.thin_low",
+            "Automation",
+            "Thin Automation (Low)",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "automation.thin_medium",
+            "Automation",
+            "Thin Automation (Medium)",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "automation.thin_high",
+            "Automation",
+            "Thin Automation (High)",
+            None,
+            true,
+        )
     },
     CommandSpec {
         class: Class::Change,
@@ -6599,6 +6667,11 @@ fn creative_rules(
         && !SHAPE_NAMES.contains(&t)
     {
         return Err(p.error(SHAPE_REFUSED));
+    }
+    if let Some(t) = text_arg(out, "amount")
+        && !AMOUNT_NAMES.contains(&t)
+    {
+        return Err(p.error(AMOUNT_REFUSED));
     }
     Ok(())
 }

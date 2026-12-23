@@ -372,21 +372,29 @@ fn a_sequence_without_drum_tracks_offers_its_tracks(cx: &mut TestAppContext) {
     assert!(!s.has("text", "Choose a Track"));
 }
 
+/// The items of the MIDI menu's submenu `title`.
+fn midi_submenu(m: &vizdaw_gpui::menus::MenuModel, title: &str) -> Vec<ItemSpec> {
+    m.menus
+        .iter()
+        .find(|m| m.title == "MIDI")
+        .expect("a MIDI menu")
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ItemSpec::Submenu {
+                title: t, items, ..
+            } if t == title => Some(items.clone()),
+            _ => None,
+        })
+        .expect("the submenu")
+}
+
 #[gpui::test]
 fn the_drum_menu_is_in_the_menu_bar(cx: &mut TestAppContext) {
     let mut s = drums_grid(cx);
     let m = s.menu_model();
-    let titles: Vec<&str> = m.menus.iter().map(|m| m.title.as_str()).collect();
-    // After Track and the Region menu (slice 10g Ruling 8).
-    let track = titles.iter().position(|t| *t == "Track").unwrap();
-    assert_eq!(
-        titles[track + 1..track + 3],
-        ["Region", "Drum"],
-        "{titles:?}"
-    );
-    let drum = &m.menus[track + 2];
+    let drum = midi_submenu(&m, "Drum");
     let items: Vec<(Option<&str>, Option<bool>)> = drum
-        .items
         .iter()
         .map(|i| match i {
             ItemSpec::Command { title, checked, .. } => (Some(title.as_str()), *checked),
@@ -425,8 +433,8 @@ fn the_drum_menu_is_in_the_menu_bar(cx: &mut TestAppContext) {
     s.cx.run_until_parked();
     assert_eq!(s.value("menu", "View").as_deref(), Some("Timeline"));
     let m = s.menu_model();
-    let drum = m.menus.iter().find(|m| m.title == "Drum").unwrap();
-    assert!(drum.items.iter().any(|i| matches!(
+    let drum = midi_submenu(&m, "Drum");
+    assert!(drum.iter().any(|i| matches!(
         i,
         ItemSpec::Command { title, checked: Some(true), .. } if title == "Timeline View"
     )));

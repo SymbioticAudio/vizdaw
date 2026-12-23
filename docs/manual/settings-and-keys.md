@@ -21,7 +21,7 @@ Editing sets how nudges move notes, and a few editing defaults.
 - **Nudge in Time:** step by a **Note Value** (optionally a triplet) or by a number of **Ticks**.
 - **Nudge in Pitch:** by **Semitones** or by **Scale Steps**, with a **Root** and **Scale**. **Follow the sequence's key signature** uses the key set in the sequence instead.
 - **Crossfades:** the default crossfade length for new crossfades.
-- **External Sample Editor:** the program Region ▸ Open in External Editor uses. **Choose…** picks it; **Clear** goes back to the system's default.
+- **External Sample Editor:** the program Audio ▸ Open in External Editor uses. **Choose…** picks it; **Clear** goes back to the system's default.
 
 The **Snap audio edits to zero crossings** switch is saved but does not change edits yet.
 

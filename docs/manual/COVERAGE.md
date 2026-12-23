@@ -196,12 +196,16 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `automation.release_all` | Mixer | Release Channel Touches | [automation.md](automation.md), [troubleshooting.md](troubleshooting.md) | Recovery tool for scripts that left a control held; unclear when a musician would need it. |
 | `automation.write` | Mixer | Write Automation | [automation.md](automation.md) |  |
 | `automation.set_shape` | Mixer | Set Curve Shape | [automation.md](automation.md) |  |
+| `automation.thin` | Mixer | Thin Automation | [automation.md](automation.md) |  |
 | `automation.mode.off` | Automation | Off | [automation.md](automation.md) |  |
 | `automation.mode.read` | Automation | Read | [automation.md](automation.md) |  |
 | `automation.mode.touch` | Automation | Touch | [automation.md](automation.md) |  |
 | `automation.mode.latch` | Automation | Latch | [automation.md](automation.md) |  |
 | `automation.mode.write` | Automation | Write | [automation.md](automation.md) |  |
 | `automation.mode.trim` | Automation | Trim | [automation.md](automation.md) |  |
+| `automation.thin_low` | Automation | Thin Automation (Low) | [automation.md](automation.md) |  |
+| `automation.thin_medium` | Automation | Thin Automation (Medium) | [automation.md](automation.md) |  |
+| `automation.thin_high` | Automation | Thin Automation (High) | [automation.md](automation.md) |  |
 | `automation.suspend` | Automation | Suspend Automation | [automation.md](automation.md) |  |
 | `surface.add` | Surfaces | Add Surface | [midi-devices.md](midi-devices.md) |  |
 | `surface.remove` | Surfaces | Remove Surface | [midi-devices.md](midi-devices.md) |  |

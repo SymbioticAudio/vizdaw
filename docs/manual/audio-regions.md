@@ -25,9 +25,9 @@ With the Arrow tool, the region's corners and top edge are handles.
 
 Each drag is one undo step. Right-click a fade to choose its shape: Linear, Equal Power, S-Curve or Exponential.
 
-## The Region menu
+## The Audio menu
 
-The Region menu works on the selected audio regions.
+The Audio menu works on the selected audio regions. It also opens the Audio Editor.
 - [[cmd:region.normalize]] raises or lowers each region's gain so its loudest peak reaches a level you type, such as −0.3 dB.
 - [[cmd:region.fade_in_to_cursor]] makes a fade in from the region's start to the playhead.
 - [[cmd:region.fade_out_from_cursor]] makes a fade out from the playhead to the region's end.
