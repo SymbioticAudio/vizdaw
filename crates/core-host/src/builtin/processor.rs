@@ -7,27 +7,24 @@ use crate::process::ProcessCtx;
 use core_dsp::{Effect, Transport, UnitDescriptor, sanitize_param};
 use core_engine::graph::ProcessStatus;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-
-/// No preset is waiting.
-pub(crate) const NO_PRESET: usize = usize::MAX;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// What the main thread and the processor share. Atomics only.
 pub(crate) struct Mirror {
     /// Every parameter's applied plain value (f64 bits), by index.
     pub(crate) values: Box<[AtomicU64]>,
-    /// The values a state load asks for (f64 bits), by index; applied at
-    /// the next block's first frame when `load_pending` is set.
+    /// The values a load (a state or a preset) asks for (f64 bits), by
+    /// index; applied at the next block's first frame while one waits.
     pub(crate) target: Box<[AtomicU64]>,
-    /// A state load is waiting in `target`.
-    pub(crate) load_pending: AtomicBool,
+    /// How many loads were put in `target` (main thread).
+    asked: AtomicU32,
+    /// The last of them the processor finished: until then `values` may
+    /// hold a part of it.
+    done: AtomicU32,
     /// The gain reduction (f32 bits, 0 or below).
     pub(crate) gain_reduction: AtomicU32,
     /// The latency the effect wants at its current values.
     pub(crate) wanted_latency: AtomicU32,
-    /// The preset to apply at the next block's first frame
-    /// ([`NO_PRESET`]: none).
-    pub(crate) pending_preset: AtomicUsize,
     /// The processor applied a preset or a state since the main thread
     /// last looked.
     pub(crate) applied: AtomicBool,
@@ -39,10 +36,10 @@ impl Mirror {
         Mirror {
             values: values.iter().map(bits).collect(),
             target: values.iter().map(bits).collect(),
-            load_pending: AtomicBool::new(false),
+            asked: AtomicU32::new(0),
+            done: AtomicU32::new(0),
             gain_reduction: AtomicU32::new(0f32.to_bits()),
             wanted_latency: AtomicU32::new(latency),
-            pending_preset: AtomicUsize::new(NO_PRESET),
             applied: AtomicBool::new(false),
         }
     }
@@ -54,7 +51,17 @@ impl Mirror {
             .map(|a| f64::from_bits(a.load(Ordering::Acquire)))
     }
 
-    /// Parameter `i`'s value once a waiting state load is applied.
+    /// The values now in `target` are to be loaded.
+    pub(crate) fn ask_load(&self) {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// A load waits, or is being applied.
+    pub(crate) fn load_waits(&self) -> bool {
+        self.asked.load(Ordering::Acquire) != self.done.load(Ordering::Acquire)
+    }
+
+    /// Parameter `i`'s value once a waiting load is applied.
     pub(crate) fn target(&self, i: usize) -> Option<f64> {
         self.target
             .get(i)
@@ -103,28 +110,20 @@ impl BuiltinProcessor {
         (self.desc.params.get(i).map(|p| u64::from(p.id)) == Some(id)).then_some(i)
     }
 
-    /// A waiting state load, then a waiting preset, at frame 0. // RT
+    /// A waiting load, at frame 0. One asked for meanwhile is applied at
+    /// the next block. // RT
     fn apply_pending(&mut self) {
-        if self.mirror.load_pending.swap(false, Ordering::AcqRel) {
-            for i in 0..self.desc.params.len() {
-                if let Some(v) = self.mirror.target(i) {
-                    self.set(i, v);
-                }
-            }
-            self.mirror.applied.store(true, Ordering::Release);
+        let asked = self.mirror.asked.load(Ordering::Acquire);
+        if asked == self.mirror.done.load(Ordering::Acquire) {
+            return;
         }
-        let preset = self.mirror.pending_preset.swap(NO_PRESET, Ordering::AcqRel);
-        if let Some(p) = self.desc.presets.get(preset) {
-            for (i, spec) in self.desc.params.iter().enumerate() {
-                let v = p
-                    .values
-                    .iter()
-                    .find(|(id, _)| *id == spec.id)
-                    .map_or(spec.default, |&(_, v)| v);
+        for i in 0..self.desc.params.len() {
+            if let Some(v) = self.mirror.target(i) {
                 self.set(i, v);
             }
-            self.mirror.applied.store(true, Ordering::Release);
         }
+        self.mirror.done.store(asked, Ordering::Release);
+        self.mirror.applied.store(true, Ordering::Release);
     }
 }
 

@@ -249,13 +249,14 @@ struct Live {
     /// The state blob it last refused to load (a newer build's, or one
     /// an updated plug-in cannot read), until a state loads or is adopted.
     refused: Option<StateBlobId>,
+    /// Its bytes, as `applied_bytes`: the same state is not tried again.
+    refused_bytes: Option<Arc<[u8]>>,
     /// While set and the document still stores `refused`, a capture keeps
     /// that blob rather than storing what the instance plays (its
     /// defaults or an older state) over it. Parameter edits stay in the
     /// overlay, over that blob, so a version that reads it gets both.
     /// Cleared by the instance's own change (a preset it loads), which an
-    /// overlay cannot hold, and by a state that loads. A sync that tries
-    /// the refused blob again leaves it as is.
+    /// overlay cannot hold, and by a state that loads.
     keep_refused: bool,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
@@ -1242,6 +1243,7 @@ impl PluginHost {
             applied_state: None,
             applied_bytes: None,
             refused: None,
+            refused_bytes: None,
             keep_refused: false,
             base: BTreeMap::new(),
             defaults: None,
@@ -1262,6 +1264,7 @@ impl PluginHost {
                 }
                 Err(e) => {
                     live.refused = Some(*sid);
+                    live.refused_bytes = Some(bytes.clone());
                     live.keep_refused = true;
                     r.rejected_state.push((id, e.to_string()));
                 }
@@ -2007,6 +2010,7 @@ fn adopt_blob(
     live.applied_state = Some(blob);
     live.applied_bytes = history.doc().state_arc(blob);
     live.refused = None;
+    live.refused_bytes = None;
     live.keep_refused = false;
     // The overlay, and values the document had not caught up with, are
     // now part of the state; a kept parameter's are not.
@@ -2285,16 +2289,17 @@ fn flush_gesture(id: PluginInstanceId, l: &mut Live, out: &mut Vec<Gesture>) {
     }
 }
 
-/// Whether the wanted state's bytes are the ones `l` last loaded, for
+/// Whether the wanted state's bytes are `held` (those last loaded, or last
+/// refused), for
 /// equal blob IDs (plan 6e Task 3 fix round 1): different bytes (a hash
 /// collision) are loaded again. Equal bytes in another copy (a document
-/// loaded or restored separately) are kept as `l`'s, so the next sync is
+/// loaded or restored separately) are kept as `held`, so the next sync is
 /// a pointer test, not a byte compare of up to `MAX_STATE_BYTES`.
-fn same_bytes(want: &Want, l: &mut Live) -> bool {
-    match (&want.state, &l.applied_bytes) {
+fn same_bytes(want: &Want, held: &mut Option<Arc<[u8]>>) -> bool {
+    match (&want.state, &held) {
         (Some((_, w)), Some(a)) if Arc::ptr_eq(w, a) => true,
         (Some((_, w)), Some(a)) if w[..] == a[..] => {
-            l.applied_bytes = Some(w.clone());
+            *held = Some(w.clone());
             true
         }
         (Some(_), Some(_)) => false,
@@ -2304,7 +2309,7 @@ fn same_bytes(want: &Want, l: &mut Live) -> bool {
 
 /// Brings a running instance in line with what the document wants: a new
 /// state blob is loaded (an undo past a capture; no blob restores the
-/// values it was loaded with), then overlay values that changed are sent
+/// values it was loaded with), but not one it just refused, then overlay values that changed are sent
 /// and removed ones go back to their base values. Values the plugin holds
 /// that the document has not caught up with are left alone (Plan Ruling
 /// 16) until it has them or a newer edit of that parameter replaces them.
@@ -2312,7 +2317,12 @@ fn same_bytes(want: &Want, l: &mut Live) -> bool {
 /// 15).
 fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
     let want_state = want.state.as_ref().map(|(sid, _)| *sid);
-    if want_state != l.applied_state || !same_bytes(want, l) {
+    let applied = want_state == l.applied_state && same_bytes(want, &mut l.applied_bytes);
+    // A refused state is tried once while it is wanted: a plug-in that
+    // applies part of it before giving up would undo the edits made since.
+    let refused =
+        want_state.is_some() && want_state == l.refused && same_bytes(want, &mut l.refused_bytes);
+    if !applied && !refused {
         match &want.state {
             Some((sid, bytes)) => {
                 crate::plugin_trace!(
@@ -2322,14 +2332,12 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     bytes.len()
                 );
                 if l.inst.load_state(bytes).is_err() {
-                    // Tried again (every sync while it is wanted): the
-                    // user's changes since still count.
-                    if l.refused != Some(*sid) {
-                        l.refused = Some(*sid);
-                        l.keep_refused = true;
-                    }
+                    l.refused = Some(*sid);
+                    l.refused_bytes = Some(bytes.clone());
+                    l.keep_refused = true;
                 } else {
                     l.refused = None;
+                    l.refused_bytes = None;
                     l.keep_refused = false;
                     l.applied_state = Some(*sid);
                     l.applied_bytes = Some(bytes.clone());

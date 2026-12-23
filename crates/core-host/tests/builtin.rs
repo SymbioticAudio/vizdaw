@@ -406,6 +406,42 @@ fn surface_preset_load_applies_in_the_processor() {
     assert_eq!(preset_values("nope", "Unity"), None);
 }
 
+/// A preset loaded while active, before the next audio block: what comes
+/// after it wins, and it is read and saved at once.
+#[test]
+fn a_change_right_after_a_preset_wins() {
+    let mut inst = test_gain();
+    let mut p = inst.activate(SR, 2048).unwrap();
+    inst.load_preset(1).unwrap();
+    assert_eq!(inst.param_value(GAIN), Some(-6.0), "read at once");
+    assert_eq!(inst.presets().current, Some(1));
+    let saved = String::from_utf8(inst.save_state().unwrap()).unwrap();
+    assert!(saved.contains("[1,-6.0]"), "{saved}");
+    inst.set_params(&[(FREQ, 500.0)]).unwrap();
+    block(p.as_mut(), &[1.0; 64], None, false, &[]);
+    assert_eq!(inst.param_value(GAIN), Some(-6.0), "the preset");
+    assert_eq!(inst.param_value(FREQ), Some(500.0), "the edit after it");
+    // A state loaded after a preset replaces it.
+    inst.load_preset(1).unwrap();
+    inst.load_state(br#"{"unit":"test-gain","version":1,"params":[[1,-9.0]]}"#)
+        .unwrap();
+    block(p.as_mut(), &[1.0; 64], None, false, &[]);
+    assert_eq!(inst.param_value(GAIN), Some(-9.0));
+}
+
+/// A restart before the processor ran keeps the preset.
+#[test]
+fn a_preset_outlives_a_restart_before_the_next_block() {
+    let mut inst = test_gain();
+    let p = inst.activate(SR, 2048).unwrap();
+    inst.load_preset(1).unwrap();
+    inst.deactivate(p);
+    assert_eq!(inst.param_value(GAIN), Some(-6.0));
+    let mut p = inst.activate(SR, 2048).unwrap();
+    let out = block(p.as_mut(), &[1.0; 2048], None, false, &[]);
+    assert!((out[2047] - db(-6.0)).abs() <= 1e-6, "{}", out[2047]);
+}
+
 #[test]
 fn gain_reduction_reads_back_through_param_value() {
     let mut inst = test_gain();
@@ -506,8 +542,7 @@ fn a_user_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
     let newer = br#"{"unit":"test-gain","version":2,"params":[[1,-18.0]]}"#;
     let (mut hist, slot, mut host, blob) = with_refused_state(newer);
     host.set_param(slot, GAIN, -12.0);
-    // The app records it; the sync that follows tries the refused state
-    // again.
+    // The app records it; the sync that follows leaves it.
     set_gain(&mut hist, slot, -12.0);
     host.sync(hist.doc());
     for _ in 0..2 {
