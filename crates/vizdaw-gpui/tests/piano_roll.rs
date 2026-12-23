@@ -2340,3 +2340,70 @@ fn select_all_selects_every_note(cx: &mut TestAppContext) {
     events.sort_unstable();
     assert_eq!(events, want);
 }
+
+/// A Paste lands on the playhead: outside what the pane with the keys
+/// shows, that pane scrolls there; inside it, the view stays put.
+#[gpui::test]
+fn a_paste_out_of_view_scrolls_to_it(cx: &mut TestAppContext) {
+    for kind in [DetailEditorKind::PianoRoll, DetailEditorKind::StripChart] {
+        let mut s = chords_roll(cx);
+        s.keys(&secondary("a"));
+        s.keys(&secondary("c"));
+        s.update_model(|d| d.open_detail(EditorTarget::Lane { seq: 3, lane: 31 }, Some(kind)));
+        let axis = |s: &Setup| {
+            s.window
+                .read_with(&s.cx, |v, _| match kind {
+                    DetailEditorKind::PianoRoll => *v.piano_roll().axis(),
+                    _ => *v
+                        .strip_chart(vizdaw_app::strip_chart::ChartSlot::Pane)
+                        .axis(),
+                })
+                .unwrap()
+        };
+        let far = 200 * BAR;
+        s.fake.set_transport(|t| {
+            t.seq = Some(3);
+            t.tick = far;
+        });
+        s.keys(&secondary("v"));
+        assert_eq!(s.fake.edit_alls().len(), 1, "{kind:?} pasted");
+        let shown = axis(&s);
+        let x = shown.x(far);
+        assert!((0. ..=20.).contains(&x), "{kind:?}: the paste is at {x}");
+        // In view: nothing moves.
+        s.fake.set_transport(|t| t.tick = far + 960);
+        s.keys(&secondary("v"));
+        assert_eq!(s.fake.edit_alls().len(), 2, "{kind:?} pasted again");
+        assert_eq!(axis(&s).origin(), shown.origin(), "{kind:?}");
+    }
+}
+
+/// So does the arrangement, with no editor open.
+#[gpui::test]
+fn a_paste_out_of_the_arrangements_view_scrolls_to_it(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.keys(&secondary("a"));
+    s.keys(&secondary("c"));
+    let run = |s: &mut Setup, id: &'static str| {
+        s.window
+            .update(&mut s.cx, |v, w, cx| {
+                v.run_command(&vizdaw_gpui::menus::RunCommand::new(id), w, cx)
+            })
+            .unwrap();
+        s.cx.run_until_parked();
+    };
+    run(&mut s, "editors.close_detail");
+    s.update_model(|d| d.set_edit_pane(vizdaw_app::clipboard::EditPane::Arrange));
+    let far = 200 * BAR;
+    s.fake.set_transport(|t| {
+        t.seq = Some(3);
+        t.tick = far;
+    });
+    run(&mut s, "edit.paste");
+    assert_eq!(s.fake.edit_alls().len(), 1, "pasted");
+    let x = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().axis().x(far))
+        .unwrap();
+    assert!((0. ..=20.).contains(&x), "the paste is at {x}");
+}

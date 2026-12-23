@@ -983,6 +983,9 @@ impl DocumentWindow {
         {
             self.arrangement.reveal_row(row);
         }
+        if action.id.as_ref() == clipboard::PASTE && matches!(result, Some(Ok(_))) {
+            self.show_paste(cx);
+        }
         // An editor this opened has the keys at once, not a draw later.
         let now = self.pane_editor(cx);
         if now != editor && now.is_some() && self.window_kind() == WindowKind::Document {
