@@ -173,6 +173,8 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `edit.select_all` | Edit | Select All | [editors.md](editors.md) |  |
 | `edit.split_at_playhead` | Edit | Split at Playhead | [midi-regions.md](midi-regions.md) |  |
 | `edit.join` | Edit | Join | [midi-regions.md](midi-regions.md) |  |
+| `edit.mute_regions` | Edit | Mute or Unmute Regions | [midi-regions.md](midi-regions.md) |  |
+| `edit.rename_region` | Edit | Rename Region | [midi-regions.md](midi-regions.md) |  |
 | `region.set_fades` | Region | Set Region Fades | [audio-regions.md](audio-regions.md) |  |
 | `midi.write_notes` | MIDI | Write Notes | [co-producer.md](co-producer.md) |  |
 | `midi.delete_notes` | MIDI | Delete Notes | [co-producer.md](co-producer.md) |  |

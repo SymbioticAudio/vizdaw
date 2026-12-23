@@ -1002,6 +1002,22 @@ impl DocumentWindow {
             {
                 self.begin_rename(lane, window, cx);
             }
+            // The region menu's own sheet, on the one selected region.
+            (Some(Err(e)), _)
+                if e.dialog.as_deref()
+                    == Some(vizdaw_app::region_commands::RENAME_REGION_DIALOG) =>
+            {
+                let asked = self
+                    .read_model(cx, |d| {
+                        let region = *d.selected_regions().first()?;
+                        let name = d.region_block(region)?.name.unwrap_or_default();
+                        Some((region, name))
+                    })
+                    .flatten();
+                if let Some((region, name)) = asked {
+                    crate::sheets::rename_region::show(self, region, &name, window, cx);
+                }
+            }
             (Some(Ok(ran)), _) => {
                 // Window › Mixer (⌥⌘M): after this update, as it may open
                 // a window or bring this one to the front.

@@ -1,7 +1,7 @@
 ---
 title: MIDI Regions and the Split Tool
 topic: midi-regions
-commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join, region.copy]
+commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join, edit.mute_regions, edit.rename_region, region.copy]
 ---
 
 # MIDI Regions and the Split Tool
@@ -45,6 +45,7 @@ A looped region cannot be split or joined. Set its loop to Off first. Join does 
 
 Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference, Takes ▸ and Delete.
 - **Mute** silences the region.
+- [[cmd:edit.mute_regions]] and [[cmd:edit.rename_region]] in the **Edit** menu act on the selected regions, and you can give them keys.
 - **Loop ▸** repeats it 2 to 16 times, or until the next region. Repeats show as lighter copies after it.
 - Double-click a region to open the current editor on just that region.
 
