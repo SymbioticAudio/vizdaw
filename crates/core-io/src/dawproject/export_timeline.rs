@@ -8,8 +8,9 @@
 //! - each top-level MIDI region is a note clip of its own (its name, start,
 //!   length and mute; looped when it repeats a counted number of times,
 //!   plain with what plays when it fills, R17), holding the events it plays
-//!   (cut notes are cut) and its hidden notes outside its play window
-//!   (`playStart`/`playStop`, or the loop) so an import keeps them hidden;
+//!   (cut notes are cut) and its hidden notes and controllers outside its
+//!   play window (`playStart`/`playStop`, or the loop) so an import keeps
+//!   them hidden;
 //!   loose top-level MIDI events go into note clips by the [`ClipRule`];
 //! - events inside a reference use make that use's clip, looped when every
 //!   pass is the same, else unrolled;
@@ -402,10 +403,9 @@ fn together(mut items: Vec<DpTimeline>) -> Option<DpTimeline> {
     }
 }
 
-/// The events of a region's clip with its hidden notes `hid` that lie
+/// The events of a region's clip with its hidden events `hid` that lie
 /// outside the clip's window `[start, end)`, in time order, and where its
-/// content starts: at `start`, or at the earliest of those notes before
-/// it.
+/// content starts: at `start`, or at the earliest of those before it.
 fn with_hidden<'e>(
     evs: &[Ev<'e>],
     hid: &'e [ResolvedEvent],
@@ -750,8 +750,8 @@ impl Arr<'_, '_, '_, '_, '_> {
     /// events its window hides are not among them. A region that plays
     /// nothing is an empty note clip, so its place comes back.
     ///
-    /// The notes a region's window hides go into its clip's content too,
-    /// outside the part that plays: a plain clip's content then starts at
+    /// The notes and controllers a region's window hides go into its clip's
+    /// content too, outside the part that plays: a plain clip's content then starts at
     /// the earliest of them and `playStart`/`playStop` mark the window; a
     /// looped clip's loop is the window. They keep their raw tick (with
     /// the track's play shift and pass) and their whole length. A plain
@@ -772,7 +772,7 @@ impl Arr<'_, '_, '_, '_, '_> {
             Some(t) if lane.looped && t.0 > 0 => Some(t.0),
             _ => None,
         };
-        // The notes each region's window hides, in take order.
+        // The notes and controllers each region's window hides, in take order.
         let windows: BTreeMap<EventId, (Tick, Tick)> = take
             .events
             .values()
@@ -785,7 +785,16 @@ impl Arr<'_, '_, '_, '_, '_> {
             else {
                 continue;
             };
-            if matches!(h.body, EventBody::Note { .. }) && !(start <= h.tick && h.tick < end) {
+            let kept = matches!(
+                h.body,
+                EventBody::Note { .. }
+                    | EventBody::Cc { .. }
+                    | EventBody::Program { .. }
+                    | EventBody::PitchBend { .. }
+                    | EventBody::ChannelPressure { .. }
+                    | EventBody::PolyPressure { .. }
+            );
+            if kept && !(start <= h.tick && h.tick < end) {
                 hidden.entry(r).or_default().push(h);
             }
         }
@@ -847,7 +856,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                     && lt >= l.origin
                     && end_play == full
                     && same_passes(&evs, lt, len, count);
-                // This pass's hidden notes, where they lie.
+                // This pass's hidden events, where they lie.
                 let shift = lane.play_shift.0.saturating_add(base);
                 let hid: Vec<ResolvedEvent> = hidden
                     .get(&e.id)
@@ -887,7 +896,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                         .unwrap_or(end_play)
                         .max(end_play)
                         .max(points_end(&evs));
-                    // Several passes unrolled would play a hidden note.
+                    // Several passes unrolled would play a hidden event.
                     let hid = if total == len { &hid[..] } else { &[] };
                     let (from, all) = with_hidden(&evs, hid, (start, end));
                     let content = self.content(&all, from)?;

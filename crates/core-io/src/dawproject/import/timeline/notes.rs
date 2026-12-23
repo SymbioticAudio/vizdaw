@@ -4,6 +4,17 @@
 use super::*;
 
 impl<'p> Tl<'_, '_, 'p> {
+    /// Where content time `c` lies when it is outside the window of an
+    /// exported region's frame `f` but inside the song: what is there is
+    /// hidden.
+    fn hidden_at(&self, f: &Frame, c: f64, to: To) -> Option<i64> {
+        if !f.hidden || to != To::Pass {
+            return None;
+        }
+        self.at(f, c)
+            .filter(|t| (0..END).contains(t) && !(f.lo..f.hi).contains(t))
+    }
+
     pub(super) fn notes(&mut self, n: &'p DpNotes, f: &Frame, to: To) -> Result<(), IoError> {
         for note in &n.notes {
             self.tick()?;
@@ -24,17 +35,9 @@ impl<'p> Tl<'_, '_, 'p> {
             }
             // Outside an exported region's window: one of its hidden
             // notes, kept whole.
-            let hidden = f.hidden
-                && to == To::Pass
-                && self
-                    .at(f, note.time)
-                    .is_some_and(|t| (0..END).contains(&t) && !(f.lo..f.hi).contains(&t));
-            let start = if hidden {
-                self.at(f, note.time)
-            } else {
-                self.start_at(f, note.time)
-            };
-            let Some(start) = start else {
+            let hidden_at = self.hidden_at(f, note.time, to);
+            let hidden = hidden_at.is_some();
+            let Some(start) = hidden_at.or_else(|| self.start_at(f, note.time)) else {
                 continue;
             };
             let Some(mut end) = self.at(f, note.time + note.duration) else {
@@ -306,7 +309,9 @@ impl<'p> Tl<'_, '_, 'p> {
             if !self.spend() {
                 return Ok(());
             }
-            let Some(tick) = self.start_at(f, pt.time) else {
+            // Outside an exported region's window: hidden, as its notes are.
+            let hidden = self.hidden_at(f, pt.time, to);
+            let Some(tick) = hidden.or_else(|| self.start_at(f, pt.time)) else {
                 continue;
             };
             let body = match (&k, &pt.value) {
@@ -353,17 +358,19 @@ impl<'p> Tl<'_, '_, 'p> {
                     continue;
                 }
             };
-            self.put(
-                to,
-                Ev {
-                    tick,
-                    // No channel: the track's main one (filled in later).
-                    ch: ch.unwrap_or(u8::MAX),
-                    mute: f.muted,
-                    tag: f.tag,
-                    body,
-                },
-            );
+            let ev = Ev {
+                tick,
+                // No channel: the track's main one (filled in later).
+                ch: ch.unwrap_or(u8::MAX),
+                mute: f.muted,
+                tag: f.tag,
+                body,
+            };
+            if hidden.is_some() {
+                self.hidden.push(ev);
+            } else {
+                self.put(to, ev);
+            }
         }
         Ok(())
     }
