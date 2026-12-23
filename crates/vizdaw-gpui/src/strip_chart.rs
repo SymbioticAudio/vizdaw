@@ -396,6 +396,16 @@ impl StripChart {
         had
     }
 
+    /// Scrolls to `tick` when it is outside the view.
+    pub(crate) fn show_tick(&mut self, tick: i64) {
+        let width = self.width();
+        if width > 0.
+            && let Some(origin) = PageFollow::origin(tick as f64, &self.axis, width)
+        {
+            self.axis = self.axis.scrolled_to(origin);
+        }
+    }
+
     /// Before drawing: while its sequence plays (and the layout follows),
     /// the view pages with the playhead.
     pub(crate) fn follow(&mut self, state: &StripChartState) {

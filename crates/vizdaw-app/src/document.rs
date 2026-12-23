@@ -269,6 +269,8 @@ pub struct DocumentModel {
     /// The app's clipboard, and this song's number in it.
     pub(crate) clipboard: crate::clipboard::Clipboard,
     pub(crate) clip_home: u64,
+    /// Where the last Paste landed.
+    pub(crate) pasted_at: Option<i64>,
     /// The pane that has the keys.
     pub(crate) edit_pane: crate::clipboard::EditPane,
     /// The bottom pane's Audio Editor: its zoom, height and Peak (slice
@@ -475,6 +477,7 @@ impl DocumentModel {
             drum_extend: None,
             clipboard: Default::default(),
             clip_home: crate::clipboard::new_home(),
+            pasted_at: None,
             edit_pane: Default::default(),
             audio: Default::default(),
             zero_crossings: true,

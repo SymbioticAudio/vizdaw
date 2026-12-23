@@ -170,6 +170,30 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// After a Paste: the pane it was made in scrolls to it when it is
+    /// out of view. The List follows the rows a paste selects, and the
+    /// Audio Editor shows one region.
+    pub(crate) fn show_paste(&mut self, cx: &App) {
+        let Some((Some(at), pane, kind)) = self.read_model(cx, |d| {
+            let pane = d.edit_pane();
+            let kind = match pane {
+                EditPane::Detail(slot) => d.detail_in(slot).map(|x| x.kind),
+                _ => None,
+            };
+            (d.pasted_at(), pane, kind)
+        }) else {
+            return;
+        };
+        match (pane, kind) {
+            (EditPane::Arrange, _) => self.arrangement.show_tick(at),
+            (EditPane::Controllers, _) => self.controllers_chart.show_tick(at),
+            (_, Some(DetailEditorKind::PianoRoll)) => self.piano_roll.show_tick(at),
+            (_, Some(DetailEditorKind::StripChart)) => self.strip_chart.show_tick(at),
+            (_, Some(DetailEditorKind::DrumGrid)) => self.drum_grid.show_tick(at),
+            _ => {}
+        }
+    }
+
     /// Edit › Cut, Copy, Paste or Select All (`id`) with no text field
     /// holding the keyboard (a field handles it first, deeper in the
     /// tree): in the pane that has it. The Mixer window has no such pane.

@@ -1390,3 +1390,39 @@ fn a_right_click_selects_the_hit_under_it(cx: &mut TestAppContext) {
     }
     assert!(s.edits().is_empty(), "nothing is edited");
 }
+
+/// A Paste out of the grid's view scrolls to it.
+#[gpui::test]
+fn a_paste_out_of_view_scrolls_to_it(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    let f = drum_fake();
+    f.set_events(
+        3,
+        40,
+        [11, 12, 13]
+            .into_iter()
+            .map(|id| EventRow::blank(id, 0, EventKindRow::Note))
+            .collect(),
+    );
+    let mut s = setup(cx, f);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Lane { seq: 3, lane: 40 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    s.keys("secondary-a");
+    s.keys("secondary-c");
+    let far = 200 * 61_440;
+    s.fake.set_transport(|t| {
+        t.seq = Some(3);
+        t.tick = far;
+    });
+    s.keys("secondary-v");
+    assert_eq!(s.fake.edit_alls().len(), 1, "pasted");
+    let x = s
+        .window
+        .read_with(&s.cx, |v, _| v.drum_grid().axis().x(far))
+        .unwrap();
+    assert!((0. ..=20.).contains(&x), "the paste is at {x}");
+}
