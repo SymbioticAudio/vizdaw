@@ -686,6 +686,19 @@ impl DocumentModel {
         out
     }
 
+    /// The shown block of region `region`, MIDI or audio.
+    pub fn region_block(&self, region: u64) -> Option<BlockRow> {
+        self.lanes().iter().find_map(|l| {
+            self.blocks(l.id)
+                .iter()
+                .find(|b| {
+                    matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)
+                        && b.region == Some(region)
+                })
+                .cloned()
+        })
+    }
+
     /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
     /// selected regions joined into one, one undo step. Fewer than two
     /// says "Select two or more regions to join"; the core's refusals

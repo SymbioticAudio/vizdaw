@@ -1395,3 +1395,85 @@ mod join {
         assert_eq!(m.status(), Some("Join brought back 1 hidden note"));
     }
 }
+
+/// Edit > Mute or Unmute Regions and Rename Region: what a key can be
+/// bound to for the region menu's Mute and Rename….
+mod selected_region_commands {
+    use super::*;
+    use vizdaw_app::testing::editor_fake;
+    use vizdaw_ffi::edit::{EventEdit, RegionEdit};
+
+    const BAR: i64 = 61_440;
+    const MUTE: &str = "edit.mute_regions";
+    const RENAME: &str = "edit.rename_region";
+
+    fn song() -> (Arc<FakeSession>, DocumentModel) {
+        let f = Arc::new(editor_fake());
+        let region = |id, tick| EventRow {
+            duration: BAR,
+            ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+        };
+        f.set_events(3, 31, vec![region(5, 0), region(6, 2 * BAR)]);
+        let m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        (f, m)
+    }
+
+    fn pick(m: &mut DocumentModel, region: u64, adding: bool) {
+        let block = m
+            .blocks(31)
+            .iter()
+            .find(|b| b.region == Some(region))
+            .cloned()
+            .unwrap();
+        m.select_block(31, &block, adding);
+    }
+
+    #[test]
+    fn mute_needs_a_selected_region() {
+        let (f, mut m) = song();
+        assert!(!commands::enabled(MUTE, &m));
+        let e = commands::run(MUTE, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Select a region first.");
+        pick(&mut m, 5, false);
+        pick(&mut m, 6, true);
+        assert!(commands::enabled(MUTE, &m));
+        commands::run(MUTE, &[], &mut m).unwrap();
+        assert_eq!(
+            f.edits(),
+            [EditCommand::Event {
+                edit: EventEdit::SetMute {
+                    events: vec![5, 6],
+                    mute: true
+                }
+            }],
+            "one edit, one undo step"
+        );
+    }
+
+    #[test]
+    fn rename_takes_a_name_or_asks_for_one() {
+        let (f, mut m) = song();
+        assert!(!commands::enabled(RENAME, &m), "nothing selected");
+        pick(&mut m, 5, false);
+        assert!(commands::enabled(RENAME, &m));
+        let e = commands::perform_from_menu(RENAME, &mut m).unwrap_err();
+        assert_eq!(e.dialog.as_deref(), Some("Rename Region"));
+        assert!(f.edits().is_empty());
+        let name = [("name".to_owned(), ArgValue::Text("Chorus".into()))];
+        commands::run(RENAME, &name, &mut m).unwrap();
+        assert_eq!(
+            f.edits(),
+            [EditCommand::Region {
+                edit: RegionEdit::SetName {
+                    region: 5,
+                    name: Some("Chorus".into())
+                }
+            }]
+        );
+        pick(&mut m, 6, true);
+        assert!(!commands::enabled(RENAME, &m), "two regions");
+        let e = commands::run(RENAME, &name, &mut m).unwrap_err();
+        assert_eq!(e.message, "Select one region to rename.");
+    }
+}

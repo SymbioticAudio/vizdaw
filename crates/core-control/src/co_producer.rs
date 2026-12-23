@@ -346,6 +346,14 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "edit.join",
         "acts on the selection; Co-Producer names the regions with region.join",
     ),
+    (
+        "edit.mute_regions",
+        "acts on the selection; Co-Producer names the region with region.mute",
+    ),
+    (
+        "edit.rename_region",
+        "acts on the selection; Co-Producer names the region with region.rename",
+    ),
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].

@@ -43,6 +43,8 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.redo",
     "edit.split_at_playhead",
     "edit.join",
+    "edit.mute_regions",
+    "edit.rename_region",
     "edit.cut",
     "edit.copy",
     "edit.paste",
@@ -590,6 +592,8 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         "edit.split_at_playhead" => doc.selected_seq().is_some() && !doc.gesture_open(),
         // MIDI regions Task 19: two or more regions selected.
         "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
+        "edit.mute_regions" => !doc.selected_regions().is_empty() && !doc.gesture_open(),
+        "edit.rename_region" => doc.selected_regions().len() == 1 && !doc.gesture_open(),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
         _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
@@ -685,6 +689,15 @@ pub fn perform_from_menu_in(
     }
     if id == crate::region_commands::JOIN_ID {
         return crate::region_commands::run_join(&[], doc).map_err(|e| refused(doc, e));
+    }
+    if id == crate::region_commands::MUTE_REGIONS_ID {
+        return crate::region_commands::run_mute_regions(&[], doc).map_err(|e| refused(doc, e));
+    }
+    if id == crate::region_commands::RENAME_REGION_ID {
+        return crate::region_commands::run_rename_region(&[], doc).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
@@ -925,6 +938,12 @@ pub fn run_in(
     }
     if id == crate::region_commands::JOIN_ID {
         return crate::region_commands::run_join(args, doc);
+    }
+    if id == crate::region_commands::MUTE_REGIONS_ID {
+        return crate::region_commands::run_mute_regions(args, doc);
+    }
+    if id == crate::region_commands::RENAME_REGION_ID {
+        return crate::region_commands::run_rename_region(args, doc);
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, args, doc);
