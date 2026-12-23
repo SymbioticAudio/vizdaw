@@ -544,6 +544,9 @@ struct Script {
     empty_state: AtomicBool,
     /// `load_state` refuses every state.
     refuse_state: AtomicBool,
+    /// A refused `load_state` leaves `Gain` at 9 all the same, as a plug-in
+    /// that reads part of a state before it gives up.
+    half_apply: AtomicBool,
     /// `Other` is a stepped parameter.
     stepped_other: AtomicBool,
     /// It also lists a read-only meter, `METER`.
@@ -737,6 +740,9 @@ impl PluginInstance for FakeInstance {
     }
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
         if self.script.refuse_state.load(Ordering::Relaxed) {
+            if self.script.half_apply.load(Ordering::Relaxed) {
+                self.script.held.lock().unwrap().insert(GAIN, 9.0);
+            }
             return Err(HostError::StateRejected("a newer version's".into()));
         }
         let text = String::from_utf8(data.to_vec()).unwrap();
@@ -2586,6 +2592,45 @@ fn a_window_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
     // A save there folds both into a state it wrote.
     assert_ne!(again.capture(&mut hist, id).unwrap(), blob);
     assert_eq!(blob_values(&hist, id), BTreeMap::from([(0, 0.7), (1, 7.0)]));
+}
+
+/// A plug-in that applies part of a state before it refuses it: the state
+/// is tried once, so later syncs leave the user's edit in what plays. The
+/// same state wanted again after another one is tried again.
+#[test]
+fn a_refused_state_is_not_tried_again_over_an_edit() {
+    let (mut hist, _song, id, mut host, script) = with_fake();
+    hist.capture_state(id, b"0=3;1=7;").unwrap();
+    script.refuse_state.store(true, Ordering::Relaxed);
+    script.half_apply.store(true, Ordering::Relaxed);
+    host.sync(hist.doc());
+    assert_eq!(script.held(GAIN), 9.0, "tried");
+    script.ui.lock().unwrap().extend([
+        ParamEvent::Begin(GAIN),
+        ParamEvent::Value(GAIN, 0.7),
+        ParamEvent::End(GAIN),
+    ]);
+    let r = host.idle();
+    PluginHost::commit_gestures(&mut hist, &r.gestures).unwrap();
+    for _ in 0..3 {
+        host.sync(hist.doc());
+        assert_eq!(script.held(GAIN), 0.7, "the edit still plays");
+    }
+    // Another state loads; an undo back to the refused one tries it again.
+    script.refuse_state.store(false, Ordering::Relaxed);
+    hist.execute(
+        &Command::Mixer(MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=2;1=2;"[..]),
+        }),
+        &ViewFilter::default(),
+    )
+    .unwrap();
+    host.sync(hist.doc());
+    assert_eq!(script.held(OTHER), 2.0);
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    assert_eq!(script.held(OTHER), 7.0, "read this time");
 }
 
 /// Fix round 1 (review Minor 3): an own change still in its quiet time

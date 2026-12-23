@@ -62,8 +62,11 @@ impl BuiltinInstance {
             None => self.values.clone(),
             Some(m) => (0..self.desc.params.len())
                 .map(|i| {
-                    let pending = m.load_pending.load(Ordering::Acquire);
-                    let v = if pending { m.target(i) } else { m.value(i) };
+                    let v = if m.load_waits() {
+                        m.target(i)
+                    } else {
+                        m.value(i)
+                    };
                     v.unwrap_or(0.0)
                 })
                 .collect(),
@@ -79,7 +82,7 @@ impl BuiltinInstance {
                 for (a, v) in m.target.iter().zip(&values) {
                     a.store(v.to_bits(), Ordering::Release);
                 }
-                m.load_pending.store(true, Ordering::Release);
+                m.ask_load();
                 self.values = values;
             }
         }
@@ -228,24 +231,21 @@ impl PluginInstance for BuiltinInstance {
                 self.desc.name
             )));
         };
-        match &self.mirror {
-            Some(m) => m.pending_preset.store(index, Ordering::Release),
-            None => {
-                let mut next = self.current();
-                for (id, v) in core_dsp::preset_values(self.desc, p) {
-                    if let Some(slot) = self
-                        .desc
-                        .params
-                        .iter()
-                        .position(|s| s.id == id)
-                        .and_then(|i| next.get_mut(i))
-                    {
-                        *slot = v;
-                    }
-                }
-                self.values = next;
+        // Its values now, not its index: what is set, loaded or saved
+        // before the processor's next block starts from them.
+        let mut next = self.current();
+        for (id, v) in core_dsp::preset_values(self.desc, p) {
+            if let Some(slot) = self
+                .desc
+                .params
+                .iter()
+                .position(|s| s.id == id)
+                .and_then(|i| next.get_mut(i))
+            {
+                *slot = v;
             }
         }
+        self.take(next);
         Ok(())
     }
 }
