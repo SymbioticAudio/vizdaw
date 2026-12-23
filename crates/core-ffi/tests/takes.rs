@@ -112,10 +112,10 @@ fn lane_rows_list_takes() {
     let row = keys(&s, &f);
     assert_eq!(
         row.takes,
-        // Each count includes the MIDI region its notes were drawn into.
+        // The MIDI region the notes were drawn into is no event.
         vec![
-            take(f.t1, "Take 1", 3, 0),
-            take(f.t2, "Take 2", 2, 0),
+            take(f.t1, "Take 1", 2, 0),
+            take(f.t2, "Take 2", 1, 0),
             take(f.t3, "Take 3", 0, 0),
         ]
     );
@@ -149,6 +149,7 @@ fn lane_rows_list_takes() {
         l["take_list"][0],
         json!({"id": f.t1.0, "name": "Take 1", "active": false})
     );
+    assert_eq!((&l["events"], &l["midi_regions"]), (&json!(0), &json!(0)));
     assert_eq!(l["takes"], json!(3));
     assert_eq!(l["active_take"], json!("Take 3"));
 }
@@ -173,8 +174,8 @@ fn choosing_renaming_and_deleting_takes_through_edit() {
     assert_eq!(snap.undo_label.as_deref(), Some("Set Active Take"));
     assert!(snap.dirty);
     let row = keys(&s, &f);
-    // Two notes and their MIDI region.
-    assert_eq!(row.midi_event_count, 3);
+    // Two notes in one MIDI region.
+    assert_eq!((row.midi_event_count, row.midi_region_count), (2, 1));
     assert_eq!(row.active_take_id, f.t1.0);
 
     let snap = s
@@ -211,11 +212,7 @@ fn choosing_renaming_and_deleting_takes_through_edit() {
     let row = keys(&s, &f);
     let ids: Vec<u64> = row.takes.iter().map(|t| t.id).collect();
     assert_eq!(ids, vec![f.t1.0, f.t2.0, f.t3.0]);
-    assert_eq!(
-        row.takes[1],
-        take(f.t2, "Take 2", 2, 0),
-        "a note and its region"
-    );
+    assert_eq!(row.takes[1], take(f.t2, "Take 2", 1, 0), "one note");
 
     let before = s.snapshot().unwrap().undo_label;
     assert!(

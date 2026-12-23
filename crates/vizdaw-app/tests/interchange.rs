@@ -414,6 +414,20 @@ fn the_sheets_texts() {
     assert!(mi::describe(&i, "b.mid").starts_with("b.mid: Standard MIDI File, type 1"));
 }
 
+/// A MIDI region is an event to the core even with no notes in it, so the
+/// file's tempo is a choice again.
+#[test]
+fn an_empty_region_leaves_the_tempo_a_choice() {
+    let f = Arc::new(demo_fake());
+    let mut lanes = f.lanes_of(3);
+    lanes[0].midi_region_count = 1;
+    f.set_lanes(3, lanes);
+    f.set_midi_file_info("/tmp/a.mid", info(MidiFileKindRow::Smf1, false));
+    let (mut s, _, id) = store_with(&f);
+    read(&mut s, id, "/tmp/a.mid");
+    assert!(!s.document(id).unwrap().midi_import_tempo_locked());
+}
+
 /// Slice s88 Task 14a, fix round 1: Import MIDI File with an audio track
 /// selected puts the file on new tracks; a MIDI track selected keeps it.
 #[test]

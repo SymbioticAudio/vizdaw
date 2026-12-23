@@ -145,7 +145,7 @@ pub(crate) fn check_kinds(
 
 /// Whether a track is blank, and so takes either kind (slice s88 Task 14a,
 /// fix round 1): no input, no MIDI destination, no output path, and its
-/// active take holds no audio region and no MIDI or text event (the
+/// active take holds no region and no MIDI or text event (the
 /// counts its row shows). A track with no routing that holds notes is
 /// not blank: audio would make it an audio track under its own notes.
 pub(crate) fn lane_is_blank(l: &Lane) -> bool {
@@ -158,6 +158,7 @@ pub fn row_is_blank(r: &LaneRow) -> bool {
         && r.midi_dest.is_none()
         && r.audio_out.is_none()
         && r.midi_event_count == 0
+        && r.midi_region_count == 0
         && r.region_count == 0
 }
 

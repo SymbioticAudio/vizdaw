@@ -83,8 +83,12 @@ pub struct LaneRow {
     pub name: String,
     /// Name of the lane's MIDI destination.
     pub destination: Option<String>,
-    /// Events in the active take other than references and audio regions.
+    /// Events in the active take other than references, regions and
+    /// automation points.
     pub midi_event_count: u32,
+    /// MIDI regions in the active take.
+    #[uniffi(default)]
+    pub midi_region_count: u32,
     /// Audio regions in the active take.
     pub region_count: u32,
     /// References in the active take.
@@ -144,26 +148,34 @@ pub struct TakeRow {
     pub id: u64,
     /// Name.
     pub name: String,
-    /// Events in the take other than references, audio regions and
+    /// Events in the take other than references, regions and
     /// automation points (as [`LaneRow::midi_event_count`] counts them).
     pub midi_event_count: u32,
     /// Audio regions in the take.
     pub region_count: u32,
 }
 
-/// Counts a take's `(midi, regions, references)` events, as the lane row
-/// counts its active take's.
-pub(crate) fn take_counts(take: &core_model::lane::Take) -> (usize, usize, usize) {
-    let (mut midi, mut regions, mut refs) = (0usize, 0usize, 0usize);
+/// What a take holds, as the lane row counts its active take.
+#[derive(Default)]
+struct TakeCounts {
+    midi: usize,
+    midi_regions: usize,
+    audio_regions: usize,
+    references: usize,
+}
+
+fn take_counts(take: &core_model::lane::Take) -> TakeCounts {
+    let mut n = TakeCounts::default();
     for ev in take.events.values() {
         match ev.body {
-            EventBody::Reference { .. } => refs += 1,
-            EventBody::AudioRegion { .. } => regions += 1,
+            EventBody::Reference { .. } => n.references += 1,
+            EventBody::AudioRegion { .. } => n.audio_regions += 1,
+            EventBody::MidiRegion { .. } => n.midi_regions += 1,
             EventBody::Automation { .. } => {}
-            _ => midi += 1,
+            _ => n.midi += 1,
         }
     }
-    (midi, regions, refs)
+    n
 }
 
 /// What the transport is doing.
@@ -249,17 +261,17 @@ pub fn lane_rows(doc: &Document, seq: u64) -> Result<Vec<LaneRow>, VizError> {
     s.lanes
         .iter()
         .map(|l| {
-            let (midi, regions, refs) = l.active().map(take_counts).unwrap_or_default();
+            let held = l.active().map(take_counts).unwrap_or_default();
             let takes = l
                 .takes
                 .iter()
                 .map(|t| {
-                    let (midi, regions, _) = take_counts(t);
+                    let held = take_counts(t);
                     TakeRow {
                         id: t.id.0,
                         name: t.name.clone(),
-                        midi_event_count: count(midi),
-                        region_count: count(regions),
+                        midi_event_count: count(held.midi),
+                        region_count: count(held.audio_regions),
                     }
                 })
                 .collect();
@@ -269,9 +281,10 @@ pub fn lane_rows(doc: &Document, seq: u64) -> Result<Vec<LaneRow>, VizError> {
                 destination: l
                     .midi_dest
                     .and_then(|d| doc.instruments().get(&d).map(|d| d.name.clone())),
-                midi_event_count: count(midi),
-                region_count: count(regions),
-                reference_count: count(refs),
+                midi_event_count: count(held.midi),
+                midi_region_count: count(held.midi_regions),
+                region_count: count(held.audio_regions),
+                reference_count: count(held.references),
                 mute: l.mute,
                 solo: l.solo,
                 looped: l.looped,

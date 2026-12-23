@@ -51,6 +51,27 @@ fn a_lane_target_shows_its_lane_plus_extras() {
 }
 
 #[test]
+fn a_sequence_target_shows_a_lane_with_only_an_empty_region() {
+    let (f, m) = make(EditorTarget::Sequence { seq: 3 }, None);
+    assert!(!m.roll_shown_lanes().contains(&key(30)));
+    let mut lanes = f.lanes_of(3);
+    lanes
+        .iter_mut()
+        .find(|l| l.id == 30)
+        .unwrap()
+        .midi_region_count = 1;
+    f.set_lanes(3, lanes);
+    let m = DocumentModel::new(f.clone()).map(|mut m| {
+        m.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        );
+        m
+    });
+    assert!(m.unwrap().roll_shown_lanes().contains(&key(30)));
+}
+
+#[test]
 fn a_sequence_target_shows_lanes_with_notes_or_a_destination() {
     let (_, mut m) = make(EditorTarget::Sequence { seq: 3 }, None);
     assert_eq!(m.roll_shown_lanes(), vec![key(31), key(32)]);
