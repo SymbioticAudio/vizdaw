@@ -1352,3 +1352,41 @@ fn a_rows_note_is_picked_from_its_list(cx: &mut TestAppContext) {
     s.click("menuitem", "Change Note\u{2026}");
     assert_eq!(s.menu_items().len(), 128);
 }
+
+/// A right-click on a hit that is not selected selects it, as the Piano
+/// Roll's does, so the Modify menu acts on what is under the pointer; one
+/// on a selected hit or an empty cell keeps the selection. In both views.
+#[gpui::test]
+fn a_right_click_selects_the_hit_under_it(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    for view in [DrumView::Matrix, DrumView::Timeline] {
+        s.update_model(|d| {
+            d.update_drum_settings(|x| x.view = view);
+            let mut none = d.selection().clone();
+            none.events.clear();
+            d.set_selection(none);
+        });
+        let selected = |s: &mut Setup| s.model(|d| d.selection().events.clone());
+        let (first, second, empty) = (s.at(5., 30.), s.at(165., 30.), s.at(85., 30.));
+        s.right_click_at(first);
+        assert_eq!(selected(&mut s), [11], "{view:?}");
+        assert!(!s.menu_items().is_empty(), "the Modify menu is open");
+        s.keys("escape");
+        s.right_click_at(second);
+        assert_eq!(selected(&mut s), [12], "{view:?}");
+        let lanes: Vec<u64> = s.model(|d| d.selection().lanes.iter().map(|l| l.lane).collect());
+        assert_eq!(lanes, [40]);
+        s.keys("escape");
+        s.right_click_at(empty);
+        assert_eq!(selected(&mut s), [12], "{view:?}: an empty cell");
+        s.keys("escape");
+        // With more selected, a selected hit keeps them all.
+        s.update_model(|d| {
+            d.drum_select_all_in(vizdaw_app::editor::DetailSlot::Pane);
+        });
+        s.right_click_at(first);
+        assert_eq!(selected(&mut s).len(), 3, "{view:?}: a selected hit");
+        s.keys("escape");
+    }
+    assert!(s.edits().is_empty(), "nothing is edited");
+}

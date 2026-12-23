@@ -236,8 +236,7 @@ pub(super) fn grid_canvas(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                window.focus(&this.drum_grid.focus, cx);
-                this.open_modify_menu(crate::modify_menu::ModifyIn::Drum, Some(e.position), cx);
+                this.drum_right_down(e, window, cx);
             }),
         )
         .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
@@ -696,6 +695,23 @@ impl DocumentWindow {
             .flatten()
         })
         .flatten()
+    }
+
+    /// A right-click: the Modify menu. A hit under the pointer that is not
+    /// selected is selected first, as in the Piano Roll.
+    fn drum_right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let g = &self.drum_grid;
+        window.focus(&g.focus, cx);
+        let (slot, at) = (g.slot, g.content_point(e.position));
+        if at.1 >= 0. && !g.pressing() {
+            let (y, tick, grab) = (f64::from(at.1 + g.offset), g.axis.tick_at(at.0), g.grab());
+            self.with_model(cx, |d| {
+                if let DrumSpotRow::Row { lane, row, .. } = d.drum_spot_in(slot, y) {
+                    d.drum_select_hit_in(slot, lane as usize, row as usize, tick, grab);
+                }
+            });
+        }
+        self.open_modify_menu(crate::modify_menu::ModifyIn::Drum, Some(e.position), cx);
     }
 
     /// A press in the canvas: it takes the keyboard; in the ruler it

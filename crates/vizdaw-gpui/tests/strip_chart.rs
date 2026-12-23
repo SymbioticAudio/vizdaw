@@ -1042,3 +1042,29 @@ fn strip_chart_draws_curve_points(cx: &mut TestAppContext) {
     let chord = (y_at(a) + y_at(b)) / 2.;
     assert!(mid.1 > chord + 1., "mid {} chord {chord}", mid.1);
 }
+
+/// A right-click on an unselected note's velocity bar selects the note, so
+/// the Modify menu acts on it; one on a selected bar or away from the bars
+/// keeps the selection.
+#[gpui::test]
+fn a_right_click_selects_the_note_under_it(cx: &mut TestAppContext) {
+    let mut s = chords_chart(cx);
+    let selected = |s: &mut Setup| s.model(|d| d.selection().events.clone());
+    let second = s.at_tick(Q) + point(px(2.), px(0.));
+    s.right_click(second);
+    assert_eq!(selected(&mut s), [2]);
+    let lanes: Vec<u64> = s.model(|d| d.selection().lanes.iter().map(|l| l.lane).collect());
+    assert_eq!(lanes, [31]);
+    s.keys("escape");
+    let away = s.at_tick(2 * Q);
+    s.right_click(away);
+    assert_eq!(selected(&mut s), [2], "no note there");
+    s.keys("escape");
+    s.update_model(|d| {
+        let mut sel = d.selection().clone();
+        sel.events = vec![1, 2];
+        d.set_selection(sel);
+    });
+    s.right_click(second);
+    assert_eq!(selected(&mut s), [1, 2], "a selected note");
+}
