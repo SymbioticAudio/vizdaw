@@ -899,6 +899,41 @@ fn replace_keeps_a_region_owning_events_outside_the_range() {
     assert!(after.event(h).is_ok(), "its region stays with it");
 }
 
+/// A region the range misses keeps the notes its window hides, though they
+/// lie in the range: they did not play there.
+#[test]
+fn replace_keeps_hidden_notes_of_a_region_outside_the_range() {
+    // H is bar 1, with hidden notes in bars 2 and 4.
+    let (d, h) = put(
+        &empty_b(),
+        vec![EventSpec::new(Tick(0), EventBody::midi_region(Tick(BAR)))],
+    );
+    let h = h[0];
+    let (d, near) = place_owned(&d, tick_note(BAR + Q, 61), h);
+    let (d, far) = place_owned(&d, tick_note(3 * BAR, 62), h);
+    // A region in bar 2 that the range does cover.
+    let (d, over) = put(
+        &d,
+        vec![EventSpec::new(Tick(BAR), EventBody::midi_region(Tick(BAR)))],
+    );
+    let (d, played) = place_owned(&d, tick_note(BAR + 2 * Q, 63), over[0]);
+    let mut l = lane_record(1);
+    l.clear = vec![(Tick(BAR), Tick(2 * BAR))];
+    l.active.window = Some((Tick(BAR), Tick(2 * BAR)));
+    l.active.events = vec![tick_note(BAR, 90)];
+    let after = record(&d, l);
+    assert!(
+        after.event(played).is_err(),
+        "what played in the range goes"
+    );
+    assert!(after.event(over[0]).is_err(), "and its region");
+    for id in [near, far] {
+        let e = after.event(id).expect("a hidden note is kept").0;
+        assert_eq!(e.region, Some(h));
+    }
+    assert_eq!(played_b(&after), vec![(BAR, 90)]);
+}
+
 #[test]
 fn passes_as_takes_give_one_region_per_take() {
     let mut l = lane_record(1);

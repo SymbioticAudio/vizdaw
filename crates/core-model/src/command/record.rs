@@ -18,6 +18,7 @@ use crate::query::length::{Lengths, fill_stop, region_end};
 use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
+use std::collections::BTreeSet;
 
 /// A file the pass recorded, added to the media pool (origin
 /// `Recorded { pass }`).
@@ -479,7 +480,8 @@ fn unroll_loop(
 /// range strictly inside it is split there, then the MIDI events starting
 /// in a range go (spec §6.4), then the pieces lying wholly inside a range
 /// go with their owned events. A piece still owning events outside the
-/// range (hidden ones) stays, so nothing outside the range is lost.
+/// range (hidden ones) stays, so nothing outside the range is lost; so do
+/// the events a region that no range meets hides inside one.
 fn clear_ranges(
     d: &mut Document,
     seq: SeqId,
@@ -513,6 +515,13 @@ fn clear_ranges(
         }
     }
     let in_range = |t: Tick| clear.iter().any(|(a, b)| t >= *a && t < *b);
+    // The regions no range meets: what they hide did not play in one, so
+    // it stays.
+    let missed: BTreeSet<EventId> = windows(d)
+        .into_iter()
+        .filter(|(_, s, x)| !clear.iter().any(|(a, b)| s < b && a < x))
+        .map(|(id, ..)| id)
+        .collect();
     let gone: Vec<EventId> = d
         .lane(seq, lane)?
         .active()
@@ -520,6 +529,7 @@ fn clear_ranges(
             t.events
                 .values()
                 .filter(|e| e.body.is_midi() && in_range(e.tick))
+                .filter(|e| e.region.is_none_or(|r| !missed.contains(&r)))
                 .map(|e| e.id)
                 .collect()
         })
