@@ -542,6 +542,8 @@ struct Script {
     notice_on_write: AtomicBool,
     /// `save_state` answers empty bytes.
     empty_state: AtomicBool,
+    /// `load_state` refuses every state.
+    refuse_state: AtomicBool,
     /// `Other` is a stepped parameter.
     stepped_other: AtomicBool,
     /// It also lists a read-only meter, `METER`.
@@ -734,6 +736,9 @@ impl PluginInstance for FakeInstance {
             .into_bytes())
     }
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
+        if self.script.refuse_state.load(Ordering::Relaxed) {
+            return Err(HostError::StateRejected("a newer version's".into()));
+        }
         let text = String::from_utf8(data.to_vec()).unwrap();
         let mut held = self.script.held.lock().unwrap();
         for kv in text.split(';').filter(|s| !s.is_empty()) {
@@ -2545,6 +2550,42 @@ fn a_refused_state_makes_no_step_and_changes_nothing() {
     }
     assert_eq!(script.held(GAIN), 0.8);
     drop(engine);
+}
+
+/// A knob moved in the plug-in's own window after it refused the song's
+/// state: a save keeps that state and the edit, and a version that reads
+/// the state gets both.
+#[test]
+fn a_window_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
+    let (mut hist, _song, id, mut host, script) = with_fake();
+    let saved = b"0=3;1=7;";
+    let blob = hist.capture_state(id, saved).unwrap();
+    script.refuse_state.store(true, Ordering::Relaxed);
+    host.sync(hist.doc());
+    script.ui.lock().unwrap().extend([
+        ParamEvent::Begin(GAIN),
+        ParamEvent::Value(GAIN, 0.7),
+        ParamEvent::End(GAIN),
+    ]);
+    let r = host.idle();
+    PluginHost::commit_gestures(&mut hist, &r.gestures).unwrap();
+    host.sync(hist.doc());
+    assert_eq!(host.capture(&mut hist, id).unwrap(), blob);
+    assert_eq!(hist.doc().state_blob(blob), Some(&saved[..]));
+    assert_eq!(gain_params(&hist, id), vec![(GAIN, 0.7)]);
+    // The song opened with a version that reads the state.
+    let later = Arc::new(Script::default());
+    let mut again = self::host(4096);
+    again.add_format(Box::new(FakeFormat(later.clone())));
+    again.sync(hist.doc());
+    let r = again.wait_ready(WAIT);
+    assert_eq!(r.loaded, vec![id], "{r:?}");
+    assert!(r.rejected_state.is_empty(), "{r:?}");
+    assert_eq!(later.held(OTHER), 7.0, "from the original state");
+    assert_eq!(later.held(GAIN), 0.7, "the edit, over it");
+    // A save there folds both into a state it wrote.
+    assert_ne!(again.capture(&mut hist, id).unwrap(), blob);
+    assert_eq!(blob_values(&hist, id), BTreeMap::from([(0, 0.7), (1, 7.0)]));
 }
 
 /// Fix round 1 (review Minor 3): an own change still in its quiet time

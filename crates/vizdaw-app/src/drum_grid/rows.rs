@@ -175,6 +175,36 @@ impl DocumentModel {
         })
     }
 
+    /// Gives row `key` the note `note`, its hits with it; a name that only
+    /// said the old note follows. The current note or a row the grid does
+    /// not show sends nothing.
+    pub fn drum_set_row_note_in(&mut self, slot: DetailSlot, key: DrumRowKey, note: u8) -> bool {
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return false;
+        };
+        let lanes = self.drum_lanes_in(slot);
+        let Some(current) = lanes
+            .iter()
+            .find(|l| l.lane == key.lane)
+            .and_then(|l| l.rows.iter().find(|r| r.id == key.row))
+        else {
+            return false;
+        };
+        if note == current.note {
+            return false;
+        }
+        let name = vizdaw_ffi::drum::drum_followed_name(current.name.clone(), current.note, note)
+            .ok()
+            .flatten();
+        self.drum_edit(DrumEdit::SetRowNote {
+            seq,
+            lane: key.lane,
+            row: key.row,
+            note,
+            name,
+        })
+    }
+
     pub fn drum_drop(&mut self, lane: usize, row: usize, y: f64) -> bool {
         self.drum_drop_in(DetailSlot::Pane, lane, row, y)
     }

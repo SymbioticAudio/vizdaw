@@ -45,6 +45,7 @@ pub const IDS: &[&str] = &[
     "sequence.set_comment",
     "sequence.set_key_slot",
     "drum.rename_row",
+    "drum.set_row_note",
     "sequence.set_reference",
     "sequence.make_private_copy",
     "sequence.flatten",

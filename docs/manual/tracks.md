@@ -1,7 +1,7 @@
 ---
 title: Tracks
 topic: tracks
-commands: [track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete, track.rename, track.make_mine, track.set_flags, transport.arm_previous, transport.arm_next, lane.set_input, lane.set_monitor, lane.set_output, lane.set_destination, lane.set_play_quantize, lane.set_play_shift, track.choose_take, track.rename_take, track.delete_take]
+commands: [track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete, track.rename, track.select_previous, track.select_next, track.make_mine, track.set_flags, transport.arm_previous, transport.arm_next, lane.set_input, lane.set_monitor, lane.set_output, lane.set_destination, lane.set_play_quantize, lane.set_play_shift, track.choose_take, track.rename_take, track.delete_take]
 ---
 
 # Tracks
@@ -25,6 +25,10 @@ The **+ Add Track** row under the last track header, and the mixer's Add Track m
 - [[cmd:track.duplicate]] copies the selected track with its events and settings, just below it.
 - [[cmd:track.rename]] renames the selected track. You can also double-click the name in the track header.
 - [[cmd:track.delete]] deletes the selected track and what is on it. Undo brings it back.
+
+## Move between tracks
+
+[[cmd:track.select_previous]] and [[cmd:track.select_next]] select the track above or below while the Arrange window has the keyboard. The view scrolls to the track, and the left pane's channel strip follows. In an editor, a text field or a slider, the arrow keys keep their own job.
 
 ## The track header
 

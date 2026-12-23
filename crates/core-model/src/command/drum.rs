@@ -2,7 +2,7 @@
 //! `(pitch, dest override)`; membership is derived, never stored.
 
 use super::Report;
-use super::event::{insert_specs, note_name};
+use super::event::{edit_events, insert_specs, note_name};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec, LoopCount};
@@ -63,6 +63,20 @@ pub enum DrumCmd {
         row: DrumRowId,
         /// New name.
         name: String,
+    },
+    /// Give a row another note: its notes, in every take, move to it.
+    /// `(note, dest)` must be new in the lane.
+    SetRowNote {
+        /// Sequence.
+        seq: SeqId,
+        /// Lane.
+        lane: LaneId,
+        /// Row.
+        row: DrumRowId,
+        /// New note 0–127.
+        note: u8,
+        /// The row's new name; `None` keeps it.
+        name: Option<String>,
     },
     /// Show or hide the velocity strip of a row.
     SetRowShowVelocity {
@@ -143,6 +157,7 @@ impl DrumCmd {
             DrumCmd::MarkDrumLane { .. } => "Mark as Drum Track",
             DrumCmd::AddRow { .. } => "Add Drum Row",
             DrumCmd::RenameRow { .. } => "Rename Drum Row",
+            DrumCmd::SetRowNote { .. } => "Set Drum Row Note",
             DrumCmd::SetRowShowVelocity { .. } => "Show Drum Row Velocity",
             DrumCmd::ReorderRow { .. } => "Reorder Drum Row",
             DrumCmd::RemoveRow { .. } => "Remove Drum Row",
@@ -403,6 +418,42 @@ pub(crate) fn apply(d: &mut Document, cmd: &DrumCmd, r: &mut Report) -> Result<(
                 .find(|x| x.id == *row)
                 .ok_or(ModelError::UnknownId(AnyId::DrumRow(*row)))?;
             x.name = name.clone();
+        }
+        DrumCmd::SetRowNote {
+            seq,
+            lane,
+            row,
+            note,
+            name,
+        } => {
+            if *note > 127 {
+                return Err(ModelError::range("drum_row.note", note));
+            }
+            let old = find_row(d, *seq, *lane, *row)?;
+            let ids = row_events(d.lane(*seq, *lane)?, &old, false);
+            let layout = layout_mut(d, *seq, *lane)?;
+            if layout
+                .rows
+                .iter()
+                .any(|x| x.id != *row && x.matches(*note, old.dest))
+            {
+                return Err(ModelError::invalid(
+                    "a row for that note and destination exists",
+                ));
+            }
+            // The row first: the notes then find it, and make no other.
+            if let Some(x) = layout.rows.iter_mut().find(|x| x.id == *row) {
+                x.note = *note;
+                if let Some(n) = name {
+                    x.name = n.clone();
+                }
+            }
+            edit_events(d, &ids, r, |e| {
+                if let EventBody::Note { pitch, .. } = &mut e.body {
+                    *pitch = *note;
+                }
+                Ok(())
+            })?;
         }
         DrumCmd::SetRowShowVelocity {
             seq,

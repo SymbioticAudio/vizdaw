@@ -261,10 +261,15 @@ fn a_jog_flushes_about_150_ms_after_its_detent(cx: &mut TestAppContext) {
     let (mut s, _windows) = setup_with(cx, std::slice::from_ref(&f), true);
     s.poll();
     let before = locates(&f).len();
+    let start = std::time::Instant::now();
     f.push_surface_events(vec![SurfaceEventRow::Jog { detents: 1 }]);
     s.tick();
     s.tick();
-    assert_eq!(locates(&f).len(), before, "inside the jog window");
+    let early = locates(&f).len();
+    // A busy machine can take the whole window for the two ticks.
+    if start.elapsed() < vizdaw_app::surface_relay::JOG_WINDOW {
+        assert_eq!(early, before, "inside the jog window");
+    }
     // The jog window is real time; the ticks are the test clock's.
     std::thread::sleep(Duration::from_millis(160));
     s.tick();
