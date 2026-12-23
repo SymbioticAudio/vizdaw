@@ -1820,3 +1820,123 @@ fn hidden_notes_survive_a_round_trip() {
         region_rows(&doc, seq, "Keys")
     );
 }
+
+/// Each event of track `name` that is no note and that its region's window
+/// hides: `(tick, body)`, in time order.
+fn hidden_controls(doc: &Document, seq: SeqId, name: &str) -> Vec<(i64, EventBody)> {
+    let s = doc.sequence(seq).unwrap();
+    let lane = s.lanes.iter().find(|l| l.name == name).unwrap();
+    let take = lane.active().unwrap();
+    let mut out: Vec<(i64, EventBody)> = take
+        .events
+        .values()
+        .filter(|e| !matches!(e.body, EventBody::Note { .. }))
+        .filter(|e| {
+            let Some(r) = e
+                .region
+                .and_then(|r| take.events.values().find(|x| x.id == r))
+            else {
+                return false;
+            };
+            let EventBody::MidiRegion { length, .. } = &r.body else {
+                return false;
+            };
+            !(r.tick <= e.tick && e.tick < r.tick + *length)
+        })
+        .map(|e| (e.tick.0, e.body.clone()))
+        .collect();
+    out.sort_by_key(|(t, b)| (*t, format!("{b:?}")));
+    out
+}
+
+#[test]
+fn hidden_controllers_survive_a_round_trip() {
+    use core_model::command::RegionCmd;
+    use core_model::event::EventSpec;
+    let mut b = Builder::new();
+    let (seq, keys, _, _) = song(&mut b, "Keys");
+    let full = u32::MAX;
+    let controls = |at: i64| {
+        vec![
+            (
+                at,
+                EventBody::Cc {
+                    index: 1,
+                    value: full,
+                },
+            ),
+            (at + Q / 2, EventBody::PitchBend { value: 0 }),
+            (at + Q, EventBody::ChannelPressure { value: full }),
+            (
+                at + Q,
+                EventBody::PolyPressure {
+                    pitch: 40,
+                    value: full,
+                },
+            ),
+            (
+                at + 2 * Q,
+                EventBody::Program {
+                    program: 5,
+                    bank: Some((1, 2)),
+                },
+            ),
+        ]
+    };
+    // Controllers before, in and after the window: one plain region, one
+    // looped twice.
+    for (at, name, loops) in [(0, "Plain", 1), (8 * BAR, "Loop", 2)] {
+        let first = if loops == 1 { at } else { at + BAR };
+        let mut events = vec![
+            (at + BAR, EventBody::note(60, 0x8000, Tick(Q))),
+            (at + BAR + Q, EventBody::Cc { index: 1, value: 0 }),
+        ];
+        events.extend(controls(at + 2 * BAR));
+        if loops == 1 {
+            events.extend(controls(at));
+        }
+        let r = b
+            .run(Command::Region(RegionCmd::Insert {
+                seq,
+                lane: keys,
+                tick: Tick(first),
+                length: Tick(at + 3 * BAR - first),
+                name: Some(name.into()),
+                events: events
+                    .into_iter()
+                    .map(|(t, body)| EventSpec::new(Tick(t), body))
+                    .collect(),
+            }))
+            .unwrap();
+        let id = r
+            .created
+            .iter()
+            .find_map(|i| match i {
+                AnyId::Event(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap();
+        b.run(Command::Region(RegionCmd::Trim {
+            region: id,
+            start: Tick(at + BAR),
+            length: Tick(BAR),
+        }))
+        .unwrap();
+        if loops > 1 {
+            b.run(Command::Region(RegionCmd::SetLoop {
+                regions: vec![id],
+                loop_count: LoopCount::Count(loops),
+            }))
+            .unwrap();
+        }
+    }
+    let doc = b.finish();
+    let want = hidden_controls(&doc, seq, "Keys");
+    assert_eq!(want.len(), 15, "{want:#?}");
+    let t = trips_equal(&doc, seq, RegionGain::Apply);
+    assert_eq!(hidden_controls(&t.doc, t.seq, "Keys"), want);
+    assert_eq!(
+        region_rows(&t.doc, t.seq, "Keys"),
+        region_rows(&doc, seq, "Keys")
+    );
+}
