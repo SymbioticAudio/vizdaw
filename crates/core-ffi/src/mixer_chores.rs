@@ -1006,7 +1006,7 @@ pub fn commands_for(
                 .map(|p| {
                     (-100..=100)
                         .contains(&p)
-                        .then(|| p as f64 / 100.0)
+                        .then_some(p as f64 / 100.0)
                         .ok_or_else(|| bad(format!("{id}: `pan` is -100 to 100")))
                 })
                 .transpose()?;
