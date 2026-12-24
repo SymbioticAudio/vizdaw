@@ -434,6 +434,32 @@ fn lanes_paint_in_every_theme(cx: &mut TestAppContext) {
     }
 }
 
+/// Delete with a point picked takes the point: a region selected before it
+/// stays.
+#[gpui::test]
+fn delete_takes_the_picked_point_not_the_region(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_ramp());
+    s.click("button", AUTOMATION);
+    s.update_model(|d| {
+        d.set_selection(vizdaw_ffi::selection::SelectionRow {
+            time_range: None,
+            lanes: vec![vizdaw_ffi::edit::LaneRef { seq: 3, lane: 32 }],
+            events: vec![1],
+        });
+    });
+    // The point at bar 2, at 0.8.
+    let at = s.at(160., RULER + 2. * ROW + 4. + 0.2 * (ROW - 8.));
+    s.click_at(at, Modifiers::none());
+    s.cx.simulate_keystrokes("backspace");
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::Delete { events: vec![51] }
+        })
+    );
+}
+
 const TEMPO_BAND: f32 = 64.;
 
 #[gpui::test]

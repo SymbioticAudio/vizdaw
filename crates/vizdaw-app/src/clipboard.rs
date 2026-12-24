@@ -453,7 +453,7 @@ impl DocumentModel {
     /// anything to select.
     pub fn select_all_in_pane(&mut self) -> bool {
         let found = match self.edit_pane {
-            EditPane::Arrange => self.arrangement_select_all(),
+            EditPane::Arrange => self.lane_select_all() || self.arrangement_select_all(),
             EditPane::Audio => self.audio_select_all(),
             EditPane::Controllers => self.strip_select_all(ChartSlot::Controllers),
             EditPane::Detail(slot) => match self.detail_in(slot).map(|d| d.kind) {

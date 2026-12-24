@@ -2088,6 +2088,13 @@ impl ArrangementState {
                 .map_or(&[][..], |i| i.meter.as_slice()),
         );
         let (lanes, tempo, lane_band) = Self::lanes_of(doc, &display, &visible);
+        // Only of the lanes in view: a long recording has many points.
+        let lane_selection = lanes
+            .iter()
+            .flat_map(|l| &l.points)
+            .filter_map(|p| p.id)
+            .filter(|id| doc.is_event_selected(*id))
+            .collect();
         let (playhead, playing) = match transport {
             Some(t) if seq.is_some() && t.state().seq == seq => {
                 let tick = if t.clock().last().is_some() {
@@ -2115,7 +2122,7 @@ impl ArrangementState {
             tool: doc.tool(),
             map_changes: vizdaw_app::commands::enabled(MapChange::Tempo.command_id(), doc),
             lanes,
-            lane_selection: doc.lane_selection().clone(),
+            lane_selection,
             tempo,
             lane_band,
             tempo_lane: TempoLaneState::of(doc, seq),

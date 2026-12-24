@@ -53,7 +53,7 @@ Click the track header's **Automation** button to open or close its lanes. The f
 - **Pencil:** click to add a point; drag to draw freehand.
 - **Eraser:** click or drag to remove points.
 
-Snap follows the arrangement's grid. Copy and paste keep each segment's shape: select the points in the List, then see [Editors](editors.md).
+Snap follows the arrangement's grid. Selected points work with Cut, Copy, Paste, Duplicate, Repeat and Delete, and with the Modify menu; each segment keeps its shape. A pasted point goes to the same value it came from (a fader point stays a fader point). With points selected, [[cmd:edit.select_all]] selects every point of their lanes. See [Editors](editors.md).
 
 ## Curves
 
