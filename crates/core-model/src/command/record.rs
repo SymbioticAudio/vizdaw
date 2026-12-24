@@ -299,6 +299,19 @@ fn region_for(
         for id in d.regions_on(seq, lane, take) {
             let (e, _) = d.event(id)?;
             let Some((s, x)) = window_of(e) else { continue };
+            // A loop until the next region is there as far as it repeats.
+            let x = match e.body {
+                EventBody::MidiRegion {
+                    loop_count: LoopCount::Fill,
+                    ..
+                } => {
+                    let l = d.lane(seq, lane)?;
+                    l.take(take)
+                        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e))
+                        .map_or(x, |stop| stop.max(x))
+                }
+                _ => x,
+            };
             if s >= end || start >= x {
                 continue;
             }
@@ -317,6 +330,8 @@ fn region_for(
             }
         }
         start = from;
+        // Nor may the region that stops the loop grow back over its repeats.
+        let latest = latest.filter(|(s, ..)| *s <= lo || from >= lo);
         if let Some((s, id, x)) = latest {
             let (s2, x2) = (s.min(lo), x.max(hi));
             if (s2, x2) != (s, x) {

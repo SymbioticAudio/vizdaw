@@ -841,6 +841,54 @@ fn overdub_leaves_a_fill_loops_repeats_as_they_were() {
     assert!(!ghost_spans(&after, old).is_empty(), "it repeats");
 }
 
+/// So it does when the pass lies wholly over its repeats, and its notes
+/// still get a region of their own.
+#[test]
+fn overdub_over_a_fill_loops_repeats_leaves_them_playing() {
+    let (before, old, _) = overdub_on(LoopCount::Fill, false);
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(4 * BAR), Tick(5 * BAR)));
+    l.active.events = vec![tick_note(4 * BAR + Q, 70)];
+    let after = record(&before, l);
+    assert_eq!(ghost_spans(&after, old), ghost_spans(&before, old));
+    let new = *regions_of(&after, None)
+        .iter()
+        .map(|(id, ..)| id)
+        .find(|id| **id != old)
+        .unwrap();
+    assert_eq!(
+        owned_notes(&after),
+        vec![(4 * BAR + Q, 70, Some(new))],
+        "heard, and only once"
+    );
+}
+
+/// A pass from a loop's repeats into the region that stops it does not
+/// pull that region's start back over the repeats.
+#[test]
+fn overdub_from_a_fill_loops_repeats_into_the_next_region_leaves_both() {
+    let (d, old, _) = overdub_on(LoopCount::Fill, false);
+    let (before, next) = put(
+        &d,
+        vec![EventSpec::new(
+            Tick(5 * BAR),
+            EventBody::midi_region(Tick(BAR)),
+        )],
+    );
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(3 * BAR), Tick(6 * BAR)));
+    l.active.events = vec![tick_note(3 * BAR + Q, 70), tick_note(5 * BAR + Q, 71)];
+    let after = record(&before, l);
+    assert_eq!(ghost_spans(&after, old), ghost_spans(&before, old));
+    assert_eq!(
+        after.event(next[0]).unwrap().0,
+        before.event(next[0]).unwrap().0
+    );
+    let notes = owned_notes(&after);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].2, notes[1].2, "one region holds the pass");
+}
+
 /// Lane 1 with region R [0, 4 bars) owning notes just before bar 1 (64),
 /// at bar 1 (65), at bar 2 (66) and at bar 3 (67), and region W
 /// [1 bar + 1 beat, 2 bars) wholly inside bars 1–3 owning a note (68).
