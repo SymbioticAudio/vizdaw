@@ -171,12 +171,11 @@ pub struct LaneDrag {
     pub kind: LaneDragKind,
 }
 
-/// The lanes' view state on the document: the selected points (event IDs)
-/// and the drags in progress (an automation lane's, the tempo lane's).
-/// Not saved.
+/// The lanes' view state on the document: the drags in progress (an
+/// automation lane's, the tempo lane's). The selected points are in the
+/// document's selection, with every other event. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrangeLanes {
-    selection: BTreeSet<u64>,
     drag: Option<LaneDrag>,
     tempo: Option<TempoDrag>,
 }
@@ -342,8 +341,9 @@ impl DocumentModel {
     /// already automates, else the fader of the strip it plays through,
     /// else Velocity Scale for a track with no strip.
     pub fn toggle_arrange_lanes(&mut self, seq: u64, lane: u64) {
-        if !self.arrange_lanes(seq, lane).is_empty() {
-            self.forget_lane_view(seq, lane);
+        let open = self.arrange_lanes(seq, lane);
+        if !open.is_empty() {
+            self.forget_lane_view(seq, lane, &open);
             self.write_arrange_lanes(seq, lane, vec![]);
             return;
         }
@@ -373,8 +373,8 @@ impl DocumentModel {
         if slot >= list.len() {
             return;
         }
-        list.remove(slot);
-        self.forget_lane_view(seq, lane);
+        let gone = list.remove(slot);
+        self.forget_lane_view(seq, lane, &[gone]);
         self.write_arrange_lanes(seq, lane, list);
     }
 
@@ -438,7 +438,8 @@ impl DocumentModel {
         if !allowed(&target, self.lane_mixer().master()) {
             return;
         }
-        list[slot] = target;
+        let gone = std::mem::replace(&mut list[slot], target);
+        self.unselect_points(seq, lane, &[gone]);
         if self
             .arrange_lanes
             .drag
@@ -623,10 +624,11 @@ impl DocumentModel {
         });
     }
 
-    /// A lane of track `lane` closed: the point selection is cleared and a
-    /// drag on the track is dropped.
-    fn forget_lane_view(&mut self, seq: u64, lane: u64) {
-        self.arrange_lanes.selection.clear();
+    /// The lanes of track `lane` showing `gone` closed: none of their
+    /// points stays selected out of sight, and a drag on the track is
+    /// dropped.
+    fn forget_lane_view(&mut self, seq: u64, lane: u64, gone: &[AutomationTargetRow]) {
+        self.unselect_points(seq, lane, gone);
         if self
             .arrange_lanes
             .drag
@@ -759,9 +761,112 @@ impl DocumentModel {
 // MARK: Edits
 
 impl DocumentModel {
-    /// The selected lane points (event IDs).
-    pub fn lane_selection(&self) -> &BTreeSet<u64> {
-        &self.arrange_lanes.selection
+    /// The selected points of the shown sequence's open lanes (event IDs).
+    pub fn lane_selection(&self) -> BTreeSet<u64> {
+        self.picked_lanes().into_iter().flat_map(|p| p.2).collect()
+    }
+
+    /// The open lanes with selected points: the track, the target and
+    /// those points.
+    fn picked_lanes(&self) -> Vec<(u64, AutomationTargetRow, Vec<u64>)> {
+        let Some(seq) = self.selected_seq() else {
+            return vec![];
+        };
+        if self.selection().events.is_empty() {
+            return vec![];
+        }
+        self.arrange_rows()
+            .iter()
+            .filter_map(|row| match *row {
+                DisplayRow::Automation { lane, target, .. } => {
+                    let picked: Vec<u64> = self
+                        .stored_points(seq, lane, target)
+                        .iter()
+                        .filter_map(|p| p.id)
+                        .filter(|id| self.is_event_selected(*id))
+                        .collect();
+                    (!picked.is_empty()).then_some((lane, target, picked))
+                }
+                DisplayRow::Track { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Selects points `ids` of track `lane`, and the track; `adding` keeps
+    /// what is selected already.
+    fn pick_points(&mut self, seq: u64, lane: u64, ids: &[u64], adding: bool) {
+        let r = LaneRef { seq, lane };
+        let mut s = if adding {
+            self.selection().clone()
+        } else {
+            SelectionRow {
+                time_range: None,
+                lanes: vec![],
+                events: vec![],
+            }
+        };
+        for id in ids {
+            if !s.events.contains(id) {
+                s.events.push(*id);
+            }
+        }
+        if !s.lanes.contains(&r) {
+            s.lanes.push(r);
+        }
+        if s != *self.selection() {
+            self.set_selection(s);
+        }
+    }
+
+    /// Takes events `ids` out of the selection.
+    fn unpick(&mut self, ids: &[u64]) {
+        let mut s = self.selection().clone();
+        s.events.retain(|id| !ids.contains(id));
+        if s != *self.selection() {
+            self.set_selection(s);
+        }
+    }
+
+    /// Takes the points of `targets` on track `lane` out of the selection.
+    fn unselect_points(&mut self, seq: u64, lane: u64, targets: &[AutomationTargetRow]) {
+        if self.selection().events.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = targets
+            .iter()
+            .flat_map(|&t| self.stored_points(seq, lane, t))
+            .filter_map(|p| p.id)
+            .filter(|id| self.is_event_selected(*id))
+            .collect();
+        self.unpick(&ids);
+    }
+
+    /// Select All while only lane points are selected: every point of the
+    /// lanes they are in. Whether that was so.
+    pub(crate) fn lane_select_all(&mut self) -> bool {
+        let Some(seq) = self.selected_seq() else {
+            return false;
+        };
+        let picked = self.picked_lanes();
+        let points: BTreeSet<u64> = picked.iter().flat_map(|p| p.2.clone()).collect();
+        if points.is_empty() || !self.selection().events.iter().all(|e| points.contains(e)) {
+            return false;
+        }
+        let mut s = SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![],
+        };
+        for (lane, target, _) in picked {
+            let r = LaneRef { seq, lane };
+            if !s.lanes.contains(&r) {
+                s.lanes.push(r);
+            }
+            let ids = self.stored_points(seq, lane, target);
+            s.events.extend(ids.iter().filter_map(|p| p.id));
+        }
+        self.set_selection(s);
+        true
     }
 
     /// The lane drag in progress.
@@ -813,8 +918,8 @@ impl DocumentModel {
     }
 
     /// A click (no drag) on lane `slot` of track `lane`: the Arrow selects
-    /// a point (Shift adds or removes it) and clears the selection
-    /// elsewhere; the Pencil adds a point on empty space, copying the
+    /// a point (Shift adds or removes it) and, elsewhere, only the track;
+    /// the Pencil adds a point on empty space, copying the
     /// shape of the segment it lands in; the Eraser deletes a point.
     /// Whether the document changed.
     pub fn lane_click(
@@ -836,18 +941,16 @@ impl DocumentModel {
                 let Some(id) = id_at(i) else {
                     return false;
                 };
-                let sel = &mut self.arrange_lanes.selection;
-                if !modifiers.shift {
-                    sel.clear();
-                    sel.insert(id);
-                } else if !sel.remove(&id) {
-                    sel.insert(id);
+                if modifiers.shift && self.is_event_selected(id) {
+                    self.unpick(&[id]);
+                } else {
+                    self.pick_points(seq, lane, &[id], modifiers.shift);
                 }
                 false
             }
             (Tool::Arrow, _) => {
                 if !modifiers.shift {
-                    self.arrange_lanes.selection.clear();
+                    self.pick_points(seq, lane, &[], false);
                 }
                 false
             }
@@ -868,7 +971,6 @@ impl DocumentModel {
                 let Some(id) = id_at(i) else {
                     return false;
                 };
-                self.arrange_lanes.selection.remove(&id);
                 self.edit(EditCommand::Event {
                     edit: EventEdit::Delete { events: vec![id] },
                 })
@@ -957,11 +1059,7 @@ impl DocumentModel {
                     .filter(|p| ticks.contains(&p.tick) && values.contains(&p.value))
                     .filter_map(|p| p.id)
                     .collect();
-                let sel = &mut self.arrange_lanes.selection;
-                if !add {
-                    sel.clear();
-                }
-                sel.extend(inside);
+                self.pick_points(seq, lane, &inside, add);
                 false
             }
             LaneDragKind::Draw { points } => self.lane_draw(seq, lane, t, &points),
@@ -1084,16 +1182,12 @@ impl DocumentModel {
             (Tool::Arrow | Tool::Split, LaneHit::Point(i)) => {
                 let p = points.get(i)?;
                 let id = p.id?;
-                let sel = &mut self.arrange_lanes.selection;
-                if !sel.contains(&id) {
-                    if !press.modifiers.shift {
-                        sel.clear();
-                    }
-                    sel.insert(id);
+                if !self.is_event_selected(id) {
+                    self.pick_points(seq, lane, &[id], press.modifiers.shift);
                 }
                 let moved: Vec<&LanePoint> = points
                     .iter()
-                    .filter(|q| q.id.is_some_and(|id| sel.contains(&id)))
+                    .filter(|q| q.id.is_some_and(|id| self.is_event_selected(id)))
                     .collect();
                 LaneDragKind::Move {
                     anchor: p.tick,

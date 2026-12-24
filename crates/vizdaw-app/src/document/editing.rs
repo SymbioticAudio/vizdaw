@@ -209,7 +209,7 @@ impl DocumentModel {
     }
 
     /// Delete in the arrangement: the selected events of the shown
-    /// sequence's blocks go, as one "Delete Events" step (as the Piano
+    /// sequence's blocks and the selected points of its open lanes go, as one "Delete Events" step (as the Piano
     /// Roll's Delete); nothing selected there does nothing. Whether an
     /// edit applied.
     pub fn arrangement_delete_selected(&mut self) -> bool {
@@ -222,6 +222,7 @@ impl DocumentModel {
                     .flat_map(|b| b.events.clone())
                     .collect::<Vec<_>>()
             })
+            .chain(self.lane_selection())
             .collect();
         let ids: Vec<u64> = self
             .selection()

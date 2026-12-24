@@ -4,12 +4,16 @@
 //! undo step.
 
 use core_control::registry::ArgValue;
+use vizdaw_app::arrangement::Modifiers;
+use vizdaw_app::automation_lane::LaneHit;
 use vizdaw_app::clipboard::{self, EditPane};
-use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::{DocId, DocSession, DocumentModel, DocumentStore};
 use vizdaw_ffi::Session;
-use vizdaw_ffi::edit::LaneRef;
-use vizdaw_ffi::events::{EventKindRow, EventRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::events::{
+    AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
+};
 use vizdaw_ffi::selection::SelectionRow;
 
 const Q: i64 = 15_360;
@@ -435,4 +439,165 @@ fn repeat_asks_how_often_and_refuses_a_bad_count() {
     ] {
         assert_eq!(clipboard::parse_count(text), count, "{text:?}");
     }
+}
+
+// Points of an automation lane in the arrange window: they are part of the
+// song's selection, so the Edit commands and Delete act on them.
+
+const CURVE: SegmentShapeRow = SegmentShapeRow::SCurve { bend: 300 };
+
+/// The app with one lane open on the noted track, on a target it does not
+/// automate yet, holding points at bars 1, 2 and 3.
+fn laned() -> (App, AutomationTargetRow) {
+    let mut a = app();
+    let (seq, lane) = (a.seq, a.lane);
+    let d = a.d();
+    let target = d
+        .lane_picker(seq, lane)
+        .into_iter()
+        .flat_map(|g| g.entries)
+        .find(|e| !e.automated && e.also_on.is_none())
+        .expect("a target with no automation")
+        .target;
+    for open in d.arrange_lanes(seq, lane) {
+        d.hide_arrange_lane(seq, lane, open);
+    }
+    d.show_arrange_lane(seq, lane, target).unwrap();
+    let events = [(0, 0.2), (BAR, 0.8), (2 * BAR, 0.4)]
+        .map(|(tick, value)| EventRow {
+            automation: Some(AutomationRow {
+                target,
+                value,
+                shape: CURVE,
+            }),
+            duration: 0,
+            ..EventRow::blank(0, tick, EventKindRow::Automation)
+        })
+        .to_vec();
+    assert!(d.edit(EditCommand::Event {
+        edit: EventEdit::Insert { seq, lane, events },
+    }));
+    (a, target)
+}
+
+impl App {
+    /// The ticks and shapes of the lane's points.
+    fn points(&mut self) -> Vec<(i64, SegmentShapeRow)> {
+        let (seq, lane) = (self.seq, self.lane);
+        self.d()
+            .lane_points(seq, lane, 0)
+            .iter()
+            .map(|p| (p.tick, p.shape))
+            .collect()
+    }
+
+    /// A click with the Arrow on `hit` of the lane.
+    fn lane_click(&mut self, hit: LaneHit, shift: bool) {
+        let (seq, lane) = (self.seq, self.lane);
+        let modifiers = Modifiers {
+            shift,
+            ..Modifiers::NONE
+        };
+        self.d()
+            .lane_click(seq, lane, 0, hit, Tool::Arrow, modifiers);
+    }
+}
+
+#[test]
+fn a_point_picked_in_a_lane_is_the_selection() {
+    let (mut a, _) = laned();
+    a.pick(2);
+    a.lane_click(LaneHit::Point(1), false);
+    let picked = a.selected();
+    assert_eq!(picked.len(), 1, "the notes are not selected any more");
+    assert_eq!(picked[0].kind, EventKindRow::Automation);
+    assert_eq!(picked[0].tick, BAR);
+    let r = LaneRef {
+        seq: a.seq,
+        lane: a.lane,
+    };
+    assert_eq!(
+        a.d().selection().lanes,
+        [r],
+        "its track is the selected one"
+    );
+    a.lane_click(LaneHit::Point(2), true);
+    assert_eq!(a.selected().len(), 2);
+    a.lane_click(LaneHit::Point(1), true);
+    assert_eq!(a.selected()[0].tick, 2 * BAR);
+    // Picking notes elsewhere lets the points go.
+    a.pick(1);
+    assert!(a.d().lane_selection().is_empty());
+}
+
+#[test]
+fn delete_takes_the_points_picked_in_a_lane_and_nothing_else() {
+    let (mut a, _) = laned();
+    // A region was selected before the point was.
+    a.d().set_edit_pane(EditPane::Arrange);
+    a.run("edit.select_all").unwrap();
+    let notes = a.notes();
+    a.lane_click(LaneHit::Point(1), false);
+    assert!(a.d().arrangement_delete_selected());
+    assert_eq!(a.points(), [(0, CURVE), (2 * BAR, CURVE)]);
+    assert_eq!(a.notes(), notes, "the regions stay");
+}
+
+#[test]
+fn points_picked_in_a_lane_copy_and_paste_with_their_shapes() {
+    let (mut a, _) = laned();
+    a.d().set_edit_pane(EditPane::Arrange);
+    a.lane_click(LaneHit::Point(0), false);
+    a.lane_click(LaneHit::Point(1), true);
+    a.run("edit.duplicate").unwrap();
+    // Two points a bar apart: their copies start a bar on.
+    let mut want = vec![(0, CURVE), (BAR, CURVE), (BAR, CURVE)];
+    want.extend([(2 * BAR, CURVE); 2]);
+    assert_eq!(a.points(), want);
+    a.d().undo();
+    assert_eq!(a.points().len(), 3, "one undo step");
+
+    a.lane_click(LaneHit::Point(1), false);
+    a.run("edit.cut").unwrap();
+    assert_eq!(a.points(), [(0, CURVE), (2 * BAR, CURVE)]);
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.points().len(), 3);
+    assert_eq!(
+        a.d().lane_selection().len(),
+        1,
+        "the pasted point is picked"
+    );
+}
+
+#[test]
+fn select_all_with_a_point_picked_takes_the_points_of_its_lane() {
+    let (mut a, _) = laned();
+    a.d().set_edit_pane(EditPane::Arrange);
+    a.lane_click(LaneHit::Point(1), false);
+    a.run("edit.select_all").unwrap();
+    let kinds: Vec<EventKindRow> = a.selected().iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EventKindRow::Automation; 3]);
+    // On a lane's empty space nothing is picked: the whole arrangement.
+    let empty = LaneHit::Empty {
+        tick: 5 * BAR,
+        value: 0.,
+    };
+    a.lane_click(empty, false);
+    assert!(a.d().selection().events.is_empty());
+    a.run("edit.select_all").unwrap();
+    assert!(
+        a.selected()
+            .iter()
+            .any(|e| e.kind == EventKindRow::MidiRegion)
+    );
+}
+
+#[test]
+fn a_hidden_lane_leaves_none_of_its_points_selected() {
+    let (mut a, target) = laned();
+    let (seq, lane) = (a.seq, a.lane);
+    a.lane_click(LaneHit::Point(1), false);
+    a.d().hide_arrange_lane(seq, lane, target);
+    assert!(a.d().selection().events.is_empty());
+    assert!(a.run("edit.cut").is_err());
 }
