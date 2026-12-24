@@ -417,22 +417,34 @@ impl PianoRoll {
         true
     }
 
-    /// The shown notes' middle pitch (middle C with none) in the middle
-    /// of the view; a block target scrolls to 16 points before its start.
+    /// The target's notes in the middle of the view ([`pitch_on`]): a
+    /// block's own when it has any, else every note shown, else middle C.
+    /// A block target scrolls to 16 points before its start.
     fn centre(&mut self, d: &DocumentModel, target: EditorTarget, height: f32) {
         let slot = self.slot;
         self.centred_on = Some(target);
+        let focus = d.roll_focus_range_in(slot);
         let lanes = d.roll_lane_notes_in(slot);
-        let span = lanes
-            .iter()
-            .flat_map(|l| l.notes().iter().map(|n| n.pitch))
-            .fold(None, |r: Option<(u8, u8)>, p| match r {
-                None => Some((p, p)),
-                Some((lo, hi)) => Some((lo.min(p), hi.max(p))),
-            });
-        let middle = span.map_or(60, |(lo, hi)| ((u16::from(lo) + u16::from(hi)) / 2) as u8);
-        self.pitch = self.pitch.centering(middle, height);
-        if let Some(r) = d.roll_focus_range_in(slot) {
+        let pitches = |inside: bool| -> Vec<u8> {
+            lanes
+                .iter()
+                .flat_map(|l| l.notes().iter())
+                .filter(|n| {
+                    !inside
+                        || focus
+                            .as_ref()
+                            .is_some_and(|r| r.start <= n.tick && n.tick < r.end)
+                })
+                .map(|n| n.pitch)
+                .collect()
+        };
+        let mut show = pitches(true);
+        if show.is_empty() {
+            show = pitches(false);
+        }
+        self.pitch = pitch_on(&self.pitch, &show, height)
+            .unwrap_or_else(|| self.pitch.centering(60, height));
+        if let Some(r) = focus {
             let tpp = self.axis.ticks_per_point();
             self.axis = self.axis.scrolled_to(r.start as f64 - 16. * tpp);
         }
@@ -448,29 +460,15 @@ impl PianoRoll {
         }
     }
 
-    /// Scrolls to `pitches` when none of them is in view: their middle
-    /// goes to the middle, or, too far apart for that to show one, the
-    /// one nearest it.
+    /// Scrolls to `pitches` when none of them is in view ([`pitch_on`]).
     pub(crate) fn show_pitches(&mut self, pitches: &[u8]) {
         let height = self.body_height();
-        let (Some(lo), Some(hi)) = (pitches.iter().min(), pitches.iter().max()) else {
-            return;
-        };
-        let shows = |a: &PitchAxis| {
-            let visible = a.visible(height);
-            pitches.iter().any(|p| visible.contains(p))
-        };
-        if height <= 0. || shows(&self.pitch) {
+        if height <= 0. || shows_any(&self.pitch, pitches, height) {
             return;
         }
-        let middle = ((u16::from(*lo) + u16::from(*hi)) / 2) as u8;
-        let mut to = self.pitch.centering(middle, height);
-        if !shows(&to)
-            && let Some(near) = pitches.iter().min_by_key(|p| p.abs_diff(middle))
-        {
-            to = self.pitch.centering(*near, height);
+        if let Some(to) = pitch_on(&self.pitch, pitches, height) {
+            self.pitch = to;
         }
-        self.pitch = to;
     }
 
     /// Before drawing: while its sequence plays (and the layout follows),
@@ -1851,4 +1849,23 @@ fn roll_snap(
         .map(|i| i.meter.clone())
         .unwrap_or_default();
     (d.layout().snap, meter)
+}
+
+/// Whether one of `pitches` is in `axis`'s view.
+fn shows_any(axis: &PitchAxis, pitches: &[u8], height: f32) -> bool {
+    let visible = axis.visible(height);
+    pitches.iter().any(|p| visible.contains(p))
+}
+
+/// `axis` with the middle of `pitches` in the middle of the view, or, too
+/// far apart for that to show one, the one nearest it; `None` with none.
+fn pitch_on(axis: &PitchAxis, pitches: &[u8], height: f32) -> Option<PitchAxis> {
+    let (lo, hi) = (pitches.iter().min()?, pitches.iter().max()?);
+    let middle = ((u16::from(*lo) + u16::from(*hi)) / 2) as u8;
+    let to = axis.centering(middle, height);
+    if shows_any(&to, pitches, height) {
+        return Some(to);
+    }
+    let near = pitches.iter().min_by_key(|p| p.abs_diff(middle))?;
+    Some(axis.centering(*near, height))
 }

@@ -578,6 +578,45 @@ fn the_roll_centres_on_its_notes(cx: &mut TestAppContext) {
     assert_eq!(s.pitch().offset(), offset);
 }
 
+/// A block centres on its own notes, not on its whole track's, which
+/// could leave none of them in view.
+#[gpui::test]
+fn a_block_centres_on_its_own_notes(cx: &mut TestAppContext) {
+    let fake = roll_fake();
+    fake.set_events(
+        3,
+        31,
+        vec![
+            note_row(1, 0, 96),
+            note_row(2, 2 * BAR, 40),
+            note_row(3, 2 * BAR + 960, 44),
+        ],
+    );
+    let block = |start: i64| EditorTarget::Block {
+        seq: 3,
+        lane: 31,
+        start,
+        end: start + BAR,
+    };
+    let mut s = roll_on(cx, fake, block(2 * BAR));
+    assert_eq!(s.middle_pitch(), 42);
+    // One with no notes goes by the track's: the one nearest their middle.
+    s.update_model(|d| d.open_detail(block(BAR), None));
+    s.cx.run_until_parked();
+    assert_eq!(s.middle_pitch(), 44);
+}
+
+/// Notes too far apart to share the view: it opens on the one nearest
+/// their middle, not on the empty rows between them.
+#[gpui::test]
+fn a_roll_of_far_apart_notes_opens_on_one_of_them(cx: &mut TestAppContext) {
+    let fake = roll_fake();
+    fake.set_events(3, 31, vec![note_row(1, 0, 10), note_row(2, 0, 120)]);
+    let mut s = roll_on(cx, fake, EditorTarget::Lane { seq: 3, lane: 31 });
+    let visible = s.pitch().visible(s.body_height());
+    assert!(visible.contains(&10) || visible.contains(&120));
+}
+
 #[gpui::test]
 fn an_empty_roll_centres_middle_c(cx: &mut TestAppContext) {
     let fake = roll_fake();
@@ -2410,7 +2449,11 @@ fn a_paste_of_far_apart_notes_shows_one_of_them(cx: &mut TestAppContext) {
     let mut s = roll_on(cx, fake, EditorTarget::Lane { seq: 3, lane: 31 });
     s.keys(&secondary("a"));
     s.keys(&secondary("c"));
-    // The roll opens on their middle, where neither shows.
+    // Scrolled between them, where neither shows.
+    let canvas = s.canvas();
+    let at = point(canvas.origin.x + px(100.), canvas.origin.y + px(60.));
+    let rows = 55. * s.pitch().row_height();
+    s.wheel(at, 0., rows, Modifiers::none());
     let shown = |s: &mut Setup| {
         let visible = s.pitch().visible(s.body_height());
         visible.contains(&10) || visible.contains(&120)
