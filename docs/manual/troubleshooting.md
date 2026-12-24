@@ -29,7 +29,7 @@ VizDAW saves a backup of each changed song in the background. If the song has a 
 ## Recordings after a crash
 
 When VizDAW quits during a recording, the recorded audio is kept. Opening the song again offers **Import into New Tracks** or **Move to Trash**.
-Takes of untitled songs go to the Recovered Recordings folder:
+A song you never saved comes back as `Recovered Song.vizdaw` in the `VizDAW` folder of your music folder, as it was at its last autosave, and VizDAW offers to open it. If it had no autosave yet, its takes go to the Recovered Recordings folder:
 - macOS: `~/Library/Application Support/VizDAW/Recovered Recordings`
 - Linux: `~/.local/share/vizdaw/Recovered Recordings`
 

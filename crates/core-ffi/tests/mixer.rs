@@ -196,6 +196,8 @@ fn levels_are_for_the_session_that_plays() {
 fn a_removed_plugin_keeps_its_state_for_undo_and_redo() {
     let _g = serial();
     let s = demo();
+    // No autosave at the plug-ins' load captures them first.
+    s.debug_capture_busy(true);
     let synth = strip(&s, "Built-in Synth").id;
     s.add_insert(synth, None, test_plugin("vizdaw.test.gain", "Test Gain"))
         .unwrap();
@@ -421,6 +423,8 @@ fn the_eq_slot_loads_and_survives_reordering_saving_and_undo() {
 fn replacing_the_eq_keeps_the_old_state_for_undo() {
     let _g = serial();
     let s = demo();
+    // No autosave at the plug-ins' load captures them first.
+    s.debug_capture_busy(true);
     let synth = strip(&s, "Built-in Synth").id;
     s.set_eq(synth, Some(test_plugin("vizdaw.test.gain", "Test Gain")))
         .unwrap();

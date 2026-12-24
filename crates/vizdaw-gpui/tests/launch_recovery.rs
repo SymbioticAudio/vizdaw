@@ -69,6 +69,7 @@ fn rescued(folder: Option<&str>) -> Arc<FakeCore> {
     core.set_rescued(Some(RescuedRecordingsRow {
         line: LINE.into(),
         folder: folder.map(str::to_owned),
+        songs: vec![],
     }));
     core
 }
@@ -133,6 +134,40 @@ fn show_in_finder_reveals_the_folder(cx: &mut TestAppContext) {
     assert_eq!(*revealed.borrow(), [PathBuf::from(FOLDER)]);
     assert_eq!(shown(cx), []);
     assert_eq!(waiting(cx), None);
+}
+
+const SONG: &str = "/x/VizDAW/Recovered Song.vizdaw";
+const SONG_LINE: &str = "1 song that was never saved was recovered: \
+                         \u{201C}/x/VizDAW/Recovered Song.vizdaw\u{201D}.";
+
+/// A never-saved song the core recovered: the message offers to open it.
+#[gpui::test]
+fn a_recovered_song_can_be_opened_or_shown(cx: &mut TestAppContext) {
+    for (answer, opens, shows) in [("Open Song", 1, 0), ("Later", 0, 0), (SHOW, 0, 1)] {
+        let core = Arc::new(FakeCore::new());
+        core.set_rescued(Some(RescuedRecordingsRow {
+            line: SONG_LINE.into(),
+            folder: None,
+            songs: vec![SONG.into()],
+        }));
+        let (revealed, _) = launch(&core, false, cx);
+        assert_eq!(
+            cx.pending_prompt(),
+            Some(("Recovered Song".into(), SONG_LINE.into()))
+        );
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        let opened = core.calls().iter().filter(|c| c.contains(SONG)).count();
+        assert_eq!(opened.min(1), opens, "{answer}: {:?}", core.calls());
+        assert_eq!(revealed.borrow().len(), shows, "{answer}");
+        assert_eq!(waiting(cx), None, "{answer}: told once");
+        cx.update(|cx| {
+            for w in cx.windows() {
+                let _ = w.update(cx, |_, w, _| w.remove_window());
+            }
+        });
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
