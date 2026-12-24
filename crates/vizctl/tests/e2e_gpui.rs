@@ -11675,10 +11675,12 @@ fn gpui_starts_without_pipewire() {
     app.quit();
 }
 
-/// Slice 10r Task 2: the app is killed while an untitled song records. The
-/// next launch moves the take to `Recovered Recordings` in its own support
-/// folder, tells it once (an alert, under the channel) and trashes nothing;
-/// the file can be imported. The launch after that has nothing to tell.
+/// Slice 10r Task 2, autosave-untitled: the app is killed while a song
+/// never saved, but autosaved, records. The next launch makes it a song
+/// with the take in it, tells it once (an alert, under the channel) and
+/// trashes nothing; the opened song offers the take, which can be
+/// imported. The launch after that has nothing to tell. (A song with no
+/// autosave: core-ffi's `orphaned_untitled` tests.)
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_rescues_an_untitled_recording_after_a_crash() {
@@ -11720,7 +11722,16 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
     run_in(&mut app, &w, "transport.record", json!({}));
     let r = wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(48_000));
     assert_eq!(r["recording"], true, "{r}");
-    assert!(!recovered.exists());
+    // The track's EQ loaded, so the song autosaved at once.
+    let scratch = home.path().join("scratch");
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    while !files_in(&scratch)
+        .iter()
+        .any(|p| p.parent().is_some_and(|d| d.ends_with("Autosave")))
+    {
+        assert!(Instant::now() < deadline, "{:?}", files_in(&scratch));
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // This test's own child.
     app.launched.child.kill().unwrap();
     app.launched.child.wait().unwrap();
@@ -11731,7 +11742,7 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
     let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
     let told = loop {
         let s = app.call("state.get", json!({"target": "windows"}));
-        if s["alerts"][0]["title"] == "Recovered Recordings" {
+        if s["alerts"][0]["title"] == "Recovered Song" {
             break s;
         }
         assert!(
@@ -11741,30 +11752,27 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
         );
         std::thread::sleep(Duration::from_millis(100));
     };
-    let files = files_in(&recovered);
-    assert_eq!(files.len(), 1, "{files:?}");
-    let take = files[0].clone();
-    assert_eq!(take.parent(), Some(recovered.join("Untitled").as_path()));
-    assert_eq!(take.extension(), Some("caf".as_ref()));
-    // What was moved and where, in full, and the same on stderr.
+    // What was recovered and where, in full, and the same on stderr.
+    let song = scratch.join("Recovered Song.vizdaw");
     let line = format!(
-        "1 recording from an untitled project that was not closed was moved to \
-         \u{201C}{}\u{201D}: Untitled/{}.",
-        recovered.display(),
-        take.file_name().unwrap().to_str().unwrap()
+        "1 song that was never saved was recovered: \u{201C}{}\u{201D}.",
+        song.display()
     );
     assert_eq!(
         told["alerts"],
-        json!([{"title": "Recovered Recordings", "message": line}])
+        json!([{"title": "Recovered Song", "message": line}])
     );
     let log = std::fs::read_to_string(&app.launched.log).unwrap();
     assert!(log.contains(&format!("VizDAW: {line}\n")), "{log}");
-    // Nowhere else: not in the scratch folder, not in the trash.
-    let left = files_in(&home.path().join("scratch"));
-    assert!(
-        left.iter().all(|p| p.extension() != Some("caf".as_ref())),
-        "{left:?}"
-    );
+    // The take is in the song and nowhere else.
+    let takes: Vec<PathBuf> = files_in(home.path())
+        .into_iter()
+        .filter(|p| p.extension() == Some("caf".as_ref()))
+        .collect();
+    assert_eq!(takes.len(), 1, "{takes:?}");
+    let take = takes[0].clone();
+    assert_eq!(take.parent(), Some(song.join("Media/Recorded").as_path()));
+    assert!(!recovered.exists());
     assert_eq!(files_in(&trash), Vec::<PathBuf>::new());
     let frames = core_media::caf::CafReader::open(&take)
         .unwrap()
@@ -11772,14 +11780,23 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
         .frames;
     assert!(frames >= 24_000, "{frames} frames");
 
-    // The file is usable.
-    let w = told["windows"][0]["number"].clone();
-    let r = run_in(&mut app, &w, "media.import", json!({"path": take}));
-    assert_eq!(r["undo"], "Import Audio", "{r}");
+    // The song opens as it was, and offers the take the crash cut off.
+    let w = app.call("app.open", json!({"path": song}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let r = app.call("state.get", json!({"target": "record", "window": w}));
+    let name = take.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        r["recovered"],
+        json!([format!("Media/Recorded/{name}")]),
+        "{r}"
+    );
+    let r = run_in(&mut app, &w, "record.recover", json!({"action": "import"}));
+    assert_eq!(r["undo"], "Recover Recordings", "{r}");
     let m = app.call("state.get", json!({"target": "media", "window": w}));
     assert_eq!(m["items"].as_array().unwrap().len(), 1, "{m}");
     assert_eq!(m["items"][0]["offline"], false, "{m}");
     assert_eq!(m["items"][0]["frames"], frames, "{m}");
+    run_in(&mut app, &w, "file.save", json!({}));
     app.quit();
 
     // The third launch finds nothing. The rescue runs beside the launch,
@@ -11792,12 +11809,12 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
     );
     let s = app.call("state.get", json!({"target": "windows"}));
     assert_eq!(s["alerts"], json!([]), "{s}");
-    assert_eq!(files_in(&recovered), [take]);
-    let folders: Vec<_> = std::fs::read_dir(&recovered)
+    assert!(take.is_file(), "still in its song");
+    let songs: Vec<_> = std::fs::read_dir(&scratch)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(folders, ["Untitled"], "one folder, no second");
+    assert_eq!(songs, ["Recovered Song.vizdaw"], "one song, no second");
     app.quit();
 }
 
