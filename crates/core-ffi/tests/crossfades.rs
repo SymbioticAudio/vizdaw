@@ -218,6 +218,19 @@ fn lane_events_show_overlaps_and_crossfades() {
 fn crossfade_edit_is_one_undo_step() {
     let _g = serial();
     let fx = fixture();
+    // The demo's plug-ins load, and the autosave that follows captures
+    // their states, before the two documents are compared.
+    let until = Instant::now() + common::wait_limit();
+    while fx.s.mixer().unwrap().strips.iter().any(|t| {
+        t.eq.iter()
+            .chain(&t.inserts)
+            .any(|i| i.status == vizdaw_ffi::SlotStatus::Loading)
+    }) {
+        assert!(Instant::now() < until);
+        fx.s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fx.s.idle().unwrap();
     let before = fx.s.debug_document_json();
     let snap =
         fx.s.edit(xfade(fx.b, frames(4_800), FadeShapeRow::Linear), None)
