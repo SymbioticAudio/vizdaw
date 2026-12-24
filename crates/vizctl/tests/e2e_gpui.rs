@@ -10423,13 +10423,16 @@ fn gpui_drags_over_the_channel() {
         &w,
         json!({"condition": "detail_kind", "kind": "piano_roll"}),
     );
+    // One clear of the Expression pane, which can cover part of the lowest.
     let note = wait_in_tree(&mut app, &w, "a roll note 50 points wide", |n| {
+        let pane = side(&find_node(n, "Expression: Per-Note Pitch Bend")?, "y");
         children_of(n, "Piano Roll")?
             .as_array()?
             .iter()
             .find(|e| {
                 e["label"].as_str().is_some_and(|l| l.starts_with("Note "))
                     && side(e, "width") >= 50.0
+                    && side(e, "y") + side(e, "height") <= pane
             })
             .cloned()
     });
