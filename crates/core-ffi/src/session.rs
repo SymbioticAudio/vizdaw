@@ -1459,17 +1459,15 @@ impl Session {
         Ok(out)
     }
 
-    /// Autosaves (spec §10) a project with a path and unsaved changes,
+    /// Autosaves (spec §10) a project with unsaved changes (a never-saved
+    /// one into its folder in the music folder, owner 2026-12-23),
     /// every [`recovery::autosave_interval`] and right after a plugin
     /// loaded; never inside an open edit (a drag). A busy plugin registry
     /// skips this autosave; it stays due and is retried.
     fn maybe_autosave(&self, inner: &mut Inner) {
-        let Some(path) = inner.path.clone() else {
-            return;
-        };
         let due =
             inner.autosave_soon || inner.last_autosave.elapsed() >= recovery::autosave_interval();
-        if !due || inner.history.in_transaction() {
+        if !due || inner.closed || inner.history.in_transaction() {
             return;
         }
         if !inner.unsaved() {
@@ -1484,7 +1482,10 @@ impl Session {
         inner.autosave_soon = false;
         inner.last_autosave = Instant::now();
         let _g = lock(&SAVE_LOCK);
-        if let Err(e) = file::autosave(inner.doc(), &path, Timestamp::now()) {
+        let saved = inner.made_root(self.id).and_then(|path| {
+            file::autosave(inner.doc(), &path, Timestamp::now()).map_err(VizError::from)
+        });
+        if let Err(e) = saved {
             inner.news.problems.push(format!("autosave failed: {e}"));
         }
     }
@@ -4447,6 +4448,8 @@ impl Session {
             if inner.path.is_none()
                 && let Some((scratch, owner)) = crate::media::take_scratch_root(self.id)
             {
+                // Discarded: no later launch brings it back.
+                crate::media::forget_autosaves(&scratch);
                 // Recordings are never unlinked: an untitled project's go
                 // to the Trash before its scratch package is removed
                 // (plan 5c Ruling 15).
@@ -6417,6 +6420,7 @@ impl Drop for Session {
 /// `owner` is its owner file's name: [`crate::media::take_scratch_root`]
 /// gives the package only while it is still the one the session made.
 fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path, owner: &str) {
+    crate::media::forget_autosaves(scratch);
     let root = inner.root(id);
     let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
     let mut carried: std::collections::BTreeSet<String> = inner
