@@ -4289,6 +4289,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         )
     },
+    // Loop ▸ as one switch (owner 2026-12-23).
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "edit.loop_regions",
+            "Edit",
+            "Loop or Unloop Regions",
+            Some("⌘L"),
+            true,
+        )
+    },
     CommandSpec {
         class: Class::Change,
         params: EDIT_RENAME_REGION_PARAMS,

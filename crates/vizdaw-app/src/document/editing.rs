@@ -699,6 +699,14 @@ impl DocumentModel {
         })
     }
 
+    /// The first selected region that is a MIDI one, as its block.
+    pub(crate) fn first_selected_midi_region(&self) -> Option<BlockRow> {
+        self.selected_regions()
+            .into_iter()
+            .filter_map(|r| self.region_block(r))
+            .find(|b| b.kind == BlockKind::MidiRegion)
+    }
+
     /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
     /// selected regions joined into one, one undo step. Fewer than two
     /// says "Select two or more regions to join"; the core's refusals

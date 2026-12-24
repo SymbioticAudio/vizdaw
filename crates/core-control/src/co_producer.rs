@@ -351,6 +351,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "acts on the selection; Co-Producer names the region with region.mute",
     ),
     (
+        "edit.loop_regions",
+        "acts on the selection; Co-Producer names the region with region.loop",
+    ),
+    (
         "edit.rename_region",
         "acts on the selection; Co-Producer names the region with region.rename",
     ),

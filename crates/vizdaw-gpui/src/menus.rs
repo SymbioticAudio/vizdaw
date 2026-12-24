@@ -927,6 +927,7 @@ pub fn menu_model_in(
                     cmd("edit.split_at_playhead"),
                     cmd("edit.join"),
                     cmd("edit.mute_regions"),
+                    cmd("edit.loop_regions"),
                     cmd("edit.rename_region"),
                 ],
             ),
