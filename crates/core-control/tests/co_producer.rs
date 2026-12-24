@@ -4582,6 +4582,7 @@ fn lane_toggles_run_without_a_preview() {
     ok("ui.automation_lane", lane.clone());
     ok("ui.automation_lane", with(&lane, "on", json!(true)));
     ok("ui.automation_lane", with(&lane, "on", json!(false)));
+    ok("ui.automation_lane", with(&lane, "height", json!(120)));
     for target in ["pan:3", "mute:3", "solo:3", "send:3:1", "param:9:4"] {
         ok("ui.automation_lane", with(&lane, "target", json!(target)));
     }
@@ -4600,6 +4601,8 @@ fn lane_toggles_run_without_a_preview() {
             with(&lane, "target", json!("fader:x")),
         ),
         ("ui.automation_lane", with(&lane, "track", json!(-1))),
+        ("ui.automation_lane", with(&lane, "height", json!(20))),
+        ("ui.automation_lane", with(&lane, "height", json!(401))),
     ] {
         assert_code("command.run", run(id, params), ErrorCode::InvalidParams);
     }

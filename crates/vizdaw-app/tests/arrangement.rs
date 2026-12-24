@@ -9,7 +9,7 @@ use support::{demo_fake, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     AutoScroll, Geometry, GridKind, GridLine, LoopBrace, LoopGrab, MeterBars, PageFollow, Rect,
-    RulerSelection, TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines,
+    RowHeights, RulerSelection, TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines,
     grid_lines_between, label_every, sketch,
 };
 use vizdaw_app::editor::{Division, Snap};
@@ -319,7 +319,7 @@ fn blocks_sit_inside_their_rows() {
     assert_eq!(g.row_at(96., 2), None);
     let scrolled = Geometry {
         vertical_offset: 48.,
-        ..g
+        ..g.clone()
     };
     assert_eq!(scrolled.row_at(0., 2), Some(1));
     assert_eq!(scrolled.row_top(1), 0.);
@@ -811,4 +811,34 @@ fn loop_ghosts_stop_at_the_next_region() {
     assert!(m.loop_ghosts(lane, &loose).is_empty());
     assert!(!m.set_region_loop(&loose, 4));
     assert_eq!(m.status(), Some("Loop works on MIDI regions"));
+}
+
+#[test]
+fn a_taller_row_moves_the_rows_under_it() {
+    let g = Geometry {
+        tall: RowHeights::new([(1, 100.)]),
+        ..Geometry::default()
+    };
+    assert_eq!(
+        [g.row_height(0), g.row_height(1), g.row_height(2)],
+        [48., 100., 48.]
+    );
+    assert_eq!([g.row_top(0), g.row_top(1), g.row_top(2)], [0., 48., 148.]);
+    assert_eq!(g.row_at(47., 3), Some(0));
+    assert_eq!(g.row_at(48., 3), Some(1));
+    assert_eq!(g.row_at(147., 3), Some(1));
+    assert_eq!(g.row_at(148., 3), Some(2));
+    assert_eq!(g.row_at(195., 3), Some(2));
+    assert_eq!(g.row_at(196., 3), None);
+    assert_eq!(g.content_height(3), 4. * 48. + 52.);
+    // Under a scroll and a top band.
+    let g = Geometry {
+        vertical_offset: 60.,
+        top_band: 64.,
+        ..g
+    };
+    assert_eq!(g.row_top(2), 64. + 148. - 60.);
+    assert_eq!(g.row_at(64., 3), Some(1));
+    assert_eq!(g.row_at(63., 3), None);
+    assert_eq!(g.row_at(f32::NAN, 3), None);
 }

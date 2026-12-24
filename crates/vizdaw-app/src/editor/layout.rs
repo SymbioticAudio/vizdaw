@@ -545,6 +545,10 @@ pub struct EditorLayout {
     /// The automation lanes open under each arrange track, in order
     /// (`automationLanes`, keyed by `controllers_key`). View state only.
     pub automation_lanes: BTreeMap<String, Vec<AutomationTargetRow>>,
+    /// The heights of the open automation lanes that are not the usual
+    /// one, by the value they show (`automationLaneHeights`, keyed by
+    /// `controllers_key`). View state only.
+    pub automation_lane_heights: BTreeMap<String, Vec<(AutomationTargetRow, f32)>>,
     /// The tempo lane shows under the arrange window's ruler
     /// (`tempoLane`; left out when hidden). View state only.
     pub tempo_lane: bool,
@@ -608,6 +612,66 @@ fn encode_automation_lanes(lanes: &BTreeMap<String, Vec<AutomationTargetRow>>) -
     (!obj.is_empty()).then_some(Value::Object(obj))
 }
 
+/// The usual height of an automation lane's row, a track row's.
+pub const AUTOMATION_LANE_HEIGHT: f32 = 48.;
+
+/// The heights an automation lane can have. Its header's two lines of
+/// controls need the least.
+pub const AUTOMATION_LANE_HEIGHTS: std::ops::RangeInclusive<f32> = AUTOMATION_LANE_HEIGHT..=400.;
+
+/// `h` held to [`AUTOMATION_LANE_HEIGHTS`]; `None` for no number.
+pub fn automation_lane_height(h: f32) -> Option<f32> {
+    let (least, most) = (
+        *AUTOMATION_LANE_HEIGHTS.start(),
+        *AUTOMATION_LANE_HEIGHTS.end(),
+    );
+    (!h.is_nan()).then(|| h.clamp(least, most))
+}
+
+/// The `automationLaneHeights` map; an entry that fails to decode or is
+/// the usual height is dropped, and a height is held to its range.
+fn decode_lane_heights(v: &Value) -> BTreeMap<String, Vec<(AutomationTargetRow, f32)>> {
+    let Some(obj) = v.as_object() else {
+        return BTreeMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, list)| {
+            let heights: Vec<(AutomationTargetRow, f32)> = list
+                .as_array()?
+                .iter()
+                .filter_map(|e| {
+                    let target = TargetRepr::deserialize(e.get("target")?).ok()?.into();
+                    let height = automation_lane_height(e.get("height")?.as_f64()? as f32)?;
+                    (height != AUTOMATION_LANE_HEIGHT).then_some((target, height))
+                })
+                .collect();
+            (!heights.is_empty()).then(|| (k.clone(), heights))
+        })
+        .collect()
+}
+
+/// The `automationLaneHeights` map as JSON; `None` when every lane has the
+/// usual height.
+fn encode_lane_heights(lanes: &BTreeMap<String, Vec<(AutomationTargetRow, f32)>>) -> Option<Value> {
+    let obj: Map<String, Value> = lanes
+        .iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(k, list)| {
+            let list = list
+                .iter()
+                .map(|(t, h)| {
+                    let mut e = Map::new();
+                    e.insert("target".into(), to_value(&TargetRepr::from(*t)));
+                    e.insert("height".into(), Value::from(f64::from(*h)));
+                    Value::Object(e)
+                })
+                .collect();
+            (k.clone(), Value::Array(list))
+        })
+        .collect();
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
 impl Default for EditorLayout {
     fn default() -> Self {
         EditorLayout {
@@ -626,6 +690,7 @@ impl Default for EditorLayout {
             drum_grid: DrumGridSettings::default(),
             controllers: BTreeMap::new(),
             automation_lanes: BTreeMap::new(),
+            automation_lane_heights: BTreeMap::new(),
             tempo_lane: false,
             windows: Vec::new(),
             sequence_order: Vec::new(),
@@ -720,6 +785,9 @@ impl EditorLayout {
             automation_lanes: obj
                 .get("automationLanes")
                 .map_or_else(BTreeMap::new, decode_automation_lanes),
+            automation_lane_heights: obj
+                .get("automationLaneHeights")
+                .map_or_else(BTreeMap::new, decode_lane_heights),
             tempo_lane: field(&obj, "tempoLane", d.tempo_lane),
             windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
             sequence_order: field(&obj, "sequenceOrder", d.sequence_order),
@@ -747,6 +815,10 @@ impl EditorLayout {
             (
                 "automationLanes",
                 encode_automation_lanes(&self.automation_lanes),
+            ),
+            (
+                "automationLaneHeights",
+                encode_lane_heights(&self.automation_lane_heights),
             ),
             ("tempoLane", self.tempo_lane.then_some(Value::Bool(true))),
             ("windows", Some(to_value(&self.windows))),
