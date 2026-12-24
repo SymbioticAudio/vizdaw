@@ -1,7 +1,7 @@
 ---
 title: MIDI Regions and the Split Tool
 topic: midi-regions
-commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.split_at_playhead, edit.join, edit.mute_regions, edit.rename_region, region.copy]
+commands: [region.rename, region.move, region.trim, region.split, region.delete, region.join, region.mute, region.loop, region.create, edit.loop_regions, edit.split_at_playhead, edit.join, edit.mute_regions, edit.rename_region, region.copy]
 ---
 
 # MIDI Regions and the Split Tool
@@ -47,6 +47,7 @@ Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mut
 - **Mute** silences the region.
 - [[cmd:edit.mute_regions]] and [[cmd:edit.rename_region]] in the **Edit** menu act on the selected regions, and you can give them keys.
 - **Loop ▸** repeats it 2 to 16 times, or until the next region. Repeats show as lighter copies after it.
+- [[cmd:edit.loop_regions]] (**Edit ▸ Loop or Unloop Regions**) switches the selected MIDI regions between looping until the next region and playing once. For a set number of repeats, use **Loop ▸**.
 - Double-click a region to open the current editor on just that region.
 
 ## Where new regions come from
@@ -55,7 +56,7 @@ Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI fil
 - A note drawn inside a region joins it. A note drawn in empty space gets a new region spanning the bars it covers.
 - The arrangement's Pencil on empty space makes an empty one-bar region.
 - A note moved out of its region joins the region it lands in, or its region grows to cover it.
-- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps.
+- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, but a muted or looped region is left as it is and the overdub gets a region of its own.
 
 ## For Co-Producer and scripts
 
