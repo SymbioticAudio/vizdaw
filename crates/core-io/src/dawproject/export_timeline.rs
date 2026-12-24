@@ -1346,7 +1346,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                 time: self.rel(r.tick.0),
                 duration: Some(beats(Tick(duration))),
                 content_time_unit: entry.is_some().then_some(DpTimeUnit::Seconds),
-                play_start: entry.is_some().then(|| *source_offset as f64 / rate),
+                play_start: entry.is_some().then_some(*source_offset as f64 / rate),
                 play_stop: entry
                     .is_some()
                     .then(|| source_offset.saturating_add(*length) as f64 / rate),
