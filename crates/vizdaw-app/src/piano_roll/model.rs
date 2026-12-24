@@ -159,7 +159,10 @@ impl PianoRollModel {
 /// Whether a track shows when the detail names none: it has an
 /// instrument, notes or regions.
 fn shown_by_default(row: &LaneRow) -> bool {
-    row.midi_dest.is_some() || row.midi_event_count > 0 || row.region_count > 0
+    row.midi_dest.is_some()
+        || row.midi_event_count > 0
+        || row.midi_region_count > 0
+        || row.region_count > 0
 }
 
 fn notes_of(events: &[EventRow]) -> Arc<[EventRow]> {

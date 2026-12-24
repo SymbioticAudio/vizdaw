@@ -250,10 +250,12 @@ impl DocumentModel {
     /// The core takes the file's tempo into a sequence without events
     /// (Ruling T7-a): the box is on and cannot be turned off.
     pub fn midi_import_tempo_locked(&self) -> bool {
-        !self
-            .lanes()
-            .iter()
-            .any(|l| l.midi_event_count > 0 || l.region_count > 0 || l.reference_count > 0)
+        !self.lanes().iter().any(|l| {
+            l.midi_event_count > 0
+                || l.midi_region_count > 0
+                || l.region_count > 0
+                || l.reference_count > 0
+        })
     }
 
     /// Whether an import into this project takes the file's tempo map.

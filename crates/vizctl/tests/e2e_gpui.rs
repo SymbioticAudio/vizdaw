@@ -3782,8 +3782,11 @@ fn gpui_records_audio_loop_takes_and_midi() {
     app.command("midi.inject", json!({"port": "Keys", "bytes": "80 3c 00"}));
     wait_for_record(&mut app, &w, |r| r["recording"] == false);
     wait_for_undo(&mut app, &w, "Record");
-    // MIDI regions: `events` counts the region the note records into too.
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
+    let keys = lane_named(&mut app, &w, "Keys");
+    assert_eq!(
+        (&keys["events"], &keys["midi_regions"]),
+        (&json!(1), &json!(1))
+    );
     app.quit();
 }
 
@@ -4040,8 +4043,9 @@ fn gpui_records_midi_into_a_new_song_past_its_first_bar() {
     wait_for_record(&mut app, &w, |r| r["recording"] == false);
     wait_for_undo(&mut app, &w, "Record");
     let d = app.call("state.get", json!({"target": "document", "window": w}));
-    // MIDI regions: the note and the new region it records into.
-    assert_eq!(d["lanes"][0]["events"], 2, "{d}");
+    // The note, and the new region it records into.
+    assert_eq!(d["lanes"][0]["events"], 1, "{d}");
+    assert_eq!(d["lanes"][0]["midi_regions"], 1, "{d}");
     assert!(d["sequences"][0]["length"].as_i64() >= Some(12 * Q), "{d}");
     let path = home.path().join("New.vizdaw");
     run(&mut app, "file.save_as", json!({"path": path}));
@@ -7710,10 +7714,10 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     let w = app.call("app.open", json!({"path": path}))["window"].clone();
     app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
     let lane = lane_named(&mut app, &w, "Keys");
-    // MIDI regions: `events` counts each note's whole-bar region too.
+    // Two notes, each in a whole-bar region.
     assert_eq!(
-        (lane["takes"].clone(), lane["events"].clone()),
-        (json!(1), json!(4))
+        (&lane["takes"], &lane["events"], &lane["midi_regions"]),
+        (&json!(1), &json!(2), &json!(2))
     );
     let keys_id = lane["id"].clone();
     let windows = window_numbers(&mut app);
@@ -7792,14 +7796,14 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     );
     loop_run(&mut app, false);
     let lane = lane_named(&mut app, &w, "Keys");
-    // MIDI regions: four notes in the two regions (the merge grows one).
+    // Four notes in the two regions (the merge grows one).
     assert_eq!(
-        (lane["takes"].clone(), lane["events"].clone()),
-        (json!(1), json!(6)),
+        (&lane["takes"], &lane["events"], &lane["midi_regions"]),
+        (&json!(1), &json!(4), &json!(2)),
         "{lane}"
     );
     app.call("command.run", json!({"id": "edit.undo", "window": w}));
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 4);
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
 
     // Takes: with MIDI passes as takes on, two passes make Take 2 and 3.
     app.call(
@@ -7829,8 +7833,8 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     );
     assert_eq!(r["status"], "Take 1", "{r}");
     assert_eq!(r["undo"], "Set Active Take", "{r}");
-    // MIDI regions: Take 1's two notes and their two regions.
-    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 4);
+    // Take 1's two notes.
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
     let r = app.call(
         "command.run",
         json!({"id": "track.rename_take", "params": {"lane": keys_id, "take": t1, "name": "Verse"}, "window": w}),

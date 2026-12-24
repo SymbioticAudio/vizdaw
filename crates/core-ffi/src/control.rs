@@ -2066,7 +2066,8 @@ pub fn result_json(r: &ControlResult) -> Value {
             "lanes": lanes.iter().map(|l| json!({
                 "id": l.id, "name": l.name, "destination": l.destination,
                 "co_producer": l.co_producer,
-                "events": l.midi_event_count, "regions": l.region_count,
+                "events": l.midi_event_count, "midi_regions": l.midi_region_count,
+                "regions": l.region_count,
                 "references": l.reference_count, "mute": l.mute, "solo": l.solo, "arm": l.arm,
                 "takes": l.take_count, "active_take": l.active_take,
                 "audio_out": l.audio_out,

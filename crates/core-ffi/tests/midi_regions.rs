@@ -975,3 +975,22 @@ fn a_note_drawn_in_empty_space_gets_a_bar_region() {
     s.undo().unwrap();
     assert!(regions_of(&s, seq, lane).is_empty(), "the region goes too");
 }
+
+/// A track's row counts its regions apart from its events, and a track
+/// holding only an empty region is not blank: audio does not go under it.
+#[test]
+fn an_empty_region_is_no_event_but_its_track_is_not_blank() {
+    let mut b = Builder::new();
+    let (seq, lane) = b.sequence("S", "Keys", None).unwrap();
+    let blank = Session::from_document(b.doc().clone()).unwrap();
+    let audio = [EventKindRow::AudioRegion];
+    let row = |s: &Session| s.lanes(seq.0).unwrap().remove(0);
+    assert_eq!(vizdaw_ffi::tracks::row_refusal(&row(&blank), audio), None);
+
+    region(&mut b, seq, lane, 0, BAR, None, vec![]);
+    let s = Session::from_document(b.finish()).unwrap();
+    let r = row(&s);
+    assert_eq!((r.midi_event_count, r.midi_region_count), (0, 1));
+    assert_eq!(r.region_count, 0);
+    assert!(vizdaw_ffi::tracks::row_refusal(&r, audio).is_some());
+}
