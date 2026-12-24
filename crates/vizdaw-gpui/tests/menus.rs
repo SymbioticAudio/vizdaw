@@ -95,11 +95,13 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("Copy"),
             Some("Paste"),
             Some("Duplicate"),
+            Some("Repeat"),
             Some("Select All"),
             None,
             Some("Split at Playhead"),
             Some("Join"),
             Some("Mute or Unmute Regions"),
+            Some("Loop or Unloop Regions"),
             Some("Rename Region"),
         ]
     );

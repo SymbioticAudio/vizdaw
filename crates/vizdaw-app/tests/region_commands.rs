@@ -1451,6 +1451,41 @@ mod selected_region_commands {
         );
     }
 
+    /// Edit > Loop or Unloop Regions: off when the first selected MIDI
+    /// region repeats at all, else until the next region.
+    #[test]
+    fn loop_switches_the_selected_midi_regions() {
+        const LOOP: &str = "edit.loop_regions";
+        let (f, mut m) = song();
+        assert!(!commands::enabled(LOOP, &m));
+        let e = commands::run(LOOP, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Select a MIDI region first.");
+        for (repeats, want) in [(1, 0), (0, 1), (4, 1)] {
+            let region = |id, tick, loops| EventRow {
+                duration: BAR,
+                ref_loops: loops,
+                ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+            };
+            f.set_events(3, 31, vec![region(5, 0, repeats), region(6, 2 * BAR, 1)]);
+            let mut m = DocumentModel::new(f.clone()).unwrap();
+            let before = f.edits().len();
+            pick(&mut m, 5, false);
+            pick(&mut m, 6, true);
+            assert!(commands::enabled(LOOP, &m));
+            commands::run(LOOP, &[], &mut m).unwrap();
+            assert_eq!(
+                f.edits()[before..],
+                [EditCommand::Region {
+                    edit: RegionEdit::SetLoop {
+                        regions: vec![5, 6],
+                        loops: want
+                    }
+                }],
+                "from {repeats}: one edit, both regions"
+            );
+        }
+    }
+
     #[test]
     fn rename_takes_a_name_or_asks_for_one() {
         let (f, mut m) = song();

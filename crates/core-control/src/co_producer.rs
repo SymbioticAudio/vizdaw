@@ -334,6 +334,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("edit.copy", CLIPBOARD),
     ("edit.paste", CLIPBOARD),
     ("edit.duplicate", CLIPBOARD),
+    ("edit.repeat", CLIPBOARD),
     (
         "edit.select_all",
         "changes what is selected, not named notes",
@@ -349,6 +350,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "edit.mute_regions",
         "acts on the selection; Co-Producer names the region with region.mute",
+    ),
+    (
+        "edit.loop_regions",
+        "acts on the selection; Co-Producer names the region with region.loop",
     ),
     (
         "edit.rename_region",

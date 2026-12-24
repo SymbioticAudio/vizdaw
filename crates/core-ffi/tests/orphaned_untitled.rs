@@ -665,3 +665,129 @@ fn another_machines_or_namespaces_folder_is_never_taken() {
     after.retain(|p, _| !p.starts_with(&into));
     assert_eq!(after, before);
 }
+
+/// A one-sequence song named `name`, for an autosave.
+fn song(name: &str) -> core_model::document::Document {
+    core_model::command::apply(
+        &core_model::document::Document::new(),
+        &core_model::command::Command::Sequence(core_model::command::SequenceCmd::New {
+            name: name.into(),
+        }),
+    )
+    .unwrap()
+    .doc
+}
+
+fn sequence_name(package: &Path) -> String {
+    let doc = core_model::file::load(package).unwrap();
+    doc.sequences().values().next().unwrap().name.clone()
+}
+
+/// Owner, 2026-12-23: a never-saved song with an autosave comes back as a
+/// song, its takes in it; the newest autosave that reads is used.
+#[test]
+fn a_lost_song_with_an_autosave_becomes_a_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let parent = dir.path().join("music");
+    for (n, words) in [(1, "first"), (2, "second")] {
+        let p = lost(&parent, &format!("Untitled Song {n}"), &[("x.caf", 10)]);
+        core_model::file::autosave(&song("older"), &p, core_model::history::Timestamp(1)).unwrap();
+        core_model::file::autosave(&song(words), &p, core_model::history::Timestamp(2)).unwrap();
+        // The newest was cut off by the crash.
+        std::fs::write(
+            p.join("Autosave/project-00000000000000000003.json"),
+            b"{\"docu",
+        )
+        .unwrap();
+    }
+    // The name is taken, by a file of the user's.
+    std::fs::write(parent.join("Recovered Song.vizdaw"), b"mine").unwrap();
+
+    let row = rescue_untitled(&parent, &into).unwrap();
+    let songs = [
+        parent.join("Recovered Song 2.vizdaw"),
+        parent.join("Recovered Song 3.vizdaw"),
+    ];
+    assert_eq!(row.songs, songs.each_ref().map(|p| p.display().to_string()));
+    assert_eq!(row.folder, None, "the takes stay in their songs");
+    assert_eq!(
+        row.line,
+        format!(
+            "2 songs that were never saved were recovered: “{}”, “{}”.",
+            songs[0].display(),
+            songs[1].display()
+        )
+    );
+    assert_eq!(sequence_name(&songs[0]), "first");
+    assert_eq!(sequence_name(&songs[1]), "second");
+    for s in &songs {
+        assert!(s.join("Media/Recorded/x.caf").is_file());
+        assert_eq!(owners(s), Vec::<String>::new(), "the user's from now on");
+    }
+    assert_eq!(
+        std::fs::read(parent.join("Recovered Song.vizdaw")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(names(&parent).len(), 3, "{:?}", names(&parent));
+    assert!(!into.exists());
+    assert_eq!(rescue_untitled(&parent, &into), None, "told once");
+}
+
+/// A recovery cut short after its rename is finished without writing the
+/// song again: the user may have worked on it since.
+#[test]
+fn a_recovered_song_is_never_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let p = lost(dir.path(), "Recovered Song.vizdaw", &[("x.caf", 10)]);
+    core_model::file::autosave(&song("old"), &p, core_model::history::Timestamp(1)).unwrap();
+    core_model::file::save(&song("worked on"), &p).unwrap();
+    let row = rescue_untitled(dir.path(), &into).unwrap();
+    assert_eq!(row.songs, [p.display().to_string()]);
+    assert_eq!(sequence_name(&p), "worked on");
+    assert_eq!(owners(&p), Vec::<String>::new());
+    assert_eq!(rescue_untitled(dir.path(), &into), None);
+}
+
+/// No autosave reads: nothing is moved or removed, and it is told.
+#[test]
+fn a_song_whose_autosave_cannot_be_read_stays_and_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let p = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
+    std::fs::create_dir_all(p.join("Autosave")).unwrap();
+    std::fs::write(
+        p.join("Autosave/project-00000000000000000001.json"),
+        b"not a song",
+    )
+    .unwrap();
+    let before = tree(dir.path());
+    let row = rescue_untitled(dir.path(), &into).unwrap();
+    assert_eq!((row.songs.len(), &row.folder), (0, &None));
+    assert!(
+        row.line.starts_with(&format!(
+            "1 song that was never saved could not be recovered and is still in place: {} (",
+            p.display()
+        )),
+        "{}",
+        row.line
+    );
+    assert_eq!(tree(dir.path()), before);
+}
+
+/// Never through a link in the package.
+#[cfg(unix)]
+#[test]
+fn an_autosave_folder_that_is_a_link_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("music");
+    let p = lost(&parent, "Untitled Song 1", &[]);
+    let elsewhere = dir.path().join("elsewhere");
+    core_model::file::autosave(&song("x"), &elsewhere, core_model::history::Timestamp(1)).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("Autosave"), p.join("Autosave")).unwrap();
+    let before = (tree(&elsewhere), names(&p));
+    let row = rescue_untitled(&parent, &dir.path().join("into")).unwrap();
+    assert!(row.songs.is_empty(), "{}", row.line);
+    assert_eq!((tree(&elsewhere), names(&p)), before);
+}

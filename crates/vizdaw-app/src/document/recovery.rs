@@ -14,6 +14,9 @@ use crate::alerts::AlertItem;
 
 /// The offer's title.
 pub const RECOVERY_TITLE: &str = "Recovered Recordings";
+/// The launch's message about never-saved songs, and its first button.
+pub const RECOVERED_SONG_TITLE: &str = "Recovered Song";
+pub const OPEN_RECOVERED: &str = "Open Song";
 /// Its buttons: import (the default), move to the Trash (destructive),
 /// and Later (the cancel).
 pub const RECOVERY_IMPORT: &str = "Import into New Tracks";

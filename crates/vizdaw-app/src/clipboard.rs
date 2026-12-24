@@ -26,12 +26,19 @@ pub const CUT: &str = "edit.cut";
 pub const COPY: &str = "edit.copy";
 pub const PASTE: &str = "edit.paste";
 pub const DUPLICATE: &str = "edit.duplicate";
+pub const REPEAT: &str = "edit.repeat";
 pub const SELECT_ALL: &str = "edit.select_all";
 /// The commands [`run`] handles, in menu order.
-pub const CLIPBOARD_COMMANDS: &[&str] = &[CUT, COPY, PASTE, DUPLICATE, SELECT_ALL];
+pub const CLIPBOARD_COMMANDS: &[&str] = &[CUT, COPY, PASTE, DUPLICATE, REPEAT, SELECT_ALL];
 
 /// The status with nothing selected.
 pub const NOTHING_SELECTED: &str = "Select notes, points or regions first.";
+/// The dialog Repeat asks how many copies with, and its sheet's title.
+pub const REPEAT_DIALOG: &str = "Repeat";
+/// The most copies one Repeat makes.
+pub const MAX_REPEATS: i64 = 99;
+/// The refusal of a count that is no number from 1 to [`MAX_REPEATS`].
+pub const BAD_COUNT: &str = "Repeat takes a whole number of copies from 1 to 99.";
 /// The status of a Paste with an empty clipboard.
 pub const EMPTY: &str = "There is nothing to paste: copy something first.";
 /// The status of a Paste with no track to put it on.
@@ -273,7 +280,23 @@ impl DocumentModel {
             return self.no_clip(NOTHING_SELECTED);
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
-        self.put(&clip, &lanes, clip.span, "Duplicate")
+        self.put(&clip, &lanes, &[clip.span], "Duplicate")
+    }
+
+    /// Edit > Repeat: `count` copies of the selected events, one after
+    /// another right after them, on their own tracks, as one undo step.
+    /// The last copy is selected, so another Repeat goes on from it; the
+    /// clipboard stays as it is.
+    pub fn repeat_selection(&mut self, count: i64) -> bool {
+        if !(1..=MAX_REPEATS).contains(&count) {
+            return self.no_clip(BAD_COUNT);
+        }
+        let Some(clip) = self.selected_clip() else {
+            return self.no_clip(NOTHING_SELECTED);
+        };
+        let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
+        let deltas: Vec<i64> = (1..=count).map(|n| clip.span.saturating_mul(n)).collect();
+        self.put(&clip, &lanes, &deltas, "Repeat")
     }
 
     /// Edit > Paste: the clip's first event lands on the playhead, on the
@@ -322,7 +345,7 @@ impl DocumentModel {
         let _ = self.poll_transport();
         let t = self.last_transport();
         let at = if t.seq == Some(first.seq) { t.tick } else { 0 };
-        if !self.put(&clip, &lanes, at - clip.start, "Paste") {
+        if !self.put(&clip, &lanes, &[at - clip.start], "Paste") {
             return false;
         }
         self.pasted_at = Some(at);
@@ -339,6 +362,17 @@ impl DocumentModel {
     /// scroll there.
     pub fn pasted_at(&self) -> Option<i64> {
         self.pasted_at
+    }
+
+    /// The pitches of the notes a Paste puts down, for the Piano Roll to
+    /// scroll to.
+    pub fn clip_pitches(&self) -> Vec<u8> {
+        self.clipboard.get().map_or_else(Vec::new, |c| {
+            c.rows()
+                .filter(|r| r.kind == EventKindRow::Note)
+                .map(|r| r.pitch)
+                .collect()
+        })
     }
 
     /// The track Paste starts on.
@@ -400,33 +434,19 @@ impl DocumentModel {
             .map(|(seq, lane)| LaneRef { seq, lane })
     }
 
-    /// Puts `clip` on `lanes` (one per track of the clip), moved by
-    /// `delta`, as one step named `label`.
-    fn put(&mut self, clip: &Clip, lanes: &[LaneRef], delta: i64, label: &str) -> bool {
+    /// Puts `clip` on `lanes` (one per track of the clip), once moved by
+    /// each of `deltas`, as one step named `label`.
+    fn put(&mut self, clip: &Clip, lanes: &[LaneRef], deltas: &[i64], label: &str) -> bool {
         let Some(seq) = lanes.first().map(|l| l.seq) else {
             return false;
         };
         let home = clip.home == self.clip_home;
-        let mut tracks: BTreeMap<u64, Vec<EventRow>> = BTreeMap::new();
-        for (t, lane) in clip.tracks.iter().zip(lanes) {
-            tracks
-                .entry(lane.lane)
-                .or_default()
-                .extend(t.rows.iter().map(|r| EventRow {
-                    tick: r.tick + delta,
-                    // Another song's destinations are not this one's.
-                    dest: r.dest.filter(|_| home),
-                    ..r.clone()
-                }));
-        }
-        let tracks = tracks
-            .into_iter()
-            .map(|(lane, events)| PasteTrackRow { lane, events })
+        // A paste each: the copies of a region share its ID in the rows.
+        let pastes = deltas
+            .iter()
+            .map(|d| paste_at(clip, lanes, seq, *d, home))
             .collect();
-        let paste = EditCommand::Event {
-            edit: EventEdit::Paste { seq, tracks },
-        };
-        self.change(|s| s.edit_all(label, vec![paste]))
+        self.change(|s| s.edit_all(label, pastes))
     }
 
     /// Edit > Select All in the pane that has the keys. Whether there was
@@ -483,6 +503,37 @@ impl DocumentModel {
     }
 }
 
+/// The paste of `clip` on `lanes` of sequence `seq`, moved by `delta`;
+/// `home`: into the song it came from.
+fn paste_at(clip: &Clip, lanes: &[LaneRef], seq: u64, delta: i64, home: bool) -> EditCommand {
+    let mut tracks: BTreeMap<u64, Vec<EventRow>> = BTreeMap::new();
+    for (t, lane) in clip.tracks.iter().zip(lanes) {
+        tracks
+            .entry(lane.lane)
+            .or_default()
+            .extend(t.rows.iter().map(|r| EventRow {
+                tick: r.tick.saturating_add(delta),
+                // Another song's destinations are not this one's.
+                dest: r.dest.filter(|_| home),
+                ..r.clone()
+            }));
+    }
+    let tracks = tracks
+        .into_iter()
+        .map(|(lane, events)| PasteTrackRow { lane, events })
+        .collect();
+    EditCommand::Event {
+        edit: EventEdit::Paste { seq, tracks },
+    }
+}
+
+/// The Repeat sheet's typed count; `None` for anything but a whole number
+/// from 1 to [`MAX_REPEATS`].
+pub fn parse_count(text: &str) -> Option<i64> {
+    let count = text.trim().parse().ok()?;
+    (1..=MAX_REPEATS).contains(&count).then_some(count)
+}
+
 /// Whether `id` can run now.
 pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if doc.selected_seq().is_none() || doc.gesture_open() {
@@ -511,6 +562,15 @@ pub fn run(
         COPY => doc.copy_selection(),
         PASTE => doc.paste_clip(),
         DUPLICATE => doc.duplicate_selection(),
+        REPEAT => {
+            if doc.selection().events.is_empty() {
+                return Err(failed(NOTHING_SELECTED.to_owned()));
+            }
+            let Some((_, ArgValue::Int(count))) = args.iter().find(|(n, _)| n == "count") else {
+                return Err(ControlError::dialog(REPEAT_DIALOG, &["count"]));
+            };
+            doc.repeat_selection(*count)
+        }
         _ => doc.select_all_in_pane(),
     };
     if done {

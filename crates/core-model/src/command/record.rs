@@ -201,8 +201,8 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 /// Inserts `content` into take `take` (the active one when `None`).
 /// Its MIDI goes into one region over the pass window (MIDI regions
 /// spec, "Recording"): with `merge`, the latest-starting region the
-/// span overlaps owns it and grows to cover it; otherwise a new region
-/// named after the track does. Without a window each event is placed by
+/// span overlaps, muted and looped ones aside, owns it and grows to
+/// cover it; otherwise a new region named after the track does. Without a window each event is placed by
 /// the insert rule.
 #[allow(clippy::too_many_arguments)]
 fn insert_content(
@@ -284,21 +284,54 @@ fn region_for(
     };
     let meter = d.sequence(seq)?.meter.clone();
     let (lo, hi) = (bar_floor(&meter, first), bar_ceil(&meter, reach));
-    let start = bar_floor(&meter, window.0).min(lo);
+    let mut start = bar_floor(&meter, window.0).min(lo);
     let end = bar_ceil(&meter, window.1).max(hi);
     // No active take: nothing to own; the insert refuses on its own.
     let Some(take) = take.or_else(|| d.lane(seq, lane).ok()?.active().map(|t| t.id)) else {
         return Ok(None);
     };
     if merge {
-        // The latest-starting region the span overlaps, then the higher id.
-        let latest = d
-            .regions_on(seq, lane, take)
-            .filter_map(|id| {
-                let (s, x) = d.event(id).ok().and_then(|(e, _)| window_of(e))?;
-                (s < end && start < x).then_some((s, id, x))
-            })
-            .max();
+        // The latest-starting region the span overlaps, then the higher
+        // id. Not a muted or looped one (owner, 2026-12-23): the notes
+        // would be silent, or play in every repeat.
+        let mut latest = None;
+        let mut from = start;
+        for id in d.regions_on(seq, lane, take) {
+            let (e, _) = d.event(id)?;
+            let Some((s, x)) = window_of(e) else { continue };
+            // A loop until the next region is there as far as it repeats.
+            let x = match e.body {
+                EventBody::MidiRegion {
+                    loop_count: LoopCount::Fill,
+                    ..
+                } => {
+                    let l = d.lane(seq, lane)?;
+                    l.take(take)
+                        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e))
+                        .map_or(x, |stop| stop.max(x))
+                }
+                _ => x,
+            };
+            if s >= end || start >= x {
+                continue;
+            }
+            match e.body {
+                // A region starting later would be this loop's next one
+                // and stop it: the new region starts with it instead.
+                EventBody::MidiRegion {
+                    loop_count: LoopCount::Fill,
+                    ..
+                } => from = from.min(s),
+                EventBody::MidiRegion {
+                    loop_count: LoopCount::Count(1),
+                    ..
+                } if !e.mute => latest = latest.max(Some((s, id, x))),
+                _ => {}
+            }
+        }
+        start = from;
+        // Nor may the region that stops the loop grow back over its repeats.
+        let latest = latest.filter(|(s, ..)| *s <= lo || from >= lo);
         if let Some((s, id, x)) = latest {
             let (s2, x2) = (s.min(lo), x.max(hi));
             if (s2, x2) != (s, x) {

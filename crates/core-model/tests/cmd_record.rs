@@ -10,7 +10,7 @@ use core_model::command::{
     RecordedRegion, SequenceCmd, apply,
 };
 use core_model::document::{Document, DocumentRepr, MediaOrigin};
-use core_model::event::{EventBody, EventSpec};
+use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::history::History;
 use core_model::ids::{AnyId, EventId, LaneId, SeqId};
 use core_model::selection::ViewFilter;
@@ -765,6 +765,128 @@ fn overdub_with_no_region_under_it_makes_a_new_one() {
         owned_notes(&after),
         vec![(2 * BAR + Q, 70, Some(regions[1].0))]
     );
+}
+
+/// A region [0, 2 bars) set to `loop_count`, muted or not, and a pass
+/// recorded in its second bar: `(before, region, after)`.
+fn overdub_on(loop_count: LoopCount, mute: bool) -> (Document, EventId, Document) {
+    let mut body = EventBody::midi_region(Tick(2 * BAR));
+    if let EventBody::MidiRegion { loop_count: lc, .. } = &mut body {
+        *lc = loop_count;
+    }
+    let mut spec = EventSpec::new(Tick(0), body);
+    spec.mute = mute;
+    // Another track's note at bar 8 gives a Fill loop bars to fill.
+    let far = Command::Event(EventCmd::Insert {
+        seq: SeqId(0),
+        lane: LaneId(0),
+        events: vec![tick_note(7 * BAR, 60)],
+    });
+    let (d, r) = put(&apply(&empty_b(), &far).unwrap().doc, vec![spec]);
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(BAR), Tick(2 * BAR)));
+    l.active.events = vec![tick_note(BAR + Q, 70)];
+    let after = record(&d, l);
+    (d, r[0], after)
+}
+
+/// Owner, 2026-12-23: a pass over a muted or looped region gets a region
+/// of its own, so its notes are heard and only once.
+#[test]
+fn overdub_on_a_muted_or_looped_region_makes_a_new_one() {
+    for (loops, mute, start) in [
+        (LoopCount::Count(1), true, BAR),
+        (LoopCount::Count(3), false, BAR),
+        // It starts with the loop: a later start would be the loop's next
+        // region, and stop it there.
+        (LoopCount::Fill, false, 0),
+    ] {
+        let (before, old, after) = overdub_on(loops, mute);
+        assert_eq!(
+            after.event(old).unwrap().0,
+            before.event(old).unwrap().0,
+            "{loops:?}: the old region is untouched"
+        );
+        let regions = regions_of(&after, None);
+        assert_eq!(regions.len(), 2, "{loops:?}: {regions:?}");
+        let new = regions.iter().find(|r| r.0 != old).unwrap();
+        assert_eq!((new.1, new.1 + new.2), (start, 2 * BAR), "{loops:?}");
+        assert!(!after.event(new.0).unwrap().0.mute, "{loops:?}");
+        assert_eq!(owned_notes(&after), vec![(BAR + Q, 70, Some(new.0))]);
+    }
+}
+
+/// The next pass over the same bars joins the region the first one made.
+#[test]
+fn a_second_overdub_on_a_looped_region_joins_the_new_one() {
+    for loops in [LoopCount::Count(3), LoopCount::Fill] {
+        let (_, old, once) = overdub_on(loops, false);
+        let mut l = lane_record(1);
+        l.active.window = Some((Tick(BAR), Tick(2 * BAR)));
+        l.active.events = vec![tick_note(BAR + 2 * Q, 71)];
+        let twice = record(&once, l);
+        assert_eq!(regions_of(&twice, None).len(), 2, "{loops:?}");
+        let notes = owned_notes(&twice);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].2, notes[1].2, "{loops:?}: one region");
+        assert_ne!(notes[0].2, Some(old));
+    }
+}
+
+/// A loop until the next region goes on as long as it did.
+#[test]
+fn overdub_leaves_a_fill_loops_repeats_as_they_were() {
+    let (before, old, after) = overdub_on(LoopCount::Fill, false);
+    assert_eq!(ghost_spans(&after, old), ghost_spans(&before, old));
+    assert!(!ghost_spans(&after, old).is_empty(), "it repeats");
+}
+
+/// So it does when the pass lies wholly over its repeats, and its notes
+/// still get a region of their own.
+#[test]
+fn overdub_over_a_fill_loops_repeats_leaves_them_playing() {
+    let (before, old, _) = overdub_on(LoopCount::Fill, false);
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(4 * BAR), Tick(5 * BAR)));
+    l.active.events = vec![tick_note(4 * BAR + Q, 70)];
+    let after = record(&before, l);
+    assert_eq!(ghost_spans(&after, old), ghost_spans(&before, old));
+    let new = *regions_of(&after, None)
+        .iter()
+        .map(|(id, ..)| id)
+        .find(|id| **id != old)
+        .unwrap();
+    assert_eq!(
+        owned_notes(&after),
+        vec![(4 * BAR + Q, 70, Some(new))],
+        "heard, and only once"
+    );
+}
+
+/// A pass from a loop's repeats into the region that stops it does not
+/// pull that region's start back over the repeats.
+#[test]
+fn overdub_from_a_fill_loops_repeats_into_the_next_region_leaves_both() {
+    let (d, old, _) = overdub_on(LoopCount::Fill, false);
+    let (before, next) = put(
+        &d,
+        vec![EventSpec::new(
+            Tick(5 * BAR),
+            EventBody::midi_region(Tick(BAR)),
+        )],
+    );
+    let mut l = lane_record(1);
+    l.active.window = Some((Tick(3 * BAR), Tick(6 * BAR)));
+    l.active.events = vec![tick_note(3 * BAR + Q, 70), tick_note(5 * BAR + Q, 71)];
+    let after = record(&before, l);
+    assert_eq!(ghost_spans(&after, old), ghost_spans(&before, old));
+    assert_eq!(
+        after.event(next[0]).unwrap().0,
+        before.event(next[0]).unwrap().0
+    );
+    let notes = owned_notes(&after);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].2, notes[1].2, "one region holds the pass");
 }
 
 /// Lane 1 with region R [0, 4 bars) owning notes just before bar 1 (64),

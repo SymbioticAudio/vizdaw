@@ -44,11 +44,13 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.split_at_playhead",
     "edit.join",
     "edit.mute_regions",
+    "edit.loop_regions",
     "edit.rename_region",
     "edit.cut",
     "edit.copy",
     "edit.paste",
     "edit.duplicate",
+    "edit.repeat",
     "edit.select_all",
     "automation.thin_low",
     "automation.thin_medium",
@@ -593,6 +595,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         // MIDI regions Task 19: two or more regions selected.
         "edit.join" => doc.selected_regions().len() >= 2 && !doc.gesture_open(),
         "edit.mute_regions" => !doc.selected_regions().is_empty() && !doc.gesture_open(),
+        "edit.loop_regions" => doc.first_selected_midi_region().is_some() && !doc.gesture_open(),
         "edit.rename_region" => doc.selected_regions().len() == 1 && !doc.gesture_open(),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
@@ -693,6 +696,9 @@ pub fn perform_from_menu_in(
     if id == crate::region_commands::MUTE_REGIONS_ID {
         return crate::region_commands::run_mute_regions(&[], doc).map_err(|e| refused(doc, e));
     }
+    if id == crate::region_commands::LOOP_REGIONS_ID {
+        return crate::region_commands::run_loop_regions(&[], doc).map_err(|e| refused(doc, e));
+    }
     if id == crate::region_commands::RENAME_REGION_ID {
         return crate::region_commands::run_rename_region(&[], doc).map_err(|e| match e.dialog {
             Some(_) => e,
@@ -700,7 +706,10 @@ pub fn perform_from_menu_in(
         });
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
-        return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
+        return crate::clipboard::run(id, &[], doc).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
     }
     if crate::thin::thinning_of(id).is_some() {
         return crate::thin::run(id, &[], doc).map_err(|e| refused(doc, e));
@@ -941,6 +950,9 @@ pub fn run_in(
     }
     if id == crate::region_commands::MUTE_REGIONS_ID {
         return crate::region_commands::run_mute_regions(args, doc);
+    }
+    if id == crate::region_commands::LOOP_REGIONS_ID {
+        return crate::region_commands::run_loop_regions(args, doc);
     }
     if id == crate::region_commands::RENAME_REGION_ID {
         return crate::region_commands::run_rename_region(args, doc);

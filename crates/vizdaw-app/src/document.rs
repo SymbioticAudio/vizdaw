@@ -6,8 +6,8 @@ mod editing;
 mod recovery;
 
 pub use recovery::{
-    RECOVERY_FAILED, RECOVERY_IMPORT, RECOVERY_LATER, RECOVERY_TITLE, RECOVERY_TRASH,
-    recovery_message,
+    OPEN_RECOVERED, RECOVERED_SONG_TITLE, RECOVERY_FAILED, RECOVERY_IMPORT, RECOVERY_LATER,
+    RECOVERY_TITLE, RECOVERY_TRASH, recovery_message,
 };
 
 use std::collections::{BTreeSet, HashMap, HashSet};

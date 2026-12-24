@@ -14,10 +14,13 @@
 
 use crate::durable::{make_dir, place_by_copy, refuse_taken, sync_dir};
 use crate::error::VizError;
-use crate::media::{CLOSED, OWNER_PREFIX, new_owner, only_vizdaws, remove_package, this_machine};
+use crate::media::{
+    AUTOSAVE_DIR, CLOSED, OWNER_PREFIX, new_owner, only_vizdaws, remove_package, this_machine,
+};
 use crate::record::RECORDED_DIR;
 use core_media::MediaError;
 use core_media::caf::CafReader;
+use core_model::ModelError;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -36,6 +39,10 @@ pub struct RescuedRecordingsRow {
     pub line: String,
     /// The new folder of the first package, when something was moved.
     pub folder: Option<String>,
+    /// Never-saved songs that had an autosave, each now a song at this
+    /// path with its recordings in it.
+    #[uniffi(default)]
+    pub songs: Vec<String>,
 }
 
 /// For the app to call once at launch, off the UI thread:
@@ -53,14 +60,28 @@ pub fn recover_untitled_recordings() -> Result<Option<RescuedRecordingsRow>, Viz
 
 /// Moves the recordings of every lost package in `parent`
 /// ([`lost_packages`], [`recordings`]) into a new folder of `into` each:
-/// "Untitled", "Untitled 2", …. The rest of a package stays as it is, and
+/// "Untitled", "Untitled 2", …. A package with an autosave becomes a song
+/// instead ([`recover_song`]) and keeps its recordings. The rest of a package stays as it is, and
 /// a package left with only VizDAW's own files goes
 /// ([`crate::media::remove_package`]). What cannot be moved stays where the
 /// line says.
 pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRow> {
     let (mut moved, mut left) = (Vec::new(), Vec::new());
     let (mut projects, mut first) = (0, None);
+    let (mut songs, mut lost_songs) = (Vec::new(), Vec::new());
     for package in lost_packages(parent) {
+        match recover_song(&package) {
+            Ok(Lost::Song(path)) => {
+                songs.push(path.to_string_lossy().into_owned());
+                continue;
+            }
+            Ok(Lost::Taken) => continue,
+            Ok(Lost::NoSong) => {}
+            Err(e) => {
+                lost_songs.push(told(&package, &e));
+                continue;
+            }
+        }
         let found = recordings(&package);
         let empty = found.names.is_empty();
         // Nothing to move, and something that is not VizDAW's (a file the
@@ -114,10 +135,122 @@ pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRo
             remove_package(&package, &mine, &|_| false);
         }
     }
-    line(&moved, projects, into, &left).map(|line| RescuedRecordingsRow {
+    let lines = [
+        songs_line(&songs, &lost_songs),
+        line(&moved, projects, into, &left),
+    ];
+    let line = lines.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(RescuedRecordingsRow {
         line,
         folder: first,
+        songs,
     })
+}
+
+/// What [`recover_song`] found in a lost package.
+enum Lost {
+    /// No autosave: only its recordings can be rescued.
+    NoSong,
+    /// Another VizDAW took it, and tells.
+    Taken,
+    /// It is a song now, here.
+    Song(PathBuf),
+}
+
+/// The name a recovered song gets, with a number when it is taken.
+const RECOVERED_SONG: &str = "Recovered Song";
+const SONG_EXT: &str = "vizdaw";
+
+/// Makes the lost package `package` a song when it has an autosave
+/// (owner, 2026-12-23): the newest one that reads becomes its
+/// `project.json`, and the folder takes a song's name beside it, with its
+/// recordings, media and plug-in states. An error leaves what is there.
+///
+/// The owner file goes last. A VizDAW that dies before the rename leaves
+/// a lost package again; one that dies after it leaves a song with a dead
+/// owner file, which the next launch only takes the file from: the song
+/// itself is never written twice, as the user may have worked on it.
+fn recover_song(package: &Path) -> Result<Lost, ModelError> {
+    if package.extension().is_some_and(|x| x == SONG_EXT) {
+        let Some(mine) = claim(package)? else {
+            return Ok(Lost::Taken);
+        };
+        fs::remove_file(package.join(mine))?;
+        return Ok(Lost::Song(package.to_path_buf()));
+    }
+    if fs::symlink_metadata(package.join(AUTOSAVE_DIR)).is_err() {
+        return Ok(Lost::NoSong);
+    }
+    // Nothing is read or written through a link.
+    for dir in [AUTOSAVE_DIR, core_model::state::STATE_DIR, "Media"] {
+        core_model::file::refuse_linked_folders(package, Path::new(dir))?;
+    }
+    let mut why = None;
+    let mut doc = None;
+    for a in core_model::file::list_autosaves(package)? {
+        match core_model::file::load_autosave(package, &a) {
+            Ok(d) => {
+                doc = Some(d);
+                break;
+            }
+            Err(e) => why = why.or(Some(e)),
+        }
+    }
+    let Some(doc) = doc else {
+        return why.map_or(Ok(Lost::NoSong), Err);
+    };
+    let Some(mine) = claim(package)? else {
+        return Ok(Lost::Taken);
+    };
+    core_model::file::save(&doc, package)?;
+    let parent = package.parent().unwrap_or(Path::new(""));
+    for n in 1..=MAX_NAMES {
+        let song = parent.join(if n == 1 {
+            format!("{RECOVERED_SONG}.{SONG_EXT}")
+        } else {
+            format!("{RECOVERED_SONG} {n}.{SONG_EXT}")
+        });
+        match refuse_taken(&song) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            r => r?,
+        }
+        fs::rename(package, &song)?;
+        // It is a song now, whatever fails here: the next launch tidies.
+        let _ = fs::remove_file(song.join(mine));
+        let _ = sync_dir(parent);
+        return Ok(Lost::Song(song));
+    }
+    Err(io::Error::other("no free song name").into())
+}
+
+/// What is told of the songs; `None` when there are none.
+fn songs_line(songs: &[String], left: &[String]) -> Option<String> {
+    let count = |n: usize| {
+        if n == 1 {
+            "1 song that was never saved".to_owned()
+        } else {
+            format!("{n} songs that were never saved")
+        }
+    };
+    let mut parts = Vec::new();
+    if !songs.is_empty() {
+        let names: Vec<String> = songs.iter().map(|s| format!("“{s}”")).collect();
+        parts.push(format!(
+            "{} {} recovered: {}.",
+            count(songs.len()),
+            if songs.len() == 1 { "was" } else { "were" },
+            names.join(", ")
+        ));
+    }
+    if !left.is_empty() {
+        parts.push(format!(
+            "{} could not be recovered and {} still in place: {}.",
+            count(left.len()),
+            if left.len() == 1 { "is" } else { "are" },
+            left.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// What [`rescue_untitled`] tells; `None` when there is nothing.

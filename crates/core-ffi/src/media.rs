@@ -154,6 +154,9 @@ pub const OWNER_PREFIX: &str = ".vizdaw-owner-";
 /// discarded, or is in the project it was saved as.
 pub const CLOSED: &str = "closed";
 
+/// A package's folder of autosaves ([`core_model::file::autosave`]).
+pub(crate) const AUTOSAVE_DIR: &str = "Autosave";
+
 /// Marks the untitled package `package` as [`CLOSED`]: the next launch
 /// does not bring back what its session left
 /// ([`crate::rescue::rescue_untitled`]).
@@ -593,6 +596,21 @@ pub(crate) fn remove_package(package: &Path, owner: &str, also: &dyn Fn(&str) ->
     std::fs::remove_dir(package).is_ok()
 }
 
+/// Removes the autosaves in the untitled song's package `package`: the
+/// song was saved elsewhere or closed, so the next launch must not
+/// recover it ([`crate::rescue::rescue_untitled`]).
+pub(crate) fn forget_autosaves(package: &Path) {
+    // Never through a link.
+    if core_model::file::refuse_linked_folders(package, Path::new(AUTOSAVE_DIR)).is_err() {
+        return;
+    }
+    for a in core_model::file::list_autosaves(package).unwrap_or_default() {
+        if let Err(e) = std::fs::remove_file(&a) {
+            eprintln!("VizDAW: {}: not removed ({e})", a.display());
+        }
+    }
+}
+
 /// `package` holds nothing but VizDAW's own files: [`remove_package`]
 /// would remove it.
 pub(crate) fn only_vizdaws(package: &Path) -> bool {
@@ -652,7 +670,9 @@ fn vizdaw_own(rel: &str, dir: bool) -> bool {
         core_model::state::STATE_DIR,
     ];
     if dir {
-        return under(core_media::import::MEDIA_DIR) || data.iter().any(|d| under(d));
+        return rel == AUTOSAVE_DIR
+            || under(core_media::import::MEDIA_DIR)
+            || data.iter().any(|d| under(d));
     }
     if !rel.contains('/') {
         return rel == CLOSED
@@ -660,6 +680,11 @@ fn vizdaw_own(rel: &str, dir: bool) -> bool {
             || rel == core_model::file::PROJECT_FILE
             || rel == crate::session::UI_FILE
             || rel == crate::record::KEEP_FILE;
+    }
+    // An autosave, or one a crash cut off while it was written.
+    if let Some(name) = rel.strip_prefix(AUTOSAVE_DIR) {
+        return name.starts_with("/project-")
+            && (name.ends_with(".json") || name.ends_with(".json.tmp"));
     }
     [core_media::overview::DIR, core_media::import::INCOMING_DIR]
         .iter()

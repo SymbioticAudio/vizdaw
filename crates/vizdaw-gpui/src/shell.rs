@@ -1005,6 +1005,9 @@ impl DocumentWindow {
             {
                 self.begin_rename(lane, window, cx);
             }
+            (Some(Err(e)), _) if e.dialog.as_deref() == Some(clipboard::REPEAT_DIALOG) => {
+                crate::sheets::repeat::show(self, window, cx);
+            }
             // The region menu's own sheet, on the one selected region.
             (Some(Err(e)), _)
                 if e.dialog.as_deref()

@@ -906,6 +906,50 @@ fn mute_regions_acts_on_the_selection(cx: &mut TestAppContext) {
     assert_eq!(w.fake.edits().len(), 3, "nothing selected, no edit");
 }
 
+/// ⌘L (Edit > Loop or Unloop Regions) loops the selected MIDI regions
+/// until the next one; with an audio region among them it leaves that be.
+#[gpui::test]
+fn loop_regions_has_a_key(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[7, 5], &[]);
+    w.menu("edit.loop_regions");
+    assert_eq!(w.fake.edits(), [set_loop(vec![5], 0)]);
+    let spec = core_control::registry::find("edit.loop_regions").unwrap();
+    assert_eq!(spec.shortcut, Some("⌘L"));
+    w.pick(&app, &[7], &[]);
+    w.menu("edit.loop_regions");
+    assert_eq!(w.fake.edits().len(), 1, "audio only: no edit");
+}
+
+/// ⌘K (Edit > Repeat) asks how many copies, and makes them on Enter.
+#[gpui::test]
+fn repeat_asks_for_the_copies(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    let spec = core_control::registry::find("edit.repeat").unwrap();
+    assert_eq!(spec.shortcut, Some("⌘K"));
+    w.menu("edit.repeat");
+    assert_eq!(w.sheet(), None, "nothing selected");
+    w.pick(&app, &[5], &[]);
+    w.menu("edit.repeat");
+    assert_eq!(w.sheet().as_deref(), Some("Repeat"));
+    let field = w.node("textfield", "Copies").expect("the field");
+    assert_eq!(field["value"], "1");
+    w.type_text("3");
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    let steps: Vec<(String, usize)> = w
+        .fake
+        .edit_alls()
+        .into_iter()
+        .map(|(label, cmds)| (label, cmds.len()))
+        .collect();
+    assert_eq!(steps, [("Repeat".to_owned(), 3)]);
+}
+
 /// Edit > Rename Region… opens the region menu's own sheet on the one
 /// selected region.
 #[gpui::test]

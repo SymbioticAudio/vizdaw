@@ -189,6 +189,8 @@ fn the_keymap_lists_every_command_with_its_keys() {
     assert!(row(&k, "transport.rewind").yields);
     // Plan tracks Task 2: the three New Track keys yield too.
     let yielding = [
+        "edit.loop_regions",
+        "edit.repeat",
         "transport.rewind",
         "transport.fast_forward",
         "track.new_audio",
@@ -214,15 +216,15 @@ fn the_keymap_lists_every_command_with_its_keys() {
 #[test]
 fn bindings_change_save_load_and_reset() {
     let k = vizdaw_ffi::Keymap::new();
-    k.bind("file.save".into(), vec!["⌘K".into()], false)
+    k.bind("file.save".into(), vec!["⌘J".into()], false)
         .unwrap();
     let e = k
-        .bind("edit.undo".into(), vec!["⌘K".into()], false)
+        .bind("edit.undo".into(), vec!["⌘J".into()], false)
         .unwrap_err();
     assert_eq!(
         e,
         VizError::Model {
-            message: "⌘K is the key of “Save”".into()
+            message: "⌘J is the key of “Save”".into()
         }
     );
     assert!(matches!(
@@ -230,7 +232,7 @@ fn bindings_change_save_load_and_reset() {
         Err(VizError::Model { .. })
     ));
     assert_eq!(
-        k.lookup(40, cmd(), false, false).as_deref(),
+        k.lookup(38, cmd(), false, false).as_deref(),
         Some("file.save")
     );
     let dir = tempfile::tempdir().unwrap();
@@ -241,10 +243,10 @@ fn bindings_change_save_load_and_reset() {
         .into_owned();
     k.save_file(path.clone()).unwrap();
     k.reset();
-    assert_eq!(k.lookup(40, cmd(), false, false), None);
+    assert_eq!(k.lookup(38, cmd(), false, false), None);
     assert!(k.load_file(path).unwrap().is_empty());
     assert_eq!(
-        k.lookup(40, cmd(), false, false).as_deref(),
+        k.lookup(38, cmd(), false, false).as_deref(),
         Some("file.save")
     );
     k.reset_one("file.save".into());

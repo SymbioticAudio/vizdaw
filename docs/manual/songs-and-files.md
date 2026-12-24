@@ -28,8 +28,8 @@ The first save of an untitled song asks where to put it. [[cmd:file.save_as]] al
 
 ## Untitled songs and their recordings
 
-An untitled song records into a folder of its own, `Untitled Song <n>` in your music folder.
-The folder goes when you save the song elsewhere, or close it without saving, unless you put a file of your own in it. If VizDAW quits while an untitled song is recording, the next launch moves the takes to the Recovered Recordings folder and tells you where.
+An untitled song records into a folder of its own, `Untitled Song <n>` in the `VizDAW` folder of your music folder. VizDAW also autosaves a changed song there before you have ever saved it.
+The folder goes when you save the song elsewhere, or close it without saving, unless you put a file of your own in it. If VizDAW quits unexpectedly, the next launch turns the autosave into a song, `Recovered Song.vizdaw`, with its takes in it, and offers to open it. When there was no autosave yet, it moves the takes to the Recovered Recordings folder and tells you where.
 
 ## Close a song
 
