@@ -170,6 +170,7 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `edit.copy` | Edit | Copy | [editors.md](editors.md) |  |
 | `edit.paste` | Edit | Paste | [editors.md](editors.md) |  |
 | `edit.duplicate` | Edit | Duplicate | [editors.md](editors.md) |  |
+| `edit.repeat` | Edit | Repeat | [editors.md](editors.md) |  |
 | `edit.select_all` | Edit | Select All | [editors.md](editors.md) |  |
 | `edit.split_at_playhead` | Edit | Split at Playhead | [midi-regions.md](midi-regions.md) |  |
 | `edit.join` | Edit | Join | [midi-regions.md](midi-regions.md) |  |

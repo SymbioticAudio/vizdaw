@@ -27,6 +27,7 @@ pub mod relink;
 pub mod rename_media;
 pub mod rename_region;
 pub mod rename_take;
+pub mod repeat;
 pub mod report;
 pub mod sequence_comment;
 pub mod stems;

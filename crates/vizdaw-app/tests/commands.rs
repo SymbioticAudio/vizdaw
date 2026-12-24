@@ -332,7 +332,7 @@ fn rename_from_the_menu_asks_for_the_name() {
 fn every_document_command_is_in_the_registry() {
     assert_eq!(
         DOCUMENT_COMMANDS.len(),
-        24,
+        25,
         "plus edit.split_at_playhead, edit.join, edit.mute_regions, edit.loop_regions, edit.rename_region, the two track steps, the five clipboard commands and the three Thin Automation ones"
     );
     for id in DOCUMENT_COMMANDS {
