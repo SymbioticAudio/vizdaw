@@ -448,6 +448,31 @@ impl PianoRoll {
         }
     }
 
+    /// Scrolls to `pitches` when none of them is in view: their middle
+    /// goes to the middle, or, too far apart for that to show one, the
+    /// one nearest it.
+    pub(crate) fn show_pitches(&mut self, pitches: &[u8]) {
+        let height = self.body_height();
+        let (Some(lo), Some(hi)) = (pitches.iter().min(), pitches.iter().max()) else {
+            return;
+        };
+        let shows = |a: &PitchAxis| {
+            let visible = a.visible(height);
+            pitches.iter().any(|p| visible.contains(p))
+        };
+        if height <= 0. || shows(&self.pitch) {
+            return;
+        }
+        let middle = ((u16::from(*lo) + u16::from(*hi)) / 2) as u8;
+        let mut to = self.pitch.centering(middle, height);
+        if !shows(&to)
+            && let Some(near) = pitches.iter().min_by_key(|p| p.abs_diff(middle))
+        {
+            to = self.pitch.centering(*near, height);
+        }
+        self.pitch = to;
+    }
+
     /// Before drawing: while its sequence plays (and the layout follows),
     /// the view follows the playhead a page at a time.
     pub(crate) fn follow(&mut self, state: &RollState) {

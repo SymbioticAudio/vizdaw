@@ -174,20 +174,23 @@ impl DocumentWindow {
     /// out of view. The List follows the rows a paste selects, and the
     /// Audio Editor shows one region.
     pub(crate) fn show_paste(&mut self, cx: &App) {
-        let Some((Some(at), pane, kind)) = self.read_model(cx, |d| {
+        let Some((Some(at), pitches, pane, kind)) = self.read_model(cx, |d| {
             let pane = d.edit_pane();
             let kind = match pane {
                 EditPane::Detail(slot) => d.detail_in(slot).map(|x| x.kind),
                 _ => None,
             };
-            (d.pasted_at(), pane, kind)
+            (d.pasted_at(), d.clip_pitches(), pane, kind)
         }) else {
             return;
         };
         match (pane, kind) {
             (EditPane::Arrange, _) => self.arrangement.show_tick(at),
             (EditPane::Controllers, _) => self.controllers_chart.show_tick(at),
-            (_, Some(DetailEditorKind::PianoRoll)) => self.piano_roll.show_tick(at),
+            (_, Some(DetailEditorKind::PianoRoll)) => {
+                self.piano_roll.show_tick(at);
+                self.piano_roll.show_pitches(&pitches);
+            }
             (_, Some(DetailEditorKind::StripChart)) => self.strip_chart.show_tick(at),
             (_, Some(DetailEditorKind::DrumGrid)) => self.drum_grid.show_tick(at),
             _ => {}

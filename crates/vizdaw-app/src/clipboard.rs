@@ -341,6 +341,17 @@ impl DocumentModel {
         self.pasted_at
     }
 
+    /// The pitches of the notes a Paste puts down, for the Piano Roll to
+    /// scroll to.
+    pub fn clip_pitches(&self) -> Vec<u8> {
+        self.clipboard.get().map_or_else(Vec::new, |c| {
+            c.rows()
+                .filter(|r| r.kind == EventKindRow::Note)
+                .map(|r| r.pitch)
+                .collect()
+        })
+    }
+
     /// The track Paste starts on.
     fn paste_lane(&self, clip: &Clip) -> Option<LaneRef> {
         let edited = match self.edit_pane {

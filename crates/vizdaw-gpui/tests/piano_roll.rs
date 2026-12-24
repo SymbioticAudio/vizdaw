@@ -2378,6 +2378,49 @@ fn a_paste_out_of_view_scrolls_to_it(cx: &mut TestAppContext) {
     }
 }
 
+/// A Paste with all its notes above or below the Piano Roll's view
+/// scrolls to their pitches; with one in view, the view stays put.
+#[gpui::test]
+fn a_paste_above_the_view_scrolls_to_its_pitches(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.keys(&secondary("a"));
+    s.keys(&secondary("c"));
+    let canvas = s.canvas();
+    let at = point(canvas.origin.x + px(100.), canvas.origin.y + px(60.));
+    s.wheel(at, 0., -5_000., Modifiers::none());
+    let (low, h) = (s.pitch(), s.body_height());
+    assert!(!low.visible(h).contains(&60), "scrolled off the notes");
+    s.keys(&secondary("v"));
+    assert_eq!(s.fake.edit_alls().len(), 1, "pasted");
+    assert_eq!(s.pitch(), low.centering(62, h), "C4 to E4");
+
+    s.wheel(at, 0., -20., Modifiers::none());
+    let moved = s.pitch();
+    s.keys(&secondary("v"));
+    assert_eq!(s.fake.edit_alls().len(), 2, "pasted again");
+    assert_eq!(s.pitch(), moved, "in view: nothing moves");
+}
+
+/// Notes too far apart to share the view: the one nearest their middle
+/// shows, not the empty rows between them.
+#[gpui::test]
+fn a_paste_of_far_apart_notes_shows_one_of_them(cx: &mut TestAppContext) {
+    let fake = roll_fake();
+    fake.set_events(3, 31, vec![note_row(1, 0, 10), note_row(2, 0, 120)]);
+    let mut s = roll_on(cx, fake, EditorTarget::Lane { seq: 3, lane: 31 });
+    s.keys(&secondary("a"));
+    s.keys(&secondary("c"));
+    // The roll opens on their middle, where neither shows.
+    let shown = |s: &mut Setup| {
+        let visible = s.pitch().visible(s.body_height());
+        visible.contains(&10) || visible.contains(&120)
+    };
+    assert!(!shown(&mut s));
+    s.keys(&secondary("v"));
+    assert_eq!(s.fake.edit_alls().len(), 1, "pasted");
+    assert!(shown(&mut s));
+}
+
 /// So does the arrangement, with no editor open.
 #[gpui::test]
 fn a_paste_out_of_the_arrangements_view_scrolls_to_it(cx: &mut TestAppContext) {
