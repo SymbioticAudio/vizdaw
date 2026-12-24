@@ -6208,6 +6208,7 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         name: name.into(),
         destination: None,
         midi_event_count: 0,
+        midi_region_count: 0,
         region_count: 0,
         reference_count: 0,
         mute,

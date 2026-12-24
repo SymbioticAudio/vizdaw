@@ -325,6 +325,7 @@ impl DocumentModel {
         if !self.put(&clip, &lanes, at - clip.start, "Paste") {
             return false;
         }
+        self.pasted_at = Some(at);
         // It may land outside what an editor shows: say where it went.
         let meter = self
             .sequence_info(first.seq)
@@ -332,6 +333,12 @@ impl DocumentModel {
             .unwrap_or_default();
         self.say(format!("Pasted at {}.", Bbu::of(at, &meter).text()));
         true
+    }
+
+    /// Where the last Paste landed, for the pane it was made in to
+    /// scroll there.
+    pub fn pasted_at(&self) -> Option<i64> {
+        self.pasted_at
     }
 
     /// The track Paste starts on.
