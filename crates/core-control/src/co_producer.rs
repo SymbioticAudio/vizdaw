@@ -334,6 +334,7 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("edit.copy", CLIPBOARD),
     ("edit.paste", CLIPBOARD),
     ("edit.duplicate", CLIPBOARD),
+    ("edit.repeat", CLIPBOARD),
     (
         "edit.select_all",
         "changes what is selected, not named notes",

@@ -50,6 +50,7 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "edit.copy",
     "edit.paste",
     "edit.duplicate",
+    "edit.repeat",
     "edit.select_all",
     "automation.thin_low",
     "automation.thin_medium",
@@ -705,7 +706,10 @@ pub fn perform_from_menu_in(
         });
     }
     if CLIPBOARD_COMMANDS.contains(&id) {
-        return crate::clipboard::run(id, &[], doc).map_err(|e| refused(doc, e));
+        return crate::clipboard::run(id, &[], doc).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
     }
     if crate::thin::thinning_of(id).is_some() {
         return crate::thin::run(id, &[], doc).map_err(|e| refused(doc, e));

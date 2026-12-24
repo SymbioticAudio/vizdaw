@@ -3216,6 +3216,14 @@ const REGION_RENAME_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `edit.repeat`: the copies of the selection.
+const EDIT_REPEAT_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "count",
+    kind: ParamKind::Int { min: 1, max: 99 },
+    required: false,
+    help: "How many copies to put after the selection, one after another (answers the Repeat dialog).",
+}];
+
 /// `edit.rename_region`: the selected region's.
 const EDIT_RENAME_REGION_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "name",
@@ -4260,6 +4268,18 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        yields: true,
+        params: EDIT_REPEAT_PARAMS,
+        dialogs: &[DialogSpec {
+            name: "Repeat",
+            when: "always",
+            always: true,
+            answered_by: &["count"],
+        }],
+        ..cmd("edit.repeat", "Edit", "Repeat", Some("⌘K"), true)
+    },
+    CommandSpec {
+        class: Class::Change,
         ..cmd("edit.select_all", "Edit", "Select All", Some("⌘A"), true)
     },
     CommandSpec {
@@ -4292,6 +4312,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     // Loop ▸ as one switch (owner 2026-12-23).
     CommandSpec {
         class: Class::Change,
+        yields: true,
         ..cmd(
             "edit.loop_regions",
             "Edit",

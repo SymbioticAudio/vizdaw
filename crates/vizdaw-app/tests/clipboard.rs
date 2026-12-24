@@ -3,6 +3,7 @@
 //! lands on the playhead on the edited track, is selected, and is one
 //! undo step.
 
+use core_control::registry::ArgValue;
 use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
 use vizdaw_app::{DocId, DocSession, DocumentModel, DocumentStore};
@@ -338,4 +339,100 @@ fn an_editor_of_several_tracks_pastes_each_on_its_own() {
     clipboard::run(clipboard::PASTE, &[], d).unwrap();
     let want: Vec<usize> = before.iter().map(|n| n + 1).collect();
     assert_eq!(counts(d), want);
+}
+
+fn repeat(a: &mut App, count: i64) -> Result<(), String> {
+    let args = [("count".to_owned(), ArgValue::Int(count))];
+    clipboard::run(clipboard::REPEAT, &args, a.d())
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// Owner, 2026-12-23: several copies back to back, one undo step, the last
+/// one selected so a second Repeat goes on from it.
+#[test]
+fn repeat_puts_copies_back_to_back() {
+    let mut a = app();
+    let before = a.notes();
+    let picked = a.pick(2);
+    a.run(clipboard::DUPLICATE).unwrap();
+    let delta = a.selected()[0].tick - picked[0].tick;
+    a.d().undo();
+    assert_eq!(a.notes(), before);
+
+    a.pick(2);
+    repeat(&mut a, 3).unwrap();
+    let after = a.notes();
+    assert_eq!(after.len(), before.len() + 6);
+    for n in 1..=3 {
+        for p in &picked {
+            assert!(
+                after.iter().any(|e| shape(e, 0) == shape(p, n * delta)),
+                "copy {n}"
+            );
+        }
+    }
+    let last: Vec<_> = a.selected().iter().map(|e| shape(e, 0)).collect();
+    let want: Vec<_> = picked.iter().map(|e| shape(e, 3 * delta)).collect();
+    assert_eq!(last, want, "the last copy is selected");
+    assert!(!a.d().can_paste(), "the clipboard stays as it was");
+    assert_eq!(a.d().snapshot().undo_label.as_deref(), Some("Repeat"));
+    a.d().undo();
+    assert_eq!(a.notes(), before, "one step");
+}
+
+#[test]
+fn a_repeated_region_brings_its_notes_each_time() {
+    let mut a = app();
+    let (seq, lane) = (a.seq, a.lane);
+    let region = a
+        .d()
+        .lane_events(seq, lane)
+        .iter()
+        .find(|e| e.kind == EventKindRow::MidiRegion)
+        .cloned()
+        .expect("a region");
+    let held = |a: &mut App, id: u64| a.notes().iter().filter(|n| n.region == Some(id)).count();
+    let notes = held(&mut a, region.id);
+    let old: Vec<u64> = a.d().lane_events(seq, lane).iter().map(|e| e.id).collect();
+    select(a.d(), seq, lane, vec![region.id]);
+    repeat(&mut a, 2).unwrap();
+    let copies: Vec<EventRow> = a
+        .d()
+        .lane_events(seq, lane)
+        .iter()
+        .filter(|e| e.kind == EventKindRow::MidiRegion && !old.contains(&e.id))
+        .cloned()
+        .collect();
+    let starts: Vec<i64> = copies.iter().map(|e| e.tick).collect();
+    let d = region.duration;
+    assert_eq!(starts, [region.tick + d, region.tick + 2 * d]);
+    for c in &copies {
+        assert_eq!(held(&mut a, c.id), notes);
+    }
+}
+
+#[test]
+fn repeat_asks_how_often_and_refuses_a_bad_count() {
+    let mut a = app();
+    let e = clipboard::run(clipboard::REPEAT, &[], a.d()).unwrap_err();
+    assert_eq!(e.message, clipboard::NOTHING_SELECTED, "before it asks");
+    a.pick(1);
+    let e = clipboard::run(clipboard::REPEAT, &[], a.d()).unwrap_err();
+    assert_eq!(e.dialog.as_deref(), Some(clipboard::REPEAT_DIALOG));
+    let before = a.notes();
+    for bad in [0, -1, clipboard::MAX_REPEATS + 1] {
+        assert_eq!(repeat(&mut a, bad), Err(clipboard::BAD_COUNT.to_owned()));
+    }
+    assert_eq!(a.notes(), before);
+    for (text, count) in [
+        ("4", Some(4)),
+        (" 99 ", Some(99)),
+        ("0", None),
+        ("100", None),
+        ("two", None),
+        ("", None),
+    ] {
+        assert_eq!(clipboard::parse_count(text), count, "{text:?}");
+    }
 }

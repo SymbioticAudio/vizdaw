@@ -22,12 +22,12 @@ fn bindings_persist_in_the_prefs() {
     let mut prefs = Prefs::at(&file);
     let mut k = KeyBindings::load(&prefs);
     assert_eq!(keys_of(&k, "file.save"), ["⌘S"]);
-    k.record("file.save", "⌘K", &mut prefs);
-    assert_eq!(keys_of(&k, "file.save"), ["⌘K"]);
+    k.record("file.save", "⌘J", &mut prefs);
+    assert_eq!(keys_of(&k, "file.save"), ["⌘J"]);
     k.set_reserve_number_row(true, &mut prefs);
     let prefs = Prefs::at(&file);
     let again = KeyBindings::load(&prefs);
-    assert_eq!(keys_of(&again, "file.save"), ["⌘K"]);
+    assert_eq!(keys_of(&again, "file.save"), ["⌘J"]);
     assert!(again.reserve_number_row(&prefs));
     assert!(prefs.raw(KEYS_KEY).is_some_and(|v| v.is_object()));
 }

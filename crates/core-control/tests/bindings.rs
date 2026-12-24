@@ -173,21 +173,21 @@ fn step_entry_keys_win_while_it_is_on_unless_the_number_row_is_reserved() {
 #[test]
 fn binding_refuses_a_taken_key_unless_it_replaces() {
     let mut k = Keymap::default();
-    k.bind("file.save", &[c("⌘K"), c("⌘K")], false).unwrap();
-    assert_eq!(k.chords("file.save"), vec![c("⌘K")], "deduplicated");
+    k.bind("file.save", &[c("⌘J"), c("⌘J")], false).unwrap();
+    assert_eq!(k.chords("file.save"), vec![c("⌘J")], "deduplicated");
     assert_eq!(k.lookup(c("⌘S"), false, false), None, "⌘S is free now");
-    let e = k.bind("edit.undo", &[c("⌘K")], false).unwrap_err();
+    let e = k.bind("edit.undo", &[c("⌘J")], false).unwrap_err();
     assert_eq!(
         e,
         BindError::Taken {
-            chord: c("⌘K"),
+            chord: c("⌘J"),
             other: "file.save"
         }
     );
-    assert_eq!(e.to_string(), "⌘K is the key of “Save”");
-    k.bind("edit.undo", &[c("⌘K"), c("⌘Z")], true).unwrap();
+    assert_eq!(e.to_string(), "⌘J is the key of “Save”");
+    k.bind("edit.undo", &[c("⌘J"), c("⌘Z")], true).unwrap();
     assert_eq!(k.chords("file.save"), Vec::<Chord>::new(), "taken away");
-    assert_eq!(k.lookup(c("⌘K"), false, false), Some("edit.undo"));
+    assert_eq!(k.lookup(c("⌘J"), false, false), Some("edit.undo"));
     assert_eq!(
         k.bind("nope.nope", &[], false),
         Err(BindError::UnknownCommand("nope.nope".into()))
@@ -240,12 +240,12 @@ fn the_document_holds_only_changes_and_reads_back() {
         serde_json::from_str::<serde_json::Value>(&k.to_json()).unwrap(),
         json!({"vizdaw_keys": 1, "bindings": {}})
     );
-    k.bind("file.save", &[c("⌘K"), c("F5")], false).unwrap();
+    k.bind("file.save", &[c("⌘J"), c("F5")], false).unwrap();
     k.bind("edit.redo", &[], false).unwrap();
     let text = k.to_json();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-        json!({"vizdaw_keys": 1, "bindings": {"edit.redo": [], "file.save": ["⌘K", "F5"]}})
+        json!({"vizdaw_keys": 1, "bindings": {"edit.redo": [], "file.save": ["⌘J", "F5"]}})
     );
     let (back, skipped) = Keymap::from_json(COMMANDS, &text).unwrap();
     assert_eq!(back, k);
@@ -506,4 +506,17 @@ fn a_users_shift_cmd_slash_wins_over_help_search() {
     );
     assert!(k.chords("help.search").is_empty());
     assert!(skipped.is_empty(), "{skipped:?}");
+}
+
+/// ⌘L and ⌘K became defaults on 2026-12-23: a key the user had already
+/// given another command stays theirs.
+#[test]
+fn a_saved_key_wins_over_a_new_default() {
+    for (key, new) in [("⌘L", "edit.loop_regions"), ("⌘K", "edit.repeat")] {
+        assert_eq!(Keymap::default().lookup(c(key), false, false), Some(new));
+        let saved = format!(r#"{{"vizdaw_keys":1,"bindings":{{"file.save":["{key}"]}}}}"#);
+        let (k, skipped) = Keymap::from_json(core_control::registry::COMMANDS, &saved).unwrap();
+        assert_eq!(k.lookup(c(key), false, false), Some("file.save"));
+        assert_eq!(skipped, Vec::<String>::new());
+    }
 }
