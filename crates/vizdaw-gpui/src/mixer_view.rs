@@ -184,6 +184,8 @@ pub enum StripMenu {
     /// A grouped strip's group tag: Link Mutes, Link Solos, Remove from
     /// Group, Ungroup.
     GroupTag,
+    /// A strip's "VCA" mark: Remove from each VCA that holds it.
+    VcaMark,
     /// A VCA's name menu (its ID with it): Rename VCA…, Delete VCA.
     Vca,
     /// A VCA's automation mode menu (its ID with it).
@@ -2880,8 +2882,10 @@ fn strip(
     );
     // The VCA offset and mark, while the mixer has a VCA.
     if let Some(o) = &s.offset {
-        out =
-            out.child(at(side, g.offset_top, inner, g.offset).child(vca_offset(&s.name, o, scope)));
+        out = out.child(
+            at(side, g.offset_top, inner, g.offset)
+                .child(vca_offset(view, s.id, &s.name, o, scope, window, cx)),
+        );
     }
     // M S R I; master keeps the solo's place blank.
     let strip_id = s.id;
@@ -2991,8 +2995,17 @@ fn strip(
 
 /// A strip's VCA offset row (Swift `StripVcaOffset`): "VCA −3.0" while its
 /// VCAs change what is heard, and the "VCA" mark, lit while a VCA mutes
-/// or solos it.
-fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElement {
+/// or solos it. A click or a right-click on the mark opens its menu:
+/// Remove from each VCA that holds the strip.
+fn vca_offset(
+    view: &Entity<MixerView>,
+    strip: u64,
+    name: &str,
+    o: &OffsetParts,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let t = tokens();
     let mut row = div()
         .size_full()
@@ -3019,22 +3032,44 @@ fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElem
         } else {
             (rgb(t.surface_inset), rgb(t.text_disabled))
         };
+        let open = |weak: WeakEntity<MixerView>| {
+            move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                weak.update(cx, |v, cx| v.open_menu(strip, StripMenu::VcaMark, cx))
+                    .ok();
+            }
+        };
+        let menu = if view.read(cx).menu == Some((strip, StripMenu::VcaMark)) {
+            let items = mixer_entries(view, cx, |mx, m, _| vca_mark_entries(mx, m, strip));
+            popup(view, "mixer-vca-mark-menu", items, scope, window, cx)
+        } else {
+            vec![]
+        };
         row = row.child(
             div()
                 .relative()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, open(view.downgrade()))
+                .on_mouse_down(MouseButton::Right, open(view.downgrade()))
                 .px(px(2.))
                 .rounded(px(t.radius))
                 .bg(fill)
-                .font_weight(FontWeight::BOLD)
-                .text_color(legend)
-                .child(VcaStripLabels::MARK_TEXT)
+                // On the word alone: the menu below would inherit them.
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(legend)
+                        .child(VcaStripLabels::MARK_TEXT),
+                )
                 .child(scope.control_with(
                     "text",
                     &VcaStripLabels::mark(name),
                     true,
                     Some(if lit { "on" } else { "off" }),
                     false,
-                )),
+                ))
+                .child(scope.control("menu", &VcaStripLabels::menu(name), true))
+                .children(menu),
         );
     }
     row.into_any_element()
@@ -4368,6 +4403,20 @@ pub(crate) fn vca_entries(m: &MixerModel, strips: &[u64], remove: bool) -> Vec<M
     }
     out.push(op_entry(NEW_VCA, MixerOp::NewVca));
     out
+}
+
+/// The "VCA" mark's items: Remove from each VCA that holds `strip`. They
+/// act on that strip alone, whatever is selected.
+fn vca_mark_entries(mixer: &MixerRef, m: &MixerModel, strip: u64) -> Vec<MenuEntry> {
+    m.vcas_holding(&[strip])
+        .into_iter()
+        .map(|v| {
+            let (mx, vca) = (mixer.clone(), v.id);
+            MenuEntry::item(VcaStripLabels::remove(&v.name), move |_, cx| {
+                mx.with(cx, |m, d| m.assign(d, &[strip], vca, false));
+            })
+        })
+        .collect()
 }
 
 /// Assign to VCA ▸'s last item.

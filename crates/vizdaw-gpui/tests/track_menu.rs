@@ -503,6 +503,45 @@ fn a_steady_window_rebuilds_nothing(cx: &mut TestAppContext) {
     assert!(w.find("menuitem", "Take 1").is_some(), "still open");
 }
 
+/// A track whose strip is in VCAs offers to take it out of each one,
+/// after Colour ▸; a track in none has no such line.
+#[gpui::test]
+fn the_header_menu_takes_the_track_out_of_a_vca(cx: &mut TestAppContext) {
+    use vizdaw_ffi::mixer::StripKindRow;
+    let f = takes_fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[0].audio_out = Some(1);
+    lanes[1].audio_out = Some(2);
+    f.set_lanes(3, lanes);
+    f.edit_mixer(|m| {
+        for (id, path) in [(5, 1), (6, 2)] {
+            m.strips.insert(
+                0,
+                vizdaw_app::testing::strip_row(id, "Audio", StripKindRow::AudioPath { path }),
+            );
+        }
+        m.vcas = vec![
+            vizdaw_app::testing::vca_row(9, "Drums", &[5], 0.0),
+            vizdaw_app::testing::vca_row(10, "Low", &[0], 0.0),
+        ];
+    });
+    let mut s = setup(cx, vec![f]);
+    let w = &mut s.wins[0];
+    w.right_press_row("Groove");
+    assert_eq!(
+        w.titles(),
+        [TS, EDIT, NEW, "Takes", "Colour", "Remove from VCA Drums"]
+    );
+    w.click("menuitem", "Remove from VCA Drums");
+    assert_eq!(w.header_menu(), None);
+    let calls = w.fake.run_mixers();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, "mixer.unassign_vca");
+    let args = format!("{:?}", calls[0].1);
+    assert!(args.contains("Int { value: 9 }"), "{args}");
+    assert!(args.contains("Text { value: \"5\" }"), "{args}");
+}
+
 /// Colour ▸ on a track that plays through a strip: None, then the eight
 /// swatches, the strip's checked; a pick runs `mixer.set_colour` on it.
 #[gpui::test]

@@ -80,6 +80,7 @@ Right-click a track header for its menu.
 - **Track Synth…**, **Edit Destination…** and **New MIDI Destination…:** see [MIDI Devices and Setup](midi-devices.md).
 - **Takes ▸:** choose, rename or delete a take (below).
 - **Colour ▸:** the track's colour, which its mixer strip shares.
+- **Remove from VCA:** one line for each VCA that holds the track's strip. See [Groups and VCAs](groups-and-vcas.md).
 - **Make Mine:** on a track Co-Producer added (below).
 
 ## Takes
