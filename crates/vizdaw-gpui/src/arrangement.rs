@@ -51,9 +51,8 @@ use vizdaw_app::arrangement::{
     self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
     DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
     LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RowHeights,
-    RulerSelection, TEMPO_LANE_HEIGHT, TempoDragKind, TimeAxis, ToolMachine, WheelScroll,
-    ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in, is_light, label_every, region_a11y_label,
-    region_name, sketch,
+    RulerSelection, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
+    bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
@@ -2663,10 +2662,11 @@ impl Scene {
     /// model's hit test places them (`tempo_lane_view`).
     fn tempo(&self, t: &TempoLaneState, w: f32) -> TempoDraw {
         let axis = &self.axis;
+        let band = self.geometry.top_band;
         let view = LaneView {
             axis: *axis,
             top: RULER_HEIGHT + LANE_INSET,
-            height: (TEMPO_LANE_HEIGHT - 2. * LANE_INSET).max(1.),
+            height: (band - 2. * LANE_INSET).max(1.),
             min: t.range.0,
             max: t.range.1,
         };
@@ -2688,7 +2688,7 @@ impl Scene {
                 x: 0.,
                 y: RULER_HEIGHT,
                 width: w,
-                height: TEMPO_LANE_HEIGHT,
+                height: band,
             },
             line,
             points: marks,

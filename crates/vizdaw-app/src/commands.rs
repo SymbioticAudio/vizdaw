@@ -103,6 +103,7 @@ pub const VIEW_COMMANDS: &[&str] = &[
     "ui.pane",
     "ui.tempo_lane",
     "ui.automation_lane",
+    "ui.track_height",
     "editors.audio_editor",
 ];
 

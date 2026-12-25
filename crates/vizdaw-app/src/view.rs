@@ -69,9 +69,19 @@ pub(crate) fn run(
     }
     check_names(id, args)?;
     if id == "ui.tempo_lane" {
-        let on = on_flag(id, args)?.unwrap_or(!doc.tempo_lane_shown());
-        doc.set_tempo_lane_shown(on);
+        let on = on_flag(id, args)?;
+        let height = height_of(id, args)?;
+        if height.is_some() && on == Some(false) {
+            return Err(invalid(format!("{id}: {HIDDEN_HEIGHT}")));
+        }
+        doc.set_tempo_lane_shown(on.unwrap_or(height.is_some() || !doc.tempo_lane_shown()));
+        if let Some(height) = height {
+            doc.set_tempo_lane_height(height);
+        }
         return Ok(ran(doc));
+    }
+    if id == "ui.track_height" {
+        return run_track_height(args, doc);
     }
     if id == "ui.automation_lane" {
         return run_automation_lane(args, doc);
@@ -122,6 +132,43 @@ fn text<'a>(args: &'a [(String, ArgValue)], name: &str) -> Option<&'a ArgValue> 
     args.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
+/// Why a call that hides a lane may not size it.
+const HIDDEN_HEIGHT: &str = "a hidden lane has no height; leave out `height` or `on`";
+
+/// The `height` argument of command `id`, in points.
+fn height_of(id: &str, args: &[(String, ArgValue)]) -> Result<Option<f32>, ControlError> {
+    match text(args, "height") {
+        None => Ok(None),
+        Some(ArgValue::Int(h)) => Ok(Some(*h as f32)),
+        Some(_) => Err(invalid(format!("{id}: `height` is a whole number"))),
+    }
+}
+
+/// `ui.track_height`: how tall the row of `track` is, in the sequence the
+/// arrange view shows.
+fn run_track_height(
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let id = "ui.track_height";
+    let track = match text(args, "track") {
+        Some(ArgValue::Int(i)) if *i >= 0 => *i as u64,
+        _ => return Err(invalid(format!("{id}: give `track`, a whole number"))),
+    };
+    let height = height_of(id, args)?.ok_or_else(|| invalid(format!("{id}: give `height`")))?;
+    let unavailable = |m: String| ControlError::new(ErrorCode::Unavailable, m);
+    let seq = doc
+        .selected_seq()
+        .ok_or_else(|| unavailable("There is no sequence shown.".into()))?;
+    if !doc.lane_rows(seq).iter().any(|l| l.id == track) {
+        return Err(unavailable(format!(
+            "Track {track} is not in sequence {seq}."
+        )));
+    }
+    doc.set_track_row_height(seq, track, height);
+    Ok(ran(doc))
+}
+
 /// `ui.automation_lane`: shows, hides or (no `on`) flips the lane of
 /// `track` that shows `target`, in the sequence the arrange view shows.
 /// With `height` the lane shows, that tall.
@@ -140,15 +187,9 @@ fn run_automation_lane(
     }
     .ok_or_else(|| invalid("ui.automation_lane: `target` is not a target"))?;
     let on = on_flag(id, args)?;
-    let height = match text(args, "height") {
-        None => None,
-        Some(ArgValue::Int(h)) => Some(*h as f32),
-        Some(_) => return Err(invalid("ui.automation_lane: `height` is a whole number")),
-    };
+    let height = height_of(id, args)?;
     if height.is_some() && on == Some(false) {
-        return Err(invalid(
-            "ui.automation_lane: a hidden lane has no height; leave out `height` or `on`",
-        ));
+        return Err(invalid(format!("{id}: {HIDDEN_HEIGHT}")));
     }
     let Some(seq) = doc.selected_seq() else {
         return Err(ControlError::new(

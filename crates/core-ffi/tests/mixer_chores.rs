@@ -3923,52 +3923,139 @@ mod groups_vcas {
         s.close().unwrap();
     }
 
-    /// Carry (c): in this version Co-Producer neither writes nor reads VCA
-    /// automation, and the app says so plainly, as the gate does.
+    /// Co-Producer writes, bends, thins, reads and clears a VCA's fader
+    /// automation in dB, by `vca:<id>`; the preview changes nothing.
     #[test]
-    fn vca_automation_stays_refused() {
+    fn a_vcas_fader_is_automated_as_a_strips_is() {
+        let _g = quiet();
+        let t = song();
+        let s = &t.s;
+        by_co_producer(s, "mixer.new_vca", &[t.drums], "Own");
+        let vca = vca_id(s, "Own");
+        let target = format!("vca:{vca}");
+        let range = |more: Vec<ControlArg>| {
+            let mut args = vec![
+                id("seq", t.seq),
+                text("target", &target),
+                id("start", 0),
+                id("end", 61_440),
+            ];
+            args.extend(more);
+            args
+        };
+        let run = |which: &str, args: Vec<ControlArg>| {
+            s.co_producer_enter(STAMP.into()).unwrap();
+            let r = s.run_creative(which.into(), args);
+            s.co_producer_leave();
+            r
+        };
+        let read = || {
+            s.co_producer_automation(t.seq, target.clone(), 0, 61_440)
+                .unwrap()
+        };
+        s.co_producer_begin("ride the drums".into()).unwrap();
+        let points = range(vec![text("points", "0:0 30720:-6 61440:-144")]);
+        let before = s.debug_document_json();
+        let p = s
+            .co_producer_preview(vec![planned("automation.write", points.clone())])
+            .unwrap();
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![
+                it(
+                    "Track 3, VCA Own fader Automation (Co-Producer)",
+                    "added",
+                    false
+                ),
+                it(
+                    "VCA Own",
+                    "fader automation 0 points → 3 points, bars 1–2",
+                    false
+                )
+            ]
+        );
+        assert_eq!(s.debug_document_json(), before);
+        run("automation.write", points).unwrap();
+        let row = read();
+        assert_eq!(
+            (row.target.as_str(), row.target_name.as_str()),
+            (target.as_str(), "VCA Own fader")
+        );
+        assert_eq!((row.unit.as_str(), row.min, row.max), ("dB", -144.0, 12.0));
+        let got: Vec<(u64, i64)> = row
+            .points
+            .iter()
+            .map(|p| (p.tick, (p.value * 100.0).round() as i64))
+            .collect();
+        assert_eq!(got, vec![(0, 0), (30_720, -600), (61_440, -14_400)]);
+        let lanes = |d: &Document| -> Vec<String> {
+            d.sequence(SeqId(t.seq))
+                .unwrap()
+                .lanes
+                .iter()
+                .filter(|l| l.co_producer)
+                .map(|l| l.name.clone())
+                .collect()
+        };
+        let named = lanes(&doc(s));
+        assert!(
+            named
+                .iter()
+                .any(|n| n.starts_with("VCA Own fader Automation")),
+            "{named:?}"
+        );
+        run("automation.set_shape", range(vec![text("shape", "hold")])).unwrap();
+        assert_eq!(read().points[0].shape, "hold");
+        // Too loud is refused with the fader's range.
+        let e = run("automation.write", range(vec![text("points", "0:13")])).unwrap_err();
+        assert!(e.to_string().contains("is −144 to 12."), "{e}");
+        // Points on one line: thinning drops the middle one.
+        run(
+            "automation.write",
+            range(vec![text("points", "0:0 15360:0 30720:0 61440:0")]),
+        )
+        .unwrap();
+        run("automation.thin", range(vec![])).unwrap();
+        assert!(read().points.len() < 4, "{:?}", read().points);
+        run("automation.write", range(vec![text("points", "")])).unwrap();
+        assert!(read().points.is_empty());
+        // No such VCA.
+        let e = s
+            .co_producer_automation(t.seq, "vca:9999".into(), 0, 61_440)
+            .unwrap_err();
+        assert!(e.to_string().contains("This song has no vca:9999."), "{e}");
+        s.co_producer_end().unwrap();
+        s.close().unwrap();
+    }
+
+    /// A VCA that is the composer's, or that holds a strip of the
+    /// composer's, is the composer's work: automating it asks.
+    #[test]
+    fn automating_a_vca_that_holds_the_composers_strip_asks() {
         let _g = quiet();
         let t = song();
         let s = &t.s;
         by_hand(s, "mixer.new_vca", &[t.kick], "Kit");
-        let target = format!("vca:{}", vca_id(s, "Kit"));
-        let sentence = core_control::registry::VCA_AUTOMATION_REFUSED;
-        let e = s
-            .co_producer_automation(t.seq, target.clone(), 0, 61_440)
-            .unwrap_err();
-        assert!(e.to_string().contains(sentence), "{e}");
-        let before = doc(s);
+        by_hand(s, "mixer.new_vca", &[t.drums], "Theirs");
+        by_co_producer(s, "mixer.new_vca", &[t.drums], "Own");
         s.co_producer_begin("ride the kit".into()).unwrap();
-        s.co_producer_enter(STAMP.into()).unwrap();
-        let e = s
-            .run_creative(
-                "automation.write".into(),
-                vec![
-                    id("seq", t.seq),
-                    text("target", &target),
-                    id("start", 0),
-                    id("end", 61_440),
-                    text("points", "0:0.5"),
-                ],
-            )
-            .unwrap_err();
-        s.co_producer_leave();
-        assert!(e.to_string().contains(sentence), "{e}");
-        let e = s
-            .co_producer_preview(vec![planned(
-                "automation.write",
-                vec![
-                    id("seq", t.seq),
-                    text("target", &target),
-                    id("start", 0),
-                    id("end", 61_440),
-                    text("points", "0:0.5"),
-                ],
-            )])
-            .unwrap_err();
-        assert!(e.to_string().contains(sentence), "{e}");
+        for (name, asks) in [("Kit", true), ("Theirs", true), ("Own", false)] {
+            let p = s
+                .co_producer_preview(vec![planned(
+                    "automation.write",
+                    vec![
+                        id("seq", t.seq),
+                        text("target", &format!("vca:{}", vca_id(s, name))),
+                        id("start", 0),
+                        id("end", 61_440),
+                        text("points", "0:0 61440:-6"),
+                    ],
+                )])
+                .unwrap();
+            assert_eq!(p.needs_yes, asks, "{name}: {p:?}");
+        }
         s.co_producer_end().unwrap();
-        assert_eq!(doc(s).mixer(), before.mixer());
         s.close().unwrap();
     }
 

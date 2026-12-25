@@ -55,6 +55,7 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `ui.pane` | View | Set Pane | [arrange-window.md](arrange-window.md) |  |
 | `ui.tempo_lane` | View | Show or Hide Tempo Curve | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `ui.automation_lane` | View | Show or Hide Automation Curve | [automation.md](automation.md) |  |
+| `ui.track_height` | View | Set Track Height | [tracks.md](tracks.md) |  |
 | `ui.theme` | View | Theme | [themes.md](themes.md) |  |
 | `ui.set_transport_bar` | View | Set Transport Bar | [transport-and-click.md](transport-and-click.md) |  |
 | `ui.reset_transport_bar` | View | Reset Transport Bar | [transport-and-click.md](transport-and-click.md) |  |

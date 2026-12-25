@@ -201,20 +201,7 @@ fn target_of(doc: &Document, text: &str) -> Result<AutomationTarget, VizError> {
     let t = parse_automation_target(text.to_string())
         .map(automation_target_of)
         .ok_or_else(|| no_target(text))?;
-    // The gate refuses `vca:` first (groups-vcas-transport Task 7); the
-    // app says the same.
-    if matches!(t, AutomationTarget::VcaFader(_)) {
-        return Err(bad(format!(
-            "`target` {}.",
-            registry::VCA_AUTOMATION_REFUSED
-        )));
-    }
-    if !target_exists(doc, t)
-        || matches!(
-            t,
-            AutomationTarget::VelocityScale(_) | AutomationTarget::VcaFader(_)
-        )
-    {
+    if !target_exists(doc, t) || matches!(t, AutomationTarget::VelocityScale(_)) {
         return Err(no_target(text));
     }
     Ok(t)
@@ -243,7 +230,9 @@ fn scale_of(
     host: &dyn PluginLookup,
 ) -> Result<Scale, VizError> {
     Ok(match t {
-        AutomationTarget::StripFader(_) | AutomationTarget::SendLevel(..) => Scale::Level,
+        AutomationTarget::StripFader(_)
+        | AutomationTarget::SendLevel(..)
+        | AutomationTarget::VcaFader(_) => Scale::Level,
         AutomationTarget::StripPan(_) => Scale::Pan,
         AutomationTarget::StripMute(_) | AutomationTarget::StripSolo(_) => Scale::Switch,
         AutomationTarget::PluginParam(slot, param) => {
@@ -267,9 +256,9 @@ fn scale_of(
                 taper: row.taper.into(),
             }
         }
-        // The creative grammar (`registry::automation_target`) has no
-        // VCA spelling; this keeps `to_stored` safe alone.
-        AutomationTarget::VelocityScale(_) | AutomationTarget::VcaFader(_) => {
+        // The creative grammar (`registry::automation_target`) does not
+        // spell it; this keeps `to_stored` safe alone.
+        AutomationTarget::VelocityScale(_) => {
             return Err(no_target(&target_text(t)));
         }
     })
@@ -295,7 +284,7 @@ fn shown_value(v: f64) -> String {
 fn kind_name(t: AutomationTarget, scale: &Scale) -> String {
     match (t, scale) {
         (_, Scale::Param { name, .. }) => name.clone(),
-        (AutomationTarget::StripFader(_), _) => "fader".into(),
+        (AutomationTarget::StripFader(_) | AutomationTarget::VcaFader(_), _) => "fader".into(),
         (AutomationTarget::StripPan(_), _) => "pan".into(),
         (AutomationTarget::StripMute(_), _) => "mute".into(),
         (AutomationTarget::StripSolo(_), _) => "solo".into(),
@@ -304,23 +293,32 @@ fn kind_name(t: AutomationTarget, scale: &Scale) -> String {
     }
 }
 
-/// "<strip name> <kind>", safe to show.
-fn target_name(doc: &Document, t: AutomationTarget, scale: &Scale) -> String {
-    let strip = strip_of(doc, t)
+/// What `t` belongs to: its strip's name, or its VCA's label ("VCA Kit").
+fn owner_name(doc: &Document, t: AutomationTarget) -> String {
+    if let AutomationTarget::VcaFader(v) = t {
+        return doc
+            .mixer()
+            .vca(v)
+            .map(|x| core_model::groups::vca_label(&x.name))
+            .unwrap_or_default();
+    }
+    strip_of(doc, t)
         .and_then(|s| doc.mixer().strip(s).ok())
         .map(|s| s.name.clone())
-        .unwrap_or_default();
-    shown_name(format!("{strip} {}", kind_name(t, scale)).trim())
+        .unwrap_or_default()
+}
+
+/// "<strip name> <kind>", safe to show.
+fn target_name(doc: &Document, t: AutomationTarget, scale: &Scale) -> String {
+    let owner = owner_name(doc, t);
+    shown_name(format!("{owner} {}", kind_name(t, scale)).trim())
 }
 
 /// Ruling 2's name of a new automation track: "<strip name> <kind>
 /// Automation", cut to 64 characters.
 fn lane_name(doc: &Document, t: AutomationTarget, scale: &Scale) -> String {
-    let strip = strip_of(doc, t)
-        .and_then(|s| doc.mixer().strip(s).ok())
-        .map(|s| s.name.clone())
-        .unwrap_or_default();
-    let full = format!("{strip} {} Automation", kind_name(t, scale));
+    let owner = owner_name(doc, t);
+    let full = format!("{owner} {} Automation", kind_name(t, scale));
     let cut: String = full.trim().chars().take(MAX_LANE_NAME).collect();
     match cut.trim_end() {
         "" => "Automation".into(),
@@ -330,7 +328,7 @@ fn lane_name(doc: &Document, t: AutomationTarget, scale: &Scale) -> String {
 
 fn convert(t: AutomationTarget, scale: &Scale, value: f64) -> Result<f64, VizError> {
     let label = match t {
-        AutomationTarget::StripFader(_) => "fader",
+        AutomationTarget::StripFader(_) | AutomationTarget::VcaFader(_) => "fader",
         AutomationTarget::SendLevel(..) => "send",
         AutomationTarget::StripPan(_) => "pan",
         AutomationTarget::StripMute(_) => "mute",
@@ -905,6 +903,11 @@ mod tests {
             "fader:18446744073709551615",
             "fader:18446744073709551616",
             "pan:1\0",
+            "vca:1",
+            "vca:",
+            "vca:x",
+            "vca:1:2",
+            "VCA:1",
             long.as_str(),
         ];
         for c in cases {

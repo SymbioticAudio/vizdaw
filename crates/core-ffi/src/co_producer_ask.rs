@@ -365,10 +365,58 @@ fn names_text(names: &[String]) -> (String, bool) {
     (text, plural)
 }
 
+/// Whether the step fades strip `bus` (as `after` has it) to −∞ by a VCA's
+/// automation: `cmds` write a point that takes it there on a VCA holding
+/// it in `after`, or it joins a VCA whose points already do.
+fn faded_by_vca(
+    before: &core_model::document::Document,
+    after: &core_model::document::Document,
+    cmds: &[core_model::command::Command],
+    bus: &core_model::mixer::Strip,
+) -> bool {
+    use core_model::automation::{AutomationTarget, fader_db};
+    use core_model::command::Command;
+    use core_model::event::EventBody;
+    use core_model::groups::{heard_db, vca_sum, vcas_of};
+    use core_model::mixer::GAIN_FLOOR_DB;
+    vcas_of(after.mixer(), bus.id).any(|vca| {
+        let target = AutomationTarget::VcaFader(vca.id);
+        let silent = |v: f64| {
+            let levels = vcas_of(after.mixer(), bus.id).map(|x| {
+                if x.id == vca.id {
+                    fader_db(v)
+                } else {
+                    x.gain_db
+                }
+            });
+            heard_db(bus.gain_db, vca_sum(levels)) <= GAIN_FLOOR_DB
+        };
+        let written = cmds.iter().any(|c| {
+            matches!(c, Command::WriteAutomation(w)
+                if w.target == target && w.points.iter().any(|(_, v)| silent(*v)))
+        });
+        let joined = !vcas_of(before.mixer(), bus.id).any(|x| x.id == vca.id);
+        written
+            || joined
+                && after
+                    .sequences()
+                    .values()
+                    .flat_map(|q| q.lanes.iter())
+                    .filter_map(|l| l.active())
+                    .flat_map(|take| take.events.values())
+                    .any(|e| {
+                        matches!(e.body, EventBody::Automation { target: t, value, .. }
+                            if t == target && silent(value))
+                    })
+    })
+}
+
 /// Plan 8e Task 6c: each Co-Producer bus (in `before`) that the step from
 /// `before` to `after` removes, mutes, sets to −∞ or re-routes, as heard
 /// (its own mute and fader with its VCAs' mutes and levels), or whose automation
-/// in `cmds` mutes it (a point of 1) or sets its fader to −∞, while a strip
+/// in `cmds` mutes it (a point of 1) or sets its fader to −∞ (or that of a
+/// VCA that then holds it, as does joining a VCA with such points: see
+/// [`faded_by_vca`]), while a strip
 /// not Co-Producer's feeds it, directly or through other buses. Each is
 /// its item's thing ("Strip <name>") and the line its item adds. Unmuting,
 /// other fader moves and everything else stay free.
@@ -419,7 +467,8 @@ fn cut_lines(
             Ok(a)
                 if (!muted(before, b) && muted(after, a))
                     || (heard(before, b) > GAIN_FLOOR_DB && heard(after, a) <= GAIN_FLOOR_DB)
-                    || automated(*id) =>
+                    || automated(*id)
+                    || faded_by_vca(before, after, cmds, a) =>
             {
                 Cut::Silent
             }

@@ -1083,3 +1083,69 @@ fn band_keeps_the_pressed_tick_through_an_auto_scroll() {
     assert!(!m.lane_release((50., 70.), &scrolled(100.)));
     assert_eq!(m.lane_selection().iter().copied().collect::<Vec<_>>(), [51]);
 }
+
+#[test]
+fn a_tracks_height_is_its_own() {
+    let (f, mut m) = chords_with(vec![]);
+    m.toggle_arrange_lanes(3, 31);
+    assert_eq!(m.track_row_height(3, 31), 48.);
+    m.set_track_row_height(3, 31, 120.);
+    m.set_arrange_lane_height(3, 31, 0, 90.);
+    assert_eq!(m.track_row_height(3, 31), 120.);
+    assert_eq!(m.track_row_height(3, 30), 48., "the others keep theirs");
+    // Rows: Groove 0, Chords 1, its lane 2, Bass 3.
+    let g = Geometry {
+        tall: m.arrange_row_heights(),
+        ..Geometry::default()
+    };
+    assert_eq!(
+        [g.row_top(1), g.row_top(2), g.row_top(3)],
+        [48., 168., 258.]
+    );
+    m.set_track_row_height(3, 31, 5.);
+    assert_eq!(m.track_row_height(3, 31), 48.);
+    m.set_track_row_height(3, 31, 9_000.);
+    m.set_track_row_height(3, 31, f32::NAN);
+    m.set_track_row_height(3, 99, 100.);
+    assert_eq!(m.track_row_height(3, 31), 400.);
+    assert_eq!(m.layout().track_heights.len(), 1);
+    assert!(edit_calls(&f).is_empty(), "a view setting, not an edit");
+}
+
+#[test]
+fn track_and_tempo_heights_survive_save_and_reopen() {
+    let (f, mut m) = chords_with(vec![]);
+    m.set_track_row_height(3, 31, 90.);
+    m.set_tempo_lane_height(130.);
+    let save = |m: &mut DocumentModel| -> serde_json::Value {
+        m.save_as(std::path::Path::new("/tmp/x/a.vizdaw")).unwrap();
+        serde_json::from_str(&f.layout().unwrap()).unwrap()
+    };
+    let written = save(&mut m);
+    assert_eq!(written["trackHeights"], serde_json::json!({"3:31": 90.0}));
+    assert_eq!(written["tempoLaneHeight"], serde_json::json!(130.0));
+    let mut again = model(&f);
+    assert_eq!(again.track_row_height(3, 31), 90.);
+    assert_eq!(again.arrange_top_band(), 0., "the lane is hidden");
+    again.set_tempo_lane_shown(true);
+    assert_eq!(again.arrange_top_band(), 130.);
+    // The usual heights are not written.
+    again.set_track_row_height(3, 31, 48.);
+    again.set_tempo_lane_height(64.);
+    let written = save(&mut again);
+    assert!(written.get("trackHeights").is_none());
+    assert!(written.get("tempoLaneHeight").is_none());
+}
+
+#[test]
+fn damaged_track_and_tempo_heights_are_dropped_or_held() {
+    let l = EditorLayout::decode(Some(
+        r#"{"trackHeights": {"3:31": 1e30, "3:30": "tall", "3:32": -4}, "tempoLaneHeight": 1e30}"#,
+    ));
+    assert_eq!(l.track_heights.len(), 1);
+    assert_eq!(l.track_heights["3:31"], 400.);
+    assert_eq!(l.tempo_lane_height, 400.);
+    let l = EditorLayout::decode(Some(r#"{"trackHeights": 5, "tempoLaneHeight": "tall"}"#));
+    assert!(l.track_heights.is_empty());
+    assert_eq!(l.tempo_lane_height, 64.);
+}

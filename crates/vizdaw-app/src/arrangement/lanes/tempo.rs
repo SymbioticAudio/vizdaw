@@ -10,13 +10,13 @@ use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::events::{MeterEntryRow, SegmentShapeRow, TempoPointRow};
 
 use super::{LANE_INSET, LanePress};
-use crate::arrangement::{ArrangementFrame, TEMPO_LANE_HEIGHT};
+use crate::arrangement::ArrangementFrame;
 use crate::automation_lane::{
     LaneHit, LanePoint, LaneView, ShapeMenu, add_point, bend_from_drag, hit, shape_menu,
     tempo_map_of, tempo_points, tempo_shape_command,
 };
 use crate::document::DocumentModel;
-use crate::editor::{Snap, Tool};
+use crate::editor::{Snap, Tool, automation_lane_height};
 
 /// The slowest and fastest tempo the core takes.
 const MIN_BPM: f64 = 5.;
@@ -267,9 +267,25 @@ impl DocumentModel {
     /// shows, else 0 (`Geometry::top_band`).
     pub fn arrange_top_band(&self) -> f32 {
         if self.tempo_lane_shown() {
-            TEMPO_LANE_HEIGHT
+            self.tempo_lane_height()
         } else {
             0.
+        }
+    }
+
+    /// How tall the tempo lane is, shown or not.
+    pub fn tempo_lane_height(&self) -> f32 {
+        self.layout().tempo_lane_height
+    }
+
+    /// The tempo lane is `height` points tall, held to the range of an
+    /// automation lane. View state: no edit, no undo step. Nothing changes
+    /// for no number.
+    pub fn set_tempo_lane_height(&mut self, height: f32) {
+        if let Some(height) = automation_lane_height(height)
+            && height != self.tempo_lane_height()
+        {
+            self.update_layout(|l| l.tempo_lane_height = height);
         }
     }
 
@@ -286,7 +302,7 @@ impl DocumentModel {
         LaneView {
             axis: frame.axis,
             top: LANE_INSET,
-            height: (TEMPO_LANE_HEIGHT - 2. * LANE_INSET).max(1.),
+            height: (self.tempo_lane_height() - 2. * LANE_INSET).max(1.),
             min,
             max,
         }

@@ -73,6 +73,7 @@ const READ: &[&str] = &[
     // View toggles of the arrange window: nothing in the song changes.
     "ui.tempo_lane",
     "ui.automation_lane",
+    "ui.track_height",
     // Gap slice Task 19: what the window shows, and a media item's users.
     "selection.set",
     "sequence.show",
@@ -309,7 +310,7 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        331 - usize::from(!cfg!(feature = "multiq-install")),
+        332 - usize::from(!cfg!(feature = "multiq-install")),
         "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
@@ -4183,28 +4184,32 @@ fn group_and_vca_changes_only_through_a_preview() {
     );
 }
 
+/// A VCA's fader is a target of every automation command and of the read,
+/// spelt `vca:<id>`; a malformed one gets the grammar's own sentence.
 #[test]
-fn vca_automation_is_refused_plainly() {
-    let sentence = format!("`target` {}", registry::VCA_AUTOMATION_REFUSED);
-    let write = json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440, "points": "0:0"});
-    let e = refused("command.run", run("automation.write", write.clone()));
-    assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    let e = preview(json!([{"id": "automation.write", "params": write}])).unwrap_err();
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    let e = refused(
-        "co_producer.automation",
-        json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440}),
-    );
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    assert_eq!(
-        registry::VCA_AUTOMATION_REFUSED,
-        "names a VCA's fader, and VCA automation cannot be read or written this way in this version: move the VCA with mixer.set_vca instead"
-    );
-    // A malformed VCA spelling gets the grammar's own sentence.
+fn a_vcas_fader_is_an_automation_target() {
+    let range = json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440});
+    let with = |name: &str, value: &str| {
+        let mut p = range.clone();
+        p[name] = json!(value);
+        p
+    };
+    for (id, params) in [
+        ("automation.write", with("points", "0:0")),
+        ("automation.set_shape", with("shape", "hold")),
+        ("automation.thin", with("amount", "low")),
+    ] {
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+    }
+    assert_eq!(gate("co_producer.automation", range.clone()), Ok(()));
     for odd in ["vca:", "vca:x", "vca:1:2", "VCA:1"] {
         let m = registry::automation_target(odd).unwrap_err();
         assert!(m.starts_with("must be fader:"), "{odd}: {m}");
+        assert!(m.contains("vca:<vca>"), "{odd}: {m}");
     }
 }
 
@@ -4525,7 +4530,7 @@ fn set_shape_goes_through_a_preview() {
             with(&set_shape(), "start", Value::Null),
             with(&set_shape(), "end", json!(0)),
             with(&set_shape(), "target", json!("velocity:3")),
-            with(&set_shape(), "target", json!("vca:3")),
+            with(&set_shape(), "target", json!("vca:x")),
             with(&set_shape(), "points", json!("0:0")),
         ],
     );
@@ -4578,6 +4583,8 @@ fn lane_toggles_run_without_a_preview() {
     ok("ui.tempo_lane", json!({}));
     ok("ui.tempo_lane", json!({"on": true}));
     ok("ui.tempo_lane", json!({"on": false}));
+    ok("ui.tempo_lane", json!({"height": 120}));
+    ok("ui.track_height", json!({"track": 4, "height": 120}));
     let lane = json!({"track": 4, "target": "fader:3"});
     ok("ui.automation_lane", lane.clone());
     ok("ui.automation_lane", with(&lane, "on", json!(true)));
@@ -4597,6 +4604,10 @@ fn lane_toggles_run_without_a_preview() {
     for (id, params) in [
         ("ui.tempo_lane", json!({"on": "yes"})),
         ("ui.tempo_lane", json!({"track": 1})),
+        ("ui.tempo_lane", json!({"height": 20})),
+        ("ui.track_height", json!({"track": 4})),
+        ("ui.track_height", json!({"height": 100})),
+        ("ui.track_height", json!({"track": 4, "height": 401})),
         ("ui.automation_lane", with(&lane, "target", Value::Null)),
         ("ui.automation_lane", with(&lane, "track", Value::Null)),
         (
@@ -4637,7 +4648,8 @@ fn lane_toggles_run_without_a_preview() {
             "ui.view_arrange",
             "ui.view_mix",
             "ui.tempo_lane",
-            "ui.automation_lane"
+            "ui.automation_lane",
+            "ui.track_height"
         ]
     );
     for id in ["ui.toggle_left", "ui.toggle_right"] {

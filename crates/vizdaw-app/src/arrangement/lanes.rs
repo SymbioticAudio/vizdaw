@@ -190,6 +190,24 @@ pub struct LaneDrag {
 pub struct ArrangeLanes {
     drag: Option<LaneDrag>,
     tempo: Option<TempoDrag>,
+    /// The lane last worked in, until something else is selected: Paste
+    /// puts automation points into its value.
+    used: Option<UsedLane>,
+}
+
+/// An arrange lane: track `lane` of `seq`, showing `target`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct UsedLane {
+    pub(crate) seq: u64,
+    pub(crate) lane: u64,
+    pub(crate) target: AutomationTargetRow,
+}
+
+impl ArrangeLanes {
+    /// Something else is selected: no lane is in use.
+    pub(crate) fn leave(&mut self) {
+        self.used = None;
+    }
 }
 
 /// The mixer's strips, VCAs and destinations, as the lanes read them.
@@ -383,20 +401,54 @@ impl DocumentModel {
         });
     }
 
-    /// The display rows ([`Self::arrange_rows`]) that are not as tall as a
-    /// track's.
+    /// The height of track `lane`'s own row.
+    pub fn track_row_height(&self, seq: u64, lane: u64) -> f32 {
+        self.layout()
+            .track_heights
+            .get(&controllers_key(seq, lane))
+            .copied()
+            .unwrap_or(AUTOMATION_LANE_HEIGHT)
+    }
+
+    /// Track `lane`'s own row is `height` points tall, held to
+    /// `AUTOMATION_LANE_HEIGHTS`. View state: no edit, no undo step.
+    /// Nothing changes for a track that is not there or no number.
+    pub fn set_track_row_height(&mut self, seq: u64, lane: u64, height: f32) {
+        let Some(height) = automation_lane_height(height) else {
+            return;
+        };
+        if self.track_row_height(seq, lane) == height
+            || !self.lane_rows(seq).iter().any(|l| l.id == lane)
+        {
+            return;
+        }
+        let key = controllers_key(seq, lane);
+        self.update_layout(|l| {
+            if height == AUTOMATION_LANE_HEIGHT {
+                l.track_heights.remove(&key);
+            } else {
+                l.track_heights.insert(key, height);
+            }
+        });
+    }
+
+    /// The display rows ([`Self::arrange_rows`]) that are not of the usual
+    /// height.
     pub fn arrange_row_heights(&self) -> RowHeights {
         let Some(seq) = self.selected_seq() else {
             return RowHeights::default();
         };
-        if self.layout().automation_lane_heights.is_empty() {
+        let l = self.layout();
+        if l.automation_lane_heights.is_empty() && l.track_heights.is_empty() {
             return RowHeights::default();
         }
         RowHeights::new(self.arrange_rows().iter().enumerate().filter_map(|(i, r)| {
-            let DisplayRow::Automation { lane, target, .. } = *r else {
-                return None;
+            let h = match *r {
+                DisplayRow::Track { lane } => self.track_row_height(seq, lane),
+                DisplayRow::Automation { lane, target, .. } => {
+                    self.saved_lane_height(seq, lane, target)
+                }
             };
-            let h = self.saved_lane_height(seq, lane, target);
             (h != AUTOMATION_LANE_HEIGHT).then_some((i, h))
         }))
     }
@@ -505,6 +557,7 @@ impl DocumentModel {
             return;
         }
         let height = self.saved_lane_height(seq, lane, list[slot]);
+        let used = self.used_lane();
         let gone = std::mem::replace(&mut list[slot], target);
         self.unselect_points(seq, lane, &[gone]);
         if self
@@ -517,6 +570,10 @@ impl DocumentModel {
         }
         self.write_arrange_lanes(seq, lane, list);
         self.set_arrange_lane_height(seq, lane, slot, height);
+        // The lane in use stays so with its new value.
+        if used.is_some_and(|u| (u.seq, u.lane, u.target) == (seq, lane, gone)) {
+            self.use_lane(seq, lane, target);
+        }
     }
 
     /// Track `lane`'s lane picker: the controls of the strip it plays
@@ -805,7 +862,7 @@ impl DocumentModel {
             &rows,
             |lane| self.blocks(lane),
             |row, lane, _, target| {
-                let points = automation_points(&self.lane_events(seq, lane), target);
+                let points = self.shown_points(seq, lane, target);
                 let view = self.arrange_lane_view(frame, row);
                 hit(&points, &view, &self.lane_tempo(seq), (at.x, at.y))
             },
@@ -998,6 +1055,50 @@ impl DocumentModel {
         true
     }
 
+    /// The lane showing `target` on track `lane` is the one in use.
+    pub(crate) fn use_lane(&mut self, seq: u64, lane: u64, target: AutomationTargetRow) {
+        self.arrange_lanes.used = Some(UsedLane { seq, lane, target });
+    }
+
+    /// The lane in use, while it is open in the shown sequence.
+    pub(crate) fn used_lane(&self) -> Option<UsedLane> {
+        self.arrange_lanes.used.filter(|u| {
+            self.selected_seq() == Some(u.seq) && self.arrange_lane_shows(u.seq, u.lane, u.target)
+        })
+    }
+
+    /// `row`, an automation point, as a point of `t`: at the same height
+    /// in its lane; on or off for a switch, and straight where nothing
+    /// curves.
+    pub(crate) fn point_for(&self, row: &EventRow, t: AutomationTargetRow) -> EventRow {
+        let Some(a) = row.automation else {
+            return row.clone();
+        };
+        let switch = matches!(
+            t,
+            AutomationTargetRow::StripMute { .. } | AutomationTargetRow::StripSolo { .. }
+        );
+        let value = if switch {
+            f64::from(u8::from(a.value >= 0.5))
+        } else {
+            a.value
+        };
+        let shape = if self.lane_can_curve(t) {
+            a.shape
+        } else {
+            SegmentShapeRow::Straight
+        };
+        EventRow {
+            automation: Some(AutomationRow {
+                target: t,
+                value,
+                shape,
+            }),
+            value: v32(value),
+            ..row.clone()
+        }
+    }
+
     /// The lane drag in progress.
     pub fn lane_drag_state(&self) -> Option<&LaneDrag> {
         self.arrange_lanes.drag.as_ref()
@@ -1009,7 +1110,7 @@ impl DocumentModel {
         let Some(t) = self.lane_target(seq, lane, slot) else {
             return vec![];
         };
-        let mut points = self.stored_points(seq, lane, t);
+        let mut points = self.shown_points(seq, lane, t);
         let Some(d) = self
             .arrange_lanes
             .drag
@@ -1052,6 +1153,23 @@ impl DocumentModel {
     /// shape of the segment it lands in; the Eraser deletes a point.
     /// Whether the document changed.
     pub fn lane_click(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        hit: LaneHit,
+        tool: Tool,
+        modifiers: Modifiers,
+    ) -> bool {
+        let target = self.lane_target(seq, lane, slot);
+        let changed = self.lane_clicked(seq, lane, slot, hit, tool, modifiers);
+        if let Some(t) = target {
+            self.use_lane(seq, lane, t);
+        }
+        changed
+    }
+
+    fn lane_clicked(
         &mut self,
         seq: u64,
         lane: u64,
@@ -1146,9 +1264,16 @@ impl DocumentModel {
     /// The pointer went up at `to`: the drag's one edit (one undo step),
     /// or the rubber band's selection. Whether the document changed.
     pub fn lane_release(&mut self, to: (f32, f32), view: &LaneView) -> bool {
-        let Some(mut d) = self.arrange_lanes.drag.take() else {
+        let Some(d) = self.arrange_lanes.drag.take() else {
             return false;
         };
+        let (seq, lane, t) = (d.seq, d.lane, d.target);
+        let changed = self.lane_released(d, to, view);
+        self.use_lane(seq, lane, t);
+        changed
+    }
+
+    fn lane_released(&mut self, mut d: LaneDrag, to: (f32, f32), view: &LaneView) -> bool {
         d.to = to;
         let snap = self.layout().snap;
         let meter = self.lane_meter(d.seq);
@@ -1252,6 +1377,19 @@ impl DocumentModel {
     /// `t`'s points on track `lane`, as stored.
     fn stored_points(&self, seq: u64, lane: u64, t: AutomationTargetRow) -> Vec<LanePoint> {
         automation_points(&self.lane_events(seq, lane), t)
+    }
+
+    /// `t`'s points as its lane draws them: a switch and a stepped
+    /// parameter hold each value until the next, whatever shape is stored.
+    fn shown_points(&self, seq: u64, lane: u64, t: AutomationTargetRow) -> Vec<LanePoint> {
+        let mut points = self.stored_points(seq, lane, t);
+        let ramps = matches!(t, AutomationTargetRow::VelocityScale { .. });
+        if !ramps && !self.lane_can_curve(t) {
+            for p in &mut points {
+                p.shape = SegmentShapeRow::Hold;
+            }
+        }
+        points
     }
 
     /// The first point of the segment of `t` at tick `at`.

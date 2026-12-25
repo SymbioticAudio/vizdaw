@@ -57,7 +57,7 @@ Drag the lower edge of a lane's header to make the lane taller, for finer moves;
 - **Pencil:** click to add a point; drag to draw freehand.
 - **Eraser:** click or drag to remove points.
 
-Snap follows the arrangement's grid. Selected points work with Cut, Copy, Paste, Duplicate, Repeat and Delete, and with the Modify menu; each segment keeps its shape. A pasted point goes to the same value it came from (a fader point stays a fader point). With points selected, [[cmd:edit.select_all]] selects every point of their lanes. See [Editors](editors.md).
+Snap follows the arrangement's grid. Selected points work with Cut, Copy, Paste, Duplicate, Repeat and Delete, and with the Modify menu; each segment keeps its shape. To paste points into another value, such as another track's fader or a VCA's, click in that lane first: they take its value, at the same height, and mute and solo lanes turn them into on or off. With no lane clicked, a pasted point goes to the value it came from (a fader point stays a fader point). With points selected, [[cmd:edit.select_all]] selects every point of their lanes. See [Editors](editors.md).
 
 ## Curves
 
@@ -80,7 +80,7 @@ Both ends of a curved or held segment stay. Mute, solo and other switches lose o
 ## Automation by command
 
 These are for Co-Producer and scripts.
-- [[cmd:automation.write]] writes a list of points for one control over a range, with an optional shape. Co-Producer shows it as a preview first.
+- [[cmd:automation.write]] writes a list of points for one control over a range, with an optional shape. Co-Producer shows it as a preview first. The control can be a VCA's fader too: Co-Producer asks first when the VCA, or a channel in it, is yours, or when the fade would silence a bus your tracks go through.
 - [[cmd:automation.set_shape]] changes the shape of the segments of one control within a range.
 - [[cmd:automation.thin]] thins one control's points within a range by a low, medium or high amount.
 - [[cmd:automation.gesture]] touches, moves and releases a control as a hand would, so the strip's mode writes it.
