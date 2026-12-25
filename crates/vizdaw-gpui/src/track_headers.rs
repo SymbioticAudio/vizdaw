@@ -56,7 +56,7 @@ use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::editor::AUTOMATION_LANE_HEIGHT;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::StripPalette;
-use vizdaw_app::mixer::{AutomationModes, MixerMath};
+use vizdaw_app::mixer::{AutomationModes, MixerMath, VcaStripLabels};
 use vizdaw_app::take_commands::{self, takes_menu};
 use vizdaw_app::theme::{Theme, TypeStyle, TypeWeight};
 use vizdaw_app::track_routing::RoutingRow;
@@ -65,7 +65,7 @@ use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::events::AutomationTargetRow;
-use vizdaw_ffi::mixer::{DestRow, StripRow, SwatchRow};
+use vizdaw_ffi::mixer::{DestRow, StripRow, SwatchRow, VcaRow};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
@@ -245,6 +245,11 @@ pub enum HeaderAction {
         strip: u64,
         colour: Option<SwatchRow>,
     },
+    /// `mixer.unassign_vca` on `strip`.
+    RemoveFromVca {
+        strip: u64,
+        vca: u64,
+    },
     MakeMine {
         seq: u64,
         lane: u64,
@@ -366,13 +371,15 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
 /// MIDI Destination… (always enabled; `:396-407`), then Takes ▸, a
 /// separator, Colour ▸ (None, a separator and the eight swatches, the
 /// strip's checked; disabled when the track plays through no strip,
-/// `:432-453`), then, on a Co-Producer track, a separator and Make Mine.
+/// `:432-453`), Remove from each VCA holding the strip, then, on a
+/// Co-Producer track, a separator and Make Mine.
 /// Pure: built from the rows `d` holds.
 pub fn header_menu(
     d: &DocumentModel,
     lane: &LaneRow,
     strips: &[StripRow],
     dests: &[DestRow],
+    vcas: &[VcaRow],
 ) -> Vec<HeaderEntry> {
     let Some(seq) = d.selected_seq() else {
         return vec![];
@@ -433,6 +440,20 @@ pub fn header_menu(
         HeaderEntry::Separator,
         colour,
     ];
+    if let Some(s) = strip {
+        let holding = vcas.iter().filter(|v| v.members.contains(&s.id));
+        out.extend(holding.map(|v| {
+            HeaderEntry::item(
+                VcaStripLabels::remove(&v.name),
+                false,
+                true,
+                HeaderAction::RemoveFromVca {
+                    strip: s.id,
+                    vca: v.id,
+                },
+            )
+        }));
+    }
     if lane.co_producer {
         out.push(HeaderEntry::Separator);
         out.push(HeaderEntry::item(
@@ -474,6 +495,11 @@ impl HeaderAction {
                     if let Err(e) = commands::run("mixer.set_colour", &args, d) {
                         d.set_status(Some(e.message));
                     }
+                });
+            }
+            HeaderAction::RemoveFromVca { strip, vca } => {
+                view.with_model(cx, |d| {
+                    d.with_mixer(|m, d| m.assign(d, &[strip], vca, false))
                 });
             }
             HeaderAction::MakeMine { seq, lane } => {
@@ -589,8 +615,8 @@ impl TrackHeaders {
         let menu = self.menu.as_ref()?;
         let lane = d.lanes().iter().find(|l| l.id == menu.lane)?;
         Some(match d.mixer() {
-            Some(m) => header_menu(d, lane, &m.snapshot().strips, m.destinations()),
-            None => header_menu(d, lane, &[], &[]),
+            Some(m) => header_menu(d, lane, &m.snapshot().strips, m.destinations(), m.vcas()),
+            None => header_menu(d, lane, &[], &[], &[]),
         })
     }
 

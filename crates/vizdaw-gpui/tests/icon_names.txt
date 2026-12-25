@@ -892,11 +892,12 @@
 0.2.0.13 | textfield | Level of Kick | 0.0 dB | enabled | -
 0.2.0.14 | text | VCA offset VCA −3.0 | - | enabled | -
 0.2.0.15 | text | VCA mute or solo on Kick | off | enabled | -
-0.2.0.16 | button | Mute Kick | off | enabled | -
-0.2.0.17 | button | Solo Kick | off | enabled | -
-0.2.0.18 | button | Record arm Kick | off | disabled | -
-0.2.0.19 | button | Input monitor Kick | off | disabled | -
-0.2.0.20 | menu | Automation of Kick | Read | enabled | -
+0.2.0.16 | menu | VCAs of Kick | - | enabled | -
+0.2.0.17 | button | Mute Kick | off | enabled | -
+0.2.0.18 | button | Solo Kick | off | enabled | -
+0.2.0.19 | button | Record arm Kick | off | disabled | -
+0.2.0.20 | button | Input monitor Kick | off | disabled | -
+0.2.0.21 | menu | Automation of Kick | Read | enabled | -
 0.2.1.0 | text | Snare | - | enabled | -
 0.2.1.1 | text | AudioPath { path: 2 } | - | enabled | -
 0.2.1.2.0 | button | Turn On EQ of Snare | - | enabled | -
@@ -911,11 +912,12 @@
 0.2.1.11 | textfield | Level of Snare | 0.0 dB | enabled | -
 0.2.1.12 | text | VCA offset VCA −3.0 | - | enabled | -
 0.2.1.13 | text | VCA mute or solo on Snare | off | enabled | -
-0.2.1.14 | button | Mute Snare | off | enabled | -
-0.2.1.15 | button | Solo Snare | off | enabled | -
-0.2.1.16 | button | Record arm Snare | off | disabled | -
-0.2.1.17 | button | Input monitor Snare | off | disabled | -
-0.2.1.18 | menu | Automation of Snare | Read | enabled | -
+0.2.1.14 | menu | VCAs of Snare | - | enabled | -
+0.2.1.15 | button | Mute Snare | off | enabled | -
+0.2.1.16 | button | Solo Snare | off | enabled | -
+0.2.1.17 | button | Record arm Snare | off | disabled | -
+0.2.1.18 | button | Input monitor Snare | off | disabled | -
+0.2.1.19 | menu | Automation of Snare | Read | enabled | -
 0.2.2.0 | text | Bass | - | enabled | -
 0.2.2.1 | text | AudioPath { path: 3 } | - | enabled | -
 0.2.2.2 | button | EQ of Bass | empty | enabled | -
