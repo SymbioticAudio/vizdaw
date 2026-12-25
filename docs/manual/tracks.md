@@ -1,7 +1,7 @@
 ---
 title: Tracks
 topic: tracks
-commands: [track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete, track.rename, track.select_previous, track.select_next, track.make_mine, track.set_flags, transport.arm_previous, transport.arm_next, lane.set_input, lane.set_monitor, lane.set_output, lane.set_destination, lane.set_play_quantize, lane.set_play_shift, track.choose_take, track.rename_take, track.delete_take]
+commands: [track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete, track.rename, track.select_previous, track.select_next, track.make_mine, ui.track_height, track.set_flags, transport.arm_previous, transport.arm_next, lane.set_input, lane.set_monitor, lane.set_output, lane.set_destination, lane.set_play_quantize, lane.set_play_shift, track.choose_take, track.rename_take, track.delete_take]
 ---
 
 # Tracks
@@ -39,6 +39,10 @@ Each track header shows, from left to right: the kind icon, the name, the monito
 - The **Automation** button opens the track's automation lanes. See [Automation](automation.md).
 
 Click a header to select the track. Shift-click, or Command-click (Ctrl-click on Linux and Windows), adds or removes a track.
+
+## Make a track taller
+
+Drag the lower edge of a track header to make its row taller, for a closer look at its regions; double-click the edge for the usual height. Each track's height is kept with the song. [[cmd:ui.track_height]] sets it by command, for Co-Producer and scripts.
 
 ## Mute and solo
 

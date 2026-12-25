@@ -9,11 +9,10 @@ use std::sync::Arc;
 use support::{FakeSession, four_four, roll_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    ArrangementFrame, ArrangementHit, Geometry, LanePress, Modifiers, Point, TEMPO_LANE_HEIGHT,
-    TimeAxis, tempo_range,
+    ArrangementFrame, ArrangementHit, Geometry, LanePress, Modifiers, Point, TimeAxis, tempo_range,
 };
 use vizdaw_app::automation_lane::{LaneHit, LaneView};
-use vizdaw_app::editor::Tool;
+use vizdaw_app::editor::{TEMPO_LANE_HEIGHT, Tool};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::events::{SegmentShapeRow as S, SequenceInfo, TempoPointRow};
 

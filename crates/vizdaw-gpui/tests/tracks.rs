@@ -921,6 +921,11 @@ fn the_tree_names_the_monitor_button_input_row_and_meter(cx: &mut TestAppContext
                 "Automation of Vocal".into(),
                 Some("off".into())
             ),
+            (
+                "slider".into(),
+                "Vocal Height".into(),
+                Some("48 points".into())
+            ),
         ]
     );
     // No meter on a track that is neither armed nor monitoring its input.
@@ -942,6 +947,11 @@ fn the_tree_names_the_monitor_button_input_row_and_meter(cx: &mut TestAppContext
                 "button".into(),
                 "Automation of Room".into(),
                 Some("off".into())
+            ),
+            (
+                "slider".into(),
+                "Room Height".into(),
+                Some("48 points".into())
             ),
         ]
     );

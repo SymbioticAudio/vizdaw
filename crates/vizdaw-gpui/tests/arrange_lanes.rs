@@ -774,3 +774,49 @@ fn a_co_producer_lane_paints_the_wash_under_its_blocks(cx: &mut TestAppContext) 
     reread(&mut s, 2);
     assert!(mark(&mut s, WASH_LABEL).is_empty() && mark(&mut s, EDGE_LABEL).is_empty());
 }
+
+/// The lower edge of a track's header, and of the tempo lane's, sets how
+/// tall it is; everything under it stays level with the canvas.
+#[gpui::test]
+fn dragging_a_track_or_tempo_headers_edge_sets_its_height(cx: &mut TestAppContext) {
+    use vizdaw_gpui::arrangement::TEMPO_LANE;
+    let mut s = setup(cx, with_ramp());
+    s.update_model(|d| d.set_tempo_lane_shown(true));
+    s.click("button", AUTOMATION);
+    let pull = |s: &mut Setup, grip: &str, dy: f32| {
+        let from = s.element("slider", grip).bounds.center();
+        s.drag(from, point(from.x, from.y + px(dy)), Modifiers::none());
+    };
+    pull(&mut s, "Chords Height", 52.);
+    pull(&mut s, "Tempo Height", 36.);
+    assert_eq!(s.model(|d| d.track_row_height(3, 31)), 100.);
+    assert_eq!(s.model(|d| d.arrange_top_band()), 100.);
+    let top = s.canvas().bounds.origin.y + px(RULER);
+    let band = s.element("group", TEMPO_LANE).bounds;
+    assert_eq!((band.origin.y, band.size.height), (top, px(100.)));
+    // Groove, the taller Chords, its lane, Bass.
+    let y = |s: &mut Setup, role: &str, label: &str| s.element(role, label).bounds.origin.y - top;
+    assert_eq!(y(&mut s, "group", FADER_HEADER), px(100. + 48. + 100.));
+    assert_eq!(y(&mut s, "group", FADER_ROW), px(100. + 48. + 100.));
+    assert_eq!(y(&mut s, "button", BASS), px(100. + 48. + 100. + 48.));
+
+    // A double click on an edge: the usual height, and nothing selected.
+    for grip in ["Chords Height", "Tempo Height"] {
+        let at = s.element("slider", grip).bounds.center();
+        for click_count in [1, 2] {
+            s.cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        }
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.model(|d| d.track_row_height(3, 31)), 48.);
+    assert_eq!(s.model(|d| d.arrange_top_band()), 64.);
+    assert!(s.model(|d| d.selection().lanes.is_empty()));
+    assert!(s.fake.edits().is_empty(), "no edit, no undo step");
+}

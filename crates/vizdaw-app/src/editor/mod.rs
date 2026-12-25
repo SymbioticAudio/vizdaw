@@ -17,8 +17,8 @@ pub use gesture::{Gesture, LANE_REMOVED};
 pub(crate) use layout::field;
 pub use layout::{
     AUTOMATION_LANE_HEIGHT, AUTOMATION_LANE_HEIGHTS, BlockRuleSetting, EditorLayout, LightMode,
-    MainView, PaneSetup, PaneSide, PaneState, PaneView, TransportMarks, ViewLayouts,
-    automation_lane_height, controllers_key, off_list,
+    MainView, PaneSetup, PaneSide, PaneState, PaneView, TEMPO_LANE_HEIGHT, TransportMarks,
+    ViewLayouts, automation_lane_height, controllers_key, off_list,
 };
 pub use nudge::NudgeDirection;
 pub(crate) use slots::SlotModels;

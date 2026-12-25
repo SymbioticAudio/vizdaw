@@ -3983,6 +3983,41 @@ const UI_AUTOMATION_LANE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `ui.tempo_lane`: shown or not, and how tall.
+const UI_TEMPO_LANE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Show it or not; absent toggles, or shows it when `height` is given.",
+    },
+    ParamSpec {
+        name: "height",
+        kind: ParamKind::Int { min: 48, max: 400 },
+        required: false,
+        help: "How tall it is drawn, in points (64 is the usual height); it is shown when hidden. Not with `on` false.",
+    },
+];
+
+/// `ui.track_height`: a track's row in the arrange view.
+const UI_TRACK_HEIGHT_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "track",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_EXACT_ID,
+        },
+        required: true,
+        help: "The track, in the sequence the arrange view shows (see state.get document).",
+    },
+    ParamSpec {
+        name: "height",
+        kind: ParamKind::Int { min: 48, max: 400 },
+        required: true,
+        help: "How tall its row is drawn, in points (48 is the usual height).",
+    },
+];
+
 /// Every menu command, in menu order.
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -4400,10 +4435,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     // The arrange view's tempo lane and automation lanes. They only change
     // what the window shows, so Co-Producer runs them without a preview
-    // (class read, for these two commands alone).
+    // (class read, for these commands alone).
     CommandSpec {
         class: Class::Read,
-        params: ON,
+        params: UI_TEMPO_LANE_PARAMS,
         ..key_only(cmd(
             "ui.tempo_lane",
             "View",
@@ -4419,6 +4454,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             "ui.automation_lane",
             "View",
             "Show or Hide Automation Curve",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: UI_TRACK_HEIGHT_PARAMS,
+        ..key_only(cmd(
+            "ui.track_height",
+            "View",
+            "Set Track Height",
             None,
             true,
         ))

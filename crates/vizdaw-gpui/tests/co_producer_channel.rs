@@ -2139,6 +2139,23 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
     ok(r.run(cx, "ui.tempo_lane", json!({})));
     assert!(!r.on_doc(cx, |d| d.tempo_lane_shown()));
 
+    // A height shows it, that tall; a hidden lane has none.
+    ok(r.run(cx, "ui.tempo_lane", json!({ "height": 120 })));
+    assert_eq!(r.on_doc(cx, |d| d.arrange_top_band()), 120.);
+    assert_eq!(
+        err(r.run(cx, "ui.tempo_lane", json!({ "on": false, "height": 90 }))).code,
+        ErrorCode::InvalidParams
+    );
+    ok(r.run(cx, "ui.tempo_lane", json!({ "on": false })));
+
+    // A track's row.
+    ok(r.run(cx, "ui.track_height", json!({ "track": 31, "height": 130 })));
+    assert_eq!(r.on_doc(cx, |d| d.track_row_height(3, 31)), 130.);
+    assert_eq!(
+        err(r.run(cx, "ui.track_height", json!({ "track": 99, "height": 130 }),)).code,
+        ErrorCode::Unavailable
+    );
+
     // An automation lane: exactly that target, added when needed.
     let seq = r
         .on_doc(cx, |d| d.selected_seq())

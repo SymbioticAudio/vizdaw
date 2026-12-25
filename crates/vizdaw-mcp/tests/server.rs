@@ -4379,6 +4379,7 @@ fn lane_toggles_are_tools_and_set_shape_is_not() {
     let mut m = Mcp::spawn(d.path());
     assert!(!tool_named(&mut m, "ui_tempo_lane").is_null());
     assert!(!tool_named(&mut m, "ui_automation_lane").is_null());
+    assert!(!tool_named(&mut m, "ui_track_height").is_null());
     assert!(tool_named(&mut m, "automation_set_shape").is_null());
 }
 

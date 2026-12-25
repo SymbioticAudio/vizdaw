@@ -552,6 +552,12 @@ pub struct EditorLayout {
     /// The tempo lane shows under the arrange window's ruler
     /// (`tempoLane`; left out when hidden). View state only.
     pub tempo_lane: bool,
+    /// How tall the tempo lane is (`tempoLaneHeight`; left out at the
+    /// usual height). View state only.
+    pub tempo_lane_height: f32,
+    /// The heights of the arrange tracks' rows that are not the usual one
+    /// (`trackHeights`, keyed by `controllers_key`). View state only.
+    pub track_heights: BTreeMap<String, f32>,
     /// The torn-off editor windows (`windows`), at most `MAX_WINDOWS`
     /// when decoded.
     pub windows: Vec<TornWindow>,
@@ -628,6 +634,32 @@ pub fn automation_lane_height(h: f32) -> Option<f32> {
     (!h.is_nan()).then(|| h.clamp(least, most))
 }
 
+/// The usual height of the tempo lane.
+pub const TEMPO_LANE_HEIGHT: f32 = 64.;
+
+/// The `trackHeights` map, read as [`decode_lane_heights`] reads its own.
+fn decode_track_heights(v: &Value) -> BTreeMap<String, f32> {
+    let Some(obj) = v.as_object() else {
+        return BTreeMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, h)| {
+            let height = automation_lane_height(h.as_f64()? as f32)?;
+            (height != AUTOMATION_LANE_HEIGHT).then(|| (k.clone(), height))
+        })
+        .collect()
+}
+
+/// The `trackHeights` map as JSON; `None` when every row has the usual
+/// height.
+fn encode_track_heights(heights: &BTreeMap<String, f32>) -> Option<Value> {
+    let obj: Map<String, Value> = heights
+        .iter()
+        .map(|(k, h)| (k.clone(), Value::from(f64::from(*h))))
+        .collect();
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
 /// The `automationLaneHeights` map; an entry that fails to decode or is
 /// the usual height is dropped, and a height is held to its range.
 fn decode_lane_heights(v: &Value) -> BTreeMap<String, Vec<(AutomationTargetRow, f32)>> {
@@ -691,6 +723,8 @@ impl Default for EditorLayout {
             controllers: BTreeMap::new(),
             automation_lanes: BTreeMap::new(),
             automation_lane_heights: BTreeMap::new(),
+            tempo_lane_height: TEMPO_LANE_HEIGHT,
+            track_heights: BTreeMap::new(),
             tempo_lane: false,
             windows: Vec::new(),
             sequence_order: Vec::new(),
@@ -789,6 +823,13 @@ impl EditorLayout {
                 .get("automationLaneHeights")
                 .map_or_else(BTreeMap::new, decode_lane_heights),
             tempo_lane: field(&obj, "tempoLane", d.tempo_lane),
+            tempo_lane_height: obj
+                .get("tempoLaneHeight")
+                .and_then(|h| automation_lane_height(h.as_f64()? as f32))
+                .unwrap_or(d.tempo_lane_height),
+            track_heights: obj
+                .get("trackHeights")
+                .map_or_else(BTreeMap::new, decode_track_heights),
             windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
             sequence_order: field(&obj, "sequenceOrder", d.sequence_order),
         }
@@ -821,6 +862,12 @@ impl EditorLayout {
                 encode_lane_heights(&self.automation_lane_heights),
             ),
             ("tempoLane", self.tempo_lane.then_some(Value::Bool(true))),
+            (
+                "tempoLaneHeight",
+                (self.tempo_lane_height != TEMPO_LANE_HEIGHT)
+                    .then(|| Value::from(f64::from(self.tempo_lane_height))),
+            ),
+            ("trackHeights", encode_track_heights(&self.track_heights)),
             ("windows", Some(to_value(&self.windows))),
             ("sequenceOrder", Some(to_value(&self.sequence_order))),
         ]
