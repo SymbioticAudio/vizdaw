@@ -1217,6 +1217,24 @@ static SAVE_LOCK: Mutex<()> = Mutex::new(());
 pub const PLUGINS_OFF: &str = "Plugins off (safe mode)";
 
 impl Session {
+    /// The app's demo with audio: [`Session::new_demo_audio`] with the
+    /// file its "Loop" track plays written into the new song's package, so
+    /// nothing is missing and the track is heard. A music folder that takes
+    /// no file leaves the loop offline, to relink; the song opens either way.
+    pub fn new_demo_audio_song() -> Result<Arc<Session>, VizError> {
+        let s = Session::new_demo_audio()?;
+        ffi_guard(|| {
+            let root = s.lock_inner().made_root(s.id);
+            let wrote = root.and_then(|r| crate::demo_loop::write(&r.join("Media/loop.caf")));
+            if let Err(e) = wrote {
+                eprintln!("VizDAW: the demo's loop: {e}");
+            }
+            Ok(())
+        })?;
+        s.recheck_media()?;
+        Ok(s)
+    }
+
     /// A session for `doc`; its plugins start loading on this thread (none
     /// with `plugins_off`: every slot is held, spec §10). A project with a
     /// path gets its crash marker before any plugin loads.

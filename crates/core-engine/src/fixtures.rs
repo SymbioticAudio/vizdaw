@@ -487,7 +487,7 @@ pub fn demo_document() -> Result<Document> {
 }
 
 /// The demo plus an audio lane (4b Plan Ruling 19): output path "Audio
-/// 1-2", media item `Media/loop.wav` (48 kHz stereo, 8 s; the file does not
+/// 1-2", media item `Media/loop.caf` (48 kHz stereo, 8 s; the file does not
 /// exist) and lane "Loop" in Song routed to it, with 2-bar regions at bars
 /// 1 and 5 (both inside Song's 120 BPM part).
 pub fn demo_audio_document() -> Result<Document> {
@@ -505,7 +505,7 @@ pub fn demo_audio_document() -> Result<Document> {
         })
         .ok_or_else(|| ModelError::invalid("no output created"))?;
     let r = b.run(Command::Media(MediaCmd::Add {
-        path: "Media/loop.wav".into(),
+        path: "Media/loop.caf".into(),
         sample_rate: 48_000,
         channels: 2,
         length_frames: 384_000,

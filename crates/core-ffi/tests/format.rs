@@ -169,7 +169,7 @@ fn the_same_format_and_missing_files_are_refused() {
         s.set_project_format(fmt(48_000, BitDepthRow::Int24))
             .is_err()
     );
-    // The demo's loop.wav does not exist: a format change must refuse.
+    // The demo's loop.caf does not exist: a format change must refuse.
     let s2 = Session::new_demo_audio().unwrap();
     let id = s2
         .set_project_format(fmt(48_000, BitDepthRow::Int16))
