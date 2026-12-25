@@ -633,3 +633,48 @@ fn a_vca_silencing_a_bus_only_co_producer_feeds_stays_free() {
     s.co_producer_end().unwrap();
     s.close().unwrap();
 }
+
+/// Fades drawn on a VCA silence what it holds, as its level does: written
+/// while it holds the bus, in the plan that assigns the bus, or before it.
+#[test]
+fn vca_automation_taking_a_bus_the_composer_feeds_to_minus_infinity_asks() {
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    s.add_send(t.kick, t.drums).unwrap();
+    s.co_producer_begin("fade the drums".into()).unwrap();
+    let ride = ride_with(s, t.verb);
+    let target = format!("vca:{ride}");
+    let fade = automate(t.seq, &target, "0:0 30720:-144");
+    let asks = |plan: Vec<PlannedRow>| {
+        let p = s.co_producer_preview(plan).unwrap();
+        assert!(p.needs_yes, "{p:?}");
+        let (change, asks) = item_of(&p, DRUMS);
+        assert!(asks, "{p:?}");
+        assert!(change.contains("Kick goes silent through it"), "{change}");
+    };
+    // Verb alone: nothing of the composer's reaches it.
+    let p = s.co_producer_preview(vec![fade.clone()]).unwrap();
+    assert!(!p.needs_yes, "{p:?}");
+    // Assigned and faded in one plan, either way round.
+    asks(vec![assign(ride, t.drums), fade.clone()]);
+    asks(vec![fade.clone(), assign(ride, t.drums)]);
+    // Faded first, assigned later.
+    let plan = vec![fade.clone()];
+    let p = s.co_producer_preview(plan.clone()).unwrap();
+    take_with(s, p.token, &plan, CoProducerApproval::None).unwrap();
+    asks(vec![assign(ride, t.drums)]);
+    // The points cleared, the bus joins freely; then a fade asks, and one
+    // that stays heard does not.
+    let plan = vec![automate(t.seq, &target, ""), assign(ride, t.drums)];
+    let p = s.co_producer_preview(plan.clone()).unwrap();
+    assert!(!p.needs_yes, "{p:?}");
+    take_with(s, p.token, &plan, CoProducerApproval::None).unwrap();
+    asks(vec![fade]);
+    let p = s
+        .co_producer_preview(vec![automate(t.seq, &target, "0:0 30720:-20")])
+        .unwrap();
+    assert!(!p.needs_yes, "{p:?}");
+    s.co_producer_end().unwrap();
+    s.close().unwrap();
+}

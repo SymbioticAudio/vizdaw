@@ -4183,28 +4183,32 @@ fn group_and_vca_changes_only_through_a_preview() {
     );
 }
 
+/// A VCA's fader is a target of every automation command and of the read,
+/// spelt `vca:<id>`; a malformed one gets the grammar's own sentence.
 #[test]
-fn vca_automation_is_refused_plainly() {
-    let sentence = format!("`target` {}", registry::VCA_AUTOMATION_REFUSED);
-    let write = json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440, "points": "0:0"});
-    let e = refused("command.run", run("automation.write", write.clone()));
-    assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    let e = preview(json!([{"id": "automation.write", "params": write}])).unwrap_err();
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    let e = refused(
-        "co_producer.automation",
-        json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440}),
-    );
-    assert!(e.message.contains(&sentence), "{}", e.message);
-    assert_eq!(
-        registry::VCA_AUTOMATION_REFUSED,
-        "names a VCA's fader, and VCA automation cannot be read or written this way in this version: move the VCA with mixer.set_vca instead"
-    );
-    // A malformed VCA spelling gets the grammar's own sentence.
+fn a_vcas_fader_is_an_automation_target() {
+    let range = json!({"seq": 1, "target": "vca:1", "start": 0, "end": 61440});
+    let with = |name: &str, value: &str| {
+        let mut p = range.clone();
+        p[name] = json!(value);
+        p
+    };
+    for (id, params) in [
+        ("automation.write", with("points", "0:0")),
+        ("automation.set_shape", with("shape", "hold")),
+        ("automation.thin", with("amount", "low")),
+    ] {
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+    }
+    assert_eq!(gate("co_producer.automation", range.clone()), Ok(()));
     for odd in ["vca:", "vca:x", "vca:1:2", "VCA:1"] {
         let m = registry::automation_target(odd).unwrap_err();
         assert!(m.starts_with("must be fader:"), "{odd}: {m}");
+        assert!(m.contains("vca:<vca>"), "{odd}: {m}");
     }
 }
 
@@ -4525,7 +4529,7 @@ fn set_shape_goes_through_a_preview() {
             with(&set_shape(), "start", Value::Null),
             with(&set_shape(), "end", json!(0)),
             with(&set_shape(), "target", json!("velocity:3")),
-            with(&set_shape(), "target", json!("vca:3")),
+            with(&set_shape(), "target", json!("vca:x")),
             with(&set_shape(), "points", json!("0:0")),
         ],
     );

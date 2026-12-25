@@ -80,7 +80,7 @@ Both ends of a curved or held segment stay. Mute, solo and other switches lose o
 ## Automation by command
 
 These are for Co-Producer and scripts.
-- [[cmd:automation.write]] writes a list of points for one control over a range, with an optional shape. Co-Producer shows it as a preview first.
+- [[cmd:automation.write]] writes a list of points for one control over a range, with an optional shape. Co-Producer shows it as a preview first. The control can be a VCA's fader too: Co-Producer asks first when the VCA, or a channel in it, is yours, or when the fade would silence a bus your tracks go through.
 - [[cmd:automation.set_shape]] changes the shape of the segments of one control within a range.
 - [[cmd:automation.thin]] thins one control's points within a range by a low, medium or high amount.
 - [[cmd:automation.gesture]] touches, moves and releases a control as a hand would, so the strip's mode writes it.
