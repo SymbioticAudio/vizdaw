@@ -35,6 +35,7 @@ pub mod co_producer_fixture;
 pub mod control;
 pub mod creative;
 pub mod dawproject;
+pub mod demo_loop;
 pub mod drum;
 pub mod durable;
 pub mod edit;

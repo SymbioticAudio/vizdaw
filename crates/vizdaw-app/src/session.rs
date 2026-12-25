@@ -1844,7 +1844,7 @@ impl CoreCalls for LiveCore {
         doc(Session::new_demo())
     }
     fn new_demo_audio(&self) -> Result<Arc<dyn DocSession>, VizError> {
-        doc(Session::new_demo_audio())
+        doc(Session::new_demo_audio_song())
     }
     fn new_project(&self, format: ProjectFormatRow) -> Result<Arc<dyn DocSession>, VizError> {
         doc(Session::new_project(format))

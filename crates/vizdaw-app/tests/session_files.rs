@@ -735,7 +735,9 @@ fn a_real_session_answers_project_info_song_info_and_names() {
 #[test]
 fn a_real_demo_with_audio_lists_its_media() {
     let s = LiveCore.new_demo_audio().unwrap();
-    assert!(!s.media().unwrap().is_empty());
+    let media = s.media().unwrap();
+    assert!(!media.is_empty());
+    assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
 }
 
 #[test]
