@@ -39,11 +39,13 @@ Settings ▸ Automation sets how writing behaves. Changes apply from the next Pl
 ## Automation lanes in the arrangement
 
 Each track can show its automation as lanes under it, where you draw and edit points with the arrangement's tools.
-Click the track header's **Automation** button to open or close its lanes. The first lane shows a value that already has automation, or the strip's fader. Each lane header has:
-- the **value picker**, listing the strip's fader, pan, mute, solo, each send, and each plug-in's parameters. Values with automation come first, marked with a dot;
-- the strip's **automation mode**;
+Click the track header's **Automation** button to open or close its lanes. The first lane shows a value that already has automation, or the strip's fader (the master's, on a track that plays nothing). Each lane header has:
+- the **value picker**, listing the strip's fader, pan, mute, solo, each send, and each plug-in's parameters. Values with automation come first, marked with a dot. The master's fader, mute, solo and plug-ins, and the fader of each [VCA](groups-and-vcas.md), follow on every track;
+- the **automation mode** of the strip or VCA the lane shows;
 - **✕** to close the lane (the automation is kept);
 - **+**, on the last lane, to add another.
+
+The master and VCAs have no track of their own, so their points are kept on the track whose lane you draw them in. To keep them apart, draw them on an empty MIDI track; "(also on …)" in the value picker says when another track has points for the same value.
 
 Drag the lower edge of a lane's header to make the lane taller, for finer moves; double-click the edge for the usual height. Each lane's height is kept with the song.
 

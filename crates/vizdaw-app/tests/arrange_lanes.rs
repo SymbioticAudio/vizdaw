@@ -41,6 +41,8 @@ const MUTE: T = T::StripMute { strip: 1 };
 const SOLO: T = T::StripSolo { strip: 1 };
 const SEND: T = T::SendLevel { strip: 1, send: 0 };
 const GAIN: T = T::PluginParam { slot: 10, param: 4 };
+const VCA: T = T::VcaFader { vca: 7 };
+const MASTER: T = T::StripFader { strip: 0 };
 
 fn param(id: u64, name: &str) -> ParamRow {
     ParamRow {
@@ -243,11 +245,11 @@ fn first_expand_picks_automated_target_else_fader() {
 }
 
 #[test]
-fn track_without_strip_offers_only_velocity_scale() {
+fn track_without_strip_offers_velocity_scale_first() {
     let (_, mut m) = chords_with(vec![]);
     let velocity = T::VelocityScale { dest: 6 };
     let picker = m.lane_picker(3, 32);
-    assert_eq!(picker.len(), 1);
+    assert_eq!(picker.len(), 3, "then the master and the VCAs");
     assert_eq!(picker[0].title, "Velocity Scale");
     assert_eq!(
         picker[0]
@@ -260,15 +262,10 @@ fn track_without_strip_offers_only_velocity_scale() {
     m.toggle_arrange_lanes(3, 32);
     assert_eq!(m.arrange_lanes(3, 32), vec![velocity]);
     m.add_arrange_lane(3, 32);
-    assert_eq!(
-        m.arrange_lanes(3, 32),
-        vec![velocity],
-        "nothing else to add"
-    );
-    // Groove has no strip and no destination: nothing to open.
-    assert!(m.lane_picker(3, 30).is_empty());
+    assert_eq!(m.arrange_lanes(3, 32), vec![velocity, MASTER]);
+    // Groove has no strip and no destination: it opens on the master.
     m.toggle_arrange_lanes(3, 30);
-    assert!(m.arrange_lanes(3, 30).is_empty());
+    assert_eq!(m.arrange_lanes(3, 30), vec![MASTER]);
 }
 
 #[test]
@@ -280,7 +277,7 @@ fn picker_lists_automated_first_with_dot_and_also_on() {
     let picker = m.lane_picker(3, 31);
     assert_eq!(
         picker.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(),
-        ["Synth", "Gain"]
+        ["Synth", "Gain", "Master", "VCAs"]
     );
     let strip = &picker[0].entries;
     assert_eq!(
@@ -319,37 +316,99 @@ fn picker_lists_automated_first_with_dot_and_also_on() {
     assert_eq!(m.arrange_lane_level(GAIN), Some(0.25));
 }
 
+/// The master's own controls (it has no pan) and every VCA's fader are
+/// offered on any track, after the track's own values.
 #[test]
-fn picker_never_lists_vca_or_master() {
-    let (_, mut m) = chords_with(vec![]);
-    for g in m.lane_picker(3, 31) {
-        for e in g.entries {
-            assert!(!matches!(e.target, T::VcaFader { .. }), "{e:?}");
-            assert!(
-                !matches!(
-                    e.target,
-                    T::StripFader { strip: 0 }
-                        | T::StripPan { strip: 0 }
-                        | T::StripMute { strip: 0 }
-                        | T::StripSolo { strip: 0 }
-                        | T::SendLevel { strip: 0, .. }
-                ),
-                "{e:?}"
-            );
-        }
-    }
+fn picker_lists_the_master_and_vcas_after_the_tracks_own() {
+    let (_, mut m) = chords_with(vec![auto_row(1, 0, VCA, 0.5, S::Straight)]);
+    let picker = m.lane_picker(3, 31);
+    assert_eq!(
+        picker.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(),
+        ["Synth", "Gain", "Master", "VCAs"]
+    );
+    assert_eq!(
+        picker[2]
+            .entries
+            .iter()
+            .map(|e| (e.target, e.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (MASTER, "Fader"),
+            (T::StripMute { strip: 0 }, "Mute"),
+            (T::StripSolo { strip: 0 }, "Solo"),
+        ]
+    );
+    assert_eq!(picker[3].entries.len(), 1);
+    assert_eq!(picker[3].entries[0].target, VCA);
+    assert_eq!(picker[3].entries[0].label, "VCA Drums Fader");
+    assert!(picker[3].entries[0].automated);
+    assert_eq!(
+        m.lane_picker(3, 30)[1].entries[0].also_on.as_deref(),
+        Some("also on Chords")
+    );
+
+    // The track's first automated value is the VCA's: it opens on it.
     m.toggle_arrange_lanes(3, 31);
-    m.set_arrange_lane_target(3, 31, 0, T::VcaFader { vca: 7 });
-    m.set_arrange_lane_target(3, 31, 0, T::StripFader { strip: 0 });
-    assert_eq!(m.arrange_lanes(3, 31), vec![FADER]);
-    m.set_arrange_lane_target(3, 31, 0, GAIN);
-    assert_eq!(m.arrange_lanes(3, 31), vec![GAIN]);
-    // A saved VCA lane (a hand-edited file) is not shown.
-    m.update_layout(|l| {
-        l.automation_lanes
-            .insert(controllers_key(3, 31), vec![T::VcaFader { vca: 7 }, PAN]);
-    });
-    assert_eq!(m.arrange_lanes(3, 31), vec![PAN]);
+    assert_eq!(m.arrange_lanes(3, 31), vec![VCA]);
+    m.set_arrange_lane_target(3, 31, 0, MASTER);
+    assert_eq!(m.arrange_lanes(3, 31), vec![MASTER]);
+    // The master has no pan: nothing changes, nothing opens.
+    let pan = T::StripPan { strip: 0 };
+    m.set_arrange_lane_target(3, 31, 0, pan);
+    assert_eq!(m.arrange_lanes(3, 31), vec![MASTER]);
+    assert!(m.show_arrange_lane(3, 31, pan).is_err());
+    assert_eq!(m.show_arrange_lane(3, 31, VCA), Ok(()));
+    assert_eq!(m.arrange_lanes(3, 31), vec![MASTER, VCA]);
+    // A VCA the song does not have has no lane.
+    assert!(m.show_arrange_lane(3, 31, T::VcaFader { vca: 99 }).is_err());
+}
+
+/// An empty VCA or master lane rests at the fader's level now.
+#[test]
+fn vca_and_master_lanes_rest_at_their_faders() {
+    let (_, m) = chords_with(vec![]);
+    let unity = core_model::automation::fader_norm(0.);
+    assert_eq!(m.arrange_lane_level(VCA), Some(unity));
+    assert_eq!(m.arrange_lane_level(MASTER), Some(unity));
+    assert_eq!(m.arrange_lane_level(T::VcaFader { vca: 99 }), None);
+}
+
+/// A lane's mode is that of what it drives, not of the track's strip.
+#[test]
+fn a_lanes_mode_is_its_targets() {
+    use vizdaw_app::arrangement::ModeOwner;
+    let (_, mut m) = chords_with(vec![]);
+    m.with_mixer(|_, _| ());
+    let owner = |t| m.lane_mode(t).map(|(o, _)| o);
+    assert_eq!(owner(FADER), Some(ModeOwner::Strip(1)));
+    assert_eq!(owner(GAIN), Some(ModeOwner::Strip(1)));
+    assert_eq!(owner(MASTER), Some(ModeOwner::Strip(0)));
+    assert_eq!(owner(VCA), Some(ModeOwner::Vca(7)));
+    assert_eq!(owner(T::VelocityScale { dest: 6 }), None);
+    assert_eq!(owner(T::VcaFader { vca: 99 }), None);
+}
+
+/// The Pencil on a VCA lane writes a VCA fader point into the track.
+#[test]
+fn pencil_on_a_vca_lane_adds_a_vca_point() {
+    let (f, mut m) = chords_with(vec![]);
+    m.show_arrange_lane(3, 31, VCA).unwrap();
+    m.lane_click(
+        3,
+        31,
+        0,
+        LaneHit::Empty {
+            tick: Q,
+            value: 0.5,
+        },
+        Tool::Pencil,
+        NONE,
+    );
+    let edits = f.edits();
+    assert!(
+        format!("{edits:?}").contains("VcaFader { vca: 7 }"),
+        "{edits:?}"
+    );
 }
 
 #[test]
