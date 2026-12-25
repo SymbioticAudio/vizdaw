@@ -265,6 +265,50 @@ fn automation_button_opens_lane(cx: &mut TestAppContext) {
     assert!(s.find("group", FADER_ROW).is_none());
 }
 
+/// A VCA's fader and the master's are in the picker of any track; the
+/// lane's mode is then the VCA's (four modes) or the master's.
+#[gpui::test]
+fn lanes_show_vcas_and_the_master(cx: &mut TestAppContext) {
+    let f = lanes_fake();
+    let mut mixer = vizdaw_app::session::DocSession::mixer(&f).unwrap();
+    mixer.vcas = vec![vizdaw_app::testing::vca_row(7, "Drums", &[1], 0.)];
+    f.set_mixer(mixer);
+    let mut s = setup(cx, f);
+    s.click("button", AUTOMATION);
+    s.click("menu", "Value of Chords lane 1");
+    s.click("menuitem", "VCAs");
+    s.click("menuitem", "VCA Drums Fader");
+    assert_eq!(s.lanes(), vec![T::VcaFader { vca: 7 }]);
+    assert!(s.find("group", "VCA Drums Fader lane of Chords").is_some());
+    s.click("menu", "Automation Mode of Chords lane 1");
+    assert!(s.find("menuitem", "Write").is_none(), "a VCA has no Write");
+    s.click("menuitem", "Touch");
+    let calls = s.fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("set_automation_mode")),
+        "not the track's strip: {calls:?}"
+    );
+    let sent = format!("{:?}", s.fake.run_mixers());
+    assert!(
+        sent.contains("mixer.set_vca") && sent.contains("\"touch\""),
+        "{sent}"
+    );
+
+    s.click("menu", "Value of Chords lane 1");
+    s.click("menuitem", "Master");
+    s.click("menuitem", "Fader");
+    assert_eq!(s.lanes(), vec![T::StripFader { strip: 0 }]);
+    s.click("menu", "Automation Mode of Chords lane 1");
+    s.click("menuitem", "Write");
+    let calls = s.fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("set_automation_mode") && c.contains("[0]")),
+        "the master's: {calls:?}"
+    );
+}
+
 #[gpui::test]
 fn velocity_scale_lane_has_no_mode_button(cx: &mut TestAppContext) {
     // Bass on an external destination: no strip, Velocity Scale only.

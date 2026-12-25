@@ -22,8 +22,8 @@ pub use block_drag::{
 };
 pub(crate) use lanes::ArrangeLanes;
 pub use lanes::{
-    DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup, TempoDrag,
-    TempoDragKind, display_rows, tempo_range,
+    DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, ModeOwner, PickerEntry, PickerGroup,
+    TempoDrag, TempoDragKind, display_rows, tempo_range,
 };
 pub use region_edges::{ArrangeCursor, CORNER_BAND, EDGE_PX, Edge, EdgeDragState, edge_at};
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};

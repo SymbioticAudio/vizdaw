@@ -31,9 +31,10 @@
 //! its lanes show) opens or closes the track's automation lanes. Each open
 //! lane has a header row under the track's, level with the lane's row in
 //! the canvas: a `group` "<target> lane of <track>" holding the value
-//! picker (`menu` "Value of <track> lane N"), the strip's automation mode
+//! picker (`menu` "Value of <track> lane N"), the automation mode of the
+//! strip or VCA it drives
 //! (`menu` "Automation Mode of <track> lane N", shared with the mixer;
-//! none on a Velocity Scale lane or a track with no strip), ✕ (`button`
+//! none on a Velocity Scale lane), ✕ (`button`
 //! "Close <track> lane N") and, on the track's last lane, + (`button`
 //! "Add Lane to <track>").
 
@@ -50,7 +51,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::arrangement::DisplayRow;
+use vizdaw_app::arrangement::{DisplayRow, ModeOwner};
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::editor::AUTOMATION_LANE_HEIGHT;
@@ -206,7 +207,7 @@ pub(crate) struct LaneMenu {
 pub(crate) enum LaneMenuKind {
     /// The value picker.
     Value,
-    /// The strip's automation mode.
+    /// The automation mode of what it drives.
     Mode,
 }
 
@@ -277,9 +278,9 @@ pub enum HeaderAction {
         slot: usize,
         target: AutomationTargetRow,
     },
-    /// `strip`'s automation mode, as the mixer sets it.
+    /// A strip's or VCA's automation mode, as the mixer sets it.
     AutomationMode {
-        strip: u64,
+        owner: ModeOwner,
         mode: AutomationModeRow,
     },
 }
@@ -522,8 +523,13 @@ impl HeaderAction {
             } => {
                 view.with_model(cx, |d| d.set_arrange_lane_target(seq, lane, slot, target));
             }
-            HeaderAction::AutomationMode { strip, mode } => {
-                view.with_model(cx, |d| d.with_mixer(|m, d| m.set_mode(d, strip, mode)));
+            HeaderAction::AutomationMode { owner, mode } => {
+                view.with_model(cx, |d| {
+                    d.with_mixer(|m, d| match owner {
+                        ModeOwner::Strip(id) => m.set_mode(d, id, mode),
+                        ModeOwner::Vca(id) => m.set_vca_mode(d, id, mode),
+                    })
+                });
             }
         }
     }
@@ -651,9 +657,9 @@ pub struct LaneHeader {
     pub target: AutomationTargetRow,
     /// What it shows ("Fader · Synth").
     pub title: String,
-    /// The track's strip and its automation mode; `None` on a Velocity
-    /// Scale lane, a track with no strip, or before the mixer is read.
-    pub mode: Option<(u64, AutomationModeRow)>,
+    /// The strip or VCA it drives and its automation mode; `None` on a
+    /// Velocity Scale lane, or before the mixer is read.
+    pub mode: Option<(ModeOwner, AutomationModeRow)>,
     /// How tall the lane is.
     pub height: f32,
     /// The track's last open lane (it has the + button).
@@ -670,21 +676,6 @@ impl LaneHeader {
         }
         let seq = d.selected_seq().unwrap_or(0);
         let targets = d.automation_targets();
-        let mixer = d.mixer();
-        let lanes = d.lanes();
-        let mode_of = |lane: u64, target: AutomationTargetRow| {
-            if matches!(target, AutomationTargetRow::VelocityScale { .. }) {
-                return None;
-            }
-            let m = mixer?;
-            let strips = &m.snapshot().strips;
-            let row = lanes.iter().find(|l| l.id == lane)?;
-            let id = StripFocus::strip_of(row, m.destinations(), strips)?;
-            strips
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| (id, s.automation))
-        };
         rows.iter()
             .enumerate()
             .filter_map(|(i, r)| {
@@ -696,7 +687,7 @@ impl LaneHeader {
                     slot,
                     target,
                     title: targets.names.title(&target),
-                    mode: mode_of(lane, target),
+                    mode: d.lane_mode(target),
                     height: d.arrange_lane_height(seq, lane, slot),
                     last: rows.get(i + 1).is_none_or(DisplayRow::is_track),
                 })
@@ -715,8 +706,9 @@ pub struct LaneHeaders {
 /// The entries of lane menu `m`: the value picker's groups as submenus
 /// (the lane's target checked, a target the track's other lanes show
 /// disabled; "• " marks one the track automates, "(also on ‹track›)"
-/// one another track does), or the six automation modes with the
-/// strip's checked. `None` when the lane or its strip is gone.
+/// one another track does), or the automation modes of the strip (six) or
+/// VCA (four) it drives, its own checked. `None` when the lane or what it
+/// drives is gone.
 fn lane_menu_entries(
     d: &DocumentModel,
     m: &LaneMenu,
@@ -768,16 +760,20 @@ fn lane_menu_entries(
             )
         }
         LaneMenuKind::Mode => {
-            let (strip, now) = header.mode?;
+            let (owner, now) = header.mode?;
+            let modes = match owner {
+                ModeOwner::Strip(_) => &AutomationModes::ALL[..],
+                ModeOwner::Vca(_) => &AutomationModes::VCA[..],
+            };
             Some(
-                AutomationModes::ALL
+                modes
                     .iter()
                     .map(|&mode| {
                         HeaderEntry::item(
                             AutomationModes::title(mode),
                             mode == now,
                             true,
-                            HeaderAction::AutomationMode { strip, mode },
+                            HeaderAction::AutomationMode { owner, mode },
                         )
                     })
                     .collect(),

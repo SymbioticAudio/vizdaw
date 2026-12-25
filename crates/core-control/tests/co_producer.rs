@@ -4583,7 +4583,14 @@ fn lane_toggles_run_without_a_preview() {
     ok("ui.automation_lane", with(&lane, "on", json!(true)));
     ok("ui.automation_lane", with(&lane, "on", json!(false)));
     ok("ui.automation_lane", with(&lane, "height", json!(120)));
-    for target in ["pan:3", "mute:3", "solo:3", "send:3:1", "param:9:4"] {
+    for target in [
+        "pan:3",
+        "mute:3",
+        "solo:3",
+        "send:3:1",
+        "param:9:4",
+        "vca:2",
+    ] {
         ok("ui.automation_lane", with(&lane, "target", json!(target)));
     }
     // Checked like every call: bad params are refused, not run.
@@ -4600,6 +4607,7 @@ fn lane_toggles_run_without_a_preview() {
             "ui.automation_lane",
             with(&lane, "target", json!("fader:x")),
         ),
+        ("ui.automation_lane", with(&lane, "target", json!("vca:x"))),
         ("ui.automation_lane", with(&lane, "track", json!(-1))),
         ("ui.automation_lane", with(&lane, "height", json!(20))),
         ("ui.automation_lane", with(&lane, "height", json!(401))),
