@@ -39,7 +39,7 @@ Option-drag (Alt-drag on Linux and Windows) on a segment bends it. The same work
 
 ## Ruler, scroll and zoom
 
-Click the ruler to move the playhead; drag along it to select a time range on the shown track.
+Click the ruler to move the playhead; drag along it to select a time range on the shown track. Drag along its bottom strip to draw the loop, or drag the loop's ends or middle to change it.
 The wheel scrolls. With Command (Ctrl) held, or a pinch, it zooms and remembers the zoom.
 
 ## Exact Mode

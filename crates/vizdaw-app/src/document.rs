@@ -1077,10 +1077,21 @@ impl DocumentModel {
         self.sequence_info(self.selected_seq()?)?.loop_range
     }
 
+    /// The loop brace of `seq`'s ruler: its set range, else its default
+    /// while looping; and whether it is bright (set, and Loop on).
+    pub fn loop_brace(&self, seq: u64) -> Option<(TickRange, bool)> {
+        let set = self.sequence_info(seq).and_then(|i| i.loop_range);
+        crate::arrangement::LoopBrace::shown(set, self.default_loop_of(seq), self.looping)
+            .map(|(r, set)| (r, set && self.looping))
+    }
+
     /// Bar 1 to the shown sequence's length; None for a length of 0 or no
     /// sequence.
     pub fn default_loop(&self) -> Option<TickRange> {
-        let seq = self.selected_seq()?;
+        self.default_loop_of(self.selected_seq()?)
+    }
+
+    fn default_loop_of(&self, seq: u64) -> Option<TickRange> {
         let row = self.snapshot.sequences.iter().find(|q| q.id == seq)?;
         (row.length_ticks > 0).then_some(TickRange {
             start: 0,

@@ -14,6 +14,7 @@ use vizdaw_ffi::selection::TickRange;
 
 mod block_drag;
 mod lanes;
+mod loop_press;
 mod region_edges;
 mod tool_machine;
 
@@ -25,6 +26,7 @@ pub use lanes::{
     DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, ModeOwner, PickerEntry, PickerGroup,
     TempoDrag, TempoDragKind, display_rows, tempo_range,
 };
+pub use loop_press::LoopPress;
 pub use region_edges::{ArrangeCursor, CORNER_BAND, EDGE_PX, Edge, EdgeDragState, edge_at};
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 

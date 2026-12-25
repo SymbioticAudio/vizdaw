@@ -46,7 +46,7 @@ The bar at its top holds the tools (Arrow, Pencil, Eraser), the **Keyboard** tog
 - **Eraser:** click a note to delete it.
 - **Delete** removes the selected notes.
 
-A note sounds when you press it. Click the keyboard at the left to hear a pitch. Click the ruler to move the playhead; drag along it to select a time range.
+A note sounds when you press it. Click the keyboard at the left to hear a pitch. Click the ruler to move the playhead; drag along it to select a time range. Drag along its bottom strip to draw the loop, or drag the loop's ends or middle to change it.
 
 ## Copy, paste, duplicate and repeat
 

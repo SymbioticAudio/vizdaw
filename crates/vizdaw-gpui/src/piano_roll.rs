@@ -43,8 +43,8 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    self as model, AutoScroll, DEAD_ZONE, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect,
-    TimeAxis, WheelScroll,
+    self as model, AutoScroll, DEAD_ZONE, LoopPress, MeterBars, PageFollow, Phase, RULER_HEIGHT,
+    Rect, TimeAxis, WheelScroll,
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
@@ -136,6 +136,22 @@ struct RulerDrag {
     x: f32,
     moved: bool,
     preview: Option<TickRange>,
+    /// A press in the loop band: the drag edits the loop.
+    band: Option<LoopPress>,
+}
+
+impl RulerDrag {
+    /// The time range being selected.
+    fn selecting(&self) -> Option<TickRange> {
+        self.preview.filter(|_| self.band.is_none())
+    }
+
+    /// The loop being drawn, as a bright brace.
+    fn looping(&self) -> Option<(TickRange, bool)> {
+        self.preview
+            .filter(|_| self.band.is_some())
+            .map(|r| (r, true))
+    }
 }
 
 /// Which bar menu is open.
@@ -169,6 +185,8 @@ pub struct PianoRoll {
     mounted: bool,
     notes_drawn: Rc<Cell<usize>>,
     playhead: Rc<Cell<Option<f32>>>,
+    /// The loop brace the last frame drew, and whether it was bright.
+    brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The roll left the pane since the last draw: its press, drag and
     /// sound are dropped before the view starts afresh.
     detach_pending: bool,
@@ -225,6 +243,7 @@ impl PianoRoll {
             mounted: false,
             notes_drawn: Rc::default(),
             playhead: Rc::default(),
+            brace: Rc::default(),
             detach_pending: false,
             pointer: RollPointer::default(),
             released: None,
@@ -302,7 +321,13 @@ impl PianoRoll {
 
     /// The range a ruler drag is selecting.
     pub fn preview(&self) -> Option<TickRange> {
-        self.ruler.and_then(|r| r.preview)
+        self.ruler.and_then(|r| r.selecting())
+    }
+
+    /// The loop brace as the last frame drew it: its range, and whether it
+    /// was bright (set, and Loop on; or being dragged).
+    pub fn loop_brace(&self) -> Option<(TickRange, bool)> {
+        self.brace.get()
     }
 
     /// A press below the ruler is down (its release not seen yet).
@@ -510,6 +535,8 @@ pub struct RollState {
     selected: HashSet<u64>,
     bars: MeterBars,
     range: Option<TickRange>,
+    /// The loop brace of the shown sequence, and whether it is bright.
+    brace: Option<(TickRange, bool)>,
     /// The playhead's tick, when the transport is on the roll's sequence.
     playhead: Option<f64>,
     playing: bool,
@@ -591,6 +618,7 @@ impl RollState {
                 .map_or(&[][..], |i| i.meter.as_slice()),
         );
         Some(RollState {
+            brace: doc.loop_brace(seq),
             strip: StripState::of(doc, slot, axis, &bars),
             expression: ExpressionState::of(doc, slot),
             tool: doc.tool().in_editor(),
@@ -988,6 +1016,10 @@ fn note_canvas(
     if let Some(r) = roll.preview() {
         state.range = Some(r);
     }
+    if let Some(b) = roll.ruler.and_then(|r| r.looping()) {
+        state.brace = Some(b);
+    }
+    roll.brace.set(state.brace);
     let scene = Scene {
         axis: roll.axis,
         pitch: roll.pitch,
@@ -1124,7 +1156,8 @@ impl Scene {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let body_h = (h - RULER_HEIGHT).max(0.);
         let (axis, pitch, state) = (&self.axis, &self.pitch, &self.state);
-        let time = TimeLayer::new(axis, &state.bars, w, h, state.range, state.playhead);
+        let time = TimeLayer::new(axis, &state.bars, w, h, state.range, state.playhead)
+            .with_brace(axis, state.brace);
         let visible = pitch.visible(body_h);
         let rows = if body_h > 0. {
             visible
@@ -1418,8 +1451,15 @@ impl DocumentWindow {
         self.set_roll_focused(true, cx);
         let at = self.piano_roll.content_point(e.position);
         if at.y < 0. {
+            let axis = self.piano_roll.axis;
+            let band = self
+                .read_model(cx, |d| {
+                    LoopPress::at(d, roll_seq(d, slot)?, at.x, at.y + RULER_HEIGHT, &axis)
+                })
+                .flatten();
             self.piano_roll.ruler = Some(RulerDrag {
-                anchor: self.piano_roll.axis.tick_at(at.x),
+                band,
+                anchor: axis.tick_at(at.x),
                 start_x: at.x,
                 x: at.x,
                 moved: false,
@@ -1516,14 +1556,18 @@ impl DocumentWindow {
         true
     }
 
-    /// The snapped range between a ruler press at `anchor` and canvas x
-    /// `x` (Swift `RulerSelection.range`); `None` when empty.
-    fn roll_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
+    /// The snapped range of ruler drag `r` with the pointer where it is: a
+    /// selection's (Swift `RulerSelection.range`) or, from the loop band,
+    /// the loop's; `None` when empty.
+    fn roll_ruler_range(&self, r: &RulerDrag, cx: &App) -> Option<TickRange> {
         let slot = self.piano_roll.slot;
         let axis = self.piano_roll.axis;
         self.read_model(cx, |d| {
             let (snap, meter) = roll_snap(d, slot);
-            vizdaw_app::arrangement::RulerSelection::range(anchor, x, &axis, &snap, &meter)
+            match r.band {
+                Some(b) => b.range(r.anchor, r.x, &axis, &snap, &meter),
+                None => model::RulerSelection::range(r.anchor, r.x, &axis, &snap, &meter),
+            }
         })
         .flatten()
     }
@@ -1546,7 +1590,7 @@ impl DocumentWindow {
                 return;
             }
             d.moved = true;
-            d.preview = self.roll_ruler_range(d.anchor, d.x, cx);
+            d.preview = self.roll_ruler_range(&d, cx);
             self.piano_roll.ruler = Some(d);
             if AutoScroll::speed(d.x, self.piano_roll.width()) != 0. {
                 self.start_roll_auto_scroll(cx);
@@ -1591,6 +1635,10 @@ impl DocumentWindow {
             if d.moved {
                 if let Some(range) = d.preview {
                     self.with_model(cx, |m| {
+                        if let Some(band) = d.band {
+                            band.set(m, roll_seq(m, slot), range);
+                            return;
+                        }
                         let lanes = m.roll_shown_lanes_in(slot);
                         m.set_selection(SelectionRow {
                             time_range: Some(range),
@@ -1766,7 +1814,7 @@ impl DocumentWindow {
                 return false;
             }
             r.axis = r.axis.scrolled_by(v / 60.);
-            d.preview = self.roll_ruler_range(d.anchor, d.x, cx);
+            d.preview = self.roll_ruler_range(&d, cx);
             self.piano_roll.ruler = Some(d);
             cx.notify();
             return true;
@@ -1836,6 +1884,10 @@ impl DocumentWindow {
 }
 
 /// The snap and the meter the roll's sequence uses.
+fn roll_seq(d: &DocumentModel, slot: DetailSlot) -> Option<u64> {
+    d.detail_in(slot).map(|x| x.target.seq())
+}
+
 fn roll_snap(
     d: &DocumentModel,
     slot: DetailSlot,
