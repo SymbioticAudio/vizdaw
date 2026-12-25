@@ -94,6 +94,44 @@ fn members_show_the_vca_offset_and_mark(cx: &mut TestAppContext) {
     assert!(mark.top() >= level.bottom() && mark.bottom() <= mute.top());
 }
 
+/// The mark is a menu too: a click or a right-click offers to take the
+/// strip, and only that strip, out of each VCA that holds it.
+#[gpui::test]
+fn the_mark_takes_its_strip_out_of_a_vca(cx: &mut TestAppContext) {
+    let mut s = setup(
+        cx,
+        groups_fake(
+            vec![
+                vca_row(9, "Drums", &[2, 3], -3.0),
+                vca_row(10, "VCA 2", &[2], 0.0),
+                vca_row(11, "Low", &[4], 0.0),
+            ],
+            vec![],
+        ),
+    );
+    // Another strip is selected: the pick still acts on the mark's own.
+    s.click("text", "Snare");
+    let mark = s.element("menu", &VcaStripLabels::menu("Kick"));
+    assert_eq!(
+        mark.bounds,
+        s.element("text", &VcaStripLabels::mark("Kick")).bounds
+    );
+    s.click_at(mark.bounds.center());
+    assert_eq!(
+        s.titles(),
+        ["Remove from VCA Drums", "Remove from VCA 2"],
+        "Low doesn't hold it"
+    );
+    s.click("menuitem", "Remove from VCA Drums");
+    assert!(s.titles().is_empty(), "the menu closes");
+    assert_eq!(
+        s.mixer_calls(),
+        [call("mixer.unassign_vca", &["vca=9", "strips=2"])]
+    );
+    s.right_click("menu", &VcaStripLabels::menu("Kick"));
+    assert_eq!(s.titles().len(), 2, "a right-click opens it as well");
+}
+
 #[gpui::test]
 fn a_vca_fader_drag_is_one_gesture(cx: &mut TestAppContext) {
     let mut s = with_vca(cx);

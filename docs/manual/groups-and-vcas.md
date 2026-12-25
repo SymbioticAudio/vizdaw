@@ -42,6 +42,7 @@ Select the strips, then choose **New VCA from Selection** in a strip name's menu
 ## Assign strips to a VCA
 
 In a strip name's menu, **Assign to VCA ▸** adds the selected strips to a VCA and **Remove from VCA ▸** takes them out.
+To take out one strip, click the **VCA** mark under its level box and choose **Remove from VCA**. The track header's menu has the same item for the track's strip.
 [[cmd:mixer.assign_vca]] and [[cmd:mixer.unassign_vca]] do the same by command. A strip can belong to several VCAs and to a group at the same time.
 
 ## How a VCA works

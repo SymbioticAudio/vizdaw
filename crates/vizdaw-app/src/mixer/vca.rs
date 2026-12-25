@@ -75,6 +75,17 @@ impl VcaStripLabels {
         format!("VCA mute or solo on {strip}")
     }
 
+    /// The mark as a menu: the VCAs holding `strip`.
+    pub fn menu(strip: &str) -> String {
+        format!("VCAs of {strip}")
+    }
+
+    /// The mark's and the track header's item that takes the strip out of
+    /// VCA `name`: "Remove from VCA Drums".
+    pub fn remove(name: &str) -> String {
+        format!("Remove from {}", Self::title(name))
+    }
+
     /// "1 member", "3 members".
     pub fn members(n: usize) -> String {
         if n == 1 {
