@@ -115,6 +115,7 @@ impl DocumentModel {
     /// refusal is the status, and the model goes back to what the session
     /// holds.
     pub fn set_selection(&mut self, s: SelectionRow) {
+        self.arrange_lanes.leave();
         let before = self.selection.clone();
         self.hold(s.clone());
         match self.session.set_selection(s) {

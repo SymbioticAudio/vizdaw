@@ -601,3 +601,162 @@ fn a_hidden_lane_leaves_none_of_its_points_selected() {
     assert!(a.d().selection().events.is_empty());
     assert!(a.run("edit.cut").is_err());
 }
+
+// Paste in a lane the composer clicked: the points take its value.
+
+/// [`laned`] with a second lane (slot 1) on another target that `fits`.
+fn two_lanes(fits: fn(&AutomationTargetRow) -> bool) -> (App, AutomationTargetRow) {
+    let (mut a, first) = laned();
+    let (seq, lane) = (a.seq, a.lane);
+    let d = a.d();
+    let second = d
+        .lane_picker(seq, lane)
+        .into_iter()
+        .flat_map(|g| g.entries)
+        .map(|e| e.target)
+        .find(|t| *t != first && fits(t))
+        .expect("another target");
+    d.show_arrange_lane(seq, lane, second).unwrap();
+    d.set_edit_pane(EditPane::Arrange);
+    (a, second)
+}
+
+const SPACE: LaneHit = LaneHit::Empty {
+    tick: 9 * BAR,
+    value: 0.,
+};
+
+impl App {
+    /// Lane `slot`'s points: value and shape, by tick.
+    fn lane_values(&mut self, slot: usize) -> Vec<(f64, SegmentShapeRow)> {
+        let (seq, lane) = (self.seq, self.lane);
+        let points = self.d().lane_points(seq, lane, slot);
+        points.iter().map(|p| (p.value, p.shape)).collect()
+    }
+
+    fn click_slot(&mut self, slot: usize, hit: LaneHit) {
+        let (seq, lane) = (self.seq, self.lane);
+        self.d()
+            .lane_click(seq, lane, slot, hit, Tool::Arrow, Modifiers::NONE);
+    }
+
+    /// Copies the first lane's points at bars 1 and 2.
+    fn copy_two(&mut self) {
+        self.lane_click(LaneHit::Point(0), false);
+        self.lane_click(LaneHit::Point(1), true);
+        self.run("edit.copy").unwrap();
+    }
+}
+
+fn curves(t: &AutomationTargetRow) -> bool {
+    matches!(
+        t,
+        AutomationTargetRow::StripFader { .. } | AutomationTargetRow::StripPan { .. }
+    )
+}
+
+#[test]
+fn points_paste_into_the_lane_that_was_clicked() {
+    let (mut a, _) = two_lanes(curves);
+    a.copy_two();
+    a.click_slot(1, SPACE);
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.lane_values(1), [(0.2, CURVE), (0.8, CURVE)]);
+    assert_eq!(a.points().len(), 3, "the first lane keeps its own");
+    assert_eq!(
+        a.d().lane_selection().len(),
+        2,
+        "the pasted ones are picked"
+    );
+    // Again without a click: the same lane.
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.lane_values(1).len(), 4);
+    a.d().undo();
+    a.d().undo();
+    assert!(a.lane_values(1).is_empty(), "an undo step each");
+}
+
+#[test]
+fn points_pasted_with_no_lane_clicked_keep_their_value() {
+    let (mut a, _) = two_lanes(curves);
+    let (seq, lane) = (a.seq, a.lane);
+    // The track was selected after the lane was clicked.
+    a.copy_two();
+    a.click_slot(1, SPACE);
+    a.d().select_track(lane, false);
+    a.run("edit.paste").unwrap();
+    assert!(a.lane_values(1).is_empty());
+    assert_eq!(a.points().len(), 5);
+    a.d().undo();
+    // The clicked lane was closed.
+    a.click_slot(1, SPACE);
+    a.d().close_arrange_lane(seq, lane, 1);
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.points().len(), 5);
+}
+
+#[test]
+fn a_lane_changed_to_another_value_takes_the_paste() {
+    let (mut a, second) = two_lanes(curves);
+    let (seq, lane) = (a.seq, a.lane);
+    a.d().close_arrange_lane(seq, lane, 1);
+    a.copy_two();
+    a.d().set_arrange_lane_target(seq, lane, 0, second);
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.lane_values(0), [(0.2, CURVE), (0.8, CURVE)]);
+}
+
+#[test]
+fn a_switchs_lane_takes_points_that_are_on_or_off() {
+    let (mut a, _) = two_lanes(|t| matches!(t, AutomationTargetRow::StripMute { .. }));
+    a.copy_two();
+    a.click_slot(1, SPACE);
+    a.run("edit.paste").unwrap();
+    // The lane draws steps, as a switch plays; the stored points are plain.
+    let hold = SegmentShapeRow::Hold;
+    assert_eq!(a.lane_values(1), [(0., hold), (1., hold)]);
+    assert!(a.selected().iter().all(|e| {
+        e.automation
+            .is_some_and(|p| p.shape == SegmentShapeRow::Straight)
+    }));
+}
+
+#[test]
+fn notes_paste_as_notes_with_a_lane_clicked() {
+    let (mut a, _) = two_lanes(curves);
+    let count = a.notes().len();
+    a.pick(1);
+    a.run("edit.copy").unwrap();
+    a.click_slot(1, SPACE);
+    a.run("edit.paste").unwrap();
+    assert_eq!(a.notes().len(), count + 1);
+    assert!(a.lane_values(1).is_empty());
+}
+
+/// A lane's value is its own song's, so points come in from another song.
+#[test]
+fn points_paste_into_a_clicked_lane_of_another_song() {
+    let (mut a, _) = two_lanes(curves);
+    a.copy_two();
+    let other = a.store.new_demo().unwrap();
+    let d = a.store.document_mut(other).unwrap();
+    let (seq, lane) = noted(d);
+    d.set_edit_pane(EditPane::Arrange);
+    d.select_track(lane, false);
+    d.paste_clip();
+    assert_eq!(d.status(), Some(clipboard::OTHER_SONG), "no lane clicked");
+    for open in d.arrange_lanes(seq, lane) {
+        d.hide_arrange_lane(seq, lane, open);
+    }
+    let target = d
+        .lane_picker(seq, lane)
+        .into_iter()
+        .flat_map(|g| g.entries)
+        .find(|e| !e.automated && curves(&e.target))
+        .expect("a target with no automation")
+        .target;
+    d.show_arrange_lane(seq, lane, target).unwrap();
+    d.lane_click(seq, lane, 0, SPACE, Tool::Arrow, Modifiers::NONE);
+    assert!(d.paste_clip());
+    assert_eq!(d.lane_points(seq, lane, 0).len(), 2);
+}
