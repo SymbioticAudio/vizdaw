@@ -1073,6 +1073,14 @@ pub fn point_list(text: &str, start: u64, end: u64) -> Result<Vec<(u64, f64)>, S
     Ok(points)
 }
 
+/// Whether `text` is a VCA's fader as the gesture spells it: `vca:<id>`.
+fn vca_target(text: &str) -> bool {
+    text.len() <= MAX_TARGET_TEXT
+        && text
+            .strip_prefix("vca:")
+            .is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok())
+}
+
 /// Why [`automation_target`] refuses `vca:<id>`, after "`target` ".
 pub const VCA_AUTOMATION_REFUSED: &str = "names a VCA's fader, and VCA automation cannot be read or written this way in this version: move the VCA with mixer.set_vca instead";
 
@@ -3972,7 +3980,10 @@ const UI_AUTOMATION_LANE_PARAMS: &[ParamSpec] = &[
         required: true,
         help: "The track, in the sequence the arrange view shows (see state.get document).",
     },
-    AUTOMATION_TARGET,
+    ParamSpec {
+        help: "`fader:<strip>`, `pan:<strip>`, `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1), `param:<slot>:<param>` or `vca:<vca>`. The master has no pan.",
+        ..AUTOMATION_TARGET
+    },
     ParamSpec {
         name: "on",
         kind: ParamKind::Flag,
@@ -6874,8 +6885,11 @@ fn chore_rules(
     {
         return Err(p.error(SHAPE_REFUSED));
     }
+    // Showing a VCA's lane reads and writes nothing, so `vca:<id>` is fine
+    // here, unlike in `automation.write`.
     if id == "ui.automation_lane"
         && let Some(t) = text_arg(out, "target")
+        && !vca_target(t)
     {
         automation_target(t).map_err(|m| p.error(format!("`target` {m}")))?;
     }

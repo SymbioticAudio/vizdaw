@@ -11,12 +11,13 @@ mod tempo;
 use std::collections::{BTreeMap, BTreeSet};
 
 use core_model::automation::{fader_norm, pan_norm};
+use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::blocks::BlockKind;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
 };
-use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow};
+use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, VcaRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
 
@@ -88,6 +89,15 @@ pub fn display_rows(
         }
     }
     rows
+}
+
+/// Whose automation mode an arrange lane follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeOwner {
+    /// The strip with this ID.
+    Strip(u64),
+    /// The VCA with this ID.
+    Vca(u64),
 }
 
 /// A group of a lane's value picker.
@@ -182,9 +192,10 @@ pub struct ArrangeLanes {
     tempo: Option<TempoDrag>,
 }
 
-/// The mixer's strips and destinations, as the lanes read them.
+/// The mixer's strips, VCAs and destinations, as the lanes read them.
 struct LaneMixer {
     strips: Vec<StripRow>,
+    vcas: Vec<VcaRow>,
     dests: Vec<DestRow>,
 }
 
@@ -201,19 +212,9 @@ impl LaneMixer {
     }
 }
 
-/// Whether `t` may have an arrange lane: VCA faders and the master's
-/// controls never do (R2).
+/// Whether `t` may have an arrange lane: the master has no pan.
 fn allowed(t: &AutomationTargetRow, master: Option<u64>) -> bool {
-    use AutomationTargetRow as T;
-    match *t {
-        T::VcaFader { .. } => false,
-        T::StripFader { strip }
-        | T::StripPan { strip }
-        | T::StripMute { strip }
-        | T::StripSolo { strip }
-        | T::SendLevel { strip, .. } => Some(strip) != master,
-        T::PluginParam { .. } | T::VelocityScale { .. } => true,
-    }
+    !matches!(*t, AutomationTargetRow::StripPan { strip } if Some(strip) == master)
 }
 
 /// Whether `events` hold automation for `t`.
@@ -319,8 +320,8 @@ impl DocumentModel {
     }
 
     /// The targets of track `lane`'s open lanes, in order: the saved ones
-    /// without those whose strip, plug-in slot or destination is gone, and
-    /// never a VCA fader (a track that was deleted is never shown).
+    /// without those whose strip, plug-in slot, destination or VCA is gone
+    /// (a track that was deleted is never shown).
     pub fn arrange_lanes(&self, seq: u64, lane: u64) -> Vec<AutomationTargetRow> {
         let Some(saved) = self
             .layout()
@@ -334,7 +335,7 @@ impl DocumentModel {
         saved
             .iter()
             .copied()
-            .filter(|t| allowed(t, None) && targets.names.knows(t))
+            .filter(|t| targets.names.knows(t))
             .collect()
     }
 
@@ -403,7 +404,8 @@ impl DocumentModel {
     /// Opens or closes track `lane`'s lanes. Closing clears the list (the
     /// events stay). Opening shows one lane: the first target the track
     /// already automates, else the fader of the strip it plays through,
-    /// else Velocity Scale for a track with no strip.
+    /// else Velocity Scale for a track with no strip, else the master's
+    /// fader for one that plays nothing.
     pub fn toggle_arrange_lanes(&mut self, seq: u64, lane: u64) {
         let open = self.arrange_lanes(seq, lane);
         if !open.is_empty() {
@@ -450,7 +452,7 @@ impl DocumentModel {
     /// Shows a lane for exactly `target` on track `lane` (`ui.automation_lane`):
     /// added after the open ones, or the only one. Nothing changes when
     /// it shows already. Refused, with the reason, for a track not in `seq`,
-    /// a VCA fader or master control, and a target the mixer does not have.
+    /// the master's pan, and a target the mixer does not have.
     pub fn show_arrange_lane(
         &mut self,
         seq: u64,
@@ -463,7 +465,7 @@ impl DocumentModel {
         if !allowed(&target, self.lane_mixer().master())
             || !self.automation_targets().names.knows(&target)
         {
-            return Err("That target has no lane: VCA faders, the master and anything the song does not have are left out.".into());
+            return Err("That target has no lane: the master has no pan, and the song must have what a lane shows.".into());
         }
         let mut list = self.arrange_lanes(seq, lane);
         if !list.contains(&target) {
@@ -486,8 +488,8 @@ impl DocumentModel {
     }
 
     /// Lane `slot` of track `lane` shows `target` instead. Nothing changes
-    /// for a VCA fader, a master control, or a target another lane of the
-    /// track already shows.
+    /// for the master's pan, or a target another lane of the track already
+    /// shows.
     pub fn set_arrange_lane_target(
         &mut self,
         seq: u64,
@@ -521,8 +523,8 @@ impl DocumentModel {
     /// through (fader, pan, mute, solo, each send), then one group per
     /// plug-in of that strip with its automatable, visible parameters.
     /// Automated targets come first in each group. A track with no strip
-    /// lists only Velocity Scale. VCA faders and the master are never
-    /// listed.
+    /// lists Velocity Scale instead. The master's controls and plug-ins and
+    /// the VCAs' faders follow on every track.
     pub fn lane_picker(&self, seq: u64, lane: u64) -> Vec<PickerGroup> {
         let rows = self.lane_rows(seq);
         let Some(row) = rows.iter().find(|l| l.id == lane) else {
@@ -548,62 +550,80 @@ impl DocumentModel {
             PickerGroup { title, entries }
         };
         let mix = self.lane_mixer();
-        let strip = StripFocus::strip_of(row, &mix.dests, &mix.strips).and_then(|id| mix.strip(id));
-        let Some(st) = strip else {
-            return row
+        let targets = self.automation_targets();
+        use AutomationTargetRow as T;
+        // Strip `st`'s controls, then its plug-ins (named with `of`).
+        let strip_groups = |st: &StripRow, of: &str| {
+            let mut out = vec![];
+            let s = st.id;
+            let mut controls = vec![entry(T::StripFader { strip: s }, "Fader".into())];
+            if !matches!(st.kind, StripKindRow::Master) {
+                controls.push(entry(T::StripPan { strip: s }, "Pan".into()));
+            }
+            controls.push(entry(T::StripMute { strip: s }, "Mute".into()));
+            controls.push(entry(T::StripSolo { strip: s }, "Solo".into()));
+            for (i, send) in st.sends.iter().enumerate() {
+                let bus = mix
+                    .strip(send.target)
+                    .map_or_else(|| format!("Bus {}", send.target), |b| b.name.clone());
+                let t = T::SendLevel {
+                    strip: s,
+                    send: crate::mixer::send_index(i),
+                };
+                controls.push(entry(t, format!("Send {} to {bus}", i + 1)));
+            }
+            out.push(group(st.name.clone(), controls));
+            for slot in MixerModel::slots(st) {
+                let params = targets
+                    .names
+                    .params
+                    .get(&slot.id)
+                    .map_or(&[][..], |p| &p[..]);
+                if params.is_empty() {
+                    continue;
+                }
+                let entries = params
+                    .iter()
+                    .map(|p| {
+                        let t = T::PluginParam {
+                            slot: slot.id,
+                            param: p.id,
+                        };
+                        entry(t, p.name.clone())
+                    })
+                    .collect();
+                out.push(group(format!("{}{of}", slot.plugin.name), entries));
+            }
+            out
+        };
+        let master = mix.master().and_then(|id| mix.strip(id));
+        let own = StripFocus::strip_of(row, &mix.dests, &mix.strips);
+        let mut out = match own.and_then(|id| mix.strip(id)) {
+            Some(st) => strip_groups(st, ""),
+            None => row
                 .midi_dest
                 .map(|dest| {
-                    let t = AutomationTargetRow::VelocityScale { dest };
+                    let t = T::VelocityScale { dest };
                     vec![group(
                         "Velocity Scale".into(),
                         vec![entry(t, "Velocity Scale".into())],
                     )]
                 })
-                .unwrap_or_default();
+                .unwrap_or_default(),
         };
-        if matches!(st.kind, StripKindRow::Master) {
-            return vec![];
+        if let Some(st) = master {
+            out.extend(strip_groups(st, &format!(" \u{b7} {}", st.name)));
         }
-        use AutomationTargetRow as T;
-        let s = st.id;
-        let mut controls = vec![
-            entry(T::StripFader { strip: s }, "Fader".into()),
-            entry(T::StripPan { strip: s }, "Pan".into()),
-            entry(T::StripMute { strip: s }, "Mute".into()),
-            entry(T::StripSolo { strip: s }, "Solo".into()),
-        ];
-        for (i, send) in st.sends.iter().enumerate() {
-            let bus = mix
-                .strip(send.target)
-                .map_or_else(|| format!("Bus {}", send.target), |b| b.name.clone());
-            let t = T::SendLevel {
-                strip: s,
-                send: crate::mixer::send_index(i),
-            };
-            controls.push(entry(t, format!("Send {} to {bus}", i + 1)));
-        }
-        let mut out = vec![group(st.name.clone(), controls)];
-        let targets = self.automation_targets();
-        for slot in MixerModel::slots(st) {
-            let params = targets
-                .names
-                .params
-                .get(&slot.id)
-                .map_or(&[][..], |p| &p[..]);
-            if params.is_empty() {
-                continue;
-            }
-            let entries = params
+        if !mix.vcas.is_empty() {
+            let faders = mix
+                .vcas
                 .iter()
-                .map(|p| {
-                    let t = T::PluginParam {
-                        slot: slot.id,
-                        param: p.id,
-                    };
-                    entry(t, p.name.clone())
+                .map(|v| {
+                    let t = T::VcaFader { vca: v.id };
+                    entry(t, targets.names.title(&t))
                 })
                 .collect();
-            out.push(group(slot.plugin.name.clone(), entries));
+            out.push(group("VCAs".into(), faders));
         }
         out
     }
@@ -634,8 +654,34 @@ impl DocumentModel {
                 }
             }
             T::VelocityScale { .. } => 0.5,
-            T::VcaFader { .. } => return None,
+            T::VcaFader { vca } => fader_norm(mix.vcas.iter().find(|v| v.id == vca)?.gain_db),
         })
+    }
+
+    /// The automation mode that decides whether a lane of `target` plays
+    /// and writes, and whose it is.
+    /// `None` for Velocity Scale (it has none) and for what the mixer does
+    /// not have or has not read yet.
+    pub fn lane_mode(&self, target: AutomationTargetRow) -> Option<(ModeOwner, AutomationModeRow)> {
+        use AutomationTargetRow as T;
+        let mix = self.mixer()?.snapshot();
+        let strip = match target {
+            T::StripFader { strip }
+            | T::StripPan { strip }
+            | T::StripMute { strip }
+            | T::StripSolo { strip }
+            | T::SendLevel { strip, .. } => mix.strips.iter().find(|s| s.id == strip)?,
+            T::PluginParam { slot, .. } => mix
+                .strips
+                .iter()
+                .find(|s| MixerModel::slots(s).any(|x| x.id == slot))?,
+            T::VcaFader { vca } => {
+                let v = mix.vcas.iter().find(|v| v.id == vca)?;
+                return Some((ModeOwner::Vca(v.id), v.automation));
+            }
+            T::VelocityScale { .. } => return None,
+        };
+        Some((ModeOwner::Strip(strip.id), strip.automation))
     }
 
     /// The first lane a track opens (see [`Self::toggle_arrange_lanes`]).
@@ -654,27 +700,37 @@ impl DocumentModel {
         }
         let rows = self.lane_rows(seq);
         let row = rows.iter().find(|l| l.id == lane)?;
-        match StripFocus::strip_of(row, &mix.dests, &mix.strips) {
-            Some(strip) if Some(strip) != master => Some(AutomationTargetRow::StripFader { strip }),
-            Some(_) => None,
-            None => row
-                .midi_dest
-                .map(|dest| AutomationTargetRow::VelocityScale { dest }),
-        }
+        let fader = |strip| AutomationTargetRow::StripFader { strip };
+        StripFocus::strip_of(row, &mix.dests, &mix.strips)
+            .map(fader)
+            .or_else(|| {
+                row.midi_dest
+                    .map(|dest| AutomationTargetRow::VelocityScale { dest })
+            })
+            .or_else(|| master.map(fader))
     }
 
-    /// The mixer model's strips and destinations; read from the session
+    /// The mixer model's strips, VCAs and destinations; read from the session
     /// when the mixer was not made yet.
     fn lane_mixer(&self) -> LaneMixer {
         match self.mixer() {
             Some(m) => LaneMixer {
                 strips: m.snapshot().strips.clone(),
+                vcas: m.snapshot().vcas.clone(),
                 dests: m.destinations().to_vec(),
             },
-            None => LaneMixer {
-                strips: self.session.mixer().map(|m| m.strips).unwrap_or_default(),
-                dests: self.session.destinations().unwrap_or_default(),
-            },
+            None => {
+                let (strips, vcas) = self
+                    .session
+                    .mixer()
+                    .map(|m| (m.strips, m.vcas))
+                    .unwrap_or_default();
+                LaneMixer {
+                    strips,
+                    vcas,
+                    dests: self.session.destinations().unwrap_or_default(),
+                }
+            }
         }
     }
 

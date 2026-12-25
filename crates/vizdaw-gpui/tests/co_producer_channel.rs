@@ -2125,7 +2125,7 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
         ],
         buses: vec![],
         groups: vec![],
-        vcas: vec![],
+        vcas: vec![vizdaw_app::testing::vca_row(7, "Drums", &[1], 0.)],
     });
     // The tempo lane: absent `on` toggles.
     assert!(!r.on_doc(cx, |d| d.tempo_lane_shown()));
@@ -2206,9 +2206,23 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
         json!({ "track": 31, "target": "pan:1", "on": false }),
     ));
 
+    // A VCA's fader and the master's have lanes on any track.
+    for target in ["vca:7", "fader:0"] {
+        let lane = json!({ "track": 31, "target": target });
+        ok(r.run(cx, "ui.automation_lane", lane.clone()));
+        assert_eq!(shown(&r, cx).len(), 1, "{target}");
+        ok(r.run(cx, "ui.automation_lane", lane));
+        assert_eq!(shown(&r, cx), vec![], "{target}");
+    }
+
     // Refused, and nothing opens: an unknown track, a target the song does
-    // not have, the master's controls.
-    for (track, target) in [(99, "fader:1"), (31, "fader:9"), (31, "fader:0")] {
+    // not have, the master's pan (it has none).
+    for (track, target) in [
+        (99, "fader:1"),
+        (31, "fader:9"),
+        (31, "vca:9"),
+        (31, "pan:0"),
+    ] {
         let e = err(r.run(
             cx,
             "ui.automation_lane",
