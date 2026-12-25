@@ -45,7 +45,9 @@ Click the track header's **Automation** button to open or close its lanes. The f
 - **✕** to close the lane (the automation is kept);
 - **+**, on the last lane, to add another.
 
-[[cmd:ui.automation_lane]] shows or hides a lane by command.
+Drag the lower edge of a lane's header to make the lane taller, for finer moves; double-click the edge for the usual height. Each lane's height is kept with the song.
+
+[[cmd:ui.automation_lane]] shows or hides a lane by command, and can set its height.
 
 ## Edit points
 

@@ -50,9 +50,10 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
     DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
-    LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
-    TEMPO_LANE_HEIGHT, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
-    bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
+    LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RowHeights,
+    RulerSelection, TEMPO_LANE_HEIGHT, TempoDragKind, TimeAxis, ToolMachine, WheelScroll,
+    ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in, is_light, label_every, region_a11y_label,
+    region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
@@ -332,6 +333,8 @@ pub struct Arrangement {
     /// The band above the rows (the tempo lane when it shows), as the
     /// document said at the last build.
     top_band: Cell<f32>,
+    /// The rows with a height of their own, as `top_band`.
+    tall: RefCell<RowHeights>,
     drag: Option<RulerDrag>,
     /// The canvas's bounds at the last draw (zero before the first).
     layout: Rc<Cell<Bounds<Pixels>>>,
@@ -498,6 +501,7 @@ impl Arrangement {
             axis: TimeAxis::default(),
             vertical_offset: 0.,
             top_band: Cell::new(0.),
+            tall: RefCell::default(),
             drag: None,
             layout: Rc::default(),
             playhead: Rc::default(),
@@ -696,10 +700,7 @@ impl Arrangement {
         // that just grew would leave its new rows out.
         // The top band covers the body's top.
         let body = (self.body_height().max(fallback) - self.top_band.get()).max(0.);
-        let lane = Geometry::default().lane_height;
-        let first = (self.vertical_offset / lane).floor().max(0.) as usize;
-        let last = ((self.vertical_offset + body) / lane).ceil().max(0.) as usize;
-        first.min(count)..last.min(count)
+        self.geometry().rows_in_view(body, count)
     }
 
     pub fn axis(&self) -> &TimeAxis {
@@ -747,15 +748,18 @@ impl Arrangement {
         Geometry {
             vertical_offset: self.vertical_offset,
             top_band: self.top_band.get(),
+            tall: self.tall.borrow().clone(),
             ..Geometry::default()
         }
     }
 
-    /// The band above the rows, from the document (see
-    /// `DocumentModel::arrange_top_band`); set before the rows are built
-    /// and whenever the tempo lane is shown or hidden.
-    pub(crate) fn set_top_band(&self, band: f32) {
-        self.top_band.set(band);
+    /// The band above the rows and the rows' own heights, from the
+    /// document (see `DocumentModel::arrange_top_band` and
+    /// `arrange_row_heights`); set before the rows are built and whenever
+    /// either changes.
+    pub(crate) fn set_rows(&self, d: &DocumentModel) {
+        self.top_band.set(d.arrange_top_band());
+        self.tall.replace(d.arrange_row_heights());
     }
 
     /// The band above the rows as last set.
@@ -778,13 +782,14 @@ impl Arrangement {
 
     /// Scrolls just enough to show the whole of track row `row`.
     pub(crate) fn reveal_row(&mut self, row: usize) {
-        let lane = self.geometry().lane_height;
+        let g = self.geometry();
         let body = self.body_height() - self.top_band.get();
         if body <= 0. {
             return;
         }
-        let top = row as f32 * lane;
-        self.vertical_offset = self.vertical_offset.max(top + lane - body).min(top).max(0.);
+        let top = g.row_top(row) - g.top_band + g.vertical_offset;
+        let bottom = top + g.row_height(row);
+        self.vertical_offset = self.vertical_offset.max(bottom - body).min(top).max(0.);
     }
 
     /// Keeps the vertical offset inside `rows` tracks and the add row.
@@ -2217,7 +2222,7 @@ impl ArrangementState {
 }
 
 /// The view's part of a frame: where it looks.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Scene {
     axis: TimeAxis,
     geometry: Geometry,
@@ -2501,11 +2506,11 @@ impl Scene {
         let mut blocks = vec![];
         for row in &state.rows {
             let i = row.index;
-            let top = RULER_HEIGHT + g.row_top(i);
-            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
+            let (top, height) = (RULER_HEIGHT + g.row_top(i), g.row_height(i));
+            if top + height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
-            separators.push(top + g.lane_height - 1.);
+            separators.push(top + height - 1.);
             // Co-Producer's row: wash and edge, recorded before its blocks.
             if row.co_producer {
                 let m = mark_rects(
@@ -2513,7 +2518,7 @@ impl Scene {
                         x: 0.,
                         y: top,
                         width: w,
-                        height: g.lane_height,
+                        height,
                     },
                     MarkRow::Track,
                 );
@@ -2569,16 +2574,16 @@ impl Scene {
         // The automation lanes, after the tracks' blocks and regions.
         let mut lanes = vec![];
         for l in &state.lanes {
-            let top = RULER_HEIGHT + g.row_top(l.index);
-            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
+            let (top, height) = (RULER_HEIGHT + g.row_top(l.index), g.row_height(l.index));
+            if top + height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
-            separators.push(top + g.lane_height - 1.);
+            separators.push(top + height - 1.);
             let row = Rect {
                 x: 0.,
                 y: top,
                 width: w,
-                height: g.lane_height,
+                height,
             };
             if l.co_producer {
                 let m = mark_rects(row, MarkRow::AutomationLane);
@@ -2609,7 +2614,7 @@ impl Scene {
                 x,
                 y: RULER_HEIGHT + g.row_top(t.index) + inset,
                 width,
-                height: (g.lane_height - 2. * inset).max(1.),
+                height: (g.row_height(t.index) - 2. * inset).max(1.),
             };
             if rect.intersection(&body).is_none() {
                 continue;
@@ -2636,7 +2641,7 @@ impl Scene {
             x: axis.x(tick),
             y: RULER_HEIGHT + self.geometry.row_top(row) + Geometry::BLOCK_INSET,
             width: 1.,
-            height: (self.geometry.lane_height - 2. * Geometry::BLOCK_INSET).max(1.),
+            height: (self.geometry.row_height(row) - 2. * Geometry::BLOCK_INSET).max(1.),
         });
         Prepared {
             time,
@@ -2708,7 +2713,7 @@ impl Scene {
         let view = LaneView {
             axis: *axis,
             top: top + LANE_INSET,
-            height: (g.lane_height - 2. * LANE_INSET).max(1.),
+            height: (g.row_height(l.index) - 2. * LANE_INSET).max(1.),
             min: 0.,
             max: 1.,
         };
@@ -2772,7 +2777,7 @@ impl Scene {
         let mut count = 0;
         for row in &state.rows {
             let top = RULER_HEIGHT + g.row_top(row.index);
-            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
+            if top + g.row_height(row.index) < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
             count += row
@@ -2810,8 +2815,8 @@ impl Scene {
         let mut wants = vec![];
         for row in &state.rows {
             let i = row.index;
-            let top = RULER_HEIGHT + g.row_top(i);
-            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
+            let (top, height) = (RULER_HEIGHT + g.row_top(i), g.row_height(i));
+            if top + height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
             for b in row.blocks.iter().filter(|b| holds_audio(b)) {
@@ -3522,7 +3527,7 @@ impl DocumentWindow {
     fn hit(&self, at: model::Point, cx: &App) -> Option<ArrangementHit> {
         let s = self.app().read(cx);
         let d = s.store.document(self.doc())?;
-        self.arrangement.set_top_band(d.arrange_top_band());
+        self.arrangement.set_rows(d);
         let frame = self.arrangement.frame();
         Some(d.arrange_hit(&frame, at))
     }
@@ -3761,7 +3766,7 @@ impl DocumentWindow {
         } else {
             let s = self.app().read(cx);
             s.store.document(self.doc()).map(|d| {
-                self.arrangement.set_top_band(d.arrange_top_band());
+                self.arrangement.set_rows(d);
                 let frame = self.arrangement.frame();
                 let cursor = d.arrange_cursor(&frame, at, d.tool(), &d.layout().snap);
                 let line = match cursor {
@@ -4003,19 +4008,20 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// Reads the band above the rows and the rows' heights from the
+    /// document.
+    pub(crate) fn read_arrange_rows(&self, cx: &App) {
+        self.read_model(cx, |d| self.arrangement.set_rows(d));
+    }
+
     /// The ruler menu's Show (Hide) Tempo Lane: the rows move down (up)
     /// by the lane's height, and the scroll stays in the content.
     fn ruler_menu_tempo_lane(&mut self, cx: &mut Context<Self>) {
         let Some(menu) = self.arrangement.ruler_menu.take() else {
             return;
         };
-        let band = self.with_model(cx, |d| {
-            d.set_tempo_lane_shown(!menu.tempo_shown);
-            d.arrange_top_band()
-        });
-        if let Some(band) = band {
-            self.arrangement.set_top_band(band);
-        }
+        self.with_model(cx, |d| d.set_tempo_lane_shown(!menu.tempo_shown));
+        self.read_arrange_rows(cx);
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
         cx.notify();
@@ -4303,7 +4309,7 @@ impl DocumentWindow {
             let Some(d) = s.store.document(doc) else {
                 return;
             };
-            a.set_top_band(d.arrange_top_band());
+            a.set_rows(d);
             let visible = a.visible_rows(d.arrange_rows().len(), f32::from(bounds.size.height));
             let state = ArrangementState::of(
                 d,

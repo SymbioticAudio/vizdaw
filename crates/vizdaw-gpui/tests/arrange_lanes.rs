@@ -416,6 +416,63 @@ fn track_headers_stay_aligned_with_lane_rows(cx: &mut TestAppContext) {
     assert_eq!(bass.origin.y, canvas.origin.y + px(RULER + 4. * ROW));
 }
 
+/// The lower edge of a lane's header sets how tall the lane is; the canvas
+/// row and every row under it stay level with the headers.
+#[gpui::test]
+fn dragging_a_lane_headers_edge_sets_its_height(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_ramp());
+    s.click("button", AUTOMATION);
+    s.click("button", "Add Lane to Chords");
+    let grip = format!("{FADER_HEADER} Height");
+    let from = s.element("slider", &grip).bounds.center();
+    s.drag(from, point(from.x, from.y + px(52.)), Modifiers::none());
+    assert_eq!(s.model(|d| d.arrange_lane_height(3, 31, 0)), 100.);
+    let top = s.canvas().bounds.origin.y + px(RULER);
+    for (header, row, y, h) in [
+        (FADER_HEADER, FADER_ROW, 96., 100.),
+        (PAN_HEADER, PAN_ROW, 196., 48.),
+    ] {
+        let header = s.element("group", header).bounds;
+        let row = s.element("group", row).bounds;
+        assert_eq!((header.origin.y, row.origin.y), (top + px(y), top + px(y)));
+        // A header is recorded inside its 1-point separator.
+        assert_eq!(
+            (header.size.height + px(1.), row.size.height),
+            (px(h), px(h))
+        );
+    }
+    assert_eq!(s.element("button", BASS).bounds.origin.y, top + px(244.));
+
+    // Let go: the pointer no longer moves it.
+    s.cx.simulate_mouse_move(point(from.x, from.y), None, Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(s.model(|d| d.arrange_lane_height(3, 31, 0)), 100.);
+
+    // The point at bar 2, at 0.8, is found where the taller lane draws it.
+    let at = s.at(160., RULER + 96. + 4. + 0.2 * (100. - 8.));
+    s.click_at(at, Modifiers::none());
+    assert_eq!(
+        s.model(|d| d.lane_selection().iter().copied().collect::<Vec<_>>()),
+        [51]
+    );
+
+    // A double click on the edge: the usual height.
+    let at = s.element("slider", &grip).bounds.center();
+    for click_count in [1, 2] {
+        s.cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    }
+    s.cx.run_until_parked();
+    assert_eq!(s.model(|d| d.arrange_lane_height(3, 31, 0)), 48.);
+    assert!(s.fake.edits().is_empty(), "no edit, no undo step");
+}
+
 #[gpui::test]
 fn lanes_paint_in_every_theme(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_ramp());

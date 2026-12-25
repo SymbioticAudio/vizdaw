@@ -5,6 +5,7 @@
 //! trapping.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use crate::editor::Snap;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
@@ -336,13 +337,32 @@ impl Rect {
 /// The tempo lane's height: a band under the ruler, above the rows.
 pub const TEMPO_LANE_HEIGHT: f32 = 64.;
 
+/// The display rows with a height of their own, and those heights, in row
+/// order; every other row is `Geometry::lane_height` high. Cheap to clone.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RowHeights(Option<Arc<[(usize, f32)]>>);
+
+impl RowHeights {
+    /// `rows` in ascending order.
+    pub fn new(rows: impl IntoIterator<Item = (usize, f32)>) -> Self {
+        let rows: Arc<[(usize, f32)]> = rows.into_iter().collect();
+        RowHeights((!rows.is_empty()).then_some(rows))
+    }
+
+    fn rows(&self) -> &[(usize, f32)] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
 /// Rows and block rectangles (Swift `ArrangementGeometry`), in body
 /// coordinates: y = 0 is the ruler's bottom. The rows start under the
 /// `top_band` (the tempo lane when it shows, else 0), which does not
 /// scroll.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Geometry {
+    /// A row's height, unless `tall` has its own.
     pub lane_height: f32,
+    pub tall: RowHeights,
     pub vertical_offset: f32,
     /// The band above the rows: `TEMPO_LANE_HEIGHT` with the tempo lane
     /// shown, else 0.
@@ -353,6 +373,7 @@ impl Default for Geometry {
     fn default() -> Self {
         Geometry {
             lane_height: 48.,
+            tall: RowHeights::default(),
             vertical_offset: 0.,
             top_band: 0.,
         }
@@ -363,8 +384,28 @@ impl Geometry {
     pub const BLOCK_INSET: f32 = 2.;
     pub const MIN_BLOCK_WIDTH: f32 = 4.;
 
+    pub fn row_height(&self, i: usize) -> f32 {
+        let tall = self.tall.rows();
+        match tall.binary_search_by_key(&i, |(row, _)| *row) {
+            Ok(at) => tall[at].1,
+            Err(_) => self.lane_height,
+        }
+    }
+
+    /// The height of the first `n` rows.
+    fn height_of(&self, n: usize) -> f32 {
+        let more: f32 = self
+            .tall
+            .rows()
+            .iter()
+            .take_while(|(row, _)| *row < n)
+            .map(|(_, h)| h - self.lane_height)
+            .sum();
+        n as f32 * self.lane_height + more
+    }
+
     pub fn row_top(&self, i: usize) -> f32 {
-        self.top_band + i as f32 * self.lane_height - self.vertical_offset
+        self.top_band + self.height_of(i) - self.vertical_offset
     }
 
     /// The row at body `y`; none in the top band or outside the rows.
@@ -372,8 +413,43 @@ impl Geometry {
         if self.lane_height <= 0. || y < self.top_band {
             return None;
         }
-        let i = ((y - self.top_band + self.vertical_offset) / self.lane_height).floor();
-        (i >= 0. && (i as usize) < count).then_some(i as usize)
+        self.row_at_content(y - self.top_band + self.vertical_offset)
+            .filter(|i| *i < count)
+    }
+
+    /// The row at `y` from the first row's top, however many there are.
+    fn row_at_content(&self, y: f32) -> Option<usize> {
+        if y.is_nan() || y < 0. {
+            return None;
+        }
+        // `top` is the top of row `from`; the rows from there to the next
+        // tall one are all alike.
+        let (mut from, mut top) = (0, 0.);
+        for &(row, height) in self.tall.rows() {
+            let tall_top = top + (row - from) as f32 * self.lane_height;
+            if y < tall_top {
+                break;
+            }
+            if y < tall_top + height {
+                return Some(row);
+            }
+            (from, top) = (row + 1, tall_top + height);
+        }
+        Some(from + ((y - top) / self.lane_height).floor() as usize)
+    }
+
+    /// The rows of `count` in view, partly or wholly, in `visible` points
+    /// under the top band.
+    pub fn rows_in_view(&self, visible: f32, count: usize) -> std::ops::Range<usize> {
+        let first = self
+            .row_at_content(self.vertical_offset.max(0.))
+            .unwrap_or(0);
+        let end = self.vertical_offset + visible;
+        let mut last = first;
+        while last < count && self.height_of(last) < end {
+            last += 1;
+        }
+        first.min(count)..last.min(count)
     }
 
     pub fn block_rect(&self, b: &BlockRow, row: usize, axis: &TimeAxis) -> Rect {
@@ -383,7 +459,7 @@ impl Geometry {
             x: x0,
             y: self.row_top(row) + Self::BLOCK_INSET,
             width: (x1 - x0).max(Self::MIN_BLOCK_WIDTH),
-            height: self.lane_height - 2. * Self::BLOCK_INSET,
+            height: self.row_height(row) - 2. * Self::BLOCK_INSET,
         }
     }
 
@@ -397,14 +473,14 @@ impl Geometry {
             x: x0,
             y: self.row_top(row) + inset,
             width: (axis.x(end) - x0).max(Self::MIN_BLOCK_WIDTH),
-            height: (self.lane_height - 2. * inset).max(1.),
+            height: (self.row_height(row) - 2. * inset).max(1.),
         }
     }
 
     /// The top band, the tracks and one spare row (the headers' "Add
     /// Track" row).
     pub fn content_height(&self, rows: usize) -> f32 {
-        self.top_band + (rows + 1) as f32 * self.lane_height
+        self.top_band + self.height_of(rows) + self.lane_height
     }
 
     /// `y` as a vertical offset that keeps the content in view, for a

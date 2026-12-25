@@ -43,15 +43,17 @@ use std::rc::Rc;
 
 use core_control::registry::ArgValue;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, anchored, deferred, div, point, px, rgb,
+    AnyElement, ClickEvent, Context, DispatchPhase, Entity, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, canvas,
+    deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::DisplayRow;
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
+use vizdaw_app::editor::AUTOMATION_LANE_HEIGHT;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::StripPalette;
 use vizdaw_app::mixer::{AutomationModes, MixerMath};
@@ -174,6 +176,19 @@ pub struct TrackHeaders {
     pub(crate) routing_picker: Option<(u64, Vec<RoutingRow>)>,
     /// The open menu of an automation lane's header.
     pub(crate) lane_menu: Option<LaneMenu>,
+    /// The lane whose lower edge is being dragged.
+    pub(crate) lane_resize: Option<LaneResize>,
+}
+
+/// A drag on the lower edge of an automation lane's header: the lane by
+/// the value it shows, its height at the press, and the pointer's y then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LaneResize {
+    pub seq: u64,
+    pub lane: u64,
+    pub target: AutomationTargetRow,
+    pub height: f32,
+    pub from: f32,
 }
 
 /// An open lane header menu: lane `slot` of track `lane`, which of its
@@ -613,6 +628,8 @@ pub struct LaneHeader {
     /// The track's strip and its automation mode; `None` on a Velocity
     /// Scale lane, a track with no strip, or before the mixer is read.
     pub mode: Option<(u64, AutomationModeRow)>,
+    /// How tall the lane is.
+    pub height: f32,
     /// The track's last open lane (it has the + button).
     pub last: bool,
 }
@@ -625,6 +642,7 @@ impl LaneHeader {
         if rows.iter().all(DisplayRow::is_track) {
             return vec![];
         }
+        let seq = d.selected_seq().unwrap_or(0);
         let targets = d.automation_targets();
         let mixer = d.mixer();
         let lanes = d.lanes();
@@ -653,6 +671,7 @@ impl LaneHeader {
                     target,
                     title: targets.names.title(&target),
                     mode: mode_of(lane, target),
+                    height: d.arrange_lane_height(seq, lane, slot),
                     last: rows.get(i + 1).is_none_or(DisplayRow::is_track),
                 })
             })
@@ -1629,7 +1648,7 @@ impl TrackHeaders {
             .h_full()
             .children(bar.map(|b| {
                 let (x, y, w, hh) = BAR;
-                at((x, y, w, (ROW_HEIGHT - hh).max(0.))).bg(tokens().resolve(b))
+                at((x, y, w, (h.height - hh).max(0.))).bg(tokens().resolve(b))
             }))
             .child(value)
             .child(close)
@@ -1639,12 +1658,13 @@ impl TrackHeaders {
             .id(("lane-row", (id << 8) | slot as u64))
             .relative()
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(px(h.height))
             .flex_none()
             .border_b_1()
             .border_color(colors::border())
             .child(rs.this("group", &lane_header_label(&lane.name, &h.title), true))
             .child(inner)
+            .child(lane_grip(&lane.name, h, &mut rs, cx))
             .children(
                 lane.co_producer
                     .then(|| crate::co_producer_badge::edge(&mut rs)),
@@ -1753,6 +1773,75 @@ impl TrackHeaders {
         }
         row.into_any_element()
     }
+}
+
+/// The height of the grip on a lane header's lower edge, clear of the
+/// header's controls.
+const LANE_GRIP: f32 = 6.;
+
+/// What the grip of a lane header is called: "Fader · Synth lane of
+/// Chords Height".
+pub fn lane_height_label(track: &str, title: &str) -> String {
+    format!("{} Height", lane_header_label(track, title))
+}
+
+/// The grip on the lower edge of `h`'s header: a drag sets how tall the
+/// lane is, a double click sets the usual height again.
+fn lane_grip(
+    track: &str,
+    h: &LaneHeader,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> impl IntoElement {
+    let (lane, slot) = (h.lane, h.slot);
+    let weak = cx.entity().downgrade();
+    div()
+        .id(("lane-grip", (lane << 8) | slot as u64))
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .h(px(LANE_GRIP))
+        .occlude()
+        .cursor_row_resize()
+        .child(scope.control_with(
+            "slider",
+            &lane_height_label(track, &h.title),
+            true,
+            Some(&format!("{} points", h.height as i64)),
+            false,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.lane_resize_begin(lane, slot, e, cx);
+            }),
+        )
+        // The drag's events are the window's: checked when they come, as
+        // the pane dividers' are.
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let moved = weak.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            moved
+                                .update(cx, |this, cx| this.lane_resize_to(lane, slot, e, cx))
+                                .ok();
+                        }
+                    });
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                            weak.update(cx, |this, _| this.end_lane_resize()).ok();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1884,6 +1973,89 @@ impl DocumentWindow {
                 d.toggle_arrange_lanes(seq, lane);
             }
         });
+        cx.notify();
+    }
+
+    /// A press on the grip of lane `slot` of track `lane`: a double click
+    /// sets the usual height again, a single one begins a drag.
+    fn lane_resize_begin(
+        &mut self,
+        lane: u64,
+        slot: usize,
+        e: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.track_headers_mut().lane_resize = None;
+        if e.click_count >= 2 {
+            self.with_model(cx, |d| {
+                if let Some(seq) = d.selected_seq() {
+                    d.set_arrange_lane_height(seq, lane, slot, AUTOMATION_LANE_HEIGHT);
+                }
+            });
+            self.arrange_rows_changed(cx);
+            return;
+        }
+        let from = f32::from(e.position.y);
+        let drag = self
+            .read_model(cx, |d| {
+                let seq = d.selected_seq()?;
+                Some(LaneResize {
+                    seq,
+                    lane,
+                    target: *d.arrange_lanes(seq, lane).get(slot)?,
+                    height: d.arrange_lane_height(seq, lane, slot),
+                    from,
+                })
+            })
+            .flatten();
+        self.track_headers_mut().lane_resize = drag;
+    }
+
+    /// The pointer moved while the grip of lane `slot` of track `lane` may
+    /// be held.
+    fn lane_resize_to(
+        &mut self,
+        lane: u64,
+        slot: usize,
+        e: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.track_headers().lane_resize.filter(|d| d.lane == lane) else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            // The release went unseen: the lane stays as it is.
+            self.end_lane_resize();
+            return;
+        }
+        let height = drag.height + f32::from(e.position.y) - drag.from;
+        let changed = self.with_model(cx, |d| {
+            // Another lane of the track, or the held one is gone.
+            if d.selected_seq() != Some(drag.seq)
+                || d.arrange_lanes(drag.seq, lane).get(slot) != Some(&drag.target)
+            {
+                return false;
+            }
+            let was = d.arrange_lane_height(drag.seq, lane, slot);
+            d.set_arrange_lane_height(drag.seq, lane, slot, height);
+            d.arrange_lane_height(drag.seq, lane, slot) != was
+        });
+        if changed == Some(true) {
+            self.arrange_rows_changed(cx);
+        }
+    }
+
+    /// The grip was let go, or the window lost the keyboard: the lane
+    /// stays as tall as it is.
+    pub(crate) fn end_lane_resize(&mut self) {
+        self.track_headers_mut().lane_resize = None;
+    }
+
+    /// The rows' heights changed: the scroll stays in the content.
+    fn arrange_rows_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_arrange_rows(cx);
+        let rows = self.shown_rows(cx);
+        self.clamp_arrangement(rows);
         cx.notify();
     }
 

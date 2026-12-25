@@ -401,6 +401,7 @@ impl DocumentWindow {
                     this.step_key_down = None;
                     this.cancel_ruler_drag(cx);
                     this.cancel_pane_drag(cx);
+                    this.end_lane_resize();
                     // A press whose release may never come is dropped; a
                     // released drag whose final edit waits on Busy is left
                     // to the timer's tick (Swift never cancels here).
@@ -2966,9 +2967,9 @@ impl Render for DocumentWindow {
             _ => {}
         }
         let doc = self.doc;
-        // The tempo lane's band, before the scroll is clamped to it.
-        let band = self.read_model(cx, |d| d.arrange_top_band()).unwrap_or(0.);
-        self.arrangement.set_top_band(band);
+        // The tempo lane's band and the rows' heights, before the scroll
+        // is clamped to them.
+        self.read_arrange_rows(cx);
         // First, so the rows built below are the ones in view.
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
@@ -3036,7 +3037,7 @@ impl Render for DocumentWindow {
                 d.and_then(|d| d.status().map(String::from)),
                 s.transport_layout(),
                 d.map(|d| {
-                    self.arrangement.set_top_band(d.arrange_top_band());
+                    self.arrangement.set_rows(d);
                     let visible = self.arrangement.visible_rows(
                         d.arrange_rows().len(),
                         f32::from(window.viewport_size().height),
