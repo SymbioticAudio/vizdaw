@@ -523,7 +523,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             PREVIEW_AUTOMATION,
-            "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.",
+            "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader, send and vca, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.",
             &[
                 (
                     "seq",
@@ -531,7 +531,7 @@ fn own_tools() -> Vec<Value> {
                 ),
                 (
                     "target",
-                    json!({"type": "string", "minLength": 1, "maxLength": 64, "description": "fader:<strip>, pan:<strip>, mute:<strip>, solo:<strip>, send:<strip>:<n> (n from 1) or param:<slot>:<param>, with IDs from show_mixer and plugin_params."}),
+                    json!({"type": "string", "minLength": 1, "maxLength": 64, "description": "fader:<strip>, pan:<strip>, mute:<strip>, solo:<strip>, send:<strip>:<n> (n from 1), param:<slot>:<param> or vca:<vca>, with IDs from show_mixer and plugin_params."}),
                 ),
                 (
                     "start",

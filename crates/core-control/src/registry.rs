@@ -1073,28 +1073,14 @@ pub fn point_list(text: &str, start: u64, end: u64) -> Result<Vec<(u64, f64)>, S
     Ok(points)
 }
 
-/// Whether `text` is a VCA's fader as the gesture spells it: `vca:<id>`.
-fn vca_target(text: &str) -> bool {
-    text.len() <= MAX_TARGET_TEXT
-        && text
-            .strip_prefix("vca:")
-            .is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok())
-}
-
-/// Why [`automation_target`] refuses `vca:<id>`, after "`target` ".
-pub const VCA_AUTOMATION_REFUSED: &str = "names a VCA's fader, and VCA automation cannot be read or written this way in this version: move the VCA with mixer.set_vca instead";
-
 /// `automation.gesture`'s target grammar, the shape only (the app's
 /// `parse_automation_target`): `fader:<strip>`, `pan:<strip>`,
-/// `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1) or
-/// `param:<slot>:<param>`, IDs in ASCII digits, at most 64 characters.
-/// A VCA's fader (`vca:<id>`, the gesture's spelling) is refused with
-/// [`VCA_AUTOMATION_REFUSED`]: in this version neither `automation.write` nor
-/// `co_producer.automation` reaches VCA automation (groups-vcas-transport
-/// Task 7).
+/// `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1),
+/// `param:<slot>:<param>` or `vca:<vca>` (a VCA's fader), IDs in ASCII
+/// digits, at most 64 characters.
 pub fn automation_target(text: &str) -> Result<(), String> {
     let refuse = || {
-        "must be fader:<strip>, pan:<strip>, mute:<strip>, solo:<strip>, send:<strip>:<n> (n from 1) or param:<slot>:<param>".to_string()
+        "must be fader:<strip>, pan:<strip>, mute:<strip>, solo:<strip>, send:<strip>:<n> (n from 1), param:<slot>:<param> or vca:<vca>".to_string()
     };
     let number = |t: &str| -> Option<u64> {
         if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
@@ -1106,11 +1092,10 @@ pub fn automation_target(text: &str) -> Result<(), String> {
         return Err(refuse());
     }
     let parts: Vec<&str> = text.split(':').collect();
-    if matches!(parts.as_slice(), ["vca", id] if number(id).is_some()) {
-        return Err(VCA_AUTOMATION_REFUSED.into());
-    }
     let ok = match parts.as_slice() {
-        [kind, id] => matches!(*kind, "fader" | "pan" | "mute" | "solo") && number(id).is_some(),
+        [kind, id] => {
+            matches!(*kind, "fader" | "pan" | "mute" | "solo" | "vca") && number(id).is_some()
+        }
         ["send", strip, n] => {
             number(strip).is_some()
                 && number(n).is_some_and(|n| (1..=u64::from(u16::MAX) + 1).contains(&n))
@@ -3890,7 +3875,7 @@ const AUTOMATION_TARGET: ParamSpec = ParamSpec {
     name: "target",
     kind: ParamKind::Text,
     required: true,
-    help: "`fader:<strip>`, `pan:<strip>`, `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1) or `param:<slot>:<param>`.",
+    help: "`fader:<strip>`, `pan:<strip>`, `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1), `param:<slot>:<param>` or `vca:<vca>` (a VCA's fader, which plays unless its mode is off: mixer.set_vca).",
 };
 
 const AUTOMATION_START: ParamSpec = ParamSpec {
@@ -3923,7 +3908,7 @@ const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
         name: "points",
         kind: ParamKind::Text,
         required: true,
-        help: "Points as \"<tick>:<value> …\", separated by spaces, ticks rising within start to end, at most 1024 points in 32768 bytes; values in the target's units (dB for fader and send, -144 to 12; percent for pan; 0 or 1 for mute and solo; the parameter's own range). Empty clears the range.",
+        help: "Points as \"<tick>:<value> …\", separated by spaces, ticks rising within start to end, at most 1024 points in 32768 bytes; values in the target's units (dB for fader, send and vca, -144 to 12; percent for pan; 0 or 1 for mute and solo; the parameter's own range). Empty clears the range.",
     },
     ParamSpec {
         name: "shape",
@@ -6885,11 +6870,8 @@ fn chore_rules(
     {
         return Err(p.error(SHAPE_REFUSED));
     }
-    // Showing a VCA's lane reads and writes nothing, so `vca:<id>` is fine
-    // here, unlike in `automation.write`.
     if id == "ui.automation_lane"
         && let Some(t) = text_arg(out, "target")
-        && !vca_target(t)
     {
         automation_target(t).map_err(|m| p.error(format!("`target` {m}")))?;
     }
