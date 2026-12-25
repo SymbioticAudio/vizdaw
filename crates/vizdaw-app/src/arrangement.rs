@@ -334,9 +334,6 @@ impl Rect {
     }
 }
 
-/// The tempo lane's height: a band under the ruler, above the rows.
-pub const TEMPO_LANE_HEIGHT: f32 = 64.;
-
 /// The display rows with a height of their own, and those heights, in row
 /// order; every other row is `Geometry::lane_height` high. Cheap to clone.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -364,8 +361,8 @@ pub struct Geometry {
     pub lane_height: f32,
     pub tall: RowHeights,
     pub vertical_offset: f32,
-    /// The band above the rows: `TEMPO_LANE_HEIGHT` with the tempo lane
-    /// shown, else 0.
+    /// The band above the rows: the tempo lane's height when it shows,
+    /// else 0.
     pub top_band: f32,
 }
 

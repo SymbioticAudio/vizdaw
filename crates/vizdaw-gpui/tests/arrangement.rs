@@ -503,6 +503,18 @@ fn wheel_scroll_moves_headers_and_canvas_together(cx: &mut TestAppContext) {
     assert_eq!(header3.origin.y, header2.origin.y + px(12.));
     assert_eq!(block3.origin.y, block2.origin.y + px(12.));
 
+    // The grip on a header's lower edge lets the wheel through.
+    let grip = s.element("slider", "Chords Height").bounds.center();
+    s.scroll(
+        grip,
+        ScrollDelta::Pixels(point(px(0.), px(-10.))),
+        Modifiers::none(),
+    );
+    assert_eq!(
+        s.element("button", CHORDS).bounds.origin.y,
+        header3.origin.y - px(10.)
+    );
+
     // Never above the first row.
     s.scroll(
         at,

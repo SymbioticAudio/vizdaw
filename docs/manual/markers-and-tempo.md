@@ -43,7 +43,7 @@ For Co-Producer and scripts, tempo points and meter entries are named by their p
 ## The tempo lane
 
 The tempo lane shows the tempo map as a line under the ruler, where you can draw and shape it.
-Right-click the ruler and choose **Show Tempo Lane** or **Hide Tempo Lane**. [[cmd:ui.tempo_lane]] does the same. Edit it with the arrangement's tools:
+Right-click the ruler and choose **Show Tempo Lane** or **Hide Tempo Lane**. [[cmd:ui.tempo_lane]] does the same. Drag the lower edge of its header to make it taller; double-click the edge for the usual height. Edit it with the arrangement's tools:
 - **Arrow:** click or rubber-band to select points; drag to move them.
 - **Pencil:** click to add a point; drag to draw.
 - **Eraser:** click or drag to remove points.

@@ -401,20 +401,54 @@ impl DocumentModel {
         });
     }
 
-    /// The display rows ([`Self::arrange_rows`]) that are not as tall as a
-    /// track's.
+    /// The height of track `lane`'s own row.
+    pub fn track_row_height(&self, seq: u64, lane: u64) -> f32 {
+        self.layout()
+            .track_heights
+            .get(&controllers_key(seq, lane))
+            .copied()
+            .unwrap_or(AUTOMATION_LANE_HEIGHT)
+    }
+
+    /// Track `lane`'s own row is `height` points tall, held to
+    /// `AUTOMATION_LANE_HEIGHTS`. View state: no edit, no undo step.
+    /// Nothing changes for a track that is not there or no number.
+    pub fn set_track_row_height(&mut self, seq: u64, lane: u64, height: f32) {
+        let Some(height) = automation_lane_height(height) else {
+            return;
+        };
+        if self.track_row_height(seq, lane) == height
+            || !self.lane_rows(seq).iter().any(|l| l.id == lane)
+        {
+            return;
+        }
+        let key = controllers_key(seq, lane);
+        self.update_layout(|l| {
+            if height == AUTOMATION_LANE_HEIGHT {
+                l.track_heights.remove(&key);
+            } else {
+                l.track_heights.insert(key, height);
+            }
+        });
+    }
+
+    /// The display rows ([`Self::arrange_rows`]) that are not of the usual
+    /// height.
     pub fn arrange_row_heights(&self) -> RowHeights {
         let Some(seq) = self.selected_seq() else {
             return RowHeights::default();
         };
-        if self.layout().automation_lane_heights.is_empty() {
+        let l = self.layout();
+        if l.automation_lane_heights.is_empty() && l.track_heights.is_empty() {
             return RowHeights::default();
         }
         RowHeights::new(self.arrange_rows().iter().enumerate().filter_map(|(i, r)| {
-            let DisplayRow::Automation { lane, target, .. } = *r else {
-                return None;
+            let h = match *r {
+                DisplayRow::Track { lane } => self.track_row_height(seq, lane),
+                DisplayRow::Automation { lane, target, .. } => {
+                    self.saved_lane_height(seq, lane, target)
+                }
             };
-            let h = self.saved_lane_height(seq, lane, target);
             (h != AUTOMATION_LANE_HEIGHT).then_some((i, h))
         }))
     }
