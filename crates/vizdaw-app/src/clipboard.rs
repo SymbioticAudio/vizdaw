@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use core_control::ControlError;
 use core_control::registry::ArgValue;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, PasteTrackRow};
-use vizdaw_ffi::events::{EventKindRow, EventRow};
+use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow};
 use vizdaw_ffi::selection::SelectionRow;
 
 use crate::commands::{Ran, check_names, failed, ran, unavailable};
@@ -97,6 +97,21 @@ impl Clip {
                 EventKindRow::AudioRegion | EventKindRow::Reference | EventKindRow::Automation
             )
         })
+    }
+
+    /// The one value its automation points are of, when it holds only
+    /// those, from one track.
+    fn one_value(&self) -> Option<AutomationTargetRow> {
+        let [track] = self.tracks.as_slice() else {
+            return None;
+        };
+        let of = |r: &EventRow| r.automation.map(|a| a.target);
+        let first = track.rows.first().and_then(of)?;
+        track
+            .rows
+            .iter()
+            .all(|r| r.kind == EventKindRow::Automation && of(r) == Some(first))
+            .then_some(first)
     }
 
     fn rows(&self) -> impl Iterator<Item = &EventRow> {
@@ -303,15 +318,38 @@ impl DocumentModel {
     /// track the pane with the keys edits (in the arrange window the
     /// selected one); more tracks go below it, as far apart as they were,
     /// or, in an editor, back on their own tracks.
+    /// Points of one value go into the arrange lane last worked in, as
+    /// points of the value it shows, at the same height.
     /// What was pasted is selected.
     pub fn paste_clip(&mut self) -> bool {
         let Some(clip) = self.clipboard.get() else {
             return self.no_clip(EMPTY);
         };
-        if clip.home != self.clip_home && clip.needs_home() {
+        let used = self
+            .used_lane()
+            .filter(|_| self.edit_pane == EditPane::Arrange && clip.one_value().is_some());
+        // Its points become this song's, whichever song they came from.
+        let clip = match used {
+            Some(u) => {
+                let mut c = Clip::clone(&clip);
+                for r in c.tracks.iter_mut().flat_map(|t| &mut t.rows) {
+                    *r = self.point_for(r, u.target);
+                }
+                Arc::new(c)
+            }
+            None => clip,
+        };
+        if used.is_none() && clip.home != self.clip_home && clip.needs_home() {
             return self.no_clip(OTHER_SONG);
         }
-        let Some(first) = self.paste_lane(&clip) else {
+        let first = match used {
+            Some(u) => Some(LaneRef {
+                seq: u.seq,
+                lane: u.lane,
+            }),
+            None => self.paste_lane(&clip),
+        };
+        let Some(first) = first else {
             return self.no_clip(NO_TRACK);
         };
         let rows = self.lane_rows(first.seq);
@@ -354,7 +392,14 @@ impl DocumentModel {
             .sequence_info(first.seq)
             .map(|i| i.meter.clone())
             .unwrap_or_default();
-        self.say(format!("Pasted at {}.", Bbu::of(at, &meter).text()));
+        let at = Bbu::of(at, &meter).text();
+        match used {
+            Some(u) => {
+                let value = self.automation_targets().names.title(&u.target);
+                self.say(format!("Pasted at {at} into {value}."));
+            }
+            None => self.say(format!("Pasted at {at}.")),
+        }
         true
     }
 
