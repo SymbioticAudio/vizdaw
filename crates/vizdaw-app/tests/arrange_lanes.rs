@@ -409,6 +409,111 @@ fn lanes_survive_save_and_reopen() {
 }
 
 #[test]
+fn a_lanes_height_is_its_own() {
+    let (f, mut m) = chords_with(vec![]);
+    m.toggle_arrange_lanes(3, 31);
+    m.add_arrange_lane(3, 31);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 48.);
+    m.set_arrange_lane_height(3, 31, 0, 120.);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 120.);
+    assert_eq!(
+        m.arrange_lane_height(3, 31, 1),
+        48.,
+        "the other lane keeps its own"
+    );
+    // Rows: Groove 0, Chords 1, its lanes 2 and 3, Bass 4.
+    let g = Geometry {
+        tall: m.arrange_row_heights(),
+        ..Geometry::default()
+    };
+    assert_eq!(
+        [g.row_top(2), g.row_top(3), g.row_top(4)],
+        [96., 216., 264.]
+    );
+    let frame = ArrangementFrame {
+        geometry: g,
+        axis: TimeAxis::new(384., 0),
+    };
+    let view = m.arrange_lane_view(&frame, 2);
+    assert_eq!((view.top, view.height), (100., 112.));
+    assert!(matches!(
+        m.arrange_hit(&frame, Point { x: 10., y: 210. }),
+        ArrangementHit::Lane {
+            row: 2,
+            slot: 0,
+            ..
+        }
+    ));
+    // Held to a range a header fits in; nonsense changes nothing.
+    m.set_arrange_lane_height(3, 31, 0, 5.);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 48.);
+    m.set_arrange_lane_height(3, 31, 0, 9_000.);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 400.);
+    m.set_arrange_lane_height(3, 31, 0, f32::NAN);
+    m.set_arrange_lane_height(3, 31, 7, 100.);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 400.);
+    assert!(edit_calls(&f).is_empty(), "a view setting, not an edit");
+}
+
+#[test]
+fn a_lanes_height_follows_the_lane() {
+    let (_f, mut m) = chords_with(vec![]);
+    m.toggle_arrange_lanes(3, 31);
+    m.add_arrange_lane(3, 31);
+    m.set_arrange_lane_height(3, 31, 1, 90.);
+    // Closing the lane above moves it up a slot; it stays as tall.
+    m.close_arrange_lane(3, 31, 0);
+    assert_eq!(m.arrange_lanes(3, 31), vec![PAN]);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 90.);
+    // Another value in the same lane: as tall.
+    m.set_arrange_lane_target(3, 31, 0, GAIN);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 90.);
+    // A closed lane opens again at the usual height.
+    m.close_arrange_lane(3, 31, 0);
+    assert!(m.layout().automation_lane_heights.is_empty());
+    m.toggle_arrange_lanes(3, 31);
+    assert_eq!(m.arrange_lane_height(3, 31, 0), 48.);
+}
+
+#[test]
+fn lane_heights_survive_save_and_reopen() {
+    let (f, mut m) = chords_with(vec![]);
+    m.toggle_arrange_lanes(3, 31);
+    m.add_arrange_lane(3, 31);
+    m.set_arrange_lane_height(3, 31, 1, 90.);
+    m.save_as(std::path::Path::new("/tmp/x/a.vizdaw")).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&f.layout().unwrap()).unwrap();
+    assert_eq!(
+        written["automationLaneHeights"],
+        serde_json::json!({"3:31": [{"target": {"pan": {"strip": 1}}, "height": 90.0}]})
+    );
+    let mut reopened = model(&f);
+    assert_eq!(reopened.arrange_lane_height(3, 31, 1), 90.);
+    // Back to the usual height: the key goes.
+    reopened.set_arrange_lane_height(3, 31, 1, 48.);
+    reopened
+        .save_as(std::path::Path::new("/tmp/x/a.vizdaw"))
+        .unwrap();
+    let written: serde_json::Value = serde_json::from_str(&f.layout().unwrap()).unwrap();
+    assert!(written.get("automationLaneHeights").is_none());
+}
+
+#[test]
+fn damaged_lane_heights_are_dropped_or_held() {
+    let l = EditorLayout::decode(Some(
+        r#"{"automationLaneHeights": {
+            "3:31": [{"target": {"fader": {"strip": 1}}, "height": 1e30},
+                     {"target": {"bogus": 1}, "height": 90},
+                     {"target": {"pan": {"strip": 1}}, "height": "tall"},
+                     {"target": {"mute": {"strip": 1}}, "height": -4}],
+            "3:30": 5
+        }}"#,
+    ));
+    assert_eq!(l.automation_lane_heights.get("3:30"), None);
+    assert_eq!(l.automation_lane_heights["3:31"], vec![(FADER, 400.)]);
+}
+
+#[test]
 fn stale_lane_target_is_dropped() {
     let f = Arc::new(lanes_fake());
     f.set_layout(Some(

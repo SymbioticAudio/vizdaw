@@ -2182,6 +2182,30 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
         json!({ "track": 31, "target": "pan:1", "on": false }),
     ));
 
+    // A height shows the lane, that tall; on a shown one it only sets it.
+    for height in [120, 90] {
+        ok(r.run(
+            cx,
+            "ui.automation_lane",
+            json!({ "track": 31, "target": "pan:1", "height": height }),
+        ));
+        assert_eq!(shown(&r, cx), vec![T::StripPan { strip: 1 }]);
+        let tall = r.on_doc(cx, |d| d.arrange_lane_height(seq, 31, 0));
+        assert_eq!(tall, height as f32);
+    }
+    // Hidden and that tall makes no sense: nothing changes.
+    let bad = json!({ "track": 31, "target": "pan:1", "height": 90, "on": false });
+    assert_eq!(
+        err(r.run(cx, "ui.automation_lane", bad)).code,
+        ErrorCode::InvalidParams
+    );
+    assert_eq!(shown(&r, cx), vec![T::StripPan { strip: 1 }]);
+    ok(r.run(
+        cx,
+        "ui.automation_lane",
+        json!({ "track": 31, "target": "pan:1", "on": false }),
+    ));
+
     // Refused, and nothing opens: an unknown track, a target the song does
     // not have, the master's controls.
     for (track, target) in [(99, "fader:1"), (31, "fader:9"), (31, "fader:0")] {

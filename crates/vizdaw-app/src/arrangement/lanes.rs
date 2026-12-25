@@ -1,6 +1,7 @@
 //! The arrange window's automation lanes, the model (Rulings L1, L2, R2).
 //! Each track can open lanes under its row. A lane row is as tall as a
-//! track row, so the window's rows become a list of display rows: each
+//! track row until its header's lower edge is dragged, and the window's
+//! rows become a list of display rows: each
 //! track followed by its open lanes. A lane shows and edits the automation
 //! of one target in the track's own lane, in the active take, with the
 //! Arrow, Pencil and Eraser. Each edit is one undo step. No GPUI.
@@ -20,14 +21,15 @@ use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
 
 use super::{
-    ArrangeCursor, ArrangementFrame, ArrangementHit, Edge, Modifiers, Point, edge_at, hit_test_rows,
+    ArrangeCursor, ArrangementFrame, ArrangementHit, Edge, Modifiers, Point, RowHeights, edge_at,
+    hit_test_rows,
 };
 use crate::automation_lane::{
     LaneHit, LanePoint, LaneView, ShapeMenu, add_point, automation_points, bend_from_drag,
     can_curve, hit, set_shape_command, shape_menu, shift_segment, tempo_map_of,
 };
 use crate::document::DocumentModel;
-use crate::editor::{Snap, Tool, controllers_key};
+use crate::editor::{AUTOMATION_LANE_HEIGHT, Snap, Tool, automation_lane_height, controllers_key};
 use crate::mixer::MixerModel;
 use crate::strip_chart::{StripLane, StripPoint, erase_command, free_points, line_command, v32};
 use crate::view::StripFocus;
@@ -336,6 +338,68 @@ impl DocumentModel {
             .collect()
     }
 
+    /// The height of lane `slot` of track `lane` (the usual one when there
+    /// is no such lane).
+    pub fn arrange_lane_height(&self, seq: u64, lane: u64, slot: usize) -> f32 {
+        self.arrange_lanes(seq, lane)
+            .get(slot)
+            .map_or(AUTOMATION_LANE_HEIGHT, |t| {
+                self.saved_lane_height(seq, lane, *t)
+            })
+    }
+
+    fn saved_lane_height(&self, seq: u64, lane: u64, target: AutomationTargetRow) -> f32 {
+        self.layout()
+            .automation_lane_heights
+            .get(&controllers_key(seq, lane))
+            .and_then(|list| list.iter().find(|(t, _)| *t == target))
+            .map_or(AUTOMATION_LANE_HEIGHT, |(_, h)| *h)
+    }
+
+    /// Lane `slot` of track `lane` is `height` points high, held to
+    /// `AUTOMATION_LANE_HEIGHTS`. View state: no edit, no undo step.
+    /// Nothing changes for a lane that is not there or no number.
+    pub fn set_arrange_lane_height(&mut self, seq: u64, lane: u64, slot: usize, height: f32) {
+        let Some(&target) = self.arrange_lanes(seq, lane).get(slot) else {
+            return;
+        };
+        let Some(height) = automation_lane_height(height) else {
+            return;
+        };
+        if self.saved_lane_height(seq, lane, target) == height {
+            return;
+        }
+        let key = controllers_key(seq, lane);
+        self.update_layout(|l| {
+            let list = l.automation_lane_heights.entry(key.clone()).or_default();
+            list.retain(|(t, _)| *t != target);
+            if height != AUTOMATION_LANE_HEIGHT {
+                list.push((target, height));
+            }
+            if list.is_empty() {
+                l.automation_lane_heights.remove(&key);
+            }
+        });
+    }
+
+    /// The display rows ([`Self::arrange_rows`]) that are not as tall as a
+    /// track's.
+    pub fn arrange_row_heights(&self) -> RowHeights {
+        let Some(seq) = self.selected_seq() else {
+            return RowHeights::default();
+        };
+        if self.layout().automation_lane_heights.is_empty() {
+            return RowHeights::default();
+        }
+        RowHeights::new(self.arrange_rows().iter().enumerate().filter_map(|(i, r)| {
+            let DisplayRow::Automation { lane, target, .. } = *r else {
+                return None;
+            };
+            let h = self.saved_lane_height(seq, lane, target);
+            (h != AUTOMATION_LANE_HEIGHT).then_some((i, h))
+        }))
+    }
+
     /// Opens or closes track `lane`'s lanes. Closing clears the list (the
     /// events stay). Opening shows one lane: the first target the track
     /// already automates, else the fader of the strip it plays through,
@@ -438,6 +502,7 @@ impl DocumentModel {
         if !allowed(&target, self.lane_mixer().master()) {
             return;
         }
+        let height = self.saved_lane_height(seq, lane, list[slot]);
         let gone = std::mem::replace(&mut list[slot], target);
         self.unselect_points(seq, lane, &[gone]);
         if self
@@ -449,6 +514,7 @@ impl DocumentModel {
             self.arrange_lanes.drag = None;
         }
         self.write_arrange_lanes(seq, lane, list);
+        self.set_arrange_lane_height(seq, lane, slot, height);
     }
 
     /// Track `lane`'s lane picker: the controls of the strip it plays
@@ -612,10 +678,17 @@ impl DocumentModel {
         }
     }
 
-    /// Writes track `lane`'s lanes into the layout (none: the key goes).
+    /// Writes track `lane`'s lanes into the layout (none: the key goes),
+    /// and forgets the heights of the lanes that closed.
     fn write_arrange_lanes(&mut self, seq: u64, lane: u64, list: Vec<AutomationTargetRow>) {
         let key = controllers_key(seq, lane);
         self.update_layout(|l| {
+            if let Some(heights) = l.automation_lane_heights.get_mut(&key) {
+                heights.retain(|(t, _)| list.contains(t));
+                if heights.is_empty() {
+                    l.automation_lane_heights.remove(&key);
+                }
+            }
             if list.is_empty() {
                 l.automation_lanes.remove(&key);
             } else {
@@ -649,7 +722,7 @@ impl DocumentModel {
         LaneView {
             axis: frame.axis,
             top: g.row_top(row) + LANE_INSET,
-            height: (g.lane_height - 2. * LANE_INSET).max(1.),
+            height: (g.row_height(row) - 2. * LANE_INSET).max(1.),
             min: 0.,
             max: 1.,
         }
@@ -707,7 +780,7 @@ impl DocumentModel {
             blocks.get(index)?,
             &frame.axis,
             g.row_top(row),
-            g.lane_height,
+            g.row_height(row),
             at,
         )
     }

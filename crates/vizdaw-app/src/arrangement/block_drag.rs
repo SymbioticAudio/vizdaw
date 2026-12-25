@@ -297,7 +297,7 @@ impl BlockDrag {
 
 /// How the arrangement body is drawn now: rows and the time axis (which
 /// auto-scroll moves during a drag).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ArrangementFrame {
     pub geometry: Geometry,
     pub axis: TimeAxis,

@@ -3979,6 +3979,12 @@ const UI_AUTOMATION_LANE_PARAMS: &[ParamSpec] = &[
         required: false,
         help: "Show (true) or hide (false) that target's automation display; absent toggles.",
     },
+    ParamSpec {
+        name: "height",
+        kind: ParamKind::Int { min: 48, max: 400 },
+        required: false,
+        help: "How tall it is drawn, in points (48 is the usual height); it is shown when hidden. Not with `on` false.",
+    },
 ];
 
 /// Every menu command, in menu order.

@@ -124,6 +124,7 @@ fn text<'a>(args: &'a [(String, ArgValue)], name: &str) -> Option<&'a ArgValue> 
 
 /// `ui.automation_lane`: shows, hides or (no `on`) flips the lane of
 /// `track` that shows `target`, in the sequence the arrange view shows.
+/// With `height` the lane shows, that tall.
 fn run_automation_lane(
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
@@ -139,6 +140,16 @@ fn run_automation_lane(
     }
     .ok_or_else(|| invalid("ui.automation_lane: `target` is not a target"))?;
     let on = on_flag(id, args)?;
+    let height = match text(args, "height") {
+        None => None,
+        Some(ArgValue::Int(h)) => Some(*h as f32),
+        Some(_) => return Err(invalid("ui.automation_lane: `height` is a whole number")),
+    };
+    if height.is_some() && on == Some(false) {
+        return Err(invalid(
+            "ui.automation_lane: a hidden lane has no height; leave out `height` or `on`",
+        ));
+    }
     let Some(seq) = doc.selected_seq() else {
         return Err(ControlError::new(
             ErrorCode::Unavailable,
@@ -146,9 +157,17 @@ fn run_automation_lane(
         ));
     };
     let shown = doc.arrange_lane_shows(seq, track, target);
-    if on.unwrap_or(!shown) {
+    if on.unwrap_or(height.is_some() || !shown) {
         doc.show_arrange_lane(seq, track, target)
             .map_err(|m| ControlError::new(ErrorCode::Unavailable, m))?;
+        if let Some(height) = height
+            && let Some(slot) = doc
+                .arrange_lanes(seq, track)
+                .iter()
+                .position(|t| *t == target)
+        {
+            doc.set_arrange_lane_height(seq, track, slot, height);
+        }
     } else {
         doc.hide_arrange_lane(seq, track, target);
     }
