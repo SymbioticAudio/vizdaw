@@ -3885,10 +3885,7 @@ fn a_non_automatable_parameter_never_writes_a_lane() {
         pace(&s);
         wait_until("the plugin to hear 0.7", || {
             s.idle().unwrap();
-            s.params(slot)
-                .unwrap()
-                .iter()
-                .any(|p| p.id == param && (p.value - 1.4).abs() < 1e-6)
+            (s.debug_plugin_param(slot, param).unwrap() - 1.4).abs() < 1e-6
         });
         s.gesture(t, Phase::Release).unwrap();
         pace(&s);

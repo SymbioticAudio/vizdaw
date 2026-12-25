@@ -3211,20 +3211,15 @@ impl Session {
 #[uniffi::export]
 impl Session {
     /// Slot `slot`'s parameters with their current values (empty while it
-    /// is not running).
+    /// is not running). A value just set shows at once, before the
+    /// plug-in's next audio block carries it.
     pub fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError> {
         ffi_guard(|| {
             plugins::with(self.id, |p| {
-                let Some(inst) = p.and_then(|p| p.instance(PluginInstanceId(slot))) else {
-                    return Vec::new();
-                };
-                let infos = inst.info().params.clone();
-                infos
+                p.and_then(|p| p.param_values(PluginInstanceId(slot)))
+                    .unwrap_or_default()
                     .into_iter()
-                    .map(|i| {
-                        let value = inst.param_value(i.id).unwrap_or(i.default);
-                        ParamRow::from_info(i, value)
-                    })
+                    .map(|(i, value)| ParamRow::from_info(i, value))
                     .collect()
             })
         })
@@ -3255,13 +3250,16 @@ impl Session {
     pub fn plugin_presets(&self, slot: u64) -> Result<PluginPresetsRow, VizError> {
         ffi_guard(|| {
             plugins::with(self.id, |p| {
-                let Some(inst) = p.and_then(|p| p.instance(PluginInstanceId(slot))) else {
+                let id = PluginInstanceId(slot);
+                let Some(p) = p else {
                     return PluginPresetsRow::default();
                 };
-                if inst.info().plugin.format != core_model::mixer::PluginFormat::Builtin {
+                let builtin = p.instance(id).is_some_and(|i| {
+                    i.info().plugin.format == core_model::mixer::PluginFormat::Builtin
+                });
+                let Some(got) = p.presets(id).filter(|_| builtin) else {
                     return PluginPresetsRow::default();
-                }
-                let got = inst.presets();
+                };
                 PluginPresetsRow {
                     names: got.names,
                     current: got.current.and_then(|i| u32::try_from(i).ok()),
