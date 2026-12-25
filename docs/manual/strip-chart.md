@@ -35,7 +35,7 @@ Escape cancels a stroke. Straight and Curved strokes write just two points with 
 ## Bend a segment
 
 Right-click a line segment between two points to give it a shape: Straight, Ease In, Ease Out, S-Curve or Hold.
-Option-drag (Alt-drag on Linux and Windows) on a segment bends it. The same works in the arrangement's automation lanes; see [Automation](automation.md).
+Option-drag (Alt-drag on Linux and Windows) on a segment of an automation row bends it: up for Ease Out, down for Ease In, further for a stronger curve. On other rows an Option-drag draws, but changes only the selected events. Bending works in the arrangement's automation lanes too; see [Automation](automation.md).
 
 ## Ruler, scroll and zoom
 

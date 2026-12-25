@@ -10,6 +10,7 @@ use vizdaw_ffi::snapshot::TransportState;
 use crate::app_icon::AppIcon;
 use crate::commands;
 use crate::document::DocumentModel;
+use crate::editor::Tool;
 
 /// The Click item's title, its toggle's help and its ⌄ (Swift
 /// `V/TransportItemViews.swift:325-331`).
@@ -248,6 +249,10 @@ pub fn command_icon(id: &str) -> Option<AppIcon> {
         "editors.piano_roll" => AppIcon::PianoRoll,
         "editors.list" => AppIcon::List,
         "editors.drum_grid" => AppIcon::DrumGrid,
+        "editors.tool_arrow" => AppIcon::of_tool(Tool::Arrow),
+        "editors.tool_pencil" => AppIcon::of_tool(Tool::Pencil),
+        "editors.tool_eraser" => AppIcon::of_tool(Tool::Eraser),
+        "editors.tool_split" => AppIcon::of_tool(Tool::Split),
         "transport.loop" => AppIcon::Loop,
         "transport.record" => AppIcon::Record,
         _ => return None,

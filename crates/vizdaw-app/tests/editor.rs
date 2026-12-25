@@ -869,3 +869,22 @@ fn select_all_in_an_editor_selects_the_scope() {
         assert_eq!(got, inside, "{kind:?} selects the region's notes only");
     }
 }
+
+#[test]
+fn the_tool_commands_pick_the_tool() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    for t in Tool::ALL {
+        let id = format!("editors.tool_{}", t.name());
+        assert!(commands::enabled(&id, &m), "{id}");
+        commands::perform_from_menu(&id, &mut m).unwrap();
+        assert_eq!(m.tool(), t);
+        for other in Tool::ALL {
+            let on = commands::is_on(&format!("editors.tool_{}", other.name()), &m);
+            assert_eq!(on, other == t, "{id}: only its own check");
+        }
+    }
+    let bad = vec![("on".to_string(), ArgValue::Flag(true))];
+    let e = commands::run("editors.tool_split", &bad, &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+}

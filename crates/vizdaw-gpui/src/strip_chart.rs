@@ -51,8 +51,8 @@ use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
     AutomationTargets, ChartSlot, LineCurve, MAX_ROWS, PeriodKind, ShapeKind, StripBarChoices,
-    StripChartSettings, StripFrame, StripLane, StripMode, StripOp, StripPoint, StripStyle,
-    StripValue, StripView,
+    StripBend, StripChartSettings, StripFrame, StripLane, StripMode, StripOp, StripPoint,
+    StripStyle, StripValue, StripView,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -284,6 +284,8 @@ pub struct StripChart {
     /// scrolls.
     path: Vec<(i64, f32)>,
     ruler: Option<RulerDrag>,
+    /// An Option press on an automation row's segment, bending it.
+    bend: Option<StripBend>,
     /// The rows' height and count at the last prepare (the wheel's
     /// vertical clamp).
     row_height: f32,
@@ -312,6 +314,7 @@ impl StripChart {
             moved: false,
             path: Vec::new(),
             ruler: None,
+            bend: None,
             row_height: StripChartSettings::default().row_height as f32,
             rows: 1,
         }
@@ -374,7 +377,7 @@ impl StripChart {
 
     /// A press (below or in the ruler) is down.
     pub fn pressing(&self) -> bool {
-        self.press.is_some() || self.ruler.is_some()
+        self.press.is_some() || self.ruler.is_some() || self.bend.is_some()
     }
 
     fn frame(&self) -> StripFrame {
@@ -418,6 +421,7 @@ impl StripChart {
         self.moved = false;
         self.path.clear();
         self.ruler = None;
+        self.bend = None;
         had
     }
 
@@ -751,6 +755,15 @@ fn body(
     state.range = chart.ruler.and_then(|r| r.selecting()).or(state.range);
     state.brace = chart.ruler.and_then(|r| r.looping()).or(state.brace);
     chart.brace.set(state.brace);
+    // As does a bend.
+    if let Some(b) = chart.bend.filter(|_| chart.moved)
+        && let Some(v) = state
+            .drawn
+            .get_mut(b.row)
+            .and_then(|r| r.values.iter_mut().find(|v| v.id == Some(b.id)))
+    {
+        v.shape = b.shape;
+    }
     let scene = Scene {
         frame: chart.frame(),
         state,
@@ -1490,7 +1503,7 @@ impl DocumentWindow {
     /// A press in the canvas: it takes the keyboard; in the ruler it
     /// starts a click or a range drag; on a row's title it opens the
     /// row's menu; elsewhere it starts a stroke (⌥, Alt off macOS: the
-    /// selected events only).
+    /// selected events only, and on an automation row a bend instead).
     fn chart_mouse_down(
         &mut self,
         slot: ChartSlot,
@@ -1538,10 +1551,31 @@ impl DocumentWindow {
             return;
         }
         c.ruler = None;
-        c.press = Some(Press { row, at });
+        c.bend = None;
         c.moved = false;
-        c.path = vec![frame.lane_point(at.0, at.1)];
         let alt = e.modifiers.alt;
+        if alt
+            && self
+                .read_model(cx, |d| d.strip_row_bends(slot, row))
+                .unwrap_or(false)
+        {
+            // Before the first point, after the last and on a row that
+            // cannot curve there is nothing to bend. A stroke still held
+            // lost its release.
+            self.end_chart_stroke(slot, cx);
+            let bend = self
+                .read_model(cx, |d| {
+                    let tick = frame.axis.tick_at(at.0);
+                    d.strip_bend(slot, &frame, row, StripPoint { tick, value: 0 }, at.1)
+                })
+                .flatten();
+            self.chart_mut(slot).bend = bend;
+            cx.notify();
+            return;
+        }
+        let c = self.chart_mut(slot);
+        c.press = Some(Press { row, at });
+        c.path = vec![frame.lane_point(at.0, at.1)];
         self.with_model(cx, |d| {
             let p = strip_point(d, slot, &frame, row, at);
             d.strip_stroke_began(slot, row, p, alt);
@@ -1649,6 +1683,16 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
+        if let Some(mut b) = c.bend {
+            if !c.moved && b.travel(p.1) <= DEAD_ZONE {
+                return;
+            }
+            c.moved = true;
+            b.moved_to(p.1);
+            c.bend = Some(b);
+            cx.notify();
+            return;
+        }
         let Some(press) = c.press else {
             return;
         };
@@ -1701,6 +1745,15 @@ impl DocumentWindow {
                     s.poll(doc);
                     cx.notify();
                 });
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(mut b) = c.bend.take() {
+            let y = c.content_point(at).1;
+            if std::mem::take(&mut c.moved) {
+                b.moved_to(y);
+                self.with_model(cx, |d| d.strip_bend_ended(slot, b));
             }
             cx.notify();
             return;

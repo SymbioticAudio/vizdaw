@@ -19,13 +19,13 @@ use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::strip::LineOpRow;
 
 use super::{
-    AutomationTargets, MAX_ROWS, StripChartSettings, StripLane, StripMode, StripOp, StripPoint,
-    StripValue, compress_command, erase_command, line_command, stroke_label, stroke_line,
-    stroke_op, v32,
+    AutomationTargets, MAX_ROWS, StripChartSettings, StripFrame, StripLane, StripMode, StripOp,
+    StripPoint, StripValue, compress_command, erase_command, line_command, stroke_label,
+    stroke_line, stroke_op, v32,
 };
 use crate::automation_lane::{
-    ShapeMenu, automation_points, can_curve, set_shape_command, shape_menu, tempo_points,
-    tempo_shape_command,
+    ShapeMenu, automation_points, bend_from_drag, can_curve, set_shape_command, shape_menu,
+    tempo_points, tempo_shape_command,
 };
 use crate::document::DocumentModel;
 use crate::editor::{
@@ -594,6 +594,84 @@ impl DocumentModel {
             }
         };
         self.edit(cmd)
+    }
+}
+
+/// An Option drag on a segment of an automation row: it bends, as in the
+/// arrangement's lanes. Nothing is sent before the release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripBend {
+    /// The row pressed and what it showed.
+    pub row: usize,
+    lane: StripLane,
+    /// The segment's first point.
+    pub id: u64,
+    from_y: f32,
+    height: f32,
+    start: SegmentShapeRow,
+    /// The shape the drag makes.
+    pub shape: SegmentShapeRow,
+}
+
+impl StripBend {
+    /// How far up or down content `y` is from the press.
+    pub fn travel(&self, y: f32) -> f32 {
+        (y - self.from_y).abs()
+    }
+
+    /// The pointer moved to content `y`.
+    pub fn moved_to(&mut self, y: f32) {
+        self.shape = bend_from_drag(self.start, y - self.from_y, self.height);
+    }
+}
+
+impl DocumentModel {
+    /// Whether an Option press on `row` bends (an automation row) instead
+    /// of starting a stroke on the selected events.
+    pub fn strip_row_bends(&self, slot: ChartSlot, row: usize) -> bool {
+        matches!(
+            self.strip_rows(slot).get(row),
+            Some(StripLane::Automation(_))
+        )
+    }
+
+    /// The bend an Option press at `at`, content `y`, on `row` starts;
+    /// `None` outside every segment and on a row that cannot curve.
+    pub fn strip_bend(
+        &self,
+        slot: ChartSlot,
+        frame: &StripFrame,
+        row: usize,
+        at: StripPoint,
+        y: f32,
+    ) -> Option<StripBend> {
+        let lane = *self.strip_rows(slot).get(row)?;
+        let (ShapeSpot::Event(id), start, true) = self.strip_segment(slot, lane, at)? else {
+            return None;
+        };
+        let s = frame.scale(row, lane);
+        Some(StripBend {
+            row,
+            lane,
+            id,
+            from_y: y,
+            height: (s.height - 2. * s.inset).max(1.),
+            start,
+            shape: start,
+        })
+    }
+
+    /// The bend ends: one undo step. Whether it changed the document
+    /// (false: the shape is as it was, or the row or the point went).
+    pub fn strip_bend_ended(&mut self, slot: ChartSlot, b: StripBend) -> bool {
+        let StripLane::Automation(t) = b.lane else {
+            return false;
+        };
+        let there = self.strip_rows(slot).get(b.row) == Some(&b.lane)
+            && automation_points(&self.strip_events(slot), t)
+                .iter()
+                .any(|p| p.id == Some(b.id));
+        there && b.shape != b.start && self.edit(set_shape_command(vec![b.id], b.shape))
     }
 }
 

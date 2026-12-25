@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 319. Covered: 319. Flagged: 9.
+Commands: 337. Covered: 337. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -76,6 +76,10 @@ Commands: 319. Covered: 319. Flagged: 9.
 | `editors.nudge_up` | Editors | Nudge Up | [editors.md](editors.md) |  |
 | `editors.nudge_down` | Editors | Nudge Down | [editors.md](editors.md) |  |
 | `editors.snap` | Editors | Snap to Grid | [arrange-window.md](arrange-window.md) |  |
+| `editors.tool_arrow` | Editors | Arrow Tool | [arrange-window.md](arrange-window.md) |  |
+| `editors.tool_pencil` | Editors | Pencil Tool | [arrange-window.md](arrange-window.md) |  |
+| `editors.tool_eraser` | Editors | Eraser Tool | [arrange-window.md](arrange-window.md) |  |
+| `editors.tool_split` | Editors | Split Tool | [arrange-window.md](arrange-window.md) |  |
 | `modify.select_by_rule` | Modify | Select by Rule… | [modify.md](modify.md) |  |
 | `modify.transpose` | Modify | Transpose… | [modify.md](modify.md) |  |
 | `modify.quantize` | Modify | Quantize… | [modify.md](modify.md) |  |

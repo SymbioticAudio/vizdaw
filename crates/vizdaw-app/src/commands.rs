@@ -20,7 +20,9 @@ pub use crate::clipboard::CLIPBOARD_COMMANDS;
 pub use crate::destination_commands::DESTINATION_COMMANDS;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
-use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, TornId};
+use crate::editor::{
+    DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, Tool, TornId,
+};
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
 use crate::list::MapChange;
 pub use crate::media_pool::MEDIA_POOL_COMMANDS;
@@ -66,6 +68,12 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "track.select_next",
 ];
 
+/// The tool an `editors.tool_…` command picks.
+fn tool_of(id: &str) -> Option<Tool> {
+    let name = id.strip_prefix("editors.tool_")?;
+    Tool::ALL.into_iter().find(|t| t.name() == name)
+}
+
 /// The commands that select the track above or below.
 pub const TRACK_STEPS: &[&str] = &["track.select_previous", "track.select_next"];
 
@@ -74,6 +82,10 @@ pub const TRACK_STEPS: &[&str] = &["track.select_previous", "track.select_next"]
 /// and channel route them once their views exist.
 pub const EDITOR_COMMANDS: &[&str] = &[
     "editors.snap",
+    "editors.tool_arrow",
+    "editors.tool_pencil",
+    "editors.tool_eraser",
+    "editors.tool_split",
     "editors.piano_roll",
     "editors.list",
     "editors.strip_chart",
@@ -581,6 +593,8 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
             "editors.close_detail" => doc.layout().detail.is_some(),
             "editors.insert_event" => insert_event_ready(doc),
             _ if NudgeDirection::of_command(id).is_some() => nudge_ready(doc),
+            // A drag keeps the tool it began with.
+            _ if tool_of(id).is_some() => !doc.gesture_open(),
             _ => true,
         };
     }
@@ -794,6 +808,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
 pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
     match id {
         "editors.snap" => doc.layout().snap.enabled,
+        _ if tool_of(id).is_some() => tool_of(id) == Some(doc.tool()),
         "transport.overdub" => doc.layout().transport.overdub,
         "transport.punch" => doc.layout().transport.punch,
         "transport.click" => doc.last_transport().click.is_some_and(|c| c.on),
@@ -1270,6 +1285,13 @@ fn run_editor(
         "editors.snap" => {
             let on = on_flag(id, args)?;
             doc.update_layout(|l| l.snap.enabled = on.unwrap_or(!l.snap.enabled));
+        }
+        _ if tool_of(id).is_some() => {
+            check_names(id, args)?;
+            if doc.gesture_open() {
+                return Err(unavailable(GESTURE_OPEN));
+            }
+            doc.set_tool(tool_of(id).unwrap_or_default());
         }
         "editors.insert_event" => {
             let Some(slot) = doc.list_command_slot().filter(|_| insert_event_ready(doc)) else {
