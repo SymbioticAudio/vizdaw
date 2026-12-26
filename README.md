@@ -77,9 +77,9 @@ you put a file of your own in it.
 
 **Recovered recordings:** if VizDAW quits or crashes while an untitled song is
 recording, the next launch moves the takes to the Recovered Recordings folder
-and tells you once: `~/Library/Application Support/VizDAW/Recovered Recordings`
-on macOS, `~/.local/share/vizdaw/Recovered Recordings` on Linux. If you never
-saw the message, look there.
+and tells you: `~/Library/Application Support/VizDAW/Recovered Recordings`
+on macOS, `~/.local/share/vizdaw/Recovered Recordings` on Linux. The message
+comes back at each launch until you answer it.
 
 ## Not yet in the new app
 

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::{BitDepthRow, ProjectFormatRow};
 
 use crate::list::{ListColumns, ListFilter, ListPrefs};
@@ -20,6 +21,8 @@ pub const DEFAULT_FORMAT_KEY: &str = "defaultProjectFormat";
 /// The number row jumps to locators even during step entry, whose note
 /// values then have only the keypad (Swift "VizDAW.reserveNumberRow").
 pub const RESERVE_NUMBER_ROW_KEY: &str = "reserveNumberRow";
+/// The launch's recovered-recordings message while nobody has answered it.
+pub const RECOVERED_KEY: &str = "recoveredRecordings";
 /// The stored value of the default bar: it follows the default when a
 /// later version changes it.
 const STANDARD: &str = "standard";
@@ -215,6 +218,33 @@ impl Prefs {
     /// Writes "reserve the number row"; on a failure nothing changes.
     pub fn set_reserve_number_row(&mut self, on: bool) -> Result<(), String> {
         self.set_raw(RESERVE_NUMBER_ROW_KEY, Value::Bool(on))
+    }
+
+    /// The recovered-recordings message not answered yet (a damaged value
+    /// is none).
+    pub fn recovered(&self) -> Option<RescuedRecordingsRow> {
+        let v = self.map.get(RECOVERED_KEY)?;
+        Some(RescuedRecordingsRow {
+            line: v.get("line")?.as_str()?.to_owned(),
+            folder: v.get("folder").and_then(Value::as_str).map(str::to_owned),
+            songs: v
+                .get("songs")?
+                .as_array()?
+                .iter()
+                .filter_map(|s| Some(s.as_str()?.to_owned()))
+                .collect(),
+        })
+    }
+
+    /// Keeps `row` for the next launch, or forgets it (`None`: answered).
+    pub fn set_recovered(&mut self, row: Option<&RescuedRecordingsRow>) -> Result<(), String> {
+        match row {
+            Some(r) => self.set_raw(
+                RECOVERED_KEY,
+                json!({"line": r.line, "folder": r.folder, "songs": r.songs}),
+            ),
+            None => self.remove_raw(RECOVERED_KEY),
+        }
     }
 
     /// Sets `key` and writes; on a failure the old value stays.
