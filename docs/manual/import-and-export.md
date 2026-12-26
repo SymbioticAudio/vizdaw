@@ -37,7 +37,8 @@ Choose the **Type** (0: one track, or 1: one track per track), the **Resolution*
 
 ## Import a folder of stems
 
-[[cmd:file.import_stems]] makes a new song from a folder of WAV stems and their MIDI files, such as the parts an online music generator gives you.
+[[cmd:file.import_stems]] makes a new song from a folder of audio stems and their MIDI files, such as the parts an online music generator gives you.
+The stems can be WAV, AIFF, CAF, FLAC, M4A or MP3. If a stem is there in several formats, VizDAW reads one, WAV first, and lists the others as left out. On Windows and Linux, CAF files are read only if VizDAW wrote them.
 The sheet shows:
 - **Song:** the new song's name.
 - **Tempo:** from the MIDI files, or a BPM field when they give none.

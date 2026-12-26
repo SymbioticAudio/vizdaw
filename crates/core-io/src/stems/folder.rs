@@ -3,7 +3,7 @@
 //! The folder's contents are untrusted: nothing here follows a link, opens
 //! a file, or works without a bound.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,10 +16,13 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_FILES: usize = 256;
 /// Deepest folder read; the folder itself is 0.
 const MAX_DEPTH: usize = 8;
-/// Audio that is not read; named in `skipped`.
-const OTHER_AUDIO: [&str; 11] = [
-    "aif", "aiff", "aifc", "caf", "flac", "m4a", "mp3", "aac", "ogg", "opus", "wma",
+/// The audio a stem may be, the best first: a stem that is there in several
+/// formats is read from the earliest of these.
+const AUDIO: [&str; 9] = [
+    "wav", "wave", "aif", "aiff", "aifc", "caf", "flac", "m4a", "mp3",
 ];
+/// Audio that is not read; named in `skipped`.
+const OTHER_AUDIO: [&str; 4] = ["aac", "ogg", "opus", "wma"];
 /// Folders that hold what was made from the stems, not stems.
 const OUTPUT_DIRS: [&str; 6] = ["output", "outputs", "out", "export", "exports", "rendered"];
 /// What a track is called when its name is all bad characters.
@@ -29,18 +32,58 @@ const FULL_MIX: &str = "Full Mix";
 /// The group key of the whole song; no instrument key holds a NUL.
 const FULL_MIX_KEY: &str = "\0full mix";
 
-/// Finds the stems under `root`: WAV files at the top, MIDI files to eight
-/// folders deep. Links, hidden things, output folders and packages are
-/// passed over and named. Fails with `TOO_MANY` past 10 000 entries or 256
+/// Finds the stems under `root`: audio files at the top, MIDI files to eight
+/// folders deep. Links, hidden things, output folders, packages and second
+/// copies of a stem in a lesser format are passed over and named. Fails with `TOO_MANY` past 10 000 entries or 256
 /// files of one kind, and with `Cancelled` when `cancel` is set.
 pub fn list(root: &Path, cancel: &AtomicBool) -> Result<FoundFiles, IoError> {
     let mut found = FoundFiles::default();
     let mut seen = 0usize;
     walk(root, "", 0, cancel, &mut seen, &mut found)?;
+    keep_best(&mut found);
+    if found.audio.len() > MAX_FILES {
+        return Err(refused(TOO_MANY));
+    }
     let key = |p: &PathBuf| (file_name_of(p).to_lowercase(), p.clone());
     found.audio.sort_by_key(key);
     found.midi.sort_by_key(key);
     Ok(found)
+}
+
+/// A file name's extension in lower case, or nothing.
+fn extension_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Leaves one format of each stem: a file whose name, but for the extension
+/// and case, is also there in a better one goes to `skipped`.
+fn keep_best(found: &mut FoundFiles) {
+    let read = |p: &Path| {
+        let name = file_name_of(p);
+        let ext = extension_of(&name);
+        let rank = AUDIO.iter().position(|a| *a == ext).unwrap_or(AUDIO.len());
+        let stem = Path::new(&name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        (stem, rank)
+    };
+    let mut best: HashMap<String, usize> = HashMap::new();
+    for p in &found.audio {
+        let (stem, rank) = read(p);
+        let b = best.entry(stem).or_insert(rank);
+        *b = rank.min(*b);
+    }
+    let (kept, copies) = std::mem::take(&mut found.audio).into_iter().partition(|p| {
+        let (stem, rank) = read(p);
+        best.get(&stem) == Some(&rank)
+    });
+    let copies: Vec<PathBuf> = copies;
+    found.audio = kept;
+    found.skipped.extend(copies.iter().map(|p| file_name_of(p)));
 }
 
 fn file_name_of(p: &Path) -> String {
@@ -128,18 +171,15 @@ fn walk(
                 )?;
             }
         } else if kind.is_file() {
-            let ext = Path::new(&name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            match ext.as_str() {
-                "wav" if depth == 0 => found.audio.push(entry.path()),
-                "wav" => found.skipped.push(shown),
+            match extension_of(&name).as_str() {
+                e if AUDIO.contains(&e) && depth == 0 => found.audio.push(entry.path()),
+                e if AUDIO.contains(&e) => found.skipped.push(shown),
                 "mid" | "midi" => found.midi.push(entry.path()),
                 e if OTHER_AUDIO.contains(&e) => found.skipped.push(shown),
                 _ => {}
             }
-            if found.audio.len() > MAX_FILES || found.midi.len() > MAX_FILES {
+            // The audio is counted once second copies are out.
+            if found.midi.len() > MAX_FILES {
                 return Err(refused(TOO_MANY));
             }
         }
