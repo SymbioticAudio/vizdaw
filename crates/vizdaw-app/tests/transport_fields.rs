@@ -277,7 +277,7 @@ fn the_tempo_field_changes_the_point_in_effect_at_the_playhead() {
     let opened = readout_entry(&m, Tempo, 0).unwrap();
     f.set_transport(|t| t.tick = 9 * BAR);
     m.poll_transport().unwrap();
-    assert!(commit_readout(&mut m, Tempo, "60", opened));
+    assert!(commit_readout(&mut m, Tempo, "60", &opened));
     assert_eq!(tempos(&f)[0][0].bpm, 60.);
 }
 
@@ -400,11 +400,11 @@ fn a_readout_changes_only_the_entry_it_was_opened_on() {
         let opened = readout_entry(&m, f, 5 * BAR).unwrap();
         m.undo();
         let before = info(&m);
-        assert!(commit_readout(&mut m, f, text, opened), "it closes");
+        assert!(commit_readout(&mut m, f, text, &opened), "it closes");
         assert_eq!(m.status(), Some(READOUT_GONE));
         assert_eq!(info(&m), before);
         set(&mut m, f, &[0, 2 * BAR, 4 * BAR, 5 * BAR]);
-        assert!(commit_readout(&mut m, f, text, opened));
+        assert!(commit_readout(&mut m, f, text, &opened));
         assert_eq!(m.status(), None);
         let at = |t: i64| readout_value(&m, f, t);
         assert_eq!(at(4 * BAR), text);
@@ -418,11 +418,35 @@ fn a_readout_changes_only_the_entry_it_was_opened_on() {
         for shown in [Some(other), None] {
             m.select(shown);
             m.set_status(None);
-            assert!(commit_readout(&mut m, f, "77", opened));
+            assert!(commit_readout(&mut m, f, "77", &opened));
             assert_eq!(m.status(), Some(READOUT_GONE));
         }
         m.select(Some(seq));
         assert_eq!(info(&m), before);
+    }
+}
+
+/// On a real session: the entry's value changes by an undo while its field
+/// is open. Return in the untouched field keeps the undone value and makes
+/// no undo step; a typed value is still taken.
+#[test]
+fn an_untouched_readout_keeps_a_value_that_an_undo_changed() {
+    let session = vizdaw_ffi::Session::new_demo().unwrap();
+    let mut m = DocumentModel::new(session).unwrap();
+    for (f, first, second, typed) in [
+        (TransportField::Tempo, "90.00", "100.00", "77.00"),
+        (TransportField::Signature, "3/4", "5/4", "7/8"),
+    ] {
+        assert!(commit_field(&mut m, f, first));
+        assert!(commit_field(&mut m, f, second));
+        let opened = readout_entry(&m, f, 0).unwrap();
+        m.undo();
+        assert_eq!(readout_value(&m, f, 0), first);
+        assert!(commit_readout(&mut m, f, second, &opened), "it closes");
+        assert_eq!(readout_value(&m, f, 0), first, "the undo stands");
+        assert!(m.snapshot().redo_label.is_some(), "and can be redone");
+        assert!(commit_readout(&mut m, f, typed, &opened));
+        assert_eq!(readout_value(&m, f, 0), typed);
     }
 }
 

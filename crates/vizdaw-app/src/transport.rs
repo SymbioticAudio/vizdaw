@@ -7,15 +7,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::events::{MeterEntryRow, SegmentShapeRow, TempoPointRow};
+use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::snapshot::TransportState;
 
 use core_control::{ControlError, ErrorCode};
+use core_model::time::Tick;
 use vizdaw_ffi::surfaces::shuttle_quarters;
 
 use crate::alerts::AlertItem;
 use crate::commands::{self, TEXT_FIELD_HAS_KEYBOARD, from_viz};
 use crate::document::DocumentModel;
+use crate::position::{Bbu, tempo_map};
 use crate::session::DocSession;
 use crate::store::{DocId, DocumentStore};
 use crate::theme::{Color, Theme, Tile};
@@ -216,9 +218,10 @@ impl TransportModel {
         (result, recorded || metered)
     }
 
-    /// The readouts of `doc`'s transport: tempo and meter come from the
-    /// sequence it plays; stopped, from the shown one (Play starts there,
-    /// and a double-click on the readout edits it).
+    /// The readouts of `doc`'s transport, of the sequence it plays;
+    /// stopped, all four are of the shown one at the playhead (Play starts
+    /// there, and a double-click on Tempo or Sig edits it), by the core's
+    /// own maps.
     pub fn readout_of(&self, doc: &DocumentModel) -> TransportReadout {
         let (playing, shown) = (self.state.seq, doc.selected_seq());
         let rolling = self.state.playing || self.state.counting_in;
@@ -229,12 +232,16 @@ impl TransportModel {
         };
         let info = seq.and_then(|s| doc.sequence_info(s));
         let mut r = self.readout(info.map(|i| i.meter.as_slice()));
-        // The core's tempo is of the sequence that played last, or none.
-        if seq != playing
-            && !rolling
-            && let Some(bpm) = info.and_then(|i| bpm_at(&i.tempo, self.state.tick))
-        {
-            r.texts.tempo = TransportReadouts::tempo_text(bpm * 15_360. / 60.);
+        // The state's position, time and tempo are of the sequence that
+        // played last, or none, and its tempo is the mean of the next beat.
+        if !rolling && let Some(info) = info {
+            let tick = self.state.tick;
+            r.texts.bar = Bbu::of(tick, &info.meter).text();
+            if let Some(map) = tempo_map(&info.tempo) {
+                r.texts.time = format_time(map.tick_to_seconds(Tick(tick)));
+                let bpm = map.bpm_at(Tick(tick));
+                r.texts.tempo = TransportReadouts::tempo_text(bpm * 15_360. / 60.);
+            }
         }
         r
     }
@@ -247,20 +254,6 @@ impl TransportModel {
             playing: self.state.playing,
         }
     }
-}
-
-/// The tempo of `points` at `tick`, a ramp going evenly by tick (core
-/// `TempoMap::bpm_at`); `None` with no points.
-fn bpm_at(points: &[TempoPointRow], tick: i64) -> Option<f64> {
-    let next = points.iter().position(|p| p.tick > tick);
-    let i = next.unwrap_or(points.len()).max(1) - 1;
-    let p = points.get(i)?;
-    Some(match next.and_then(|n| points.get(n)) {
-        Some(n) if p.shape != SegmentShapeRow::Hold && tick >= p.tick => {
-            p.bpm + (n.bpm - p.bpm) * (tick - p.tick) as f64 / (n.tick - p.tick) as f64
-        }
-        _ => p.bpm,
-    })
 }
 
 /// What the transport bar shows.

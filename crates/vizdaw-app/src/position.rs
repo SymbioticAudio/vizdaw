@@ -3,8 +3,9 @@
 //! converted by the core's meter map (`tick_to_bbu`, `bbu_to_tick`).
 
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
+use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{BarBeatUnit, Tick};
-use vizdaw_ffi::events::MeterEntryRow;
+use vizdaw_ffi::events::{MeterEntryRow, TempoPointRow, shape_of};
 
 /// Display units per beat.
 pub const UNITS_PER_BEAT: u32 = 960;
@@ -40,6 +41,20 @@ pub fn meter_map(meter: &[MeterEntryRow]) -> MeterMap {
         })
         .collect();
     MeterMap::new(entries).unwrap_or_default()
+}
+
+/// `points` as the core's tempo map; `None` for an empty or damaged list.
+pub fn tempo_map(points: &[TempoPointRow]) -> Option<TempoMap> {
+    let points = points
+        .iter()
+        .map(|p| TempoPoint {
+            tick: Tick(p.tick),
+            // The model's thousandths; the map refuses what is out of range.
+            bpm: Bpm((p.bpm * 1000.0).round() as u32),
+            shape: shape_of(p.shape),
+        })
+        .collect();
+    TempoMap::new(points).ok()
 }
 
 /// One bar's length at `tick`.

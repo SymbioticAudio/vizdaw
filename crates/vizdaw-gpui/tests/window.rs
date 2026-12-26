@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use core_model::time::PPQ;
 use gpui::{
     Context, Entity, IntoElement, Modifiers, ParentElement, Pixels, Point, Render, Styled,
     TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
@@ -317,7 +318,10 @@ fn readouts_follow_the_poll_at_the_transport_interval(cx: &mut TestAppContext) {
             .read_with(&s.cx, |a, _| a.readout(doc).unwrap().texts.bar.clone())
     };
     s.cx.simulate_keystrokes("space");
-    s.fake.set_transport(|t| t.position_bbu = "3.1.0".into());
+    s.fake.set_transport(|t| {
+        t.tick = 8 * PPQ;
+        t.position_bbu = "3.1.0".into();
+    });
     // Playing: polled every 33 ms.
     s.cx.executor().advance_clock(Duration::from_millis(40));
     s.cx.run_until_parked();
@@ -326,7 +330,10 @@ fn readouts_follow_the_poll_at_the_transport_interval(cx: &mut TestAppContext) {
     s.cx.executor().advance_clock(Duration::from_millis(40));
     s.cx.run_until_parked();
     // Stopped: the interval is read again, now 250 ms.
-    s.fake.set_transport(|t| t.position_bbu = "5.1.0".into());
+    s.fake.set_transport(|t| {
+        t.tick = 16 * PPQ;
+        t.position_bbu = "5.1.0".into();
+    });
     s.cx.executor().advance_clock(Duration::from_millis(100));
     s.cx.run_until_parked();
     assert_eq!(bar(&mut s), "3.1.0");

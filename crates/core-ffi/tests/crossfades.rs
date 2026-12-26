@@ -458,13 +458,13 @@ fn edit_notes_stay_apart_from_standing_warnings() {
         )
         .unwrap();
     assert_eq!(snap.warnings.len(), 1, "{:?}", snap.warnings);
-    assert!(snap.warnings[0].contains("reference"));
+    assert_eq!(snap.warnings[0], "1 MIDI event has no destination");
     assert!(snap.edit_notes.is_empty());
     fx.s.edit(xfade(fx.b, frames(4_800), FadeShapeRow::Linear), None)
         .unwrap();
     let snap = fx.s.edit(move_b(&fx, 2 * BAR), None).unwrap();
     assert_eq!(snap.warnings.len(), 1, "{:?}", snap.warnings);
-    assert!(snap.warnings[0].contains("reference"));
+    assert_eq!(snap.warnings[0], "1 MIDI event has no destination");
     assert_eq!(snap.edit_notes.len(), 1, "{:?}", snap.edit_notes);
     assert!(snap.edit_notes[0].starts_with("Crossfade removed"));
     let after = fx.s.snapshot().unwrap();
