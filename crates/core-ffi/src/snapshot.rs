@@ -474,6 +474,9 @@ pub struct IdleUpdate {
     /// refetch `Session.media`.
     #[uniffi(default = false)]
     pub media_changed: bool,
+    /// Plugins still loading; none given when this tick did not look.
+    #[uniffi(default = None)]
+    pub plugins_loading: Option<u32>,
     /// Waveform overviews or sample windows became available: views
     /// showing `Pending` or `Coarse` waveforms ask again (plan 5b).
     #[uniffi(default = false)]

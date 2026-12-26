@@ -158,6 +158,8 @@ struct State {
     channel_touches: u32,
     /// What the next `idle()` says of the slots (once).
     idle_slots_changed: bool,
+    /// What every `idle()` says is still loading.
+    plugins_loading: u32,
     /// What `automation_preview` answers, whatever the target.
     preview_rows: Vec<PreviewPointRow>,
     idle_media_changed: bool,
@@ -771,6 +773,7 @@ impl FakeSession {
             holders: vec![],
             channel_touches: 0,
             idle_slots_changed: false,
+            plugins_loading: 0,
             preview_rows: vec![],
             idle_media_changed: false,
             idle_problems: vec![],
@@ -907,6 +910,11 @@ impl FakeSession {
     /// Makes the next `idle()` say the slots changed (once).
     pub fn set_idle_slots_changed(&self) {
         self.st().idle_slots_changed = true;
+    }
+
+    /// How many plug-ins every `idle` from now on says are loading.
+    pub fn set_plugins_loading(&self, n: u32) {
+        self.st().plugins_loading = n;
     }
 
     /// The next `idle` says the media rows changed.
@@ -2847,6 +2855,7 @@ impl DocSession for FakeSession {
             snapshot: n,
             slots_changed: std::mem::take(&mut s.idle_slots_changed),
             media_changed: std::mem::take(&mut s.idle_media_changed),
+            plugins_loading: Some(s.plugins_loading),
             params_changed: std::mem::take(&mut s.windows.idle_params_changed),
             editor_resize: std::mem::take(&mut s.windows.idle_editor_resize),
             problems: std::mem::take(&mut s.idle_problems),

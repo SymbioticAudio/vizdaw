@@ -642,6 +642,11 @@ impl AppState {
     /// fast interval across the two.
     fn idle_every(&mut self, doc: DocId, every: Duration) -> bool {
         let now = Instant::now();
+        let loading = self
+            .store
+            .document(doc)
+            .is_some_and(DocumentModel::loads_plugins);
+        let every = if loading { every.min(FAST_POLL) } else { every };
         // A retry waiting on Busy runs every poll.
         let fast = self
             .store
@@ -655,10 +660,14 @@ impl AppState {
         {
             return false;
         }
-        self.last_idle.insert(doc, now);
-        self.store
+        let news = self
+            .store
             .with_document(doc, |d, _| d.idle())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        // From its end: a plug-in that took long to load leaves the window
+        // time to draw before the next one.
+        self.last_idle.insert(doc, Instant::now());
+        news
     }
 
     /// How long until `doc`'s next surface tick; `None` once it is closed.
@@ -721,13 +730,13 @@ impl AppState {
     }
 
     /// How long until `doc`'s next poll; `None` once it is closed. While
-    /// a note-off or a drag's final edit waits on Busy, at most
-    /// [`FAST_POLL`].
+    /// a note-off or a drag's final edit waits on Busy, or plug-ins are
+    /// loading, at most [`FAST_POLL`].
     pub fn poll_interval(&self, doc: DocId) -> Option<std::time::Duration> {
         let fast = self
             .store
             .document(doc)
-            .is_some_and(DocumentModel::wants_fast_poll);
+            .is_some_and(|d| d.wants_fast_poll() || d.loads_plugins());
         let d = self.store.document(doc);
         self.transports.get(&doc).map(|t| {
             let every = d.map_or_else(|| t.poll_interval(), |d| t.poll_interval_for(d));

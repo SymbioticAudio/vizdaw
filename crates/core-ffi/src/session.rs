@@ -3069,6 +3069,7 @@ impl Session {
                 params_changed: Vec::new(),
                 problems: Vec::new(),
                 media_changed: false,
+                plugins_loading: None,
                 overviews_changed: false,
                 editor_resize: Vec::new(),
             };
@@ -3190,6 +3191,10 @@ impl Session {
                 params_changed: n.params_changed.into_iter().collect(),
                 problems: n.problems,
                 media_changed,
+                plugins_loading: plugins::with(self.id, |p| {
+                    p.map_or(0, |p| u32::try_from(p.pending()).unwrap_or(u32::MAX))
+                })
+                .ok(),
                 overviews_changed: found.changed,
                 editor_resize: n.editor_resize,
             })

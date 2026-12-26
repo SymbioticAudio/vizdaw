@@ -117,6 +117,10 @@ pub enum SlotState {
     Failed(String),
 }
 
+/// How long one call goes on finishing prepared loads: once it is used up,
+/// the rest wait for the next call (half a 60 Hz frame).
+const FINISH_BUDGET: Duration = Duration::from_millis(8);
+
 /// How long an open gesture may go without an event from the plugin before
 /// the host closes it (its `End` was lost).
 pub const GESTURE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1211,11 +1215,25 @@ impl PluginHost {
                 }
             }
         }
-        // One load per call; a prepared load whose slot was removed or
+        // Quick loads together, a slow one alone: the caller's window draws
+        // between two calls. A prepared load whose slot was removed or
         // started loading again since is dropped.
+        let started = Instant::now();
         while let Some((id, generation, prepared)) = self.finishing.pop_front() {
-            if self.is_loading(id, generation) {
+            if !self.is_loading(id, generation) {
+                continue;
+            }
+            // A plug-in's panic costs its own slot, as on the loader thread.
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.finish(id, prepared, &mut r);
+            }));
+            if done.is_err() {
+                let why = "failed: the plug-in panicked".to_string();
+                r.failed.push((id, why.clone()));
+                self.fail(id, why);
+                self.owed_load = true;
+            }
+            if started.elapsed() >= FINISH_BUDGET {
                 break;
             }
         }

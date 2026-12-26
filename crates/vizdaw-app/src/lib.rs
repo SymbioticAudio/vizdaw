@@ -57,6 +57,7 @@ pub mod open_files;
 pub mod panels;
 pub mod piano_roll;
 pub mod plugin_browser;
+pub mod plugin_loading;
 pub mod plugin_manager;
 pub mod plugin_panel;
 pub mod plugin_prefs;

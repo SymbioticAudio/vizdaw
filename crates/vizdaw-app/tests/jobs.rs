@@ -125,9 +125,9 @@ fn a_failed_job_shows_an_alert_and_problems_show_a_banner() {
     let problems = ProjectBanner::Problems(vec!["b.wav: not audio".into()]);
     assert!(m.banners().contains(&problems));
     assert_eq!(problems.text(), "b.wav: not audio");
-    assert_eq!(problems.button(), "Dismiss");
+    assert_eq!(problems.button().as_deref(), Some("Dismiss"));
     assert!(m.alert.is_none());
-    m.run_banner(problems.action());
+    m.run_banner(problems.action().unwrap());
     assert!(!m.banners().contains(&problems));
 
     f.script_job(JobScript::failed("disk full").steps(&[0.5]));
@@ -261,7 +261,7 @@ fn mismatched_media_offers_convert() {
         banner.text(),
         "3 media files are not in the project format (48 kHz, 24-bit) and stay silent."
     );
-    assert_eq!(banner.button(), "Convert 3 Files");
+    assert_eq!(banner.button().as_deref(), Some("Convert 3 Files"));
     let one = ProjectBanner::Mismatched {
         count: 1,
         label: "44.1 kHz, 16-bit".into(),
@@ -270,10 +270,10 @@ fn mismatched_media_offers_convert() {
         one.text(),
         "1 media file is not in the project format (44.1 kHz, 16-bit) and stay silent."
     );
-    assert_eq!(one.button(), "Convert 1 File");
+    assert_eq!(one.button().as_deref(), Some("Convert 1 File"));
 
     f.script_job(JobScript::done().steps(&[0.5]));
-    m.run_banner(banner.action());
+    m.run_banner(banner.action().unwrap());
     assert_eq!(f.jobs_started()[0].request, JobRequest::Convert);
     // Hidden while converting.
     assert!(
@@ -301,8 +301,11 @@ fn a_device_at_another_rate_offers_to_change_the_project_rate() {
         banner.text(),
         "The audio device runs at 44.1 kHz; this project is 48 kHz. Audio regions are muted."
     );
-    assert_eq!(banner.button(), "Change Project Rate to 44.1 kHz");
-    m.run_banner(banner.action());
+    assert_eq!(
+        banner.button().as_deref(),
+        Some("Change Project Rate to 44.1 kHz")
+    );
+    m.run_banner(banner.action().unwrap());
     assert_eq!(
         f.jobs_started()[0].request,
         JobRequest::Format(ProjectFormatRow {
@@ -359,7 +362,7 @@ fn disk_too_slow_follows_the_faults() {
         banner.text(),
         "Disk too slow: some audio played as silence."
     );
-    assert_eq!(banner.button(), "Dismiss");
+    assert_eq!(banner.button().as_deref(), Some("Dismiss"));
     m.run_banner(BannerAction::DismissDiskWarning);
     assert!(!m.banners().contains(&banner));
     m.poll_transport().unwrap();
@@ -398,8 +401,8 @@ fn cancelling_a_job_asks_the_session() {
         progress: 0.4,
     };
     assert_eq!(m.banners(), vec![banner.clone()]);
-    assert_eq!(banner.button(), "Cancel");
-    m.run_banner(banner.action());
+    assert_eq!(banner.button().as_deref(), Some("Cancel"));
+    m.run_banner(banner.action().unwrap());
     assert_eq!(f.cancelled_jobs(), vec![1]);
     m.poll_jobs();
     assert!(m.jobs().is_empty());
