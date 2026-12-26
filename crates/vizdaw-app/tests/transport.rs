@@ -426,6 +426,64 @@ fn the_stopped_readouts_are_the_shown_sequences() {
     assert_ne!(sig, "3/4");
 }
 
+/// Stopped, all four readouts are of one place in the shown sequence, by
+/// the core's own rules: Bar and Time too when another sequence played
+/// last, the Tempo at the playhead itself (not the mean of the beat after
+/// it) and along an eased curve.
+#[test]
+fn the_stopped_readouts_agree_on_the_shown_sequence() {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    use vizdaw_ffi::events::{SegmentShapeRow, TempoPointRow};
+    const BAR: i64 = 61_440;
+    let session = vizdaw_ffi::Session::new_demo().unwrap();
+    let mut real = DocumentModel::new(session.clone()).unwrap();
+    let seq = real.selected_seq().unwrap();
+    let point = |tick, bpm, shape| TempoPointRow { tick, bpm, shape };
+    let tempo = vec![
+        point(0, 60., SegmentShapeRow::Hold),
+        point(BAR, 100., SegmentShapeRow::EaseIn { bend: 800 }),
+        point(3 * BAR, 200., SegmentShapeRow::Hold),
+    ];
+    let edit = SequenceEdit::SetTempo { seq, tempo };
+    assert!(real.edit(EditCommand::Sequence { edit }));
+    let mut meter = real.sequence_info(seq).unwrap().meter.clone();
+    meter[0].num = 3;
+    let edit = SequenceEdit::SetMeter { seq, meter };
+    assert!(real.edit(EditCommand::Sequence { edit }));
+    // Those maps on the shown sequence, 3, of a transport that says what
+    // the sequence that played last (or the beat ahead) gives.
+    let f = Arc::new(demo_fake());
+    let mut info = real.sequence_info(seq).unwrap().clone();
+    info.id = 3;
+    f.set_info(3, info);
+    let at = |tick: i64, last: u64| {
+        f.set_transport(|t| {
+            t.tick = tick;
+            t.seq = Some(last);
+            t.position_bbu = "9.9.9".into();
+            t.seconds = 99.;
+            t.ticks_per_second = 23_040.;
+        });
+        let (doc, t) = setup(&f);
+        assert_eq!(doc.selected_seq(), Some(3));
+        t.readout_of(&doc).texts
+    };
+    // Just before the change to 100, whichever sequence played last.
+    for last in [3, 1] {
+        let r = at(BAR - 960, last);
+        assert_eq!(r.tempo, "60.00", "{last}");
+        assert_eq!(r.signature, "3/4", "{last}");
+        assert_eq!(r.bar, "2.1.900", "{last}: bars of three beats");
+        assert_eq!(r.time, "0:03.938", "{last}: a beat a second");
+    }
+    // Halfway along the curve it is well under the straight line's 150.
+    let r = at(2 * BAR, 1);
+    let bpm: f64 = r.tempo.parse().unwrap();
+    assert!(bpm > 100. && bpm < 140., "{bpm}");
+    let secs = session.seconds_at(seq, vec![2 * BAR]).unwrap()[0];
+    assert_eq!(r.time, vizdaw_app::transport::format_time(secs));
+}
+
 #[test]
 fn the_key_and_channel_paths_play_the_same_sequence() {
     let f = Arc::new(demo_fake());

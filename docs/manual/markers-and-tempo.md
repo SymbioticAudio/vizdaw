@@ -30,6 +30,7 @@ Each sequence has its own tempo map and meter map. A tempo change sets the speed
 - [[cmd:transport.insert_meter]] inserts a meter change at the bar line at or after the playhead, ready to type in the List.
 - Right-click the ruler for the same two items.
 - Double-click the transport bar's Tempo or Sig readout to change the tempo or meter in effect at the playhead.
+- While stopped, the Bar, Time, Tempo and Sig readouts are those of the sequence you see. While playing, they are those of the sequence that plays.
 
 Tempo can be from 5 to 999 BPM. Meters are typed as beats over note value, such as 3/4 or 7/8.
 

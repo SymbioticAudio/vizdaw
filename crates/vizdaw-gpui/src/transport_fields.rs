@@ -254,13 +254,13 @@ impl DocumentWindow {
     /// Applies readout `f`'s typed text: refused, the edit goes on.
     fn commit_readout(&mut self, f: TransportField, window: &mut Window, cx: &mut Context<Self>) {
         let editing = self.transport_fields.editing.as_ref();
-        let Some(entry) = editing.and_then(|e| e.entry) else {
+        let Some(entry) = editing.and_then(|e| e.entry.clone()) else {
             return self.end_field(f, false, window, cx);
         };
         let text = self.transport_fields.input(f).read(cx).text().to_owned();
         let mut took = false;
         self.with_model(cx, |d| {
-            took = transport_fields::commit_readout(d, f, &text, entry);
+            took = transport_fields::commit_readout(d, f, &text, &entry);
         });
         if !took {
             return;
