@@ -2753,7 +2753,13 @@ fn loudness(l: &Loudness, scope: &mut RegistryScope) -> AnyElement {
         .size_full()
         .cursor_pointer()
         .child(lines)
-        .child(scope.control("button", &l.label(), true))
+        .child(scope.control_doing(
+            "button",
+            &l.label(),
+            true,
+            false,
+            Some(Does::Command("mixer.reset_loudness")),
+        ))
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(RunCommand::new("mixer.reset_loudness")), cx);
         });
