@@ -919,9 +919,16 @@ impl Document {
         Ok((ev, loc))
     }
 
-    /// Replaces an event (matched by ID) in place; its tick may change.
-    pub(crate) fn replace_event(&mut self, ev: Event) -> Result<EventLoc> {
-        let (_, loc) = self.remove_event(ev.id)?;
+    /// Replaces an event (matched by ID) in place; its tick may change. A
+    /// note that got shorter loses its per-note points past the new end.
+    pub(crate) fn replace_event(&mut self, mut ev: Event) -> Result<EventLoc> {
+        let (old, loc) = self.remove_event(ev.id)?;
+        if let (EventBody::Note { duration: was, .. }, EventBody::Note { duration: now, .. }) =
+            (&old.body, &ev.body)
+            && now < was
+        {
+            ev.body.trim_per_note();
+        }
         self.insert_event(loc.seq, loc.lane, Some(loc.take), ev)
     }
 

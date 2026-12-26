@@ -23,6 +23,8 @@ pub enum ProjectBanner {
         kind: JobKindRow,
         progress: f32,
     },
+    /// Plug-ins loading: the `at`th of `total` now. It has no button.
+    Plugins { at: u32, total: u32 },
     /// Media not in the project format: Convert.
     Mismatched { count: u32, label: String },
     /// The device would not switch to the project rate: regions are muted.
@@ -59,6 +61,7 @@ impl ProjectBanner {
     pub fn text(&self) -> String {
         match self {
             Self::Job { kind, .. } => job_text(*kind).into(),
+            Self::Plugins { at, total } => format!("Loading plug-ins, {at} of {total}\u{2026}"),
             Self::Mismatched { count, label } => format!(
                 "{count} media file{} not in the project format ({label}) and stay silent.",
                 if *count == 1 { " is" } else { "s are" }
@@ -73,9 +76,10 @@ impl ProjectBanner {
         }
     }
 
-    /// The button's title.
-    pub fn button(&self) -> String {
-        match self {
+    /// The button's title, for a bar with one.
+    pub fn button(&self) -> Option<String> {
+        Some(match self {
+            Self::Plugins { .. } => return None,
             Self::Job { .. } => "Cancel".into(),
             Self::Mismatched { count, .. } => {
                 format!("Convert {count} File{}", if *count == 1 { "" } else { "s" })
@@ -84,7 +88,7 @@ impl ProjectBanner {
                 format!("Change Project Rate to {}", khz(*device))
             }
             Self::DiskTooSlow | Self::Problems(_) => "Dismiss".into(),
-        }
+        })
     }
 
     /// A held merge holds this button back (Convert, the rate change:
@@ -94,15 +98,16 @@ impl ProjectBanner {
         matches!(self, Self::Mismatched { .. } | Self::RateMismatch { .. })
     }
 
-    /// What the button does.
-    pub fn action(&self) -> BannerAction {
-        match self {
+    /// What the button does, for a bar with one.
+    pub fn action(&self) -> Option<BannerAction> {
+        Some(match self {
+            Self::Plugins { .. } => return None,
             Self::Job { id, .. } => BannerAction::CancelJob(*id),
             Self::Mismatched { .. } => BannerAction::Convert,
             Self::RateMismatch { .. } => BannerAction::ChangeRateToDevice,
             Self::DiskTooSlow => BannerAction::DismissDiskWarning,
             Self::Problems(_) => BannerAction::DismissProblems,
-        }
+        })
     }
 }
 
@@ -126,6 +131,11 @@ impl DocumentModel {
                 progress: j.progress,
             })
             .collect();
+        out.extend(
+            self.plugin_loading
+                .shown()
+                .map(|(at, total)| ProjectBanner::Plugins { at, total }),
+        );
         if let Some(i) = &self.project_info {
             if i.rate_mismatch {
                 out.push(ProjectBanner::RateMismatch {

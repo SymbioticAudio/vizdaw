@@ -457,6 +457,7 @@ fn unroll_loop(
                 if let EventBody::Note { duration, .. } = &mut c.body {
                     *duration = (*duration).min(end - c.tick);
                 }
+                c.body.trim_per_note();
             }
             ids.push(c.id);
             d.insert_event(seq, lane, Some(take), c)?;

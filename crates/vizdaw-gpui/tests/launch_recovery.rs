@@ -3,7 +3,7 @@
 //! real call would look in this user's temporary folder.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +41,16 @@ type Revealed = Rc<RefCell<Vec<PathBuf>>>;
 /// the document windows there when the launch returned, before anything
 /// in the background ran.
 fn launch(core: &Arc<FakeCore>, channel: bool, cx: &mut TestAppContext) -> (Revealed, usize) {
+    launch_with(core, Prefs::in_memory(), channel, cx)
+}
+
+/// [`launch`] with these preferences.
+fn launch_with(
+    core: &Arc<FakeCore>,
+    prefs: Prefs,
+    channel: bool,
+    cx: &mut TestAppContext,
+) -> (Revealed, usize) {
     let store = DocumentStore::with_core(core.clone());
     let revealed = Revealed::default();
     let seen = revealed.clone();
@@ -51,7 +61,7 @@ fn launch(core: &Arc<FakeCore>, channel: bool, cx: &mut TestAppContext) -> (Reve
             Rc::new(move |p, _| seen.borrow_mut().push(p.to_path_buf())),
             cx,
         );
-        vizdaw_gpui::launch(&state, Prefs::in_memory(), false, &[], cx, |cx| {
+        vizdaw_gpui::launch(&state, prefs, false, &[], cx, |cx| {
             if channel {
                 control::pump(&Calls::default(), cx);
             }
@@ -134,6 +144,143 @@ fn show_in_finder_reveals_the_folder(cx: &mut TestAppContext) {
     assert_eq!(*revealed.borrow(), [PathBuf::from(FOLDER)]);
     assert_eq!(shown(cx), []);
     assert_eq!(waiting(cx), None);
+}
+
+/// A folder of recordings that is there, and a preferences file beside it.
+fn on_disk() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Untitled");
+    std::fs::create_dir(&folder).unwrap();
+    let prefs = dir.path().join("preferences.json");
+    (dir, folder, prefs)
+}
+
+fn recordings_in(folder: &Path) -> RescuedRecordingsRow {
+    RescuedRecordingsRow {
+        line: LINE.into(),
+        folder: Some(folder.to_string_lossy().into_owned()),
+        songs: vec![],
+    }
+}
+
+/// While the message is up it is in the preferences, so a crash or a quit
+/// then leaves it for the next launch; an answer takes it out.
+#[gpui::test]
+fn the_message_is_kept_until_it_is_answered(cx: &mut TestAppContext) {
+    let (_dir, folder, prefs) = on_disk();
+    launch_with(&rescued(folder.to_str()), Prefs::at(&prefs), false, cx);
+    assert_eq!(cx.pending_prompt(), Some(told()));
+    assert_eq!(Prefs::at(&prefs).recovered(), Some(recordings_in(&folder)));
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(Prefs::at(&prefs).recovered(), None);
+}
+
+/// Its window closed, so it became an alert of its own: OK there answers it
+/// too.
+#[gpui::test]
+fn ok_on_the_alert_answers_the_kept_message(cx: &mut TestAppContext) {
+    let (_dir, folder, prefs) = on_disk();
+    cx.update(vizdaw_gpui::sheet_host::use_sheet_prompts);
+    launch_with(&rescued(folder.to_str()), Prefs::at(&prefs), false, cx);
+    let asking = cx.update(|cx| showing(cx)[0].0);
+    asking
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(Prefs::at(&prefs).recovered(), Some(recordings_in(&folder)));
+    let dialog = cx.update(|cx| dialogs(cx))[0]
+        .downcast::<AskDialog>()
+        .unwrap();
+    dialog
+        .update(cx, |d, window, _| d.press(0, window))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(cx), []);
+    assert_eq!(Prefs::at(&prefs).recovered(), None);
+}
+
+/// Under the channel nobody can answer, so it is told once and not kept.
+#[gpui::test]
+fn under_the_channel_the_message_is_not_kept(cx: &mut TestAppContext) {
+    let (_dir, folder, prefs) = on_disk();
+    launch_with(&rescued(folder.to_str()), Prefs::at(&prefs), true, cx);
+    assert_eq!(waiting(cx), Some(told()));
+    assert_eq!(Prefs::at(&prefs).recovered(), None);
+}
+
+/// The next launch tells it, with its buttons, though the core has nothing
+/// new.
+#[gpui::test]
+fn a_kept_message_is_told_at_the_next_launch(cx: &mut TestAppContext) {
+    let (_dir, folder, file) = on_disk();
+    let mut prefs = Prefs::at(&file);
+    prefs.set_recovered(Some(&recordings_in(&folder))).unwrap();
+    let (revealed, _) = launch_with(&Arc::new(FakeCore::new()), prefs, false, cx);
+    assert_eq!(shown(cx), [Showing::Asked(TITLE.into())]);
+    assert_eq!(cx.pending_prompt(), Some(told()));
+    cx.simulate_prompt_answer(SHOW);
+    cx.run_until_parked();
+    assert_eq!(*revealed.borrow(), [folder]);
+    assert_eq!(Prefs::at(&file).recovered(), None);
+}
+
+/// Another rescue at the next launch: both are told in one message.
+#[gpui::test]
+fn a_kept_message_joins_a_new_one(cx: &mut TestAppContext) {
+    let (_dir, folder, file) = on_disk();
+    let mut prefs = Prefs::at(&file);
+    prefs.set_recovered(Some(&recordings_in(&folder))).unwrap();
+    let core = Arc::new(FakeCore::new());
+    core.set_rescued(Some(RescuedRecordingsRow {
+        line: SONG_LINE.into(),
+        folder: None,
+        songs: vec![SONG.into()],
+    }));
+    launch_with(&core, prefs, false, cx);
+    let both = format!("{LINE} {SONG_LINE}");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some(("Recovered Song".into(), both.clone()))
+    );
+    assert_eq!(
+        Prefs::at(&file).recovered().map(|r| r.line),
+        Some(both),
+        "kept together"
+    );
+    cx.simulate_prompt_answer("Open Song");
+    cx.run_until_parked();
+    assert!(core.calls().iter().any(|c| c.contains(SONG)));
+}
+
+/// The recordings were found and moved away since: nothing to tell.
+#[gpui::test]
+fn a_kept_message_about_files_that_went_is_dropped(cx: &mut TestAppContext) {
+    let (_dir, folder, file) = on_disk();
+    let mut prefs = Prefs::at(&file);
+    prefs.set_recovered(Some(&recordings_in(&folder))).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+    launch_with(&Arc::new(FakeCore::new()), prefs, false, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!((shown(cx), waiting(cx)), (vec![], None));
+    assert_eq!(Prefs::at(&file).recovered(), None);
+}
+
+/// A refused rescue still tells the kept message.
+#[gpui::test]
+fn a_refused_rescue_does_not_hide_the_kept_message(cx: &mut TestAppContext) {
+    let (_dir, folder, file) = on_disk();
+    let mut prefs = Prefs::at(&file);
+    prefs.set_recovered(Some(&recordings_in(&folder))).unwrap();
+    let core = Arc::new(FakeCore::new());
+    core.fail_next(
+        CALL,
+        VizError::Internal {
+            message: "a panic in the core".into(),
+        },
+    );
+    launch_with(&core, prefs, false, cx);
+    assert_eq!(cx.pending_prompt(), Some(told()));
 }
 
 const SONG: &str = "/x/VizDAW/Recovered Song.vizdaw";

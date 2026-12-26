@@ -53,6 +53,7 @@ struct Script {
 }
 
 /// `bad` fails on the loader after 60 ms; `far` has too much latency;
+/// `boom` panics on the main thread and `slow` takes 20 ms there;
 /// anything else loads at once. The prepared value names the plugin it was
 /// prepared for, and the instance reports that plugin.
 struct F(Arc<Script>);
@@ -77,6 +78,10 @@ impl PluginFormat for F {
         p: Prepared,
     ) -> Result<Box<dyn PluginInstance>, HostError> {
         let id = *p.0.downcast::<String>().unwrap();
+        assert!(id != "boom", "the plug-in's own bug");
+        if id == "slow" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let port = |n: &str| AudioPortInfo {
             name: n.into(),
             channels: 2,
@@ -404,12 +409,12 @@ fn a_persistent_load_error_hands_out_gestures_and_is_not_retried() {
 
 #[test]
 fn a_stale_prepared_load_does_not_finish_a_reused_slot() {
-    // Two slots finish preparing before the host finishes them (one per
-    // idle); meanwhile the second slot is given another plugin.
+    // Two slots finish preparing before the host finishes them (the
+    // first is slow, so it ends the idle); meanwhile the second slot is given another plugin.
     let doc = demo_document().unwrap();
     let mut b = Builder::from_doc(doc.clone());
     let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
-    b.insert(synth, r("one")).unwrap();
+    b.insert(synth, r("slow")).unwrap();
     let base = b.finish();
     let mut b1 = Builder::from_doc(base.clone());
     let id = b1.insert(synth, r("two")).unwrap();
@@ -500,4 +505,41 @@ fn an_eq_slot_is_loaded_as_an_effect() {
         .unwrap();
     let made = rig.host.factory().make(&slot, SR, 4096);
     assert!(made.is_ok(), "{:?}", made.err());
+}
+
+/// A host with `plugins` on the synth's strip, every one prepared by the
+/// loader and none finished yet.
+fn prepared(plugins: &[&str]) -> (PluginHost, Vec<PluginInstanceId>) {
+    let mut b = Builder::from_doc(demo_document().unwrap());
+    let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
+    let ids: Vec<_> = plugins
+        .iter()
+        .map(|p| b.insert(synth, r(p)).unwrap())
+        .collect();
+    let mut host = PluginHost::new(SR, 512).unwrap();
+    host.add_format(Box::new(F(Arc::new(Script::default()))));
+    host.sync(&b.finish());
+    std::thread::sleep(Duration::from_millis(200));
+    (host, ids)
+}
+
+#[test]
+fn quick_loads_finish_together_and_a_slow_one_ends_the_tick() {
+    let (mut host, ids) = prepared(&["a", "b", "c", "slow", "slow", "d"]);
+    assert_eq!(host.idle().loaded, ids[..4], "up to the first slow one");
+    assert_eq!(host.pending(), 2);
+    assert_eq!(host.idle().loaded, ids[4..5]);
+    assert_eq!(host.idle().loaded, ids[5..]);
+    assert_eq!(host.pending(), 0);
+}
+
+#[test]
+fn a_panic_while_a_plugin_finishes_loading_fails_that_slot_only() {
+    let (mut host, ids) = prepared(&["boom", "a"]);
+    let all = host.wait_ready(WAIT);
+    assert_eq!(all.loaded, ids[1..]);
+    assert_eq!(all.failed.len(), 1);
+    assert_eq!(all.failed[0].0, ids[0]);
+    assert_eq!(host.failure(ids[0]), Some("failed: the plug-in panicked"));
+    assert_eq!(host.pending(), 0);
 }

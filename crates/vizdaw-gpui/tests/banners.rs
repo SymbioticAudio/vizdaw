@@ -11,6 +11,7 @@ use serde_json::Value;
 use vizdaw_app::testing::{FakeSession, JobScript, demo_fake};
 use vizdaw_app::{DocId, DocumentStore};
 use vizdaw_ffi::{BitDepthRow, ProjectFormatRow, ProjectInfoRow};
+use vizdaw_gpui::app_state::FAST_POLL;
 use vizdaw_gpui::{AppState, DocumentWindow};
 
 struct Setup {
@@ -217,4 +218,43 @@ fn a_finished_jobs_problems_show_until_dismissed(cx: &mut TestAppContext) {
     );
     s.click("button", "Dismiss");
     assert!(s.node("text", text).is_none());
+}
+
+#[gpui::test]
+fn plug_ins_that_load_slowly_show_a_bar_without_a_button(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    let bar = |s: &mut Setup| {
+        s.nodes().into_iter().find(|n| {
+            n["role"] == "progress"
+                && n["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("Loading plug-ins"))
+        })
+    };
+    let wait = |s: &mut Setup, ms| {
+        std::thread::sleep(Duration::from_millis(ms));
+        s.tick();
+    };
+    let every = |s: &Setup| {
+        let doc = s.doc();
+        s.app.read_with(&s.cx, |a, _| a.poll_interval(doc).unwrap())
+    };
+    let usual = every(&s);
+    s.fake.set_plugins_loading(4);
+    std::thread::sleep(Duration::from_millis(60));
+    s.cx.executor().advance_clock(usual);
+    s.cx.run_until_parked();
+    assert_eq!(every(&s), FAST_POLL, "the next load does not wait");
+    assert!(bar(&mut s).is_none(), "not in the first half second");
+    s.fake.set_plugins_loading(3);
+    wait(&mut s, 550);
+    let b = bar(&mut s).expect("the bar");
+    assert_eq!(b["label"], "Loading plug-ins, 2 of 4\u{2026}");
+    assert_eq!(b["value"], "0.25");
+    s.expect("text", "Loading plug-ins, 2 of 4\u{2026}");
+    assert!(s.node("button", "Cancel").is_none());
+    s.fake.set_plugins_loading(0);
+    wait(&mut s, 60);
+    assert!(bar(&mut s).is_none(), "gone once they are in");
+    assert_eq!(every(&s), usual);
 }
