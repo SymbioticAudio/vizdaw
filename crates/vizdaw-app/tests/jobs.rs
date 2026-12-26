@@ -591,6 +591,7 @@ fn the_job_answer_is_swifts() {
             bits: "24-bit".into(),
             channels: 2,
             clipped: 0,
+            loudness: None,
         }],
         media: vec![4],
     };
@@ -643,6 +644,7 @@ fn the_model_answers_a_bounce_with_its_files() {
             dither: false,
             add_to_project: true,
             replace: false,
+            loudness: None,
         })
         .unwrap();
     let m = model(&f);

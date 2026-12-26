@@ -347,6 +347,7 @@ fn container_name(c: Container) -> &'static str {
         Container::Wav => "WAV",
         Container::Aiff => "AIFF",
         Container::Caf => "CAF",
+        Container::Flac => "FLAC",
     }
 }
 

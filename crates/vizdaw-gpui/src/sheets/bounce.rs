@@ -2,7 +2,8 @@
 //! `Bounce` picker `Mix`/`Stems` (off while the bounce runs); for stems a
 //! toggle per strip; the captions; `Time selection only` (off without
 //! one); the Format, Bits, Rate (`Other…` opens the `Rate (Hz)` field) and
-//! Dither rows; `Add to project` and `Also write the files`; the core's
+//! Dither rows; for a mix's file `Normalize loudness` with its targets;
+//! `Add to project` and `Also write the files`; the core's
 //! warning, `Length <m:ss.t> + tail`, the error and, while the bounce
 //! runs, its progress. `Cancel` and `Bounce` (off with stems and none
 //! chosen); while it runs only `Cancel`, which cancels the job.
@@ -30,8 +31,9 @@ use gpui::{
 use vizdaw_app::DocId;
 use vizdaw_app::audio_format::AudioFormatChoices;
 use vizdaw_app::bounce::{
-    ADD_TO_PROJECT, ALSO_WRITE_FILES, BOUNCE, BounceChoices, CANCEL, CAPTION, FAILED, MIX, STEMS,
-    STEMS_CAPTION, Source, TIME_SELECTION_ONLY, TITLE, extension,
+    ADD_TO_PROJECT, ALSO_WRITE_FILES, BOUNCE, BounceChoices, CANCEL, CAPTION, FAILED,
+    LOUDNESS_CAPTION, MIX, NORMALIZE_LOUDNESS, STEMS, STEMS_CAPTION, Source, TARGET, TARGETS,
+    TIME_SELECTION_ONLY, TITLE, extension,
 };
 use vizdaw_app::panels;
 use vizdaw_ffi::StripRow;
@@ -52,6 +54,9 @@ const WIDTH: f32 = 440.;
 const STEMS_HEIGHT: f32 = 120.;
 /// The accessibility label of the sheet's progress bar.
 pub const PROGRESS_LABEL: &str = "Bounce progress";
+/// What choosing a segment does to the choices.
+type Choose = Box<dyn Fn(&mut BounceChoices)>;
+
 /// What the sheet shows of the document, read once per frame.
 struct View {
     choices: BounceChoices,
@@ -207,32 +212,43 @@ fn toggle(
     super::audio_format::toggle(id, label, label, on, enabled, scope, flip)
 }
 
-/// The `Mix`/`Stems` segments (`button`s, the chosen one selected).
-fn segments(doc: DocId, source: Source, enabled: bool, scope: &mut RegistryScope) -> AnyElement {
-    let seg = |i: usize, s: Source, title: &str, scope: &mut RegistryScope| {
-        let on = source == s;
-        div()
-            .id(("bounce-source", i))
-            .relative()
-            .h(px(22.))
-            .px_3()
-            .flex()
-            .items_center()
-            .bg(rgb(if on { colors::on() } else { colors::button() }))
-            .text_color(rgb(if enabled {
-                colors::text()
-            } else {
-                colors::disabled()
-            }))
-            .child(title.to_owned())
-            .child(scope.control_selected("button", title, enabled, None, on))
-            .when(enabled, |d| {
-                d.cursor_pointer().on_click(move |_, window, cx| {
-                    edit(doc, window, cx, |c| c.source = s);
-                    cx.stop_propagation();
+/// Segments (`button`s, the chosen one selected): each a title, whether it
+/// is on, and what choosing it does.
+fn segments(
+    id: &'static str,
+    doc: DocId,
+    items: Vec<(String, bool, Choose)>,
+    enabled: bool,
+    scope: &mut RegistryScope,
+) -> AnyElement {
+    let segs = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, on, choose))| {
+            div()
+                .id((id, i))
+                .relative()
+                .h(px(22.))
+                .px_3()
+                .flex()
+                .items_center()
+                .bg(rgb(if on { colors::on() } else { colors::button() }))
+                .text_color(rgb(if enabled {
+                    colors::text()
+                } else {
+                    colors::disabled()
+                }))
+                .child(title.clone())
+                .child(scope.control_selected("button", &title, enabled, None, on))
+                .when(enabled, |d| {
+                    d.cursor_pointer().on_click(move |_, window, cx| {
+                        edit(doc, window, cx, |c| choose(c));
+                        cx.stop_propagation();
+                    })
                 })
-            })
-    };
+                .into_any_element()
+        });
+    let segs: Vec<AnyElement> = segs.collect();
     div()
         .flex()
         .flex_row()
@@ -240,9 +256,30 @@ fn segments(doc: DocId, source: Source, enabled: bool, scope: &mut RegistryScope
         .overflow_hidden()
         .border_1()
         .border_color(colors::border())
-        .child(seg(0, Source::Mix, MIX, scope))
-        .child(seg(1, Source::Stems, STEMS, scope))
+        .children(segs)
         .into_any_element()
+}
+
+/// The `Mix`/`Stems` segments.
+fn source_items(source: Source) -> Vec<(String, bool, Choose)> {
+    [(Source::Mix, MIX), (Source::Stems, STEMS)]
+        .into_iter()
+        .map(|(s, title)| {
+            let choose: Choose = Box::new(move |c| c.source = s);
+            (title.to_owned(), source == s, choose)
+        })
+        .collect()
+}
+
+/// The loudness targets' segments.
+fn target_items(target: i32) -> Vec<(String, bool, Choose)> {
+    TARGETS
+        .into_iter()
+        .map(|t| {
+            let choose: Choose = Box::new(move |c| c.target = t);
+            (format!("{t} LUFS"), target == t, choose)
+        })
+        .collect()
 }
 
 impl Sheet for BounceSheet {
@@ -285,7 +322,10 @@ impl Sheet for BounceSheet {
             .flex_col()
             .gap_2()
             .child(text(TITLE, scope).font_weight(gpui::FontWeight::BOLD))
-            .child(row(TITLE, segments(doc, c.source, !v.job, scope)));
+            .child(row(
+                TITLE,
+                segments("bounce-source", doc, source_items(c.source), !v.job, scope),
+            ));
         if c.source == Source::Stems {
             let mut list = scope.container();
             let clip = list.clip();
@@ -357,6 +397,28 @@ impl Sheet for BounceSheet {
             window,
             cx,
         ));
+        if c.can_normalize() {
+            body = body.child(toggle(
+                ("bounce-toggle", 4),
+                NORMALIZE_LOUDNESS,
+                c.normalize,
+                !v.job,
+                scope,
+                move |window, cx| edit(doc, window, cx, |c| c.normalize = !c.normalize),
+            ));
+            if c.normalize {
+                body = body
+                    .child(row(
+                        TARGET,
+                        segments("bounce-target", doc, target_items(c.target), !v.job, scope),
+                    ))
+                    .child(
+                        text(LOUDNESS_CAPTION, scope)
+                            .text_xs()
+                            .text_color(rgb(colors::dim())),
+                    );
+            }
+        }
         body = body.child(toggle(
             ("bounce-toggle", 2),
             ADD_TO_PROJECT,

@@ -312,7 +312,7 @@ fn show_tracks_tool() -> Value {
 fn show_mixer_tool() -> Value {
     json!({
         "name": SHOW_MIXER,
-        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, and which strips Co-Producer added. Changes nothing.",
+        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing.",
         "inputSchema": object_schema(Map::new(), Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -1559,6 +1559,28 @@ fn joined(items: &[String], total: usize) -> String {
     out
 }
 
+/// The master's live loudness, from `state.get mixer`.
+fn loudness_view(l: Option<&Value>) -> Value {
+    let of = |key: &str| finite(l.and_then(|l| l.get(key)));
+    json!({
+        "integrated_lufs": of("integrated_lufs"), "short_term_lufs": of("short_term_lufs"),
+        "momentary_lufs": of("momentary_lufs"), "true_peak_dbtp": of("true_peak_dbtp"),
+    })
+}
+
+/// `loudness_view`'s line; none when nothing was played.
+fn loudness_text(l: &Value) -> Option<String> {
+    let whole = l["integrated_lufs"].as_f64()?;
+    let mut out = format!("\nLoudness since Play: {whole:.1} LUFS");
+    if let Some(p) = l["true_peak_dbtp"].as_f64() {
+        out.push_str(&format!(", true peak {p:.1} dBTP"));
+    }
+    if let Some(s) = l["short_term_lufs"].as_f64() {
+        out.push_str(&format!(", the last 3 seconds {s:.1} LUFS"));
+    }
+    Some(out)
+}
+
 /// Ruling 5: `show_mixer`'s text and `structuredContent`, from
 /// `state.get mixer`. Both stop at [`MAX_SHOWN`] strips, then "- and N
 /// more". Master's `output_name` is null and is shown as the main output.
@@ -1696,7 +1718,14 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
     if strips.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", strips.len() - MAX_SHOWN));
     }
-    (text, json!({"view": "mixer", "strips": rows}))
+    let loudness = loudness_view(mixer.get("loudness"));
+    if let Some(l) = loudness_text(&loudness) {
+        text.push_str(&l);
+    }
+    (
+        text,
+        json!({"view": "mixer", "strips": rows, "loudness": loudness}),
+    )
 }
 
 /// Ruling 8: `change`'s `structuredContent`. `state` is `ask_in_chat`,

@@ -159,6 +159,8 @@ fn every_container_and_depth_writes_the_frames() {
         (Container::Aiff, BitDepth::Int24, 24),
         (Container::Aiff, BitDepth::Float32, 32),
         (Container::Caf, BitDepth::Int24, 24),
+        (Container::Flac, BitDepth::Int16, 16),
+        (Container::Flac, BitDepth::Int24, 24),
     ] {
         let dest = d.path().join(format!("out {bits}.{}", c.extension()));
         let e = run(&src, &dest, &fmt(c, depth, false), false).unwrap();
@@ -183,6 +185,10 @@ fn every_container_and_depth_writes_the_frames() {
                     }
                 );
                 assert_eq!((ch, frames, b), (2, 1000, bits));
+            }
+            Container::Flac => {
+                let i = FileImporter.probe(&dest).unwrap();
+                assert_eq!((i.channels, i.frames, i.bits), (2, 1000, bits.into()));
             }
             Container::Caf => {
                 let r = CafReader::open(&dest).unwrap();
@@ -1157,4 +1163,109 @@ fn the_edit_copy_name_is_one_pattern() {
     let f = fmt(Container::Wav, BitDepth::Int24, false);
     let e = write_span(&src, 0, 100, d.path(), "Kick", &f).unwrap();
     assert_eq!(e.path, d.path().join(edit_copy_name("Kick", 1)));
+}
+
+/// `seed`'s next pseudo-random bits.
+fn rand(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+/// Signals that are hard on an encoder, `n` samples each.
+fn hard(kind: usize, n: usize) -> Vec<f32> {
+    let mut seed = 0x9E37_79B9_7F4A_7C15 ^ (kind as u64);
+    (0..n)
+        .map(|i| match kind {
+            // Silence, a tone, full-scale noise.
+            0 => 0.0,
+            1 => (i as f32 * 0.05).sin() * 0.7,
+            2 => (rand(&mut seed) as u32 as f32 / u32::MAX as f32) * 2.0 - 1.0,
+            // The extremes alternating, and opposite in the two channels.
+            3 => [1.0, -1.0][i / 2 % 2] * [1.0, -1.0][i % 2],
+            // Clicks in silence.
+            4 => f32::from(u8::from(i % 977 == 0)),
+            // Quiet noise, then loud.
+            _ => {
+                let x = (rand(&mut seed) as u32 as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                if i < n / 2 { x * 1e-4 } else { x }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_flac_holds_the_samples_a_wav_does() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = 0;
+    for (depth, scale) in [(BitDepth::Int16, 32_768.0), (BitDepth::Int24, 8_388_608.0)] {
+        for channels in [1u16, 2] {
+            for frames in [1usize, 31, 4_096, 4_097, 10_000] {
+                for kind in 0..6 {
+                    for dither in [false, true] {
+                        n += 1;
+                        let x = hard(kind, frames * usize::from(channels));
+                        let write = |c: Container| {
+                            let p = d.path().join(format!("{n}.{}", c.extension()));
+                            let mut w =
+                                PcmWriter::create(&p, &fmt(c, depth, dither), channels).unwrap();
+                            // In uneven pieces of whole frames.
+                            for piece in x.chunks(usize::from(channels) * 1_500) {
+                                w.write(piece).unwrap();
+                            }
+                            (w.finish().unwrap(), p)
+                        };
+                        let (wav, wav_path) = write(Container::Wav);
+                        let (flac, flac_path) = write(Container::Flac);
+                        let what = format!("{depth:?} {channels} ch {frames} kind {kind}");
+                        assert_eq!((flac.frames, flac.clipped), (wav.frames, wav.clipped));
+                        let wanted: Vec<i64> = read_wav(&wav_path).5;
+                        let mut got = vec![];
+                        FileImporter
+                            .decode(
+                                &flac_path,
+                                48_000,
+                                &mut |s| {
+                                    got.extend(s.iter().map(|&v| (v * scale) as i64));
+                                    Ok(())
+                                },
+                                &AtomicBool::new(false),
+                            )
+                            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        assert!(got == wanted, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flac_says_its_rate_and_refuses_float() {
+    let d = tempfile::tempdir().unwrap();
+    for rate in [8_000, 11_025, 44_100, 96_000, 192_000, 352_800, 384_000] {
+        let p = d.path().join(format!("{rate}.flac"));
+        let f = ExportFormat {
+            rate,
+            ..fmt(Container::Flac, BitDepth::Int24, false)
+        };
+        let mut w = PcmWriter::create(&p, &f, 2).unwrap();
+        w.write(&signal(5_000)).unwrap();
+        w.finish().unwrap();
+        let info = FileImporter.probe(&p).unwrap();
+        assert_eq!((info.sample_rate, info.channels), (f64::from(rate), 2));
+        assert_eq!(info.frames, 5_000);
+    }
+    let e = PcmWriter::create(
+        &d.path().join("f.flac"),
+        &fmt(Container::Flac, BitDepth::Float32, false),
+        2,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{e:?}").contains("choose 16-bit or 24-bit"),
+        "{e:?}"
+    );
+    assert!(!d.path().join("f.flac").exists());
 }

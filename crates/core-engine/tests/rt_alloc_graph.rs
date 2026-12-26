@@ -112,6 +112,7 @@ fn play_graph(workers: usize, callback_helps: bool, blocks: u32) {
     let mut cfg = EngineConfig::new(48_000.0);
     cfg.workers = workers;
     cfg.route = BuiltinRoute::Both;
+    cfg.loudness = true;
     let sinks = OfflineSinks::new(1 << 20).with_tone();
     let log = sinks.log();
     let (mut engine, renderer) = Engine::new(cfg, Box::new(sinks)).unwrap();

@@ -70,6 +70,8 @@ pub enum ContainerRow {
     Aiff,
     /// Core Audio Format.
     Caf,
+    /// FLAC (16 or 24 bits).
+    Flac,
 }
 
 impl From<ContainerRow> for Container {
@@ -78,6 +80,7 @@ impl From<ContainerRow> for Container {
             ContainerRow::Wav => Container::Wav,
             ContainerRow::Aiff => Container::Aiff,
             ContainerRow::Caf => Container::Caf,
+            ContainerRow::Flac => Container::Flac,
         }
     }
 }
@@ -105,6 +108,32 @@ pub struct BounceRequestRow {
     pub add_to_project: bool,
     /// Replace an existing mix file (the save panel's confirmation); ignored for stems (owner answer 2).
     pub replace: bool,
+    /// Bring the mix file to this loudness in LUFS ([`LOUDEST_TARGET`] at
+    /// most, [`QUIETEST_TARGET`] at least), with a gain alone and with its
+    /// true peak at [`PEAK_CEILING`] or lower. Not for stems, whose balance
+    /// it would change, nor for the project's copy.
+    pub loudness: Option<f64>,
+}
+
+/// The loudest target of [`BounceRequestRow::loudness`], in LUFS.
+pub const LOUDEST_TARGET: f64 = -5.0;
+/// The quietest one.
+pub const QUIETEST_TARGET: f64 = -40.0;
+/// The highest true peak a normalized file has, in dBTP.
+pub const PEAK_CEILING: f64 = -1.0;
+
+/// How loud a mix file is.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct LoudnessRow {
+    /// Its integrated loudness in LUFS; `None`: silent, or shorter than
+    /// 0.4 s.
+    pub lufs: Option<f64>,
+    /// Its true peak in dBTP; `None`: silent.
+    pub true_peak: Option<f64>,
+    /// The gain normalizing gave it, in dB (0 without).
+    pub gain_db: f64,
+    /// The peak ceiling kept it below the target.
+    pub limited: bool,
 }
 
 /// What a bounce would do, before it starts.
@@ -137,6 +166,8 @@ pub struct BouncedFileRow {
     pub channels: u16,
     /// Integer samples clipped at full scale (either sign).
     pub clipped: u64,
+    /// A mix's loudness; `None` for a stem.
+    pub loudness: Option<LoudnessRow>,
 }
 
 /// What a finished bounce wrote. `files` in source order; `media` in source order (Ruling 10).
@@ -326,6 +357,8 @@ pub(crate) struct Plan {
     pub stem_files: Vec<(PathBuf, PathBuf)>,
     /// Replace an existing mix file.
     pub replace: bool,
+    /// The mix file's loudness target in LUFS.
+    pub loudness: Option<f64>,
     /// Add to project.
     pub add: bool,
     /// The names of the imports (the Mix, or each heard stem).
@@ -544,8 +577,21 @@ pub(crate) fn plan(
                 partial_fits(f)?;
             }
         }
-    } else if !req.add_to_project {
-        return Err(model("choose a file or Add to project"));
+    }
+    if let Some(target) = req.loudness {
+        if !mix {
+            return Err(model(
+                "only a mix can be normalized: it would change the balance of stems",
+            ));
+        }
+        if !(QUIETEST_TARGET..=LOUDEST_TARGET).contains(&target) {
+            return Err(model(format!(
+                "a loudness of {target} LUFS (choose {QUIETEST_TARGET} to {LOUDEST_TARGET})"
+            )));
+        }
+        if req.path.is_none() {
+            return Err(model("normalizing needs a file to write"));
+        }
     }
     let import_names = if !req.add_to_project {
         Vec::new()
@@ -570,6 +616,7 @@ pub(crate) fn plan(
         mix_path,
         stem_files,
         replace: req.replace,
+        loudness: req.loudness,
         add: req.add_to_project,
         import_names,
         external_lanes: common.external_lanes,
@@ -597,6 +644,15 @@ pub(crate) fn export_format(
         dither,
         dither_stream: 0,
     }
+}
+
+/// Refuses a request with nowhere to put the bounce. Not in [`plan`]: a
+/// check may come before the file is chosen (the sheet's, as it opens).
+pub(crate) fn check_goes_somewhere(req: &BounceRequestRow) -> Result<(), VizError> {
+    if req.path.is_none() && !req.add_to_project {
+        return Err(model("choose a file or Add to project"));
+    }
+    Ok(())
 }
 
 /// Refuses an unknown strip, one listed twice, and more strips than the
@@ -736,6 +792,7 @@ pub(crate) fn stems_plan(
         mix_path: None,
         stem_files,
         replace: false,
+        loudness: None,
         add,
         import_names,
         external_lanes: common.external_lanes,
@@ -865,6 +922,19 @@ fn underrun_line(n: u64) -> String {
     match n {
         1 => "the disk fell behind once while bouncing".into(),
         n => format!("the disk fell behind {n} times while bouncing"),
+    }
+}
+
+/// What a mix that measures `l` is once written, brought to `target` LUFS
+/// when there is one.
+fn leveled(l: &core_media::loudness::Loudness, target: Option<f64>) -> LoudnessRow {
+    let n = target.map(|t| core_media::loudness::normalize(l, t, PEAK_CEILING));
+    let gain_db = n.map_or(0.0, |n| n.gain_db);
+    LoudnessRow {
+        lufs: l.lufs.map(|x| x + gain_db),
+        true_peak: l.true_peak.map(|x| x + gain_db),
+        gain_db,
+        limited: n.is_some_and(|n| n.limited),
     }
 }
 
@@ -1134,7 +1204,31 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
         }
     }
     prog.set(0.9);
-    // 6. Every export to its partial (0.9–1.0).
+    // 6. A mix file's loudness (0.9–0.93), then every export to its partial
+    // (to 1.0).
+    let mut loudness: Option<LoudnessRow> = None;
+    if let (Some(dest), Some(temp)) = (&plan.mix_path, temps.0.first()) {
+        match core_media::loudness::measure(
+            temp,
+            Some(stats.frames),
+            &mut |f| prog.set(0.9 + 0.03 * f.clamp(0.0, 1.0)),
+            cancel,
+        ) {
+            Ok(l) => loudness = Some(leveled(&l, plan.loudness)),
+            Err(MediaError::Cancelled) => return Work::Cancelled,
+            // A readout alone never costs the file.
+            Err(e) if plan.loudness.is_none() => {
+                problems.push(format!("{}: {}", display_name(dest), media_words(&e)));
+            }
+            Err(e) => {
+                return failed(
+                    problems,
+                    format!("{}: {}", display_name(dest), media_words(&e)),
+                );
+            }
+        }
+    }
+    let from = if plan.mix { 0.93 } else { 0.9 };
     let mut exports: Vec<(PathBuf, Option<PathBuf>, PathBuf)> = Vec::new();
     if let Some(p) = &plan.mix_path {
         if let Some(t) = temps.0.first() {
@@ -1164,14 +1258,15 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
         } else {
             stats.frames
         };
-        let r = core_media::export::write_partial(
+        let r = core_media::export::write_partial_at(
             importer.as_ref(),
             temp,
             dest,
             &fmt,
             Some(frames),
             replace,
-            &mut |f| prog.set(0.9 + 0.1 * (k as f32 + f.clamp(0.0, 1.0)) / n),
+            loudness.map_or(0.0, |l| l.gain_db),
+            &mut |f| prog.set(from + (1.0 - from) * (k as f32 + f.clamp(0.0, 1.0)) / n),
             cancel,
         );
         match r {
@@ -1206,6 +1301,7 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
                     bits: plan.fmt.depth.label().to_string(),
                     channels: e.channels,
                     clipped: e.clipped,
+                    loudness,
                 });
             }
             Err(e) => {

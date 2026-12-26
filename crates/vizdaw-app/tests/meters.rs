@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use support::{FakeSession, mixer_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL, decay};
-use vizdaw_app::mixer::{MeterLevel, MixerMath, MixerModel};
+use vizdaw_app::mixer::{Loudness, MeterLevel, MixerMath, MixerModel};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::events::AutomationTargetRow as T;
-use vizdaw_ffi::mixer::{MeterRow, MidiLevelRow, MixerLevels};
+use vizdaw_ffi::mixer::{LiveLoudnessRow, MeterRow, MidiLevelRow, MixerLevels};
 
 fn make() -> (Arc<FakeSession>, DocumentModel) {
     let f = Arc::new(mixer_fake());
@@ -251,4 +251,47 @@ fn midi_activity_rises_with_velocity_and_falls() {
     assert!((d.mixer().unwrap().meters().midi_activity(7) - 0.85).abs() < 1e-6);
     mx(&mut d, |m, d| m.poll_levels(d, t0 + Duration::from_secs(5)));
     assert_eq!(d.mixer().unwrap().meters().midi_activity(7), 0.0);
+}
+
+#[test]
+fn the_masters_loudness_shows_to_a_tenth() {
+    let l = Loudness::of(&LiveLoudnessRow {
+        momentary: None,
+        short_term: Some(-0.04),
+        integrated: Some(-14.16),
+        true_peak: Some(0.3),
+    });
+    assert_eq!(
+        l.label(),
+        "Loudness: Integrated -14.2, Short-term 0.0, Momentary \u{2013}, True peak 0.3"
+    );
+    assert!(l.over, "over 0 dBTP");
+    assert!(!Loudness::default().over);
+}
+
+/// The strip redraws for a reading that shows differently, not for every
+/// hundredth.
+#[test]
+fn a_tick_reads_the_loudness_and_a_reset_clears_it() {
+    let (f, mut d) = make();
+    let mut now = Instant::now();
+    let mut tick = |f: &FakeSession, d: &mut DocumentModel, lufs: f64| {
+        f.set_loudness(LiveLoudnessRow {
+            integrated: Some(lufs),
+            ..LiveLoudnessRow::default()
+        });
+        now += POLL_INTERVAL;
+        mx(d, |m, d| m.tick(d, now));
+        d.mixer().unwrap().shown_version()
+    };
+    let first = tick(&f, &mut d, -14.21);
+    assert_eq!(tick(&f, &mut d, -14.22), first, "it shows the same");
+    assert!(tick(&f, &mut d, -14.3) > first);
+    assert_eq!(d.mixer().unwrap().loudness().lines[0].1, "-14.3");
+    let version = d.snapshot().version;
+    vizdaw_app::commands::run("mixer.reset_loudness", &[], &mut d).unwrap();
+    assert_eq!(f.loudness_resets(), 1);
+    assert_eq!(d.snapshot().version, version, "the song is not changed");
+    mx(&mut d, |m, d| m.poll_levels(d, now));
+    assert_eq!(*d.mixer().unwrap().loudness(), Loudness::default());
 }

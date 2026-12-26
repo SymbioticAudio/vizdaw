@@ -29,6 +29,7 @@ pub mod gesture;
 pub mod graph;
 pub mod input;
 pub mod input_fx;
+pub mod loudness;
 pub mod measure;
 pub mod metronome;
 pub mod midi1;

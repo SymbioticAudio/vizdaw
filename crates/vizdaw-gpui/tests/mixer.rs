@@ -2172,3 +2172,24 @@ fn add_vca_sits_after_add_bus_and_makes_a_vca(cx: &mut TestAppContext) {
     assert_eq!(id, "mixer.new_vca");
     assert!(args.contains("\"5\""), "{args}");
 }
+
+/// The master's loudness shows on its strip; a click starts it afresh.
+#[gpui::test]
+fn the_master_strip_shows_the_loudness_and_a_click_resets_it(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.fake.set_loudness(vizdaw_ffi::mixer::LiveLoudnessRow {
+        momentary: Some(-12.0),
+        short_term: Some(-13.0),
+        integrated: Some(-14.2),
+        true_peak: Some(-1.0),
+    });
+    s.period();
+    s.click(
+        "button",
+        "Loudness: Integrated -14.2, Short-term -13.0, Momentary -12.0, True peak -1.0",
+    );
+    assert_eq!(s.fake.loudness_resets(), 1);
+    s.period();
+    let cleared = "Loudness: Integrated \u{2013}, Short-term \u{2013}, Momentary \u{2013}, True peak \u{2013}";
+    assert!(s.find("button", cleared).is_some());
+}

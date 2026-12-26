@@ -2253,6 +2253,7 @@ impl Host {
             let rate = offline_rate(project);
             let mut cfg = EngineConfig::new(rate);
             cfg.stream = crate::audio::stream_config();
+            cfg.loudness = true;
             let (engine, renderer) = Engine::new(cfg, Box::new(sinks))?;
             let (driver, inputs) = OfflineDriver::start(renderer, rate, input, synth.as_ref())?;
             let mut h = Host::new(
@@ -2994,6 +2995,7 @@ pub fn live_config(sample_rate: f64) -> EngineConfig {
     cfg.workers = crate::platform::rt::default_workers();
     cfg.deadline = Some(DEADLINE);
     cfg.stream = crate::audio::stream_config();
+    cfg.loudness = true;
     cfg
 }
 
@@ -4161,6 +4163,29 @@ pub fn levels(owner: u64, doc: &Document) -> Option<crate::mixer::MixerLevels> {
             })
             .collect(),
     })
+}
+
+/// Master's loudness, or `None` when `owner` does not hold the engine.
+pub fn loudness(owner: u64) -> Option<crate::mixer::LiveLoudnessRow> {
+    let slot = lock_host();
+    let l = slot
+        .as_ref()
+        .filter(|h| h.owner == owner)?
+        .engine
+        .loudness();
+    Some(crate::mixer::LiveLoudnessRow {
+        momentary: l.momentary,
+        short_term: l.short_term,
+        integrated: l.integrated,
+        true_peak: l.true_peak,
+    })
+}
+
+/// Starts `owner`'s loudness measurement afresh.
+pub fn reset_loudness(owner: u64) {
+    if let Some(h) = lock_host().as_ref().filter(|h| h.owner == owner) {
+        h.engine.reset_loudness();
+    }
 }
 
 /// Installs a record tap in `owner`'s engine (spec §6.2): the next block

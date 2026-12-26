@@ -79,9 +79,10 @@ use vizdaw_app::mixer::layout::{
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
     AutomationModes, BrowserTarget, GroupLabels, InstrumentChoice, InstrumentMenu,
-    InstrumentMenuItem, InstrumentRow, MeterLevel, MidiControl, MidiStripLabels, MidiStripMath,
-    MixerColumn, MixerModel, MixerPlacement, NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels,
-    SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
+    InstrumentMenuItem, InstrumentRow, LOUDNESS_HELP, Loudness, MeterLevel, MidiControl,
+    MidiStripLabels, MidiStripMath, MixerColumn, MixerModel, MixerPlacement,
+    NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels, SlotMenuItem, SlotPlace, SlotState,
+    StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
@@ -103,7 +104,7 @@ use crate::frame_stats;
 use crate::icons;
 use crate::input_picker;
 use crate::legend::Typed;
-use crate::menus::{MixerMenuItem, MixerOp};
+use crate::menus::{MixerMenuItem, MixerOp, RunCommand};
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
@@ -1496,6 +1497,8 @@ struct StripParts {
     output: Option<(String, Vec<OutputChoice>)>,
     mode: AutomationModeRow,
     meter: MeterLevel,
+    /// Master's readings.
+    loudness: Option<Loudness>,
     /// Its group's tag, when grouped.
     group: Option<GroupTag>,
     /// The VCA offset row, while the mixer has a VCA.
@@ -1933,6 +1936,7 @@ fn audio_parts(
         output,
         mode: s.automation,
         meter: m.meters().level_at(s.id, now),
+        loudness: master.then(|| m.loudness().clone()),
         group,
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
@@ -2720,6 +2724,48 @@ pub(crate) fn edge(selected: bool) -> gpui::Div {
         .border_color(edge)
 }
 
+/// Master's loudness: a line per reading. A click starts it afresh.
+fn loudness(l: &Loudness, scope: &mut RegistryScope) -> AnyElement {
+    let t = tokens();
+    let mut lines = div().size_full().flex().flex_col().justify_between();
+    for (i, (name, value)) in l.lines.iter().enumerate() {
+        let over = l.over && i + 1 == l.lines.len();
+        lines = lines.child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .whitespace_nowrap()
+                .child(div().text_color(rgb(t.text_secondary)).child(*name))
+                .child(
+                    div()
+                        .font_features(crate::legend::digits_features())
+                        .text_color(rgb(if over { t.state_record } else { t.text_primary }))
+                        .child(value.clone()),
+                ),
+        );
+    }
+    let face = div()
+        .id("mixer-loudness")
+        .relative()
+        .size_full()
+        .cursor_pointer()
+        .child(lines)
+        .child(scope.control_doing(
+            "button",
+            &l.label(),
+            true,
+            false,
+            Some(Does::Command("mixer.reset_loudness")),
+        ))
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(RunCommand::new("mixer.reset_loudness")), cx);
+        });
+    crate::sheet_host::with_help(face, LOUDNESS_HELP).into_any_element()
+}
+
 /// One strip, placed in the scrolled area.
 fn strip(
     view: &Entity<MixerView>,
@@ -2804,6 +2850,14 @@ fn strip(
             holder = holder.children(popup(view, "mixer-output-menu", items, scope, window, cx));
         }
         out = out.child(holder);
+    }
+    // Master's loudness, where the others have an output and a pan.
+    if let (Some(l), (Some(top), _), (Some(y), Some(h))) = (
+        &s.loudness,
+        row(StripRowKind::Output),
+        row(StripRowKind::Pan),
+    ) {
+        out = out.child(at(side, top, inner, y + h - top).child(loudness(l, scope)));
     }
     // The pan.
     if let (Some((knob, text)), (Some(y), Some(h))) = (&s.pan, row(StripRowKind::Pan)) {
