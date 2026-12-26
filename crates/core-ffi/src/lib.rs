@@ -104,7 +104,8 @@ pub use automation::{
 pub use blocks::{BlockKind, BlockRow, BlockRule};
 pub use bounce::{
     BounceCheckRow, BounceRangeRow, BounceRequestRow, BounceResultRow, BounceSettingsRow,
-    BounceSourceRow, BouncedFileRow, ContainerRow, bounce_settings, set_bounce_settings,
+    BounceSourceRow, BouncedFileRow, ContainerRow, LOUDEST_TARGET, LoudnessRow, PEAK_CEILING,
+    QUIETEST_TARGET, bounce_settings, set_bounce_settings,
 };
 pub use builtin_sound::BuiltinSound;
 pub use bundled::{

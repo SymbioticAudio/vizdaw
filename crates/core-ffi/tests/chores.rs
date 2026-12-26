@@ -1969,6 +1969,7 @@ fn stems_onto_tracks(s: &Session, out: &Path) -> u64 {
         path: Some(shown(out)),
         add_to_project: true,
         replace: false,
+        loudness: None,
     })
     .unwrap()
 }

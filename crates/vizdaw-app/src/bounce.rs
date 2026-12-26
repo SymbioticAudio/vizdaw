@@ -38,6 +38,14 @@ pub const STEMS_CAPTION: &str =
 pub const TIME_SELECTION_ONLY: &str = "Time selection only";
 pub const ADD_TO_PROJECT: &str = "Add to project";
 pub const ALSO_WRITE_FILES: &str = "Also write the files";
+pub const NORMALIZE_LOUDNESS: &str = "Normalize loudness";
+/// The row of the loudness targets.
+pub const TARGET: &str = "Target";
+/// The targets: what music streaming services play at, the quieter level
+/// for spoken word, and European broadcast.
+pub const TARGETS: [i32; 3] = [-14, -16, -23];
+/// The caption under them.
+pub const LOUDNESS_CAPTION: &str = "Turns the whole file up or down, with its true peak at -1 dBTP or lower. Nothing is compressed. A copy added to the project keeps its level.";
 /// The format rows, shared with Export for Another DAW.
 pub use crate::audio_format::{
     BITS, CONTAINERS, DEPTHS, DITHER, FORMAT, OTHER, OTHER_LABEL, OTHER_PLACEHOLDER, OTHER_RATES,
@@ -101,6 +109,9 @@ pub struct BounceChoices {
     /// Write the files. Always so unless "Add to project" is on, which
     /// may be used alone (no panel, no files).
     pub write_files: bool,
+    /// Bring a mix's file to `target` LUFS.
+    pub normalize: bool,
+    pub target: i32,
 }
 
 impl Default for BounceChoices {
@@ -116,6 +127,8 @@ impl Default for BounceChoices {
             dither: false,
             add_to_project: false,
             write_files: true,
+            normalize: false,
+            target: TARGETS[0],
         }
     }
 }
@@ -139,6 +152,11 @@ impl BounceChoices {
     /// What the sheet asks for: a file or folder, or nothing (add only).
     pub fn needs_destination(&self) -> bool {
         !self.add_to_project || self.write_files
+    }
+
+    /// Normalizing applies: a mix written to a file.
+    pub fn can_normalize(&self) -> bool {
+        self.source == Source::Mix && self.needs_destination()
     }
 }
 
@@ -348,6 +366,9 @@ impl DocumentModel {
             path: path.map(str::to_owned),
             add_to_project: c.add_to_project,
             replace: c.source == Source::Mix && replace,
+            // A check asks with no path yet: the target waits for one.
+            loudness: (c.normalize && c.can_normalize() && path.is_some())
+                .then(|| f64::from(c.target)),
         })
     }
 

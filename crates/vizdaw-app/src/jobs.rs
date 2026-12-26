@@ -11,7 +11,7 @@ use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, BounceRequestRow, BounceResultRow,
     ClipExportRequestRow, DawprojectExportRequestRow, DawprojectImportRequestRow,
     DawprojectMergeRequestRow, ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow,
-    MediaRow, MidiImportRequestRow, OfflineReasonRow, ProjectFormatRow, ReportRow,
+    LoudnessRow, MediaRow, MidiImportRequestRow, OfflineReasonRow, ProjectFormatRow, ReportRow,
     SmfExportRequestRow, StemsImportRequestRow, VizError,
 };
 
@@ -124,16 +124,37 @@ pub fn answer(j: &JobRow, bounce: Option<&BounceResultRow>) -> JobAnswer {
     }
 }
 
+/// How loud a file is, after a comma: `, -14.0 LUFS, true peak -1.3 dBTP`,
+/// then the gain normalizing gave it and why it stopped short.
+fn loudness_words(l: &LoudnessRow) -> String {
+    let mut s = match (l.lufs, l.true_peak) {
+        (Some(lufs), Some(peak)) => format!(", {lufs:.1} LUFS, true peak {peak:.1} dBTP"),
+        (None, Some(peak)) => {
+            format!(", too short to measure its loudness, true peak {peak:.1} dBTP")
+        }
+        _ => ", silent".to_owned(),
+    };
+    if l.gain_db.abs() >= 0.05 {
+        s += &format!(", {:+.1} dB to normalize", l.gain_db);
+    }
+    if l.limited {
+        s += ", below the target because of its peaks";
+    }
+    s
+}
+
 /// A bounce's status (Swift `BounceCommands.status`):
 /// `wrote <path> (<frames> frames, <rate> Hz, <bits>)`, then
 /// `added N media` and `warnings: …`; `None` when there is nothing to say.
+/// A mix's file also says how loud it is ([`loudness_words`]).
 pub fn bounce_status(r: &BounceResultRow, problems: &[String]) -> Option<String> {
     let mut parts: Vec<String> = r
         .files
         .iter()
         .map(|f| {
+            let loud = f.loudness.map(|l| loudness_words(&l)).unwrap_or_default();
             format!(
-                "wrote {} ({} frames, {} Hz, {})",
+                "wrote {} ({} frames, {} Hz, {}{loud})",
                 f.path, f.frames, f.rate, f.bits
             )
         })

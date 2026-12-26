@@ -23,6 +23,7 @@ mod decode;
 mod error;
 pub mod export;
 pub mod import;
+pub mod loudness;
 mod mp4_trim;
 pub mod overview;
 mod pread;

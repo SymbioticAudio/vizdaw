@@ -220,6 +220,7 @@ fn bounce_builds_the_request() {
             path: Some("/tmp/x.wav".into()),
             add_to_project: false,
             replace: false,
+            loudness: None,
         },
         "the project's rate and depth; dither on at 16 bits"
     );
@@ -350,4 +351,23 @@ fn the_job_starts_a_bounce_and_a_refusal_is_the_core_s() {
     let c = vizdaw_app::mixer::commands::thrown(&e, j.refusal_title());
     assert_eq!(c.code, ErrorCode::Busy);
     assert_eq!(c.message, "A bounce is running.");
+}
+
+#[test]
+fn a_loudness_goes_with_a_mix_file() {
+    let (_, m) = demo();
+    let l = ("loudness", ArgValue::Int(-14));
+    let r = request(&args(&[("path", t("/tmp/x.wav")), l.clone()]), &m).unwrap();
+    assert_eq!(r.loudness, Some(-14.0));
+    let stems = [
+        ("source", t("stems")),
+        ("strips", t("1")),
+        ("path", t("/tmp/stems")),
+        l.clone(),
+    ];
+    let add = [("add_to_project", ArgValue::Flag(true)), l];
+    for bad in [args(&stems), args(&add)] {
+        let e = request(&bad, &m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    }
 }

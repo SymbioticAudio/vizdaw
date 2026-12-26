@@ -592,6 +592,7 @@ fn busy_states_refuse() {
             path: Some(text(&p.out.join("mix.wav"))),
             add_to_project: false,
             replace: false,
+            loudness: None,
         })
         .unwrap();
     busy(p.s.export_dawproject(req(p.seq, &dest)), "a bounce");

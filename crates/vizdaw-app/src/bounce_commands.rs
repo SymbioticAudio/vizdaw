@@ -118,6 +118,20 @@ pub fn request(
         }
         BounceRangeRow::Song
     };
+    let loudness = int(ID, args, "loudness")?;
+    if loudness.is_some() {
+        if source == "stems" {
+            return Err(bad(
+                "`loudness` is for a mix; it would change the balance of stems",
+            ));
+        }
+        if path.is_none() {
+            return Err(bad(
+                "`loudness` needs a `path`: only the file is normalized",
+            ));
+        }
+    }
+    let loudness = loudness.and_then(|l| i32::try_from(l).ok()).map(f64::from);
     Ok(BounceRequestRow {
         seq,
         source: src,
@@ -129,6 +143,7 @@ pub fn request(
         path: path.map(str::to_owned),
         add_to_project: add,
         replace: flag(ID, args, "replace")?.unwrap_or(false),
+        loudness,
     })
 }
 

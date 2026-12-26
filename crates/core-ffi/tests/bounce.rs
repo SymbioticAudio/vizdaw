@@ -154,6 +154,7 @@ fn mix_to(p: &Project, dest: &Path) -> BounceRequestRow {
         path: Some(dest.display().to_string()),
         add_to_project: false,
         replace: false,
+        loudness: None,
     }
 }
 
@@ -1646,4 +1647,81 @@ fn dropping_the_session_stops_a_bounce_without_copies() {
     assert!(!dir.path().join(".late.wav.partial").exists());
     let incoming = pkg.join("Media/.incoming");
     assert!(!incoming.is_dir() || names(&incoming).is_empty());
+}
+
+/// The finished mix says how loud it is; normalized, it is at the target,
+/// or as near as its peaks allow, and the project's copy keeps its level.
+#[test]
+fn a_mix_says_its_loudness_and_can_be_normalized() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let bounce = |name: &str, loudness: Option<f64>| {
+        let dest = p.dir.path().join(name);
+        let id =
+            p.s.bounce(BounceRequestRow {
+                loudness,
+                ..mix_to(&p, &dest)
+            })
+            .unwrap();
+        let j = wait_job(&p.s, id);
+        assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+        let r = p.s.bounce_result(id).unwrap().unwrap();
+        (r.files[0].loudness.unwrap(), wav_channel(&dest, 0))
+    };
+    let (plain, as_is) = bounce("plain.wav", None);
+    let (lufs, peak) = (plain.lufs.unwrap(), plain.true_peak.unwrap());
+    assert!(plain.gain_db == 0.0 && !plain.limited);
+
+    // Down: always reachable.
+    let target = (lufs - 6.0).max(-40.0);
+    let (down, quieter) = bounce("down.wav", Some(target));
+    assert!(
+        (down.lufs.unwrap() - target).abs() < 0.01 && !down.limited,
+        "{down:?}"
+    );
+    let top = |v: &[f32]| v.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let ratio = f64::from(top(&quieter) / top(&as_is));
+    assert!(
+        (20.0 * ratio.log10() - down.gain_db).abs() < 0.05,
+        "{ratio}"
+    );
+
+    // Up past what the peak allows: the ceiling holds it and says so.
+    if lufs - peak < -4.0 - -1.0 {
+        let (up, _) = bounce("up.wav", Some(-5.0));
+        assert!(
+            up.limited && (up.true_peak.unwrap() + 1.0).abs() < 0.01,
+            "{up:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loudness_that_cannot_apply_is_refused() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let dest = p.dir.path().join("x.wav");
+    let ask = |r: BounceRequestRow| p.s.bounce(r).unwrap_err().to_string();
+    for bad in [-41.0, -4.0, f64::NAN] {
+        let e = ask(BounceRequestRow {
+            loudness: Some(bad),
+            ..mix_to(&p, &dest)
+        });
+        assert!(e.contains("LUFS"), "{e}");
+    }
+    let e = ask(BounceRequestRow {
+        source: BounceSourceRow::Stems {
+            strips: vec![p.path],
+        },
+        loudness: Some(-14.0),
+        ..mix_to(&p, p.dir.path())
+    });
+    assert!(e.contains("only a mix"), "{e}");
+    let e = ask(BounceRequestRow {
+        path: None,
+        add_to_project: true,
+        loudness: Some(-14.0),
+        ..mix_to(&p, &dest)
+    });
+    assert!(e.contains("needs a file"), "{e}");
 }

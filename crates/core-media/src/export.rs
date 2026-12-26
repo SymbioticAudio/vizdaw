@@ -810,6 +810,25 @@ pub fn write_partial(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<PendingExport, MediaError> {
+    write_partial_at(
+        importer, source, dest, fmt, frames, replace, 0.0, progress, cancel,
+    )
+}
+
+/// [`write_partial`] with the level moved by `gain_db`. At 0 the samples
+/// pass unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn write_partial_at(
+    importer: &dyn MediaImporter,
+    source: &Path,
+    dest: &Path,
+    fmt: &ExportFormat,
+    frames: Option<u64>,
+    replace: bool,
+    gain_db: f64,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<PendingExport, MediaError> {
     check_dest(dest, fmt)?;
     let (src_rate, channels, src_frames) = {
         let r = CafReader::open(source)?;
@@ -843,6 +862,8 @@ pub fn write_partial(
     let ch = usize::from(channels);
     let mut written = 0u64;
     let mut reached = false;
+    let gain = 10f64.powf(gain_db / 20.0) as f32;
+    let mut louder: Vec<f32> = Vec::new();
     let decoded = importer.decode(
         source,
         fmt.rate,
@@ -852,7 +873,14 @@ pub fn write_partial(
             let samples = usize::try_from(take)
                 .unwrap_or(usize::MAX)
                 .saturating_mul(ch);
-            w.write(chunk.get(..samples).unwrap_or(chunk))?;
+            let part = chunk.get(..samples).unwrap_or(chunk);
+            if gain_db == 0.0 {
+                w.write(part)?;
+            } else {
+                louder.clear();
+                louder.extend(part.iter().map(|x| x * gain));
+                w.write(&louder)?;
+            }
             written += take;
             progress(if expected == 0 {
                 1.0

@@ -283,6 +283,29 @@ fn a_mix_asks_for_bounce_dot_ext_and_replaces_as_confirmed(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn normalizing_a_mix_shows_its_targets_and_stems_have_none(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    s.open();
+    assert!(s.node("button", "-16 LUFS").is_none(), "off: no targets");
+    s.click("checkbox", "Normalize loudness");
+    s.click("button", "-16 LUFS");
+    s.bounce();
+    s.panels.answer("/nowhere-vizdaw-test/Mix.wav");
+    s.cx.run_until_parked();
+    let r = s.bounces().pop().expect("a bounce");
+    assert_eq!(r.loudness, Some(-16.0));
+}
+
+#[gpui::test]
+fn stems_do_not_offer_to_normalize(cx: &mut TestAppContext) {
+    let mut s = setup(cx, mixer_fake());
+    s.open();
+    assert!(s.node("checkbox", "Normalize loudness").is_some());
+    s.click("button", "Stems");
+    assert!(s.node("checkbox", "Normalize loudness").is_none());
+}
+
+#[gpui::test]
 fn stems_ask_for_a_folder_and_need_a_strip(cx: &mut TestAppContext) {
     let mut s = setup(cx, mixer_fake());
     s.open();
@@ -368,6 +391,7 @@ fn a_finished_bounce_names_its_files_and_a_failed_one_is_the_alert(cx: &mut Test
             bits: "24-bit".into(),
             channels: 2,
             clipped: 0,
+            loudness: None,
         }],
         media: vec![],
     }));

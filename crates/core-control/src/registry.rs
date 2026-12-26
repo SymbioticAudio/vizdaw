@@ -1340,6 +1340,12 @@ const BOUNCE_PARAMS: &[ParamSpec] = &[
         required: false,
         help: "Replace an existing mix file (default false); the old file stays until the new one is complete.",
     },
+    ParamSpec {
+        name: "loudness",
+        kind: ParamKind::Int { min: -40, max: -5 },
+        required: false,
+        help: "Normalize a mix's file to this loudness in LUFS (-14 suits streaming, -23 broadcast), by gain alone with its true peak at -1 dBTP or lower. Not for stems or the copy added to the project. The answer gives a mix's loudness either way.",
+    },
 ];
 
 /// `file.import_midi` (plan 6a Task 8): the Open dialog and the import options.
