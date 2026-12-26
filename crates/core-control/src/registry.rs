@@ -1258,6 +1258,13 @@ const IMPORT_PARAMS: &[ParamSpec] = &[
 ];
 
 /// `file.bounce` (plan 5f-2 Ruling 2): the Bounce dialog's answers.
+const SAVE_LOG_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "path",
+    kind: ParamKind::File,
+    required: false,
+    help: "The text file to write (answers the Save dialog); never over a file already there.",
+}];
+
 const BOUNCE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "source",
@@ -4420,6 +4427,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             None,
             false,
         ))
+    },
+    // Refused to Co-Producer: the log names other songs and folders.
+    CommandSpec {
+        params: SAVE_LOG_PARAMS,
+        help: "Saves a copy of VizDAW's log of this run and the last three, to send with a bug report. Nothing is sent by itself.",
+        dialogs: &[DialogSpec {
+            name: "Save",
+            when: "always",
+            always: true,
+            answered_by: &["path"],
+        }],
+        ..cmd("help.save_log", "Help", "Save Log File…", None, false)
     },
     cmd("ui.view_arrange", "View", "Arrange View", Some("⌃1"), true),
     cmd("ui.view_mix", "View", "Mix View", Some("⌃2"), true),

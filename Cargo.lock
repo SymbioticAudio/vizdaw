@@ -6749,6 +6749,7 @@ dependencies = [
  "block2 0.6.2",
  "core-control",
  "core-ffi",
+ "core-fsafe",
  "core-host",
  "core-model",
  "embed-resource",

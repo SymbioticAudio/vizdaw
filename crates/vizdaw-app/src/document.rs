@@ -693,6 +693,9 @@ impl DocumentModel {
             arrived = true;
         }
         if !news.problems.is_empty() {
+            for p in &news.problems {
+                core_fsafe::app_log!("{p}");
+            }
             self.problems.extend(news.problems.iter().cloned());
             let over = self.problems.len().saturating_sub(PROBLEMS_KEPT);
             self.problems.drain(..over);
@@ -1228,7 +1231,8 @@ impl DocumentModel {
     pub fn poll_transport(&self) -> Result<TransportState, VizError> {
         let t = self.session.transport()?;
         crate::banners::note_transport(&self.disk_warning_dismissed, &t);
-        *self.transport.lock().unwrap() = t.clone();
+        let last = std::mem::replace(&mut *self.transport.lock().unwrap(), t.clone());
+        log_audio(&last, &t);
         Ok(t)
     }
 
@@ -1645,5 +1649,18 @@ pub(crate) fn empty_selection() -> SelectionRow {
         time_range: None,
         lanes: vec![],
         events: vec![],
+    }
+}
+
+/// Logs what changed of the audio device and its faults.
+fn log_audio(last: &TransportState, now: &TransportState) {
+    if (&last.device, last.sample_rate) != (&now.device, now.sample_rate) && !now.device.is_empty()
+    {
+        core_fsafe::app_log!("audio: {} at {} Hz", now.device, now.sample_rate);
+    }
+    for (last, now) in [(&last.faults, &now.faults), (&last.report, &now.report)] {
+        for line in now.iter().filter(|l| !last.contains(l)) {
+            core_fsafe::app_log!("audio: {line}");
+        }
     }
 }

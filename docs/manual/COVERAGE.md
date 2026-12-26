@@ -47,6 +47,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `help.shortcuts` | Help | Keyboard Shortcuts | [help.md](help.md) |  |
 | `help.show` | Help | Show Command | [help.md](help.md) |  |
 | `help.print_shortcuts` | Help | Print Keyboard Shortcuts… | [help.md](help.md) |  |
+| `help.save_log` | Help | Save Log File… | [help.md](help.md), [troubleshooting.md](troubleshooting.md) |  |
 | `ui.view_arrange` | View | Arrange View | [arrange-window.md](arrange-window.md) |  |
 | `ui.view_mix` | View | Mix View | [arrange-window.md](arrange-window.md) |  |
 | `ui.toggle_left` | View | Left Pane | [arrange-window.md](arrange-window.md) |  |

@@ -334,7 +334,7 @@ fn answer_questions(cx: &mut App) {
 /// Keeps `item` for the channel to report instead of showing it (Swift
 /// `ControlChannel.note`); the last [`NOTES_KEPT`] stay.
 pub(crate) fn note(item: vizdaw_app::AlertItem, cx: &mut App) {
-    eprintln!("vizdaw: alert {}: {}", item.title, item.message);
+    core_fsafe::app_log!("alert {}: {}", item.title, item.message);
     let kept = &mut cx.default_global::<Notes>().0;
     kept.push(item);
     if kept.len() > NOTES_KEPT {
@@ -1145,6 +1145,8 @@ const HELP_SHOW: &str = "help.show";
 const HELP_SHORTCUTS: &str = "help.shortcuts";
 const KEYS_EDIT: &str = "keys.edit";
 const HELP_PRINT_SHORTCUTS: &str = "help.print_shortcuts";
+/// Help › Save Log File….
+const HELP_SAVE_LOG: &str = "help.save_log";
 
 /// A command that needs no document window: `file.new`, the Plugin
 /// Manager and the app-wide ones (`ui.set_transport_bar`,
@@ -1216,6 +1218,30 @@ fn app_wide(
             "command": id, "doc": Value::Null, "window": Value::Null,
             "undo": Value::Null, "status": Value::Null,
         })));
+    }
+    if id == HELP_SAVE_LOG {
+        let path = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == "path" => Some(t.as_str()),
+            _ => None,
+        });
+        let Some(path) = path else {
+            return Some(Err(ControlError::params(id, "needs a path")));
+        };
+        return Some(
+            crate::log_file::write_new(std::path::Path::new(path))
+                .map(|()| {
+                    json!({
+                        "command": id, "doc": Value::Null, "window": Value::Null,
+                        "undo": Value::Null, "status": format!("wrote {path}"),
+                    })
+                })
+                .map_err(|e| {
+                    ControlError::new(
+                        ErrorCode::Unavailable,
+                        format!("Could not write the log file: {e}."),
+                    )
+                }),
+        );
     }
     if id == HELP_SHOW {
         // Help slice Task 9 (spec ruling 7): the menu at the item, a copy

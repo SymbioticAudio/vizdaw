@@ -256,7 +256,7 @@ pub(crate) fn trash_files_in(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
         // Unreadable: files may be in it (5c review minor b).
         Err(e) => {
-            eprintln!("VizDAW: {}: not read ({e})", dir.display());
+            core_fsafe::app_log!("{}: not read ({e})", dir.display());
             return 1;
         }
         Ok(rd) => rd,
@@ -267,7 +267,7 @@ pub(crate) fn trash_files_in(
         let e = match e {
             Ok(e) => e,
             Err(why) => {
-                eprintln!("VizDAW: {}: an entry was not read ({why})", dir.display());
+                core_fsafe::app_log!("{}: an entry was not read ({why})", dir.display());
                 left += 1;
                 continue;
             }
@@ -277,10 +277,7 @@ pub(crate) fn trash_files_in(
         }
         if e.path().is_file() {
             if let Err(why) = crate::retention::trash(trash, &e.path()) {
-                eprintln!(
-                    "VizDAW: {}: not moved to the Trash ({why})",
-                    e.path().display()
-                );
+                core_fsafe::app_log!("{}: not moved to the Trash ({why})", e.path().display());
                 left += 1;
             }
         }

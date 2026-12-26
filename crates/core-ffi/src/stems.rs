@@ -25,7 +25,7 @@ use core_io::stems::{
 };
 use core_media::MediaError;
 use core_media::export::display_name;
-use core_media::import::{Imported, MediaImporter, SourceInfo};
+use core_media::import::{FileImporter, Imported, MediaImporter, SourceInfo};
 use core_media::wav::WavReader;
 use core_model::command::lane::LaneCmd;
 use core_model::command::{AudioCmd, Command, EventCmd, MediaCmd, RegionCmd, SequenceCmd};
@@ -134,17 +134,17 @@ pub(crate) const STEMS_FOLDER: &str = "a folder of stems";
 /// Why a MIDI file is not read when the others have used up the limit.
 const MIDI_TOGETHER: &str = "the folder's MIDI files are too large to open together";
 
-/// A problem: the WAV `file` can't be read.
+/// A problem: the audio `file` can't be read.
 fn audio_not_read(file: &str, why: &str) -> String {
     format!("The audio file {file} could not be read: {why}.")
 }
 
-/// A problem: the WAV `file` has no frames.
+/// A problem: the audio `file` has no frames.
 fn no_audio(file: &str) -> String {
     format!("{file} holds no audio.")
 }
 
-/// A problem: the WAV `file` is neither mono nor stereo.
+/// A problem: the audio `file` is neither mono nor stereo.
 fn too_many_channels(file: &str, channels: u16) -> String {
     format!("{file} has {channels} channels. A stem must be mono or stereo.")
 }
@@ -245,7 +245,7 @@ pub(crate) struct ReadStems {
     pub folder: StemsFolder,
     /// The MIDI that could be read, by the index of its group.
     pub midi: BTreeMap<usize, MidiImport>,
-    /// What each WAV that could be read holds, likewise. Both platforms'
+    /// What each audio file that could be read holds, likewise. Both platforms'
     /// readers cut the frames a header claims to those the file has.
     pub probes: BTreeMap<usize, SourceInfo>,
     /// Groups that can't be imported because a file could not be read, and
@@ -333,8 +333,8 @@ pub(crate) fn info(text: &str) -> Result<StemsInfoRow, VizError> {
 }
 
 /// Reads the folder of stems at `path`: the names, all of the MIDI and the
-/// WAVs' headers. `Cancelled` once `cancel` is set (looked at before each WAV
-/// and in each MIDI file).
+/// audio files' headers. `Cancelled` once `cancel` is set (looked at before each
+/// audio file and in each MIDI file).
 pub(crate) fn read_stems(path: &Path, cancel: &AtomicBool) -> Result<ReadStems, IoError> {
     read_with(path, importer().as_ref(), None, cancel)
 }
@@ -356,13 +356,13 @@ fn read_with(
         if cancel.load(Ordering::Relaxed) {
             return Err(IoError::Cancelled);
         }
-        let Some(wav) = &g.audio else { continue };
-        match importer.probe(wav) {
+        let Some(audio) = &g.audio else { continue };
+        match importer.probe(audio) {
             Ok(info) => {
                 probes.insert(i, info);
             }
             Err(e) => {
-                let why = wav_words(wav, e);
+                let why = audio_words(audio, e);
                 unread.insert(i, audio_not_read(&audio_name(g), &why));
             }
         }
@@ -374,7 +374,7 @@ fn read_with(
         .map(rate_of);
     let rate = rate.unwrap_or_else(|| majority_rate(rates));
     let mut warnings = Vec::new();
-    // The length in frames at `rate` of each WAV that can be imported.
+    // The length in frames at `rate` of each audio file that can be imported.
     let mut lengths = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         let Some(info) = probes.get(&i) else { continue };
@@ -462,12 +462,12 @@ fn read_with(
 
 // ---- audio ----
 
-/// The name of `g`'s WAV.
+/// The name of `g`'s audio file.
 fn audio_name(g: &StemGroup) -> String {
     g.audio.as_deref().map(display_name).unwrap_or_default()
 }
 
-/// Why the WAV `file` can't be imported.
+/// Why the audio `file` can't be imported.
 fn problem(file: &str, info: &SourceInfo) -> Option<String> {
     if info.frames == 0 {
         Some(no_audio(file))
@@ -490,11 +490,19 @@ fn frames_at(frames: u64, from: u32, to: u32) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Why the WAV at `path` can't be read, in plain words without its path. The
-/// system's importer gives an error number, so VizDAW's own reader is asked;
-/// `e` is what there is to say when that one can read the file.
-fn wav_words(path: &Path, e: MediaError) -> String {
-    let why = match WavReader::open(path).err().unwrap_or(e) {
+/// Why the audio at `path` can't be read, in plain words without its path.
+/// The system's importer gives an error number, so VizDAW's own reader is
+/// asked; `e` is what there is to say when that one can read the file.
+fn audio_words(path: &Path, e: MediaError) -> String {
+    let named_wav = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("wave"));
+    let own = if named_wav {
+        WavReader::open(path).err()
+    } else {
+        FileImporter.probe(path).err()
+    };
+    let why = match own.unwrap_or(e) {
         MediaError::Io(s) | MediaError::Unsupported(s) => s,
         other => other.to_string(),
     };
@@ -843,7 +851,7 @@ fn placed(
     })
 }
 
-/// The chosen WAVs, as the converter takes them; it reads them where they
+/// The chosen audio files, as the converter takes them; it reads them where they
 /// are. Their keys are their groups' indexes.
 struct StemsAudio {
     audio: Vec<AudioRef>,
@@ -894,7 +902,7 @@ impl AudioPackage for StemsAudio {
     }
 }
 
-/// The one media item `group`'s WAV became. A stems import has no offline
+/// The one media item `group`'s audio became. A stems import has no offline
 /// media: anything else is why the import fails.
 fn one_item(group: &StemGroup, media: MediaSource) -> Result<Imported, String> {
     let file = audio_name(group);
@@ -906,7 +914,10 @@ fn one_item(group: &StemGroup, media: MediaSource) -> Result<Imported, String> {
         },
         MediaSource::Offline { why } => {
             let path = group.audio.as_deref().unwrap_or(Path::new(""));
-            Err(audio_not_read(&file, &wav_words(path, MediaError::Io(why))))
+            Err(audio_not_read(
+                &file,
+                &audio_words(path, MediaError::Io(why)),
+            ))
         }
     }
 }

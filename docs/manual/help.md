@@ -1,7 +1,7 @@
 ---
 title: Help and the Manual
 topic: help
-commands: [help.search, help.manual, help.shortcuts, help.show, help.print_shortcuts, keys.edit]
+commands: [help.search, help.manual, help.shortcuts, help.show, help.print_shortcuts, help.save_log, keys.edit]
 ---
 
 # Help and the Manual
@@ -33,6 +33,11 @@ On macOS it draws a copy of the menu next to the button, with the item highlight
 A command with no menu item but with an on-screen control makes that control flash for a moment.
 A command with neither says so, and tells you its key, or that you can give it one in Settings ▸ Keys.
 
+## Save Log File
+
+Choose Help ▸ Save Log File… ([[cmd:help.save_log]]) to save a copy of VizDAW's log as a text file, to send with a bug report. The log stays on this computer: VizDAW never sends it.
+It covers this run and the three before it: which version you have, the songs you opened and saved, the commands you used, the messages VizDAW showed, the audio device, the plug-ins it loaded and any error inside VizDAW. It names songs, files and plug-ins, but writes your home folder as `~`. Read it before you send it.
+
 ## Co-Producer and the manual
 
-Co-Producer can search this manual to answer how-to questions, and can point at a command with Show ›. It cannot print the shortcuts or change your keys. See [Co-Producer](co-producer.md).
+Co-Producer can search this manual to answer how-to questions, and can point at a command with Show ›. It cannot print the shortcuts, change your keys or save the log file. See [Co-Producer](co-producer.md).

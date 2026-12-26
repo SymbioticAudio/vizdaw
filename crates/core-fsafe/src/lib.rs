@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+pub mod app_log;
 mod names;
 pub use names::windows_safe_name;
 
