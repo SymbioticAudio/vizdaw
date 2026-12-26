@@ -64,6 +64,8 @@ pub struct IdleNews {
     pub slots_changed: bool,
     /// The media rows changed (a job finished, media went offline).
     pub media_changed: bool,
+    /// Plug-ins still loading; `None` when the tick did not look.
+    pub plugins_loading: Option<u32>,
     /// Slots whose parameter list or values changed outside a gesture:
     /// their windows read them again.
     pub params_changed: Vec<u64>,
@@ -802,6 +804,7 @@ impl DocSession for Session {
             snapshot: u.snapshot,
             slots_changed: u.slots_changed,
             media_changed: u.media_changed,
+            plugins_loading: u.plugins_loading,
             params_changed: u.params_changed,
             editor_resize: u.editor_resize,
             problems: u.problems,

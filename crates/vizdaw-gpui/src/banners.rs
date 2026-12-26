@@ -1,5 +1,6 @@
 //! The bars above a document window's editors (Swift `ProjectBanners`):
-//! one per running job (its progress, 120 wide, and Cancel), media not in
+//! one per running job (its progress, 120 wide, and Cancel), the plug-ins
+//! loading (progress alone), media not in
 //! the project format (Convert), a device at another rate (Change Project
 //! Rate), disk underruns and a finished job's problems (Dismiss). The
 //! model ([`DocumentModel::banners`]) gives each bar's text, button and
@@ -79,6 +80,10 @@ fn row(
     let text = b.text();
     let lead = match b {
         ProjectBanner::Job { progress, .. } => progress_bar(*progress, &text, scope),
+        ProjectBanner::Plugins { at, total } => {
+            let done = at.saturating_sub(1) as f32 / (*total).max(1) as f32;
+            progress_bar(done, &text, scope)
+        }
         other => glyph(scope, other).into_any_element(),
     };
     let problems = matches!(b, ProjectBanner::Problems(_));
@@ -94,20 +99,20 @@ fn row(
             text.clone()
         })
         .child(scope.control("text", &text, true));
-    let action = b.action();
-    let title = b.button();
-    let button = transport_bar::button_with_help(
-        ("banner-button", i),
-        &title,
-        bar.enabled,
-        bar.help,
-        colors::button(),
-        scope,
-    )
-    .when(bar.enabled, |d| {
-        d.on_click(cx.listener(move |this, _, _, cx| {
-            this.with_model(cx, |d: &mut DocumentModel| d.run_banner(action));
-        }))
+    let button = b.button().zip(b.action()).map(|(title, action)| {
+        transport_bar::button_with_help(
+            ("banner-button", i),
+            &title,
+            bar.enabled,
+            bar.help,
+            colors::button(),
+            scope,
+        )
+        .when(bar.enabled, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.with_model(cx, |d: &mut DocumentModel| d.run_banner(action));
+            }))
+        })
     });
     div()
         .flex()
@@ -121,7 +126,7 @@ fn row(
         .border_color(colors::border())
         .child(lead)
         .child(label)
-        .child(button)
+        .children(button)
 }
 
 /// `text`'s first [`PROBLEM_LINES`] lines, the last ending in "…" when

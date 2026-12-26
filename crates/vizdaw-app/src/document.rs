@@ -161,6 +161,8 @@ pub struct DocumentModel {
     pub(crate) jobs: Vec<vizdaw_ffi::JobRow>,
     /// A finished job's problems (the Problems banner).
     pub(crate) job_problems: Vec<String>,
+    /// The plug-ins loading, for their bar.
+    pub(crate) plugin_loading: crate::plugin_loading::PluginLoading,
     /// The session's idle problem lines (plug-in load failures, autosave,
     /// media reads, why a pass stopped by itself), newest last, at most
     /// [`PROBLEMS_KEPT`] (Swift `pluginProblems`).
@@ -431,6 +433,7 @@ impl DocumentModel {
             plugin_news: crate::plugin_window::PluginNews::default(),
             jobs: vec![],
             job_problems: vec![],
+            plugin_loading: Default::default(),
             problems: vec![],
             shows_faults: false,
             project_info: None,
@@ -663,6 +666,11 @@ impl DocumentModel {
             self.mixer.slots_version += 1;
             arrived = true;
         }
+        if let Some(n) = news.plugins_loading
+            && self.plugin_loading.note(n, std::time::Instant::now())
+        {
+            arrived = true;
+        }
         if let Some(s) = news.snapshot {
             self.apply(s);
             arrived = true;
@@ -691,6 +699,12 @@ impl DocumentModel {
             arrived = true;
         }
         (arrived, news.problems)
+    }
+
+    /// Plug-ins are loading: each idle finishes a few, so it should come
+    /// often.
+    pub fn loads_plugins(&self) -> bool {
+        self.plugin_loading.running()
     }
 
     /// What the Faults popover lists: the transport's faults, its compile
