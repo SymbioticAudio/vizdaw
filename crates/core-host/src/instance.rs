@@ -200,6 +200,14 @@ pub trait PluginInstance {
         Presets::default()
     }
 
+    /// [`PluginInstance::presets`], the current one as if the instance
+    /// already held `coming`: values sent to its processor that no block
+    /// has carried yet.
+    fn presets_with(&mut self, coming: &[(ParamId, f64)]) -> Presets {
+        let _ = coming;
+        self.presets()
+    }
+
     /// Loads preset `index` of [`PluginInstance::presets`].
     fn load_preset(&mut self, index: usize) -> Result<(), HostError> {
         let _ = index;

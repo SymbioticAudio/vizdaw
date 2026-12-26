@@ -130,6 +130,8 @@ pub struct DrumGridView {
     offset: f32,
     /// The canvas's bounds at the last draw (zero before the first).
     layout: Rc<Cell<Bounds<Pixels>>>,
+    /// The loop brace the last frame drew, and whether it was bright.
+    brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The grid showed at the last draw.
     mounted: bool,
     /// The target the view last scrolled to.
@@ -158,6 +160,7 @@ impl DrumGridView {
             axis: Self::fresh_axis(),
             offset: 0.,
             layout: Rc::default(),
+            brace: Rc::default(),
             mounted: false,
             shown_target: None,
             menu: None,
@@ -172,6 +175,12 @@ impl DrumGridView {
 
     fn fresh_axis() -> TimeAxis {
         TimeAxis::new(DrumGridSettings::default().ticks_per_point, 0)
+    }
+
+    /// The loop brace as the last frame drew it: its range, and whether it
+    /// was bright (set, and Loop on; or being dragged).
+    pub fn loop_brace(&self) -> Option<(TickRange, bool)> {
+        self.brace.get()
     }
 
     /// The grid's time axis.
@@ -279,6 +288,8 @@ pub struct DrumGridState {
     bars: MeterBars,
     /// The shaded range: the selection's, else a block target's.
     range: Option<TickRange>,
+    /// The loop brace of the shown sequence, and whether it is bright.
+    brace: Option<(TickRange, bool)>,
     follow: bool,
     /// The playhead's tick, when the transport is on the grid's sequence.
     playhead: Option<f64>,
@@ -333,6 +344,7 @@ impl DrumGridState {
             selected: Arc::new(doc.selection().events.iter().copied().collect()),
             bars: MeterBars::new(&meter),
             meter,
+            brace: doc.loop_brace(seq),
             range: doc
                 .selection()
                 .time_range

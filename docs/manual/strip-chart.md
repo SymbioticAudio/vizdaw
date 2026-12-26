@@ -35,11 +35,11 @@ Escape cancels a stroke. Straight and Curved strokes write just two points with 
 ## Bend a segment
 
 Right-click a line segment between two points to give it a shape: Straight, Ease In, Ease Out, S-Curve or Hold.
-Option-drag (Alt-drag on Linux and Windows) on a segment bends it. The same works in the arrangement's automation lanes; see [Automation](automation.md).
+Option-drag (Alt-drag on Linux and Windows) on a segment of an automation row bends it: up for Ease Out, down for Ease In, further for a stronger curve. On other rows an Option-drag draws, but changes only the selected events. Bending works in the arrangement's automation lanes too; see [Automation](automation.md).
 
 ## Ruler, scroll and zoom
 
-Click the ruler to move the playhead; drag along it to select a time range on the shown track.
+Click the ruler to move the playhead; drag along it to select a time range on the shown track. Drag along its bottom strip to draw the loop, or drag the loop's ends or middle to change it.
 The wheel scrolls. With Command (Ctrl) held, or a pinch, it zooms and remembers the zoom.
 
 ## Exact Mode

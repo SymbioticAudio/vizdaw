@@ -73,6 +73,24 @@ impl BuiltinInstance {
         }
     }
 
+    /// The current values with `values` set over them, held to their
+    /// ranges.
+    fn with_values(&self, values: &[(ParamId, f64)]) -> Vec<f64> {
+        let mut next = self.current();
+        for (id, v) in values {
+            let Some(i) = self.index(*id) else {
+                continue;
+            };
+            let (Some(spec), Some(slot)) = (self.desc.params.get(i), next.get_mut(i)) else {
+                continue;
+            };
+            if !spec.read_only {
+                *slot = sanitize_param(spec, *v);
+            }
+        }
+        next
+    }
+
     /// Takes `values` (by index): at once while inactive, else at the
     /// processor's next block.
     fn take(&mut self, values: Vec<f64>) {
@@ -152,18 +170,7 @@ impl PluginInstance for BuiltinInstance {
     }
 
     fn set_params(&mut self, values: &[(ParamId, f64)]) -> Result<(), HostError> {
-        let mut next = self.current();
-        for (id, v) in values {
-            let Some(i) = self.index(*id) else {
-                continue;
-            };
-            let (Some(spec), Some(slot)) = (self.desc.params.get(i), next.get_mut(i)) else {
-                continue;
-            };
-            if !spec.read_only {
-                *slot = sanitize_param(spec, *v);
-            }
-        }
+        let next = self.with_values(values);
         self.take(next);
         Ok(())
     }
@@ -202,7 +209,11 @@ impl PluginInstance for BuiltinInstance {
     }
 
     fn presets(&mut self) -> Presets {
-        let now = self.current();
+        self.presets_with(&[])
+    }
+
+    fn presets_with(&mut self, coming: &[(ParamId, f64)]) -> Presets {
+        let now = self.with_values(coming);
         let current = self.desc.presets.iter().position(|p| {
             core_dsp::preset_values(self.desc, p).iter().all(|(id, v)| {
                 self.desc

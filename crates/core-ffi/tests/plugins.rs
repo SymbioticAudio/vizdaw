@@ -538,14 +538,10 @@ fn a_refused_capture_on_removal_is_reported() {
     s.close().unwrap();
 }
 
-/// Gain (param 0) as the running plug-in reports it.
+/// Gain (param 0) as the running plug-in itself holds it (not a value on
+/// its way).
 fn gain(s: &Session, slot: u64) -> f64 {
-    s.params(slot)
-        .unwrap()
-        .iter()
-        .find(|p| p.id == 0)
-        .unwrap()
-        .value
+    s.debug_plugin_param(slot, 0).unwrap()
 }
 
 /// Runs the plugin timer for `ms`.

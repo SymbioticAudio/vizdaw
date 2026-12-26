@@ -31,9 +31,10 @@ fn idle_until(s: &Session, mut done: impl FnMut(&Session) -> bool) {
     }
 }
 
-/// The demo with a running Test Gain on the built-in synth, saved and
-/// reopened (so it has no undo history), playing: (session, slot).
-fn playing_gain() -> (tempfile::TempDir, Arc<Session>, u64) {
+/// The demo with plug-in `id` of `format` on the built-in synth, saved and
+/// reopened (so it has no undo history), nothing played yet: (session,
+/// slot).
+fn opened(format: PluginFormatTag, id: &str) -> (tempfile::TempDir, Arc<Session>, u64) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.vizdaw").to_string_lossy().into_owned();
     {
@@ -43,8 +44,8 @@ fn playing_gain() -> (tempfile::TempDir, Arc<Session>, u64) {
             synth,
             None,
             PluginRefRow {
-                format: PluginFormatTag::Clap,
-                id: "vizdaw.test.gain".into(),
+                format,
+                id: id.into(),
                 name: "Test Gain".into(),
                 vendor: "VizDAW".into(),
                 version: "1.0.0".into(),
@@ -55,6 +56,12 @@ fn playing_gain() -> (tempfile::TempDir, Arc<Session>, u64) {
     }
     let s = Session::open(path).unwrap();
     let id = s.plugin_slots().unwrap()[0].id;
+    (dir, s, id)
+}
+
+/// [`opened`] with a running Test Gain, playing.
+fn playing_gain() -> (tempfile::TempDir, Arc<Session>, u64) {
+    let (dir, s, id) = opened(PluginFormatTag::Clap, "vizdaw.test.gain");
     let song = s
         .snapshot()
         .unwrap()
@@ -419,7 +426,9 @@ fn settle(s: &Session, ms: u64) {
 }
 
 fn gain_is(s: &Session, id: u64, v: f64) {
-    idle_until(s, |s| (param(s, id, GAIN).value - v).abs() < 1e-6);
+    idle_until(s, |s| {
+        (s.debug_plugin_param(id, GAIN).unwrap() - v).abs() < 1e-6
+    });
 }
 
 /// Starts a ride of Gain while playing: from the plugin's own window, or
@@ -831,4 +840,37 @@ fn typed_value_on_a_log_param_reaches_the_plugin_plain() {
     s.gesture(t, Phase::Release).unwrap();
     let mean = (20.0f64 * 20_000.0).sqrt();
     idle_until(&s, |s| (param(s, id, 2).value - mean).abs() < 1e-6);
+}
+
+/// A value set while nothing plays waits for an audio block that may never
+/// come (no device): the parameter list and the presets answer with it at
+/// once, in a plug-in of any format, and an undo takes it back.
+#[test]
+fn a_value_no_block_has_carried_is_shown_at_once() {
+    let _g = serial();
+    for (format, plugin, gain) in [
+        (PluginFormatTag::Clap, "vizdaw.test.gain", GAIN),
+        (PluginFormatTag::Builtin, "test-gain", 1),
+    ] {
+        let (_d, s, id) = opened(format, plugin);
+        idle_until(&s, |s| {
+            s.plugin_slots().unwrap()[0].status == SlotStatus::Live
+        });
+        let (was, v) = (param(&s, id, gain).value, 0.25);
+        let preset = s.plugin_presets(id).unwrap().current;
+        s.set_param(id, gain, v).unwrap();
+        assert_eq!(param(&s, id, gain).value, v, "{plugin}");
+        assert_eq!(s.plugin_presets(id).unwrap().current, None, "{plugin}");
+        assert_eq!(
+            s.debug_plugin_param(id, gain).unwrap(),
+            was,
+            "not there yet"
+        );
+        s.commit_params(id, vec![ParamValue { id: gain, value: v }])
+            .unwrap();
+        assert_eq!(param(&s, id, gain).value, v, "{plugin}");
+        s.undo().unwrap();
+        assert_eq!(param(&s, id, gain).value, was, "{plugin}: undone");
+        assert_eq!(s.plugin_presets(id).unwrap().current, preset, "{plugin}");
+    }
 }

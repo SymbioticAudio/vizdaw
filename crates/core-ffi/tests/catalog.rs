@@ -510,12 +510,9 @@ fn idle_until(sessions: &[&Session], mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Gain as the running plug-in itself holds it (not a value on its way).
 fn gain_value(s: &Session, id: u64) -> Option<f64> {
-    s.params(id)
-        .unwrap()
-        .into_iter()
-        .find(|p| p.id == 0)
-        .map(|p| p.value)
+    s.debug_plugin_param(id, 0).ok()
 }
 
 const DISABLED: &str = "Disabled in Plugin Manager";

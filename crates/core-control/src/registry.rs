@@ -4621,6 +4621,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: ON,
         ..cmd("editors.snap", "Editors", "Snap to Grid", Some("G"), true)
     },
+    cmd("editors.tool_arrow", "Editors", "Arrow Tool", None, true),
+    cmd("editors.tool_pencil", "Editors", "Pencil Tool", None, true),
+    cmd("editors.tool_eraser", "Editors", "Eraser Tool", None, true),
+    // Owner 2026-12-25: C, for cut.
+    cmd(
+        "editors.tool_split",
+        "Editors",
+        "Split Tool",
+        Some("C"),
+        true,
+    ),
     CommandSpec {
         class: Class::Change,
         ..cmd(

@@ -42,7 +42,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
-    DEAD_ZONE, MeterBars, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
+    DEAD_ZONE, LoopPress, MeterBars, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
 };
 use vizdaw_app::automation_lane::{LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
@@ -51,8 +51,8 @@ use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
     AutomationTargets, ChartSlot, LineCurve, MAX_ROWS, PeriodKind, ShapeKind, StripBarChoices,
-    StripChartSettings, StripFrame, StripLane, StripMode, StripOp, StripPoint, StripStyle,
-    StripValue, StripView,
+    StripBend, StripChartSettings, StripFrame, StripLane, StripMode, StripOp, StripPoint,
+    StripStyle, StripValue, StripView,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -227,6 +227,22 @@ struct RulerDrag {
     x: f32,
     moved: bool,
     preview: Option<TickRange>,
+    /// A press in the loop band: the drag edits the loop.
+    band: Option<LoopPress>,
+}
+
+impl RulerDrag {
+    /// The time range being selected.
+    fn selecting(&self) -> Option<TickRange> {
+        self.preview.filter(|_| self.band.is_none())
+    }
+
+    /// The loop being drawn, as a bright brace.
+    fn looping(&self) -> Option<(TickRange, bool)> {
+        self.preview
+            .filter(|_| self.band.is_some())
+            .map(|r| (r, true))
+    }
 }
 
 /// One chart's view state, owned by the document window. None of it is
@@ -239,6 +255,8 @@ pub struct StripChart {
     offset: f32,
     /// The canvas's bounds at the last draw (zero before the first).
     layout: Rc<Cell<Bounds<Pixels>>>,
+    /// The loop brace the last frame drew, and whether it was bright.
+    brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The chart showed at the last draw.
     mounted: bool,
     /// The target the view last scrolled to.
@@ -266,6 +284,8 @@ pub struct StripChart {
     /// scrolls.
     path: Vec<(i64, f32)>,
     ruler: Option<RulerDrag>,
+    /// An Option press on an automation row's segment, bending it.
+    bend: Option<StripBend>,
     /// The rows' height and count at the last prepare (the wheel's
     /// vertical clamp).
     row_height: f32,
@@ -280,6 +300,7 @@ impl StripChart {
             axis: Self::fresh_axis(),
             offset: 0.,
             layout: Rc::default(),
+            brace: Rc::default(),
             mounted: false,
             shown_target: None,
             menu: None,
@@ -293,6 +314,7 @@ impl StripChart {
             moved: false,
             path: Vec::new(),
             ruler: None,
+            bend: None,
             row_height: StripChartSettings::default().row_height as f32,
             rows: 1,
         }
@@ -309,6 +331,12 @@ impl StripChart {
     /// The chart's time axis.
     pub fn axis(&self) -> &TimeAxis {
         &self.axis
+    }
+
+    /// The loop brace as the last frame drew it: its range, and whether it
+    /// was bright (set, and Loop on; or being dragged).
+    pub fn loop_brace(&self) -> Option<(TickRange, bool)> {
+        self.brace.get()
     }
 
     /// The rows' vertical scroll.
@@ -349,7 +377,7 @@ impl StripChart {
 
     /// A press (below or in the ruler) is down.
     pub fn pressing(&self) -> bool {
-        self.press.is_some() || self.ruler.is_some()
+        self.press.is_some() || self.ruler.is_some() || self.bend.is_some()
     }
 
     fn frame(&self) -> StripFrame {
@@ -393,6 +421,7 @@ impl StripChart {
         self.moved = false;
         self.path.clear();
         self.ruler = None;
+        self.bend = None;
         had
     }
 
@@ -515,6 +544,8 @@ pub struct StripChartState {
     meter: Vec<MeterEntryRow>,
     bars: MeterBars,
     range: Option<TickRange>,
+    /// The loop brace of the shown sequence, and whether it is bright.
+    brace: Option<(TickRange, bool)>,
     follow: bool,
     /// The stroke's kind: a Compress rectangle, a free line.
     stroke: Option<(bool, bool)>,
@@ -607,6 +638,7 @@ impl StripChartState {
             selected: doc.selection().events.iter().copied().collect(),
             bars: MeterBars::new(&meter),
             meter,
+            brace: doc.loop_brace(seq),
             range: doc.selection().time_range,
             follow: doc.layout().follow,
             stroke: doc
@@ -718,6 +750,20 @@ fn body(
             compress,
             free,
         });
+    // A ruler drag in progress shows what it makes.
+    let mut state = state;
+    state.range = chart.ruler.and_then(|r| r.selecting()).or(state.range);
+    state.brace = chart.ruler.and_then(|r| r.looping()).or(state.brace);
+    chart.brace.set(state.brace);
+    // As does a bend.
+    if let Some(b) = chart.bend.filter(|_| chart.moved)
+        && let Some(v) = state
+            .drawn
+            .get_mut(b.row)
+            .and_then(|r| r.values.iter_mut().find(|v| v.id == Some(b.id)))
+    {
+        v.shape = b.shape;
+    }
     let scene = Scene {
         frame: chart.frame(),
         state,
@@ -854,7 +900,8 @@ impl Scene {
         } = self;
         curves.borrow_mut().clear();
         let axis = frame.axis;
-        let time = TimeLayer::new(&axis, &state.bars, w, h, state.range, state.playhead);
+        let time = TimeLayer::new(&axis, &state.bars, w, h, state.range, state.playhead)
+            .with_brace(&axis, state.brace);
         let o = bounds.origin;
         let selected = |v: &StripValue| v.id.is_some_and(|id| state.selected.contains(&id));
         let mut rows = vec![];
@@ -1456,7 +1503,7 @@ impl DocumentWindow {
     /// A press in the canvas: it takes the keyboard; in the ruler it
     /// starts a click or a range drag; on a row's title it opens the
     /// row's menu; elsewhere it starts a stroke (⌥, Alt off macOS: the
-    /// selected events only).
+    /// selected events only, and on an automation row a bend instead).
     fn chart_mouse_down(
         &mut self,
         slot: ChartSlot,
@@ -1464,13 +1511,22 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let c = self.chart_mut(slot);
+        let c = self.strip_chart(slot);
         window.focus(&c.focus, cx);
         let at = c.content_point(e.position);
+        let axis = c.axis;
         if at.1 < 0. {
+            let band = self
+                .read_model(cx, |d| {
+                    let (seq, _) = d.strip_lane(slot)?;
+                    LoopPress::at(d, seq, at.0, at.1 + RULER_HEIGHT, &axis)
+                })
+                .flatten();
+            let c = self.chart_mut(slot);
             c.press = None;
             c.ruler = Some(RulerDrag {
-                anchor: c.axis.tick_at(at.0),
+                band,
+                anchor: axis.tick_at(at.0),
                 start_x: at.0,
                 x: at.0,
                 moved: false,
@@ -1479,7 +1535,7 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
-        let frame = c.frame();
+        let frame = self.strip_chart(slot).frame();
         let Some(rows) = self.read_model(cx, |d| d.strip_rows(slot).len()) else {
             return;
         };
@@ -1495,10 +1551,31 @@ impl DocumentWindow {
             return;
         }
         c.ruler = None;
-        c.press = Some(Press { row, at });
+        c.bend = None;
         c.moved = false;
-        c.path = vec![frame.lane_point(at.0, at.1)];
         let alt = e.modifiers.alt;
+        if alt
+            && self
+                .read_model(cx, |d| d.strip_row_bends(slot, row))
+                .unwrap_or(false)
+        {
+            // Before the first point, after the last and on a row that
+            // cannot curve there is nothing to bend. A stroke still held
+            // lost its release.
+            self.end_chart_stroke(slot, cx);
+            let bend = self
+                .read_model(cx, |d| {
+                    let tick = frame.axis.tick_at(at.0);
+                    d.strip_bend(slot, &frame, row, StripPoint { tick, value: 0 }, at.1)
+                })
+                .flatten();
+            self.chart_mut(slot).bend = bend;
+            cx.notify();
+            return;
+        }
+        let c = self.chart_mut(slot);
+        c.press = Some(Press { row, at });
+        c.path = vec![frame.lane_point(at.0, at.1)];
         self.with_model(cx, |d| {
             let p = strip_point(d, slot, &frame, row, at);
             d.strip_stroke_began(slot, row, p, alt);
@@ -1563,18 +1640,16 @@ impl DocumentWindow {
         cx.notify();
     }
 
-    /// The snapped range between a ruler press at `anchor` and canvas x
-    /// `x`; `None` when empty.
-    fn chart_ruler_range(
-        &self,
-        slot: ChartSlot,
-        anchor: i64,
-        x: f32,
-        cx: &App,
-    ) -> Option<TickRange> {
-        let other = self.strip_chart(slot).axis.tick_at(x);
+    /// The snapped range of ruler drag `r` with the pointer where it is: a
+    /// selection's or, from the loop band, the loop's; `None` when empty.
+    fn chart_ruler_range(&self, slot: ChartSlot, r: &RulerDrag, cx: &App) -> Option<TickRange> {
+        let axis = self.strip_chart(slot).axis;
+        let (anchor, other) = (r.anchor, axis.tick_at(r.x));
         self.read_model(cx, |d| {
             let (snap, meter) = (d.layout().snap, d.strip_meter(slot));
+            if let Some(band) = r.band {
+                return band.range(anchor, r.x, &axis, &snap, &meter);
+            }
             let a = snap.apply(anchor.min(other), &meter);
             let b = snap.apply(anchor.max(other), &meter);
             (b > a).then_some(TickRange { start: a, end: b })
@@ -1603,8 +1678,18 @@ impl DocumentWindow {
                 return;
             }
             r.moved = true;
-            r.preview = self.chart_ruler_range(slot, r.anchor, r.x, cx);
+            r.preview = self.chart_ruler_range(slot, &r, cx);
             self.chart_mut(slot).ruler = Some(r);
+            cx.notify();
+            return;
+        }
+        if let Some(mut b) = c.bend {
+            if !c.moved && b.travel(p.1) <= DEAD_ZONE {
+                return;
+            }
+            c.moved = true;
+            b.moved_to(p.1);
+            c.bend = Some(b);
             cx.notify();
             return;
         }
@@ -1639,6 +1724,10 @@ impl DocumentWindow {
                         let Some((seq, lane)) = d.strip_lane(slot) else {
                             return;
                         };
+                        if let Some(band) = r.band {
+                            band.set(d, Some(seq), range);
+                            return;
+                        }
                         d.set_selection(SelectionRow {
                             time_range: Some(range),
                             lanes: vec![LaneRef { seq, lane }],
@@ -1656,6 +1745,15 @@ impl DocumentWindow {
                     s.poll(doc);
                     cx.notify();
                 });
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(mut b) = c.bend.take() {
+            let y = c.content_point(at).1;
+            if std::mem::take(&mut c.moved) {
+                b.moved_to(y);
+                self.with_model(cx, |d| d.strip_bend_ended(slot, b));
             }
             cx.notify();
             return;
