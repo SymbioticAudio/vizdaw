@@ -240,6 +240,11 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("editors.nudge_down"),
             None,
             Some("editors.snap"),
+            None,
+            Some("editors.tool_arrow"),
+            Some("editors.tool_pencil"),
+            Some("editors.tool_eraser"),
+            Some("editors.tool_split"),
         ]
     );
 }

@@ -23,7 +23,8 @@ pub use line::{
 };
 pub(crate) use model::StripCharts;
 pub use model::{
-    ChartSlot, ERASE_NOTES, StripChartModel, StripStroke, StripView, only_target, opening,
+    ChartSlot, ERASE_NOTES, StripBend, StripChartModel, StripStroke, StripView, only_target,
+    opening,
 };
 pub use scale::{StripMode, StripOp, StripScale};
 pub use settings::{

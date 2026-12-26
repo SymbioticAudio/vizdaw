@@ -1,7 +1,7 @@
 ---
 title: The Arrange Window
 topic: arrange-window
-commands: [ui.view_arrange, ui.view_mix, ui.toggle_left, ui.toggle_bottom, ui.toggle_right, ui.pane, editors.snap, selection.set]
+commands: [ui.view_arrange, ui.view_mix, ui.toggle_left, ui.toggle_bottom, ui.toggle_right, ui.pane, editors.snap, editors.tool_arrow, editors.tool_pencil, editors.tool_eraser, editors.tool_split, selection.set]
 ---
 
 # The Arrange Window
@@ -39,12 +39,18 @@ Three panes sit around the centre, and each shows one view at a time, chosen fro
 
 The tool bar above the arrangement holds the tools and view settings.
 - **Arrow, Pencil, Eraser:** the editing tools, shared with the Piano Roll.
+- **Split:** cuts the region you click. Press C to pick it.
 - **Snap** and its division menu (with Triplet and Dotted).
 - **Blocks:** how MIDI is grouped into blocks: after a silence of 1, 2 or 4 beats, every 1, 2, 4 or 8 bars, or the whole track.
 - **Light:** draws blocks as outlines to keep a busy song quick. Automatic does this only when many blocks are in view; On and Off force it.
 - **Follow:** keeps the playhead in view while playing.
 - **Zoom Out** and **Zoom In.**
 - **Back:** when a sequence opened from a reference is shown, returns to the sequence that holds it.
+
+## Pick a tool from the keyboard
+
+[[cmd:editors.tool_split]] picks the Split tool.
+[[cmd:editors.tool_arrow]], [[cmd:editors.tool_pencil]] and [[cmd:editors.tool_eraser]] pick the others. They have no keys until you set them in Settings.
 
 ## Snap to the grid
 

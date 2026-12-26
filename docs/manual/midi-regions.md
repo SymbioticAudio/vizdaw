@@ -26,7 +26,7 @@ Moving a region moves only its own events. Automation on the track stays where i
 
 ## The Split tool
 
-The Split tool is the fourth tool on the tool bar, after Arrow, Pencil and Eraser. It splits audio and MIDI regions.
+The Split tool is the fourth tool on the tool bar, after Arrow, Pencil and Eraser. Press C to pick it. It splits audio and MIDI regions.
 - Click a region to split it where you click. Snap applies when it is on.
 - If you click one of several selected regions, all of them split at that point.
 - Option-click (Alt-click) splits the region into equal pieces, each as long as from the region's start to the click.

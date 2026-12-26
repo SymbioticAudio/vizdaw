@@ -64,4 +64,4 @@ These commands do what the handles and the Audio Editor do. They are for Co-Prod
 - [[cmd:region.delete]] deletes a region.
 - [[cmd:region.set_fades]] sets the fade lengths and keeps their shapes.
 
-The Split tool and MIDI regions are coming: see [MIDI Regions and the Split Tool](midi-regions.md).
+The Split tool cuts audio and MIDI regions: see [MIDI Regions and the Split Tool](midi-regions.md).

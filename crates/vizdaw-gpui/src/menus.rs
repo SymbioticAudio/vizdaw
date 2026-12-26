@@ -227,6 +227,10 @@ pub const MEDIA_POOL_CONTEXT: &str = "ModifyPanel MediaPool";
 /// (the List's), the nudges and the torn-off windows (Open … in Window).
 pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
     "editors.snap",
+    "editors.tool_arrow",
+    "editors.tool_pencil",
+    "editors.tool_eraser",
+    "editors.tool_split",
     "editors.piano_roll",
     "editors.list",
     "editors.strip_chart",
@@ -762,6 +766,10 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
         id,
         "automation.suspend"
             | "editors.snap"
+            | "editors.tool_arrow"
+            | "editors.tool_pencil"
+            | "editors.tool_eraser"
+            | "editors.tool_split"
             | "ui.view_arrange"
             | "ui.view_mix"
             | "ui.toggle_left"
@@ -978,6 +986,11 @@ pub fn menu_model_in(
                     cmd("editors.nudge_down"),
                     ItemSpec::Separator,
                     cmd("editors.snap"),
+                    ItemSpec::Separator,
+                    cmd("editors.tool_arrow"),
+                    cmd("editors.tool_pencil"),
+                    cmd("editors.tool_eraser"),
+                    cmd("editors.tool_split"),
                 ],
             ),
             menu("Modify", modify_items(front, keymap)),
