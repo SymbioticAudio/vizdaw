@@ -19,8 +19,8 @@ pub struct ParamSender {
     queue: Producer<(ParamId, f64)>,
     /// Values sent so far.
     sent: u64,
-    /// The number (in `sent`'s count) of each parameter's latest value.
-    latest: BTreeMap<ParamId, u64>,
+    /// Each parameter's latest value and its number (in `sent`'s count).
+    latest: BTreeMap<ParamId, (u64, f64)>,
     /// Values a processed block has carried (published by the receiver).
     delivered: Arc<AtomicU64>,
 }
@@ -74,7 +74,7 @@ impl ParamSender {
             return false;
         }
         self.sent += 1;
-        self.latest.insert(id, self.sent);
+        self.latest.insert(id, (self.sent, value));
         true
     }
 
@@ -94,9 +94,14 @@ impl ParamSender {
     /// carried yet: the plugin does not hold it, so its saved state does
     /// not either.
     pub fn undelivered(&mut self) -> Vec<ParamId> {
+        self.undelivered_values().map(|(id, _)| id).collect()
+    }
+
+    /// [`ParamSender::undelivered`], each with the value on its way.
+    pub fn undelivered_values(&mut self) -> impl Iterator<Item = (ParamId, f64)> + '_ {
         let delivered = self.delivered.load(Ordering::Acquire);
-        self.latest.retain(|_, n| *n > delivered);
-        self.latest.keys().copied().collect()
+        self.latest.retain(|_, (n, _)| *n > delivered);
+        self.latest.iter().map(|(id, (_, v))| (*id, *v))
     }
 
     /// Whether any value sent here (either way) has not reached the

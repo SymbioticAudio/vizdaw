@@ -24,15 +24,11 @@ use core_model::selection::ViewFilter;
 /// ones included; `None` while it is not running. Reads only.
 fn running_params(session: u64, slot: PluginInstanceId) -> Result<Option<Vec<ParamRow>>, VizError> {
     plugins::with(session, |h| {
-        let inst = h.and_then(|h| h.instance(slot))?;
-        let infos = inst.info().params.clone();
+        let values = h.and_then(|h| h.param_values(slot))?;
         Some(
-            infos
+            values
                 .into_iter()
-                .map(|i| {
-                    let value = inst.param_value(i.id).unwrap_or(i.default);
-                    ParamRow::from_info(i, value)
-                })
+                .map(|(i, value)| ParamRow::from_info(i, value))
                 .collect(),
         )
     })

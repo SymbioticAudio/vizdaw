@@ -583,6 +583,44 @@ impl PluginHost {
         }
     }
 
+    /// Every parameter of running instance `id` with its value: the one on
+    /// its way to the processor when no block has carried it yet (the next
+    /// block, or no audio at all), else what the instance reports, else its
+    /// default. `None` while it is not running.
+    pub fn param_values(&mut self, id: PluginInstanceId) -> Option<Vec<(crate::ParamInfo, f64)>> {
+        let l = self.live_mut(id)?;
+        let coming = on_the_way(l);
+        let infos = l.inst.info().params.clone();
+        Some(
+            infos
+                .into_iter()
+                .map(|i| {
+                    let v = coming
+                        .get(&i.id)
+                        .copied()
+                        .or_else(|| l.inst.param_value(i.id))
+                        .unwrap_or(i.default);
+                    (i, v)
+                })
+                .collect(),
+        )
+    }
+
+    /// Running instance `id`'s own presets, the current one matched against
+    /// the values [`PluginHost::param_values`] gives.
+    pub fn presets(&mut self, id: PluginInstanceId) -> Option<crate::Presets> {
+        let l = self.live_mut(id)?;
+        let coming: Vec<(ParamId, f64)> = on_the_way(l).into_iter().collect();
+        Some(l.inst.presets_with(&coming))
+    }
+
+    fn live_mut(&mut self, id: PluginInstanceId) -> Option<&mut Live> {
+        match self.slots.get_mut(&id).map(|s| &mut s.state) {
+            Some(State::Live(l)) => Some(l),
+            _ => None,
+        }
+    }
+
     /// The state bytes last loaded into running instance `id`, as the
     /// host holds them (a sync that finds equal bytes in another copy
     /// keeps that copy, so the next sync compares pointers).
@@ -1948,6 +1986,17 @@ fn push(l: &mut Live, param: ParamId, value: f64) -> bool {
         l.params.send(param, value)
     } else {
         l.inst.set_params(&[(param, value)]).is_ok()
+    }
+}
+
+/// The values `l`'s processor was sent and no block has carried yet. None
+/// while it is inactive: values then go straight to the instance, and the
+/// queue its last processor left may hold older ones.
+fn on_the_way(l: &mut Live) -> BTreeMap<ParamId, f64> {
+    if l.active {
+        l.params.undelivered_values().collect()
+    } else {
+        BTreeMap::new()
     }
 }
 

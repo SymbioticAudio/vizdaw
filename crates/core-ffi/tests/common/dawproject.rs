@@ -223,10 +223,7 @@ pub fn set_live_gain(p: &Project, slot: u64, value: f64) {
     idle_until(&p.s, |s| s.transport().unwrap().playing);
     p.s.set_param(slot, 0, value).unwrap();
     idle_until(&p.s, |s| {
-        s.params(slot)
-            .unwrap()
-            .iter()
-            .any(|r| r.id == 0 && (r.value - value).abs() < 1e-9)
+        (s.debug_plugin_param(slot, 0).unwrap() - value).abs() < 1e-9
     });
     p.s.stop().unwrap();
 }

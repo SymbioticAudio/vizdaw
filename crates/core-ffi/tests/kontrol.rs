@@ -728,10 +728,7 @@ fn a_surface_preset_load_is_no_undo_step_and_keeps_the_new_values() {
         .unwrap();
     wait_until("the plug-in to hold 0.5", || {
         s.idle().unwrap();
-        s.params(slot)
-            .unwrap()
-            .iter()
-            .any(|p| p.id == 0 && (p.value - 0.5).abs() < 1e-6)
+        (s.debug_plugin_param(slot, 0).unwrap() - 0.5).abs() < 1e-6
     });
     let overlay = |s: &vizdaw_ffi::Session| {
         let doc = core_model::file::from_json(&s.debug_document_json()).unwrap();
