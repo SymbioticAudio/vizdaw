@@ -317,7 +317,11 @@ pub fn warnings(doc: &Document) -> Vec<String> {
     if n == 0 {
         Vec::new()
     } else {
-        vec![format!("{n} reference(s) point to missing sequences")]
+        vec![if n == 1 {
+            "1 MIDI event has no destination".into()
+        } else {
+            format!("{n} MIDI events have no destination")
+        }]
     }
 }
 

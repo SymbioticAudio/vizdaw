@@ -93,6 +93,7 @@ use crate::transport_fields::NO_FIELDS;
 
 pub mod co_producer;
 pub(crate) mod files;
+pub use files::QuitsWithLastWindow;
 mod measure;
 #[cfg(test)]
 mod tests;

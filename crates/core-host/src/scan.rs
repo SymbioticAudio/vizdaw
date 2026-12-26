@@ -280,7 +280,8 @@ fn run_command(mut cmd: Command, timeout: Duration) -> ScanOutcome {
     if !status.success() {
         let msg = stderr.trim();
         return ScanOutcome::Failed(if msg.is_empty() {
-            format!("exit status {status}")
+            // It says "exit status" itself ("exit code" on Windows).
+            status.to_string()
         } else {
             msg.lines().last().unwrap_or(msg).to_string()
         });
@@ -555,7 +556,7 @@ mod tests {
     fn a_status_without_its_line_is_a_failure() {
         assert_eq!(
             sh("exit 211"),
-            ScanOutcome::Failed("exit status exit status: 211".into())
+            ScanOutcome::Failed("exit status: 211".into())
         );
         let line = "printf '\\nvizdaw-scan: the plug-in crashed (signal 6)\\n' >&2";
         for code in [2, 200, 211, 255] {

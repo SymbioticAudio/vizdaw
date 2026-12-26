@@ -128,7 +128,7 @@ fn every_kind_of_crash_gives_its_signal() {
     // SIGSEGV is a failure, as before, not a crash.
     assert_eq!(
         crash(&copy, Crash::Exit),
-        ScanOutcome::Failed("exit status exit status: 211".into())
+        ScanOutcome::Failed("exit status: 211".into())
     );
 }
 

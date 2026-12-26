@@ -23,7 +23,7 @@ use vizdaw_app::panels::PanelSpec;
 use vizdaw_app::testing::{FakeCore, FakeSession, JobRequest, JobScript, demo_fake, seq};
 use vizdaw_app::{DocId, DocumentStore};
 use vizdaw_ffi::{StemTrackRow, StemsImportRequestRow, StemsInfoRow, VizError};
-use vizdaw_gpui::control::CallSource;
+use vizdaw_gpui::control::{CallSource, QuitsWithLastWindow};
 use vizdaw_gpui::file_panels::{Chosen, PanelBackend, PanelPlace, set_backend};
 use vizdaw_gpui::sheet_host::{AskDialog, SheetDialog};
 use vizdaw_gpui::sheets::stems::choose_import;
@@ -173,6 +173,8 @@ fn setup(cx: &mut TestAppContext, row: StemsInfoRow) -> Setup {
 
 /// [`setup`], then the demo's window closes: no window is open.
 fn setup_with_no_window(cx: &mut TestAppContext, row: StemsInfoRow) -> Setup {
+    // As on macOS, wherever the test runs.
+    cx.update(|cx| cx.set_global(QuitsWithLastWindow(false)));
     let mut s = setup(cx, row);
     let demo = s.window;
     demo.update(&mut s.cx, |_, window, _| window.remove_window())
@@ -813,6 +815,45 @@ fn a_failed_import_with_no_other_window_is_said(cx: &mut TestAppContext) {
     assert_eq!(s.alert(), said);
     assert!(s.dialogs().is_empty(), "only the alert");
     assert_eq!(*closes.borrow(), [1, 1], "never without a window");
+}
+
+/// Off macOS the app quits with its last window, so an empty project opens
+/// and OK on the alert leaves it there.
+#[gpui::test]
+fn a_failed_import_leaves_an_empty_project_off_macos(cx: &mut TestAppContext) {
+    let mut s = setup_with_no_window(cx, info());
+    s.cx.update(|cx| cx.set_global(QuitsWithLastWindow(true)));
+    s.next_project(JobScript::failed("It is damaged.").steps(&[0.5]));
+    s.choose();
+    let w = s.dialog();
+    let closes = s.watch_closes();
+    s.keys(w, "enter");
+    s.tick();
+    let said = Some(("Import Failed".into(), Some("It is damaged.".into())));
+    assert_eq!(s.alert(), said);
+    assert_eq!(s.document_windows().len(), 1, "an empty project");
+    assert_eq!(s.app.read_with(&s.cx, |a, _| a.store.count()), 1);
+    let d = s.cx.update(|cx| alerts::dialogs(cx))[0];
+    s.keys(d, "enter");
+    s.tick();
+    assert_eq!(s.alert(), None);
+    assert_eq!(s.document_windows().len(), 1, "it stays");
+    assert!(!closes.borrow().contains(&0), "never without a window");
+}
+
+/// With another project open, no empty one comes.
+#[gpui::test]
+fn a_failed_import_beside_a_project_adds_none(cx: &mut TestAppContext) {
+    let mut s = setup(cx, info());
+    s.cx.update(|cx| cx.set_global(QuitsWithLastWindow(true)));
+    s.next_project(JobScript::failed("It is damaged.").steps(&[0.5]));
+    s.choose();
+    let w = s.window;
+    s.keys(w.into(), "enter");
+    assert_eq!(s.document_windows().len(), 2);
+    s.tick();
+    assert_eq!(s.document_windows(), [w]);
+    assert!(!s.core.calls().iter().any(|c| c == "new_empty"));
 }
 
 /// The same when the job can't start.

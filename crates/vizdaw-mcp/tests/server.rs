@@ -3655,7 +3655,7 @@ fn automation_view_draws_names_as_text() {
 
 // --- time_report and the coaching recipe (plan 8f Task 5, Rulings 6 and 7) ---
 
-const TIME_DESCRIPTION: &str = "Read where the composer's time has gone in VizDAW, counted on their Mac if they turned it on: time composing, recording, editing, mixing and other, per song and across all songs, with friction signals (bursts of undos, tasks repeated many times, long hunts through the menus). Call it only when the composer asks about their time or habits, or what you could help with. Never bring it up yourself. Read the coaching recipe first. Changes nothing.";
+const TIME_DESCRIPTION: &str = "Read where the composer's time has gone in VizDAW, counted on their computer if they turned it on: time composing, recording, editing, mixing and other, per song and across all songs, with friction signals (bursts of undos, tasks repeated many times, long hunts through the menus). Call it only when the composer asks about their time or habits, or what you could help with. Never bring it up yourself. Read the coaching recipe first. Changes nothing.";
 const TIME_INSTRUCTIONS: &str = "Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself.";
 const COACHING_STEPS: [&str; 6] = [
     "Call time_report. If counting is off, say where to turn it on, once, and stop.",

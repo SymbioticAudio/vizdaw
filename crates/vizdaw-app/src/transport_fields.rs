@@ -217,11 +217,13 @@ pub fn readout_value(doc: &DocumentModel, f: TransportField, at: i64) -> String 
 }
 
 /// The tempo point or meter entry that a Tempo or Sig field edits, fixed as
-/// it opens: the sequence shown then, and the entry's own tick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// it opens: the sequence shown then, the entry's own tick and the text the
+/// field opened with.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadoutEntry {
     seq: u64,
     tick: i64,
+    text: String,
 }
 
 /// The ticks of the entries `f` can edit, in order.
@@ -239,20 +241,23 @@ pub fn readout_entry(doc: &DocumentModel, f: TransportField, at: i64) -> Option<
     let seq = doc.selected_seq()?;
     let ticks = entry_ticks(doc.sequence_info(seq)?, f);
     let tick = *ticks.get(in_effect(ticks.iter().copied(), at))?;
-    Some(ReadoutEntry { seq, tick })
+    let text = readout_value(doc, f, at);
+    Some(ReadoutEntry { seq, tick, text })
 }
 
 /// Commits `text` typed into the Tempo or Sig field opened on `entry`: it
 /// changes, in one undo step ("Set Tempo", "Set Meter"). A song's only
 /// entry is the whole song's. With another sequence shown by now, or the
-/// entry gone, nothing changes. True when the field is done (the status
+/// entry gone, nothing changes, nor with the text the field opened with: an
+/// undo may have changed the entry since, and Return in an untouched field
+/// must not put the old value back. True when the field is done (the status
 /// line says so if its entry was gone); false, with the status line saying
 /// why, when refused.
 pub fn commit_readout(
     doc: &mut DocumentModel,
     f: TransportField,
     text: &str,
-    entry: ReadoutEntry,
+    entry: &ReadoutEntry,
 ) -> bool {
     let seq = entry.seq;
     let found = doc
@@ -269,6 +274,9 @@ pub fn commit_readout(
     if let Some(why) = readout_refusal(doc) {
         doc.set_status(Some(why.into()));
         return false;
+    }
+    if text.trim() == entry.text {
+        return true;
     }
     let mut c = ListContext::new(seq);
     c.info = Some(info.clone());
@@ -361,7 +369,7 @@ pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> b
             doc.set_status(Some(NO_SEQUENCE.into()));
             return false;
         };
-        return commit_readout(doc, f, text, entry);
+        return commit_readout(doc, f, text, &entry);
     }
     let Some(t) = field_input(doc, f, text).filter(|t| t.abs() <= TICK_LIMIT) else {
         doc.set_status(Some(format!(
