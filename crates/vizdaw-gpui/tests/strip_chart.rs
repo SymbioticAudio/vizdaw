@@ -24,6 +24,7 @@ use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
+use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, DocumentWindow, RunCommand};
@@ -1067,4 +1068,82 @@ fn a_right_click_selects_the_note_under_it(cx: &mut TestAppContext) {
     });
     s.right_click(second);
     assert_eq!(selected(&mut s), [1, 2], "a selected note");
+}
+
+// ---- The loop brace in the ruler ----
+
+/// The `SetLoopRange` edits `f` was sent, as (sequence, range).
+fn loop_edits(f: &FakeSession) -> Vec<(u64, Option<TickRange>)> {
+    f.edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Sequence {
+                edit: vizdaw_ffi::edit::SequenceEdit::SetLoopRange { seq, range },
+            } => Some((seq, range)),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Setup {
+    /// Window point in the ruler's loop band at canvas x `x`.
+    fn loop_band(&mut self, x: f32) -> gpui::Point<Pixels> {
+        self.at(x, 18. - RULER_HEIGHT)
+    }
+}
+
+/// The bottom of the ruler is the loop band, as in the arrangement: a drag
+/// there draws the loop and turns Loop on, an end drags alone, a click
+/// still locates, and Escape drops the drag.
+#[gpui::test]
+fn the_strip_charts_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
+    let mut s = chords_chart(cx);
+    let brace = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).loop_brace())
+            .unwrap()
+    };
+    assert_eq!(brace(&mut s), None, "no range, Loop off");
+    let before = s.model(|d| d.selection().clone());
+    let (from, to) = (s.loop_band(40.), s.loop_band(400.));
+    s.down(from, Modifiers::none());
+    s.move_to(to, Modifiers::none());
+    let (making, bright) = brace(&mut s).expect("the drag shows");
+    assert!(bright && making.end > making.start);
+    assert!(loop_edits(&s.fake).is_empty(), "not before the release");
+    s.up(to, Modifiers::none());
+    assert_eq!(loop_edits(&s.fake), [(3, Some(making))]);
+    assert!(s.fake.looped(), "a new brace turns Loop on");
+    assert_eq!(
+        s.model(|d| d.selection().clone()),
+        before,
+        "nothing selected"
+    );
+    assert_eq!(brace(&mut s), Some((making, true)));
+
+    // The end alone.
+    let end = s
+        .window
+        .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).axis().x(making.end))
+        .unwrap();
+    let (from, to) = (s.loop_band(end), s.loop_band(end + 200.));
+    s.drag(from, to, Modifiers::none());
+    let (now, _) = brace(&mut s).unwrap();
+    assert_eq!(now.start, making.start);
+    assert!(now.end > making.end);
+    assert_eq!(loop_edits(&s.fake).last(), Some(&(3, Some(now))));
+
+    // Escape drops a drag; a click locates.
+    let (from, to) = (s.loop_band(40.), s.loop_band(300.));
+    s.down(from, Modifiers::none());
+    s.move_to(to, Modifiers::none());
+    s.keys("escape");
+    s.up(to, Modifiers::none());
+    assert_eq!(loop_edits(&s.fake).len(), 2);
+    assert_eq!(brace(&mut s), Some((now, true)));
+    s.fake.clear_calls();
+    s.down(from, Modifiers::none());
+    s.up(from, Modifiers::none());
+    assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
+    assert_eq!(loop_edits(&s.fake).len(), 2);
 }

@@ -30,7 +30,9 @@ use gpui::{
     Window, canvas, div, fill, px, quad, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::arrangement::{DEAD_ZONE, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll};
+use vizdaw_app::arrangement::{
+    DEAD_ZONE, LoopPress, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
+};
 use vizdaw_app::drum_grid::{DrumView, MAX_TREE_ITEMS, NEW_TRACK_BAND, cell_label};
 use vizdaw_app::editor::{DetailSlot, Tool};
 use vizdaw_ffi::drum::{
@@ -89,6 +91,22 @@ pub(super) struct RulerDrag {
     start_x: f32,
     moved: bool,
     preview: Option<TickRange>,
+    /// A press in the loop band: the drag edits the loop.
+    band: Option<LoopPress>,
+}
+
+impl RulerDrag {
+    /// The time range being selected.
+    fn selecting(&self) -> Option<TickRange> {
+        self.preview.filter(|_| self.band.is_none())
+    }
+
+    /// The loop being drawn, as a bright brace.
+    fn looping(&self) -> Option<(TickRange, bool)> {
+        self.preview
+            .filter(|_| self.band.is_some())
+            .map(|r| (r, true))
+    }
 }
 
 impl DrumGridView {
@@ -173,7 +191,9 @@ pub(super) fn grid_canvas(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let weak = cx.entity().downgrade();
-    let range = view.ruler.and_then(|r| r.preview).or(state.range);
+    let range = view.ruler.and_then(|r| r.selecting()).or(state.range);
+    let brace = view.ruler.and_then(|r| r.looping()).or(state.brace);
+    view.brace.set(brace);
     let scene = Scene {
         axis: view.axis,
         offset: view.offset,
@@ -184,6 +204,7 @@ pub(super) fn grid_canvas(
         meter: state.meter.clone(),
         bars: state.bars.clone(),
         range,
+        brace,
         playhead: state.playhead,
         matrix: state.settings.view == DrumView::Matrix,
         step: state.settings.step,
@@ -273,6 +294,7 @@ struct Scene {
     meter: Vec<vizdaw_ffi::events::MeterEntryRow>,
     bars: vizdaw_app::arrangement::MeterBars,
     range: Option<TickRange>,
+    brace: Option<(TickRange, bool)>,
     playhead: Option<f64>,
     matrix: bool,
     step: i64,
@@ -402,7 +424,8 @@ impl Scene {
     fn prepare(self, bounds: Bounds<Pixels>, recorder: &mut ChildRecorder) -> Prepared {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let body_h = (h - RULER_HEIGHT).max(0.);
-        let time = TimeLayer::new(&self.axis, &self.bars, w, h, self.range, self.playhead);
+        let time = TimeLayer::new(&self.axis, &self.bars, w, h, self.range, self.playhead)
+            .with_brace(&self.axis, self.brace);
         let o = bounds.origin;
         let mut listed = 0;
         let mut bands = vec![];
@@ -735,12 +758,22 @@ impl DocumentWindow {
         // Any press in the grid (the ruler, a row, a band) makes it the
         // one the Drum menu acts on (`M/DrumGridModel.swift:71`).
         self.with_model(cx, |d| d.drum_grid_pressed(slot));
+        window.focus(&self.drum_grid.focus, cx);
+        let at = self.drum_grid.content_point(e.position);
+        let axis = self.drum_grid.axis;
+        let band = (at.1 < 0.)
+            .then(|| {
+                self.read_model(cx, |d| {
+                    LoopPress::at(d, d.drum_seq_in(slot)?, at.0, at.1 + RULER_HEIGHT, &axis)
+                })
+            })
+            .flatten()
+            .flatten();
         let g = &mut self.drum_grid;
-        window.focus(&g.focus, cx);
-        let at = g.content_point(e.position);
         if at.1 < 0. {
             g.press = None;
             g.ruler = Some(RulerDrag {
+                band,
                 anchor: g.axis.tick_at(at.0),
                 start_x: at.0,
                 moved: false,
@@ -781,13 +814,17 @@ impl DocumentWindow {
         cx.notify();
     }
 
-    /// The snapped range between a ruler press at `anchor` and content x
-    /// `x`; `None` when empty.
-    fn drum_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
+    /// The snapped range of ruler drag `r` to content x `x`: a selection's
+    /// or, from the loop band, the loop's; `None` when empty.
+    fn drum_ruler_range(&self, r: &RulerDrag, x: f32, cx: &App) -> Option<TickRange> {
         let slot = self.drum_grid.slot;
-        let other = self.drum_grid.axis.tick_at(x);
+        let axis = self.drum_grid.axis;
+        let (anchor, other) = (r.anchor, axis.tick_at(x));
         self.read_model(cx, |d| {
             let (snap, meter) = (d.layout().snap, drum_meter(d, slot));
+            if let Some(band) = r.band {
+                return band.range(anchor, x, &axis, &snap, &meter);
+            }
             let a = snap.apply(anchor.min(other), &meter);
             let b = snap.apply(anchor.max(other), &meter);
             (b > a).then_some(TickRange { start: a, end: b })
@@ -810,7 +847,7 @@ impl DocumentWindow {
                 return;
             }
             r.moved = true;
-            r.preview = self.drum_ruler_range(r.anchor, p.0, cx);
+            r.preview = self.drum_ruler_range(&r, p.0, cx);
             self.drum_grid.ruler = Some(r);
             cx.notify();
             return;
@@ -843,7 +880,10 @@ impl DocumentWindow {
         if let Some(r) = g.ruler.take() {
             if r.moved {
                 if let Some(range) = r.preview {
-                    self.with_model(cx, |d| d.drum_select_range_in(slot, range));
+                    self.with_model(cx, |d| match r.band {
+                        Some(band) => band.set(d, d.drum_seq_in(slot), range),
+                        None => d.drum_select_range_in(slot, range),
+                    });
                 }
             } else {
                 self.with_model(cx, |d| {

@@ -63,7 +63,7 @@ With Snap on, clicks, drags and new events land on the grid. Choose the grid siz
 
 ## The ruler
 
-Click the ruler to move the playhead. Drag along it to set a time selection.
+Click the ruler to move the playhead. Drag along it to set a time selection. Drag along its bottom strip to draw the loop, or drag the loop's ends or middle to change it.
 Right-click the ruler for Insert Tempo Change, Insert Meter Change and Show Tempo Lane. See [Markers and Tempo](markers-and-tempo.md).
 
 ## Scroll and zoom

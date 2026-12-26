@@ -1076,6 +1076,31 @@ fn clear_loop_range_is_enabled_only_with_a_range() {
     }
 }
 
+/// An editor's window can show another sequence than the arrangement: its
+/// ruler has that sequence's loop, and a drag edits that one only.
+#[test]
+fn a_loop_press_is_of_its_rulers_own_sequence() {
+    use vizdaw_app::arrangement::{LoopBrace, LoopPress, TimeAxis};
+    let (f, mut m) = demo();
+    assert!(m.set_loop_range(3, Some(ticks(BAR, 2 * BAR))));
+    m.select(Some(2));
+    assert_eq!(m.loop_range(), None, "the arrangement's");
+    assert_eq!(m.loop_brace(3), Some((ticks(BAR, 2 * BAR), false)));
+    let axis = TimeAxis::default();
+    let (x, y) = (axis.x(2 * BAR), LoopBrace::BAND_TOP);
+    assert_eq!(LoopPress::at(&m, 3, x, y - 1., &axis), None, "above it");
+    let press = LoopPress::at(&m, 3, x, y, &axis).unwrap();
+    let to = axis.x(3 * BAR);
+    let range = press.range(2 * BAR, to, &axis, &m.layout().snap, &[]);
+    assert_eq!(range, Some(ticks(BAR, 3 * BAR)), "its end");
+    let sent = loop_edits(&f).len();
+    press.set(&mut m, Some(2), range.unwrap());
+    press.set(&mut m, None, range.unwrap());
+    assert_eq!(loop_edits(&f).len(), sent, "another sequence shows now");
+    press.set(&mut m, Some(3), range.unwrap());
+    assert_eq!(loop_edits(&f).last(), Some(&(3, Some(ticks(BAR, 3 * BAR)))));
+}
+
 #[test]
 fn the_default_loop_is_bar_1_to_the_end() {
     let (f, mut m) = demo();

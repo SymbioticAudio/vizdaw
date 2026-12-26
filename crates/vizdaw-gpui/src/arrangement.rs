@@ -50,7 +50,7 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
     DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
-    LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RowHeights,
+    LoopPress, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RowHeights,
     RulerSelection, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
     bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
 };
@@ -469,11 +469,7 @@ struct RulerDrag {
     moved: bool,
     preview: Option<TickRange>,
     /// A press in the loop band: what it grabbed.
-    loop_grab: Option<LoopGrab>,
-    /// The sequence and brace the press found; the drag edits that
-    /// sequence only.
-    brace_seq: u64,
-    shown: Option<TickRange>,
+    band: Option<LoopPress>,
 }
 
 impl RulerDrag {
@@ -484,10 +480,8 @@ impl RulerDrag {
         snap: &Snap,
         meter: &[vizdaw_ffi::events::MeterEntryRow],
     ) -> Option<TickRange> {
-        match self.loop_grab {
-            Some(grab) => {
-                LoopBrace::dragged(grab, self.shown, self.anchor, self.x, axis, snap, meter)
-            }
+        match self.band {
+            Some(band) => band.range(self.anchor, self.x, axis, snap, meter),
             None => RulerSelection::range(self.anchor, self.x, axis, snap, meter),
         }
     }
@@ -725,7 +719,7 @@ impl Arrangement {
     pub fn preview(&self) -> Option<TickRange> {
         self.drag
             .as_ref()
-            .filter(|d| d.loop_grab.is_none())
+            .filter(|d| d.band.is_none())
             .and_then(|d| d.preview)
     }
 
@@ -733,7 +727,7 @@ impl Arrangement {
     fn brace_preview(&self) -> Option<TickRange> {
         self.drag
             .as_ref()
-            .filter(|d| d.loop_grab.is_some())
+            .filter(|d| d.band.is_some())
             .and_then(|d| d.preview)
     }
 
@@ -2114,8 +2108,7 @@ impl ArrangementState {
             rows,
             bars,
             selection: doc.selection().time_range,
-            brace: LoopBrace::shown(doc.loop_range(), doc.default_loop(), doc.looping())
-                .map(|(r, set)| (r, set && doc.looping())),
+            brace: seq.and_then(|q| doc.loop_brace(q)),
             selected_events: doc.selection().events.clone(),
             playhead,
             playing,
@@ -2303,7 +2296,7 @@ pub(crate) struct TimeLayer {
     ruler: Vec<(f32, GridKind)>,
     labels: Vec<(f32, String)>,
     shade: Option<(f32, f32)>,
-    /// The loop brace's x, width and brightness; the arrangement's only.
+    /// The loop brace's x, width and brightness.
     brace: Option<(f32, f32, bool)>,
     /// The playhead's x, when it shows.
     pub(crate) playhead: Option<f32>,
@@ -2362,6 +2355,16 @@ impl TimeLayer {
             brace: None,
             playhead,
         }
+    }
+
+    /// With the loop `brace` (its range, and whether it is bright) in the
+    /// ruler's band.
+    pub(crate) fn with_brace(mut self, axis: &TimeAxis, brace: Option<(TickRange, bool)>) -> Self {
+        self.brace = brace.map(|(r, bright)| {
+            let x = axis.x(r.start);
+            (x, (axis.x(r.end) - x).max(2.), bright)
+        });
+        self
     }
 
     fn body_height(&self) -> f32 {
@@ -2629,11 +2632,8 @@ impl Scene {
                 .collect();
             takes.push(TakeDraw { rect, waves });
         }
-        let mut time = TimeLayer::new(axis, &state.bars, w, h, self.range, state.playhead);
-        time.brace = self.brace.map(|(r, bright)| {
-            let x = axis.x(r.start);
-            (x, (axis.x(r.end) - x).max(2.), bright)
-        });
+        let time = TimeLayer::new(axis, &state.bars, w, h, self.range, state.playhead)
+            .with_brace(axis, self.brace);
         // A trim in progress: a line where the moved edge lands, as tall
         // as its row's boxes.
         let trim = self.trim.map(|(row, tick)| Rect {
@@ -3477,15 +3477,8 @@ impl DocumentWindow {
             let axis = self.arrangement.axis;
             // In the loop band the press grabs the brace of the shown
             // sequence.
-            let brace = (y >= LoopBrace::BAND_TOP)
-                .then(|| {
-                    self.read_model(cx, |d| {
-                        let shown = LoopBrace::shown(d.loop_range(), d.default_loop(), d.looping())
-                            .map(|(r, _)| r);
-                        d.selected_seq().map(|seq| (seq, shown))
-                    })
-                    .flatten()
-                })
+            let band = self
+                .read_model(cx, |d| LoopPress::at(d, d.selected_seq()?, x, y, &axis))
                 .flatten();
             self.arrangement.drag = Some(RulerDrag {
                 anchor: axis.tick_at(x),
@@ -3493,9 +3486,7 @@ impl DocumentWindow {
                 x,
                 moved: false,
                 preview: None,
-                loop_grab: brace.map(|(_, shown)| LoopBrace::grab(shown, x, &axis)),
-                brace_seq: brace.map_or(0, |(seq, _)| seq),
-                shown: brace.and_then(|(_, shown)| shown),
+                band,
             });
             cx.notify();
             return;
@@ -4198,20 +4189,8 @@ impl DocumentWindow {
         self.arrangement._auto_scroll = None;
         if d.moved {
             if let Some(range) = d.preview {
-                if let Some(grab) = d.loop_grab {
-                    // Only on the sequence the press found: another shown
-                    // since is not edited.
-                    let seq = d.brace_seq;
-                    self.with_model(cx, |m| {
-                        if m.selected_seq() != Some(seq) {
-                            return;
-                        }
-                        if grab == LoopGrab::New {
-                            m.set_loop_range_and_loop(seq, range);
-                        } else {
-                            m.set_loop_range(seq, Some(range));
-                        }
-                    });
+                if let Some(band) = d.band {
+                    self.with_model(cx, |m| band.set(m, m.selected_seq(), range));
                 } else {
                     self.with_model(cx, |m| m.select_range(range));
                 }
