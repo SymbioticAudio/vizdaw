@@ -1,5 +1,5 @@
 //! Bounce files (sub-project 5 spec §9.2; plan 5f-2 Rulings 1, 3, 12, 13):
-//! VizDAW's own WAV, AIFF(-C) and CAF writers over the CAF writer's
+//! VizDAW's own WAV, AIFF(-C), CAF and FLAC writers over the CAF writer's
 //! quantizer and TPDF dither, and the export of a float render.
 //!
 //! Media is write-once: an export writes `.<name>.partial` beside the
@@ -14,6 +14,7 @@
 
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, INT16_SCALE, INT24_SCALE, Tpdf, WriteMode, quantize};
+use crate::flac::FlacWriter;
 use crate::import::{MediaImporter, rename_excl, rename_replace};
 use core_model::format::BitDepth;
 use std::ffi::OsString;
@@ -42,15 +43,18 @@ pub enum Container {
     Aiff,
     /// Core Audio Format.
     Caf,
+    /// FLAC (16 or 24 bits).
+    Flac,
 }
 
 impl Container {
-    /// "wav", "aif", "caf".
+    /// "wav", "aif", "caf", "flac".
     pub fn extension(self) -> &'static str {
         match self {
             Container::Wav => "wav",
             Container::Aiff => "aif",
             Container::Caf => "caf",
+            Container::Flac => "flac",
         }
     }
 
@@ -60,12 +64,13 @@ impl Container {
         ext == self.extension() || (self == Container::Aiff && ext == "aiff")
     }
 
-    /// Display name ("WAV", "AIFF", "CAF").
+    /// Display name ("WAV", "AIFF", "CAF", "FLAC").
     fn label(self) -> &'static str {
         match self {
             Container::Wav => "WAV",
             Container::Aiff => "AIFF",
             Container::Caf => "CAF",
+            Container::Flac => "FLAC",
         }
     }
 }
@@ -89,13 +94,19 @@ pub struct ExportFormat {
 }
 
 impl ExportFormat {
-    /// Refuses a rate outside [`MIN_RATE`]–[`MAX_RATE`].
+    /// Refuses a rate outside [`MIN_RATE`]–[`MAX_RATE`], and float in a
+    /// FLAC file.
     pub fn check(&self) -> Result<(), MediaError> {
         if !(MIN_RATE..=MAX_RATE).contains(&self.rate) {
             return Err(MediaError::Unsupported(format!(
                 "a sample rate of {} Hz (exports take {MIN_RATE} to {MAX_RATE} Hz)",
                 self.rate
             )));
+        }
+        if self.container == Container::Flac && self.depth == BitDepth::Float32 {
+            return Err(MediaError::Unsupported(
+                "32-bit float in a FLAC file; choose 16-bit or 24-bit".into(),
+            ));
         }
         Ok(())
     }
@@ -133,6 +144,14 @@ struct Header {
 enum Inner {
     /// Boxed: a CAF writer holds a hasher's state.
     Caf(Box<CafWriter>),
+    Flac {
+        writer: Box<FlacWriter>,
+        dither: Tpdf,
+        /// The integers of one write.
+        samples: Vec<i32>,
+        /// A write failed.
+        poisoned: bool,
+    },
     Pcm {
         file: File,
         header: Header,
@@ -262,9 +281,10 @@ fn header(fmt: &ExportFormat, channels: u16) -> (Vec<u8>, Header) {
 }
 
 /// The most sample bytes a WAV or AIFF file of `fmt` holds: its outer
-/// size (header less 8, data, a pad byte) must fit 32 bits. `None` for CAF.
+/// size (header less 8, data, a pad byte) must fit 32 bits. `None` for CAF
+/// and FLAC.
 fn max_data_bytes(fmt: &ExportFormat, channels: u16) -> Option<u64> {
-    if fmt.container == Container::Caf {
+    if matches!(fmt.container, Container::Caf | Container::Flac) {
         return None;
     }
     let head = header(fmt, channels).0.len() as u64;
@@ -293,6 +313,20 @@ impl PcmWriter {
             w.set_dither(fmt.dither);
             w.set_dither_stream(fmt.dither_stream);
             Inner::Caf(Box::new(w))
+        } else if fmt.container == Container::Flac {
+            let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+            match FlacWriter::new(file, fmt.rate, channels, fmt.depth.bits()) {
+                Ok(writer) => Inner::Flac {
+                    writer: Box::new(writer),
+                    dither: Tpdf::stream(fmt.dither_stream),
+                    samples: Vec::new(),
+                    poisoned: false,
+                },
+                Err(e) => {
+                    let _ = std::fs::remove_file(path);
+                    return Err(e);
+                }
+            }
         } else {
             let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
             let max_data = max_data_bytes(fmt, channels).unwrap_or(0);
@@ -340,6 +374,36 @@ impl PcmWriter {
                 let before = w.clipped();
                 w.write(interleaved)?;
                 self.clipped += w.clipped() - before;
+                self.frames += frames;
+                return Ok(());
+            }
+            Inner::Flac {
+                writer,
+                dither,
+                samples,
+                poisoned,
+            } => {
+                if *poisoned {
+                    return Err(MediaError::Io("an earlier write failed".into()));
+                }
+                let scale = match self.fmt.depth {
+                    BitDepth::Int16 => INT16_SCALE,
+                    _ => INT24_SCALE,
+                };
+                let mut clipped = 0u64;
+                samples.clear();
+                samples.extend(interleaved.iter().map(|&x| {
+                    let x = if x.is_finite() { x } else { 0.0 };
+                    let d = if self.fmt.dither { dither.next() } else { 0.0 };
+                    let (s, over) = quantize(x, scale, d);
+                    clipped += u64::from(over);
+                    s
+                }));
+                if let Err(e) = writer.write(samples) {
+                    *poisoned = true;
+                    return Err(e);
+                }
+                self.clipped += clipped;
                 self.frames += frames;
                 return Ok(());
             }
@@ -407,6 +471,17 @@ impl PcmWriter {
             Inner::Caf(w) => {
                 let written = w.finish()?;
                 (written.frames, written.clipped)
+            }
+            Inner::Flac {
+                writer, poisoned, ..
+            } => {
+                if poisoned {
+                    return Err(MediaError::Io(
+                        "a write failed; the file is incomplete".into(),
+                    ));
+                }
+                writer.finish()?;
+                (self.frames, self.clipped)
             }
             Inner::Pcm {
                 mut file,
@@ -810,6 +885,25 @@ pub fn write_partial(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<PendingExport, MediaError> {
+    write_partial_at(
+        importer, source, dest, fmt, frames, replace, 0.0, progress, cancel,
+    )
+}
+
+/// [`write_partial`] with the level moved by `gain_db`. At 0 the samples
+/// pass unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn write_partial_at(
+    importer: &dyn MediaImporter,
+    source: &Path,
+    dest: &Path,
+    fmt: &ExportFormat,
+    frames: Option<u64>,
+    replace: bool,
+    gain_db: f64,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<PendingExport, MediaError> {
     check_dest(dest, fmt)?;
     let (src_rate, channels, src_frames) = {
         let r = CafReader::open(source)?;
@@ -843,6 +937,8 @@ pub fn write_partial(
     let ch = usize::from(channels);
     let mut written = 0u64;
     let mut reached = false;
+    let gain = 10f64.powf(gain_db / 20.0) as f32;
+    let mut louder: Vec<f32> = Vec::new();
     let decoded = importer.decode(
         source,
         fmt.rate,
@@ -852,7 +948,14 @@ pub fn write_partial(
             let samples = usize::try_from(take)
                 .unwrap_or(usize::MAX)
                 .saturating_mul(ch);
-            w.write(chunk.get(..samples).unwrap_or(chunk))?;
+            let part = chunk.get(..samples).unwrap_or(chunk);
+            if gain_db == 0.0 {
+                w.write(part)?;
+            } else {
+                louder.clear();
+                louder.extend(part.iter().map(|x| x * gain));
+                w.write(&louder)?;
+            }
             written += take;
             progress(if expected == 0 {
                 1.0

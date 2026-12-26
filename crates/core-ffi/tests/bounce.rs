@@ -9,6 +9,7 @@ mod common;
 
 use core_engine::fixtures::{Builder, Q};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
+use core_media::import::{FileImporter, MediaImporter};
 use core_model::automation::AutomationTarget;
 use core_model::command::{Command, LaneCmd, MixerCmd, SettingsCmd};
 use core_model::document::Document;
@@ -17,6 +18,7 @@ use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
@@ -154,6 +156,7 @@ fn mix_to(p: &Project, dest: &Path) -> BounceRequestRow {
         path: Some(dest.display().to_string()),
         add_to_project: false,
         replace: false,
+        loudness: None,
     }
 }
 
@@ -1248,14 +1251,6 @@ fn hostile_bounce_requests_are_refused() {
                 ..ok.clone()
             },
         ),
-        (
-            "neither path nor add",
-            BounceRequestRow {
-                path: None,
-                add_to_project: false,
-                ..ok.clone()
-            },
-        ),
         ("a relative path", at("relative.wav".into())),
         (
             "a missing folder",
@@ -1646,4 +1641,141 @@ fn dropping_the_session_stops_a_bounce_without_copies() {
     assert!(!dir.path().join(".late.wav.partial").exists());
     let incoming = pkg.join("Media/.incoming");
     assert!(!incoming.is_dir() || names(&incoming).is_empty());
+}
+
+/// The finished mix says how loud it is; normalized, it is at the target,
+/// or as near as its peaks allow, and the project's copy keeps its level.
+#[test]
+fn a_mix_says_its_loudness_and_can_be_normalized() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let bounce = |name: &str, loudness: Option<f64>| {
+        let dest = p.dir.path().join(name);
+        let id =
+            p.s.bounce(BounceRequestRow {
+                loudness,
+                ..mix_to(&p, &dest)
+            })
+            .unwrap();
+        let j = wait_job(&p.s, id);
+        assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+        let r = p.s.bounce_result(id).unwrap().unwrap();
+        (r.files[0].loudness.unwrap(), wav_channel(&dest, 0))
+    };
+    let (plain, as_is) = bounce("plain.wav", None);
+    let (lufs, peak) = (plain.lufs.unwrap(), plain.true_peak.unwrap());
+    assert!(plain.gain_db == 0.0 && !plain.limited);
+
+    // Down: always reachable.
+    let target = (lufs - 6.0).max(-40.0);
+    let (down, quieter) = bounce("down.wav", Some(target));
+    assert!(
+        (down.lufs.unwrap() - target).abs() < 0.01 && !down.limited,
+        "{down:?}"
+    );
+    let top = |v: &[f32]| v.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let ratio = f64::from(top(&quieter) / top(&as_is));
+    assert!(
+        (20.0 * ratio.log10() - down.gain_db).abs() < 0.05,
+        "{ratio}"
+    );
+
+    // Up past what the peak allows: the ceiling holds it and says so.
+    if lufs - peak < -4.0 - -1.0 {
+        let (up, _) = bounce("up.wav", Some(-5.0));
+        assert!(
+            up.limited && (up.true_peak.unwrap() + 1.0).abs() < 0.01,
+            "{up:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loudness_that_cannot_apply_is_refused() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let dest = p.dir.path().join("x.wav");
+    let ask = |r: BounceRequestRow| p.s.bounce(r).unwrap_err().to_string();
+    for bad in [-41.0, -4.0, f64::NAN] {
+        let e = ask(BounceRequestRow {
+            loudness: Some(bad),
+            ..mix_to(&p, &dest)
+        });
+        assert!(e.contains("LUFS"), "{e}");
+    }
+    let e = ask(BounceRequestRow {
+        source: BounceSourceRow::Stems {
+            strips: vec![p.path],
+        },
+        loudness: Some(-14.0),
+        ..mix_to(&p, p.dir.path())
+    });
+    assert!(e.contains("only a mix"), "{e}");
+    let e = ask(BounceRequestRow {
+        path: None,
+        add_to_project: true,
+        loudness: Some(-14.0),
+        ..mix_to(&p, &dest)
+    });
+    assert!(e.contains("needs a file"), "{e}");
+}
+
+/// A FLAC mix holds what the WAV does; float is refused before a job.
+#[test]
+fn a_mix_and_its_stems_are_written_as_flac() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let samples = |name: &str, container: ContainerRow| {
+        let dest = p.dir.path().join(name);
+        let id =
+            p.s.bounce(BounceRequestRow {
+                container,
+                depth: BitDepthRow::Int24,
+                ..mix_to(&p, &dest)
+            })
+            .unwrap();
+        let j = wait_job(&p.s, id);
+        assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+        let mut all = vec![];
+        FileImporter
+            .decode(
+                &dest,
+                48_000,
+                &mut |s| {
+                    all.extend_from_slice(s);
+                    Ok(())
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        all
+    };
+    let wav = samples("mix.wav", ContainerRow::Wav);
+    assert!(wav.iter().any(|&x| x != 0.0));
+    assert!(samples("mix.flac", ContainerRow::Flac) == wav);
+
+    let e =
+        p.s.bounce(BounceRequestRow {
+            container: ContainerRow::Flac,
+            depth: BitDepthRow::Float32,
+            ..mix_to(&p, &p.dir.path().join("float.flac"))
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("choose 16-bit or 24-bit"), "{e}");
+}
+
+/// The sheet checks as it opens, before a file is chosen: that is no
+/// error, and gives the length.
+#[test]
+fn a_check_needs_no_destination_yet() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let nowhere = BounceRequestRow {
+        path: None,
+        ..mix_to(&p, p.dir.path())
+    };
+    assert!(p.s.bounce_check(nowhere.clone()).unwrap().frames > 0);
+    let e = p.s.bounce(nowhere).unwrap_err().to_string();
+    assert!(e.contains("choose a file or Add to project"), "{e}");
 }

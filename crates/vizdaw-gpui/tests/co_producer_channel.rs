@@ -1092,6 +1092,7 @@ fn bounced(path: &str) -> BouncedFileRow {
         bits: "24-bit".into(),
         channels: 2,
         clipped: 0,
+        loudness: None,
     }
 }
 

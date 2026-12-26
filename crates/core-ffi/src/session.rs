@@ -12052,6 +12052,7 @@ impl Session {
         ffi_guard(|| {
             let mut inner = self.lock_inner();
             inner.refresh_media(self.id, false);
+            crate::bounce::check_goes_somewhere(&req)?;
             let plan = self.bounce_plan(&inner, &req)?;
             if inner.history.in_transaction() {
                 return Err(VizError::Busy {

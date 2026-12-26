@@ -1375,6 +1375,7 @@ fn a_composers_finished_job_never_lands_in_a_co_producer_step() {
         path: Some(dir.path().join("mix.wav").display().to_string()),
         add_to_project: false,
         replace: false,
+        loudness: None,
     })
     .unwrap();
     s.co_producer_leave();
