@@ -23,6 +23,7 @@ use vizdaw_ffi::{
     StemsImportRequestRow, StemsInfoRow, VizError,
 };
 
+use crate::audio_format::depth_in;
 use crate::document::DocumentModel;
 use crate::editor::GESTURE_OPEN;
 use crate::formats::{FALLBACK_FORMAT, flag, has, int, is_digits, parse_depth, text};
@@ -530,11 +531,12 @@ fn for_daw_request(
     let container = match text(id, args, "container")? {
         Some("aiff") => ContainerRow::Aiff,
         Some("caf") => ContainerRow::Caf,
+        Some("flac") => ContainerRow::Flac,
         _ => ContainerRow::Wav,
     };
     let depth = text(id, args, "depth")?
         .and_then(parse_depth)
-        .unwrap_or(base.depth);
+        .unwrap_or(depth_in(container, base.depth));
     let rate = match int(id, args, "rate")? {
         None => base.sample_rate,
         Some(r) => u32::try_from(r)

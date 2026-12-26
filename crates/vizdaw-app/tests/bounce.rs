@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 use support::{FakeSession, demo_fake, mixer_fake};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::audio_format::AudioFormatChoices as _;
 use vizdaw_app::bounce::{NO_SEQUENCE, RATES, Source, duration, extension, rate_title};
 use vizdaw_app::testing::{JobRequest, JobScript};
 use vizdaw_ffi::TickRange;
 use vizdaw_ffi::{
     BitDepthRow, BounceCheckRow, BounceRangeRow, BounceRequestRow, BounceResultRow,
-    BounceSourceRow, BouncedFileRow, ContainerRow, JobKindRow, ProjectFormatRow, ProjectInfoRow,
-    VizError,
+    BounceSourceRow, BouncedFileRow, ContainerRow, JobKindRow, LoudnessRow, ProjectFormatRow,
+    ProjectInfoRow, VizError,
 };
 
 fn doc(f: &Arc<FakeSession>) -> DocumentModel {
@@ -264,6 +265,7 @@ fn a_finished_bounce_says_what_it_wrote() {
             bits: "24-bit".into(),
             channels: 2,
             clipped: 0,
+            loudness: None,
         }],
         media: vec![],
     }));
@@ -362,4 +364,96 @@ fn texts_and_extensions() {
     assert_eq!(extension(ContainerRow::Aiff), "aif");
     assert_eq!(extension(ContainerRow::Wav), "wav");
     assert_eq!(extension(ContainerRow::Caf), "caf");
+}
+
+/// The target goes with a mix written to a file, and nothing else.
+#[test]
+fn normalizing_applies_to_a_mix_file_only() {
+    let f = Arc::new(demo_fake());
+    let mut m = doc(&f);
+    show(&mut m);
+    let sent = |m: &DocumentModel| m.bounce_request(Some("/tmp/x"), false).unwrap().loudness;
+    assert_eq!(sent(&m), None, "off by default");
+    m.edit_bounce(|c| c.normalize = true);
+    assert_eq!(sent(&m), Some(-14.0));
+    m.edit_bounce(|c| c.target = -23);
+    assert_eq!(sent(&m), Some(-23.0));
+    m.run_bounce_check();
+    assert!(m.bounce().error().is_none());
+    m.edit_bounce(|c| c.source = Source::Stems);
+    assert_eq!(sent(&m), None);
+    m.edit_bounce(|c| {
+        c.source = Source::Mix;
+        c.add_to_project = true;
+        c.write_files = false;
+    });
+    assert!(!m.bounce().choices().can_normalize());
+    assert_eq!(m.bounce_request(None, false).unwrap().loudness, None);
+}
+
+#[test]
+fn the_status_says_how_loud_a_mix_is() {
+    let row = |l: LoudnessRow| BounceResultRow {
+        files: vec![BouncedFileRow {
+            path: "/tmp/x.wav".into(),
+            frames: 96_000,
+            rate: 48_000,
+            bits: "24-bit".into(),
+            channels: 2,
+            clipped: 0,
+            loudness: Some(l),
+        }],
+        media: vec![],
+    };
+    let said = |l: LoudnessRow| vizdaw_app::jobs::bounce_status(&row(l), &[]).unwrap();
+    let l = LoudnessRow {
+        lufs: Some(-18.34),
+        true_peak: Some(-6.1),
+        gain_db: 0.0,
+        limited: false,
+    };
+    assert_eq!(
+        said(l),
+        "wrote /tmp/x.wav (96000 frames, 48000 Hz, 24-bit, -18.3 LUFS, true peak -6.1 dBTP)"
+    );
+    let line = vizdaw_app::jobs::bounce_line(&row(l)).unwrap();
+    assert!(
+        line.starts_with("x.wav: -18.3 LUFS, true peak -6.1 dBTP; wrote /tmp/x.wav ("),
+        "{line}"
+    );
+    let limited = LoudnessRow {
+        gain_db: 3.2,
+        limited: true,
+        ..l
+    };
+    assert!(
+        said(limited).ends_with(", +3.2 dB to normalize, below the target because of its peaks)")
+    );
+    let silent = LoudnessRow {
+        lufs: None,
+        true_peak: None,
+        ..l
+    };
+    assert!(said(silent).ends_with("24-bit, silent)"));
+}
+
+#[test]
+fn a_flac_has_no_float() {
+    let f = Arc::new(demo_fake());
+    let mut m = doc(&f);
+    show(&mut m);
+    let depths = |m: &DocumentModel| {
+        let f = m.bounce().choices().audio_format();
+        f.depths().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    m.edit_bounce(|c| c.edit_audio_format(&|f| f.depth = BitDepthRow::Float32));
+    assert_eq!(depths(&m), ["16-bit", "24-bit", "32-bit float"]);
+    m.edit_bounce(|c| c.edit_audio_format(&|f| f.set_container(ContainerRow::Flac)));
+    assert_eq!(depths(&m), ["16-bit", "24-bit"]);
+    let r = m.bounce_request(Some("/tmp/x.flac"), false).unwrap();
+    assert_eq!(
+        (r.container, r.depth),
+        (ContainerRow::Flac, BitDepthRow::Int24)
+    );
+    assert_eq!(extension(r.container), "flac");
 }

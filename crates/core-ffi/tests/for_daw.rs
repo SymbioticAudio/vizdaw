@@ -878,6 +878,7 @@ fn mix_req(p: &Project, dest: &Path) -> BounceRequestRow {
         path: Some(text(dest)),
         add_to_project: false,
         replace: false,
+        loudness: None,
     }
 }
 
