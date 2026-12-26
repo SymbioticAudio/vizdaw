@@ -90,7 +90,7 @@ impl EditorHost {
         if let Err(e) =
             win32::show_container(self.container, 0, px(header, scale), w.max(1), h.max(1))
         {
-            eprintln!("plug-in window: the container could not show: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not show: {e}");
         }
     }
 
@@ -99,7 +99,7 @@ impl EditorHost {
     /// the clicks.
     pub fn hide(&self) {
         if let Err(e) = win32::hide_container(self.container) {
-            eprintln!("plug-in window: the container could not hide: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not hide: {e}");
         }
     }
 
@@ -108,7 +108,7 @@ impl EditorHost {
     /// alive.
     pub fn park(self) -> Parked {
         if let Err(e) = win32::park_container(self.container) {
-            eprintln!("plug-in window: the container could not be parked: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be parked: {e}");
         }
         Parked {
             container: self.container,
@@ -118,7 +118,7 @@ impl EditorHost {
     /// The editor is closed: the container goes.
     pub fn destroy(self) {
         if let Err(e) = win32::destroy_container(self.container) {
-            eprintln!("plug-in window: the container could not be destroyed: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be destroyed: {e}");
         }
     }
 
@@ -134,7 +134,7 @@ impl Parked {
     /// The retried close succeeded: the container goes.
     pub fn destroy(self) {
         if let Err(e) = win32::destroy_container(self.container) {
-            eprintln!("plug-in window: the container could not be destroyed: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be destroyed: {e}");
         }
     }
 }
@@ -147,7 +147,7 @@ pub fn set_resizable(window: &Window, resizable: bool, _content: (f64, f64)) {
         return;
     };
     if let Err(e) = win32::set_resizable(id, resizable) {
-        eprintln!("plug-in window: the frame style could not be set: {e}");
+        core_fsafe::app_log!("plug-in window: the frame style could not be set: {e}");
     }
 }
 
@@ -163,7 +163,7 @@ pub fn set_transient_for(window: &Window, owner: u64) {
         return;
     };
     if let Err(e) = win32::set_owner(id, owner as isize) {
-        eprintln!("plug-in window: the owner could not be set: {e}");
+        core_fsafe::app_log!("plug-in window: the owner could not be set: {e}");
     }
 }
 

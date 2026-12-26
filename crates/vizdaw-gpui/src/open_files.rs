@@ -68,7 +68,7 @@ fn paths(urls: &[String]) -> Vec<PathBuf> {
         .filter_map(|url| {
             let path = file_url_path(url);
             if path.is_none() {
-                eprintln!("VizDAW: not a file URL, so not opened: {url:?}");
+                core_fsafe::app_log!("not a file URL, so not opened: {url:?}");
             }
             path
         })

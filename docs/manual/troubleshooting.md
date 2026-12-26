@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 topic: troubleshooting
-commands: [record.recover, automation.release_all, media.relink]
+commands: [record.recover, automation.release_all, media.relink, help.save_log]
 ---
 
 # Troubleshooting
@@ -15,6 +15,10 @@ If VizDAW quit while a song was open, it asks "Open with Plugins Off?" the next 
 - **Cancel** does not open the song.
 
 Hold Shift while opening a song to be asked this anytime.
+
+## Report a problem
+
+Start VizDAW again and choose Help ▸ Save Log File… ([[cmd:help.save_log]]), then send the file with a few words on what you did. After a crash, the log of the run that crashed is in it. If a plug-in crashed VizDAW, the last line often names it. See [Help and the Manual](help.md).
 
 ## Plug-ins left off
 
