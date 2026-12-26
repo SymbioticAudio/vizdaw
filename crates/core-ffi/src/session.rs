@@ -3334,6 +3334,21 @@ impl Session {
         })
     }
 
+    /// Master's loudness since playback started or the last
+    /// [`Session::reset_loudness`]. Nothing for a session that does not
+    /// hold the engine.
+    pub fn loudness(&self) -> Result<crate::mixer::LiveLoudnessRow, VizError> {
+        ffi_guard(|| Ok(host::loudness(self.id).unwrap_or_default()))
+    }
+
+    /// Starts the loudness measurement afresh.
+    pub fn reset_loudness(&self) -> Result<(), VizError> {
+        ffi_guard(|| {
+            host::reset_loudness(self.id);
+            Ok(())
+        })
+    }
+
     /// Opens a continuous edit (a drag): commands until `end_edit` are one
     /// undo step named `label`, and each is heard at once.
     pub fn begin_edit(&self, label: String) -> Result<(), VizError> {

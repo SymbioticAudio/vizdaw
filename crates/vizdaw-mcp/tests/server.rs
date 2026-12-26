@@ -2478,7 +2478,7 @@ fn plugin_tools_are_listed() {
     let show = tool_named(&mut m, "show_mixer");
     assert_eq!(
         show["description"],
-        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, and which strips Co-Producer added. Changes nothing."
+        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing."
     );
     assert_eq!(show["annotations"]["readOnlyHint"], true);
     assert_eq!(show["inputSchema"]["properties"], json!({}));
@@ -2682,6 +2682,7 @@ fn show_mixer_lists_strips() {
     assert!(matches!(app.seen().as_slice(), [Command::StateGet { .. }]));
     let t = text(&r);
     assert!(t.starts_with("Mixer:"), "{t}");
+    assert!(!t.contains("LUFS"), "nothing played: {t}");
     assert!(
         t.contains("\n- [2] Kick (Audio): volume \u{2212}6.0 dB, pan centre, to Drums (Co-Producer); EQ Multi-Q; inserts none; sends none\n"),
         "{t}"
@@ -4761,4 +4762,18 @@ fn dynamics_recipes_name_the_builtin_compressor() {
         );
         assert!(!t.contains("multi-q only"), "{name}: {t}");
     }
+}
+
+#[test]
+fn show_mixer_says_how_loud_the_mix_is() {
+    let (text, view) = vizdaw_mcp::tools::mixer_answer(&json!({
+        "strips": [],
+        "loudness": {"integrated_lufs": -14.2, "true_peak_dbtp": -1.0, "short_term_lufs": null},
+    }));
+    assert!(
+        text.ends_with("Loudness since Play: -14.2 LUFS, true peak -1.0 dBTP"),
+        "{text}"
+    );
+    assert_eq!(view["loudness"]["integrated_lufs"], -14.2);
+    assert!(view["loudness"]["momentary_lufs"].is_null());
 }

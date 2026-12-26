@@ -1,7 +1,7 @@
 ---
 title: The Mixer
 topic: mixer
-commands: [window.mixer, mixer.new_bus, mixer.remove_bus, mixer.rename_strip, mixer.set_colour, mixer.make_mine, mixer.set_strip, mixer.set_output, mixer.add_send, mixer.set_send, mixer.remove_send, mixer.add_insert, mixer.remove_insert, mixer.move_insert, mixer.replace_insert, mixer.set_bypass, mixer.set_eq, mixer.set_sidechain, plugins.new_channel_eq, plugins.default_eq]
+commands: [window.mixer, mixer.new_bus, mixer.remove_bus, mixer.rename_strip, mixer.set_colour, mixer.make_mine, mixer.set_strip, mixer.set_output, mixer.add_send, mixer.set_send, mixer.remove_send, mixer.add_insert, mixer.remove_insert, mixer.move_insert, mixer.replace_insert, mixer.set_bypass, mixer.set_eq, mixer.set_sidechain, mixer.reset_loudness, plugins.new_channel_eq, plugins.default_eq]
 ---
 
 # The Mixer
@@ -36,7 +36,19 @@ The bar above the strips shows the DSP load and has four buttons.
 - **M S R I:** mute, solo, record arm and input monitor.
 - **Automation mode.** See [Automation](automation.md).
 
-The master strip has no sends, output, pan or solo. A strip that is silent because others are soloed is dimmed.
+The master strip has no sends, output, pan or solo. It shows the mix's loudness instead. A strip that is silent because others are soloed is dimmed.
+
+## The master's loudness
+
+While the song plays, the master strip shows how loud the mix is:
+- **Integrated:** the whole of what has played, in LUFS. Quiet gaps are left out. Compare this one with a target, such as -14 LUFS for music streaming.
+- **Short-term:** the last 3 seconds, in LUFS.
+- **Momentary:** the last 0.4 seconds, in LUFS.
+- **True peak:** the highest peak, in dBTP, counting peaks that fall between samples. It turns red over 0: the mix can then distort when it is played or converted.
+
+The readings are of the master after its fader, without the metronome. Each Play starts them afresh, and Integrated and True peak stay after you stop. Going round a loop does not start them afresh. Click them to start afresh at any time, or use [[cmd:mixer.reset_loudness]].
+
+Bounce measures the finished file, and can bring it to a target. See [Import and Export](import-and-export.md).
 
 ## Faders, knobs and level boxes
 

@@ -72,6 +72,8 @@ pub struct EngineConfig {
     /// `Regions` nodes read ahead instead of being delayed (plan 5d-1
     /// Ruling 2); tests turn it off to compare.
     pub region_leads: bool,
+    /// Measure master's loudness while playing ([`Engine::loudness`]).
+    pub loudness: bool,
 }
 
 /// How long Play waits for the disk at most (spec §5.5).
@@ -91,6 +93,7 @@ impl EngineConfig {
             disk: DiskMode::Thread,
             stream: StreamConfig::default(),
             region_leads: true,
+            loudness: false,
         }
     }
 }
@@ -223,6 +226,8 @@ pub struct Engine {
     /// (cells are keyed by strip, not node, so a structural edit never
     /// moves a strip's peaks to another strip).
     meter_slots: BTreeMap<StripId, usize>,
+    /// Master's loudness, when it is measured.
+    loudness: Option<Arc<crate::loudness::LoudnessCells>>,
     /// The automation overrides of the last published graph.
     overrides: Option<Arc<crate::graph::OverrideSnapshot>>,
     /// Overrides another engine held, for the next published graph.
@@ -330,6 +335,11 @@ impl Engine {
         let collector_paused = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&collector_stop);
         let paused = Arc::clone(&collector_paused);
+        let (tap, mut meter, loudness) = cfg
+            .loudness
+            .then(|| crate::loudness::loudness(cfg.sample_rate))
+            .flatten()
+            .map_or((None, None, None), |(t, m, c)| (Some(t), Some(m), Some(c)));
         const COLLECTOR: &str = "vizdaw-collector";
         let collector = spawn(
             std::thread::Builder::new().name(COLLECTOR.into()),
@@ -340,6 +350,9 @@ impl Engine {
                             break;
                         };
                         drop(old);
+                    }
+                    if let Some(m) = meter.as_mut() {
+                        m.run();
                     }
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -368,7 +381,7 @@ impl Engine {
                     reason: e.to_string(),
                 }
             })?;
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             RenderConfig {
                 sample_rate: cfg.sample_rate,
                 max_frames: cfg.max_frames,
@@ -384,6 +397,9 @@ impl Engine {
             gesture_rx,
             mpe_tx,
         );
+        if let Some(t) = tap {
+            renderer.set_loudness(t);
+        }
         let engine = Engine {
             cfg,
             cmds: cmd_tx,
@@ -404,6 +420,7 @@ impl Engine {
             live: BTreeMap::new(),
             spare: BTreeMap::new(),
             meter_slots: BTreeMap::new(),
+            loudness,
             overrides: None,
             seed: None,
             latency: 0,
@@ -1539,6 +1556,26 @@ impl Engine {
                 })
             })
             .collect()
+    }
+
+    /// Master's loudness since the transport last rolled or
+    /// [`Engine::reset_loudness`]; nothing unless `cfg.loudness`. Only
+    /// what plays is measured: once stopped, the momentary and short-term
+    /// readings are gone and the other two stay.
+    pub fn loudness(&self) -> crate::loudness::LiveLoudness {
+        let mut l = self.loudness.as_ref().map(|c| c.read()).unwrap_or_default();
+        if self.state() == PlayState::Stopped {
+            l.momentary = None;
+            l.short_term = None;
+        }
+        l
+    }
+
+    /// Starts the loudness measurement afresh.
+    pub fn reset_loudness(&self) {
+        if let Some(c) = &self.loudness {
+            c.reset();
+        }
     }
 
     /// DSP load of the last block and the peak since the last call.

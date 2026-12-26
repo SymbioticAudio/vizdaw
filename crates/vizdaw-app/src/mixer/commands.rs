@@ -64,6 +64,9 @@ pub const NO_STRIPS_SELECTED: &str = "Select strips in the mixer first.";
 pub const SUSPEND: &str = "automation.suspend";
 /// A MIDI strip's mix from the channel.
 pub const SET_MIDI_MIX: &str = "destination.set_midi_mix";
+/// Starts master's loudness readings afresh.
+pub const RESET_LOUDNESS: &str = "mixer.reset_loudness";
+const LOUDNESS_FAILED: &str = "Loudness Failed";
 /// Make Mine on a Co-Producer strip (plan 8b Ruling 1).
 pub const MAKE_MINE: &str = "mixer.make_mine";
 const MIDI_MIX_USAGE: &str = "destination.set_midi_mix: `dest` names an external MIDI \
@@ -223,6 +226,7 @@ pub(crate) fn run(
         "mixer.new_bus" => new_bus(args, doc),
         "mixer.set_colour" => set_colour(args, doc),
         MAKE_MINE => make_mine(args, doc),
+        RESET_LOUDNESS => reset_loudness(args, doc),
         SET_MIDI_MIX => set_midi_mix(args, doc),
         NEW_PLUGIN_INSTRUMENT => new_plugin_instrument(args, doc),
         _ if STRIP_EDITS.contains(&id) || registry::GROUP_IDS.contains(&id) => {
@@ -285,6 +289,21 @@ fn gesture(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran, 
         .gesture_as(target, phase, GestureHolderRow::Channel, alone)
         .map_err(|e| thrown(&e, AUTOMATION_FAILED))?;
     catch_up(doc);
+    Ok(ran(doc))
+}
+
+/// `mixer.reset_loudness`: the readings start afresh; the song is not
+/// changed. Takes no arguments.
+fn reset_loudness(
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    if !args.is_empty() {
+        return Err(invalid("mixer.reset_loudness takes no parameters"));
+    }
+    doc.session()
+        .reset_loudness()
+        .map_err(|e| thrown(&e, LOUDNESS_FAILED))?;
     Ok(ran(doc))
 }
 

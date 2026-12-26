@@ -341,6 +341,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `mixer.unassign_vca` | Mixer | Remove from VCA | [groups-and-vcas.md](groups-and-vcas.md), [mixer-channel-menu.md](mixer-channel-menu.md) |  |
 | `mixer.set_vca` | Mixer | Set VCA | [groups-and-vcas.md](groups-and-vcas.md) |  |
 | `mixer.delete_vca` | Mixer | Delete VCA | [groups-and-vcas.md](groups-and-vcas.md) |  |
+| `mixer.reset_loudness` | Mixer | Reset Loudness | [mixer.md](mixer.md) |  |
 | `track.set_instrument` | Track | Set Track Instrument | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) |  |
 | `track.new_plugin_instrument` | Track | New Plug-in Instrument Track | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) |  |
 | `settings.co_producer` | Settings | Co-Producer | [co-producer.md](co-producer.md) |  |

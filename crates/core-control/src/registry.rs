@@ -6490,6 +6490,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: VCA_ONLY_PARAMS,
         ..key_only(cmd("mixer.delete_vca", "Mixer", "Delete VCA", None, true))
     },
+    // A meter, not the song.
+    CommandSpec {
+        class: Class::Read,
+        help: "Starts the master's loudness readings afresh. Each Play does too. `state.get mixer` gives the readings.",
+        ..key_only(cmd(
+            "mixer.reset_loudness",
+            "Mixer",
+            "Reset Loudness",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         class: Class::Change,
         params: SET_INSTRUMENT_PARAMS,

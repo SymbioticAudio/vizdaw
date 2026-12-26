@@ -1429,7 +1429,17 @@ fn mixer_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contr
             }
         }
     };
-    Ok(result_json(&result))
+    let mut json = result_json(&result);
+    if target == StateTarget::Mixer {
+        let l = session.loudness().map_err(read)?;
+        // A tenth, as the strip shows.
+        let tenth = |v: Option<f64>| v.map(|v| (v * 10.0).round() / 10.0);
+        json["loudness"] = json!({
+            "momentary_lufs": tenth(l.momentary), "short_term_lufs": tenth(l.short_term),
+            "integrated_lufs": tenth(l.integrated), "true_peak_dbtp": tenth(l.true_peak),
+        });
+    }
+    Ok(json)
 }
 
 /// `state.get media` (the pool, read fresh; none when it cannot be read)

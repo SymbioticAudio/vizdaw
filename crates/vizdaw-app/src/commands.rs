@@ -170,6 +170,7 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "mixer.unassign_vca",
     "mixer.set_vca",
     "mixer.delete_vca",
+    "mixer.reset_loudness",
     "destination.set_midi_mix",
 ];
 

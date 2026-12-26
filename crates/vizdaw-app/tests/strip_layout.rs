@@ -65,7 +65,12 @@ fn strips_share_their_rows_and_master_keeps_none_of_its_missing_ones() {
     let audio = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
     let master = strip_row(0, "Master", StripKindRow::Master);
     let m = rows_of(&master, false, None);
-    assert!(!m.contains_key(&K::Sends) && !m.contains_key(&K::Output) && !m.contains_key(&K::Pan));
+    assert!(!m.contains_key(&K::Sends));
+    // Its loudness goes where the others have an output and a pan.
+    assert_eq!(
+        m[&K::Output] + m[&K::Pan],
+        RowHeights::OUTPUT + RowHeights::PAN
+    );
     assert_eq!(
         rows_of(&synth, false, None)[&K::Instrument],
         RowHeights::SLOT

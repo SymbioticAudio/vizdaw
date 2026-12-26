@@ -16,6 +16,7 @@ rt-check = []
 core-media = { path = "../core-media" }
 core-model = { path = "../core-model" }
 crossbeam-queue = "0.3"
+ebur128 = { version = "=0.1.11", default-features = false }
 rtrb = "0.4"
 thiserror = "2"
 
