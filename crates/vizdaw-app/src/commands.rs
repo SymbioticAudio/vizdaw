@@ -886,6 +886,21 @@ pub fn run_in(
     doc: &mut DocumentModel,
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
+    core_fsafe::app_log!("command {id}");
+    let ran = run_quietly(id, args, doc, window);
+    if let Err(e) = &ran {
+        core_fsafe::app_log!("command {id}: {}", e.message);
+    }
+    ran
+}
+
+/// [`run_in`], not logged.
+fn run_quietly(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    window: Option<TornId>,
+) -> Result<Ran, ControlError> {
     // The gap slice's new commands run through the translator table.
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);

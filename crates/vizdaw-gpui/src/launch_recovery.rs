@@ -5,7 +5,6 @@
 //! was not. The second button shows the new folder. A never-saved song with an
 //! autosave is a song again, and the message offers to open it.
 
-use std::io::Write as _;
 use std::path::Path;
 
 use gpui::{App, PromptLevel};
@@ -155,10 +154,10 @@ fn title(row: &RescuedRecordingsRow) -> &'static str {
     }
 }
 
-/// `VizDAW: <line>` on stderr. Not `eprintln!`, which panics when stderr
+/// `line` in the log and on stderr. Not `eprintln!`, which panics when stderr
 /// is gone: the files are moved by now, and the user must still be told.
 fn log(line: &str) {
-    let _ = writeln!(std::io::stderr(), "VizDAW: {line}");
+    core_fsafe::app_log!("{line}");
 }
 
 fn post(row: &RescuedRecordingsRow, cx: &mut App) {
