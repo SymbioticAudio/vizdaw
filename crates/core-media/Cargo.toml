@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 core-fsafe = { path = "../core-fsafe" }
+# A FLAC file's checksum of its samples.
+md-5 = "0.10"
 ebur128 = { version = "=0.1.11", default-features = false }
 core-model = { path = "../core-model" }
 rubato = { version = "=5.1.0", default-features = false }

@@ -6,6 +6,7 @@ use core_control::error::{ControlError, ErrorCode};
 use core_control::registry::ArgValue;
 use vizdaw_ffi::{BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
 
+use crate::audio_format::depth_in;
 use crate::document::DocumentModel;
 use crate::formats::{FALLBACK_FORMAT, flag, int, is_digits, parse_depth, text};
 use crate::jobs::FileJob;
@@ -50,11 +51,12 @@ pub fn request(
     let container = match text(ID, args, "format")? {
         Some("aiff") => ContainerRow::Aiff,
         Some("caf") => ContainerRow::Caf,
+        Some("flac") => ContainerRow::Flac,
         _ => ContainerRow::Wav,
     };
     let depth = text(ID, args, "bits")?
         .and_then(parse_depth)
-        .unwrap_or(base.depth);
+        .unwrap_or(depth_in(container, base.depth));
     let rate = int(ID, args, "rate")?
         .and_then(|r| u32::try_from(r).ok())
         .unwrap_or(base.sample_rate);
@@ -89,6 +91,7 @@ pub fn request(
             ContainerRow::Wav => (ext == "wav", "wav"),
             ContainerRow::Aiff => (ext == "aif" || ext == "aiff", "aif"),
             ContainerRow::Caf => (ext == "caf", "caf"),
+            ContainerRow::Flac => (ext == "flac", "flac"),
         };
         if !fits {
             return Err(bad(format!("`path` must end in .{named} for this format")));

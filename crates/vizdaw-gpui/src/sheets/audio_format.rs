@@ -139,7 +139,7 @@ fn items(which: Pick, f: &AudioFormat) -> (Vec<String>, String) {
                 .to_owned(),
         ),
         Pick::Bits => (
-            DEPTHS.iter().map(|(_, t)| (*t).to_owned()).collect(),
+            f.depths().map(|(_, t)| t.to_owned()).collect(),
             DEPTHS
                 .iter()
                 .find(|(k, _)| *k == f.depth)
@@ -162,8 +162,12 @@ fn items(which: Pick, f: &AudioFormat) -> (Vec<String>, String) {
 /// Item `i` of picker `which`, chosen.
 fn choose(which: Pick, i: usize, f: &mut AudioFormat) {
     match which {
-        Pick::Format => f.container = CONTAINERS[i].0,
-        Pick::Bits => f.depth = DEPTHS[i].0,
+        Pick::Format => f.set_container(CONTAINERS[i].0),
+        Pick::Bits => {
+            if let Some((d, _)) = f.depths().nth(i) {
+                f.depth = d;
+            }
+        }
         Pick::Rate => f.set_rate_choice(RATES.get(i).copied().unwrap_or(0)),
     }
 }

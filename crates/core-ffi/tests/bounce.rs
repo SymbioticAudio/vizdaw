@@ -9,6 +9,7 @@ mod common;
 
 use core_engine::fixtures::{Builder, Q};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
+use core_media::import::{FileImporter, MediaImporter};
 use core_model::automation::AutomationTarget;
 use core_model::command::{Command, LaneCmd, MixerCmd, SettingsCmd};
 use core_model::document::Document;
@@ -17,6 +18,7 @@ use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
@@ -1249,14 +1251,6 @@ fn hostile_bounce_requests_are_refused() {
                 ..ok.clone()
             },
         ),
-        (
-            "neither path nor add",
-            BounceRequestRow {
-                path: None,
-                add_to_project: false,
-                ..ok.clone()
-            },
-        ),
         ("a relative path", at("relative.wav".into())),
         (
             "a missing folder",
@@ -1724,4 +1718,64 @@ fn a_loudness_that_cannot_apply_is_refused() {
         ..mix_to(&p, &dest)
     });
     assert!(e.contains("needs a file"), "{e}");
+}
+
+/// A FLAC mix holds what the WAV does; float is refused before a job.
+#[test]
+fn a_mix_and_its_stems_are_written_as_flac() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let samples = |name: &str, container: ContainerRow| {
+        let dest = p.dir.path().join(name);
+        let id =
+            p.s.bounce(BounceRequestRow {
+                container,
+                depth: BitDepthRow::Int24,
+                ..mix_to(&p, &dest)
+            })
+            .unwrap();
+        let j = wait_job(&p.s, id);
+        assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+        let mut all = vec![];
+        FileImporter
+            .decode(
+                &dest,
+                48_000,
+                &mut |s| {
+                    all.extend_from_slice(s);
+                    Ok(())
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        all
+    };
+    let wav = samples("mix.wav", ContainerRow::Wav);
+    assert!(wav.iter().any(|&x| x != 0.0));
+    assert!(samples("mix.flac", ContainerRow::Flac) == wav);
+
+    let e =
+        p.s.bounce(BounceRequestRow {
+            container: ContainerRow::Flac,
+            depth: BitDepthRow::Float32,
+            ..mix_to(&p, &p.dir.path().join("float.flac"))
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("choose 16-bit or 24-bit"), "{e}");
+}
+
+/// The sheet checks as it opens, before a file is chosen: that is no
+/// error, and gives the length.
+#[test]
+fn a_check_needs_no_destination_yet() {
+    let _g = serial();
+    let p = project(|_, _, _| {});
+    let nowhere = BounceRequestRow {
+        path: None,
+        ..mix_to(&p, p.dir.path())
+    };
+    assert!(p.s.bounce_check(nowhere.clone()).unwrap().frames > 0);
+    let e = p.s.bounce(nowhere).unwrap_err().to_string();
+    assert!(e.contains("choose a file or Add to project"), "{e}");
 }

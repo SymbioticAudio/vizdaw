@@ -1454,6 +1454,7 @@ dependencies = [
  "core-model",
  "ebur128",
  "libc",
+ "md-5",
  "proptest",
  "rubato",
  "symphonia",

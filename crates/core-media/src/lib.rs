@@ -22,6 +22,7 @@ pub mod caf;
 mod decode;
 mod error;
 pub mod export;
+mod flac;
 pub mod import;
 pub mod loudness;
 mod mp4_trim;

@@ -371,3 +371,19 @@ fn a_loudness_goes_with_a_mix_file() {
         assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
     }
 }
+
+#[test]
+fn a_flac_is_asked_for_by_format() {
+    let (_, m) = demo();
+    let flac = |more: &[(&str, ArgValue)]| {
+        let mut a = vec![("format", t("flac")), ("path", t("/tmp/x.flac"))];
+        a.extend(more.iter().cloned());
+        request(&args(&a), &m).unwrap()
+    };
+    assert_eq!(flac(&[]).container, ContainerRow::Flac);
+    assert_ne!(flac(&[]).depth, BitDepthRow::Float32, "none asked for");
+    // Asked for by name, the core refuses it.
+    assert_eq!(flac(&[("bits", t("32f"))]).depth, BitDepthRow::Float32);
+    let wav = args(&[("format", t("flac")), ("path", t("/tmp/x.wav"))]);
+    assert!(request(&wav, &m).unwrap_err().message.contains(".flac"));
+}

@@ -66,6 +66,7 @@ pub fn extension(c: ContainerRow) -> &'static str {
         ContainerRow::Wav => "wav",
         ContainerRow::Aiff => "aif",
         ContainerRow::Caf => "caf",
+        ContainerRow::Flac => "flac",
     }
 }
 
@@ -473,7 +474,7 @@ impl DocumentModel {
     /// final name (Ruling 10).
     fn bounce_finished(&mut self, id: u64) {
         if let Some(r) = self.session.bounce_result(id).ok().flatten()
-            && let Some(text) = crate::jobs::bounce_status(&r, &[])
+            && let Some(text) = crate::jobs::bounce_line(&r)
         {
             self.say(text);
         }

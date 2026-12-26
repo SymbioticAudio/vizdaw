@@ -124,6 +124,21 @@ pub fn answer(j: &JobRow, bounce: Option<&BounceResultRow>) -> JobAnswer {
     }
 }
 
+/// What the window's status line says of a bounce: a mix's name and how
+/// loud it is first, for a long path takes the rest of the line.
+pub fn bounce_line(r: &BounceResultRow) -> Option<String> {
+    let said = bounce_status(r, &[])?;
+    let loud = r.files.iter().find_map(|f| {
+        let name = std::path::Path::new(&f.path).file_name()?.to_string_lossy();
+        let words = loudness_words(&f.loudness?);
+        Some(format!("{name}: {}", words.trim_start_matches(", ")))
+    });
+    Some(match loud {
+        Some(l) => format!("{l}; {said}"),
+        None => said,
+    })
+}
+
 /// How loud a file is, after a comma: `, -14.0 LUFS, true peak -1.3 dBTP`,
 /// then the gain normalizing gave it and why it stopped short.
 fn loudness_words(l: &LoudnessRow) -> String {

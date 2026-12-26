@@ -1297,9 +1297,9 @@ const BOUNCE_PARAMS: &[ParamSpec] = &[
     },
     ParamSpec {
         name: "format",
-        kind: ParamKind::Choice(&["wav", "aiff", "caf"]),
+        kind: ParamKind::Choice(&["wav", "aiff", "caf", "flac"]),
         required: false,
-        help: "wav (default), aiff or caf.",
+        help: "wav (default), aiff, caf or flac (16 or 24 bits).",
     },
     ParamSpec {
         name: "bits",
@@ -1769,9 +1769,9 @@ const FOR_DAW_PARAMS: &[ParamSpec] = &[
     },
     ParamSpec {
         name: "container",
-        kind: ParamKind::Choice(&["wav", "aiff", "caf"]),
+        kind: ParamKind::Choice(&["wav", "aiff", "caf", "flac"]),
         required: false,
-        help: "The stems' file type: wav (default), aiff or caf.",
+        help: "The stems' file type: wav (default), aiff, caf or flac (16 or 24 bits).",
     },
     ParamSpec {
         name: "depth",

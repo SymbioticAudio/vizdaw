@@ -297,6 +297,27 @@ fn normalizing_a_mix_shows_its_targets_and_stems_have_none(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn choosing_flac_leaves_out_float(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    s.open();
+    s.click("menu", "Bits");
+    s.click("menuitem", "32-bit float");
+    s.click("menu", "Format");
+    s.click("menuitem", "FLAC");
+    assert_eq!(s.expect("menu", "Bits")["value"], "24-bit");
+    s.click("menu", "Bits");
+    assert!(s.node("menuitem", "32-bit float").is_none());
+    s.click("menuitem", "16-bit");
+    s.bounce();
+    assert_eq!(s.panels.names(), [Some("Bounce.flac".to_owned())]);
+    s.panels.answer("/nowhere-vizdaw-test/Mix");
+    s.cx.run_until_parked();
+    let r = s.bounces().pop().expect("a bounce");
+    assert_eq!(r.path.as_deref(), Some("/nowhere-vizdaw-test/Mix.flac"));
+    assert_eq!(r.container, ContainerRow::Flac);
+}
+
+#[gpui::test]
 fn stems_do_not_offer_to_normalize(cx: &mut TestAppContext) {
     let mut s = setup(cx, mixer_fake());
     s.open();

@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use support::{FakeSession, demo_fake, mixer_fake};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::audio_format::AudioFormatChoices as _;
 use vizdaw_app::bounce::{NO_SEQUENCE, RATES, Source, duration, extension, rate_title};
 use vizdaw_app::testing::{JobRequest, JobScript};
 use vizdaw_ffi::TickRange;
@@ -392,21 +393,19 @@ fn normalizing_applies_to_a_mix_file_only() {
 
 #[test]
 fn the_status_says_how_loud_a_mix_is() {
-    let said = |l: LoudnessRow| {
-        let r = BounceResultRow {
-            files: vec![BouncedFileRow {
-                path: "/tmp/x.wav".into(),
-                frames: 96_000,
-                rate: 48_000,
-                bits: "24-bit".into(),
-                channels: 2,
-                clipped: 0,
-                loudness: Some(l),
-            }],
-            media: vec![],
-        };
-        vizdaw_app::jobs::bounce_status(&r, &[]).unwrap()
+    let row = |l: LoudnessRow| BounceResultRow {
+        files: vec![BouncedFileRow {
+            path: "/tmp/x.wav".into(),
+            frames: 96_000,
+            rate: 48_000,
+            bits: "24-bit".into(),
+            channels: 2,
+            clipped: 0,
+            loudness: Some(l),
+        }],
+        media: vec![],
     };
+    let said = |l: LoudnessRow| vizdaw_app::jobs::bounce_status(&row(l), &[]).unwrap();
     let l = LoudnessRow {
         lufs: Some(-18.34),
         true_peak: Some(-6.1),
@@ -416,6 +415,11 @@ fn the_status_says_how_loud_a_mix_is() {
     assert_eq!(
         said(l),
         "wrote /tmp/x.wav (96000 frames, 48000 Hz, 24-bit, -18.3 LUFS, true peak -6.1 dBTP)"
+    );
+    let line = vizdaw_app::jobs::bounce_line(&row(l)).unwrap();
+    assert!(
+        line.starts_with("x.wav: -18.3 LUFS, true peak -6.1 dBTP; wrote /tmp/x.wav ("),
+        "{line}"
     );
     let limited = LoudnessRow {
         gain_db: 3.2,
@@ -431,4 +435,25 @@ fn the_status_says_how_loud_a_mix_is() {
         ..l
     };
     assert!(said(silent).ends_with("24-bit, silent)"));
+}
+
+#[test]
+fn a_flac_has_no_float() {
+    let f = Arc::new(demo_fake());
+    let mut m = doc(&f);
+    show(&mut m);
+    let depths = |m: &DocumentModel| {
+        let f = m.bounce().choices().audio_format();
+        f.depths().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    m.edit_bounce(|c| c.edit_audio_format(&|f| f.depth = BitDepthRow::Float32));
+    assert_eq!(depths(&m), ["16-bit", "24-bit", "32-bit float"]);
+    m.edit_bounce(|c| c.edit_audio_format(&|f| f.set_container(ContainerRow::Flac)));
+    assert_eq!(depths(&m), ["16-bit", "24-bit"]);
+    let r = m.bounce_request(Some("/tmp/x.flac"), false).unwrap();
+    assert_eq!(
+        (r.container, r.depth),
+        (ContainerRow::Flac, BitDepthRow::Int24)
+    );
+    assert_eq!(extension(r.container), "flac");
 }

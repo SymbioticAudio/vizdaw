@@ -70,6 +70,8 @@ pub enum ContainerRow {
     Aiff,
     /// Core Audio Format.
     Caf,
+    /// FLAC (16 or 24 bits).
+    Flac,
 }
 
 impl From<ContainerRow> for Container {
@@ -78,6 +80,7 @@ impl From<ContainerRow> for Container {
             ContainerRow::Wav => Container::Wav,
             ContainerRow::Aiff => Container::Aiff,
             ContainerRow::Caf => Container::Caf,
+            ContainerRow::Flac => Container::Flac,
         }
     }
 }
@@ -574,8 +577,6 @@ pub(crate) fn plan(
                 partial_fits(f)?;
             }
         }
-    } else if !req.add_to_project {
-        return Err(model("choose a file or Add to project"));
     }
     if let Some(target) = req.loudness {
         if !mix {
@@ -643,6 +644,15 @@ pub(crate) fn export_format(
         dither,
         dither_stream: 0,
     }
+}
+
+/// Refuses a request with nowhere to put the bounce. Not in [`plan`]: a
+/// check may come before the file is chosen (the sheet's, as it opens).
+pub(crate) fn check_goes_somewhere(req: &BounceRequestRow) -> Result<(), VizError> {
+    if req.path.is_none() && !req.add_to_project {
+        return Err(model("choose a file or Add to project"));
+    }
+    Ok(())
 }
 
 /// Refuses an unknown strip, one listed twice, and more strips than the

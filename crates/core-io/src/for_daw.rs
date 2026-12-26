@@ -103,7 +103,7 @@ pub type Files = Vec<(String, Vec<u8>)>;
 /// The stems' format and length, for the About file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AboutAudio {
-    /// "WAV", "AIFF" or "CAF".
+    /// "WAV", "AIFF", "CAF" or "FLAC".
     pub container: &'static str,
     /// The sample format: "24-bit".
     pub bits: String,

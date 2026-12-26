@@ -71,7 +71,7 @@ Choose which strips get a stem, the audio format, and whether to add the stems t
 [[cmd:file.bounce]] renders the song to audio files.
 - **Bounce:** the **Mix**, or **Stems** with a tick box per strip.
 - **Time selection only**, or the whole song.
-- **Format** (WAV, AIFF or CAF), **Bits** (16, 24 or 32-bit float), **Rate** (or Other…) and **Dither**.
+- **Format** (WAV, AIFF, CAF or FLAC), **Bits** (16, 24 or 32-bit float; FLAC is 16 or 24), **Rate** (or Other…) and **Dither**.
 - **Normalize loudness** (Mix only) brings the file to a loudness: -14 LUFS suits music streaming, -16 LUFS spoken word, and -23 LUFS European broadcast. It only turns the whole file up or down, so nothing is compressed. The true peak stays at -1 dBTP or lower; if that stops the file short of the target, the status line says so. A copy added to the project keeps its level.
 - **Add to project** puts the result on new tracks. **Also write the files** keeps the files too.
 
