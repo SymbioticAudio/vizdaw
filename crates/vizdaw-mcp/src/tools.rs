@@ -337,7 +337,7 @@ fn list_plugins_tool() -> Value {
 fn time_report_tool() -> Value {
     own_tool(
         TIME_REPORT,
-        "Read where the composer's time has gone in VizDAW, counted on their Mac if they turned it on: time composing, recording, editing, mixing and other, per song and across all songs, with friction signals (bursts of undos, tasks repeated many times, long hunts through the menus). Call it only when the composer asks about their time or habits, or what you could help with. Never bring it up yourself. Read the coaching recipe first. Changes nothing.",
+        "Read where the composer's time has gone in VizDAW, counted on their computer if they turned it on: time composing, recording, editing, mixing and other, per song and across all songs, with friction signals (bursts of undos, tasks repeated many times, long hunts through the menus). Call it only when the composer asks about their time or habits, or what you could help with. Never bring it up yourself. Read the coaching recipe first. Changes nothing.",
         &[(
             "days",
             json!({"type": "integer", "minimum": 1, "maximum": MAX_DAYS, "description": "Only today and the days before it, up to this many (default: all time)."}),
@@ -2297,7 +2297,7 @@ pub fn time_parts(result: &Value) -> Option<(String, Value)> {
         return Some((text.into(), structured));
     };
     let span = days.map_or("all time".to_string(), |n| format!("the last {n} days"));
-    let mut text = format!("Time counted on this Mac since {since} ({span}):");
+    let mut text = format!("Time counted on this computer since {since} ({span}):");
     let parts = |secs: &[u64; 5]| {
         CATEGORIES
             .iter()
