@@ -176,6 +176,39 @@ fn the_message_is_kept_until_it_is_answered(cx: &mut TestAppContext) {
     assert_eq!(Prefs::at(&prefs).recovered(), None);
 }
 
+/// Its window closed, so it became an alert of its own: OK there answers it
+/// too.
+#[gpui::test]
+fn ok_on_the_alert_answers_the_kept_message(cx: &mut TestAppContext) {
+    let (_dir, folder, prefs) = on_disk();
+    cx.update(vizdaw_gpui::sheet_host::use_sheet_prompts);
+    launch_with(&rescued(folder.to_str()), Prefs::at(&prefs), false, cx);
+    let asking = cx.update(|cx| showing(cx)[0].0);
+    asking
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(Prefs::at(&prefs).recovered(), Some(recordings_in(&folder)));
+    let dialog = cx.update(|cx| dialogs(cx))[0]
+        .downcast::<AskDialog>()
+        .unwrap();
+    dialog
+        .update(cx, |d, window, _| d.press(0, window))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(cx), []);
+    assert_eq!(Prefs::at(&prefs).recovered(), None);
+}
+
+/// Under the channel nobody can answer, so it is told once and not kept.
+#[gpui::test]
+fn under_the_channel_the_message_is_not_kept(cx: &mut TestAppContext) {
+    let (_dir, folder, prefs) = on_disk();
+    launch_with(&rescued(folder.to_str()), Prefs::at(&prefs), true, cx);
+    assert_eq!(waiting(cx), Some(told()));
+    assert_eq!(Prefs::at(&prefs).recovered(), None);
+}
+
 /// The next launch tells it, with its buttons, though the core has nothing
 /// new.
 #[gpui::test]

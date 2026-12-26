@@ -52,7 +52,10 @@ pub(crate) fn start(cx: &mut App) {
             return;
         };
         let answer = cx.update(|cx| {
-            keep(place(&row).map(|_| &row), cx);
+            // Nobody answers under the channel: told once, not kept.
+            if !crate::control::channel_on(cx) {
+                keep(place(&row).map(|_| &row), cx);
+            }
             let window = crate::alerts::front_window(cx);
             let buttons: &[&str] = if row.songs.is_empty() {
                 &["OK", SHOW]
@@ -117,6 +120,15 @@ fn join(
             Some(row)
         }
         (kept, new) => kept.or(new),
+    }
+}
+
+/// OK on an alert: when it was the kept message (its window closed, or none
+/// was open), that is its answer.
+pub(crate) fn alert_answered(item: &AlertItem, cx: &mut App) {
+    let kept = AppState::global(cx).read(cx).prefs.recovered();
+    if kept.is_some_and(|r| r.line == item.message) {
+        keep(None, cx);
     }
 }
 
