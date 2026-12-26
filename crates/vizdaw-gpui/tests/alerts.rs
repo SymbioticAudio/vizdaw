@@ -19,7 +19,7 @@ use vizdaw_ffi::record::RecoveredFileRow;
 use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::{DawprojectInfoRow, RecoveryInfo, VizError};
 use vizdaw_gpui::alerts::{self, Showing};
-use vizdaw_gpui::control::{self, CallSource};
+use vizdaw_gpui::control::{self, CallSource, QuitsWithLastWindow};
 use vizdaw_gpui::sheet_host::AskDialog;
 use vizdaw_gpui::{AppState, DocumentWindow};
 
@@ -236,6 +236,8 @@ fn with_no_window_open_an_alert_shows_in_a_dialog_window(cx: &mut TestAppContext
 fn a_gui_midi_open_whose_import_fails_with_no_other_window_shows_its_alert(
     cx: &mut TestAppContext,
 ) {
+    // As on macOS; elsewhere an empty project opens (`tests/stems.rs`).
+    cx.update(|cx| cx.set_global(QuitsWithLastWindow(false)));
     let s = setup(cx);
     close_all(&s, cx);
     let made = Arc::new(FakeSession::new(vec![seq(9, "New", true, 0)]));

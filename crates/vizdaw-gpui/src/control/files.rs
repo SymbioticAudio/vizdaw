@@ -1077,10 +1077,23 @@ pub(crate) fn install_spawner(cx: &mut App) {
     });
 }
 
+/// Whether the app quits when its last window closes (GPUI's rule: off
+/// macOS). A test sets it to check the other platforms' way.
+pub struct QuitsWithLastWindow(pub bool);
+
+impl gpui::Global for QuitsWithLastWindow {}
+
+fn quits_with_last_window(cx: &App) -> bool {
+    cx.try_global::<QuitsWithLastWindow>()
+        .map_or(cfg!(not(target_os = "macos")), |q| q.0)
+}
+
 /// Opens the windows of projects the store made for a file that landed
 /// ([`vizdaw_app::DocumentStore::take_pending`]) and closes those of
 /// projects it closed itself (a failed import; an ID that never had a
-/// window is only forgotten). Call it outside any update.
+/// window is only forgotten). When that was the last project and the app
+/// quits with its last window, an empty one opens. Call it outside any
+/// update.
 pub fn settle(cx: &mut App) {
     let app = AppState::global(cx);
     let (closed, pending) = app.update(cx, |s, _| {
@@ -1091,6 +1104,14 @@ pub fn settle(cx: &mut App) {
         }
         (closed, pending)
     });
+    // An empty project first: closing the last window would quit the app
+    // (now, or on OK in the alert's own dialog window).
+    if !closed.is_empty()
+        && quits_with_last_window(cx)
+        && app.read(cx).store.document_ids().is_empty()
+    {
+        crate::new_document(cx);
+    }
     for doc in closed {
         close_windows(doc, cx);
     }
