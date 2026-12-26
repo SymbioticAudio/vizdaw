@@ -4,7 +4,7 @@ use crate::command::Report;
 use crate::command::event::{edit_events, shift_pitch};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{Event, EventBody};
+use crate::event::{Event, EventBody, map_offsets};
 use crate::ids::{AnyId, DestId, EventId};
 use crate::rule::{Rule, SelectMode};
 use crate::strip::{LineChange, Series};
@@ -594,11 +594,18 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
             }
         }
         Modify::TrimStart { delta } => {
-            if let EventBody::Note { duration, .. } = &mut e.body {
+            if let EventBody::Note {
+                duration, per_note, ..
+            } = &mut e.body
+            {
                 if duration.0 > 0 {
                     let end = e.tick + *duration;
                     let start = (e.tick + *delta).min(end - Tick(1));
                     *duration = end - start;
+                    // The points stay where they sound; the values in force
+                    // at a later start go to that start.
+                    let by = start - e.tick;
+                    map_offsets(per_note, |o| (o - by).max(Tick::ZERO));
                     e.tick = start;
                 }
             }
@@ -657,7 +664,11 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
                 return Err(ModelError::range("scale_time", format!("{num}/{den}")));
             }
             e.tick = *anchor + Tick(scale((e.tick - *anchor).0, *num, *den));
-            if let EventBody::Note { duration, .. } = &mut e.body {
+            if let EventBody::Note {
+                duration, per_note, ..
+            } = &mut e.body
+            {
+                map_offsets(per_note, |o| Tick(scale(o.0, *num, *den)));
                 // A note that had a length keeps at least one tick, as
                 // Resize and relative changes do (Plan 4d Ruling 1).
                 let scaled = scale(duration.0, *num, *den);

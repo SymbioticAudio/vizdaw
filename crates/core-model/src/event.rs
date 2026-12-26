@@ -376,6 +376,49 @@ pub struct PerNoteCtl {
     pub value: u32,
 }
 
+impl EventBody {
+    /// Drops a note's per-note points at or past its end, where they have
+    /// no effect. The values at its start stay, whatever its length.
+    pub(crate) fn trim_per_note(&mut self) {
+        if let EventBody::Note {
+            duration, per_note, ..
+        } = self
+        {
+            let end = (*duration).max(Tick(1));
+            if per_note.iter().any(|p| p.offset >= end) {
+                per_note.retain(|p| p.offset < end);
+            }
+        }
+    }
+}
+
+/// Moves per-note points to `to(offset)`, in time order. Where points of
+/// one kind land on the same tick the last of them stays: it is the one
+/// heard from there on.
+pub(crate) fn map_offsets(points: &mut Vector<PerNoteCtl>, to: impl Fn(Tick) -> Tick) {
+    let mut moved: Vec<PerNoteCtl> = points
+        .iter()
+        .map(|p| PerNoteCtl {
+            offset: to(p.offset),
+            ..*p
+        })
+        .collect();
+    moved.sort_by_key(|p| p.offset);
+    let mut out: Vec<PerNoteCtl> = Vec::with_capacity(moved.len());
+    for p in moved {
+        let same = out
+            .iter_mut()
+            .rev()
+            .take_while(|o| o.offset == p.offset)
+            .find(|o| o.kind == p.kind);
+        match same {
+            Some(o) => o.value = p.value,
+            None => out.push(p),
+        }
+    }
+    *points = out.into_iter().collect();
+}
+
 /// Per-note controller kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
