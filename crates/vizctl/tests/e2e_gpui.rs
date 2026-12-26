@@ -12187,6 +12187,35 @@ fn gpui_help_windows_open_from_their_commands() {
     app.quit();
 }
 
+/// Help › Save Log File…: this run and the one before it, which was
+/// killed, with the home folder left out; never over a file already there.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_saves_a_log_of_this_run_and_the_last() {
+    let home = temp_home();
+    let (mut app, _w) = start_demo(home.path());
+    // This test's own child.
+    app.launched.child.kill().unwrap();
+    app.launched.child.wait().unwrap();
+    drop(app);
+
+    let (mut app, _w) = start_demo(home.path());
+    let to = home.path().join("log.txt");
+    app.command("help.save_log", json!({"path": to}));
+    let text = std::fs::read_to_string(&to).unwrap();
+    assert_eq!(text.matches("# VizDAW ").count(), 2, "{text}");
+    assert_eq!(text.matches("did not quit").count(), 1, "{text}");
+    assert!(text.contains(" opened \u{201C}"), "{text}");
+    assert!(!text.contains(home.path().to_str().unwrap()), "{text}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "help.save_log", "params": {"path": to}}),
+    );
+    assert!(e.message.contains("Could not write"), "{e:?}");
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), text);
+    app.quit();
+}
+
 /// Typing in the search field lists "The Mixer › Sends"; Return opens it.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]

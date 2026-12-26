@@ -557,6 +557,11 @@ fn show(
             (h.into(), answer, true)
         }
     };
+    core_fsafe::app_log!(
+        "alert {}: {}",
+        ask.message,
+        ask.detail.as_deref().unwrap_or_default()
+    );
     let p = presenter(cx);
     p.busy.insert(window, what);
     if dialog {

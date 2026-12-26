@@ -48,29 +48,7 @@ pub fn enabled() -> bool {
 /// folder cannot be read: `AppData\Local` in it); elsewhere
 /// `$XDG_STATE_HOME/VizDAW` (`xdg_state`), else `~/.local/state/VizDAW`.
 pub fn default_path(home: &Path, xdg_state: Option<&Path>) -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = xdg_state;
-        home.join("Library/Logs/VizDAW").join(FILE_NAME)
-    }
-    #[cfg(windows)]
-    {
-        let _ = xdg_state;
-        windows_path().unwrap_or_else(|_| {
-            home.join("AppData")
-                .join("Local")
-                .join("VizDAW")
-                .join("Logs")
-                .join(FILE_NAME)
-        })
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        xdg_state
-            .map_or_else(|| home.join(".local/state"), Path::to_path_buf)
-            .join("VizDAW")
-            .join(FILE_NAME)
-    }
+    core_fsafe::app_log::folder(home, xdg_state).join(FILE_NAME)
 }
 
 /// Starts the trace at `path`: makes its folder, renames a file already

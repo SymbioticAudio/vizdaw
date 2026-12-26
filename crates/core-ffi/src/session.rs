@@ -889,6 +889,12 @@ impl Inner {
             return;
         };
         if loading != self.marked {
+            // Before they can run code: the log of a run a plug-in ended
+            // names it last.
+            if !loading.is_empty() {
+                let names: Vec<&str> = loading.iter().map(|r| r.name.as_str()).collect();
+                core_fsafe::app_log!("loading plug-ins: {}", names.join(", "));
+            }
             if let Err(e) = recovery::write_marker(&key, id, &loading) {
                 self.news
                     .problems
@@ -1227,7 +1233,7 @@ impl Session {
             let root = s.lock_inner().made_root(s.id);
             let wrote = root.and_then(|r| crate::demo_loop::write(&r.join("Media/loop.caf")));
             if let Err(e) = wrote {
-                eprintln!("VizDAW: the demo's loop: {e}");
+                core_fsafe::app_log!("the demo's loop: {e}");
             }
             Ok(())
         })?;
@@ -2375,6 +2381,8 @@ impl Session {
     pub fn open_with(path: String, options: OpenOptions) -> Result<Arc<Session>, VizError> {
         ffi_guard(|| {
             let p = PathBuf::from(&path);
+            // Before the read: a file that crashes VizDAW is named.
+            core_fsafe::app_log!("opening {path}");
             // A copy is never edited in place nor saved over (plan 8a
             // Ruling 9): it opens only as a new project, by `open_copy`.
             if is_copy(&p) {
@@ -2487,6 +2495,7 @@ impl Session {
                 message: "the document has no file yet; use Save As".into(),
             })?;
             self.save_to(&mut inner, &path)?;
+            core_fsafe::app_log!("saved {}", path.display());
             // A stand-in a first save could not empty is tried again.
             inner.move_in_stand_in();
             // The take lands at Stop: it is saved then too (plan 5d-1
@@ -2578,6 +2587,7 @@ impl Session {
     /// from (plan 5a Ruling 15).
     pub fn save_as(&self, path: String) -> Result<(), VizError> {
         ffi_guard(|| {
+            core_fsafe::app_log!("saving as {path}");
             let mut inner = self.lock_inner();
             // Recordings are written under the current root, and a pass
             // waiting for an edit to end names paths under it (pre-flight
@@ -4419,7 +4429,7 @@ impl Session {
             self.finish_writing(&mut inner);
             self.apply_pending_automation(&mut inner);
             for line in inner.news.problems.iter().skip(before) {
-                eprintln!("VizDAW: {line}");
+                core_fsafe::app_log!("{line}");
             }
             inner.closed = true;
             // The engine is let go now, not at the drop: a measurement
@@ -4458,7 +4468,7 @@ impl Session {
                 // No `idle` follows a close: the problems would be lost
                 // (preflight M5).
                 for line in inner.news.problems.iter().skip(before) {
-                    eprintln!("VizDAW: {line}");
+                    core_fsafe::app_log!("{line}");
                 }
             }
             host::forget_media(self.id);
@@ -4501,16 +4511,16 @@ impl Session {
                     .collect();
                 if left == 0 {
                     if !crate::media::remove_package(&scratch, &owner, &|rel| media.contains(rel)) {
-                        eprintln!(
-                            "VizDAW: {} was kept: it holds files VizDAW did not make",
+                        core_fsafe::app_log!(
+                            "{} was kept: it holds files VizDAW did not make",
                             scratch.display()
                         );
                         crate::media::mark_closed(&scratch);
                     }
                 } else {
                     // Never unlinked (pre-flight I2): the package stays.
-                    eprintln!(
-                        "VizDAW: {left} recording(s) or edit copies were left in {}",
+                    core_fsafe::app_log!(
+                        "{left} recording(s) or edit copies were left in {}",
                         scratch.display()
                     );
                     // A take the user was told is kept is not a discarded

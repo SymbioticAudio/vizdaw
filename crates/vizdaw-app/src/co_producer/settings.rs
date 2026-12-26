@@ -337,7 +337,7 @@ pub fn support_path(env: &HashMap<String, String>) -> Option<PathBuf> {
         match core_fsafe::roaming_app_data() {
             Ok(d) => Some(d.join("VizDAW")),
             Err(e) => {
-                eprintln!("VizDAW: no Co-Producer support folder: {e}");
+                core_fsafe::app_log!("no Co-Producer support folder: {e}");
                 None
             }
         }
