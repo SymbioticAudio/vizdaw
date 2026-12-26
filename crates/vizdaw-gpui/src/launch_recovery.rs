@@ -25,19 +25,37 @@ use crate::sheet_host::Ask;
 /// The message is a question on the front window; under the control
 /// channel, with nothing moved or with no window it is a store alert, and
 /// it becomes one when its window closes before the answer.
+///
+/// The files are moved by the time it shows, so it is kept in the
+/// preferences until the question is answered: a crash or a quit with it
+/// up leaves it for the next launch, unless what it names is gone by then.
 pub(crate) fn start(cx: &mut App) {
-    let core = AppState::global(cx).read(cx).store.core();
-    let asked = cx
-        .background_executor()
-        .spawn(async move { core.recover_untitled_recordings() });
+    let state = AppState::global(cx).read(cx);
+    let core = state.store.core();
+    let kept = state.prefs.recovered();
+    let had = kept.is_some();
+    let asked = cx.background_executor().spawn(async move {
+        let new = core.recover_untitled_recordings().unwrap_or_else(|e| {
+            log(&error_message(&e));
+            None
+        });
+        if let Some(new) = &new {
+            log(&new.line);
+        }
+        join(kept.and_then(still_there), new)
+    });
     cx.spawn(async move |cx| {
-        let row = match asked.await {
-            Ok(Some(row)) => row,
-            Ok(None) => return,
-            Err(e) => return log(&error_message(&e)),
+        let Some(row) = asked.await else {
+            if had {
+                cx.update(|cx| keep(None, cx));
+            }
+            return;
         };
-        log(&row.line);
         let answer = cx.update(|cx| {
+            // Nobody answers under the channel: told once, not kept.
+            if !crate::control::channel_on(cx) {
+                keep(place(&row).map(|_| &row), cx);
+            }
             let window = crate::alerts::front_window(cx);
             let buttons: &[&str] = if row.songs.is_empty() {
                 &["OK", SHOW]
@@ -59,6 +77,9 @@ pub(crate) fn start(cx: &mut App) {
         let Some(answer) = answer else { return };
         let answer = answer.await;
         cx.update(|cx| {
+            if answer.is_ok() {
+                keep(None, cx);
+            }
             let show = if row.songs.is_empty() { 1 } else { 2 };
             match (answer, place(&row)) {
                 (Ok(0), _) => {
@@ -76,6 +97,48 @@ pub(crate) fn start(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// `row` without the songs that went since; `None` when nothing it names
+/// is there any more.
+fn still_there(mut row: RescuedRecordingsRow) -> Option<RescuedRecordingsRow> {
+    row.songs.retain(|s| Path::new(s).exists());
+    row.folder = row.folder.filter(|f| Path::new(f).exists());
+    place(&row).is_some().then_some(row)
+}
+
+/// The message kept from an earlier launch and this one's, as one.
+fn join(
+    kept: Option<RescuedRecordingsRow>,
+    new: Option<RescuedRecordingsRow>,
+) -> Option<RescuedRecordingsRow> {
+    match (kept, new) {
+        (Some(mut row), Some(new)) => {
+            row.line = format!("{} {}", row.line, new.line);
+            row.folder = row.folder.or(new.folder);
+            row.songs.extend(new.songs);
+            Some(row)
+        }
+        (kept, new) => kept.or(new),
+    }
+}
+
+/// OK on an alert: when it was the kept message (its window closed, or none
+/// was open), that is its answer.
+pub(crate) fn alert_answered(item: &AlertItem, cx: &mut App) {
+    let kept = AppState::global(cx).read(cx).prefs.recovered();
+    if kept.is_some_and(|r| r.line == item.message) {
+        keep(None, cx);
+    }
+}
+
+/// Keeps `row` for the next launch, or forgets it. A refusal is a line on
+/// stderr: the message still shows now.
+fn keep(row: Option<&RescuedRecordingsRow>, cx: &mut App) {
+    let kept = AppState::global(cx).update(cx, |s, _| s.prefs.set_recovered(row));
+    if let Err(e) = kept {
+        log(&e);
+    }
 }
 
 /// What Show in Finder (Files) shows: the first song, else the folder of

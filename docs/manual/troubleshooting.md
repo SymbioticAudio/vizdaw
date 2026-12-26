@@ -33,6 +33,8 @@ A song you never saved comes back as `Recovered Song.vizdaw` in the `VizDAW` fol
 - macOS: `~/Library/Application Support/VizDAW/Recovered Recordings`
 - Linux: `~/.local/share/vizdaw/Recovered Recordings`
 
+The message comes back at each launch until you answer it.
+
 [[cmd:record.recover]] answers the offer by command.
 
 ## Missing audio files

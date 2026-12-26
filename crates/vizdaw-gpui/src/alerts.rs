@@ -163,7 +163,9 @@ pub fn present(cx: &mut App) {
                 .spawn(async move |cx| {
                     let answered = answer.await.is_ok();
                     cx.update(|cx| {
-                        if !answered {
+                        if answered {
+                            crate::launch_recovery::alert_answered(&taken, cx);
+                        } else {
                             // Its window closed first: it shows again.
                             AppState::global(cx)
                                 .update(cx, |s, _| s.store.return_alert(doc, taken));
