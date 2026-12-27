@@ -356,6 +356,20 @@ pub struct MeterRow {
     pub peak_r: f32,
 }
 
+/// Master's loudness while playing (EBU R 128). `None`: nothing to say yet
+/// (too little played, or silence).
+#[derive(Debug, Clone, Copy, PartialEq, Default, uniffi::Record)]
+pub struct LiveLoudnessRow {
+    /// The last 400 ms in LUFS; `None` once stopped.
+    pub momentary: Option<f64>,
+    /// The last 3 s in LUFS; `None` once stopped.
+    pub short_term: Option<f64>,
+    /// Since playback started, or the last reset, in LUFS.
+    pub integrated: Option<f64>,
+    /// The highest true peak since then, in dBTP.
+    pub true_peak: Option<f64>,
+}
+
 /// What the mixer window polls (spec §7: 30 Hz). Empty for a session that
 /// does not hold the engine.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

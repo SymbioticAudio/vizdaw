@@ -7,6 +7,7 @@ use crate::graph::exec::{Exec, RunResult, SinkTable};
 use crate::graph::regions::InputCopy;
 use crate::graph::{Graph, MAX_INSERTS, MAX_NODES};
 use crate::input::{InputRoutes, MIDI_IN_PER_BLOCK, MidiIn, PlaybackRoute};
+use crate::loudness::LoudnessTap;
 use crate::measure::MeasureTap;
 use crate::metronome::{ClickSpec, Metronome};
 use crate::midi1::Midi1Msg;
@@ -690,6 +691,8 @@ pub struct Renderer {
     input_copy: Box<InputCopy>,
     /// A return-latency measurement (spec §6.7), while one is installed.
     measure: Option<Box<MeasureTap>>,
+    /// Master's live loudness, when the engine measures it.
+    loudness: Option<LoudnessTap>,
     /// Where the transport last rolled from (a Play while not playing, a
     /// Locate): led regions read nothing before it (plan 5d-1 Ruling 3).
     roll_floor: u64,
@@ -1037,6 +1040,7 @@ impl Renderer {
             live_out: Box::new(LiveOut::new()),
             input_copy: Box::new(InputCopy::new(0, 0)),
             measure: None,
+            loudness: None,
             roll_floor: 0,
             wrapped: None,
             seg_mark: 0,
@@ -1068,6 +1072,11 @@ impl Renderer {
             let strips = t.strips();
             self.stems = Some(Box::new(StemTaps::new(&strips, max_frames)));
         }
+    }
+
+    /// Measures master's loudness through `tap`. Before the first block.
+    pub(crate) fn set_loudness(&mut self, tap: LoudnessTap) {
+        self.loudness = Some(tap);
     }
 
     /// Settings.
@@ -1824,6 +1833,16 @@ impl Renderer {
                 // (plan 5f-2 Rulings 5, 13; pre-flight C1). // RT
                 if let Some(t) = self.stems.as_deref_mut() {
                     t.capture(g, at, frames);
+                }
+                // The mix as played, before the clamp (it would hide a
+                // peak over full scale) and the click. // RT
+                if regions.playing || self.transport.state == PlayState::Tail {
+                    let end = at + frames as usize;
+                    if let (Some(t), [l, r, ..]) = (self.loudness.as_mut(), &*out) {
+                        if let (Some(l), Some(r)) = (l.get(at..end), r.get(at..end)) {
+                            t.push(l, r);
+                        }
+                    }
                 }
                 let covered = g.instruments();
                 skip_sinks(&mut self.sinks, u64::from(frames), covered);
@@ -2742,6 +2761,9 @@ impl Renderer {
             self.wrapped = None;
             self.seg_mark = 0;
             self.after_end = 0;
+            if let Some(t) = self.loudness.as_mut() {
+                t.start();
+            }
         }
         self.seek();
         self.forget_unautomated();

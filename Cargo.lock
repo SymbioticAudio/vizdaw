@@ -1310,6 +1310,7 @@ dependencies = [
  "core-media",
  "core-model",
  "crossbeam-queue",
+ "ebur128",
  "im",
  "insta",
  "proptest",

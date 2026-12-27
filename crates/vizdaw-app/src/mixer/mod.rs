@@ -8,6 +8,7 @@ pub mod commands;
 pub mod gesture;
 mod groups;
 pub mod layout;
+mod loudness;
 pub mod math;
 pub mod meters;
 mod midi;
@@ -29,6 +30,7 @@ pub use browser::{
     InstrumentMaker, InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
 };
 pub use groups::{GROUP_FAILED, GroupLabels, UNGROUP_FAILED, strips_text};
+pub use loudness::{LOUDNESS_HELP, Loudness};
 pub use math::{AutomationModes, MixerMath, StripEntry};
 pub use meters::{MeterLevel, Meters};
 pub use midi::{

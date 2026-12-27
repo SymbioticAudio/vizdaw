@@ -984,12 +984,13 @@
 0.2.5.1 | text | Master | - | enabled | -
 0.2.5.2 | button | EQ of Master | empty | enabled | -
 0.2.5.3 | button | Add an effect to Master | - | enabled | -
-0.2.5.4 | slider | Fader of Master | 0.0 dB | enabled | -
-0.2.5.5 | textfield | Level of Master | 0.0 dB | enabled | -
-0.2.5.6 | button | Mute Master | off | enabled | -
-0.2.5.7 | button | Record arm Master | off | disabled | -
-0.2.5.8 | button | Input monitor Master | off | disabled | -
-0.2.5.9 | menu | Automation of Master | Read | enabled | -
+0.2.5.4 | button | Loudness: Integrated –, Short-term –, Momentary –, True peak – | - | enabled | -
+0.2.5.5 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.5.6 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.5.7 | button | Mute Master | off | enabled | -
+0.2.5.8 | button | Record arm Master | off | disabled | -
+0.2.5.9 | button | Input monitor Master | off | disabled | -
+0.2.5.10 | menu | Automation of Master | Read | enabled | -
 0 | group | Mixer | - | enabled | -
 
 # Mix view with a MIDI strip
@@ -1072,12 +1073,13 @@
 0.2.3.1 | text | Master | - | enabled | -
 0.2.3.2 | button | EQ of Master | empty | enabled | -
 0.2.3.3 | button | Add an effect to Master | - | enabled | -
-0.2.3.4 | slider | Fader of Master | 0.0 dB | enabled | -
-0.2.3.5 | textfield | Level of Master | 0.0 dB | enabled | -
-0.2.3.6 | button | Mute Master | off | enabled | -
-0.2.3.7 | button | Record arm Master | off | disabled | -
-0.2.3.8 | button | Input monitor Master | off | disabled | -
-0.2.3.9 | menu | Automation of Master | Read | enabled | -
+0.2.3.4 | button | Loudness: Integrated –, Short-term –, Momentary –, True peak – | - | enabled | -
+0.2.3.5 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.3.6 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.3.7 | button | Mute Master | off | enabled | -
+0.2.3.8 | button | Record arm Master | off | disabled | -
+0.2.3.9 | button | Input monitor Master | off | disabled | -
+0.2.3.10 | menu | Automation of Master | Read | enabled | -
 0 | group | Mixer | - | enabled | -
 
 # Mix view while a MIDI learn waits
@@ -1152,12 +1154,13 @@
 0.2.2.1 | text | Master | - | enabled | -
 0.2.2.2 | button | EQ of Master | empty | enabled | -
 0.2.2.3 | button | Add an effect to Master | - | enabled | -
-0.2.2.4 | slider | Fader of Master | 0.0 dB | enabled | -
-0.2.2.5 | textfield | Level of Master | 0.0 dB | enabled | -
-0.2.2.6 | button | Mute Master | off | enabled | -
-0.2.2.7 | button | Record arm Master | off | disabled | -
-0.2.2.8 | button | Input monitor Master | off | disabled | -
-0.2.2.9 | menu | Automation of Master | Read | enabled | -
+0.2.2.4 | button | Loudness: Integrated –, Short-term –, Momentary –, True peak – | - | enabled | -
+0.2.2.5 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.2.6 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.2.7 | button | Mute Master | off | enabled | -
+0.2.2.8 | button | Record arm Master | off | disabled | -
+0.2.2.9 | button | Input monitor Master | off | disabled | -
+0.2.2.10 | menu | Automation of Master | Read | enabled | -
 0 | group | Mixer | - | enabled | -
 
 # Sequences in the left pane

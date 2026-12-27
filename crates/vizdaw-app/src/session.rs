@@ -21,7 +21,8 @@ use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInf
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::mixer::{
-    DestRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow, SwatchRow,
+    DestRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow,
+    SwatchRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
@@ -210,6 +211,8 @@ pub trait DocSession: Send + Sync {
     /// The peaks since the last read, DSP load and faults; empty for a
     /// session that does not hold the engine.
     fn levels(&self) -> Result<MixerLevels, VizError>;
+    fn loudness(&self) -> Result<LiveLoudnessRow, VizError>;
+    fn reset_loudness(&self) -> Result<(), VizError>;
     /// A gesture phase on `target` from the mouse.
     fn gesture(&self, target: AutomationTargetRow, phase: GesturePhaseRow) -> Result<(), VizError>;
     /// A gesture phase from `holder`; `alone` moves the target without its
@@ -953,6 +956,12 @@ impl DocSession for Session {
     }
     fn levels(&self) -> Result<MixerLevels, VizError> {
         Session::levels(self)
+    }
+    fn loudness(&self) -> Result<LiveLoudnessRow, VizError> {
+        Session::loudness(self)
+    }
+    fn reset_loudness(&self) -> Result<(), VizError> {
+        Session::reset_loudness(self)
     }
     fn gesture(&self, target: AutomationTargetRow, phase: GesturePhaseRow) -> Result<(), VizError> {
         Session::gesture(self, target, phase)
