@@ -195,7 +195,7 @@ fn skipped_things_are_named() {
     let (_t, root) = make(&[
         "Test Song (Bass).wav",
         ".hidden.wav",
-        "mix.mp3",
+        "mix.ogg",
         "output/Bass.mid",
         "output/deep/Other.mid",
         "Old.vizdaw/a.mid",
@@ -207,7 +207,7 @@ fn skipped_things_are_named() {
     let f = read(&root, &go()).unwrap();
     for want in [
         ".hidden.wav",
-        "mix.mp3",
+        "mix.ogg",
         "output",
         "Old.vizdaw",
         "sub/Bass.wav",
@@ -234,19 +234,78 @@ fn skipped_things_are_named() {
 }
 
 #[test]
-fn every_other_audio_extension_is_named() {
+fn every_format_import_reads_is_a_stem() {
     let ext = [
-        "aif", "aiff", "aifc", "caf", "flac", "m4a", "mp3", "aac", "ogg", "opus", "wma",
+        "wav", "wave", "aif", "aiff", "aifc", "caf", "flac", "m4a", "MP3",
     ];
-    let mut files: Vec<String> = ext.iter().map(|e| format!("Test Song (X).{e}")).collect();
-    files.push("Test Song (Bass).WAV".to_string());
-    files.push("Test Song (Bass).MiDi".to_string());
+    let files: Vec<String> = ext
+        .iter()
+        .enumerate()
+        .map(|(i, e)| format!("Test Song (T{i}).{e}"))
+        .collect();
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
     let (_t, root) = make(&refs);
     let f = read(&root, &go()).unwrap();
-    assert_eq!(f.skipped.len(), ext.len());
+    assert_eq!(f.skipped, [""; 0]);
+    assert_eq!(f.groups.len(), ext.len());
+    assert!(f.groups.iter().all(|g| g.audio.is_some()));
+}
+
+#[test]
+fn audio_no_importer_reads_is_named() {
+    let (_t, root) = make(&[
+        "Test Song (A).aac",
+        "Test Song (B).ogg",
+        "Test Song (C).opus",
+        "Test Song (D).wma",
+        "Test Song (Bass).WAV",
+        "Test Song (Bass).MiDi",
+    ]);
+    let f = read(&root, &go()).unwrap();
+    assert_eq!(f.skipped.len(), 4);
     assert_eq!(names(&f), ["Bass"]);
     assert!(f.groups[0].audio.is_some() && f.groups[0].midi.is_some());
+}
+
+/// A service that gives each stem as WAV and as MP3 makes one track of it.
+#[test]
+fn a_stem_in_several_formats_is_read_once_from_the_best() {
+    let (_t, root) = make(&[
+        "Test Song (Bass).mp3",
+        "Test Song (Bass).wav",
+        "test song (bass).flac",
+        "Test Song (Keys).flac",
+        "Test Song (Keys).mp3",
+        "Test Song (Keys).mid",
+        "Test Song (Pad).mp3",
+    ]);
+    let f = read(&root, &go()).unwrap();
+    assert_eq!(names(&f), ["Bass", "Keys", "Pad"]);
+    let file = |n: &str| file_name(&f.groups.iter().find(|g| g.name == n).unwrap().audio);
+    assert_eq!(file("Bass").as_deref(), Some("Test Song (Bass).wav"));
+    assert_eq!(file("Keys").as_deref(), Some("Test Song (Keys).flac"));
+    assert_eq!(file("Pad").as_deref(), Some("Test Song (Pad).mp3"));
+    let mut skipped = f.skipped.clone();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            "Test Song (Bass).mp3",
+            "Test Song (Keys).mp3",
+            "test song (bass).flac"
+        ]
+    );
+}
+
+/// The limit counts stems, not the second copies of them.
+#[test]
+fn second_copies_do_not_count_towards_the_limit() {
+    let files: Vec<String> = (0..200)
+        .flat_map(|i| ["wav", "mp3"].map(|e| format!("Test Song (T{i}).{e}")))
+        .collect();
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (_t, root) = make(&refs);
+    assert_eq!(list(&root, &go()).unwrap().audio.len(), 200);
 }
 
 #[test]
@@ -399,7 +458,7 @@ fn an_empty_folder_is_refused() {
         Err(IoError::Refused(NO_STEMS.to_string()))
     );
     // A folder of things that are all skipped has no stems either.
-    let (_t, root) = make(&["a.mp3", "notes.txt", "sub/Bass.wav"]);
+    let (_t, root) = make(&["a.ogg", "notes.txt", "sub/Bass.wav"]);
     assert_eq!(
         read(&root, &go()),
         Err(IoError::Refused(NO_STEMS.to_string()))

@@ -915,7 +915,7 @@ fn attach(token: WindowToken, cx: &mut App) {
                 "slot={} container none reason={why}",
                 slot.unwrap_or_default()
             );
-            eprintln!("plug-in window: no editor container: {why}");
+            core_fsafe::app_log!("plug-in window: no editor container: {why}");
             (None, vec![])
         }
         Err(_) => return,

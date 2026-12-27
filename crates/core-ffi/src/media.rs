@@ -163,7 +163,7 @@ pub(crate) const AUTOSAVE_DIR: &str = "Autosave";
 pub(crate) fn mark_closed(package: &Path) {
     let mark = package.join(CLOSED);
     if let Err(e) = std::fs::File::create(&mark) {
-        eprintln!("VizDAW: {}: not written ({e})", mark.display());
+        core_fsafe::app_log!("{}: not written ({e})", mark.display());
     }
 }
 
@@ -546,8 +546,8 @@ pub(crate) fn take_scratch_root(session: u64) -> Option<(PathBuf, String)> {
     let made = current(&mut packages, session);
     packages.remove(&session);
     if made.is_none() && std::fs::symlink_metadata(&path).is_ok() {
-        eprintln!(
-            "VizDAW: {} was left as it is: it is not this song's untitled folder",
+        core_fsafe::app_log!(
+            "{} was left as it is: it is not this song's untitled folder",
             path.display()
         );
     }
@@ -584,7 +584,7 @@ pub(crate) fn remove_package(package: &Path, owner: &str, also: &dyn Fn(&str) ->
         if let Err(e) = std::fs::remove_file(package.join(f))
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("VizDAW: {}: not removed ({e})", package.join(f).display());
+            core_fsafe::app_log!("{}: not removed ({e})", package.join(f).display());
         }
     }
     // The deepest first; one that is not empty (a file came meanwhile)
@@ -606,7 +606,7 @@ pub(crate) fn forget_autosaves(package: &Path) {
     }
     for a in core_model::file::list_autosaves(package).unwrap_or_default() {
         if let Err(e) = std::fs::remove_file(&a) {
-            eprintln!("VizDAW: {}: not removed ({e})", a.display());
+            core_fsafe::app_log!("{}: not removed ({e})", a.display());
         }
     }
 }

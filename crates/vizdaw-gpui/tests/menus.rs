@@ -2418,6 +2418,8 @@ fn the_help_menu_is_last_and_enabled_without_a_document() {
             Some(("help.manual", "VizDAW Manual", None, true)),
             None,
             Some(("help.shortcuts", "Keyboard Shortcuts", None, true)),
+            None,
+            Some(("help.save_log", "Save Log File\u{2026}", None, true)),
         ]
     );
     // With a document too.
@@ -2485,4 +2487,5 @@ fn the_help_items_dispatch_their_actions() {
     assert!(is("help.search", &menus::OpenHelpSearch));
     assert!(is("help.manual", &menus::OpenManual));
     assert!(is("help.shortcuts", &menus::OpenShortcuts));
+    assert!(is("help.save_log", &menus::SaveLogFile));
 }

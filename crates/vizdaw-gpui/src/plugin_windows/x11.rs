@@ -35,7 +35,7 @@ fn with<R>(
         let c = cell.get_or_init(|| match x11rb::connect(None) {
             Ok((conn, screen)) => Some(Conn { conn, screen }),
             Err(e) => {
-                eprintln!("plug-in windows: no X11 connection: {e}");
+                core_fsafe::app_log!("plug-in windows: no X11 connection: {e}");
                 None
             }
         });

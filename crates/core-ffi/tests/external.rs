@@ -587,6 +587,7 @@ fn hostile_external_calls_are_refused() {
             path: Some(p.dir.path().join("mix.wav").display().to_string()),
             add_to_project: false,
             replace: false,
+            loudness: None,
         })
         .unwrap();
     assert!(

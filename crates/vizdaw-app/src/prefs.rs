@@ -89,7 +89,7 @@ impl Prefs {
             match core_fsafe::roaming_app_data() {
                 Ok(d) => Some(d.join("VizDAW").join("preferences.json")),
                 Err(e) => {
-                    eprintln!("VizDAW: preferences kept in memory only: {e}");
+                    core_fsafe::app_log!("preferences kept in memory only: {e}");
                     None
                 }
             }

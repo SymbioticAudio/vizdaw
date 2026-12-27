@@ -36,6 +36,7 @@ pub mod learn_banner;
 pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
+pub mod log_file;
 pub mod manual_window;
 pub mod measure;
 pub mod media_pool;
@@ -151,6 +152,7 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &menus::OpenShortcuts, cx| {
         cx.defer(shortcuts_window::open_shortcuts);
     });
+    cx.on_action(|_: &menus::SaveLogFile, cx| cx.defer(log_file::save));
     // A key bound to Print Keyboard Shortcuts\u{2026}: the button's own path.
     cx.on_action(|_: &menus::PrintShortcuts, cx| {
         cx.defer(|cx| {
@@ -314,7 +316,7 @@ fn quit_or_ask(cx: &mut App) {
     // Unsaved changes are never discarded without an answer: with no
     // window to ask in, Quit does nothing.
     let Some(front) = front else {
-        eprintln!("Quit: unsaved changes and no window to ask in");
+        core_fsafe::app_log!("quit: unsaved changes and no window to ask in");
         return;
     };
     let answer = alerts::ask(
@@ -477,6 +479,9 @@ pub fn run() {
         platform_windows::window::show_error("VizDAW", &why);
         std::process::exit(2);
     }
+    // The log a tester can send (Help › Save Log File…): before anything
+    // that could go wrong and be worth a line.
+    log_file::start();
     // The plug-in trace, only with `VIZDAW_TRACE_PLUGINS=1` (plan b018
     // Ruling 1): before anything loads a plug-in.
     core_host::trace::start_from_env(&vizdaw_app::about::title());
@@ -487,6 +492,11 @@ pub fn run() {
         // Off macOS the Built-in Synth's sounds load meanwhile (plan H5).
         vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
+        cx.on_app_quit(|_| {
+            core_fsafe::app_log::finish();
+            async {}
+        })
+        .detach();
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
         // Off macOS the platform has no prompt: GPUI's prompts are drawn

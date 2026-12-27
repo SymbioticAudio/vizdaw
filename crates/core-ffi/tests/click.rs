@@ -319,6 +319,7 @@ fn exports(p: &Project, out: &Path) {
             path: Some(dest.display().to_string()),
             add_to_project: false,
             replace: false,
+            loudness: None,
         };
         wait_done(&p.s, p.s.bounce(req).unwrap());
     }

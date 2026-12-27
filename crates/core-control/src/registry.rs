@@ -1258,6 +1258,13 @@ const IMPORT_PARAMS: &[ParamSpec] = &[
 ];
 
 /// `file.bounce` (plan 5f-2 Ruling 2): the Bounce dialog's answers.
+const SAVE_LOG_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "path",
+    kind: ParamKind::File,
+    required: false,
+    help: "The text file to write (answers the Save dialog); never over a file already there.",
+}];
+
 const BOUNCE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "source",
@@ -1297,9 +1304,9 @@ const BOUNCE_PARAMS: &[ParamSpec] = &[
     },
     ParamSpec {
         name: "format",
-        kind: ParamKind::Choice(&["wav", "aiff", "caf"]),
+        kind: ParamKind::Choice(&["wav", "aiff", "caf", "flac"]),
         required: false,
-        help: "wav (default), aiff or caf.",
+        help: "wav (default), aiff, caf or flac (16 or 24 bits).",
     },
     ParamSpec {
         name: "bits",
@@ -1339,6 +1346,12 @@ const BOUNCE_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Flag,
         required: false,
         help: "Replace an existing mix file (default false); the old file stays until the new one is complete.",
+    },
+    ParamSpec {
+        name: "loudness",
+        kind: ParamKind::Int { min: -40, max: -5 },
+        required: false,
+        help: "Normalize a mix's file to this loudness in LUFS (-14 suits streaming, -23 broadcast), by gain alone with its true peak at -1 dBTP or lower. Not for stems or the copy added to the project. The answer gives a mix's loudness either way.",
     },
 ];
 
@@ -1763,9 +1776,9 @@ const FOR_DAW_PARAMS: &[ParamSpec] = &[
     },
     ParamSpec {
         name: "container",
-        kind: ParamKind::Choice(&["wav", "aiff", "caf"]),
+        kind: ParamKind::Choice(&["wav", "aiff", "caf", "flac"]),
         required: false,
-        help: "The stems' file type: wav (default), aiff or caf.",
+        help: "The stems' file type: wav (default), aiff, caf or flac (16 or 24 bits).",
     },
     ParamSpec {
         name: "depth",
@@ -4415,6 +4428,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             false,
         ))
     },
+    // Refused to Co-Producer: the log names other songs and folders.
+    CommandSpec {
+        params: SAVE_LOG_PARAMS,
+        help: "Saves a copy of VizDAW's log of this run and the last three, to send with a bug report. Nothing is sent by itself.",
+        dialogs: &[DialogSpec {
+            name: "Save",
+            when: "always",
+            always: true,
+            answered_by: &["path"],
+        }],
+        ..cmd("help.save_log", "Help", "Save Log File…", None, false)
+    },
     cmd("ui.view_arrange", "View", "Arrange View", Some("⌃1"), true),
     cmd("ui.view_mix", "View", "Mix View", Some("⌃2"), true),
     CommandSpec {
@@ -6483,6 +6508,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Remove,
         params: VCA_ONLY_PARAMS,
         ..key_only(cmd("mixer.delete_vca", "Mixer", "Delete VCA", None, true))
+    },
+    // A meter, not the song.
+    CommandSpec {
+        class: Class::Read,
+        help: "Starts the master's loudness readings afresh. Each Play does too. `state.get mixer` gives the readings.",
+        ..key_only(cmd(
+            "mixer.reset_loudness",
+            "Mixer",
+            "Reset Loudness",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         class: Class::Change,

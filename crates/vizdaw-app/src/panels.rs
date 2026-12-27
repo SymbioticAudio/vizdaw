@@ -414,6 +414,15 @@ pub const REPORT_TEXT: PanelSpec = save(
     "MIDI Report.txt",
     SaveExtension::Fixed("txt", &["txt"]),
 );
+/// Row 22: Help › Save Log File…. Not in [`ALL`]: the retired app had no
+/// such panel.
+pub const LOG_TEXT: PanelSpec = save(
+    "22",
+    "Save",
+    &[FileType::PlainText],
+    "VizDAW Log.txt",
+    SaveExtension::Fixed("txt", &["txt"]),
+);
 /// Row 21: File › Import Stems Folder…. Not in [`ALL`]: the retired app had
 /// no such panel.
 pub const STEMS_FOLDER: PanelSpec = folder("21", "Import", "Choose a folder of stems.", false);

@@ -544,6 +544,7 @@ fn a_bounce_answers_with_what_it_wrote(cx: &mut TestAppContext) {
                 bits: "24-bit".into(),
                 channels: 2,
                 clipped: 0,
+                loudness: None,
             }],
             media: vec![],
         }));

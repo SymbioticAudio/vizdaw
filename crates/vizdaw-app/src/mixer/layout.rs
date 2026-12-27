@@ -236,9 +236,10 @@ pub fn rows_of(s: &StripRow, input: bool, midi_fx: Option<usize>) -> BTreeMap<St
     }
     if s.kind != StripKindRow::Master {
         rows.insert(StripRowKind::Sends, RowHeights::sends(s.sends.len()));
-        rows.insert(StripRowKind::Output, RowHeights::OUTPUT);
-        rows.insert(StripRowKind::Pan, RowHeights::PAN);
     }
+    // Master has neither; its loudness takes the room of both.
+    rows.insert(StripRowKind::Output, RowHeights::OUTPUT);
+    rows.insert(StripRowKind::Pan, RowHeights::PAN);
     rows
 }
 

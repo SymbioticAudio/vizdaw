@@ -29,8 +29,8 @@ use vizdaw_ffi::events::{
 };
 use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::mixer::{
-    BusRow, DestRow, GroupRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow,
-    StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
+    BusRow, DestRow, GroupRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot,
+    OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
@@ -138,6 +138,8 @@ struct State {
     mixer: MixerSnapshot,
     mixer_reads: usize,
     levels: MixerLevels,
+    loudness: LiveLoudnessRow,
+    loudness_resets: usize,
     levels_reads: usize,
     /// Every gesture phase taken: target, phase, `alone`.
     gestures: Vec<(AutomationTargetRow, GesturePhaseRow, bool)>,
@@ -753,6 +755,8 @@ impl FakeSession {
             },
             mixer_reads: 0,
             levels: MixerLevels::empty(),
+            loudness: LiveLoudnessRow::default(),
+            loudness_resets: 0,
             levels_reads: 0,
             gestures: vec![],
             touch_values: HashMap::new(),
@@ -1548,6 +1552,16 @@ impl FakeSession {
     /// What every `levels()` answers with.
     pub fn set_levels(&self, l: MixerLevels) {
         self.st().levels = l;
+    }
+
+    /// What every `loudness()` answers with, until a reset.
+    pub fn set_loudness(&self, l: LiveLoudnessRow) {
+        self.st().loudness = l;
+    }
+
+    /// `reset_loudness` calls (refused ones included).
+    pub fn loudness_resets(&self) -> usize {
+        self.st().loudness_resets
     }
 
     /// `levels` calls (refused ones included).
@@ -3583,6 +3597,18 @@ impl DocSession for FakeSession {
         s.levels_reads += 1;
         Self::scripted(&mut s, "levels")?;
         Ok(s.levels.clone())
+    }
+    fn loudness(&self) -> Result<LiveLoudnessRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "loudness")?;
+        Ok(s.loudness)
+    }
+    fn reset_loudness(&self) -> Result<(), VizError> {
+        let mut s = self.st();
+        s.loudness_resets += 1;
+        Self::scripted(&mut s, "reset_loudness")?;
+        s.loudness = LiveLoudnessRow::default();
+        Ok(())
     }
     fn gesture(&self, target: AutomationTargetRow, phase: GesturePhaseRow) -> Result<(), VizError> {
         self.take_gesture(target, phase, GestureHolderRow::Mouse, false)

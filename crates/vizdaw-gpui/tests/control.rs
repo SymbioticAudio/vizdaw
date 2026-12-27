@@ -2660,7 +2660,13 @@ fn automation_over_the_channel(cx: &mut TestAppContext) {
         json!({"id": "automation.set_mode", "params": {"strips": "1", "mode": "touch"}}),
     ));
     assert_eq!(ran["command"], "automation.set_mode");
+    s.fake.set_loudness(vizdaw_ffi::mixer::LiveLoudnessRow {
+        integrated: Some(-14.16),
+        ..Default::default()
+    });
     let m = ok(call(&s, cx, "state.get", json!({"target": "mixer"})));
+    assert_eq!(m["loudness"]["integrated_lufs"], -14.2, "{m}");
+    assert!(m["loudness"]["momentary_lufs"].is_null(), "{m}");
     assert_eq!(m["strips"][0]["automation"], "touch", "{m}");
     assert_eq!(m["strips"][0]["name"], "Synth", "{m}");
     assert_eq!(m["strips"].as_array().unwrap().len(), 3);

@@ -170,6 +170,7 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "mixer.unassign_vca",
     "mixer.set_vca",
     "mixer.delete_vca",
+    "mixer.reset_loudness",
     "destination.set_midi_mix",
 ];
 
@@ -881,6 +882,21 @@ pub fn run(
 /// `None`: an editor command acts on that window, and a window that is
 /// gone changes nothing (Ruling 2).
 pub fn run_in(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    window: Option<TornId>,
+) -> Result<Ran, ControlError> {
+    core_fsafe::app_log!("command {id}");
+    let ran = run_quietly(id, args, doc, window);
+    if let Err(e) = &ran {
+        core_fsafe::app_log!("command {id}: {}", e.message);
+    }
+    ran
+}
+
+/// [`run_in`], not logged.
+fn run_quietly(
     id: &str,
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,

@@ -4,6 +4,8 @@
 // `im` maps nest deeply; sending a `Session` to a thread needs more depth.
 #![recursion_limit = "256"]
 
+#[path = "../../core-media/tests/common/mod.rs"]
+mod audio_files;
 mod common;
 
 use common::dawproject::{idle_until, listing, serial, text, wait_job};
@@ -12,8 +14,10 @@ use core_io::limits::Limits;
 use core_io::midi_in::{ImportOptions, parse_file};
 use core_io::smf::{Division, SmfEvent, SmfFile, SmfTrack, write};
 use core_io::stems::{GRID_LIMIT, max_error};
+use core_media::export::{Container, ExportFormat, PcmWriter};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec};
+use core_model::format::BitDepth;
 use core_model::ids::EventId;
 use core_model::lane::Lane;
 use core_model::midi_region::{ownable, wrap_groups};
@@ -1634,7 +1638,7 @@ fn the_report_lists_what_is_left_out() {
     write_mid(&mid_path(d.path(), "Vocals"), events);
     std::fs::write(mid_path(d.path(), "Guitar"), b"not music").unwrap();
     std::fs::create_dir(d.path().join("output")).unwrap();
-    std::fs::write(d.path().join("Mix.mp3"), b"x").unwrap();
+    std::fs::write(d.path().join("Mix.ogg"), b"x").unwrap();
     let i = info(d.path());
     // The meter changes keep the beat at 0; the user moves it.
     assert_eq!(i.downbeat, 0);
@@ -1645,7 +1649,7 @@ fn the_report_lists_what_is_left_out() {
     assert_eq!(
         items(&report, ReportKindRow::LeftOut),
         [
-            ("Files and folders not read", 2, vec!["Mix.mp3", "output"]),
+            ("Files and folders not read", 2, vec!["Mix.ogg", "output"]),
             (
                 "Time and key signature changes that are no longer on a bar line",
                 2,
@@ -1877,4 +1881,84 @@ fn stems_import_is_one_undo_step() {
     let _ = t.s.undo();
     assert_eq!(regions(&doc_of(&t.s)), regions(&before));
     assert_eq!(doc_of(&t.s).sequences(), before.sequences());
+}
+
+/// A folder of AIFF, CAF, FLAC and MP3 stems: each becomes a track with its
+/// audio at full length.
+#[test]
+fn stems_in_other_formats_are_imported() {
+    use audio_files::{aiff16, flac, mp3_frame_at};
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let at = |name: &str| d.path().join(format!("{SONG} ({name})"));
+    let ramp: Vec<i16> = (0..48_000).map(|i| (i % 2_000) as i16).collect();
+    let be: Vec<u8> = ramp.iter().flat_map(|s| s.to_be_bytes()).collect();
+    std::fs::write(at("Bass").with_extension("aiff"), aiff16(1, 48_000, &be)).unwrap();
+    std::fs::write(at("Keys").with_extension("flac"), flac(&ramp, 48_000)).unwrap();
+    std::fs::write(
+        at("Vocals").with_extension("mp3"),
+        mp3_frame_at(48_000, 9).repeat(50),
+    )
+    .unwrap();
+    let mut w = PcmWriter::create(
+        &at("Drums").with_extension("caf"),
+        &ExportFormat {
+            container: Container::Caf,
+            depth: BitDepth::Int16,
+            rate: 48_000,
+            dither: false,
+            dither_stream: 0,
+        },
+        1,
+    )
+    .unwrap();
+    w.write(&vec![0.25; 48_000]).unwrap();
+    w.finish().unwrap();
+
+    let i = info(d.path());
+    assert_eq!(i.tracks.len(), 4);
+    assert_eq!(i.sample_rate, 48_000);
+    for t in &i.tracks {
+        assert!(t.audio && t.problem.is_none(), "{t:?}");
+    }
+    let (t, _) = imported(StemsImportRequestRow {
+        tempo: Some(120.0),
+        ..request(d.path())
+    });
+    let doc = doc_of(&t.s);
+    let mut lengths: Vec<(String, u64)> = doc
+        .media()
+        .values()
+        .map(|m| (m.name.clone(), m.length_frames))
+        .collect();
+    lengths.sort();
+    let of = |n: &str| {
+        lengths
+            .iter()
+            .find(|(name, _)| name.contains(n))
+            .unwrap_or_else(|| panic!("{n} in {lengths:?}"))
+            .1
+    };
+    assert_eq!(
+        (of("Bass"), of("Drums"), of("Keys")),
+        (48_000, 48_000, 48_000)
+    );
+    // 50 frames of 1152, less at most the codec's delay.
+    assert!((55_000..=57_600).contains(&of("Vocals")), "{lengths:?}");
+}
+
+/// A damaged file is named with what is wrong with it, not called a WAV.
+#[test]
+fn a_damaged_stem_in_another_format_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let bad = d.path().join(format!("{SONG} (Pad).flac"));
+    std::fs::write(&bad, b"<html>not audio</html>").unwrap();
+    let why = track(&info(d.path()), "Pad").problem.clone().unwrap();
+    assert!(
+        why.starts_with("The audio file Test Song (Pad).flac could not be read: ")
+            && !why.contains("not a WAV")
+            && !why.contains(d.path().to_str().unwrap()),
+        "{why}"
+    );
 }

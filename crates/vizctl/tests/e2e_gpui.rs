@@ -10552,7 +10552,7 @@ fn gpui_drags_over_the_channel() {
 
 /// Makes the folder "Test Song" in `parent`: Vocals, Drums and Bass, each a
 /// 16-bit 48 kHz WAV of 32 beats and a MIDI file of the same beats, and
-/// `mix.mp3`, which is no audio. The drums' groove and the bass say that beat
+/// `mix.ogg`, which is no audio. The drums' groove and the bass say that beat
 /// 1 (from 0) is the first downbeat. With `tempo`, each MIDI file gives every
 /// beat a tempo of its own, the first far from the rest; else none has any.
 fn stems_folder(parent: &std::path::Path, tempo: bool) -> PathBuf {
@@ -10609,7 +10609,7 @@ fn stems_folder(parent: &std::path::Path, tempo: bool) -> PathBuf {
         let path = dir.join(format!("Test Song ({name}).mid"));
         std::fs::write(path, write(&file).unwrap()).unwrap();
     }
-    std::fs::write(dir.join("mix.mp3"), b"not audio").unwrap();
+    std::fs::write(dir.join("mix.ogg"), b"not audio").unwrap();
     dir
 }
 
@@ -10655,7 +10655,7 @@ fn gpui_imports_a_stems_folder() {
     let home = temp_home();
     let dir = stems_folder(home.path(), true);
     let before = folder_contents(&dir);
-    assert_eq!(before.len(), 7, "three pairs and mix.mp3");
+    assert_eq!(before.len(), 7, "three pairs and mix.ogg");
     let (mut app, w) = start_demo(home.path());
     let windows = window_numbers(&mut app);
 
@@ -10677,7 +10677,7 @@ fn gpui_imports_a_stems_folder() {
     assert_eq!(now.len(), windows.len() + 1, "{now:?}");
     assert!(now.iter().any(|(number, _)| *number == song), "{now:?}");
     let report = r["report"].to_string();
-    assert!(report.contains("mix.mp3"), "{report}");
+    assert!(report.contains("mix.ogg"), "{report}");
     assert!(
         report.contains("Moved later by 3 beats so the first downbeat is on a bar line"),
         "{report}"
@@ -12184,6 +12184,35 @@ fn gpui_help_windows_open_from_their_commands() {
     // help.search reused the one Manual window.
     assert_eq!(windows_of_kind(&mut app, "manual").len(), 1);
     assert_eq!(windows_of_kind(&mut app, "shortcuts").len(), 1);
+    app.quit();
+}
+
+/// Help › Save Log File…: this run and the one before it, which was
+/// killed, with the home folder left out; never over a file already there.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_saves_a_log_of_this_run_and_the_last() {
+    let home = temp_home();
+    let (mut app, _w) = start_demo(home.path());
+    // This test's own child.
+    app.launched.child.kill().unwrap();
+    app.launched.child.wait().unwrap();
+    drop(app);
+
+    let (mut app, _w) = start_demo(home.path());
+    let to = home.path().join("log.txt");
+    app.command("help.save_log", json!({"path": to}));
+    let text = std::fs::read_to_string(&to).unwrap();
+    assert_eq!(text.matches("# VizDAW ").count(), 2, "{text}");
+    assert_eq!(text.matches("did not quit").count(), 1, "{text}");
+    assert!(text.contains(" opened \u{201C}"), "{text}");
+    assert!(!text.contains(home.path().to_str().unwrap()), "{text}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "help.save_log", "params": {"path": to}}),
+    );
+    assert!(e.message.contains("Could not write"), "{e:?}");
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), text);
     app.quit();
 }
 

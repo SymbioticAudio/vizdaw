@@ -867,6 +867,7 @@ fn busy_states_refuse() {
             path: Some(text(&dir.path().join("mix.wav"))),
             add_to_project: false,
             replace: false,
+            loudness: None,
         })
         .unwrap();
     for r in [

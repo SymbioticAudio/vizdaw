@@ -386,7 +386,7 @@ impl DocumentStore {
     /// Then the pickers mark the surfaces' ports.
     pub fn load_surfaces(&mut self) {
         if let Err(e) = self.core.surfaces_load() {
-            eprintln!("surfaces.json not read: {}", error_message(&e));
+            core_fsafe::app_log!("surfaces.json not read: {}", error_message(&e));
         }
         self.refresh_claimed_ports();
     }
@@ -432,6 +432,7 @@ impl DocumentStore {
                 model.set_external_tools((self.external_tools)());
                 let id = DocId(self.next_id);
                 self.next_id += 1;
+                core_fsafe::app_log!("opened \u{201c}{}\u{201d}", model.snapshot().title);
                 self.documents.insert(id, model);
                 Some(id)
             }
@@ -612,6 +613,7 @@ impl DocumentStore {
             }
         }
         if let Some(mut doc) = self.documents.remove(&id) {
+            core_fsafe::app_log!("closed \u{201c}{}\u{201d}", doc.snapshot().title);
             // Its external edits stop first: no import starts for a
             // closed document (Review Focus 3).
             doc.external_stop_all();

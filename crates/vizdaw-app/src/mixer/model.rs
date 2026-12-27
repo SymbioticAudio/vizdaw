@@ -19,6 +19,7 @@ use vizdaw_ffi::mixer::{
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
 use super::gesture::{ControlGesture, MIN_DRAG_DISTANCE};
+use super::loudness::Loudness;
 use super::math::{AutomationModes, MixerMath, StripEntry};
 use super::meters::{Meters, POLL_INTERVAL};
 use super::midi::MidiDrags;
@@ -100,6 +101,8 @@ pub struct MixerModel {
     refetch_owed: bool,
     fetches: u64,
     meters: Meters,
+    /// Master's loudness as last read.
+    loudness: Loudness,
     last_poll: Option<Instant>,
     placements: BTreeSet<MixerPlacement>,
     /// The strip whose name is being edited, and where.
@@ -146,6 +149,7 @@ pub struct MixerModel {
 #[derive(PartialEq)]
 struct Shown {
     meters: Meters,
+    loudness: Loudness,
     heard: HashMap<Target, f64>,
     core_touched: HashSet<Target>,
     core_values: HashMap<Target, f64>,
@@ -171,6 +175,7 @@ impl MixerModel {
             refetch_owed: false,
             fetches: 1,
             meters: Meters::default(),
+            loudness: Loudness::default(),
             last_poll: None,
             placements: BTreeSet::new(),
             renaming: None,
@@ -285,6 +290,11 @@ impl MixerModel {
 
     pub fn meters(&self) -> &Meters {
         &self.meters
+    }
+
+    /// Master's loudness.
+    pub fn loudness(&self) -> &Loudness {
+        &self.loudness
     }
 
     /// "DSP 12% · peak 30% · PDC 10.7 ms".
@@ -468,6 +478,7 @@ impl MixerModel {
     fn shown(&self) -> Shown {
         Shown {
             meters: self.meters.clone(),
+            loudness: self.loudness.clone(),
             heard: self.heard.clone(),
             core_touched: self.core_touched.clone(),
             core_values: self.core_values.clone(),
@@ -503,6 +514,9 @@ impl MixerModel {
     pub fn poll_levels(&mut self, doc: &DocumentModel, now: Instant) {
         if let Ok(l) = doc.session().levels() {
             self.meters.take(&l, now);
+        }
+        if let Ok(l) = doc.session().loudness() {
+            self.loudness = Loudness::of(&l);
         }
     }
 

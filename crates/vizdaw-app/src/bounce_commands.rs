@@ -6,6 +6,7 @@ use core_control::error::{ControlError, ErrorCode};
 use core_control::registry::ArgValue;
 use vizdaw_ffi::{BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
 
+use crate::audio_format::depth_in;
 use crate::document::DocumentModel;
 use crate::formats::{FALLBACK_FORMAT, flag, int, is_digits, parse_depth, text};
 use crate::jobs::FileJob;
@@ -50,11 +51,12 @@ pub fn request(
     let container = match text(ID, args, "format")? {
         Some("aiff") => ContainerRow::Aiff,
         Some("caf") => ContainerRow::Caf,
+        Some("flac") => ContainerRow::Flac,
         _ => ContainerRow::Wav,
     };
     let depth = text(ID, args, "bits")?
         .and_then(parse_depth)
-        .unwrap_or(base.depth);
+        .unwrap_or(depth_in(container, base.depth));
     let rate = int(ID, args, "rate")?
         .and_then(|r| u32::try_from(r).ok())
         .unwrap_or(base.sample_rate);
@@ -89,6 +91,7 @@ pub fn request(
             ContainerRow::Wav => (ext == "wav", "wav"),
             ContainerRow::Aiff => (ext == "aif" || ext == "aiff", "aif"),
             ContainerRow::Caf => (ext == "caf", "caf"),
+            ContainerRow::Flac => (ext == "flac", "flac"),
         };
         if !fits {
             return Err(bad(format!("`path` must end in .{named} for this format")));
@@ -118,6 +121,20 @@ pub fn request(
         }
         BounceRangeRow::Song
     };
+    let loudness = int(ID, args, "loudness")?;
+    if loudness.is_some() {
+        if source == "stems" {
+            return Err(bad(
+                "`loudness` is for a mix; it would change the balance of stems",
+            ));
+        }
+        if path.is_none() {
+            return Err(bad(
+                "`loudness` needs a `path`: only the file is normalized",
+            ));
+        }
+    }
+    let loudness = loudness.and_then(|l| i32::try_from(l).ok()).map(f64::from);
     Ok(BounceRequestRow {
         seq,
         source: src,
@@ -129,6 +146,7 @@ pub fn request(
         path: path.map(str::to_owned),
         add_to_project: add,
         replace: flag(ID, args, "replace")?.unwrap_or(false),
+        loudness,
     })
 }
 

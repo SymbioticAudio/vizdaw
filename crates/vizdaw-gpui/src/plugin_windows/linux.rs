@@ -105,7 +105,7 @@ impl EditorHost {
             u32::try_from(w.max(1)).unwrap_or(1),
             u32::try_from(h.max(1)).unwrap_or(1),
         ) {
-            eprintln!("plug-in window: the container could not show: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not show: {e}");
         }
     }
 
@@ -114,7 +114,7 @@ impl EditorHost {
     /// shows and takes the clicks.
     pub fn hide(&self) {
         if let Err(e) = x11::hide(self.container) {
-            eprintln!("plug-in window: the container could not hide: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not hide: {e}");
         }
     }
 
@@ -122,7 +122,7 @@ impl EditorHost {
     /// unmapped, so GPUI destroying its window leaves it alive.
     pub fn park(self) -> Parked {
         if let Err(e) = x11::park(self.container) {
-            eprintln!("plug-in window: the container could not be parked: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be parked: {e}");
         }
         Parked {
             container: self.container,
@@ -132,7 +132,7 @@ impl EditorHost {
     /// The editor is closed: the container goes.
     pub fn destroy(self) {
         if let Err(e) = x11::destroy(self.container) {
-            eprintln!("plug-in window: the container could not be destroyed: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be destroyed: {e}");
         }
     }
 
@@ -146,7 +146,7 @@ impl Parked {
     /// The retried close succeeded: the container goes.
     pub fn destroy(self) {
         if let Err(e) = x11::destroy(self.container) {
-            eprintln!("plug-in window: the container could not be destroyed: {e}");
+            core_fsafe::app_log!("plug-in window: the container could not be destroyed: {e}");
         }
     }
 }
@@ -162,7 +162,7 @@ pub fn set_resizable(window: &Window, resizable: bool, content: (f64, f64)) {
     let size = (px(content.0, scale), px(content.1, scale));
     let min = (px(mw, scale), px(mh, scale));
     if let Err(e) = x11::set_size_hints(id, resizable, size, min) {
-        eprintln!("plug-in window: the size hints could not be set: {e}");
+        core_fsafe::app_log!("plug-in window: the size hints could not be set: {e}");
     }
 }
 
@@ -179,7 +179,7 @@ pub fn set_transient_for(window: &Window, owner: u64) {
         return;
     };
     if let Err(e) = x11::set_transient_for(id, owner) {
-        eprintln!("plug-in window: WM_TRANSIENT_FOR could not be set: {e}");
+        core_fsafe::app_log!("plug-in window: WM_TRANSIENT_FOR could not be set: {e}");
     }
 }
 

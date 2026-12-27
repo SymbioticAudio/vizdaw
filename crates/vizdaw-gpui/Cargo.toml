@@ -12,6 +12,7 @@ core-model = { path = "../core-model" }
 core-control = { path = "../core-control" }
 core-ffi = { path = "../core-ffi" }
 # The plug-in trace (`VIZDAW_TRACE_PLUGINS`), started in `run()`.
+core-fsafe = { path = "../core-fsafe" }
 core-host = { path = "../core-host" }
 serde_json = "1"
 # The file panels' answers (file_panels).

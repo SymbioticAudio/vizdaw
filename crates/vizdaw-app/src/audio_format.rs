@@ -1,6 +1,6 @@
 //! The audio format rows the Bounce and Export for Another DAW sheets
 //! share (Swift `AudioFormatChoices`, `AudioFormatRows`): `Format`
-//! WAV/AIFF/CAF, `Bits` 16-bit/24-bit/32-bit float, `Rate` six rates and
+//! WAV/AIFF/CAF/FLAC, `Bits` 16-bit/24-bit/32-bit float (not for FLAC), `Rate` six rates and
 //! `Other…` (a field from 8,000 to 384,000 Hz), and `Dither` (kept as set,
 //! on by default at 16 bits, never sent at 32-bit float).
 
@@ -23,17 +23,26 @@ pub const RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 pub const OTHER_RATES: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
 /// The Format picker's items.
-pub const CONTAINERS: [(ContainerRow, &str); 3] = [
+pub const CONTAINERS: [(ContainerRow, &str); 4] = [
     (ContainerRow::Wav, "WAV"),
     (ContainerRow::Aiff, "AIFF"),
     (ContainerRow::Caf, "CAF"),
+    (ContainerRow::Flac, "FLAC"),
 ];
-/// The Bits picker's items.
+/// The Bits picker's items ([`AudioFormat::depths`]: FLAC has no float).
 pub const DEPTHS: [(BitDepthRow, &str); 3] = [
     (BitDepthRow::Int16, "16-bit"),
     (BitDepthRow::Int24, "24-bit"),
     (BitDepthRow::Float32, "32-bit float"),
 ];
+
+/// `depth` in a `c` file: 24-bit for 32-bit float in a FLAC.
+pub fn depth_in(c: ContainerRow, depth: BitDepthRow) -> BitDepthRow {
+    match (c, depth) {
+        (ContainerRow::Flac, BitDepthRow::Float32) => BitDepthRow::Int24,
+        _ => depth,
+    }
+}
 
 /// A Rate item's title: "44100 Hz".
 pub fn rate_title(rate: u32) -> String {
@@ -63,6 +72,21 @@ impl AudioFormat {
             other_rate: !RATES.contains(&f.sample_rate),
             dither: f.depth == BitDepthRow::Int16,
         }
+    }
+
+    /// Chooses the container. FLAC holds no float: 32-bit float becomes
+    /// 24-bit.
+    pub fn set_container(&mut self, c: ContainerRow) {
+        self.container = c;
+        self.depth = depth_in(c, self.depth);
+    }
+
+    /// The Bits picker's items for the container.
+    pub fn depths(&self) -> impl Iterator<Item = (BitDepthRow, &'static str)> + use<> {
+        let c = self.container;
+        DEPTHS
+            .into_iter()
+            .filter(move |(d, _)| depth_in(c, *d) == *d)
     }
 
     /// The Rate picker's value: a listed rate, or 0 for "Other…".

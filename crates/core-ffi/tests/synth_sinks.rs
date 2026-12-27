@@ -188,6 +188,7 @@ fn bounce_demo() -> (JobRow, Vec<f32>) {
             path: Some(dest.display().to_string()),
             add_to_project: false,
             replace: false,
+            loudness: None,
         })
         .unwrap();
     let j = wait_job(&s, id);

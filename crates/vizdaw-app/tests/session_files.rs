@@ -48,6 +48,7 @@ fn bounce_req(path: Option<String>) -> BounceRequestRow {
         path,
         add_to_project: false,
         replace: true,
+        loudness: None,
     }
 }
 
@@ -386,6 +387,7 @@ fn bounce_result_answers_once_the_bounce_is_done() {
             bits: "24-bit".into(),
             channels: 2,
             clipped: 0,
+            loudness: None,
         }],
         media: vec![],
     };

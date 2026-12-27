@@ -1,4 +1,4 @@
-//! Importing a folder of exported stems (WAV and MIDI) as a project: this
+//! Importing a folder of exported stems (audio and MIDI) as a project: this
 //! part reads the folder, groups its files into tracks, and works out the
 //! project's tempo and meter maps from the MIDI files' own.
 
@@ -49,7 +49,7 @@ pub enum Role {
 /// The files `list` found, sorted by name ignoring case.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FoundFiles {
-    /// The `.wav` files at the top level.
+    /// The audio files at the top level, one format of each stem.
     pub audio: Vec<PathBuf>,
     /// The `.mid` and `.midi` files, to eight folders deep.
     pub midi: Vec<PathBuf>,
@@ -64,7 +64,7 @@ pub struct StemGroup {
     pub name: String,
     /// What the stem is.
     pub role: Role,
-    /// Its WAV file.
+    /// Its audio file.
     pub audio: Option<PathBuf>,
     /// Its MIDI file.
     pub midi: Option<PathBuf>,

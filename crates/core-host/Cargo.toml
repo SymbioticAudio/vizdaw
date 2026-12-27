@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The log folder, and on Windows the known folders.
+core-fsafe = { path = "../core-fsafe" }
 core-model = { path = "../core-model" }
 core-engine = { path = "../core-engine" }
 # The built-in effects (plug-in suite spec §8).
@@ -23,10 +25,6 @@ libloading = "0.8"
 [target.'cfg(unix)'.dependencies]
 # `run_loop_pump`: polls the plug-ins' descriptors.
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-# `default_plugin_folders`: the Windows known folders.
-core-fsafe = { path = "../core-fsafe" }
 
 [dev-dependencies]
 core-engine = { path = "../core-engine", features = ["fixtures"] }
