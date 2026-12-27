@@ -23,7 +23,7 @@ pub const FILE_NAME: &str = "vizdaw.log";
 /// How many earlier runs' files are kept.
 pub const KEPT: usize = 3;
 /// A run's file takes no more lines past this many bytes (a panic still
-/// gets in, and the quit line).
+/// gets in, and [`write_always`]'s and the quit line).
 pub const MOST: u64 = 1024 * 1024;
 /// The last line of a run that ended well.
 const QUIT: &str = "quit";
@@ -194,10 +194,20 @@ fn ended_well(path: &Path) -> bool {
 /// gone), and never on the audio thread. Call it through
 /// [`app_log!`](crate::app_log).
 pub fn write(args: std::fmt::Arguments<'_>) {
+    write_line(args, false);
+}
+
+/// As [`write`], even in a full log: for the few lines that say what a
+/// run was about to do when it ended.
+pub fn write_always(args: std::fmt::Arguments<'_>) {
+    write_line(args, true);
+}
+
+fn write_line(args: std::fmt::Arguments<'_>, always: bool) {
     let text = args.to_string();
     let _ = writeln!(io::stderr(), "VizDAW: {text}");
     if let Some(log) = &mut *LOG.lock().unwrap_or_else(PoisonError::into_inner) {
-        log.put(&text, false);
+        log.put(&text, always);
     }
 }
 

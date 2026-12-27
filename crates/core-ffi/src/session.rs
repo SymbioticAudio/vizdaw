@@ -893,7 +893,10 @@ impl Inner {
             // names it last.
             if !loading.is_empty() {
                 let names: Vec<&str> = loading.iter().map(|r| r.name.as_str()).collect();
-                core_fsafe::app_log!("loading plug-ins: {}", names.join(", "));
+                core_fsafe::app_log::write_always(format_args!(
+                    "loading plug-ins: {}",
+                    names.join(", ")
+                ));
             }
             if let Err(e) = recovery::write_marker(&key, id, &loading) {
                 self.news
