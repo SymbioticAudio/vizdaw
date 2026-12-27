@@ -6,6 +6,7 @@
 
 use core_media::MediaError;
 use core_media::caf::CafReader;
+use core_media::export::{Container, ExportFormat, PcmWriter};
 use core_media::import::{FileImporter, MediaImporter, import_file};
 use core_model::format::{AudioFormat, BitDepth};
 use objc2_audio_toolbox::{
@@ -341,6 +342,49 @@ fn wav_aiff_and_flac_import_sample_for_sample() {
                 (x - want).abs() <= 2.0 / 32_768.0,
                 "{name} frame {f}: {x} vs {want}"
             );
+        }
+    }
+}
+
+/// Apple's decoder reads a FLAC only when each frame says its rate, not
+/// when the frames leave it to the file's header.
+#[test]
+fn our_flac_files_read_back_at_any_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let wanted: Vec<f32> = (0..10_000)
+        .map(|n| (n * 7_919 % 65_536 - 32_768) as f32 / 65_536.0)
+        .collect();
+    for rate in [
+        8_000, 11_025, 12_000, 37_123, 44_100, 64_000, 65_535, 128_000, 192_000, 352_800, 384_000,
+    ] {
+        for depth in [BitDepth::Int16, BitDepth::Int24] {
+            let p = dir.path().join(format!("{rate}-{depth:?}.flac"));
+            let format = ExportFormat {
+                container: Container::Flac,
+                depth,
+                rate,
+                dither: false,
+                dither_stream: 0,
+            };
+            let mut w = PcmWriter::create(&p, &format, 2).unwrap();
+            w.write(&wanted).unwrap();
+            w.finish().unwrap();
+            let mut got: Vec<f32> = vec![];
+            ExtAudioImporter
+                .decode(
+                    &p,
+                    rate,
+                    &mut |s| {
+                        got.extend_from_slice(s);
+                        Ok(())
+                    },
+                    &AtomicBool::new(false),
+                )
+                .unwrap_or_else(|e| panic!("{rate} Hz {depth:?}: {e:?}"));
+            assert_eq!(got.len(), wanted.len(), "{rate} Hz {depth:?}");
+            for (g, w) in got.iter().zip(&wanted) {
+                assert!((g - w).abs() <= 1.0 / 32_768.0, "{rate} Hz {depth:?}");
+            }
         }
     }
 }
