@@ -329,7 +329,10 @@ fn assign(mut channels: Vec<Vec<i32>>, bits: u32) -> (u64, Vec<Channel>) {
     }
 }
 
-/// The header's code for `rate`; 0 leaves it to STREAMINFO.
+/// A frame header's code for `rate`: in Hz (13) or tens of Hz (14) after
+/// the header's other fields when no code names it. 0 leaves it to
+/// STREAMINFO, which Apple's decoder does not read back: only rates above
+/// 65,535 Hz that are no multiple of 10, which no header can say.
 fn rate_code(rate: u32) -> u64 {
     match rate {
         88_200 => 1,
@@ -343,6 +346,8 @@ fn rate_code(rate: u32) -> u64 {
         44_100 => 9,
         48_000 => 10,
         96_000 => 11,
+        r if r <= 65_535 => 13,
+        r if r % 10 == 0 && r <= 655_350 => 14,
         _ => 0,
     }
 }
@@ -430,13 +435,19 @@ impl FlacWriter {
         // Sync, and blocks of one size.
         out.put(0xFFF8, 16);
         out.put(if n == BLOCK { 12 } else { 7 }, 4);
-        out.put(rate_code(self.rate), 4);
+        let rate = rate_code(self.rate);
+        out.put(rate, 4);
         out.put(code, 4);
         out.put(if self.bits == 16 { 4 } else { 6 }, 3);
         out.put(0, 1);
         put_number(&mut out, self.blocks);
         if n != BLOCK {
             out.put(n as u64 - 1, 16);
+        }
+        match rate {
+            13 => out.put(self.rate.into(), 16),
+            14 => out.put(u64::from(self.rate / 10), 16),
+            _ => {}
         }
         out.put(crc8(&out.bytes).into(), 8);
         for c in &channels {

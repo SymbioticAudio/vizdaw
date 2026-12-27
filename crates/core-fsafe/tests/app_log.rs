@@ -44,17 +44,20 @@ fn a_run_writes_its_log_and_keeps_the_ones_before() {
     app_log::start(&logs, "VizDAW three").unwrap();
     assert!(read(FILE_NAME).contains("# the run before this one did not quit"));
 
-    // A full file takes no more lines, but still a panic and the quit.
+    // A full file takes no more lines, but still a panic, the
+    // plug-ins about to load and the quit.
     let long = "x".repeat(1000);
     for n in 0..=MOST / 1000 {
         log_line!("{n} {long}");
     }
     log_line!("too late");
+    app_log::write_always(format_args!("loading plug-ins: Last One"));
     assert!(std::thread::spawn(|| panic!("after full")).join().is_err());
     let three = read(FILE_NAME);
     assert!((three.len() as u64) < MOST + 64 * 1024);
     assert_eq!(three.matches("the log is full").count(), 1);
     assert!(!three.contains("too late") && three.contains("after full"));
+    assert!(three.contains(" loading plug-ins: Last One\n"));
 
     // Only so many runs stay; a copy holds them all, oldest first.
     for n in 4..10 {
