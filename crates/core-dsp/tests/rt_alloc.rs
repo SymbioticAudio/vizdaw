@@ -1,5 +1,9 @@
-//! No unit allocates or frees while processing (plug-in suite spec §9).
+//! No unit allocates or frees while processing (plug-in suite spec §9),
+//! and the looper's memory does neither on the audio thread.
 
+use std::sync::Arc;
+
+use core_dsp::looper::{CHUNK_FRAMES, Chunk, Holding, LayerAudio};
 use core_dsp::testing::{noise, prepared};
 use core_dsp::{Transport, registry};
 use core_engine::rt_check::{self, CountingAlloc};
@@ -70,4 +74,44 @@ fn no_effect_allocates_while_processing() {
             d.id
         );
     }
+}
+
+#[test]
+fn the_looper_memory_never_allocates() {
+    let mut layer = LayerAudio::with_capacity(2);
+    let chunks = [Chunk::silent(), Chunk::silent()];
+    let extra = Chunk::silent();
+    let shared = Arc::clone(&extra);
+    let mut holding = Holding::new(SR);
+    let (src_l, src_r) = (noise(1, BLOCK), noise(2, BLOCK));
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let [first, second] = chunks;
+
+    let before = rt_check::count();
+    rt_check::arm();
+    let gave = (layer.give(first), layer.give(second));
+    let refused = layer.give(extra);
+    let edge = CHUNK_FRAMES as u64 - 1;
+    let wrote = layer.write(edge, 1.0, 1.0);
+    let _ = layer.read(edge);
+    let ran = layer.write_run(edge - 3, &src_l, &src_r);
+    layer.read_run(edge - 3, &mut l, &mut r);
+    // Enough blocks to go round the buffer, then a gap, a jump past the
+    // whole buffer and a step backward.
+    let mut run = 0;
+    for _ in 0..200 {
+        holding.push(run, &src_l, &src_r);
+        let _ = holding.at(run);
+        run += BLOCK as u64;
+    }
+    for at in [run + 100, run + 1_000_000, 0] {
+        holding.push(at, &src_l, &src_r);
+        let _ = holding.at(at);
+    }
+    rt_check::disarm();
+    assert_eq!(rt_check::count() - before, 0, "allocations or frees");
+
+    assert!(gave.0.is_ok() && gave.1.is_ok() && wrote);
+    assert_eq!(ran, BLOCK);
+    assert!(Arc::ptr_eq(&refused.expect_err("full"), &shared));
 }

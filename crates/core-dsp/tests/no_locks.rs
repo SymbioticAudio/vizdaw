@@ -35,6 +35,23 @@ const RT_FNS: &[&str] = &[
     "fn reset",
     "fn gain_reduction_db",
 ];
+/// The looper's real-time functions, matched as [`RT_FNS`] are, in files
+/// under `looper/` only: names like `read` are too common to hold every
+/// file to. A new real-time function there goes on this list.
+const LOOPER_RT_FNS: &[&str] = &[
+    "fn frames",
+    "fn rounded_beats",
+    "fn round_start",
+    "fn meet_beats",
+    "fn locate",
+    "fn write",
+    "fn read",
+    "fn give",
+    "fn chunk(",
+    "fn ring",
+    "fn push(",
+    "fn at(",
+];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -68,8 +85,9 @@ fn code(line: &str) -> &str {
     line
 }
 
-/// Violations in one file's text, and the number of RT bodies found.
-fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
+/// Violations in one file's text, and the number of RT bodies found. A
+/// function is real-time if its name is on [`RT_FNS`] or on `more`.
+fn scan(name: &str, text: &str, more: &[&str]) -> (Vec<String>, usize) {
     let lines: Vec<&str> = text.lines().map(code).collect();
     let mut hits = Vec::new();
     let mut bodies = 0;
@@ -83,7 +101,8 @@ fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i];
-        let Some(at) = RT_FNS.iter().filter_map(|f| l.find(f)).min() else {
+        let names = RT_FNS.iter().chain(more);
+        let Some(at) = names.filter_map(|f| l.find(f)).min() else {
             i += 1;
             continue;
         };
@@ -140,7 +159,7 @@ fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
 #[test]
 fn the_scanner_finds_what_it_should() {
     let bad = "trait T {\n    fn process(&mut self, x: [f32; 2]);\n}\nimpl T for U {\n    fn process(\n        &mut self,\n        x: [f32; 2],\n    ) {\n        if true {\n            let v = vec![1];\n        }\n    }\n    fn prepare(&mut self) {\n        let v = Vec::new();\n    }\n    fn reset(&mut self) { self.v.push(1) } // Mutex\n}\nstatic M: Mutex<u8> = x;\n";
-    let (hits, bodies) = scan("t", bad);
+    let (hits, bodies) = scan("t", bad, &[]);
     assert_eq!(bodies, 2, "{hits:?}");
     assert_eq!(
         hits,
@@ -153,19 +172,38 @@ fn the_scanner_finds_what_it_should() {
 }
 
 #[test]
+fn the_scanner_holds_the_looper_names_where_told() {
+    let text = "fn push(&mut self) { self.v.push(1) }\nfn attack() { vec![1]; }\n";
+    assert_eq!(scan("t", text, &[]), (Vec::new(), 0));
+    let (hits, bodies) = scan("t", text, LOOPER_RT_FNS);
+    assert_eq!(bodies, 1, "{hits:?}");
+    assert_eq!(hits, vec!["t:1: .push( in a real-time fn".to_string()]);
+}
+
+#[test]
 fn core_dsp_source_takes_no_locks() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
     assert!(files.len() >= 8, "the source was found: {files:?}");
     let (mut hits, mut bodies) = (Vec::new(), 0);
+    let mut looper_bodies = 0;
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let (h, b) = scan(&f.display().to_string(), &text);
+        let looper = f.starts_with(src.join("looper"));
+        let more = if looper { LOOPER_RT_FNS } else { &[] };
+        let (h, b) = scan(&f.display().to_string(), &text, more);
         hits.extend(h);
         bodies += b;
+        if looper {
+            looper_bodies += b;
+        }
     }
     assert!(bodies >= 6, "only {bodies} real-time bodies found");
+    assert!(
+        looper_bodies >= 15,
+        "only {looper_bodies} real-time bodies found in the looper"
+    );
     assert!(
         hits.is_empty(),
         "real-time rule broken:\n{}",
