@@ -107,6 +107,33 @@ fn a_layer_made_from_samples_holds_them() {
     assert_eq!(LayerAudio::from_samples(&[], &[]).frames(), 0);
 }
 
+#[test]
+fn a_chunk_can_go_to_a_place_of_its_own() {
+    let mut a = LayerAudio::with_capacity(4);
+    assert_eq!(a.places(), 4);
+    assert!(a.give_at(2, Chunk::silent()).is_ok());
+    assert!(a.chunk(0).is_none() && a.chunk(1).is_none());
+    let at = 2 * CHUNK;
+    assert!(!a.write(at - 1, 1.0, 1.0), "no chunk there");
+    assert_eq!(a.write_run(at, &[1.0, 2.0], &[3.0, 4.0]), 2);
+    assert_eq!(a.frames(), at + 2);
+    // What has no chunk is silent, also within one run.
+    let (mut l, mut r) = (vec![9.0; 4], vec![9.0; 4]);
+    a.read_run(at - 2, &mut l, &mut r);
+    assert_eq!((l, r), (vec![0.0, 0.0, 1.0, 2.0], vec![0.0, 0.0, 3.0, 4.0]));
+
+    // A taken place, and one that is not there, hand the chunk back.
+    let spare = Chunk::silent();
+    for i in [2, 4, usize::MAX] {
+        let back = a.give_at(i, Arc::clone(&spare)).expect_err("no place");
+        assert!(Arc::ptr_eq(&back, &spare));
+    }
+    assert_eq!(a.read(at), (1.0, 3.0));
+    // `give` takes the first free place.
+    assert!(a.give(spare).is_ok());
+    assert!(a.chunk(0).is_some() && a.chunk(1).is_none());
+}
+
 /// Debug builds too: a chunk is 128 KB and must not pass through the stack.
 #[test]
 fn a_chunk_is_made_without_a_chunk_of_stack() {
@@ -203,4 +230,16 @@ fn holding_without_a_usable_rate_holds_nothing() {
         push(&mut h, 0, 10);
         assert_eq!(h.at(0), None, "{rate}");
     }
+}
+
+#[test]
+fn holding_is_never_larger_than_a_real_rate_needs() {
+    const MOST: u64 = 1_536_000;
+    let mut h = Holding::new(1e18);
+    let n = MOST as usize + 10;
+    let l = vec![0.5; n];
+    h.push(0, &l, &l);
+    assert_eq!(h.at(9), None);
+    assert_eq!(h.at(10), Some((0.5, 0.5)));
+    assert_eq!(h.at(MOST + 9), Some((0.5, 0.5)));
 }

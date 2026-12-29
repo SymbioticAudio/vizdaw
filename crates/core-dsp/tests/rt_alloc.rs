@@ -1,9 +1,13 @@
 //! No unit allocates or frees while processing (plug-in suite spec §9),
 //! and the looper's memory does neither on the audio thread.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use core_dsp::looper::{CHUNK_FRAMES, Chunk, Holding, LayerAudio};
+use core_dsp::looper::{
+    BlockFacts, CHUNK_FRAMES, Chunk, Grid, Holding, LayerAudio, LengthSpec, LoadedLayer,
+    LoadedLoop, LoopEngine, LoopId, LoopState, MAX_LAYERS, Out, Port, Press, SharedChunk,
+    TimedPress, Unit,
+};
 use core_dsp::testing::{noise, prepared};
 use core_dsp::{Transport, registry};
 use core_engine::rt_check::{self, CountingAlloc};
@@ -11,11 +15,19 @@ use core_engine::rt_check::{self, CountingAlloc};
 #[global_allocator]
 static A: CountingAlloc = CountingAlloc;
 
+/// The count is one for all threads: one test at a time.
+static ONE: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 const SR: f64 = 48_000.0;
 const BLOCK: usize = 512;
 
 #[test]
 fn no_effect_allocates_while_processing() {
+    let _alone = alone();
     let t = Transport {
         playing: true,
         beats: 0.0,
@@ -78,7 +90,8 @@ fn no_effect_allocates_while_processing() {
 
 #[test]
 fn the_looper_memory_never_allocates() {
-    let mut layer = LayerAudio::with_capacity(2);
+    let _alone = alone();
+    let mut layer = LayerAudio::with_capacity(3);
     let chunks = [Chunk::silent(), Chunk::silent()];
     let extra = Chunk::silent();
     let shared = Arc::clone(&extra);
@@ -90,11 +103,18 @@ fn the_looper_memory_never_allocates() {
     let before = rt_check::count();
     rt_check::arm();
     let gave = (layer.give(first), layer.give(second));
-    let refused = layer.give(extra);
+    let taken = layer.give_at(0, extra);
+    let refused = taken.err().and_then(|c| layer.give_at(3, c).err());
     let edge = CHUNK_FRAMES as u64 - 1;
     let wrote = layer.write(edge, 1.0, 1.0);
     let _ = layer.read(edge);
     let ran = layer.write_run(edge - 3, &src_l, &src_r);
+    // Refused: no chunk there, no place there, and a chunk that is shared.
+    let past = 2 * CHUNK_FRAMES as u64;
+    let shares = layer.chunk(1).map(Arc::clone);
+    let none = [past, 3 * past, edge + 1].map(|at| layer.write_run(at, &src_l, &src_r));
+    let alone = layer.write(past - 1, 1.0, 1.0);
+    drop(shares);
     layer.read_run(edge - 3, &mut l, &mut r);
     // Enough blocks to go round the buffer, then a gap, a jump past the
     // whole buffer and a step backward.
@@ -113,5 +133,135 @@ fn the_looper_memory_never_allocates() {
 
     assert!(gave.0.is_ok() && gave.1.is_ok() && wrote);
     assert_eq!(ran, BLOCK);
-    assert!(Arc::ptr_eq(&refused.expect_err("full"), &shared));
+    assert!(none == [0; 3] && !alone);
+    assert!(Arc::ptr_eq(&refused.expect("no place"), &shared));
+}
+
+/// A host whose memory was all made before.
+struct Host {
+    chunks: Vec<SharedChunk>,
+    layers: Vec<LayerAudio>,
+    out: Vec<Out>,
+    refuse: bool,
+}
+
+impl Port for Host {
+    fn chunk(&mut self) -> Option<SharedChunk> {
+        self.chunks.pop()
+    }
+    fn layer(&mut self) -> Option<LayerAudio> {
+        self.layers.pop()
+    }
+    fn send(&mut self, o: Out) -> Result<(), Out> {
+        if self.refuse || self.out.len() == self.out.capacity() {
+            return Err(o);
+        }
+        self.out.push(o);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_loop_engine_never_allocates() {
+    let _alone = alone();
+    let mut engine = LoopEngine::new(SR, BLOCK);
+    let mut host = Host {
+        chunks: (0..60).map(|_| Chunk::silent()).collect(),
+        layers: (0..40).map(|_| LayerAudio::with_capacity(100)).collect(),
+        out: Vec::with_capacity(400),
+        refuse: false,
+    };
+    let samples = noise(7, 48_000);
+    let mut layers: Box<[Option<LoadedLayer>]> = (0..MAX_LAYERS).map(|_| None).collect();
+    layers[0] = Some(LoadedLayer {
+        audio: LayerAudio::from_samples(&samples, &samples),
+        speed: 1.0,
+        reversed: false,
+    });
+    let mut loaded = Some(LoadedLoop {
+        layers,
+        len_beats: Some(2),
+        frames_exact: 48_000.0,
+        bpm: 120.0,
+        offset_beats: 0.0,
+        on: true,
+    });
+    let mut back = None;
+    let (src_l, src_r) = (noise(1, BLOCK), noise(2, BLOCK));
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let spec = LengthSpec {
+        unit: Unit::Beats,
+        count: 0,
+    };
+    let (one, two) = (Press::Loop(LoopId::One), Press::Loop(LoopId::Two));
+    // By block: 47 are half a second, a beat.
+    let presses = [
+        (10, one),
+        (100, one),
+        (120, one),
+        (150, two),
+        (250, two),
+        (300, one),
+        (330, Press::Stop),
+        (350, one),
+        (360, one),
+        (420, Press::Clear(LoopId::One)),
+        (700, two),
+        (760, Press::ClearAll),
+        // Records until the memory is used up.
+        (800, one),
+    ];
+
+    let before = rt_check::count();
+    rt_check::arm();
+    for id in [LoopId::One, LoopId::Two] {
+        engine.set_length(id, spec);
+    }
+    let mut most = 0;
+    for b in 0..3_000u64 {
+        for (_, press) in presses.iter().filter(|(at, _)| *at == b) {
+            // Some come late.
+            let run = b * BLOCK as u64 - if b % 20 == 0 { 700 } else { 0 };
+            engine.press(TimedPress { press: *press, run });
+        }
+        most = most.max(engine.view(LoopId::One).layers);
+        match b {
+            200 => engine.set(LoopId::One, true, false, 1.0, 1),
+            220 => engine.set(LoopId::One, true, true, 0.5, 2),
+            320 => engine.set(LoopId::One, false, false, 1.0, 9),
+            500 => back = loaded.take().and_then(|new| engine.load(LoopId::One, new)),
+            _ => {}
+        }
+        host.refuse = b % 3 == 0;
+        l.copy_from_slice(&src_l);
+        r.copy_from_slice(&src_r);
+        let beats = (b * BLOCK as u64) as f64 / 24_000.0;
+        let facts = BlockFacts {
+            run: b * BLOCK as u64,
+            playing: true,
+            beats: beats + if b >= 230 { 0.3 } else { 0.0 },
+            bar_start_beats: (beats / 4.0).floor() * 4.0,
+            grid: Grid {
+                bpm: 120.0,
+                sample_rate: SR,
+                quarters_per_beat: 1.0,
+                beats_per_bar: 4,
+            },
+            jumped: b == 230,
+            song_started: b == 600,
+            song_stopped: b == 550,
+            shift: 300,
+        };
+        engine.process(&mut l, &mut r, &facts, &mut host);
+    }
+    rt_check::disarm();
+    assert_eq!(rt_check::count() - before, 0, "allocations or frees");
+
+    assert!(back.is_some() && most >= 3, "{most}");
+    let count = |f: fn(&Out) -> bool| host.out.iter().filter(|o| f(o)).count();
+    assert!(count(|o| matches!(o, Out::LayerDone { .. })) >= 5);
+    assert!(count(|o| matches!(o, Out::Retired(_))) >= 5);
+    assert_eq!(count(|o| matches!(o, Out::Full(_))), 1);
+    assert_eq!(engine.view(LoopId::One).state, LoopState::Playing);
+    assert!(host.chunks.is_empty());
 }

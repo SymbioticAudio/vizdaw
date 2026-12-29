@@ -46,7 +46,7 @@ fn locate(frame: u64) -> (usize, usize) {
 /// Dropping a layer frees its chunk list, and every chunk nothing else
 /// holds: drop it only off the audio thread.
 pub struct LayerAudio {
-    /// The places for chunks, filled from the front and never emptied.
+    /// The places for chunks, never emptied. Those not filled are silent.
     chunks: Box<[Option<SharedChunk>]>,
     /// The highest written frame + 1.
     frames: u64,
@@ -135,10 +135,12 @@ impl LayerAudio {
         while done < n {
             // Below `frames`, so this does not overflow.
             let (index, offset) = locate(at + done as u64);
-            let Some(chunk) = self.chunk(index) else {
-                break;
-            };
             let len = (n - done).min(CHUNK_FRAMES - offset);
+            let Some(chunk) = self.chunk(index) else {
+                // A gap: already silent.
+                done += len;
+                continue;
+            };
             let to = left.iter_mut().skip(done).take(len);
             for (to, s) in to.zip(chunk.left.iter().skip(offset)) {
                 *to = *s;
@@ -164,6 +166,30 @@ impl LayerAudio {
         }
     }
 
+    /// Puts `chunk`, which should be silent, in the `i`th place, leaving the
+    /// places before it as they are: a missing chunk reads as silence. With
+    /// no such place, or one already filled, it comes back in `Err`. // RT
+    pub fn give_at(&mut self, i: usize, chunk: SharedChunk) -> Result<(), SharedChunk> {
+        match self.chunks.get_mut(i) {
+            Some(place) if place.is_none() => {
+                *place = Some(chunk);
+                Ok(())
+            }
+            _ => Err(chunk),
+        }
+    }
+
+    /// How many chunks the layer has places for. // RT
+    pub fn places(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Forgets the frames from `frames` on: they read as silence. The
+    /// chunks stay. // RT
+    pub(super) fn shorten(&mut self, frames: u64) {
+        self.frames = self.frames.min(frames);
+    }
+
     /// The `i`th chunk, if it has been given. // RT
     pub fn chunk(&self, i: usize) -> Option<&SharedChunk> {
         self.chunks.get(i).and_then(Option::as_ref)
@@ -183,6 +209,8 @@ pub struct LayerPcm {
 
 /// How long [`Holding`] keeps input.
 const HOLDING_SECONDS: f64 = 2.0;
+/// The most frames it keeps, whatever the rate: 2 seconds at 768 kHz.
+const HOLDING_MOST: f64 = 1_536_000.0;
 
 /// `buf` as a ring, one turn from the place of run frame `frame`. // RT
 fn ring(buf: &mut [f32], frame: u64) -> impl Iterator<Item = &mut f32> {
@@ -203,12 +231,13 @@ pub struct Holding {
 
 impl Holding {
     /// An empty buffer for this rate; one that holds nothing if the rate is
-    /// not finite and above zero. Allocates: not for the audio thread.
+    /// not finite and above zero. It keeps less than 2 seconds above
+    /// 768 kHz. Allocates: not for the audio thread.
     pub fn new(sample_rate: f64) -> Holding {
         let frames = sample_rate * HOLDING_SECONDS;
         let len = if frames.is_finite() {
             // The cast saturates, and takes a negative to 0.
-            frames.round() as usize
+            frames.min(HOLDING_MOST).round() as usize
         } else {
             0
         };

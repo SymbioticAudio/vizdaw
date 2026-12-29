@@ -7,6 +7,9 @@
 
 /// How long after a press the same button is taken to be bouncing.
 const BOUNCE_SECONDS: f64 = 0.040;
+/// How near a loop's automatic end a press of its button means that same
+/// end.
+const ENDED_SECONDS: f64 = 0.150;
 
 /// One of the two loops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +22,7 @@ pub enum LoopId {
 
 impl LoopId {
     /// The other loop. // RT
-    fn other(self) -> LoopId {
+    pub(super) fn other(self) -> LoopId {
         match self {
             LoopId::One => LoopId::Two,
             LoopId::Two => LoopId::One,
@@ -160,6 +163,8 @@ struct Side {
     pressed: Option<u64>,
     /// The same for its Clear.
     cleared: Option<u64>,
+    /// The run frame at which its recording last ended by itself.
+    ended: Option<u64>,
 }
 
 const EMPTY: Side = Side {
@@ -168,6 +173,7 @@ const EMPTY: Side = Side {
     then_play: false,
     pressed: None,
     cleared: None,
+    ended: None,
 };
 
 /// The button rules for the two loops.
@@ -184,6 +190,8 @@ pub struct Rules {
     cleared_all: Option<u64>,
     /// [`BOUNCE_SECONDS`] in frames.
     bounce: u64,
+    /// [`ENDED_SECONDS`] in frames.
+    ended: u64,
 }
 
 impl Rules {
@@ -198,6 +206,7 @@ impl Rules {
             cleared_all: None,
             // A cast from f64 saturates, and gives 0 for NaN.
             bounce: (sample_rate * BOUNCE_SECONDS).round() as u64,
+            ended: (sample_rate * ENDED_SECONDS).round() as u64,
         }
     }
 
@@ -207,12 +216,13 @@ impl Rules {
     }
 
     /// What `p`, pressed at run frame `run`, does. A button pressed again
-    /// within 40 ms does nothing; the song's presses are always taken. // RT
+    /// within 40 ms does nothing, nor does a loop's button within 150 ms of
+    /// that loop ending by itself; the song's presses are always taken. // RT
     pub fn press(&mut self, p: Press, run: u64) -> Acts {
         let mut acts = Acts {
             list: [None; MAX_ACTS],
         };
-        if self.bounced(p, run) {
+        if self.bounced(p, run) || self.meant_the_end(p, run) {
             return acts;
         }
         match p {
@@ -234,6 +244,67 @@ impl Rules {
             Press::SongPlay | Press::SongStop => {}
         }
         acts
+    }
+
+    /// A recording reached its set length, or ran out of memory, at run
+    /// frame `run`: it ends as if its button had been pressed. A loop still
+    /// waiting to record is given up. // RT
+    pub fn ended(&mut self, id: LoopId, run: u64) -> Acts {
+        let mut acts = Acts {
+            list: [None; MAX_ACTS],
+        };
+        match self.state(id) {
+            LoopState::Waiting => self.erase(id, &mut acts),
+            LoopState::Recording => {
+                self.end_recording(id, true, &mut acts);
+                let side = self.side(id);
+                side.on = true;
+                side.ended = Some(run);
+            }
+            LoopState::Overdubbing => {
+                acts.add(Act::KeepOverdub(id));
+                let side = self.side(id);
+                side.state = LoopState::Playing;
+                side.ended = Some(run);
+            }
+            _ => {}
+        }
+        acts
+    }
+
+    /// The loop was replaced by one from the song: `full` if it holds
+    /// anything, `on` as the song has it. A loop that is playing stays
+    /// playing; its overdub is over. // RT
+    pub fn loaded(&mut self, id: LoopId, full: bool, on: bool) {
+        use LoopState::{Empty, Ending, Overdubbing, Playing, Stopped};
+        let side = self.side(id);
+        side.ended = None;
+        side.state = match side.state {
+            _ if !full => Empty,
+            Playing | Overdubbing => Playing,
+            Ending => Ending,
+            _ => Stopped,
+        };
+        match side.state {
+            Empty => side.on = false,
+            Stopped => side.on = on,
+            _ => {}
+        }
+    }
+
+    /// A press came in from before the loop's beat, though it records by
+    /// now: it waits again, for that press. // RT
+    pub fn waits_again(&mut self, id: LoopId) {
+        let side = self.side(id);
+        if side.state == LoopState::Recording {
+            side.state = LoopState::Waiting;
+        }
+    }
+
+    /// The loop's button was pressed for an end that is reached by now. The
+    /// next press is not. // RT
+    pub fn end_was_meant(&mut self, id: LoopId) {
+        self.side(id).ended = None;
     }
 
     /// The loop's state. // RT
@@ -290,8 +361,24 @@ impl Rules {
         if last.is_some_and(|at| at.abs_diff(run) <= window) {
             return true;
         }
-        *last = Some(run);
+        // One that comes late does not turn the time back.
+        *last = Some(last.map_or(run, |at| at.max(run)));
         false
+    }
+
+    /// Whether `p` is a loop's button pressed for the end that the loop has
+    /// just reached by itself. Only one press can be. // RT
+    fn meant_the_end(&mut self, p: Press, run: u64) -> bool {
+        let window = self.ended;
+        let Press::Loop(id) = p else {
+            return false;
+        };
+        let ended = &mut self.side(id).ended;
+        let meant = ended.is_some_and(|at| at.abs_diff(run) <= window);
+        if meant {
+            *ended = None;
+        }
+        meant
     }
 
     /// A loop's button. What ends the other loop comes first. // RT
@@ -459,5 +546,6 @@ impl Rules {
         let side = self.side(id);
         side.state = LoopState::Empty;
         side.on = false;
+        side.ended = None;
     }
 }

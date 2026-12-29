@@ -1,0 +1,1582 @@
+//! The loop engine: what it records, layers and plays, frame by frame.
+//!
+//! The last 5 ms of a layer are blended into its start, so tests that
+//! compare a layer with the input leave those frames ([`FADE`]) out.
+
+use core_dsp::looper::{
+    BlockFacts, CHUNK_FRAMES, Chunk, Grid, LayerAudio, LayerFacts, LengthSpec, LoadedLayer,
+    LoadedLoop, LoopEngine, LoopId, LoopState, MAX_LAYERS, Options, Out, Port, Press, SharedChunk,
+    StopAt, TimedPress, Unit,
+};
+use core_dsp::testing::noise;
+
+use LoopId::{One, Two};
+
+const SR: f64 = 48_000.0;
+/// A beat at 120 BPM and [`SR`].
+const BEAT: u64 = 24_000;
+/// 5 ms at [`SR`].
+const FADE: usize = 240;
+
+const AUTO_BEATS: LengthSpec = LengthSpec {
+    unit: Unit::Beats,
+    count: 0,
+};
+const FREE: LengthSpec = LengthSpec {
+    unit: Unit::Free,
+    count: 0,
+};
+
+fn options() -> Options {
+    Options {
+        take_turns: false,
+        stop_at: StopAt::Now,
+        with_song: true,
+    }
+}
+
+/// A host that hands out memory and keeps all that comes back.
+struct Host {
+    chunks: usize,
+    taken: usize,
+    places: usize,
+    /// The layers handed out.
+    given: usize,
+    refuse: bool,
+    out: Vec<Out>,
+}
+
+impl Port for Host {
+    fn chunk(&mut self) -> Option<SharedChunk> {
+        if self.taken == self.chunks {
+            return None;
+        }
+        self.taken += 1;
+        Some(Chunk::silent())
+    }
+    fn layer(&mut self) -> Option<LayerAudio> {
+        self.given += 1;
+        Some(LayerAudio::with_capacity(self.places))
+    }
+    fn send(&mut self, o: Out) -> Result<(), Out> {
+        if self.refuse {
+            return Err(o);
+        }
+        self.out.push(o);
+        Ok(())
+    }
+}
+
+/// A finished layer as the host saw it.
+#[derive(Debug, PartialEq)]
+struct Got {
+    id: LoopId,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    facts: LayerFacts,
+}
+
+/// A song: its place at run frame `run` is `beats`.
+#[derive(Clone, Copy)]
+struct Song {
+    playing: bool,
+    run: u64,
+    beats: f64,
+    bpm: f64,
+    per_bar: u16,
+    /// The song's own loop, in beats from 0.
+    wrap: Option<f64>,
+}
+
+struct Rig {
+    engine: LoopEngine,
+    host: Host,
+    rate: f64,
+    run: u64,
+    block: usize,
+    shift: i64,
+    song: Song,
+    input: Box<dyn Fn(u64) -> f32>,
+    /// Presses with the run at which each is delivered.
+    due: Vec<(u64, TimedPress)>,
+    /// The next block says so.
+    jumped: bool,
+    started: bool,
+    stopped: bool,
+    /// The last turn of the song's own loop seen.
+    turn: u64,
+}
+
+impl Rig {
+    /// A song playing from beat 0 at run 0.
+    fn at_rate(rate: f64, input: impl Fn(u64) -> f32 + 'static) -> Rig {
+        let mut engine = LoopEngine::new(rate, 4_096);
+        engine.set_options(options());
+        for id in [One, Two] {
+            engine.set_length(id, AUTO_BEATS);
+        }
+        Rig {
+            engine,
+            host: Host {
+                chunks: usize::MAX,
+                taken: 0,
+                places: 2_000,
+                given: 0,
+                refuse: false,
+                out: Vec::new(),
+            },
+            rate,
+            run: 0,
+            block: 480,
+            shift: 0,
+            song: Song {
+                playing: true,
+                run: 0,
+                beats: 0.0,
+                bpm: 120.0,
+                per_bar: 4,
+                wrap: None,
+            },
+            input: Box::new(input),
+            due: Vec::new(),
+            jumped: false,
+            started: false,
+            stopped: false,
+            turn: 0,
+        }
+    }
+
+    fn new(input: impl Fn(u64) -> f32 + 'static) -> Rig {
+        Rig::at_rate(SR, input)
+    }
+
+    fn stopped(input: impl Fn(u64) -> f32 + 'static) -> Rig {
+        let mut rig = Rig::new(input);
+        rig.song.playing = false;
+        rig
+    }
+
+    fn press(&mut self, press: Press, run: u64) {
+        self.press_late(press, run, 0);
+    }
+
+    fn press_late(&mut self, press: Press, run: u64, late: u64) {
+        self.due.push((run + late, TimedPress { press, run }));
+    }
+
+    fn facts(&mut self) -> BlockFacts {
+        let s = self.song;
+        let quarter = self.rate * 60.0 / s.bpm;
+        let mut beats = s.beats;
+        if s.playing {
+            beats += (self.run - s.run) as f64 / quarter;
+        }
+        if let Some(wrap) = s.wrap {
+            let turn = (beats / wrap + 1e-9).floor();
+            self.jumped |= turn as u64 != self.turn;
+            self.turn = turn as u64;
+            beats -= turn * wrap;
+        }
+        let bar = f64::from(s.per_bar);
+        BlockFacts {
+            run: self.run,
+            playing: s.playing,
+            beats,
+            bar_start_beats: (beats / bar + 1e-9).floor() * bar,
+            grid: Grid {
+                bpm: s.bpm,
+                sample_rate: self.rate,
+                quarters_per_beat: 1.0,
+                beats_per_bar: s.per_bar,
+            },
+            jumped: std::mem::take(&mut self.jumped),
+            song_started: std::mem::take(&mut self.started),
+            song_stopped: std::mem::take(&mut self.stopped),
+            shift: self.shift,
+        }
+    }
+
+    /// Runs to run frame `to` and returns what the loops added.
+    fn to(&mut self, to: u64) -> Vec<f32> {
+        let mut wet = Vec::new();
+        while self.run < to {
+            let n = self.block.min((to - self.run) as usize);
+            let end = self.run + n as u64;
+            let engine = &mut self.engine;
+            self.due.retain(|(at, p)| {
+                let now = *at < end;
+                if now {
+                    engine.press(*p);
+                }
+                !now
+            });
+            let facts = self.facts();
+            let dry: Vec<f32> = (self.run..end).map(&self.input).collect();
+            let (mut l, mut r) = (dry.clone(), dry.clone());
+            self.engine.process(&mut l, &mut r, &facts, &mut self.host);
+            assert_eq!(l, r);
+            wet.extend(l.iter().zip(&dry).map(|(o, d)| o - d));
+            self.run = end;
+        }
+        wet
+    }
+
+    /// Runs on for a while, so that finished layers are handed out.
+    fn settle(&mut self) {
+        self.to(self.run + 2 * self.rate as u64);
+    }
+
+    fn song_stop(&mut self) {
+        self.song.beats = self.facts().beats;
+        self.song.playing = false;
+        self.stopped = true;
+    }
+
+    fn song_play(&mut self, beats: f64) {
+        self.locate(beats);
+        self.song.playing = true;
+        self.jumped = false;
+        self.started = true;
+    }
+
+    fn locate(&mut self, beats: f64) {
+        self.song.run = self.run;
+        self.song.beats = beats;
+        self.jumped = true;
+    }
+
+    fn layers(&self) -> Vec<Got> {
+        let mut got = Vec::new();
+        for o in &self.host.out {
+            let Out::LayerDone {
+                layer,
+                id,
+                frames,
+                facts,
+            } = o
+            else {
+                continue;
+            };
+            let (mut left, mut right) = (vec![0.0; *frames as usize], vec![0.0; *frames as usize]);
+            let mut seen = Vec::new();
+            for o in &self.host.out {
+                if let Out::LayerChunk {
+                    layer: of,
+                    index,
+                    chunk,
+                } = o
+                {
+                    if of != layer {
+                        continue;
+                    }
+                    assert!(!seen.contains(index), "chunk {index} sent twice");
+                    seen.push(*index);
+                    let at = *index as usize * CHUNK_FRAMES;
+                    let n = CHUNK_FRAMES.min(left.len().saturating_sub(at));
+                    left[at..at + n].copy_from_slice(&chunk.left[..n]);
+                    right[at..at + n].copy_from_slice(&chunk.right[..n]);
+                }
+            }
+            got.push(Got {
+                id: *id,
+                left,
+                right,
+                facts: *facts,
+            });
+        }
+        got
+    }
+
+    fn state(&self, id: LoopId) -> LoopState {
+        self.engine.view(id).state
+    }
+
+    /// Records loop `id` from `from` for `beats` beats, on the beat.
+    fn record(&mut self, id: LoopId, from: u64, beats: u64) {
+        let beat = (self.rate * 60.0 / self.song.bpm) * beats as f64;
+        self.press(Press::Loop(id), from);
+        self.press(Press::Loop(id), from + beat.round() as u64);
+    }
+}
+
+fn hash(run: u64) -> f32 {
+    let mut x = run.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 32;
+    ((x >> 40) as f64 / 16_777_216.0 - 0.5) as f32
+}
+
+fn on(from: u64, to: u64, f: impl Fn(u64) -> f32 + 'static) -> impl Fn(u64) -> f32 {
+    move |run| {
+        if (from..to).contains(&run) {
+            f(run)
+        } else {
+            0.0
+        }
+    }
+}
+
+#[track_caller]
+fn same(a: &[f32], b: &[f32], within: f32) {
+    assert_eq!(a.len(), b.len());
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        assert!((a - b).abs() <= within, "frame {i}: {a} against {b}");
+    }
+}
+
+fn input(from: u64, n: u64) -> Vec<f32> {
+    (from..from + n).map(hash).collect()
+}
+
+#[test]
+fn a_late_press_trims_and_an_early_one_finishes_the_length() {
+    for off in [2_000i64, -2_000, 0] {
+        let mut rig = Rig::new(on(0, 8 * BEAT, hash));
+        rig.press(Press::Loop(One), BEAT);
+        let end = 7 * BEAT;
+        rig.press(Press::Loop(One), end.checked_add_signed(off).unwrap());
+        rig.to(end - 480);
+        let want = if off < 0 {
+            LoopState::Finishing
+        } else {
+            LoopState::Recording
+        };
+        assert_eq!(rig.state(One), want);
+        rig.to(8 * BEAT);
+        assert_eq!(rig.state(One), LoopState::Playing);
+        let view = rig.engine.view(One);
+        assert_eq!((view.len_beats, view.frames), (Some(6), 6 * BEAT));
+        // It plays on in its place, whenever it was pressed.
+        let wet = rig.to(13 * BEAT);
+        let layers = rig.layers();
+        assert_eq!(layers.len(), 1);
+        let layer = &layers[0];
+        assert_eq!(layer.left.len() as u64, 6 * BEAT);
+        let keep = layer.left.len() - FADE;
+        assert_eq!(layer.left[..keep], input(BEAT, 6 * BEAT)[..keep]);
+        assert_eq!(layer.facts.beats, Some(6));
+        assert!(layer.facts.first);
+        assert_eq!(wet, layer.left[BEAT as usize..], "{off}");
+    }
+}
+
+#[test]
+fn the_start_reaches_back_to_the_beat() {
+    let mut rig = Rig::new(|run| if run % BEAT == 0 { 1.0 } else { 0.0 });
+    rig.press(Press::Loop(One), BEAT + 1_440);
+    rig.press(Press::Loop(One), 3 * BEAT);
+    rig.to(3 * BEAT);
+    rig.settle();
+    let left = &rig.layers()[0].left;
+    let clicks: Vec<_> = (0..left.len()).filter(|&i| left[i] == 1.0).collect();
+    assert_eq!(clicks, [0, BEAT as usize]);
+}
+
+#[test]
+fn an_early_press_waits_for_the_beat() {
+    let mut rig = Rig::new(hash);
+    rig.press(Press::Loop(One), BEAT - 3_000);
+    rig.press(Press::Loop(One), 3 * BEAT);
+    rig.to(BEAT);
+    assert_eq!(rig.state(One), LoopState::Waiting);
+    rig.to(BEAT + 480);
+    assert_eq!(rig.state(One), LoopState::Recording);
+    rig.to(3 * BEAT);
+    rig.settle();
+    assert_eq!(rig.layers()[0].left[..1_000], input(BEAT, 1_000)[..]);
+}
+
+#[test]
+fn a_press_delivered_late_gives_the_same_loop() {
+    for shift in [0, 700] {
+        let made = |late: u64| {
+            let mut rig = Rig::new(hash);
+            rig.shift = shift;
+            // A round of 4 beats from beat 1; the overdub opens in round 2
+            // and closes just inside round 4.
+            let lp = Press::Loop(One);
+            rig.press_late(lp, BEAT + 900, late);
+            rig.press_late(lp, 5 * BEAT + 1_300, late);
+            rig.press_late(lp, 7 * BEAT + 5_000, late);
+            rig.press_late(lp, 13 * BEAT + 1_000, late);
+            // Loop 2 closes just before its round ends.
+            let lp = Press::Loop(Two);
+            rig.press_late(lp, 15 * BEAT - 3_000, late);
+            rig.press_late(lp, 17 * BEAT - 2_500, late);
+            rig.press_late(lp, 18 * BEAT, late);
+            rig.press_late(lp, 21 * BEAT - 2_000, late);
+            rig.to(22 * BEAT);
+            rig.settle();
+            rig.layers()
+        };
+        let want = made(0);
+        let ids: Vec<_> = want.iter().map(|l| l.id).collect();
+        assert_eq!(ids, [One, One, One, One, Two, Two, Two]);
+        for late in [1, 480, 4_096] {
+            let got = made(late);
+            same_layers(&got, &want, &format!("{late} late, shift {shift}"));
+        }
+    }
+}
+
+#[test]
+fn a_stop_delivered_late_drops_the_same_round() {
+    for late in [0, 4_096] {
+        let mut rig = Rig::new(hash);
+        rig.record(One, BEAT, 2);
+        rig.press(Press::Loop(One), 4 * BEAT);
+        // Rounds from beats 3, 5, 7: Stop in the last frames of the second.
+        rig.press_late(Press::Stop, 7 * BEAT - 1_000, late);
+        rig.to(8 * BEAT);
+        rig.settle();
+        assert_eq!(rig.state(One), LoopState::Stopped);
+        assert_eq!(rig.layers().len(), 2, "late by {late}");
+        assert_eq!(rig.engine.view(One).layers, 2);
+    }
+}
+
+#[test]
+fn free_keeps_the_exact_length() {
+    let mut rig = Rig::new(on(0, 90_000, hash));
+    rig.engine.set_length(One, FREE);
+    rig.press(Press::Loop(One), 10_123);
+    rig.press(Press::Loop(One), 10_123 + 65_431);
+    rig.to(90_000);
+    rig.settle();
+    let layers = rig.layers();
+    assert_eq!(layers[0].left.len(), 65_431);
+    assert_eq!(layers[0].left[..65_000], input(10_123, 65_000)[..]);
+    assert_eq!(layers[0].facts.beats, None);
+    let view = rig.engine.view(One);
+    assert_eq!((view.len_beats, view.frames), (None, 65_431));
+}
+
+#[test]
+fn a_set_length_ends_by_itself() {
+    let mut rig = Rig::new(hash);
+    rig.engine.set_length(
+        One,
+        LengthSpec {
+            unit: Unit::Bars,
+            count: 2,
+        },
+    );
+    rig.press(Press::Loop(One), BEAT);
+    // Pressed for that same end: not an overdub.
+    rig.press(Press::Loop(One), 9 * BEAT + 3_000);
+    rig.to(9 * BEAT + 4_800);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.settle();
+    assert_eq!(rig.layers().len(), 1);
+    assert_eq!(rig.layers()[0].left.len() as u64, 8 * BEAT);
+}
+
+#[test]
+fn each_overdub_round_is_a_layer_and_a_silent_one_is_not() {
+    // Rounds of 2 beats from beat 1. Sound in round 1 (the loop), 2 and 4.
+    let loud = |run: u64| matches!(run / BEAT, 1 | 2 | 3 | 7);
+    let mut rig = Rig::new(move |run| if loud(run) { hash(run) } else { 0.0005 });
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 3 * BEAT + 4_800);
+    rig.press(Press::Loop(One), 9 * BEAT - 4_800);
+    rig.to(9 * BEAT);
+    assert_eq!(rig.engine.view(One).layers, 3);
+    rig.settle();
+    let layers = rig.layers();
+    assert_eq!(layers.len(), 3);
+    // Opened 4,800 frames into its round, after a fade before the press.
+    let second = &layers[1].left;
+    assert!(second[..4_800 - FADE].iter().all(|&s| s == 0.0));
+    let from = 3 * BEAT + 4_800;
+    assert_eq!(second[4_800..BEAT as usize], input(from, BEAT - 4_800)[..]);
+    let third = &layers[2].left;
+    assert_eq!(third[..BEAT as usize], input(7 * BEAT, BEAT)[..]);
+    assert!(!layers[1].facts.first && !layers[2].facts.first);
+    // All three sound together.
+    rig.input = Box::new(|_| 0.0);
+    rig.to(21 * BEAT);
+    let wet = rig.to(22 * BEAT);
+    let sum: Vec<f32> = (0..BEAT as usize)
+        .map(|i| layers[0].left[i] + second[i] + third[i])
+        .collect();
+    same(&wet, &sum, 1e-6);
+}
+
+#[test]
+fn undone_layers_are_silent_and_come_back() {
+    let mut rig = Rig::new(on(0, 5 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 3 * BEAT + 4_800);
+    rig.press(Press::Loop(One), 5 * BEAT);
+    rig.to(7 * BEAT);
+    let both = rig.to(9 * BEAT);
+    rig.engine.set(One, false, false, 1.0, 1);
+    rig.to(11 * BEAT);
+    let first = rig.to(13 * BEAT);
+    let layers = rig.layers();
+    same(&first, &layers[0].left, 0.0);
+    rig.engine.set(One, false, false, 1.0, 2);
+    rig.to(15 * BEAT);
+    assert_eq!(rig.to(17 * BEAT), both);
+    // A new overdub drops the undone layer.
+    rig.engine.set(One, false, false, 1.0, 1);
+    rig.input = Box::new(hash);
+    rig.press(Press::Loop(One), 17 * BEAT);
+    rig.press(Press::Loop(One), 19 * BEAT);
+    rig.to(19 * BEAT + 480);
+    assert_eq!(rig.engine.view(One).layers, 2);
+    let retired = |o: &&Out| matches!(o, Out::Retired(_));
+    assert_eq!(rig.host.out.iter().filter(retired).count(), 1);
+}
+
+/// Loop 1 has 4 beats, loop 2 has 6; each has a click on its first frame.
+fn meets(wrap: Option<f64>, bpm: f64) {
+    const RATE: f64 = 8_000.0;
+    let beat = RATE * 60.0 / bpm;
+    let at = move |b: f64| (b * beat).round() as u64;
+    let marks = [at(4.0), at(8.0)];
+    let mut rig = Rig::at_rate(RATE, move |run| {
+        if run == marks[0] {
+            0.25
+        } else if run == marks[1] {
+            0.5
+        } else {
+            0.0
+        }
+    });
+    rig.block = 500;
+    rig.song.bpm = bpm;
+    rig.song.wrap = wrap;
+    rig.press(Press::Loop(One), marks[0]);
+    rig.press(Press::Loop(Two), marks[1]);
+    rig.press(Press::Loop(Two), at(14.0));
+    rig.to(at(14.0));
+    // They start together every 12 beats, first at beat 20.
+    let near = |run: u64, start: f64, len: f64| {
+        let k = ((run as f64 / beat - start) / len).round();
+        (run as f64 - (start + k * len) * beat).abs()
+    };
+    let (mut ones, mut twos, mut both) = (0, 0, 0);
+    let end = at(20.0 + 12.0 * 1_000.0);
+    while rig.run < end {
+        let from = rig.run;
+        for (i, s) in rig.to((from + 50_000).min(end)).into_iter().enumerate() {
+            let run = from + i as u64;
+            // In a round a frame shorter or longer than the layer, its last
+            // 5 ms are read between frames, and a click has ripples.
+            if s.abs() < 0.001 {
+                continue;
+            }
+            let (one, two) = (near(run, 4.0, 4.0) <= 1.0, near(run, 8.0, 6.0) <= 1.0);
+            // Fades scale a click, never move it.
+            assert!(one || two, "{s} at {run}");
+            ones += u32::from(one && s != 0.5);
+            twos += u32::from(two && s >= 0.5);
+            both += u32::from(one && two && s == 0.75);
+        }
+    }
+    assert!(ones >= 2_999 && twos >= 1_999, "{ones} {twos}");
+    if at(1.0) as f64 == beat {
+        assert_eq!(both, 1_000);
+    }
+}
+
+#[test]
+fn four_against_six_meets_every_twelve_beats_for_1000_rounds() {
+    meets(None, 120.0);
+    meets(Some(16.0), 120.0);
+    // A beat of 4,102.56 frames.
+    meets(None, 117.0);
+}
+
+#[test]
+fn a_jump_moves_a_beat_loop_by_less_than_a_beat_and_a_free_loop_not_at_all() {
+    let mut rig = Rig::new(on(0, 6 * BEAT, hash));
+    rig.engine.set_length(Two, FREE);
+    rig.press(Press::Loop(One), BEAT);
+    rig.press(Press::Loop(Two), 3 * BEAT);
+    rig.press(Press::Loop(Two), 5 * BEAT + 777);
+    rig.to(8 * BEAT);
+    let layers = rig.layers();
+    let (one, two) = (&layers[0].left, &layers[1].left);
+    // From beat 8 to 40.25: loop 1 moves on by a quarter of a beat.
+    rig.locate(40.25);
+    let now = rig.run;
+    rig.to(now + 480);
+    let wet = rig.to(now + 4 * BEAT);
+    let want: Vec<f32> = (now + 480..now + 4 * BEAT)
+        .map(|run| {
+            let a = (run + BEAT / 4 - BEAT) as usize % one.len();
+            let b = (run - 3 * BEAT) as usize % two.len();
+            one[a] + two[b]
+        })
+        .collect();
+    same(&wet, &want, 1e-6);
+    // A jump by whole beats moves nothing.
+    rig.locate(7.0 + 40.25);
+    rig.song.beats = 100.0 + (40.25 + 4.0f64).fract();
+    let from = rig.run;
+    let wet = rig.to(from + 1_000);
+    let want: Vec<f32> = (from..from + 1_000)
+        .map(|run| {
+            let a = (run + BEAT / 4 - BEAT) as usize % one.len();
+            let b = (run - 3 * BEAT) as usize % two.len();
+            one[a] + two[b]
+        })
+        .collect();
+    same(&wet, &want, 1e-6);
+}
+
+#[test]
+fn a_small_shift_waits_for_the_rounds_end() {
+    let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.to(6 * BEAT);
+    let layer = rig.layers().remove(0).left;
+    let n = layer.len();
+    rig.locate(6.0 + 24.0 / BEAT as f64);
+    let from = rig.run;
+    let wet = rig.to(9 * BEAT);
+    let place = |run: u64| (run - BEAT) as usize % n;
+    // Round 3 runs from beat 5 to beat 7.
+    for (i, s) in wet.iter().enumerate() {
+        let run = from + i as u64;
+        if run < 7 * BEAT {
+            assert!((s - layer[place(run)]).abs() < 1e-6, "{run}");
+        } else if run > 7 * BEAT + FADE as u64 {
+            assert!((s - layer[place(run + 24)]).abs() < 1e-6, "{run}");
+        }
+    }
+}
+
+#[test]
+fn stop_and_play_keep_the_loops_places() {
+    let mut rig = Rig::new(on(0, 9 * BEAT, hash));
+    // Loop 1 from beat 5, the second beat of bar 2; loop 2 begins 2 later.
+    rig.press(Press::Loop(One), 5 * BEAT);
+    rig.press(Press::Loop(Two), 7 * BEAT);
+    rig.press(Press::Loop(Two), 10 * BEAT);
+    rig.to(12 * BEAT);
+    let layers = rig.layers();
+    let (one, two) = (&layers[0].left, &layers[1].left);
+    assert_eq!((one.len(), two.len()), (48_000, 72_000));
+    assert_eq!(rig.engine.view(One).offset_beats, 1.0);
+    assert_eq!(rig.engine.view(Two).offset_beats, 3.0);
+    rig.song_stop();
+    rig.to(12 * BEAT + FADE as u64);
+    let quiet = rig.to(12 * BEAT + 7_777);
+    assert!(quiet.iter().all(|&s| s == 0.0));
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    assert!(rig.engine.view(One).on);
+    // From another bar line, and from the middle of a bar.
+    for beats in [32.0, 65.5] {
+        rig.song_play(beats);
+        let now = rig.run;
+        let bar = (now as f64 - (beats % 4.0) * BEAT as f64) as i64;
+        rig.to(now + FADE as u64);
+        let wet = rig.to(now + 9 * BEAT);
+        for (i, s) in wet.iter().enumerate() {
+            let t = (now + FADE as u64) as i64 + i as i64 - bar;
+            let a = (t - BEAT as i64).rem_euclid(one.len() as i64) as usize;
+            let b = (t - 3 * BEAT as i64).rem_euclid(two.len() as i64) as usize;
+            assert!((s - one[a] - two[b]).abs() < 1e-6, "{beats}: frame {i}");
+        }
+        rig.song_stop();
+        rig.to(rig.run + 1_234);
+    }
+}
+
+#[test]
+fn a_loop_made_while_stopped_starts_on_the_bar_at_song_play() {
+    let mut rig = Rig::stopped(on(0, 6 * BEAT, hash));
+    // It starts at its press, and sets the clock: loop 2 follows it.
+    rig.press(Press::Loop(One), 10_001);
+    rig.press(Press::Loop(One), 10_001 + 2 * BEAT + 500);
+    rig.press(Press::Loop(Two), 10_001 + 3 * BEAT + 900);
+    rig.press(Press::Loop(Two), 10_001 + 4 * BEAT - 900);
+    rig.to(6 * BEAT);
+    let layers = rig.layers();
+    assert_eq!(layers[0].left[..1_000], input(10_001, 1_000)[..]);
+    let from = 10_001 + 3 * BEAT;
+    assert_eq!(layers[1].left[..1_000], input(from, 1_000)[..]);
+    assert_eq!(rig.engine.view(One).offset_beats, 0.0);
+    assert_eq!(rig.engine.view(Two).offset_beats, 3.0);
+    rig.engine.set(Two, false, false, 0.0, 1);
+    rig.to(6 * BEAT + 4_321);
+    rig.song_play(9.0);
+    let now = rig.run;
+    rig.to(now + 480);
+    let wet = rig.to(now + BEAT);
+    // Beat 9 is one beat into its bar.
+    let at = BEAT as usize;
+    same(&wet, &layers[0].left[at + 480..2 * at], 1e-6);
+}
+
+/// A sine with whole cycles in a beat of `beat` frames.
+fn sine(beat: f64, cycles: f64) -> impl Fn(u64) -> f32 {
+    move |run| {
+        let turns = run as f64 * cycles / beat;
+        (0.25 * (std::f64::consts::TAU * turns.fract()).sin()) as f32
+    }
+}
+
+#[test]
+fn half_plays_an_octave_down_at_twice_the_length() {
+    let mut rig = Rig::new(sine(BEAT as f64, 50.0));
+    rig.record(One, BEAT, 2);
+    rig.to(3 * BEAT);
+    rig.engine.set(One, false, true, 1.0, u16::MAX);
+    let wet = rig.to(7 * BEAT);
+    let view = rig.engine.view(One);
+    assert_eq!((view.len_beats, view.frames), (Some(4), 4 * BEAT));
+    // From the top: the first half beat of the recording takes one beat.
+    for (i, got) in wet.iter().enumerate().take(BEAT as usize).skip(FADE) {
+        let want = 0.25 * (std::f64::consts::TAU * i as f64 / 960.0).sin();
+        assert!((f64::from(*got) - want).abs() < 1e-4, "frame {i}");
+    }
+    let again = rig.to(11 * BEAT);
+    same(&again[FADE..], &wet[FADE..], 1e-6);
+}
+
+#[test]
+fn reverse_is_the_mirror() {
+    let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.to(5 * BEAT);
+    let layer = rig.layers().remove(0).left;
+    // Mid-round: the round keeps its start.
+    rig.to(6 * BEAT);
+    rig.engine.set(One, true, false, 1.0, 1);
+    rig.to(6 * BEAT + 480);
+    let wet = rig.to(9 * BEAT);
+    let mirror: Vec<f32> = layer.iter().rev().copied().collect();
+    let at = BEAT as usize + 480;
+    let want: Vec<f32> = [&mirror[at..], &mirror[..]].concat();
+    assert_eq!(wet, want);
+    rig.engine.set(One, false, false, 1.0, 1);
+    rig.to(11 * BEAT);
+    assert_eq!(rig.to(13 * BEAT), layer);
+}
+
+#[test]
+fn an_overdub_while_reversed_or_halved_sounds_as_played() {
+    for (reverse, half) in [(true, false), (false, true), (true, true)] {
+        // A silent first layer; the overdub is heard alone.
+        let mut rig = Rig::new(on(4 * BEAT, 20 * BEAT, hash));
+        rig.record(One, BEAT, 2);
+        rig.to(3 * BEAT);
+        rig.engine.set(One, reverse, half, 1.0, u16::MAX);
+        let len = if half { 4 * BEAT } else { 2 * BEAT };
+        let from = 3 * BEAT + len;
+        rig.press(Press::Loop(One), from);
+        rig.press(Press::Loop(One), from + len);
+        rig.to(from + len + 480);
+        rig.input = Box::new(|_| 0.0);
+        let wet = rig.to(from + 2 * len);
+        let keep = len as usize - 480 - FADE;
+        same(&wet[..keep], &input(from + 480, len - 480)[..keep], 1e-6);
+        let layer = rig.layers().pop().unwrap();
+        assert_eq!(layer.facts.reversed, reverse);
+        assert_eq!(layer.facts.speed, if half { 2.0 } else { 1.0 });
+        // Both off: it turns with the loop, and doubles in speed.
+        rig.engine.set(One, false, false, 1.0, u16::MAX);
+        rig.to(from + 2 * len + 2 * BEAT);
+        let wet = rig.to(from + 2 * len + 4 * BEAT);
+        let n = layer.left.len();
+        let step = if half { 2 } else { 1 };
+        for i in (0..wet.len()).step_by(7) {
+            let k = i * step;
+            let k = if reverse { n - 1 - k } else { k };
+            assert!((wet[i] - layer.left[k]).abs() < 1e-6, "{i}");
+        }
+    }
+}
+
+#[test]
+fn a_layer_made_at_half_sounds_as_played_at_half() {
+    // Half is on before the loop is made.
+    let mut rig = Rig::new(on(0, 5 * BEAT, hash));
+    rig.engine.set(One, false, true, 1.0, 0);
+    rig.record(One, BEAT, 4);
+    rig.to(9 * BEAT);
+    let wet = rig.to(13 * BEAT);
+    let layer = rig.layers().remove(0);
+    assert_eq!(layer.left.len() as u64, 4 * BEAT);
+    assert_eq!((layer.facts.speed, layer.facts.beats), (2.0, Some(2)));
+    assert_eq!(wet, layer.left);
+    assert_eq!(rig.engine.view(One).len_beats, Some(4));
+    rig.engine.set(One, false, false, 1.0, 1);
+    rig.to(15 * BEAT);
+    let wet = rig.to(17 * BEAT);
+    assert_eq!(rig.engine.view(One).len_beats, Some(2));
+    let fast: Vec<f32> = layer.left.iter().step_by(2).copied().collect();
+    same(&wet, &fast, 1e-6);
+}
+
+#[test]
+fn turning_a_switch_mid_overdub_keeps_all_that_was_played() {
+    let mut rig = Rig::new(on(3 * BEAT, 7 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 5 * BEAT);
+    rig.to(6 * BEAT);
+    rig.engine.set(One, true, false, 1.0, u16::MAX);
+    rig.press(Press::Loop(One), 7 * BEAT);
+    rig.to(7 * BEAT);
+    rig.settle();
+    let layers = rig.layers();
+    assert_eq!(layers.len(), 3);
+    let at = BEAT as usize;
+    assert!(!layers[1].facts.reversed && layers[2].facts.reversed);
+    assert_eq!(layers[1].left[..at], input(5 * BEAT, BEAT)[..]);
+    let end = 2 * at - FADE;
+    assert_eq!(layers[2].left[at..end], input(6 * BEAT, BEAT)[..at - FADE]);
+}
+
+#[test]
+fn another_tempo_keeps_the_recorded_speed() {
+    let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.to(5 * BEAT);
+    rig.song.beats = 5.0;
+    rig.song.run = rig.run;
+    rig.song.bpm = 97.0;
+    let wet = rig.to(9 * BEAT);
+    let layer = &rig.layers()[0].left;
+    assert_eq!(wet, [&layer[..], &layer[..]].concat());
+    assert_eq!(rig.engine.view(One).bpm, 120.0);
+    // A jump does not move it either: it is not in step.
+    rig.locate(20.3);
+    assert_eq!(rig.to(11 * BEAT), *layer);
+}
+
+#[test]
+fn no_step_at_any_join() {
+    // The second tempo gives a beat of 23,166.02 frames, so rounds differ
+    // in length by a frame.
+    for (bpm, cycles) in [(120.0, 50.0), (124.32, 48.0)] {
+        let beat = SR * 60.0 / bpm;
+        let most = 1.5 * 0.25 * std::f64::consts::TAU * cycles / beat;
+        for (what, shift) in [("dry", 0), ("late", 700)] {
+            let mut rig = Rig::new(sine(beat, cycles));
+            rig.song.bpm = bpm;
+            rig.shift = shift;
+            let at = |b: f64| (b * beat) as u64;
+            let lp = Press::Loop(One);
+            let mut wet = Vec::new();
+            // Trimmed, then a long run of rounds.
+            rig.press(lp, at(1.0) + 900);
+            rig.press(lp, at(4.0) + 1_111);
+            wet.extend(rig.to(at(20.3)));
+            for (reverse, half) in [(true, false), (true, true), (false, true), (false, false)] {
+                rig.engine.set(One, reverse, half, 1.0, u16::MAX);
+                wet.extend(rig.to(rig.run + 29_333));
+                // Twice within one fade.
+                rig.engine.set(One, !reverse, half, 1.0, u16::MAX);
+                wet.extend(rig.to(rig.run + 100));
+                rig.engine.set(One, reverse, half, 0.7, u16::MAX);
+                wet.extend(rig.to(rig.run + 9_333));
+                rig.engine.set(One, reverse, half, 1.0, u16::MAX);
+            }
+            for stop_at in [StopAt::Now, StopAt::LoopEnd, StopAt::Fade] {
+                rig.engine.set_options(Options {
+                    stop_at,
+                    ..options()
+                });
+                rig.press(Press::Stop, rig.run + 13_579);
+                wet.extend(rig.to(rig.run + 5 * BEAT));
+                assert_eq!(rig.state(One), LoopState::Stopped);
+                rig.press(lp, rig.run + 1_357);
+                wet.extend(rig.to(rig.run + 3 * BEAT));
+                // Taken back in mid-ending.
+                rig.press(Press::Stop, rig.run + 400);
+                rig.press(lp, rig.run + 3_000);
+                wet.extend(rig.to(rig.run + 3 * BEAT));
+                assert_eq!(rig.state(One), LoopState::Playing);
+            }
+            // An overdub, undone and brought back, while it wraps.
+            rig.press(lp, rig.run + 10_000);
+            rig.press(lp, rig.run + 100_000);
+            wet.extend(rig.to(rig.run + 200_000));
+            let shown = rig.engine.view(One).shown;
+            assert!(shown >= 2);
+            rig.engine.set(One, false, false, 1.0, 1);
+            wet.extend(rig.to(rig.run + 5_000));
+            let undone = wet.len();
+            rig.locate(50.3);
+            wet.extend(rig.to(rig.run + 5_000));
+            rig.song_stop();
+            wet.extend(rig.to(rig.run + 5_000));
+            rig.song_play(11.7);
+            wet.extend(rig.to(rig.run + 90_000));
+            rig.press(Press::Clear(One), rig.run + 300);
+            wet.extend(rig.to(rig.run + 5_000));
+            assert_eq!(wet.last(), Some(&0.0));
+            assert!(undone > 0);
+            for (i, w) in wet.windows(2).enumerate() {
+                let step = f64::from((w[1] - w[0]).abs());
+                // Layers of the same sine add up.
+                let most = if i < undone && i + 5_300 > undone - 200_000 {
+                    f64::from(shown) * most
+                } else {
+                    most
+                };
+                assert!(step <= most, "{bpm} {what}: {step} > {most} at {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_dry_sound_is_untouched() {
+    let mut engine = LoopEngine::new(SR, 512);
+    let mut host = Rig::new(|_| 0.0).host;
+    let mut rig = Rig::new(|_| 0.0);
+    let mut dry = noise(5, 512);
+    dry[7] = -0.0;
+    dry[8] = f32::MIN_POSITIVE / 4.0;
+    let (mut l, mut r) = (dry.clone(), dry.clone());
+    engine.process(&mut l, &mut r, &rig.facts(), &mut host);
+    let bits = |v: &[f32]| v.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&l), bits(&dry));
+    assert_eq!(bits(&r), bits(&dry));
+    assert!(host.out.is_empty() && host.taken == 0);
+}
+
+#[test]
+fn out_of_chunks_ends_the_recording_and_says_full() {
+    let full = |rig: &Rig| {
+        let full = |o: &&Out| matches!(o, Out::Full(One));
+        rig.host.out.iter().filter(full).count()
+    };
+    // One chunk is kept back for the end. 9 chunks hold 6.1 beats.
+    let mut rig = Rig::new(hash);
+    rig.host.chunks = 10;
+    rig.press(Press::Loop(One), BEAT);
+    rig.to(9 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(full(&rig), 1);
+    let layer = &rig.layers()[0].left;
+    assert_eq!(layer.len() as u64, 6 * BEAT);
+    let keep = layer.len() - FADE;
+    assert_eq!(layer[..keep], input(BEAT, 6 * BEAT)[..keep]);
+
+    // Not one bar fits: a bar with silence after what was played.
+    let mut rig = Rig::new(hash);
+    rig.engine.set_length(
+        One,
+        LengthSpec {
+            unit: Unit::Bars,
+            count: 0,
+        },
+    );
+    rig.host.chunks = 3;
+    rig.press(Press::Loop(One), 4 * BEAT);
+    rig.to(8 * BEAT);
+    rig.settle();
+    let layer = &rig.layers()[0].left;
+    assert_eq!(layer.len() as u64, 4 * BEAT);
+    let end = 2 * CHUNK_FRAMES;
+    assert_eq!(
+        layer[..end - FADE],
+        input(4 * BEAT, 2 * 16_384)[..end - FADE]
+    );
+    assert!(layer[end - 1].abs() < 0.01);
+    assert!(layer[end..layer.len() - FADE].iter().all(|&s| s == 0.0));
+
+    // An overdub is kept as far as it went.
+    let mut rig = Rig::new(hash);
+    rig.host.chunks = 3 + 2;
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 5 * BEAT);
+    rig.to(8 * BEAT);
+    rig.settle();
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(full(&rig), 1);
+    let layers = rig.layers();
+    assert_eq!(layers.len(), 2);
+    let keep = CHUNK_FRAMES - FADE;
+    assert_eq!(layers[1].left[..keep], input(5 * BEAT, 16_384)[..keep]);
+
+    // Nothing at all to give.
+    let mut rig = Rig::new(hash);
+    rig.host.chunks = 0;
+    rig.press(Press::Loop(One), BEAT);
+    rig.to(2 * BEAT);
+    assert_eq!((rig.state(One), full(&rig)), (LoopState::Empty, 1));
+}
+
+#[test]
+fn the_same_presses_give_the_same_samples_at_every_block_size() {
+    for (shift, bpm) in [(0, 120.0), (700, 124.32)] {
+        let made = |block: usize| {
+            let mut rig = Rig::new(hash);
+            rig.block = block;
+            rig.shift = shift;
+            rig.song.bpm = bpm;
+            let (one, two) = (Press::Loop(One), Press::Loop(Two));
+            rig.engine.set_options(Options {
+                stop_at: StopAt::LoopEnd,
+                ..options()
+            });
+            let mut at = 0;
+            for (gap, press) in [
+                (23_111, one),
+                (70_003, one),
+                (30_011, one),
+                (60_013, two),
+                (50_021, two),
+                (3_001, two),
+                (40_039, one),
+                (60_101, Press::Stop),
+                (3_333, one),
+                (90_007, two),
+                (20_011, Press::Clear(One)),
+                (100, one),
+                (60_000, Press::Stop),
+            ] {
+                at += gap;
+                rig.press(press, at);
+            }
+            let wet = rig.to(4_096 * 170);
+            (wet, rig.layers())
+        };
+        let (wet, layers) = made(480);
+        assert!(layers.len() >= 6, "{}", layers.len());
+        for block in [1, 17, 64, 4_096] {
+            let (w, l) = made(block);
+            let first = w.iter().zip(&wet).position(|(a, b)| a != b);
+            assert_eq!(first, None, "block {block}, shift {shift}");
+            assert!(l == layers, "layers at block {block}, shift {shift}");
+        }
+    }
+}
+
+#[test]
+fn a_skipped_block_is_a_gap_not_a_drift() {
+    let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.to(5 * BEAT);
+    let layer = rig.layers().remove(0).left;
+    let from = rig.run;
+    rig.to(from + 4_800);
+    rig.run += 512;
+    let wet = rig.to(7 * BEAT);
+    assert_eq!(wet[..], layer[4_800 + 512..]);
+
+    // While recording, the gap is silence and the rest is in its place.
+    let mut rig = Rig::new(hash);
+    rig.record(One, BEAT, 2);
+    rig.to(2 * BEAT);
+    rig.run += 512;
+    rig.to(3 * BEAT);
+    rig.settle();
+    let left = &rig.layers()[0].left;
+    let at = BEAT as usize;
+    assert_eq!(left[..at], input(BEAT, BEAT)[..]);
+    assert!(left[at..at + 512].iter().all(|&s| s == 0.0));
+    assert_eq!(
+        left[at + 512..2 * at - FADE],
+        input(2 * BEAT + 512, BEAT)[..at - 512 - FADE]
+    );
+}
+
+#[test]
+fn a_long_gap_ends_the_recording_and_keeps_it() {
+    let mut rig = Rig::new(hash);
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 4 * BEAT);
+    rig.to(4 * BEAT + 9_600);
+    rig.run += 1 << 40;
+    rig.to(rig.run + 480);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.settle();
+    let layers = rig.layers();
+    assert_eq!(layers.len(), 2);
+    let at = BEAT as usize;
+    assert_eq!(layers[1].left[at..at + 9_600], input(4 * BEAT, 9_600)[..]);
+
+    let mut rig = Rig::new(hash);
+    rig.press(Press::Loop(One), BEAT);
+    rig.to(3 * BEAT + 960);
+    // The device's count starts again from 0.
+    rig.run = 0;
+    rig.to(BEAT);
+    assert_eq!(rig.state(One), LoopState::Recording);
+    rig.run += 1 << 40;
+    rig.settle();
+    assert_eq!(rig.state(One), LoopState::Playing);
+    let left = &rig.layers()[0].left;
+    assert_eq!(left.len() as u64, 3 * BEAT);
+    assert_eq!(left[..2 * at], input(BEAT, 2 * BEAT)[..]);
+}
+
+#[test]
+fn late_input_lands_on_the_beat() {
+    let made = |shift: u64| {
+        let mut rig = Rig::new(move |run| hash(run.wrapping_sub(shift)));
+        rig.shift = shift as i64;
+        rig.press(Press::Loop(One), BEAT);
+        rig.press(Press::Loop(One), 3 * BEAT);
+        rig.press(Press::Loop(One), 4 * BEAT);
+        rig.press(Press::Loop(One), 6 * BEAT);
+        rig.to(3 * BEAT);
+        let wet = rig.to(6 * BEAT);
+        rig.settle();
+        (rig.layers(), wet)
+    };
+    let (want, _) = made(0);
+    assert_eq!(want.len(), 3);
+    let (got, wet) = made(700);
+    same_layers(&got, &want, "shifted");
+    // It sounds from the wrap on, though its end was not yet in.
+    let first = &got[0].left;
+    same(&wet[FADE..2 * BEAT as usize], &first[FADE..], 1e-6);
+}
+
+#[test]
+fn an_overdub_late_in_a_long_loop_takes_few_chunks() {
+    let mut rig = Rig::new(hash);
+    // 40 beats are 58.6 chunks.
+    rig.record(One, 0, 40);
+    rig.to(41 * BEAT);
+    let before = rig.host.taken;
+    rig.press(Press::Loop(One), 79 * BEAT);
+    rig.press(Press::Loop(One), 79 * BEAT + 12_000);
+    rig.to(80 * BEAT);
+    rig.settle();
+    assert!(rig.host.taken - before <= 3, "{}", rig.host.taken - before);
+    let layer = &rig.layers()[1].left;
+    let at = 39 * BEAT as usize;
+    assert!(layer[..at - FADE].iter().all(|&s| s == 0.0));
+    assert_eq!(layer[at..at + 12_000], input(79 * BEAT, 12_000)[..]);
+}
+
+fn loaded(samples: &[f32], beats: u32) -> LoadedLoop {
+    let mut layers: Box<[Option<LoadedLayer>]> = (0..MAX_LAYERS).map(|_| None).collect();
+    layers[0] = Some(LoadedLayer {
+        audio: LayerAudio::from_samples(samples, samples),
+        speed: 1.0,
+        reversed: false,
+    });
+    LoadedLoop {
+        layers,
+        len_beats: Some(beats),
+        frames_exact: samples.len() as f64,
+        bpm: 120.0,
+        offset_beats: 1.0,
+        on: true,
+    }
+}
+
+#[test]
+fn loading_keeps_the_place_and_gives_back_the_old() {
+    let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+    rig.record(One, BEAT, 2);
+    rig.to(6 * BEAT);
+    let old = rig.layers().remove(0).left;
+    let new = noise(9, 2 * BEAT as usize);
+    let back = rig.engine.load(One, loaded(&new, 2)).expect("the old one");
+    assert_eq!(back.len_beats, Some(2));
+    let layer = back.layers[0].as_ref().expect("its layer");
+    assert_eq!(layer.audio.read(1_000), (old[1_000], old[1_000]));
+    rig.to(6 * BEAT + 480);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(rig.to(7 * BEAT), new[BEAT as usize + 480..]);
+
+    // Into an empty loop: stopped, and Song Play starts it in its place.
+    assert!(rig.engine.load(Two, loaded(&new, 2)).is_some());
+    assert_eq!(rig.state(Two), LoopState::Stopped);
+    rig.press(Press::Clear(One), rig.run);
+    rig.to(8 * BEAT);
+    rig.song_play(1.0);
+    rig.to(8 * BEAT + 480);
+    assert_eq!(rig.to(10 * BEAT), new[480..]);
+
+    // A load in the middle of a take drops the take.
+    rig.press(Press::Loop(One), 11 * BEAT);
+    rig.to(12 * BEAT);
+    assert!(rig.engine.load(One, loaded(&new, 2)).is_some());
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    rig.settle();
+    assert_eq!(rig.layers().len(), 1);
+
+    // What cannot be played comes straight back.
+    let mut bad = loaded(&new, 2);
+    bad.frames_exact = f64::NAN;
+    let back = rig.engine.load(One, bad).expect("refused");
+    assert!(back.frames_exact.is_nan());
+}
+
+#[test]
+fn a_loop_cleared_or_replaced_at_once_is_still_handed_out() {
+    for clear in [true, false] {
+        let mut rig = Rig::new(hash);
+        rig.record(One, BEAT, 2);
+        // Too soon for the layer to have been sent.
+        rig.to(3 * BEAT + 960);
+        assert!(rig.layers().is_empty());
+        rig.host.refuse = true;
+        let had = rig.host.out.len();
+        if clear {
+            rig.press(Press::Clear(One), rig.run);
+        } else {
+            let new = noise(9, 2 * BEAT as usize);
+            assert!(rig.engine.load(One, loaded(&new, 2)).is_some());
+        }
+        rig.to(4 * BEAT);
+        assert_eq!(rig.host.out.len(), had);
+        rig.host.refuse = false;
+        rig.to(4 * BEAT + 480);
+        let left = &rig.layers()[0].left;
+        assert_eq!(left[..BEAT as usize], input(BEAT, BEAT)[..]);
+        assert!(rig.host.out.iter().any(|o| matches!(o, Out::Retired(_))));
+    }
+}
+
+#[test]
+fn both_loops_full_of_layers() {
+    let mut rig = Rig::at_rate(8_000.0, hash);
+    rig.engine.set_length(One, FREE);
+    rig.engine.set_length(Two, FREE);
+    for (id, from) in [(One, 1_000), (Two, 3_000)] {
+        rig.press(Press::Loop(id), from);
+        rig.press(Press::Loop(id), from + 500);
+        rig.press(Press::Loop(id), from + 1_000);
+    }
+    rig.to(150 * 500);
+    for id in [One, Two] {
+        assert_eq!(rig.state(id), LoopState::Playing);
+        assert_eq!(usize::from(rig.engine.view(id).layers), MAX_LAYERS);
+    }
+    let full = |o: &&Out| matches!(o, Out::Full(_));
+    assert_eq!(rig.host.out.iter().filter(full).count(), 2);
+    rig.press(Press::ClearAll, rig.run);
+    rig.settle();
+    assert_eq!(rig.layers().len(), 2 * MAX_LAYERS);
+    let retired = |o: &&Out| matches!(o, Out::Retired(_));
+    assert_eq!(rig.host.out.iter().filter(retired).count(), 2 * MAX_LAYERS);
+}
+
+#[test]
+fn hostile_facts_give_finite_output() {
+    let odd = [f64::NAN, 0.0, -1.0, f64::INFINITY, 1e300, 1e-300];
+    let mut host = Rig::new(|_| 0.0).host;
+    for rate in [48_000.0, f64::NAN, 0.0, -5.0, 1.0] {
+        let mut engine = LoopEngine::new(rate, 0);
+        let mut run = 0u64;
+        for i in 0..600usize {
+            let v = |k: usize| odd[(i / 7 * (k + 3) + k) % odd.len()];
+            let id = if i % 3 == 0 { One } else { Two };
+            engine.set_length(
+                id,
+                LengthSpec {
+                    unit: [Unit::Bars, Unit::Beats, Unit::Free][i % 3],
+                    count: [0, 1, u16::MAX][i / 5 % 3],
+                },
+            );
+            let press = [
+                Press::Loop(One),
+                Press::Loop(Two),
+                Press::Stop,
+                Press::Loop(One),
+                Press::SongPlay,
+                Press::Loop(Two),
+                Press::ClearAll,
+            ][i / 11 % 7];
+            let at = [run, 0, u64::MAX, run.wrapping_add(100)][i % 4];
+            engine.press(TimedPress { press, run: at });
+            let level = [1.0, f32::NAN, f32::MAX, -1.0][i % 4];
+            engine.set(id, i % 5 == 0, i % 7 == 0, level, i as u16);
+            let mut l = vec![[0.5, f32::NAN, f32::MAX, f32::INFINITY][i % 4]; 300];
+            let mut r = vec![-0.25; 299];
+            let facts = BlockFacts {
+                run,
+                playing: i % 9 < 5,
+                beats: v(0),
+                bar_start_beats: v(1),
+                grid: Grid {
+                    bpm: if i % 2 == 0 { 120.0 } else { v(2) },
+                    sample_rate: if i % 3 == 0 { v(3) } else { 48_000.0 },
+                    quarters_per_beat: if i % 5 == 0 { v(4) } else { 1.0 },
+                    beats_per_bar: (i % 5) as u16,
+                },
+                jumped: i % 4 == 0,
+                song_started: i % 13 == 0,
+                song_stopped: i % 17 == 0,
+                shift: [0, i64::MAX, i64::MIN, 700][i / 3 % 4],
+            };
+            engine.process(&mut l, &mut r, &facts, &mut host);
+            assert!(l.iter().take(299).chain(&r).all(|s| s.is_finite()), "{i}");
+            for id in [One, Two] {
+                let view = engine.view(id);
+                assert!((0.0..=1.0).contains(&view.position), "{view:?}");
+                assert!(view.offset_beats.is_finite() && view.bpm.is_finite());
+            }
+            run = match i % 50 {
+                48 => u64::MAX - 5,
+                49 => 3,
+                _ => run.wrapping_add(300),
+            };
+        }
+        host.out.clear();
+    }
+}
+
+/// Says where two sets of layers differ.
+#[track_caller]
+fn same_layers(got: &[Got], want: &[Got], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: layers");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert_eq!((g.id, g.facts), (w.id, w.facts), "{what}: layer {i}");
+        assert_eq!(g.left.len(), w.left.len(), "{what}: layer {i}");
+        for (side, g, w) in [("left", &g.left, &w.left), ("right", &g.right, &w.right)] {
+            let first = g.iter().zip(w).position(|(a, b)| a != b);
+            assert_eq!(first, None, "{what}: layer {i}, {side}");
+        }
+    }
+}
+
+/// Numbers in no order, the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        (hash(self.0.wrapping_mul(0x1_0001)).to_bits() as u64 >> 2) % n
+    }
+}
+
+/// Everything at once, at places nobody would choose: presses, late ones
+/// too if `late`, switches, layers undone, jumps, Song Stop and Play, gaps.
+/// Returns what the loops added, and the most layers that sounded.
+fn any_playing(
+    seed: u64,
+    block: usize,
+    late: bool,
+    sound: Box<dyn Fn(u64) -> f32>,
+) -> (Vec<f32>, usize, Rig) {
+    const STEP: u64 = 4_096;
+    let mut dice = Dice(seed << 20);
+    let mut rig = Rig::new(sound);
+    rig.block = block;
+    rig.shift = [0, 0, 700, 9_000][dice.below(4) as usize];
+    rig.song.bpm = [120.0, 124.32, 171.3][dice.below(3) as usize];
+    let units = [Unit::Beats, Unit::Beats, Unit::Bars, Unit::Free];
+    for id in [One, Two] {
+        let unit = units[dice.below(4) as usize];
+        let count = dice.below(3) as u16;
+        rig.engine.set_length(id, LengthSpec { unit, count });
+    }
+    let (mut wet, mut most) = (Vec::new(), 0);
+    for step in 0..220 {
+        let from = step * STEP;
+        let id = if dice.below(2) == 0 { One } else { Two };
+        if dice.below(100) < 35 {
+            let press = match dice.below(20) {
+                0..=14 => Press::Loop(id),
+                15..=17 => Press::Stop,
+                18 => Press::Clear(id),
+                _ => Press::ClearAll,
+            };
+            let by = if late { dice.below(6_000) } else { 0 };
+            let at = from + dice.below(STEP);
+            rig.press_late(press, at, by);
+        }
+        let shown = rig.engine.view(id).shown;
+        match dice.below(60) {
+            0 | 1 => rig.engine.set(id, true, false, 1.0, shown),
+            2 => rig.engine.set(id, false, true, 1.0, shown),
+            3 => rig.engine.set(id, true, true, 0.5, shown),
+            4 | 5 => rig.engine.set(id, false, false, 1.0, shown),
+            6 => rig.engine.set(id, false, false, 1.0, 1),
+            7 => rig.engine.set(id, false, false, 1.0, u16::MAX),
+            8 => rig.locate(dice.below(1_000) as f64 / 7.0),
+            9 if rig.song.playing => rig.song_stop(),
+            10 if !rig.song.playing => rig.song_play(dice.below(200) as f64 / 3.0),
+            11 | 12 => rig.engine.set_options(Options {
+                take_turns: dice.below(2) == 0,
+                stop_at: [StopAt::Now, StopAt::LoopEnd, StopAt::Fade][dice.below(3) as usize],
+                with_song: dice.below(4) > 0,
+            }),
+            _ => {}
+        }
+        wet.extend(rig.to(from + STEP));
+        let shown = |id| usize::from(rig.engine.view(id).shown) + 1;
+        most = most.max(shown(One) + shown(Two));
+    }
+    (wet, most, rig)
+}
+
+#[test]
+fn any_playing_is_the_same_at_every_block_size() {
+    for seed in 0..60 {
+        // Clear hands out all that is finished, and drops the rest.
+        let clear = |rig: &mut Rig| {
+            rig.press(Press::ClearAll, rig.run + 2_000);
+            rig.settle();
+        };
+        let (want, _, mut rig) = any_playing(seed, 4_096, false, Box::new(hash));
+        clear(&mut rig);
+        for block in [512, 77] {
+            let (got, _, mut other) = any_playing(seed, block, false, Box::new(hash));
+            clear(&mut other);
+            // The two loops' layers may be sent in another order.
+            let of_each = |rig: &Rig| {
+                let mut layers = rig.layers();
+                layers.sort_by_key(|l| l.id == Two);
+                layers
+            };
+            let first = got.iter().zip(&want).position(|(a, b)| a != b);
+            assert_eq!(first, None, "seed {seed}, block {block}");
+            same_layers(&of_each(&other), &of_each(&rig), &format!("seed {seed}"));
+        }
+    }
+}
+
+#[test]
+fn any_playing_has_no_step_and_loses_no_memory() {
+    for seed in 0..150 {
+        let late = seed % 2 == 0;
+        let (wet, most, mut rig) = any_playing(seed, 512, late, Box::new(sine(BEAT as f64, 50.0)));
+        // A layer made with Half on moves twice as fast with Half off.
+        let step = 2.0 * 1.5 * 0.25 * std::f64::consts::TAU / 480.0 * most as f64;
+        for (i, w) in wet.windows(2).enumerate() {
+            let got = f64::from((w[1] - w[0]).abs());
+            assert!(got <= step, "seed {seed}: {got} > {step} at {i}");
+        }
+        // Every layer the host gave comes back, and at most once.
+        rig.settle();
+        rig.press(Press::ClearAll, rig.run + 2_000);
+        rig.settle();
+        let retired = |o: &&Out| matches!(o, Out::Retired(_));
+        let retired = rig.host.out.iter().filter(retired).count();
+        assert_eq!(retired, rig.host.given, "seed {seed}");
+    }
+}
+
+#[test]
+fn presses_that_come_late_give_the_same_layers() {
+    for seed in 0..60 {
+        let made = |late: u64| {
+            let mut dice = Dice(seed << 20);
+            let mut rig = Rig::new(hash);
+            rig.shift = [0, 700][dice.below(2) as usize];
+            rig.song.bpm = [120.0, 124.32][dice.below(2) as usize];
+            let units = [Unit::Beats, Unit::Beats, Unit::Free];
+            for id in [One, Two] {
+                let unit = units[dice.below(3) as usize];
+                let count = 2 * dice.below(2) as u16;
+                rig.engine.set_length(id, LengthSpec { unit, count });
+            }
+            let mut at = 0;
+            for _ in 0..25 {
+                at += 9_000 + dice.below(60_000);
+                let id = if dice.below(4) == 0 { Two } else { One };
+                let press = match dice.below(12) {
+                    0 => Press::Stop,
+                    // One more on time: a late Clear may find a round whole
+                    // that it would have cut short.
+                    1 => {
+                        rig.press(Press::Clear(id), at + 8_000);
+                        continue;
+                    }
+                    _ => Press::Loop(id),
+                };
+                rig.press_late(press, at, late);
+            }
+            rig.to(at + 4_096);
+            rig.press(Press::Stop, at + 30_000);
+            rig.settle();
+            rig.settle();
+            let mut layers = rig.layers();
+            layers.sort_by_key(|l| l.id == Two);
+            // By the time a late press comes the other loop may have ended;
+            // the distance is then counted from another bar line.
+            for layer in &mut layers {
+                layer.facts.offset_beats = 0.0;
+            }
+            layers
+        };
+        let want = made(0);
+        for late in [1, 480, 4_096] {
+            same_layers(&made(late), &want, &format!("seed {seed}, {late} late"));
+        }
+    }
+}
+
+#[test]
+fn a_late_press_on_a_finishing_loop_is_ignored_when_it_has_ended() {
+    let mut rig = Rig::new(hash);
+    // Stop at 1.6 beats: it records on to the second beat, then is silent.
+    rig.press(Press::Loop(One), BEAT);
+    rig.press(Press::Stop, BEAT * 26 / 10);
+    // Pressed before that end, heard after it.
+    rig.press_late(Press::Loop(One), 3 * BEAT - 1_000, 4_096);
+    rig.to(4 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    assert_eq!(rig.engine.view(One).frames, 2 * BEAT);
+}
+
+#[test]
+fn a_loop_cleared_with_layers_undone_hands_them_out_in_order() {
+    let mut rig = Rig::new(hash);
+    rig.record(One, BEAT, 1);
+    rig.to(2 * BEAT + 100);
+    rig.press(Press::Loop(One), 2 * BEAT + 2_100);
+    rig.press(Press::Loop(One), 3 * BEAT - 1_000);
+    rig.to(3 * BEAT + 100);
+    assert_eq!(rig.engine.view(One).layers, 2);
+    // Within one block: the overdub is undone and replaced, then all goes.
+    rig.engine.set(One, false, false, 1.0, 1);
+    rig.press(Press::Loop(One), 3 * BEAT + 2_100);
+    rig.press(Press::Loop(One), 3 * BEAT + 4_200);
+    rig.press(Press::Clear(One), 4 * BEAT + 1_000);
+    rig.block = 2 * BEAT as usize;
+    rig.settle();
+    let first: Vec<bool> = rig.layers().iter().map(|l| l.facts.first).collect();
+    assert_eq!(first, [true, false, false]);
+}
+
+#[test]
+fn a_late_close_does_not_cut_a_layer_that_sounds() {
+    // A loop of 45 ms: its overdub sounds again before all of it is in.
+    let mut rig = Rig::new(sine(BEAT as f64, 50.0));
+    rig.shift = 700;
+    rig.engine.set_length(One, FREE);
+    rig.press(Press::Loop(One), BEAT);
+    rig.press(Press::Loop(One), BEAT + 2_157);
+    let open = BEAT + 5 * 2_157 + 900;
+    let close = BEAT + 8 * 2_157 + 40;
+    rig.press(Press::Loop(One), open);
+    rig.press_late(Press::Loop(One), close, 2_640);
+    let wet = rig.to(3 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    // Five layers at most, each no steeper than 1.5 times the sine.
+    let step = 5.0 * 1.5 * 0.25 * std::f64::consts::TAU / 480.0;
+    let from = (close + 2_000) as usize;
+    for (i, w) in wet.windows(2).enumerate().skip(from).take(2_000) {
+        let got = f64::from((w[1] - w[0]).abs());
+        assert!(got <= step, "{got} > {step} at {i}");
+    }
+}
+
+#[test]
+fn a_late_press_on_the_other_loop_means_the_end_too() {
+    let opened = |late: u64| {
+        let mut rig = Rig::new(hash);
+        let spec = LengthSpec {
+            unit: Unit::Beats,
+            count: 2,
+        };
+        rig.engine.set_length(One, spec);
+        rig.press(Press::Loop(One), BEAT);
+        // Ends loop one, just before it would end by itself.
+        rig.press_late(Press::Loop(Two), 3 * BEAT - 1_000, late);
+        rig.press(Press::Loop(One), 3 * BEAT + 5_000);
+        rig.to(4 * BEAT);
+        rig.state(One)
+    };
+    assert_eq!(opened(0), LoopState::Overdubbing);
+    assert_eq!(opened(4_096), LoopState::Overdubbing);
+}

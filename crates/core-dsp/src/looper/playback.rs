@@ -1,0 +1,391 @@
+//! What a loop sounds like: its layers read in place, faded wherever the
+//! sound would otherwise jump.
+//!
+//! There is one way to change what plays: write the next 5 ms of the old
+//! sound, fading out, into the loop's [`Tail`], make the change, and fade
+//! the new sound in over it. The old sound needs nothing after that, so its
+//! layers may go at once, and changes may come as close as they like.
+
+use super::memory::LayerAudio;
+use super::place::{Reading, Round, fall, hermite, rise};
+use super::tape::Tape;
+
+/// The most frames worked on at once.
+pub(super) const PIECE: usize = 256;
+/// Room for the layer frames read for one piece: at double speed, with the
+/// neighbours a read between frames needs.
+const SOURCE: usize = 2 * PIECE + 16;
+
+/// How a loop's sound will end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// It will not.
+    Never,
+    /// It is to be stopped at this run frame.
+    At(i64),
+    /// It fades from the first run frame to the second.
+    Fade(i64, i64),
+}
+
+/// A loop that sounds, or is about to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Voice {
+    /// The run frame at which it fades in.
+    pub from: i64,
+    pub ending: Ending,
+}
+
+impl Voice {
+    /// Its gain at run frame `at`. // RT
+    fn gain(&self, at: i64, fade: i64) -> f32 {
+        let ending = match self.ending {
+            Ending::Fade(from, to) => fall(at - from, to - from),
+            _ => 1.0,
+        };
+        rise(at - self.from, fade) * ending
+    }
+}
+
+/// The end of what sounded before the last change, already faded.
+pub(super) struct Tail {
+    left: Box<[f32]>,
+    right: Box<[f32]>,
+    /// The place of the next frame to sound.
+    next: usize,
+    /// How many frames are left.
+    len: usize,
+}
+
+impl Tail {
+    /// An empty tail of up to `fade` frames. Allocates.
+    pub fn new(fade: usize) -> Tail {
+        Tail {
+            left: vec![0.0; fade].into_boxed_slice(),
+            right: vec![0.0; fade].into_boxed_slice(),
+            next: 0,
+            len: 0,
+        }
+    }
+
+    /// Adds sound from the `at`th frame to come. // RT
+    fn add(&mut self, at: usize, l: &[f32], r: &[f32]) {
+        let size = self.left.len().max(1);
+        for (i, (l, r)) in l.iter().zip(r).enumerate() {
+            let place = (self.next + at + i) % size;
+            if let (Some(to_l), Some(to_r)) = (self.left.get_mut(place), self.right.get_mut(place))
+            {
+                *to_l += *l;
+                *to_r += *r;
+            }
+        }
+        self.len = self.len.max((at + l.len()).min(size));
+    }
+
+    /// Adds the next frames to `l` and `r`, and lets them go. // RT
+    fn play(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let size = self.left.len().max(1);
+        let n = self.len.min(l.len());
+        for (l, r) in l.iter_mut().zip(r).take(n) {
+            if let (Some(from_l), Some(from_r)) =
+                (self.left.get_mut(self.next), self.right.get_mut(self.next))
+            {
+                *l += std::mem::take(from_l);
+                *r += std::mem::take(from_r);
+            }
+            self.next = (self.next + 1) % size;
+        }
+        self.len -= n;
+    }
+
+    /// Lets the next `frames` go unheard. // RT
+    pub fn skip(&mut self, frames: i64) {
+        let n = usize::try_from(frames).map_or(self.len, |f| f.min(self.len));
+        for _ in 0..n {
+            self.play(&mut [0.0], &mut [0.0]);
+        }
+    }
+}
+
+/// A loop's level, moved in a straight line over one fade.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Level {
+    now: f32,
+    target: f32,
+    step: f32,
+    left: i64,
+}
+
+impl Level {
+    /// The largest level, +20 dB.
+    const MOST: f32 = 10.0;
+
+    /// Unity.
+    pub const ONE: Level = Level {
+        now: 1.0,
+        target: 1.0,
+        step: 0.0,
+        left: 0,
+    };
+
+    /// Moves to `level` over `fade` frames, at once if that is 0. // RT
+    pub fn go_to(&mut self, level: f32, fade: i64) {
+        if !level.is_finite() {
+            return;
+        }
+        let level = level.clamp(0.0, Level::MOST);
+        if level != self.target {
+            self.target = level;
+            self.left = fade;
+            self.step = (level - self.now) / fade.max(1) as f32;
+        }
+        if fade == 0 {
+            self.land();
+        }
+    }
+
+    /// Ends the move: nothing is heard of it. // RT
+    pub fn land(&mut self) {
+        self.now = self.target;
+        self.left = 0;
+    }
+
+    /// The gain of the next frame. // RT
+    fn following(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.now += self.step;
+            if self.left == 0 {
+                self.now = self.target;
+            }
+        }
+        self.now
+    }
+}
+
+/// Buffers for one piece.
+pub(super) struct Scratch {
+    pub left: [f32; PIECE],
+    pub right: [f32; PIECE],
+    read: ReadScratch,
+}
+
+/// Buffers for reading one layer.
+struct ReadScratch {
+    left: [f32; PIECE],
+    right: [f32; PIECE],
+    source_left: [f32; SOURCE],
+    source_right: [f32; SOURCE],
+    /// The voice's gain.
+    gain: [f32; PIECE],
+}
+
+impl Scratch {
+    /// Allocates.
+    pub fn new() -> Box<Scratch> {
+        Box::new(Scratch {
+            left: [0.0; PIECE],
+            right: [0.0; PIECE],
+            read: ReadScratch {
+                left: [0.0; PIECE],
+                right: [0.0; PIECE],
+                source_left: [0.0; SOURCE],
+                source_right: [0.0; SOURCE],
+                gain: [0.0; PIECE],
+            },
+        })
+    }
+}
+
+/// Which of a loop's layers to play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Which {
+    /// All that are shown, and the one being recorded.
+    All,
+    /// Only this one of the list.
+    One(usize),
+    /// Only the one being recorded.
+    Fresh,
+}
+
+/// Reads frames `k` and on of a round into the front of the scratch,
+/// `n` of them. // RT
+fn read_layer(audio: &LayerAudio, how: &Reading, k: i64, n: usize, to: &mut ReadScratch) {
+    let whole = if how.is_whole(k + n as i64 - 1) {
+        n
+    } else if how.is_whole(k) {
+        usize::try_from(how.tail - k).map_or(0, |w| w.min(n))
+    } else {
+        0
+    };
+    let (left, left_rest) = to.left.split_at_mut(whole.min(PIECE));
+    let (right, right_rest) = to.right.split_at_mut(whole.min(PIECE));
+    if whole > 0 {
+        let first = if how.backward {
+            how.frames - k - whole as i64
+        } else {
+            k
+        };
+        audio.read_run(first.max(0).unsigned_abs(), left, right);
+        if how.backward {
+            left.reverse();
+            right.reverse();
+        }
+    }
+    let n = n - whole;
+    if n == 0 {
+        return;
+    }
+    let k = k + whole as i64;
+    let (a, b) = (how.place(k), how.place(k + n as i64 - 1));
+    let first = a.min(b).floor() as i64 - 1;
+    let last = a.max(b).floor() as i64 + 2;
+    let count = usize::try_from(last - first + 1).map_or(SOURCE, |c| c.min(SOURCE));
+    // The layer's ends meet, so the source may run round.
+    let mut done = 0;
+    while done < count {
+        let at = (first + done as i64).rem_euclid(how.frames);
+        let run = usize::try_from(how.frames - at).map_or(count, |r| r.min(count - done));
+        if let (Some(l), Some(r)) = (
+            to.source_left.get_mut(done..done + run),
+            to.source_right.get_mut(done..done + run),
+        ) {
+            audio.read_run(at.unsigned_abs(), l, r);
+        }
+        done += run;
+    }
+    let out = left_rest.iter_mut().zip(right_rest).take(n);
+    for (i, (l, r)) in out.enumerate() {
+        let place = how.place(k + i as i64);
+        let whole = place.floor();
+        let from = usize::try_from(whole as i64 - 1 - first).unwrap_or(0);
+        let t = (place - whole) as f32;
+        let four = |s: &[f32]| match s.get(from..from + 4) {
+            Some(&[a, b, c, d]) => hermite([a, b, c, d], t),
+            _ => 0.0,
+        };
+        *l = four(&to.source_left);
+        *r = four(&to.source_right);
+    }
+}
+
+impl Tape {
+    /// Adds what the loop's voice sounds like from run frame `at` on to `l`
+    /// and `r`, up to [`PIECE`] frames, without its level. // RT
+    fn mix(&self, at: i64, which: Which, l: &mut [f32], r: &mut [f32], read: &mut ReadScratch) {
+        let Some(voice) = self.voice else {
+            return;
+        };
+        let n = l.len().min(r.len()).min(PIECE);
+        let mut done = 0;
+        while done < n {
+            let t = at + done as i64;
+            let round = self.rounds.round_at(t);
+            let piece = usize::try_from(round.end() - t).map_or(1, |p| p.clamp(1, n - done));
+            if t + piece as i64 > voice.from {
+                let l = l.get_mut(done..done + piece).unwrap_or_default();
+                let r = r.get_mut(done..done + piece).unwrap_or_default();
+                self.mix_in_round(&voice, &round, t, which, (l, r), read);
+            }
+            done += piece;
+        }
+    }
+
+    /// [`Tape::mix`] within one round. // RT
+    fn mix_in_round(
+        &self,
+        voice: &Voice,
+        round: &Round,
+        t: i64,
+        which: Which,
+        (l, r): (&mut [f32], &mut [f32]),
+        read: &mut ReadScratch,
+    ) {
+        for (i, gain) in read.gain.iter_mut().take(l.len()).enumerate() {
+            *gain = voice.gain(t + i as i64, self.fade);
+        }
+        let listed = self.layers.iter().zip(&self.metas);
+        let listed = listed.map(|(layer, meta)| (layer.as_ref(), meta.from));
+        let listed = listed.take(self.shown).enumerate();
+        let listed = listed.filter(|(i, _)| which == Which::All || which == Which::One(*i));
+        let fresh = self.capture.fresh.as_ref();
+        let fresh = fresh.filter(|_| matches!(which, Which::All | Which::Fresh));
+        let fresh = fresh.map(|f| (Some(&f.layer), f.meta.from));
+        for (layer, from) in listed.map(|(_, l)| l).chain(fresh) {
+            let Some(layer) = layer else {
+                continue;
+            };
+            if t + l.len() as i64 <= from {
+                continue;
+            }
+            let backward = layer.reversed != self.reverse;
+            let speed = f64::from(layer.speed);
+            let how = Reading::new(&self.rounds, round.len, speed, backward, self.fade);
+            read_layer(&layer.audio, &how, t - round.start, l.len(), read);
+            // A layer that was there when the voice began fades in with it.
+            let own_fade = from > voice.from;
+            let sound = read.left.iter().zip(&read.right).zip(&read.gain);
+            let out = l.iter_mut().zip(r.iter_mut());
+            for (i, ((l, r), ((a, b), gain))) in out.zip(sound).enumerate() {
+                let mut gain = *gain;
+                if own_fade {
+                    gain *= rise(t + i as i64 - from, self.fade);
+                }
+                *l += a * gain;
+                *r += b * gain;
+            }
+        }
+    }
+
+    /// Fades out what plays from run frame `now`: writes it into the tail.
+    /// The caller then changes it. // RT
+    pub fn fade_out(&mut self, which: Which, now: i64, scratch: &mut Scratch) {
+        if self.voice.is_none() {
+            return;
+        }
+        let mut done = 0;
+        while done < self.fade {
+            let n = usize::try_from(self.fade - done).map_or(PIECE, |n| n.min(PIECE));
+            let l = scratch.left.get_mut(..n).unwrap_or_default();
+            let r = scratch.right.get_mut(..n).unwrap_or_default();
+            l.iter_mut().chain(r.iter_mut()).for_each(|s| *s = 0.0);
+            self.mix(now + done, which, l, r, &mut scratch.read);
+            for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+                let gain = fall(done + i as i64, self.fade);
+                *l *= gain;
+                *r *= gain;
+            }
+            self.tail.add(done as usize, l, r);
+            done += n as i64;
+        }
+    }
+
+    /// Whether anything of the loop may sound. // RT
+    pub fn sounds(&self) -> bool {
+        self.voice.is_some() || self.tail.len > 0
+    }
+
+    /// Adds the loop to `l` and `r`, whose first frame is run frame `at`:
+    /// up to [`PIECE`] frames. // RT
+    pub fn render(&mut self, at: i64, l: &mut [f32], r: &mut [f32], scratch: &mut Scratch) {
+        if !self.sounds() {
+            return;
+        }
+        let n = l.len().min(PIECE);
+        let own_l = scratch.left.get_mut(..n).unwrap_or_default();
+        let own_r = scratch.right.get_mut(..n).unwrap_or_default();
+        let both = own_l.iter_mut().chain(own_r.iter_mut());
+        both.for_each(|s| *s = 0.0);
+        self.mix(at, Which::All, own_l, own_r, &mut scratch.read);
+        self.tail.play(own_l, own_r);
+        let own = own_l.iter().zip(own_r.iter());
+        for ((l, r), (a, b)) in l.iter_mut().zip(r).zip(own) {
+            let level = self.level.following();
+            for (to, own) in [(l, a), (r, b)] {
+                let sum = *to + own * level;
+                if sum.is_finite() {
+                    *to = sum;
+                }
+            }
+        }
+    }
+}

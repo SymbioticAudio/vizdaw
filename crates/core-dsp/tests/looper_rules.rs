@@ -9,6 +9,8 @@ use LoopState::*;
 const RATE: f64 = 48_000.0;
 /// 40 ms at [`RATE`].
 const BOUNCE: u64 = 1_920;
+/// 150 ms at [`RATE`].
+const ENDED: u64 = 7_200;
 
 fn options() -> Options {
     Options {
@@ -83,6 +85,29 @@ impl Rig {
             _ => {}
         }
         assert_eq!(self.state(id), state);
+    }
+}
+
+fn other(id: LoopId) -> LoopId {
+    if id == One { Two } else { One }
+}
+
+/// `act` for the other loop.
+fn mirrored(act: Act) -> Act {
+    match act {
+        StartRecording(id) => StartRecording(other(id)),
+        EndRecording { id, then_play } => EndRecording {
+            id: other(id),
+            then_play,
+        },
+        PlayFromTop(id) => PlayFromTop(other(id)),
+        OpenOverdub(id) => OpenOverdub(other(id)),
+        KeepOverdub(id) => KeepOverdub(other(id)),
+        DropRound(id) => DropRound(other(id)),
+        Silence(id, at) => Silence(other(id), at),
+        PlayOn(id) => PlayOn(other(id)),
+        Erase(id) => Erase(other(id)),
+        StartWithSong(id) => StartWithSong(other(id)),
     }
 }
 
@@ -180,12 +205,26 @@ fn every_state_answers_every_press() {
     }
     assert_eq!(rows.len(), 8 * 6);
     for (state, press, acts, next, on) in rows {
-        let mut rig = at(state);
-        let case = format!("{state:?} {press:?}");
-        assert_eq!(rig.press(press), acts, "{case}");
-        assert_eq!(rig.state(One), next, "{case}");
-        assert_eq!(rig.on(One), on, "{case}");
-        assert_eq!(rig.state(Two), Empty, "{case}");
+        for id in [One, Two] {
+            let mut rig = Rig::new(options());
+            rig.to(id, state);
+            let (press, acts) = match (id, press) {
+                (One, press) => (press, acts.clone()),
+                (Two, press) => {
+                    let press = match press {
+                        Press::Loop(id) => Press::Loop(other(id)),
+                        Press::Clear(id) => Press::Clear(other(id)),
+                        both => both,
+                    };
+                    (press, acts.iter().copied().map(mirrored).collect())
+                }
+            };
+            let case = format!("{id:?} {state:?} {press:?}");
+            assert_eq!(rig.press(press), acts, "{case}");
+            assert_eq!(rig.state(id), next, "{case}");
+            assert_eq!(rig.on(id), on, "{case}");
+            assert_eq!(rig.state(other(id)), Empty, "{case}");
+        }
     }
 }
 
@@ -563,4 +602,205 @@ fn a_finishing_loop_press_leaves_a_waiting_loop_to_start() {
         assert_eq!(rig.state(One), Finishing);
         assert_eq!(rig.state(Two), Waiting);
     }
+}
+
+/// Loop one in `state` while loop two records its first layer.
+fn while_two_records(options: Options, state: LoopState) -> Rig {
+    let mut rig = Rig::new(Options {
+        take_turns: false,
+        ..options
+    });
+    rig.to(One, state);
+    rig.press(Press::Loop(Two));
+    rig.rules.arrived(Two, Recording);
+    rig.rules.set_options(options);
+    assert_eq!((rig.state(One), rig.state(Two)), (state, Recording));
+    rig
+}
+
+#[test]
+fn a_press_on_one_loop_ends_the_others_recording() {
+    let rows = [
+        (Playing, OpenOverdub(One), Overdubbing),
+        (Overdubbing, KeepOverdub(One), Playing),
+        (Stopped, PlayFromTop(One), Playing),
+        (Ending, PlayOn(One), Playing),
+    ];
+    for (options, then_play) in [(options(), true), (turns(), false)] {
+        for (state, act, next) in rows {
+            let mut rig = while_two_records(options, state);
+            let end = EndRecording { id: Two, then_play };
+            assert_eq!(rig.press(Press::Loop(One)), [end, act], "{state:?}");
+            assert_eq!(rig.state(One), next);
+            assert!(rig.on(One));
+            assert_eq!(rig.state(Two), Finishing);
+            assert_eq!(rig.on(Two), then_play);
+        }
+    }
+}
+
+#[test]
+fn the_shared_presses_reach_both_loops() {
+    let end = EndRecording {
+        id: Two,
+        then_play: false,
+    };
+    let mut rig = while_two_records(options(), Overdubbing);
+    assert_eq!(
+        rig.press(Press::Stop),
+        [DropRound(One), Silence(One, StopAt::LoopEnd), end]
+    );
+    assert_eq!((rig.state(One), rig.state(Two)), (Ending, Finishing));
+    assert!(!rig.on(One) && !rig.on(Two));
+
+    let mut rig = while_two_records(options(), Overdubbing);
+    assert_eq!(
+        rig.press(Press::SongStop),
+        [KeepOverdub(One), Silence(One, StopAt::Now), end]
+    );
+    assert_eq!((rig.state(One), rig.state(Two)), (Stopped, Finishing));
+    assert!(rig.on(One) && !rig.on(Two));
+
+    let mut rig = while_two_records(options(), Overdubbing);
+    assert_eq!(rig.press(Press::ClearAll), [Erase(One), Erase(Two)]);
+    assert_eq!((rig.state(One), rig.state(Two)), (Empty, Empty));
+}
+
+#[test]
+fn take_turns_song_play_ends_a_losing_finishing_loop() {
+    let mut rig = Rig::new(options());
+    rig.to(One, Finishing);
+    rig.to(Two, Playing);
+    rig.rules.set_options(turns());
+    let end = EndRecording {
+        id: One,
+        then_play: false,
+    };
+    assert_eq!(rig.press(Press::SongPlay), [end, StartWithSong(Two)]);
+    assert_eq!((rig.state(One), rig.on(One)), (Finishing, false));
+}
+
+#[test]
+fn an_ending_loop_runs_out_with_song_off() {
+    let mut rig = at(Ending);
+    rig.rules.set_options(Options {
+        with_song: false,
+        ..options()
+    });
+    assert_eq!(rig.press(Press::SongStop), []);
+    assert_eq!(rig.press(Press::SongPlay), []);
+    assert_eq!(rig.state(One), Ending);
+}
+
+#[test]
+fn a_late_press_does_not_shorten_the_bounce_time() {
+    let mut r = Rules::new(options(), RATE);
+    let mut press = |run| r.press(Press::Loop(One), run).into_iter().count();
+    assert_eq!(press(100_000), 1);
+    // From before it, and far enough to count.
+    assert_eq!(press(100_000 - BOUNCE - 1), 1);
+    // Still the bounce of the first one.
+    assert_eq!(press(100_000 + BOUNCE), 0);
+    assert_eq!(press(100_000 + BOUNCE + 1), 1);
+}
+
+#[test]
+fn a_recording_that_ends_by_itself_ends_as_if_pressed() {
+    let ended =
+        |rig: &mut Rig, id, run| -> Vec<Act> { rig.rules.ended(id, run).into_iter().collect() };
+    let end = EndRecording {
+        id: One,
+        then_play: true,
+    };
+    for (state, acts, next, on) in [
+        (Empty, vec![], Empty, false),
+        (Waiting, vec![Erase(One)], Empty, false),
+        (Recording, vec![end], Finishing, true),
+        (Finishing, vec![], Finishing, true),
+        (Playing, vec![], Playing, true),
+        (Overdubbing, vec![KeepOverdub(One)], Playing, true),
+        (Ending, vec![], Ending, false),
+        (Stopped, vec![], Stopped, true),
+    ] {
+        let mut rig = at(state);
+        let run = rig.run + 48_000;
+        assert_eq!(ended(&mut rig, One, run), acts, "{state:?}");
+        assert_eq!((rig.state(One), rig.on(One)), (next, on), "{state:?}");
+        assert_eq!(rig.state(Two), Empty);
+    }
+}
+
+#[test]
+fn a_press_just_after_the_automatic_end_means_that_end() {
+    // Presses at `offset` from the end; how many acts each gives.
+    let after_end = |offsets: &[i64]| -> Vec<usize> {
+        let mut rig = at(Recording);
+        let run = rig.run + 480_000;
+        rig.rules.ended(One, run);
+        rig.rules.arrived(One, Playing);
+        let mut press = |by: i64| {
+            let run = run.checked_add_signed(by).expect("in range");
+            rig.rules.press(Press::Loop(One), run).into_iter().count()
+        };
+        offsets.iter().map(|by| press(*by)).collect()
+    };
+    let window = ENDED as i64;
+    assert_eq!(after_end(&[window]), [0]);
+    assert_eq!(after_end(&[-window]), [0], "pressed before, heard after");
+    assert_eq!(after_end(&[window + 1]), [1]);
+    // Only one press meant it: the next opens an overdub.
+    assert_eq!(after_end(&[100, 100 + BOUNCE as i64 + 1]), [0, 1]);
+
+    // It holds for that loop's button only.
+    let mut rig = at(Recording);
+    let run = rig.run + 480_000;
+    rig.rules.ended(One, run);
+    rig.rules.arrived(One, Playing);
+    let acts = |rig: &mut Rig, p| rig.rules.press(p, run + 10).into_iter().count();
+    assert_eq!(acts(&mut rig, Press::Loop(Two)), 1);
+    assert_eq!(acts(&mut rig, Press::Stop), 2);
+    // A new loop knows nothing of the old one's end.
+    assert_eq!(acts(&mut rig, Press::Clear(One)), 1);
+    assert_eq!(acts(&mut rig, Press::Loop(One)), 1);
+}
+
+#[test]
+fn a_loaded_loop_is_stopped_or_plays_on() {
+    for state in [
+        Empty,
+        Waiting,
+        Recording,
+        Finishing,
+        Playing,
+        Overdubbing,
+        Ending,
+        Stopped,
+    ] {
+        for on in [false, true] {
+            let mut rig = at(state);
+            let was_on = rig.on(One);
+            rig.rules.loaded(One, true, on);
+            let want = match state {
+                Playing | Overdubbing => (Playing, was_on),
+                Ending => (Ending, was_on),
+                _ => (Stopped, on),
+            };
+            assert_eq!((rig.state(One), rig.on(One)), want, "{state:?}");
+
+            let mut rig = at(state);
+            rig.rules.loaded(One, false, on);
+            assert_eq!((rig.state(One), rig.on(One)), (Empty, false));
+        }
+    }
+}
+
+#[test]
+fn a_press_from_before_the_beat_finds_the_loop_waiting() {
+    let mut rig = at(Recording);
+    rig.rules.waits_again(One);
+    assert_eq!(rig.state(One), Waiting);
+    assert_eq!(rig.press(Press::Loop(One)), [Erase(One)]);
+    let mut rig = at(Playing);
+    rig.rules.waits_again(One);
+    assert_eq!(rig.state(One), Playing);
 }
