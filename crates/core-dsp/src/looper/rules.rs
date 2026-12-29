@@ -300,15 +300,16 @@ impl Rules {
             Empty, Ending, Finishing, Overdubbing, Playing, Recording, Stopped, Waiting,
         };
         let own = self.state(id);
+        // Its button has nothing to do, so the other loop is left alone too.
+        if own == Finishing {
+            return;
+        }
         let other = id.other();
         let take_turns = self.options.take_turns;
         let mut other_ended = false;
         match self.state(other) {
             Waiting => self.erase(other, acts),
             Recording => {
-                if own == Finishing {
-                    return;
-                }
                 self.end_recording(other, !take_turns, acts);
                 self.side(other).on = !take_turns;
                 other_ended = true;
@@ -331,6 +332,7 @@ impl Rules {
                 self.end_recording(id, true, acts);
                 self.side(id).on = true;
             }
+            // Answered above.
             Finishing => {}
             Playing => {
                 acts.add(Act::OpenOverdub(id));

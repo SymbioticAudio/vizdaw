@@ -552,3 +552,15 @@ fn a_bouncing_pedal_is_one_press() {
     assert_eq!(rig.rules.press(Press::SongStop, run).into_iter().count(), 1);
     assert_eq!(rig.rules.press(Press::SongPlay, run).into_iter().count(), 1);
 }
+
+#[test]
+fn a_finishing_loop_press_leaves_a_waiting_loop_to_start() {
+    for options in [options(), turns()] {
+        let mut rig = Rig::new(options);
+        rig.to(One, Recording);
+        rig.press(Press::Loop(Two));
+        assert_eq!(rig.press(Press::Loop(One)), []);
+        assert_eq!(rig.state(One), Finishing);
+        assert_eq!(rig.state(Two), Waiting);
+    }
+}
