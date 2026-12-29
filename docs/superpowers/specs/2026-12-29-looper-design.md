@@ -162,7 +162,7 @@ A MIDI press reaches the engine today up to about 16 ms plus one audio block lat
 - A live instrument: the same without the audio input delay.
 - A bus with live and played-back sound cannot suit both. The live sound wins, and the panel suggests putting the looper on the input's own strip.
 - The looper picks by whether the strip has live input when recording starts. The existing recording trim applies.
-- Moving earlier reaches into the holding buffer, so it costs nothing extra.
+- Moving the capture earlier means reading the input a little later, so the end of a layer is filled in just after its loop starts to play. Nothing audible waits for it.
 
 **Undo in the app:** recording a loop, keeping an overdub, undoing a layer, clearing, and To track are each one step. Starting and stopping are not. The files stay while any undo step needs them.
 
