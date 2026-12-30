@@ -344,6 +344,25 @@ impl CafWriter {
         self.seek_to(frames)
     }
 
+    /// Appends `frames` frames of silence without writing them: the file is
+    /// extended, and what lies in between reads as zeros.
+    pub(crate) fn skip(&mut self, frames: u64) -> Result<(), MediaError> {
+        if self.poisoned {
+            return Err(MediaError::Io("an earlier write failed".into()));
+        }
+        let end = self.frames.saturating_add(frames);
+        self.file.set_len(self.place(end))?;
+        let zeros = [0u8; 4096];
+        let mut left = self.place(end) - self.place(self.frames);
+        while left > 0 {
+            let n = left.min(zeros.len() as u64);
+            self.hasher.update(zeros.get(..n as usize).unwrap_or(&[]));
+            left -= n;
+        }
+        self.frames = end;
+        self.seek_to(end)
+    }
+
     /// Cuts the file to its first `frames` frames, if it has more.
     /// [`CafWriter::finish`] then hashes the file anew.
     pub(crate) fn truncate(&mut self, frames: u64) -> Result<(), MediaError> {
@@ -794,14 +813,40 @@ mod tests {
         w.truncate(80).unwrap();
         w.write(&[0.25; 8]).unwrap();
         assert_eq!(w.frames(), 64);
+        w.skip(5000).unwrap();
+        w.write(&[0.75; 2]).unwrap();
+        w.skip(3).unwrap();
         let written = w.finish().unwrap();
         let (info, back) = read_all(&p);
-        assert_eq!((info.frames, written.frames), (64, 64));
+        assert_eq!((info.frames, written.frames), (5068, 5068));
         assert_eq!(written.content_hash, hash_file(&p).unwrap());
         let mut want = sine(60, 2);
         want[20..40].fill(0.5);
         want.extend([0.25; 8]);
+        want.extend([0.0; 10_000]);
+        want.extend([0.75; 2]);
+        want.extend([0.0; 6]);
         assert_eq!(back, want);
+    }
+
+    #[test]
+    fn skipped_frames_are_hashed_and_survive_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("skip.caf");
+        let mut w =
+            CafWriter::create(&p, 48_000, 2, BitDepth::Float32, WriteMode::Recording).unwrap();
+        w.skip(3000).unwrap();
+        w.write(&[0.5; 4]).unwrap();
+        w.skip(7).unwrap();
+        // As a crash leaves it: no size, and it reads to its end.
+        let (info, back) = read_all(&p);
+        assert!(!info.size_known && info.recording);
+        let mut want = vec![0.0; 6000];
+        want.extend([0.5; 4]);
+        want.extend([0.0; 14]);
+        assert_eq!(back, want);
+        assert_eq!(w.finish().unwrap().content_hash, hash_file(&p).unwrap());
+        assert_eq!(read_all(&p).1, want);
     }
 
     #[test]

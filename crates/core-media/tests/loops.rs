@@ -5,7 +5,7 @@
 use core_dsp::looper::{CHUNK_FRAMES, Chunk, LayerPcm, LoopId, SharedChunk};
 use core_media::MediaError;
 use core_media::caf::{CafReader, CafWriter, WriteMode, hash_file};
-use core_media::loops::{LOOPS_DIR, LoopFile, LoopWriter, read_layer};
+use core_media::loops::{LOOPS_DIR, LoopFile, LoopWriter, read_layer, resample_layer};
 use core_model::format::BitDepth;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,7 +108,10 @@ fn a_layer_reads_back_bit_for_bit() {
         ),
         (48_000, 2, BitDepth::Float32, true, true, frames as u64)
     );
-    same(&read_layer(&file.path, RATE).unwrap(), &played(4, frames));
+    same(
+        &read_layer(&file.path, RATE, None).unwrap(),
+        &played(4, frames),
+    );
     // What is written is let go of.
     assert!(w.audio(4).is_none());
 }
@@ -128,7 +131,7 @@ fn chunks_after_the_end_was_written_out_are_cut() {
     let file = written(&w, 0);
     assert_eq!(file.frames, frames as u64);
     assert_eq!(file.hash, hash_file(&path).unwrap());
-    same(&read_layer(&path, RATE).unwrap(), &played(0, frames));
+    same(&read_layer(&path, RATE, None).unwrap(), &played(0, frames));
     let info = CafReader::open(&path).unwrap().info().clone();
     let size = std::fs::metadata(&path).unwrap().len();
     assert_eq!(size, info.data_offset + frames as u64 * 8);
@@ -147,7 +150,7 @@ fn chunks_come_late_twice_and_changed() {
     // First as it was before a join, then as it is.
     w.chunk(1, LoopId::Two, RATE, 0, chunk(99, 0));
     until("the first chunk", || {
-        read_layer(&path, RATE).unwrap().left[1] == value(99, 1).0
+        read_layer(&path, RATE, None).unwrap().left[1] == value(99, 1).0
     });
     let first = chunk(1, 0);
     w.chunk(1, LoopId::Two, RATE, 0, Arc::clone(&first));
@@ -158,7 +161,7 @@ fn chunks_come_late_twice_and_changed() {
     w.done(1, frames as u64);
     let file = written(&w, 1);
     assert_eq!(file.hash, hash_file(&path).unwrap());
-    same(&read_layer(&path, RATE).unwrap(), &played(1, frames));
+    same(&read_layer(&path, RATE, None).unwrap(), &played(1, frames));
 }
 
 #[test]
@@ -173,7 +176,10 @@ fn a_chunk_that_never_comes_is_silent() {
         side[..CHUNK_FRAMES].fill(0.0);
         side[2 * CHUNK_FRAMES..].fill(0.0);
     }
-    same(&read_layer(&written(&w, 0).path, RATE).unwrap(), &want);
+    same(
+        &read_layer(&written(&w, 0).path, RATE, None).unwrap(),
+        &want,
+    );
 }
 
 #[test]
@@ -191,12 +197,12 @@ fn a_crash_mid_layer_leaves_a_readable_file() {
     std::fs::copy(&path, &left).unwrap();
     let info = CafReader::open(&left).unwrap().info().clone();
     assert!(info.recording && !info.size_known);
-    same(&read_layer(&left, RATE).unwrap(), &played(0, frames));
+    same(&read_layer(&left, RATE, None).unwrap(), &played(0, frames));
     // And a writer that goes without `done`.
     drop(w);
     let info = CafReader::open(&path).unwrap().info().clone();
     assert!(info.recording && !info.size_known);
-    same(&read_layer(&path, RATE).unwrap(), &played(0, frames));
+    same(&read_layer(&path, RATE, None).unwrap(), &played(0, frames));
 }
 
 #[test]
@@ -222,7 +228,7 @@ fn names_never_collide() {
         for (w, seed) in [(&a, 0), (&b, 100)] {
             let path = written(w, layer).path;
             same(
-                &read_layer(&path, RATE).unwrap(),
+                &read_layer(&path, RATE, None).unwrap(),
                 &played(seed + layer, 100),
             );
             paths.push(path);
@@ -266,7 +272,10 @@ fn a_folder_that_cannot_be_made_is_told_once_and_the_audio_stays() {
     std::fs::remove_file(dir.path().join("Media")).unwrap();
     assert!(w.retry(0));
     let file = written(&w, 0);
-    same(&read_layer(&file.path, RATE).unwrap(), &played(0, frames));
+    same(
+        &read_layer(&file.path, RATE, None).unwrap(),
+        &played(0, frames),
+    );
     assert!(w.audio(0).is_none());
     assert!(!w.retry(0), "it is written");
 }
@@ -290,7 +299,7 @@ fn a_folder_removed_while_recording_is_noticed() {
     send(&w, 0, LoopId::One, 1..2);
     w.done(0, 2 * CHUNK_FRAMES as u64);
     let file = written(&w, 0);
-    let back = read_layer(&file.path, RATE).unwrap();
+    let back = read_layer(&file.path, RATE, None).unwrap();
     same(&back, &played(0, 2 * CHUNK_FRAMES));
     // A song that is gone is not made again.
     let gone = dir.path().join("Gone");
@@ -415,43 +424,124 @@ fn float_file(path: &Path, rate: u32, channels: u16, samples: &[f32]) {
     w.finish().unwrap();
 }
 
-/// A loop of whole turns of a sine goes on as a sine over its ends.
+/// A loop goes on over its ends, so a sine stays one there too.
 #[test]
-fn another_rate_keeps_the_length_and_the_join() {
+fn another_rate_gives_the_wanted_count_and_keeps_the_join() {
     let dir = tempfile::tempdir().unwrap();
-    for (from, to, frames) in [
-        (44_100u32, 48_000u32, 44_100usize),
-        (48_000, 44_100, 48_000),
-        (96_000, 44_100, 9_600),
-        (44_100, 192_000, 4_410),
-        // Rates with no small step between them, and a loop shorter than it.
-        (44_100, 44_101, 441 * 7),
-        (48_000, 47_999, 480),
+    for (from, to, had, want, count) in [
+        (44_100u32, 48_000u32, 44_100usize, None, 48_000usize),
+        (48_000, 44_100, 480, Some(442), 442),
+        (48_000, 44_100, 480, None, 441),
+        (48_000, 44_100, 1_440_001, Some(1_323_003), 1_323_003),
+        (48_000, 96_000, 2_880_001, Some(5_760_005), 5_760_005),
+        (96_000, 44_100, 9_600, None, 4_410),
+        // Rates with no small step between them.
+        (44_100, 44_101, 3_087, None, 3_087),
+        (48_000, 47_999, 48_000, None, 47_999),
+        (768_000, 8_000, 9_600, None, 100),
+        (8_000, 768_000, 100, None, 9_600),
     ] {
-        let turns = frames as f64 * 100.0 / f64::from(from);
-        let sine = |k: usize, n: f64| {
-            let x = std::f64::consts::TAU * turns.round() * k as f64 / n;
+        let what = format!("{from} {had} to {to} {want:?}");
+        let turns = (had as f64 / 480.0).round().max(1.0);
+        let sine = |k: usize, n: usize| {
+            let x = std::f64::consts::TAU * turns * k as f64 / n as f64;
             (0.5 * x.sin(), 0.5 * x.cos())
         };
-        let samples: Vec<f32> = (0..frames)
-            .map(|k| sine(k, frames as f64))
-            .flat_map(|(l, r)| [l as f32, r as f32])
+        let samples: Vec<f32> = (0..had)
+            .flat_map(|k| [sine(k, had).0 as f32, sine(k, had).1 as f32])
             .collect();
-        let path = dir.path().join(format!("{from} {to}.caf"));
+        let path = dir
+            .path()
+            .join(format!("{what}.caf").replace(['(', ')'], ""));
         float_file(&path, from, 2, &samples);
-        let back = read_layer(&path, f64::from(to)).unwrap();
-        let exact = frames as f64 * f64::from(to) / f64::from(from);
+        let back = read_layer(&path, f64::from(to), want.map(|w: usize| w as u64)).unwrap();
         assert_eq!(back.rate, f64::from(to));
-        assert_eq!(back.left.len(), exact.round() as usize, "{from} to {to}");
-        assert_eq!(back.right.len(), back.left.len());
+        assert_eq!(
+            (back.left.len(), back.right.len()),
+            (count, count),
+            "{what}"
+        );
+        let mut worst = 0.0f64;
         for (k, (l, r)) in back.left.iter().zip(&back.right).enumerate() {
-            let (want_l, want_r) = sine(k, exact);
-            let off = (f64::from(*l) - want_l)
-                .abs()
-                .max((f64::from(*r) - want_r).abs());
-            assert!(off < 1e-3, "{from} to {to}, frame {k}: off by {off}");
+            let want = sine(k, count);
+            worst = worst.max((f64::from(*l) - want.0).abs());
+            worst = worst.max((f64::from(*r) - want.1).abs());
         }
+        // The library reads 1/256 of an input frame off its place; at the
+        // widest steps that and its shortened filter count for more.
+        let wide = from.max(to) / from.min(to) > 16;
+        let most = if wide { 1e-3 } else { 1e-4 };
+        assert!(worst < most, "{what}: off by {worst}");
+        // The same from memory.
+        let file = read_layer(&path, f64::from(from), None).unwrap();
+        let memory = resample_layer(&file, f64::from(to), want.map(|w| w as u64)).unwrap();
+        same(&memory, &back);
     }
+}
+
+#[test]
+fn a_wanted_count_must_fit_and_changes_nothing_at_the_same_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.caf");
+    let layer = played(3, 1_000);
+    let samples: Vec<f32> = layer
+        .left
+        .iter()
+        .zip(&layer.right)
+        .flat_map(|(l, r)| [*l, *r])
+        .collect();
+    float_file(&path, 48_000, 2, &samples);
+    for want in [None, Some(1_000), Some(1_003), Some(5), Some(u64::MAX)] {
+        same(&read_layer(&path, RATE, want).unwrap(), &layer);
+        same(&resample_layer(&layer, RATE, want).unwrap(), &layer);
+    }
+    // 918.75 frames.
+    for want in [0, 1, 900, 930, 1_000, u64::MAX] {
+        assert!(read_layer(&path, 44_100.0, Some(want)).is_err(), "{want}");
+        assert!(resample_layer(&layer, 44_100.0, Some(want)).is_err());
+    }
+    for want in [917, 921] {
+        let back = read_layer(&path, 44_100.0, Some(want)).unwrap();
+        assert_eq!(back.left.len() as u64, want);
+    }
+}
+
+/// Silence that was never sent is not written out either.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn silent_chunks_take_no_room_on_the_disk() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let w = LoopWriter::start(dir.path()).unwrap();
+    let path = dir.path().join(LOOPS_DIR).join("Loop 1.caf");
+    // 100 MB of silence, a chunk, and as much again.
+    w.chunk(0, LoopId::One, RATE, 800, chunk(0, 800));
+    until("the chunk is written", || {
+        frames_in(&path) == 801 * CHUNK_FRAMES as u64
+    });
+    // As a crash leaves it.
+    assert!(!CafReader::open(&path).unwrap().info().size_known);
+    let whole = |frames: usize| {
+        let back = read_layer(&path, RATE, None).unwrap();
+        assert_eq!(back.left.len(), frames);
+        let (at, end) = (800 * CHUNK_FRAMES, 801 * CHUNK_FRAMES);
+        assert!(back.left[..at].iter().all(|s| s.to_bits() == 0));
+        assert!((at..end).all(|i| (back.left[i], back.right[i]) == value(0, i)));
+        assert!(back.right[end..].iter().all(|s| s.to_bits() == 0));
+    };
+    whole(801 * CHUNK_FRAMES);
+    let frames = 1_600 * CHUNK_FRAMES + 5;
+    w.done(0, frames as u64);
+    let file = written(&w, 0);
+    assert_eq!(file.hash, hash_file(&path).unwrap());
+    whole(frames);
+    // The Mac's file system fills up to 16 MB of a hole, so not nothing.
+    let meta = std::fs::metadata(&path).unwrap();
+    let on_disk = meta.blocks() * 512;
+    assert!(
+        meta.len() > 200 << 20 && on_disk < 40 << 20,
+        "{on_disk} bytes"
+    );
 }
 
 #[test]
@@ -459,13 +549,13 @@ fn one_channel_reads_as_two_and_none_as_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mono.caf");
     float_file(&path, 48_000, 1, &[0.1, -0.2, 0.3]);
-    let back = read_layer(&path, RATE).unwrap();
+    let back = read_layer(&path, RATE, None).unwrap();
     assert_eq!(back.left, [0.1, -0.2, 0.3]);
     assert_eq!(back.right, back.left);
     let path = dir.path().join("empty.caf");
     float_file(&path, 48_000, 2, &[]);
     for to in [48_000.0, 44_100.0] {
-        assert!(read_layer(&path, to).unwrap().left.is_empty());
+        assert!(read_layer(&path, to, None).unwrap().left.is_empty());
     }
 }
 
@@ -473,17 +563,20 @@ fn one_channel_reads_as_two_and_none_as_nothing() {
 fn bad_files_and_rates_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.caf");
-    assert!(matches!(read_layer(&path, RATE), Err(MediaError::Io(_))));
-    assert!(read_layer(dir.path(), RATE).is_err());
+    assert!(matches!(
+        read_layer(&path, RATE, None),
+        Err(MediaError::Io(_))
+    ));
+    assert!(read_layer(dir.path(), RATE, None).is_err());
     std::fs::write(&path, b"").unwrap();
     assert!(matches!(
-        read_layer(&path, RATE),
+        read_layer(&path, RATE, None),
         Err(MediaError::NotCaf(_))
     ));
     let good = dir.path().join("good.caf");
     float_file(&good, 48_000, 2, &[0.25; 64]);
     for rate in [f64::NAN, f64::INFINITY, 0.0, -1.0, 1e12] {
-        assert!(read_layer(&good, rate).is_err(), "{rate}");
+        assert!(read_layer(&good, rate, None).is_err(), "{rate}");
     }
     // Every single damaged byte of the header: an answer, never a panic.
     let bytes = std::fs::read(&good).unwrap();
@@ -492,9 +585,23 @@ fn bad_files_and_rates_are_errors() {
             let mut bad = bytes.clone();
             bad[at] ^= flip;
             std::fs::write(&path, &bad).unwrap();
-            if let Ok(pcm) = read_layer(&path, RATE) {
+            if let Ok(pcm) = read_layer(&path, RATE, None) {
                 assert!(pcm.left.len() <= bytes.len(), "byte {at}");
             }
+        }
+    }
+    // A rate no device has would make a small file huge at another.
+    for (rate, ok) in [
+        (1u32, false),
+        (1_000, false),
+        (7_999, false),
+        (8_000, true),
+        (768_000, true),
+    ] {
+        let path = dir.path().join(format!("{rate}.caf"));
+        float_file(&path, rate, 2, &[0.25; 64]);
+        for to in [f64::from(rate), 192_000.0] {
+            assert_eq!(read_layer(&path, to, None).is_ok(), ok, "{rate} at {to}");
         }
     }
     // A length that takes no room on the disk, but would in memory.
@@ -504,7 +611,7 @@ fn bad_files_and_rates_are_errors() {
     let file = std::fs::OpenOptions::new().write(true).open(&long).unwrap();
     if file.set_len(1 << 40).is_ok() {
         assert!(matches!(
-            read_layer(&long, RATE),
+            read_layer(&long, RATE, None),
             Err(MediaError::Unsupported(_))
         ));
     }
