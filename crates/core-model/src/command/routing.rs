@@ -7,10 +7,12 @@ use crate::document::{
     DestKind, Destination, Document, MAX_RETURN_LATENCY_MS, MidiMix, OutputPath, Patch,
 };
 use crate::error::{ModelError, Result};
+use crate::event::EventBody;
 use crate::ids::{AnyId, DestId, LaneId, OutputPathId, SeqId};
 use crate::lane::LaneInput;
 use crate::mixer::StripKind;
-use crate::rules::check_group_channel;
+use crate::rules::{check_event_fields, check_group_channel};
+use std::sync::Arc;
 
 /// Destination and output edits.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +42,10 @@ pub enum RoutingCmd {
         /// New default patch.
         default_patch: Option<Patch>,
     },
-    /// Remove a destination, re-pointing users to `replacement`.
+    /// Remove a destination, re-pointing users to `replacement`. A
+    /// pattern's rows do not hold it: without a replacement they play on
+    /// their track's destination. Refused when that would give a pattern
+    /// two rows with one note and destination.
     RemoveDestination {
         /// Target.
         dest: DestId,
@@ -264,6 +269,29 @@ fn remove_destination(
     for id in events {
         let mut ev = d.event(id)?.0.clone();
         ev.dest = rep;
+        d.replace_event(ev)?;
+    }
+    let patterns: Vec<_> = d
+        .all_events()
+        .filter(|(_, e)| {
+            e.pattern()
+                .is_some_and(|p| p.rows.iter().any(|row| row.dest == Some(dest)))
+        })
+        .map(|(_, e)| e.id)
+        .collect();
+    for id in patterns {
+        let mut ev = d.event(id)?.0.clone();
+        if let EventBody::MidiRegion {
+            pattern: Some(p), ..
+        } = &mut ev.body
+        {
+            for row in &mut Arc::make_mut(p).rows {
+                if row.dest == Some(dest) {
+                    row.dest = rep;
+                }
+            }
+        }
+        check_event_fields(d, &ev.spec())?;
         d.replace_event(ev)?;
     }
     d.instruments_mut().remove(&dest);

@@ -316,7 +316,8 @@ fn next_region(take: &Take, e: &crate::event::Event) -> Option<EventId> {
 /// same tick, length, name, loop and mute on the active take of `to_lane`.
 /// An "Until next region" loop's next region (the region it stops at) is
 /// matched too, empty when it owns none of `ids`, so the loop stops where
-/// it did. Gives the source region to its match.
+/// it did. A pattern stays on its own track: its match is empty. Gives the
+/// source region to its match.
 fn mirror_regions(
     d: &mut Document,
     seq: SeqId,
@@ -357,6 +358,9 @@ fn mirror_regions(
     for o in wanted.into_iter().filter_map(region) {
         let new = d.counters_mut().alloc_event();
         let mut copy = EventSpec::new(o.tick, o.body.clone());
+        if let EventBody::MidiRegion { pattern, .. } = &mut copy.body {
+            *pattern = None;
+        }
         copy.mute = o.mute;
         d.insert_event(seq, to_lane, None, copy.with_id(new))?;
         r.created.push(AnyId::Event(new));

@@ -2,16 +2,17 @@
 //! flatten and per-use parameters.
 
 use super::event::{ensure_drum_row, insert_specs};
+use super::region::{UNLOOP_TO_SPLIT, split_midi_at};
 use super::sequence::clone_sequence;
 use super::{Context, Report};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::{Event, EventBody, EventSpec, LoopCount};
+use crate::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
 use crate::lane::{DrumLayout, Lane, Take};
 use crate::midi_region::{ownable, owned, region_name_for, window};
 use crate::query::flatten::Walk;
-use crate::query::length::reference_span;
+use crate::query::length::{Lengths, fill_stop, reference_span};
 use crate::query::seq_length;
 use crate::rules::{check_event_fields, check_reference};
 use crate::selection::ViewFilter;
@@ -44,6 +45,8 @@ pub enum ReferenceCmd {
     /// time range into new sequence(s) and put reference(s) in their place.
     /// New lanes keep the source lanes' routing, mute, solo, play quantize,
     /// play shift and drum layout; events the view filter hides stay put.
+    /// A pattern is split at the range's edges and the part inside moves;
+    /// a looped one the range would cut refuses with [`UNLOOP_TO_SPLIT`].
     FromSelection {
         /// The sequence the selection is in.
         seq: SeqId,
@@ -163,11 +166,15 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
         .map(|x| x.audio_out)
         .collect();
     let mut specs = Vec::with_capacity(resolved.len());
+    let mut had_pattern = false;
     for x in resolved {
-        let source_gc = x
-            .path
-            .last()
-            .and_then(|p| d.event(p.event).ok())
+        let source = x.path.last().and_then(|p| d.event(p.event).ok());
+        // A pattern's hit leads to its region, whose channel it does not
+        // play on.
+        let is_hit = source.is_some_and(|(e, _)| e.pattern().is_some());
+        had_pattern |= is_hit;
+        let source_gc = source
+            .filter(|_| !is_hit)
             .and_then(|(e, _)| e.group_channel);
         specs.push(EventSpec {
             tick: x.tick,
@@ -207,6 +214,9 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
         r.warnings.push(format!(
             "{unresolved} flattened events had no destination and now follow this track's"
         ));
+    }
+    if had_pattern {
+        r.warnings.push("Patterns became notes".to_string());
     }
     let old_len = seq_length(d, loc.seq)?;
     let target = target_of(d, event)?;
@@ -394,6 +404,13 @@ fn make_reference(
             "no tracks of that sequence are selected",
         ));
     }
+    let patterns = cut_patterns(d, seq, &lanes, (a, b), src, r)?;
+    // The tracks with the pieces the cuts made.
+    let cut = d.sequence(seq)?;
+    let lanes: Vec<Lane> = lanes
+        .iter()
+        .filter_map(|l| cut.lane(l.id).cloned())
+        .collect();
     let groups: Vec<Vec<Lane>> = if per_lane {
         lanes.into_iter().map(|l| vec![l]).collect()
     } else {
@@ -429,7 +446,8 @@ fn make_reference(
             });
             new_lanes.push_back(nl);
             if let Some(t) = l.active() {
-                moves.push((nl_id, plan_lane(l.id, t, (a, b), filter, &src.selected)));
+                let plan = plan_lane(l.id, t, (a, b), filter, &src.selected, &patterns);
+                moves.push((nl_id, plan));
             }
         }
         let mut s = Sequence::new(
@@ -468,6 +486,68 @@ fn make_reference(
     Ok(())
 }
 
+/// Splits the patterns on the active takes of `lanes` at the edges of the
+/// range, so that each lies wholly inside or outside it, and gives the ones
+/// inside. A pattern the view shows no notes of stays whole and is not
+/// given, unless it is selected. Refuses a looped pattern whose first pass
+/// meets the range when not all its passes lie inside; one whose first pass
+/// misses it stays and plays on, as a looped region of notes does.
+fn cut_patterns(
+    d: &mut Document,
+    seq: SeqId,
+    lanes: &[Lane],
+    (a, b): (Tick, Tick),
+    src: &Source<'_>,
+    r: &mut Report,
+) -> Result<BTreeSet<EventId>> {
+    let mut inside = BTreeSet::new();
+    for lane in lanes {
+        let Some(take) = lane.active() else {
+            continue;
+        };
+        for e in take.events.values().filter(|e| e.pattern().is_some()) {
+            let EventBody::MidiRegion {
+                length, loop_count, ..
+            } = e.body
+            else {
+                continue;
+            };
+            let (start, end) = (e.tick, e.tick + length);
+            let shown = src.filter.allows(lane.id, EventKind::Note);
+            if !(shown || src.selected.contains(&e.id)) || end <= a || b <= start {
+                continue;
+            }
+            if loop_count != LoopCount::Count(1) {
+                let stop = match loop_count {
+                    LoopCount::Count(n) => start + length.times(i64::from(n)),
+                    LoopCount::Fill => fill_stop(&mut Lengths::default(), d, seq, (lane, take), e)
+                        .map_or(end, |s| s.max(end)),
+                };
+                if start < a || b < stop {
+                    return Err(ModelError::invalid(UNLOOP_TO_SPLIT));
+                }
+                inside.insert(e.id);
+                continue;
+            }
+            let cuts: Vec<Tick> = [a, b]
+                .into_iter()
+                .filter(|c| start < *c && *c < end)
+                .collect();
+            let pieces = if cuts.is_empty() {
+                Vec::new()
+            } else {
+                split_midi_at(d, e.id, &cuts, r)?
+            };
+            if start < a {
+                inside.extend(pieces.first());
+            } else {
+                inside.insert(e.id);
+            }
+        }
+    }
+    Ok(inside)
+}
+
 /// What Make Reference moves from one source track's active take.
 struct LanePlan {
     /// The events that move, regions last, in take order.
@@ -482,19 +562,26 @@ struct LanePlan {
 /// events of each selected MIDI region (`selected`), hidden ones too.
 /// Every MIDI region that owns a moving event, starts in the range or is
 /// selected is listed with its window clipped to the range; a region whose
-/// window misses the range keeps its events here instead.
+/// window misses the range keeps its events here instead. Of the regions
+/// with a pattern, exactly `patterns` move ([`cut_patterns`]).
 fn plan_lane(
     lane: LaneId,
     take: &Take,
     (a, b): (Tick, Tick),
     filter: &ViewFilter,
     selected: &[EventId],
+    patterns: &BTreeSet<EventId>,
 ) -> LanePlan {
     let by_id: BTreeMap<EventId, &Event> = take.events.values().map(|e| (e.id, e)).collect();
     let is_region = |e: &Event| matches!(e.body, EventBody::MidiRegion { .. });
     let chosen: BTreeSet<EventId> = selected
         .iter()
-        .filter(|id| by_id.get(id).is_some_and(|e| is_region(e)))
+        .filter(|id| {
+            by_id
+                .get(id)
+                .is_some_and(|e| is_region(e) && e.pattern().is_none())
+        })
+        .chain(patterns.iter().filter(|id| by_id.contains_key(id)))
         .copied()
         .collect();
     let mut events: BTreeSet<EventId> = take
@@ -509,7 +596,7 @@ fn plan_lane(
         .collect();
     let mut regions: BTreeSet<EventId> = chosen;
     for e in take.events.values() {
-        let in_range = is_region(e) && e.tick >= a && e.tick < b;
+        let in_range = is_region(e) && e.pattern().is_none() && e.tick >= a && e.tick < b;
         if in_range && filter.allows(lane, e.body.kind()) {
             regions.insert(e.id);
         }
