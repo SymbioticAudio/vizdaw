@@ -255,8 +255,9 @@ impl History {
     }
 
     /// The EQ every new strip but master gets (plan 6g Rulings 5, 6; plan
-    /// 6g-2 Ruling 1); `None`: none. Read by each [`History::execute`];
-    /// undo and redo restore stored versions and never read it.
+    /// 6g-2 Ruling 1), except a bounced track's; `None`: none. Read by each
+    /// [`History::execute`]; undo and redo restore stored versions and
+    /// never read it.
     pub fn set_new_strip_eq(&mut self, plugin: Option<PluginRef>) {
         self.new_strip_eq = plugin;
     }
@@ -514,7 +515,9 @@ impl History {
             let unused = unused.into_iter().map(AnyId::Media);
             applied.report.removed.extend(unused);
         }
-        if let Some(p) = &self.new_strip_eq {
+        // A bounced track's sound already went through its channel's EQ.
+        let bounced = matches!(cmd, Command::Bounce(_));
+        if let Some(p) = self.new_strip_eq.as_ref().filter(|_| !bounced) {
             let filled = fill_new_eqs(&mut applied.doc, &mut applied.report, p);
             if filled > 0
                 && let Some(note) = &self.new_strip_eq_note

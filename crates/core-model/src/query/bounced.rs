@@ -192,6 +192,12 @@ pub fn plays_on_between_regions(lane: &Lane) -> bool {
     lane.midi_dest.is_some() && playback_effects(lane).any(|f| own_pattern(f) || latches(f))
 }
 
+/// Whether `lane`'s MIDI effects sound without any note on it: a pattern
+/// with a note of its own.
+pub(crate) fn plays_by_itself(lane: &Lane) -> bool {
+    lane.midi_dest.is_some() && playback_effects(lane).any(own_pattern)
+}
+
 /// A pattern with a note of its own, which needs no event to sound. One
 /// with no hits is silent.
 fn own_pattern(f: &InputFx) -> bool {

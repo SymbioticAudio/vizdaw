@@ -5,16 +5,14 @@
 use super::Report;
 use super::audio::{self, AudioCmd};
 use super::media::{NewMedia, add_file};
-use super::routing::add_output;
+use super::new_audio_track::{add_audio_track, index_below};
 use crate::document::{Document, MediaOrigin, SlotOwner};
 use crate::error::{ModelError, Result};
 use crate::event::Fade;
 use crate::ids::{AnyId, PluginInstanceId, SeqId, StripId};
-use crate::lane::Lane;
 use crate::looper::{
     LoopLayer, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS, check, is_looper, next_shown,
 };
-use crate::marks::lane_strip;
 use crate::mixer::StripKind;
 use crate::time::Tick;
 use std::sync::Arc;
@@ -286,16 +284,6 @@ pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<u
     index_below(d, seq, strip_of(d, slot)?)
 }
 
-/// Where in `seq` a new track for what `strip` plays goes: below the last
-/// track that plays through it, else at the end.
-pub fn index_below(d: &Document, seq: SeqId, strip: StripId) -> Result<usize> {
-    let lanes = &d.sequence(seq)?.lanes;
-    let own = lanes
-        .iter()
-        .rposition(|l| lane_strip(d, l.id) == Some(strip));
-    Ok(own.map_or(lanes.len(), |i| i + 1))
-}
-
 /// Makes one track of audio that `strip` played, at `index`; its media is of
 /// `origin`.
 fn add_track(
@@ -311,18 +299,11 @@ fn add_track(
     let own = d.mixer().strip(strip)?;
     // The master's fader works on the new track too.
     let set = (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan));
-    let out = add_output(d, &t.name, "audio:1-2", r);
-    let new = d.mixer().find_kind(StripKind::AudioPath(out));
-    if let (Some(new), Some((output, gain_db, pan))) = (new, set) {
+    let (lane, new) = add_audio_track(d, seq, index, &t.name, r)?;
+    if let Some((output, gain_db, pan)) = set {
         let new = d.mixer_mut().strip_mut(new)?;
         (new.output, new.gain_db, new.pan) = (output, gain_db, pan);
     }
-    let c = d.counters_mut();
-    let (lane, take) = (c.alloc_lane(), c.alloc_take());
-    let mut row = Lane::new(lane, take, t.name.clone());
-    row.audio_out = Some(out);
-    d.seq_mut(seq)?.lanes.insert(index, row);
-    r.created.extend([AnyId::Lane(lane), AnyId::Take(take)]);
     for copy in &t.copies {
         let region = AudioCmd::Insert {
             seq,

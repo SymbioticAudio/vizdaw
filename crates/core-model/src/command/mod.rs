@@ -1,6 +1,7 @@
 //! Commands: every edit is a `Command` applied by the pure [`apply`].
 
 pub mod audio;
+pub mod bounce;
 pub mod drum;
 pub mod event;
 pub mod groups;
@@ -8,6 +9,7 @@ pub mod lane;
 pub mod looper;
 pub mod media;
 pub mod mixer;
+pub(crate) mod new_audio_track;
 pub mod record;
 pub mod reference;
 pub mod region;
@@ -18,6 +20,7 @@ pub mod settings;
 pub(crate) mod strips;
 
 pub use audio::{AudioCmd, CrossfadeLength, FadeEdge};
+pub use bounce::{BounceCmd, BouncedTrack};
 pub use drum::DrumCmd;
 pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
 pub use groups::GroupCmd;
@@ -110,6 +113,8 @@ pub enum Command {
     Mixer(MixerCmd),
     /// Looper edits.
     Looper(LooperCmd),
+    /// Bounce in Place.
+    Bounce(BounceCmd),
     /// Fader-group edits.
     Groups(GroupCmd),
     /// Document-settings edits.
@@ -162,6 +167,7 @@ impl Command {
             Command::Media(c) => c.name(),
             Command::Mixer(c) => c.name(),
             Command::Looper(c) => c.name(),
+            Command::Bounce(c) => c.name(),
             Command::Groups(c) => c.name(),
             Command::Settings(c) => c.name(),
             Command::Record(p) => p.name(),
@@ -250,6 +256,10 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
         Command::Looper(c) => {
             looper::apply(&mut d, c, &mut report)?;
+            None
+        }
+        Command::Bounce(c) => {
+            bounce::apply(&mut d, c, &mut report)?;
             None
         }
         Command::Groups(c) => {
