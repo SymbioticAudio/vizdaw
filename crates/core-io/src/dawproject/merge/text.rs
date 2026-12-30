@@ -64,6 +64,12 @@ pub const USES_AS_NOTES: &str = "Uses of a sequence turned into the notes they p
 /// Detail: "Strip '<strip>': send to '<bus>'".
 pub const SEND_CURVES_GONE: &str =
     "Automation of sends to buses the other DAW removed (removed with the sends)";
+/// Changed: the strips of buses and tracks the other DAW deleted that held
+/// VizDAW's built-in effects, which the file does not hold, removed with
+/// their strips. Detail: "Strip '<strip>'", with " (track '<track>')" when
+/// its track has another name.
+pub const BUILTINS_GONE: &str =
+    "Strips the other DAW deleted that held built-in effects (removed with them)";
 
 // ---------------------------------------------------------------- Left out
 
@@ -109,7 +115,7 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 18] = [
+pub const LINES: [(&str, ItemKind); 19] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
     (KEPT_EMPTY, ItemKind::Conflict),
@@ -121,6 +127,7 @@ pub const LINES: [(&str, ItemKind); 18] = [
     (LOOPS_UNROLLED, ItemKind::Changed),
     (USES_AS_NOTES, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
+    (BUILTINS_GONE, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),
     (MERGED, ItemKind::Note),
     (BY_NAME, ItemKind::Note),
