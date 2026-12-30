@@ -506,11 +506,14 @@ impl Quantized {
         self.differs(t, t)
     }
 
-    /// Whether a note at `t`, quantized, sounds at another time than one at
-    /// `plain`, which is not, in any pass.
+    /// Whether quantize moves a note at `t`, and to another time than one
+    /// at `plain`, which is not quantized, in any pass.
     fn differs(&self, t: Tick, plain: Tick) -> bool {
         let mut later = self.later.iter().map(|by| Tick(*by));
-        later.any(|by| self.spec.apply(t + by) != plain + by)
+        later.any(|by| {
+            let heard = self.spec.apply(t + by);
+            heard != t + by && heard != plain + by
+        })
     }
 }
 

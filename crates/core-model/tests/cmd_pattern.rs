@@ -1146,6 +1146,18 @@ fn make_pattern_says_what_plays_at_another_time() {
         from_notes(&d).report.warnings,
         ["1 note plays at another time without play quantize"]
     );
+    // On the quantize's grid of 1/8 triplets, so it left the first one
+    // alone: only the step moves it.
+    let triplet = Q / 3;
+    let notes = [triplet, Q / 8, Q / 8 * 5].map(|t| note(t, 36, 100, Q / 16));
+    let d = quantize(&notes_region(&song(), 0, BAR, notes.into()), triplet);
+    assert_eq!(
+        from_notes(&d).report.warnings,
+        [
+            "1 hit moved onto a step",
+            "2 notes play at another time without play quantize"
+        ]
+    );
 }
 
 #[test]
