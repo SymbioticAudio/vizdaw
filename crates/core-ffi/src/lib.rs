@@ -66,6 +66,7 @@ pub mod overviews;
 pub mod passes;
 pub mod platform;
 pub mod plugins;
+pub mod presets;
 pub mod project_id;
 pub mod record;
 pub mod recovery;

@@ -1,0 +1,106 @@
+//! A preset's name, and the file and folder names made from names.
+
+use core_fsafe::windows_safe_name;
+use core_model::mixer::PluginRef;
+
+/// The longest preset name, in characters.
+const MAX_NAME: usize = 100;
+/// File and folder names are cut to this many bytes, which leaves room for
+/// a number, the plug-in's digits and an ending in the usual 255.
+const MAX_STEM_BYTES: usize = 200;
+
+/// A preset's name: trimmed, 1 to 100 characters, none of them invisible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetName(String);
+
+/// Why a text is no preset name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    /// Nothing is left after trimming.
+    Empty,
+    /// Over 100 characters.
+    TooLong,
+    /// A control, zero-width, bidi or line separator character.
+    BadCharacter,
+}
+
+impl PresetName {
+    /// `text`, trimmed, when it is a name.
+    pub fn new(text: &str) -> Result<PresetName, NameError> {
+        let name = text.trim();
+        if name.is_empty() {
+            return Err(NameError::Empty);
+        }
+        if name.chars().nth(MAX_NAME).is_some() {
+            return Err(NameError::TooLong);
+        }
+        if name.chars().any(unseen) {
+            return Err(NameError::BadCharacter);
+        }
+        Ok(PresetName(name.to_owned()))
+    }
+
+    /// The name as it is shown.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name in lower case: two names with equal keys are one name.
+    pub fn key(&self) -> String {
+        self.0.to_lowercase()
+    }
+}
+
+/// Characters that could hide, or make two names look the same: controls,
+/// zero-width characters, bidi controls and marks, and line and paragraph
+/// separators.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// The name of `name`'s file, without its ending. It is the same on every
+/// system, so a folder can move between computers. Two names may give one
+/// stem.
+pub fn file_stem(name: &PresetName) -> String {
+    safe(name.as_str())
+}
+
+/// The name of `plugin`'s folder: its name, for people, and 16 digits
+/// made from its ID, which tell plug-ins apart.
+pub fn folder_name(plugin: &PluginRef) -> String {
+    let name = match plugin.name.trim() {
+        "" => "Plug-in",
+        name => name,
+    };
+    let digits = blake3::hash(plugin.id.as_bytes()).to_hex();
+    format!("{} {digits:.16}", safe(name))
+}
+
+/// `text` as a file name every system takes: the characters Windows
+/// refuses, those [`unseen`] and a leading dot become `-`, and it is cut
+/// to [`MAX_STEM_BYTES`] (a device name's extra `-` may add one).
+fn safe(text: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        let refused = matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+        let c = if refused || unseen(c) || (i == 0 && c == '.') {
+            '-'
+        } else {
+            c
+        };
+        if out.len() + c.len_utf8() > MAX_STEM_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    windows_safe_name(&out).into_owned()
+}

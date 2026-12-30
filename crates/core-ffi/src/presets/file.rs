@@ -1,0 +1,243 @@
+//! The `.vizpreset` file.
+//!
+//! The 8 bytes `VIZPRST1`; the header's length as a little-endian `u32`;
+//! the header as JSON; the plug-in's state; the BLAKE3 of all of it, 32
+//! bytes. A file is foreign data: every length it claims is checked
+//! against the file's own before anything is reserved for it.
+
+use super::names::PresetName;
+use core_model::mixer::{ParamId, PluginRef};
+use core_model::state::MAX_STATE_BYTES;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+
+const MAGIC: &[u8; 8] = b"VIZPRST1";
+const VERSION: u64 = 1;
+/// The longest header, in bytes.
+const MAX_HEADER_BYTES: u64 = 1024 * 1024;
+/// The magic and the header's length.
+const START_BYTES: u64 = 12;
+const SUM_BYTES: u64 = 32;
+
+/// One preset: all of a plug-in's settings under a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresetFile {
+    /// The name shown, whatever the file is called.
+    pub name: PresetName,
+    /// The plug-in it belongs to.
+    pub plugin: PluginRef,
+    /// The plug-in's state.
+    pub state: Arc<[u8]>,
+    /// Parameter values that go over the state.
+    pub params: BTreeMap<ParamId, f64>,
+}
+
+/// What a list needs of a preset, read without its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetHeader {
+    /// The name shown, whatever the file is called.
+    pub name: PresetName,
+    /// The plug-in it belongs to.
+    pub plugin: PluginRef,
+    /// Which contents these are.
+    pub mark: FileMark,
+}
+
+/// The checksum that ends the file: it tells whether a preset is still the
+/// one that was seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMark([u8; 32]);
+
+/// Why a preset file cannot be written or read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileError {
+    /// It does not begin like a preset.
+    NotAPreset,
+    /// A newer VizDAW wrote it.
+    Newer,
+    /// Its parts do not fit together, or a value is not a finite number.
+    Damaged,
+    /// It belongs to another plug-in, or to another format of this one.
+    OtherPlugin,
+    /// The state is over 64 MiB, or the header over 1 MiB.
+    TooLarge,
+    /// The system's answer. A link, a folder or a pipe is not opened.
+    Io(String),
+}
+
+/// The part of the header every version has.
+#[derive(Deserialize)]
+struct Version {
+    version: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    version: u64,
+    name: String,
+    plugin: PluginRef,
+    params: BTreeMap<ParamId, f64>,
+    state_len: u64,
+}
+
+/// The bytes of `p`'s file.
+pub fn encode(p: &PresetFile) -> Result<Vec<u8>, FileError> {
+    if p.params.values().any(|v| !v.is_finite()) {
+        return Err(FileError::Damaged);
+    }
+    let state_len = p.state.len() as u64;
+    if state_len > MAX_STATE_BYTES {
+        return Err(FileError::TooLarge);
+    }
+    let header = serde_json::to_vec(&Header {
+        version: VERSION,
+        name: p.name.as_str().to_owned(),
+        plugin: p.plugin.clone(),
+        params: p.params.clone(),
+        state_len,
+    })
+    .map_err(|e| FileError::Io(e.to_string()))?;
+    let header_len = u32::try_from(header.len())
+        .ok()
+        .filter(|n| u64::from(*n) <= MAX_HEADER_BYTES)
+        .ok_or(FileError::TooLarge)?;
+    let mut out = [
+        MAGIC.as_slice(),
+        &header_len.to_le_bytes(),
+        &header,
+        &p.state,
+    ]
+    .concat();
+    let sum = blake3::hash(&out);
+    out.extend_from_slice(sum.as_bytes());
+    Ok(out)
+}
+
+/// The preset at `path`, whole and with a right checksum, when it belongs
+/// to `slot`'s plug-in (by format and ID only).
+pub fn read(path: &Path, slot: &PluginRef) -> Result<(PresetFile, FileMark), FileError> {
+    let mut opened = open(path, slot)?;
+    let state = take(&mut opened.file, opened.state_len)?;
+    opened.hasher.update(&state);
+    let mark = read_mark(&mut opened.file)?;
+    if opened.hasher.finalize().as_bytes() != &mark.0 {
+        return Err(FileError::Damaged);
+    }
+    let preset = PresetFile {
+        name: opened.name,
+        plugin: opened.plugin,
+        state: state.into(),
+        params: opened.params,
+    };
+    Ok((preset, mark))
+}
+
+/// The name, plug-in and mark of the preset at `path`, as [`read`], but
+/// without reading the state, so a wrong checksum is not noticed.
+pub fn read_header(path: &Path, slot: &PluginRef) -> Result<PresetHeader, FileError> {
+    let mut opened = open(path, slot)?;
+    let sum_at = SeekFrom::End(-(SUM_BYTES as i64));
+    opened.file.seek(sum_at).map_err(io)?;
+    Ok(PresetHeader {
+        name: opened.name,
+        plugin: opened.plugin,
+        mark: read_mark(&mut opened.file)?,
+    })
+}
+
+/// A file whose header is read and fits it, at the start of its state.
+struct Opened {
+    file: File,
+    /// Of everything read so far.
+    hasher: blake3::Hasher,
+    name: PresetName,
+    plugin: PluginRef,
+    params: BTreeMap<ParamId, f64>,
+    state_len: u64,
+}
+
+fn open(path: &Path, slot: &PluginRef) -> Result<Opened, FileError> {
+    let mut file = core_fsafe::open_regular(path).map_err(io)?;
+    let file_len = file.metadata().map_err(io)?.len();
+    let mut magic = [0; 8];
+    match file.read_exact(&mut magic) {
+        Ok(()) if &magic == MAGIC => {}
+        Err(e) if e.kind() != ErrorKind::UnexpectedEof => return Err(io(e)),
+        _ => return Err(FileError::NotAPreset),
+    }
+    let mut len = [0; 4];
+    file.read_exact(&mut len).map_err(io)?;
+
+    // What is left for the header and the state.
+    let room = file_len
+        .checked_sub(START_BYTES + SUM_BYTES)
+        .ok_or(FileError::Damaged)?;
+    let header_len = u64::from(u32::from_le_bytes(len));
+    let state_room = room.checked_sub(header_len).ok_or(FileError::Damaged)?;
+    if header_len > MAX_HEADER_BYTES {
+        return Err(FileError::TooLarge);
+    }
+    let bytes = take(&mut file, header_len)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&magic).update(&len).update(&bytes);
+
+    // The version first: a newer header may hold anything else.
+    let Version { version } = parse(&bytes)?;
+    if version > VERSION {
+        return Err(FileError::Newer);
+    }
+    let header: Header = parse(&bytes)?;
+    if version != VERSION || header.state_len != state_room {
+        return Err(FileError::Damaged);
+    }
+    if header.state_len > MAX_STATE_BYTES {
+        return Err(FileError::TooLarge);
+    }
+    if header.params.values().any(|v| !v.is_finite()) {
+        return Err(FileError::Damaged);
+    }
+    let name = PresetName::new(&header.name).map_err(|_| FileError::Damaged)?;
+    if (header.plugin.format, &header.plugin.id) != (slot.format, &slot.id) {
+        return Err(FileError::OtherPlugin);
+    }
+    Ok(Opened {
+        file,
+        hasher,
+        name,
+        plugin: header.plugin,
+        params: header.params,
+        state_len: header.state_len,
+    })
+}
+
+fn parse<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, FileError> {
+    serde_json::from_slice(bytes).map_err(|_| FileError::Damaged)
+}
+
+/// The next `len` bytes; the caller has checked `len` against the file's
+/// length and a limit.
+fn take(file: &mut File, len: u64) -> Result<Vec<u8>, FileError> {
+    let len = usize::try_from(len).map_err(|_| FileError::TooLarge)?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes).map_err(io)?;
+    Ok(bytes)
+}
+
+fn read_mark(file: &mut File) -> Result<FileMark, FileError> {
+    let mut sum = [0; SUM_BYTES as usize];
+    file.read_exact(&mut sum).map_err(io)?;
+    Ok(FileMark(sum))
+}
+
+/// A file that ends too soon is damaged; the rest is the system's answer.
+fn io(e: std::io::Error) -> FileError {
+    match e.kind() {
+        ErrorKind::UnexpectedEof => FileError::Damaged,
+        _ => FileError::Io(e.to_string()),
+    }
+}

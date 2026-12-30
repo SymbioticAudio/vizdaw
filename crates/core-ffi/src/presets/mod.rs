@@ -1,0 +1,8 @@
+//! The user's own plug-in presets: one file per preset, in the app's
+//! support folder (session tools design §4). A song never needs them.
+
+mod file;
+mod names;
+
+pub use file::{FileError, FileMark, PresetFile, PresetHeader, encode, read, read_header};
+pub use names::{NameError, PresetName, file_stem, folder_name};
