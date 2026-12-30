@@ -4097,3 +4097,300 @@ fn the_diff_words_a_join() {
     );
     assert!(!deleted[0].co_producers, "{deleted:?}");
 }
+
+/// Step sequencer Task 6: sequence 0 with a pattern "Beat" of one bar on
+/// lane 1 "Lead Vox": Kick `x...x...x...x...`, Snare `....x.......x...`
+/// and Closed Hi-Hat, empty. Returns the song and the region.
+fn pattern_song(d: &Document, lane: LaneId) -> (Document, core_model::ids::EventId) {
+    use core_model::command::PatternCmd;
+    let create = PatternCmd::Create {
+        seq: SeqId(0),
+        lane,
+        tick: Tick(0),
+        length: Tick(4 * PPQ),
+        name: Some("Beat".into()),
+    };
+    let a = apply(d, &Command::Pattern(create)).unwrap();
+    let core_model::ids::AnyId::Event(region) = a.report.created[0] else {
+        panic!("{:?}", a.report);
+    };
+    let d = set_steps(&a.doc, region, 0, &[0, 4, 8, 12], true);
+    (set_steps(&d, region, 1, &[4, 12], true), region)
+}
+
+/// The row at `index` of the pattern in `region`.
+fn step_row(
+    d: &Document,
+    region: core_model::ids::EventId,
+    index: usize,
+) -> core_model::ids::StepRowId {
+    d.event(region).unwrap().0.pattern().unwrap().rows[index].id
+}
+
+fn set_steps(
+    d: &Document,
+    region: core_model::ids::EventId,
+    row: usize,
+    steps: &[u8],
+    on: bool,
+) -> Document {
+    use core_model::pattern::{NEW_HIT, Step};
+    let step = Step {
+        velocity: if on { NEW_HIT } else { 0 },
+        repeats: 1,
+    };
+    let set = core_model::command::PatternCmd::SetSteps {
+        region,
+        row: step_row(d, region, row),
+        steps: steps.iter().map(|i| (*i, step)).collect(),
+    };
+    run(d, Command::Pattern(set))
+}
+
+fn set_row(
+    d: &Document,
+    region: core_model::ids::EventId,
+    row: usize,
+    change: core_model::command::RowChange,
+) -> Document {
+    let row = step_row(d, region, row);
+    let set = core_model::command::PatternCmd::SetRow {
+        region,
+        row,
+        change,
+    };
+    run(d, Command::Pattern(set))
+}
+
+#[test]
+fn the_diff_words_a_patterns_edits() {
+    use core_model::command::{PatternCmd, RowChange};
+    use core_model::pattern::StepSize;
+    let base = song();
+    let (d, region) = pattern_song(&base, lane_id(&base, "Lead Vox"));
+    let change = |after: &Document| -> String {
+        let items = describe(&d, after);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].thing, "Track 2, Lead Vox");
+        items[0].change.clone()
+    };
+    let six = set_steps(&d, region, 0, &[1, 2, 3, 5, 6, 7], true);
+    assert_eq!(change(&six), "6 steps changed in Kick");
+    let one = set_steps(&d, region, 0, &[0, 1], false);
+    assert_eq!(change(&one), "1 step changed in Kick");
+    let row = |i, c| change(&set_row(&d, region, i, c));
+    let none = RowChange::default;
+    let quarters = RowChange {
+        steps: Some(6),
+        size: Some(StepSize::Quarter),
+        ..none()
+    };
+    assert_eq!(row(0, quarters), "Kick is now 6 steps of 1/4");
+    let single = RowChange {
+        steps: Some(1),
+        ..none()
+    };
+    assert_eq!(row(0, single), "Kick is now 1 step of 1/16");
+    let named = RowChange {
+        name: Some("Boom".into()),
+        note: Some(35),
+        ..none()
+    };
+    assert_eq!(
+        row(0, named),
+        "Row Kick renamed to \"Boom\", Boom plays B1, not C2"
+    );
+    let short = RowChange {
+        hit_len: Some(80),
+        mute: Some(true),
+        ..none()
+    };
+    assert_eq!(
+        row(1, short),
+        "Snare hits are now 80 % long, Row Snare muted"
+    );
+    let edit = |c| change(&run(&d, Command::Pattern(c)));
+    let snare = step_row(&d, region, 1);
+    let remove = PatternCmd::RemoveRow { region, row: snare };
+    assert_eq!(edit(remove), "Row Snare removed");
+    let to = PatternCmd::MoveRow {
+        region,
+        row: snare,
+        to: 0,
+    };
+    assert_eq!(edit(to), "Rows in a new order");
+    let add = PatternCmd::AddRow {
+        region,
+        note: 50,
+        name: "Tom\n".into(),
+    };
+    assert_eq!(
+        edit(add),
+        format!("Row {} added", core_model::diff::shown_name("Tom\n"))
+    );
+    assert_eq!(
+        edit(PatternCmd::SetSwing { region, swing: 58 }),
+        "Swing is now 58"
+    );
+    // The hits stay, so only the kind changes.
+    let regions = vec![region];
+    let notes = run(&d, Command::Pattern(PatternCmd::ToNotes { regions }));
+    assert_eq!(change(&notes), "region \"Beat\" converted to notes");
+    let back = run(&notes, Command::Pattern(PatternCmd::FromNotes { region }));
+    assert_eq!(
+        describe(&notes, &back)[0].change,
+        "region \"Beat\" made a pattern"
+    );
+}
+
+#[test]
+fn removing_a_row_or_clearing_steps_counts_as_a_removal() {
+    use core_model::command::{PatternCmd, RowChange};
+    let made = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Ideas".into(),
+            index: None,
+        }),
+    );
+    let mut lanes = made.sequence(SeqId(0)).unwrap().lanes.iter();
+    let ideas = lanes.find(|l| l.co_producer).unwrap().id;
+    let (d, region) = pattern_song(&made, ideas);
+    // Whether Co-Producer may do it on its own track without a yes.
+    let free = |after: &Document| {
+        let items = describe(&d, after);
+        assert_eq!(items.len(), 1, "{items:?}");
+        items[0].co_producers
+    };
+    let cmd = |c| run(&d, Command::Pattern(c));
+    let steps = |n| RowChange {
+        steps: Some(n),
+        ..RowChange::default()
+    };
+    assert!(free(&set_steps(&d, region, 0, &[1], true)));
+    assert!(!free(&set_steps(&d, region, 0, &[0], false)));
+    // Shorter takes hits away only where there were some.
+    assert!(free(&set_row(&d, region, 0, steps(13))));
+    assert!(!free(&set_row(&d, region, 0, steps(12))));
+    for i in [1, 2] {
+        let row = step_row(&d, region, i);
+        assert!(!free(&cmd(PatternCmd::RemoveRow { region, row })));
+        assert!(free(&cmd(PatternCmd::MoveRow { region, row, to: 0 })));
+    }
+    // Turned, every hit is still there.
+    let row = step_row(&d, region, 1);
+    assert!(free(&cmd(PatternCmd::Turn { region, row, by: 1 })));
+    // As notes, too.
+    let regions = vec![region];
+    assert!(free(&cmd(PatternCmd::ToNotes { regions })));
+    let gone = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![region],
+        }),
+    );
+    assert!(!free(&gone));
+}
+
+#[test]
+fn a_deleted_pattern_is_deleted_not_joined() {
+    use core_model::command::RegionCmd;
+    let base = song();
+    let vox = lane_id(&base, "Lead Vox");
+    let (d, beat) = pattern_song(&base, vox);
+    // An empty region after it.
+    let a = apply(
+        &d,
+        &Command::Region(RegionCmd::Insert {
+            seq: SeqId(0),
+            lane: vox,
+            tick: Tick(4 * PPQ),
+            length: Tick(4 * PPQ),
+            name: Some("Next".into()),
+            events: vec![],
+        }),
+    )
+    .unwrap();
+    let core_model::ids::AnyId::Event(next) = a.report.created[0] else {
+        panic!("{:?}", a.report);
+    };
+    // One goes, and the other grows over its place.
+    let grown = |gone, kept| {
+        let delete = EventCmd::Delete { events: vec![gone] };
+        let after = run(&a.doc, Command::Event(delete));
+        let trim = RegionCmd::Trim {
+            region: kept,
+            start: Tick(0),
+            length: Tick(8 * PPQ),
+        };
+        describe(&a.doc, &run(&after, Command::Region(trim)))[0]
+            .change
+            .clone()
+    };
+    assert_eq!(
+        grown(beat, next),
+        "2 regions → 1 region, 6 notes → 0 notes, region \"Next\" trimmed, region \"Beat\" deleted"
+    );
+    assert_eq!(
+        grown(next, beat),
+        "2 regions → 1 region, 6 notes → 12 notes, region \"Beat\" trimmed, region \"Next\" deleted"
+    );
+}
+
+#[test]
+fn counts_include_a_patterns_hits() {
+    let base = song();
+    let vox = lane_id(&base, "Lead Vox");
+    let (d, region) = pattern_song(&base, vox);
+    assert_eq!(
+        describe(&base, &d)[0].change,
+        "0 regions → 1 region, 0 notes → 6 notes"
+    );
+    let remove = LaneCmd::Remove {
+        seq: SeqId(0),
+        lane: vox,
+    };
+    assert_eq!(
+        describe(&d, &run(&d, Command::Lane(remove)))[0].change,
+        "deleted, with 1 region and 6 notes"
+    );
+    // A pattern's own words say what changed in it, not the count: other
+    // notes are counted beside it as it was.
+    let more = notes(&d, vox.0, 2);
+    let edited = set_steps(&more, region, 0, &[1], true);
+    assert_eq!(
+        describe(&d, &edited)[0].change,
+        "1 region → 2 regions, 6 notes → 8 notes, 1 step changed in Kick"
+    );
+    // Half as long, it plays half.
+    let trim = core_model::command::RegionCmd::Trim {
+        region,
+        start: Tick(0),
+        length: Tick(2 * PPQ),
+    };
+    assert_eq!(
+        describe(&d, &run(&d, Command::Region(trim)))[0].change,
+        "6 notes → 3 notes, region \"Beat\" trimmed"
+    );
+    // A take that goes says so too.
+    let take = LaneCmd::AddTake {
+        seq: SeqId(0),
+        lane: vox,
+        name: "Take 2".into(),
+    };
+    let two = run(&d, Command::Lane(take));
+    let old = d.lane(SeqId(0), vox).unwrap().active_take;
+    let remove = LaneCmd::RemoveTake {
+        seq: SeqId(0),
+        lane: vox,
+        take: old,
+    };
+    let said = describe(&two, &run(&two, Command::Lane(remove)))[0]
+        .change
+        .clone();
+    assert!(
+        said.contains("deleted, with 1 region and 6 notes"),
+        "{said}"
+    );
+}

@@ -13,6 +13,7 @@ use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId,
 use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
 use crate::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
+use crate::pattern::{Step, StepPattern, StepRow};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
@@ -99,6 +100,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 #[derive(Default)]
 struct Held {
     regions: usize,
+    /// Notes, the hits of patterns included.
     notes: usize,
     /// Controller points, program changes included (as
     /// [`changed_controllers`] counts them).
@@ -146,7 +148,10 @@ fn held(l: &Lane) -> Held {
         match e.body {
             // MIDI regions count as regions (MIDI regions Task 17): "2
             // regions, 14 notes".
-            EventBody::AudioRegion { .. } | EventBody::MidiRegion { .. } => h.regions += 1,
+            EventBody::AudioRegion { .. } | EventBody::MidiRegion { .. } => {
+                h.regions += 1;
+                h.notes += hits_of(e);
+            }
             EventBody::Note { .. } => h.notes += 1,
             EventBody::Automation { .. } => {}
             EventBody::Reference { .. } => h.references += 1,
@@ -155,6 +160,34 @@ fn held(l: &Lane) -> Held {
         }
     }
     h
+}
+
+/// How many notes one pass of region `e`'s pattern plays, muted rows
+/// counted; 0 for an event without one.
+fn hits_of(e: &Event) -> usize {
+    let hits = e.pattern().zip(midi_window(e));
+    hits.map_or(0, |(p, (_, length))| {
+        usize::try_from(p.hit_count(length)).unwrap_or(usize::MAX)
+    })
+}
+
+/// The hits, before and after, of the patterns that are as long in both:
+/// what changed in them has its own words ([`changed_pattern`]). One that
+/// was trimmed or split is counted like any region.
+fn kept_hits(old: &Lane, new: &Lane) -> (usize, usize) {
+    let now = regions_of(new);
+    let mut sum = (0, 0);
+    for (id, o) in regions_of(old) {
+        if let Some(e) = now.get(&id)
+            && o.pattern().is_some()
+            && e.pattern().is_some()
+            && midi_window(o).map(|w| w.1) == midi_window(e).map(|w| w.1)
+        {
+            sum.0 += hits_of(o);
+            sum.1 += hits_of(e);
+        }
+    }
+    sum
 }
 
 fn track(i: usize, name: &str) -> String {
@@ -251,7 +284,8 @@ fn midi_window(e: &Event) -> Option<(Tick, Tick)> {
 /// one's, and every event the gone one owned is now the kept one's. A
 /// gone region that owned nothing counts only when the kept region's
 /// window changed (an empty region deleted inside an unchanged one is a
-/// delete). Cheap when no MIDI region is gone.
+/// delete). A pattern neither joins nor is joined: it owns no events, but
+/// it is not empty. Cheap when no MIDI region is gone.
 fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
     let mut out: BTreeMap<EventId, Vec<&'a Event>> = BTreeMap::new();
     let after: BTreeMap<EventId, &Event> = new
@@ -267,7 +301,8 @@ fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
         let gone: Vec<&Event> = take
             .events
             .values()
-            .filter(|x| midi_window(x).is_some() && !after.contains_key(&x.id))
+            .filter(|x| midi_window(x).is_some() && x.pattern().is_none())
+            .filter(|x| !after.contains_key(&x.id))
             .collect();
         if gone.is_empty() {
             continue;
@@ -276,7 +311,7 @@ fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
         let kept: BTreeMap<EventId, (&Event, &Event)> = take
             .events
             .values()
-            .filter(|y| midi_window(y).is_some())
+            .filter(|y| midi_window(y).is_some() && y.pattern().is_none())
             .filter_map(|y| after.get(&y.id).map(|now| (y.id, (y, *now))))
             .collect();
         for x in gone {
@@ -489,6 +524,12 @@ fn changed_regions(
                 docs.0,
                 joins.get(id).map_or(&[][..], Vec::as_slice),
             ));
+            match (o.pattern(), e.pattern()) {
+                (Some(a), Some(b)) => parts.extend(changed_pattern(a, b)),
+                (Some(_), None) => parts.push(format!("{label} converted to notes")),
+                (None, Some(_)) => parts.push(format!("{label} made a pattern")),
+                (None, None) => {}
+            }
             continue;
         }
         let (Some(a), Some(b)) = (region_fields(o), region_fields(e)) else {
@@ -655,6 +696,63 @@ fn changed_midi_region(
         parts.push(format!("{label} trimmed"));
     } else if s0 != s1 {
         parts.push(format!("{label} moved to {}", position(seq, s1)));
+    }
+    parts
+}
+
+/// What changed between two versions of a pattern (step sequencer Task 6):
+/// its rows, each by its name, their order, and the swing.
+fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
+    let mut parts = Vec::new();
+    let kept = |r: &StepRow, p: &StepPattern| p.rows.iter().any(|x| x.id == r.id);
+    for r in &new.rows {
+        let name = shown_name(&r.name);
+        let Some(o) = old.rows.iter().find(|o| o.id == r.id) else {
+            parts.push(format!("Row {name} added"));
+            continue;
+        };
+        if o.name != r.name {
+            parts.push(format!("Row {} {}", shown_name(&o.name), renamed(&r.name)));
+        }
+        if o.note != r.note {
+            parts.push(format!(
+                "{name} plays {}, not {}",
+                crate::command::event::note_name(r.note),
+                crate::command::event::note_name(o.note)
+            ));
+        }
+        if (o.steps.len(), o.size) != (r.steps.len(), r.size) {
+            parts.push(format!(
+                "{name} is now {} of {}",
+                count(r.steps.len(), "step", "steps"),
+                r.size.label()
+            ));
+        }
+        let steps = o.steps.iter().zip(&r.steps).filter(|(a, b)| a != b).count();
+        if steps > 0 {
+            parts.push(format!(
+                "{} changed in {name}",
+                count(steps, "step", "steps")
+            ));
+        }
+        if o.hit_len != r.hit_len {
+            parts.push(format!("{name} hits are now {} % long", r.hit_len));
+        }
+        if o.mute != r.mute {
+            let mute = if r.mute { "muted" } else { "unmuted" };
+            parts.push(format!("Row {name} {mute}"));
+        }
+    }
+    for o in old.rows.iter().filter(|o| !kept(o, new)) {
+        parts.push(format!("Row {} removed", shown_name(&o.name)));
+    }
+    let was = old.rows.iter().filter(|o| kept(o, new)).map(|o| o.id);
+    let now = new.rows.iter().filter(|r| kept(r, old)).map(|r| r.id);
+    if !was.eq(now) {
+        parts.push("Rows in a new order".into());
+    }
+    if old.swing != new.swing {
+        parts.push(format!("Swing is now {}", new.swing));
     }
     parts
 }
@@ -896,6 +994,9 @@ fn tracks(
                 count(r1, "region", "regions")
             ));
         }
+        // A pattern only edited counts as it was on both sides.
+        let (k0, k1) = kept_hits(old, l);
+        let n1 = n1 - k1 + k0;
         if n0 != n1 && !took {
             parts.push(format!(
                 "{} → {}",
@@ -1095,11 +1196,12 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
             continue;
         }
         took = true;
-        let notes = o
+        let stored = o
             .events
             .values()
             .filter(|e| matches!(e.body, EventBody::Note { .. }))
             .count();
+        let notes = stored + o.events.values().map(hits_of).sum::<usize>();
         let regions = o.events.values().filter(|e| is_region(&e.body)).count();
         let held: Vec<String> = [
             (regions > 0).then(|| count(regions, "region", "regions")),
@@ -1123,7 +1225,8 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
 
 /// Whether going from `old` to `new` takes something away (gap slice
 /// spec §5.3): an event of any take of `old` is missing from `new`, a
-/// take is gone, or a drum row is gone.
+/// take is gone, a drum row is gone, or a pattern lost a row or hits
+/// ([`pattern_lost`]).
 pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
     let events: std::collections::BTreeSet<EventId> = new
         .takes
@@ -1149,6 +1252,39 @@ pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
         .any(|e| !events.contains(&e.id) && !joined.contains(&e.id))
         || old.takes.iter().any(|t| new.take(t.id).is_none())
         || rows(old).iter().any(|r| !new_rows.contains(r))
+        || pattern_lost(old, new)
+}
+
+/// Whether a pattern of `old` that is still a region in `new` lost a row
+/// or some of its steps' hits, or is no pattern any more and its region
+/// owns fewer notes than it played.
+fn pattern_lost(old: &Lane, new: &Lane) -> bool {
+    let now = regions_of(new);
+    regions_of(old).into_iter().any(|(id, o)| {
+        let (Some(p), Some(e)) = (o.pattern(), now.get(&id)) else {
+            return false;
+        };
+        let Some(q) = e.pattern() else {
+            let owned = notes(new).values().filter(|n| n.region == Some(id)).count();
+            return owned < hits_of(o);
+        };
+        p.rows.iter().any(|r| {
+            let kept = q.rows.iter().find(|x| x.id == r.id);
+            kept.is_none_or(|x| steps_lost(&r.steps, &x.steps))
+        })
+    })
+}
+
+/// Whether a step of `old` has fewer hits in `new`, or none as it is gone.
+/// Steps that only turned lost nothing.
+fn steps_lost(old: &[Step], new: &[Step]) -> bool {
+    let hits = |s: &Step| if s.velocity > 0 { s.repeats } else { 0 };
+    let turned = || {
+        let same = |by: usize| old.iter().cycle().skip(by).take(old.len()).eq(new);
+        (1..old.len()).any(same)
+    };
+    let lost = |(i, s): (usize, &Step)| hits(s) > new.get(i).map_or(0, hits);
+    old.iter().enumerate().any(lost) && !turned()
 }
 
 /// A lane's notes over all its takes, by ID.
