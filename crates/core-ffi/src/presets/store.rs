@@ -30,6 +30,8 @@ const ENDING: &str = "vizpreset";
 const MAX_LISTED: usize = 2000;
 /// A list stops once it has read this many bytes of headers.
 const MAX_LISTED_BYTES: u64 = 64 * 1024 * 1024;
+/// What a leftover is called whose own name cannot be read.
+const RECOVERED: &str = "Recovered preset";
 /// How many numbers are tried after a file name.
 const MAX_NUMBER: u32 = 10_000;
 /// How often a file that vanishes under us is looked for again.
@@ -131,9 +133,9 @@ impl PresetStore {
     /// changed since `mark` was seen is loaded as it is now, if it is the
     /// only one of its name; else it is `Changed`.
     ///
-    /// Call it off the main thread: it reads the files, and before it says
-    /// `Gone` it waits, up to 10 s, for another copy that may be replacing
-    /// the preset right now.
+    /// Call it off the main thread: it reads the files, and when the preset
+    /// is not found, or not with `mark`, it waits, up to 10 s, for another
+    /// copy that may be replacing it right now.
     pub fn load(
         &self,
         plugin: &PluginRef,
@@ -144,9 +146,13 @@ impl PresetStore {
         let mut lock = None;
         for _ in 0..MAX_VANISHED {
             let found = self.named(plugin, name)?;
-            let wanted = match mark {
-                Some(m) if found.len() > 1 => Some(pick(found, m)?),
-                _ => found.into_iter().next(),
+            let fits = |f: &Found| mark.is_none_or(|m| f.header.mark == m);
+            let wanted = match found.iter().position(fits) {
+                Some(at) => found.into_iter().nth(at),
+                // Not yet: the one that is there may be another.
+                None if lock.is_none() => None,
+                None if found.len() > 1 => return Err(StoreError::Changed),
+                None => found.into_iter().next(),
             };
             match wanted.map(|f| (read(&f.path, plugin), f.header.mark)) {
                 Some((Ok((p, m)), seen)) if m == seen => return Ok((p, m)),
@@ -288,9 +294,10 @@ impl PresetStore {
     }
 
     /// Removes old `.part` files. All are written under the lock, which the
-    /// caller holds, so none is being written on this computer. A whole one
-    /// may be the only copy of a preset, and goes to the Trash. Errors are
-    /// no matter: this must not stop a save.
+    /// caller holds, so none is being written on this computer. Only what is
+    /// surely half a file is deleted: any other may be the only copy of a
+    /// preset. One that cannot be read now stays, and the rest goes to the
+    /// Trash. Errors are no matter: this must not stop a save.
     fn tidy(&self, plugin: &PluginRef) {
         let mut scan = Scan::default();
         for dir in self.folders(plugin, &mut scan) {
@@ -298,11 +305,35 @@ impl PresetStore {
                 if !is_leftover(&path) {
                     continue;
                 }
-                if read(&path, plugin).is_ok() {
-                    let _ = retention::trash(self.trash.as_deref(), &path);
-                } else {
-                    let _ = fs::remove_file(&path);
+                match read(&path, plugin) {
+                    Err(FileError::NotAPreset | FileError::Damaged) => {
+                        let _ = fs::remove_file(&path);
+                    }
+                    Err(FileError::Io(_) | FileError::Missing) => {}
+                    Ok((p, _)) => self.trash_leftover(&dir, &path, &file_stem(&p.name)),
+                    Err(FileError::Newer | FileError::TooLarge | FileError::OtherPlugin) => {
+                        self.trash_leftover(&dir, &path, RECOVERED);
+                    }
                 }
+            }
+        }
+    }
+
+    /// Moves `path`, in `dir`, to the Trash as a preset file called `stem`,
+    /// which file managers show, and which is listed when it is put back.
+    fn trash_leftover(&self, dir: &Path, path: &Path, stem: &str) {
+        for number in 1..=MAX_NUMBER {
+            let shown = dir.join(numbered(stem, number));
+            match rename_patiently(path, &shown) {
+                Ok(()) => {
+                    if retention::trash(self.trash.as_deref(), &shown).is_err() {
+                        // Hidden again: nobody asked for a preset here.
+                        let _ = rename_patiently(&shown, path);
+                    }
+                    return;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(_) => return,
             }
         }
     }
@@ -329,8 +360,7 @@ impl PresetStore {
             ours && match fs::metadata(dir) {
                 Ok(m) => m.is_dir(),
                 Err(e) => {
-                    let why = FileError::Io(e.to_string());
-                    scan.unreadable.push((dir.clone(), why));
+                    scan.unreadable.push((dir.clone(), named_error(dir, &e)));
                     false
                 }
             }
@@ -407,11 +437,24 @@ impl Scan {
         let read = fs::read_dir(dir).and_then(|rd| rd.map(|e| e.map(|e| e.path())).collect());
         read.unwrap_or_else(|e: io::Error| {
             if e.kind() != ErrorKind::NotFound {
-                let why = FileError::Io(e.to_string());
-                self.unreadable.push((dir.to_path_buf(), why));
+                self.unreadable
+                    .push((dir.to_path_buf(), named_error(dir, &e)));
             }
             Vec::new()
         })
+    }
+}
+
+/// `e`, with the folder the user has to mend.
+fn named_error(dir: &Path, e: &io::Error) -> FileError {
+    FileError::Io(format!("{}: {e}", dir.display()))
+}
+
+/// The file name for `stem`: the first is without a number.
+fn numbered(stem: &str, number: u32) -> String {
+    match number {
+        1 => format!("{stem}.{ENDING}"),
+        n => format!("{stem} {n}.{ENDING}"),
     }
 }
 
@@ -540,10 +583,7 @@ impl Part {
         let mut vanished = 0;
         let mut number = 1;
         while number <= MAX_NUMBER {
-            let to = self.dir.join(match number {
-                1 => format!("{stem}.{ENDING}"),
-                n => format!("{stem} {n}.{ENDING}"),
-            });
+            let to = self.dir.join(numbered(&stem, number));
             match rename_patiently(&self.path, &to) {
                 Ok(()) => return Ok(to),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}

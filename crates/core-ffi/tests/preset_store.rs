@@ -369,6 +369,28 @@ fn load_takes_the_one_that_was_clicked() {
     assert_eq!(load(Some(new)), Err(StoreError::Gone));
 }
 
+/// While another copy replaces the one that was clicked, only the other
+/// one of that name is there.
+#[test]
+fn load_does_not_take_the_other_one_during_a_replace() {
+    let _g = no_faults();
+    let d = Disk::new();
+    let clicked = d.save("Bass", 1);
+    d.put("other.vizpreset", &bytes("Bass", 2));
+    let held = hold_lock(&d);
+    let (path, away) = (d.folder().join("Bass.vizpreset"), d.dir.path().join("away"));
+    fs::rename(&path, &away).unwrap();
+    std::thread::scope(|s| {
+        let loading = s.spawn(|| d.store.load(&plugin(), &name("Bass"), Some(clicked)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!loading.is_finished());
+        fs::rename(&away, &path).unwrap();
+        drop(held);
+        let (p, mark) = loading.join().unwrap().unwrap();
+        assert_eq!((p.state[0], mark), (1, clicked));
+    });
+}
+
 /// Makes the file at `path` `hours` old.
 fn age(path: &Path, hours: u64) {
     let then = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
@@ -380,6 +402,7 @@ fn age(path: &Path, hours: u64) {
 fn old_leftovers_are_tidied_up() {
     const WHOLE: &str = ".0123456789abcdef.part";
     const HALF: &str = ".fedcba9876543210.part";
+    const NEWER: &str = ".1111111111111111.part";
     /// Young, or not called as ours are.
     const OTHERS: [&str; 5] = [
         ".00000000000000aa.part",
@@ -393,6 +416,7 @@ fn old_leftovers_are_tidied_up() {
     let setup = |d: &Disk| {
         age(&d.put(WHOLE, &bytes("Lost", 5)), 25);
         age(&d.put(HALF, &bytes("Lost", 5)[..60]), 25);
+        age(&d.put(NEWER, &newer()), 25);
         for (n, other) in OTHERS.iter().enumerate() {
             age(&d.put(other, b"x"), if n == 0 { 23 } else { 25 });
         }
@@ -412,13 +436,20 @@ fn old_leftovers_are_tidied_up() {
     let mark = d.save("Lead", 1);
     let left = |d: &Disk| {
         let now = files(&d.folder());
-        assert!(!now.contains_key(WHOLE) && !now.contains_key(HALF));
+        for gone in [WHOLE, HALF, NEWER, "Lost.vizpreset"] {
+            assert!(!now.contains_key(gone), "{gone}");
+        }
         for other in OTHERS.iter().chain(&[".aaaaaaaaaaaaaaaa.part"]) {
             assert!(now.contains_key(*other), "{other}");
         }
     };
     left(&d);
-    assert_eq!(files(&d.trash()), holds(&[(WHOLE, bytes("Lost", 5))]));
+    // Under names that can be seen, and that are listed when put back.
+    let recovered = holds(&[
+        ("Lost.vizpreset", bytes("Lost", 5)),
+        ("Recovered preset.vizpreset", newer()),
+    ]);
+    assert_eq!(files(&d.trash()), recovered);
 
     // Rename and delete do it too, whatever comes of them.
     let p = plugin();
@@ -432,11 +463,50 @@ fn old_leftovers_are_tidied_up() {
     assert_eq!(r, Err(StoreError::Gone));
     left(&d);
 
-    // A Trash that fails stops nothing, and the whole one stays.
+    // A Trash that fails stops nothing, and what is no half one stays as
+    // it was: hidden, so its name is not taken.
     setup(&d);
-    d.no_trash().save(&preset("Arp", 1), None).unwrap();
-    let now = files(&d.folder());
-    assert!(now.contains_key(WHOLE) && !now.contains_key(HALF));
+    let mut stays = files(&d.folder());
+    stays.remove(HALF);
+    d.no_trash().save(&preset("Lost", 1), None).unwrap();
+    stays.insert("Lost.vizpreset".into(), bytes("Lost", 1));
+    assert_eq!(files(&d.folder()), stays);
+    // Next time it goes, past the one that has its name now.
+    d.save("Arp", 1);
+    assert_eq!(d.sound("Lost"), 1);
+    let trash = files(&d.trash());
+    assert_eq!(trash.get("Lost 2.vizpreset"), Some(&bytes("Lost", 5)));
+}
+
+/// A whole preset of a version that is not known here.
+fn newer() -> Vec<u8> {
+    let mut b = bytes("Lost", 6);
+    let at = b.windows(11).position(|w| w == b"\"version\":1").unwrap();
+    b[at + 10] = b'2';
+    let body = b.len() - 32;
+    let sum = blake3::hash(&b[..body]);
+    b[body..].copy_from_slice(sum.as_bytes());
+    b
+}
+
+/// It may be the only copy of a preset.
+#[cfg(unix)]
+#[test]
+fn a_leftover_that_cannot_be_read_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = no_faults();
+    let d = Disk::new();
+    let part = d.put(".0123456789abcdef.part", &bytes("Lost", 5));
+    age(&part, 25);
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root may read everything.
+    if fs::read(&part).is_ok() {
+        return;
+    }
+    d.save("Bass", 1);
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(fs::read(&part).unwrap(), bytes("Lost", 5));
+    assert!(files(&d.trash()).is_empty());
 }
 
 #[test]
@@ -749,28 +819,32 @@ fn lock_files(d: &Disk) -> Vec<PathBuf> {
         .collect()
 }
 
-#[test]
-fn a_change_waits_for_the_other_copy_and_a_reader_does_not() {
-    let _g = no_faults();
-    let d = Disk::new();
-    d.save("Bass", 1);
-    // It is left there, as after a crash, and locks nothing by itself.
-    let [path] = &lock_files(&d)[..] else {
-        panic!("one lock file");
-    };
-    d.save("Lead", 1);
-
+/// The lock as another running copy has it, until the file is closed.
+fn hold_lock(d: &Disk) -> fs::File {
     let mut open = fs::OpenOptions::new();
     open.read(true).write(true);
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
-    let held = open.open(path).unwrap();
+    let held = open.open(&lock_files(d)[0]).unwrap();
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         // SAFETY: `held` owns a valid open descriptor for the call.
         assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
     }
+    held
+}
+
+#[test]
+fn a_change_waits_for_the_other_copy_and_a_reader_does_not() {
+    let _g = no_faults();
+    let d = Disk::new();
+    d.save("Bass", 1);
+    // It is left there, as after a crash, and locks nothing by itself.
+    assert_eq!(lock_files(&d).len(), 1);
+    d.save("Lead", 1);
+
+    let held = hold_lock(&d);
     std::thread::scope(|s| {
         let saving = s.spawn(|| d.store.save(&preset("Pad", 2), None));
         std::thread::sleep(Duration::from_millis(200));
@@ -903,6 +977,15 @@ fn the_folders_are_made() {
     assert!(d.folder().is_dir());
 }
 
+/// The error says what the user has to mend.
+#[cfg(unix)]
+fn names_the_folder<T: std::fmt::Debug>(d: &Disk, r: Result<T, StoreError>) {
+    let Err(StoreError::File(FileError::Io(why))) = &r else {
+        panic!("{r:?}");
+    };
+    assert!(why.contains(&*d.folder().to_string_lossy()), "{why}");
+}
+
 #[test]
 fn a_read_only_folder_is_an_error_not_a_panic() {
     let _g = no_faults();
@@ -940,7 +1023,7 @@ fn a_read_only_folder_is_an_error_not_a_panic() {
             // One that cannot be read is no empty one.
             mode(&d.folder(), 0o000);
             assert_eq!(d.store.list(&plugin()).unreadable, 1);
-            is_io(d.store.load(&plugin(), &name("Bass"), None));
+            names_the_folder(&d, d.store.load(&plugin(), &name("Bass"), None));
         }
         mode(&d.folder(), 0o755);
 
@@ -949,6 +1032,7 @@ fn a_read_only_folder_is_an_error_not_a_panic() {
         fs::create_dir_all(d.folder().parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("nowhere", d.folder()).unwrap();
         assert_eq!(d.store.list(&plugin()).unreadable, 1);
-        is_io(d.store.load(&plugin(), &name("Bass"), None));
+        names_the_folder(&d, d.store.load(&plugin(), &name("Bass"), None));
+        names_the_folder(&d, d.store.save(&preset("Bass", 1), None));
     }
 }
