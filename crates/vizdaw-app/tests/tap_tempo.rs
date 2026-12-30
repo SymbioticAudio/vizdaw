@@ -41,6 +41,9 @@ fn only_the_last_eight_taps_are_averaged() {
     let run = run(&[0, 900, 1800, 2300, 2800, 3300, 3800, 4300, 4800, 5300]);
     assert_eq!(run.bpm(), Some(120.0));
     assert_eq!(run.count(), 10);
+    // The oldest interval in the window is 600 ms: 7 beats in 3600 ms.
+    let run = self::run(&[0, 900, 1800, 2400, 2900, 3400, 3900, 4400, 4900, 5400]);
+    assert_eq!(run.bpm(), Some(116.7));
 }
 
 #[test]
@@ -93,12 +96,17 @@ fn the_end_waits_for_a_late_message() {
     assert!(run.over(2551 * MS));
     // A clock read before the last tap is not the end.
     assert!(!run.over(0));
+    // A single tap waits the two seconds.
+    let one = TapRun::start(0, 1.0);
+    assert!(!one.over(2050 * MS));
+    assert!(one.over(2050 * MS + 1));
 }
 
 #[test]
 fn a_tap_timed_before_the_last_is_ignored() {
     let mut run = run(&[1000, 1500]);
     assert_eq!(run.tap(1200 * MS), Tapped::Ignored);
+    assert_eq!(run.tap(1500 * MS), Tapped::Ignored, "at the same time");
     assert_eq!(run.count(), 2);
     assert_eq!(run.bpm(), Some(120.0));
 }
