@@ -2809,7 +2809,7 @@ impl Renderer {
             if let Some(s) = s {
                 let (tick, line) = s.beats.place(&s.tempo, info.frame);
                 info.beats = tick / ppq;
-                info.tempo_bpm = s.tempo.bpm_at(info.frame, self.cfg.sample_rate);
+                info.tempo_bpm = s.tempo.bpm_from(info.frame, self.cfg.sample_rate);
                 bar = Some(line);
             }
         } else if let Some(s) = s {

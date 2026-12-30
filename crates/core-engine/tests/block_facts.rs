@@ -2,10 +2,12 @@
 //! device frames, the time it is heard, the meter, and jumps in the song.
 
 use core_engine::backend::{AudioBackend, BlockInfo, StereoBuf};
+use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::{Builder, Q};
 use core_engine::graph::{EffectNode, InsertFactory, ProcessStatus, TestInserts};
 use core_engine::offline::{FakeInput, OfflineBackend, OfflineSinks};
+use core_engine::transport::PlayEnd;
 use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::SeqId;
@@ -524,4 +526,109 @@ fn delays_are_the_devices_less_the_trim_and_the_graphs() {
     assert_eq!(r.one().input_delay, 600);
     r.engine.set_input_trim(-12);
     assert_eq!(r.one().input_delay, 712);
+}
+
+/// The frame of quarter note `quarter`, where the tempo changes from `from`
+/// to `to`: the change is up to half a frame after it.
+fn change_after_its_frame(b: &mut Builder, seq: SeqId, quarter: i64, from: u32, to: u32) -> u64 {
+    b.tempo(seq, &[(0, from, false), (quarter * Q, to, false)])
+        .unwrap();
+    let exact = quarter as f64 * RATE * 60.0 / f64::from(from);
+    let frame = exact.round();
+    assert!(frame < exact, "the change rounds down");
+    frame as u64
+}
+
+#[test]
+fn the_first_block_at_a_tempo_change_has_the_new_tempo() {
+    // On a bar line, and on another beat.
+    for quarter in [9, 8] {
+        let (mut b, seq) = song(8);
+        let frame = change_after_its_frame(&mut b, seq, quarter, 133, 90);
+        let mut r = Rig::new(b.doc(), seq, true);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        // By a Locate.
+        r.engine.locate_frame(frame).unwrap();
+        let i = r.one();
+        assert!(i.jumped && near(i.tempo_bpm, 90.0), "{quarter}: {i:?}");
+        assert!((i.beats - quarter as f64).abs() < 1e-4);
+        r.engine.locate_frame(frame - 1).unwrap();
+        assert!(near(r.one().tempo_bpm, 133.0));
+        // By the loop's wrap.
+        r.engine
+            .set_loop_range(Some((frame, frame + 1000)))
+            .unwrap();
+        r.engine.locate_frame(frame + 900).unwrap();
+        r.engine.play().unwrap();
+        let parts = r.blocks(&[512]);
+        assert_eq!(
+            told(&parts),
+            [(100, frame + 900, true, false), (412, frame, true, true)]
+        );
+        assert!(near(parts[1].1.tempo_bpm, 90.0), "{quarter}: {parts:?}");
+    }
+}
+
+#[test]
+fn without_such_a_plug_in_the_tempo_is_as_it_was() {
+    let (mut b, seq) = song(8);
+    let frame = change_after_its_frame(&mut b, seq, 8, 133, 90);
+    let mut r = Rig::new(b.doc(), seq, false);
+    r.engine.locate_frame(frame).unwrap();
+    assert!((r.one().tempo_bpm - 133.0).abs() < 1e-6);
+}
+
+#[test]
+fn bars_reach_back_before_bar_one() {
+    let (mut b, seq) = song(4);
+    set_meter(&mut b, seq, &[(0, 6, 8)]);
+    // A pickup of four quarter notes: more than one bar of 6/8.
+    b.run(Command::Sequence(SequenceCmd::SetStartOffset {
+        seq,
+        offset: Tick(4 * Q),
+    }))
+    .unwrap();
+    let mut r = Rig::new(b.doc(), seq, true);
+    for (frame, beats, bar) in [
+        (0, -4.0, -6.0),
+        (12_000, -3.5, -6.0),
+        (24_000, -3.0, -3.0),
+        (84_000, -0.5, -3.0),
+        (96_000, 0.0, 0.0),
+        (168_000, 3.0, 3.0),
+    ] {
+        r.engine.locate_frame(frame).unwrap();
+        let i = r.one();
+        assert_eq!((i.beats, i.bar_start_beats), (beats, bar), "{frame}");
+        assert_eq!((i.quarters_per_beat, i.beats_per_bar), (0.5, 6));
+    }
+}
+
+#[test]
+fn a_count_in_moves_run_but_not_the_song() {
+    let (b, seq) = song(4);
+    let mut r = Rig::new(b.doc(), seq, true);
+    // From the second bar.
+    r.engine.locate_frame(96_000).unwrap();
+    assert!(r.one().jumped);
+    let mut p = r.engine.begin_play(PlayEnd::Sequence);
+    p.set_count_in(Some(CountIn {
+        beats: 2,
+        per_bar: 4,
+        beat_frames: 1000.0,
+    }));
+    p.wait();
+    r.engine.finish_play(p).unwrap();
+    // 2000 frames of clicks take four blocks, then the song rolls.
+    let parts = r.blocks(&[BLOCK; 6]);
+    assert_eq!(parts.len(), 6);
+    for (k, (_, i)) in parts.iter().enumerate() {
+        let k = k as u64;
+        assert_eq!(i.run, 16 + k * 512);
+        assert_eq!(i.playing, k >= 4, "block {k}");
+        assert_eq!(i.frame, 96_000 + k.saturating_sub(4) * 512);
+        assert_eq!(i.bar_start_beats, 4.0);
+        assert!(!i.jumped && !i.wrapped, "block {k}");
+    }
+    assert_eq!(parts[4].1.beats, 4.0);
 }
