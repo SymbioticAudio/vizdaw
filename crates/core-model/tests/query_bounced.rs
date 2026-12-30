@@ -571,6 +571,9 @@ fn a_note_cut_at_its_regions_end_ends_there() {
             events: vec![note(2, 8)],
         }),
     );
+    // The song goes on, so only the region's end cuts the note.
+    let two = lane(&mut d, SONG, None);
+    insert(&mut d, SONG, two, vec![note(15, 1)]);
     assert_eq!(take(&d, &whole(track)).span, beats(2, 4));
 }
 
