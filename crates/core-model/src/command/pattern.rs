@@ -503,8 +503,14 @@ impl Quantized {
 
     /// Whether a note at `t` is moved in any pass.
     fn moves(&self, t: Tick) -> bool {
-        let mut at = self.later.iter().map(|by| t + Tick(*by));
-        at.any(|t| self.spec.apply(t) != t)
+        self.differs(t, t)
+    }
+
+    /// Whether a note at `t`, quantized, sounds at another time than one at
+    /// `plain`, which is not, in any pass.
+    fn differs(&self, t: Tick, plain: Tick) -> bool {
+        let mut later = self.later.iter().map(|by| Tick(*by));
+        later.any(|by| self.spec.apply(t + by) != plain + by)
     }
 }
 
@@ -517,8 +523,6 @@ struct Played {
     velocity: u16,
     /// It has a release velocity.
     release: bool,
-    /// The track's play quantize moves it.
-    quantized: bool,
 }
 
 /// What Make Pattern had to change, over all rows.
@@ -530,10 +534,10 @@ struct Fitted {
     sharing: usize,
     shared: usize,
     most: usize,
-    /// Hits kept that lost their length, their place under play quantize,
+    /// Hits kept that lost their length, the time play quantize gave them,
     /// or their release velocity.
     relengthed: usize,
-    quantized: usize,
+    elsewhere: usize,
     released: usize,
 }
 
@@ -561,10 +565,11 @@ impl Fitted {
         if self.relengthed > 0 {
             out.push(format!("{} changed length", notes(self.relengthed)));
         }
-        if self.quantized > 0 {
+        if self.elsewhere > 0 {
+            let play = if self.elsewhere == 1 { "plays" } else { "play" };
             out.push(format!(
-                "Play quantize moved {}, but does not move a pattern",
-                notes(self.quantized)
+                "{} {play} at another time without play quantize",
+                notes(self.elsewhere)
             ));
         }
         if self.released > 0 {
@@ -624,7 +629,6 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
             // A step at 0 would be off.
             velocity: (*velocity).max(1),
             release: *release_velocity > 0,
-            quantized: quantized.as_ref().is_some_and(|q| q.moves(e.tick)),
         });
     }
     if silent {
@@ -650,6 +654,10 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
         })
         .collect();
     found.sort_by_key(|(at, note, dest, _)| (*at, *note, *dest));
+    let differs = |at: i64, step: i64| {
+        let q = quantized.as_ref();
+        q.is_some_and(|q| q.differs(start + Tick(at), start + Tick(step)))
+    };
     let mut fitted = Fitted::default();
     let mut rows = Vec::with_capacity(found.len());
     for (at, note, dest, played) in found {
@@ -657,7 +665,14 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
             .get(at)
             .map_or_else(|| note_name(note), |x| x.name.clone());
         let mut row = new_row(d, note, name, dest);
-        fit(&mut row, &played, (end - start).0, bar, &mut fitted)?;
+        fit(
+            &mut row,
+            &played,
+            (end - start).0,
+            bar,
+            &differs,
+            &mut fitted,
+        )?;
         rows.push(row);
     }
     let pattern = StepPattern {
@@ -685,11 +700,13 @@ fn nearest(at: i64, size: i64, length: i64) -> i64 {
 
 /// Puts `played`, at least one note, on `row`'s steps: the size that moves
 /// the fewest, then the fewest whole bars that repeat to the region's end.
+/// `differs` says whether a note sounds at another time on its step.
 fn fit(
     row: &mut StepRow,
     played: &[Played],
     length: i64,
     bar: i64,
+    differs: &dyn Fn(i64, i64) -> bool,
     fitted: &mut Fitted,
 ) -> Result<()> {
     let off_step = |p: &Played, size: i64| nearest(p.at, size, length) * size != p.at;
@@ -720,7 +737,7 @@ fn fit(
             .max_by_key(|p| (p.velocity, !off_step(p, size)));
         if let Some(p) = kept.copied() {
             fitted.moved += usize::from(off_step(p, size));
-            fitted.quantized += usize::from(p.quantized);
+            fitted.elsewhere += usize::from(differs(p.at, step * size));
             fitted.released += usize::from(p.release);
             all_kept.push((*step, p));
             hits.insert(*step, p.velocity);

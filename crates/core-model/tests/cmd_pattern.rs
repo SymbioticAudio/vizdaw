@@ -1124,15 +1124,28 @@ fn make_pattern_says_when_release_velocities_go() {
 }
 
 #[test]
-fn make_pattern_says_what_quantize_moved() {
+fn make_pattern_says_what_plays_at_another_time() {
     let notes = [0, S16, Q, Q + S16].map(|t| note(t, 36, 100, S16));
     let d = notes_region(&song(), 0, BAR, notes.into());
     let warnings = |grid| from_notes(&quantize(&d, grid)).report.warnings;
     assert_eq!(
         warnings(Q),
-        ["Play quantize moved 2 notes, but does not move a pattern"]
+        ["2 notes play at another time without play quantize"]
     );
     assert_eq!(warnings(S16), [""; 0]);
+    // Played late, and heard on the steps before and after.
+    let late = [90, S16 + 100].map(|t| note(t, 36, 100, S16));
+    let d = quantize(&notes_region(&song(), 0, BAR, late.into()), S16);
+    let a = from_notes(&d);
+    assert_eq!(a.report.warnings, ["2 hits moved onto steps"]);
+    assert_eq!(starts(&a.doc), starts(&d));
+    // Heard on a quarter, and now on the sixteenth it is on.
+    let one = vec![note(S16, 36, 100, S16)];
+    let d = quantize(&notes_region(&song(), 0, BAR, one), Q);
+    assert_eq!(
+        from_notes(&d).report.warnings,
+        ["1 note plays at another time without play quantize"]
+    );
 }
 
 #[test]
