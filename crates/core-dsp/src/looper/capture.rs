@@ -87,6 +87,9 @@ pub(super) struct Fresh {
     at: i64,
     /// Frames before this one were written, and are to be written again.
     written: i64,
+    /// Whether the end, or a part of it, is written as it came in: its join
+    /// is made once all of it is in.
+    raw: bool,
 }
 
 /// What came in just before a round began: the round's last frames are
@@ -103,12 +106,20 @@ struct Before {
     /// The run frame until which it is played, if its layer was whole only
     /// as it came in.
     played: i64,
+    /// Whether a sound was held over the round's start, once that is known.
+    held: Option<bool>,
+    /// If so, what came in before the round, for as long as a long join is.
+    long_left: Box<[f32]>,
+    long_right: Box<[f32]>,
 }
 
 impl Before {
     /// Allocates.
-    fn new(fade: usize) -> Before {
+    fn new(fade: usize, long: usize) -> Before {
         Before {
+            held: None,
+            long_left: vec![0.0; long].into_boxed_slice(),
+            long_right: vec![0.0; long].into_boxed_slice(),
             left: vec![0.0; fade].into_boxed_slice(),
             right: vec![0.0; fade].into_boxed_slice(),
             round: LONG_AGO,
@@ -124,10 +135,30 @@ impl Before {
         self.stretch = stretch.number;
         self.peak = 0.0;
         self.played = LONG_AGO;
+        self.held = None;
         let sides = self.left.iter_mut().zip(self.right.iter_mut());
         for (i, (l, r)) in sides.enumerate() {
             (*l, *r) = stretch.input(round - fade + i as i64, fade, holding);
             self.peak = self.peak.max(l.abs()).max(r.abs());
+        }
+    }
+
+    /// Finds out whether a sound is held over the round's start, once
+    /// enough is in. // RT
+    fn judge(&mut self, stretch: &Stretch, holding: &Holding) {
+        if self.held.is_some() {
+            return;
+        }
+        let start = self.round + stretch.shift;
+        let Some(held) = holding.levels.held(start, true) else {
+            return;
+        };
+        // An overdub that opens within the round has silence before it.
+        let held = held && stretch.open <= self.round;
+        self.held = Some(held);
+        let first = u64::try_from(start - self.long_left.len() as i64);
+        if let (true, Ok(first)) = (held, first) {
+            holding.read_run(first, &mut self.long_left, &mut self.long_right);
         }
     }
 
@@ -164,6 +195,9 @@ pub(super) struct Capture {
     spare: [Option<SharedChunk>; 2],
     /// The next stretch's number.
     number: u32,
+    /// The gains of a long join: into the start, and out of the end.
+    rises: Box<[f32]>,
+    falls: Box<[f32]>,
     /// The run frame at which the last layer was whole: only then does the
     /// next one begin to be written.
     whole: i64,
@@ -182,15 +216,18 @@ pub(super) enum Progress {
 }
 
 impl Capture {
-    /// Nothing recorded, with fades of `fade` frames. Allocates.
-    pub fn new(fade: usize) -> Capture {
+    /// Nothing recorded, with fades of `fade` frames and long joins of
+    /// `long`. Allocates.
+    pub fn new(fade: usize, long: usize) -> Capture {
         Capture {
             stretches: [None; STRETCHES],
             fresh: None,
-            before: [(); 4].map(|()| Before::new(fade)),
+            before: [(); 4].map(|()| Before::new(fade, long)),
             hand: None,
             spare: [None, None],
             number: 0,
+            rises: (0..long as i64).map(|i| rise(i, long as i64)).collect(),
+            falls: (0..long as i64).map(|i| fall(i, long as i64)).collect(),
             whole: 0,
         }
     }
@@ -338,6 +375,7 @@ impl Tape {
             return;
         };
         let was = stretch.frames.replace(frames);
+        let long = self.long;
         let stretch = *stretch;
         let speed = f64::from(stretch.speed);
         self.made = made;
@@ -354,7 +392,9 @@ impl Tape {
         fresh.meta.frames = frames;
         fresh.meta.round_end = stretch.open + frames;
         let tail = frames - fade;
-        if was.is_some_and(|was| was - fade < fresh.at.min(frames)) {
+        let [before, ..] = &self.capture.before;
+        let may_hold = may_hold(&stretch, &fresh.meta, before, fade, long);
+        if !fresh.raw && was.is_some_and(|was| was - fade < fresh.at.min(frames)) {
             // The end is blended already, for the length before. It is only
             // just in: write it again.
             fresh.at = fresh.at.min(tail);
@@ -362,19 +402,9 @@ impl Tape {
         }
         // The input there may be too old to be read again; the layer has it.
         let audio = &mut fresh.layer.audio;
-        let [before, ..] = &self.capture.before;
-        let mut at = tail;
-        let end = frames.min(fresh.at);
-        while at < end {
-            let n = usize::try_from(end - at).map_or(PIECE, |n| n.min(PIECE));
-            let left = scratch.left.get_mut(..n).unwrap_or_default();
-            let right = scratch.right.get_mut(..n).unwrap_or_default();
-            audio.read_run(at.unsigned_abs(), left, right);
-            for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-                (*l, *r) = before.blend(at - tail + i as i64, fade, (*l, *r));
-            }
-            audio.write_run(at.unsigned_abs(), left, right);
-            at += n as i64;
+        fresh.raw = may_hold && fresh.at > tail;
+        if !may_hold {
+            join_short(audio, before, (tail, frames.min(fresh.at)), scratch);
         }
         if fresh.at > frames {
             fresh.at = frames;
@@ -388,8 +418,9 @@ impl Tape {
         if let Some(s) = self.capture.stretches.iter_mut().flatten().next() {
             s.close = Some(s.close.map_or(close, |was| was.min(close)));
         }
+        let long = self.long;
         if let Some(fresh) = &mut self.capture.fresh {
-            fresh.rewrite_from(close);
+            fresh.rewrite_from(close, long);
         }
     }
 
@@ -454,6 +485,7 @@ impl Tape {
                     meta,
                     at,
                     written: at,
+                    raw: false,
                 });
             }
         }
@@ -467,10 +499,10 @@ impl Tape {
         if self.capture.fresh.as_ref().is_some_and(past) {
             // In a short loop it may sound already.
             self.fade_out(Which::Fresh, w.now, w.scratch);
-            let fade = self.fade;
+            let (fade, long) = (self.fade, self.long);
             if let Some(fresh) = &mut self.capture.fresh {
                 fresh.meta.come_back(w.now, fade);
-                fresh.rewrite_from(close);
+                fresh.rewrite_from(close, long);
             }
         }
     }
@@ -656,6 +688,7 @@ impl Tape {
             from,
             enter: if first { Enter::First } else { Enter::Soft },
             lead,
+            long: false,
             loud: None,
             due: 0,
             announced: false,
@@ -671,6 +704,7 @@ impl Tape {
             meta,
             at,
             written: 0,
+            raw: false,
         });
         Written::Whole
     }
@@ -732,20 +766,28 @@ impl Tape {
     /// Writes the layer as far as its input is in. // RT
     fn write_layer(&mut self, until: i64, w: &mut Work, port: &mut dyn Port) -> Written {
         const CHUNK: i64 = CHUNK_FRAMES as i64;
-        let fade = self.fade;
+        let (fade, long) = (self.fade, self.long);
         let capture = &mut self.capture;
         let (Some(Some(stretch)), Some(fresh)) =
             (capture.stretches.first().copied(), &mut capture.fresh)
         else {
             return Written::UpToDate;
         };
-        let [before, ..] = &capture.before;
+        let [before, ..] = &mut capture.before;
+        before.judge(&stretch, w.holding);
+        let may_hold = may_hold(&stretch, &fresh.meta, before, fade, long);
         let audio = &mut fresh.layer.audio;
         let frames = fresh.meta.frames;
         let known = !stretch.first || stretch.frames.is_some();
         let tail = if known { frames - fade } else { i64::MAX };
         // Where the fade after the end is over, and nothing more is played.
         let quiet = stretch.close.map(|c| c + fade - fresh.meta.round);
+        if fresh.raw && !may_hold {
+            // It was ended before its end: that gets a short join after all.
+            fresh.written = fresh.written.max(fresh.at);
+            fresh.at = fresh.at.min(tail);
+            fresh.raw = false;
+        }
         loop {
             if let Some(quiet) = quiet.filter(|q| known && fresh.at >= *q.max(&fresh.written)) {
                 if before.peak > 0.0 {
@@ -760,6 +802,17 @@ impl Tape {
                 }
             }
             if fresh.at >= frames {
+                if fresh.raw {
+                    let end = fresh.meta.round + stretch.shift + frames;
+                    if w.holding.levels.held(end, false) == Some(true) {
+                        let gains = (&*capture.rises, &*capture.falls);
+                        join_long(audio, before, gains, frames, w.scratch);
+                        fresh.meta.long = true;
+                    } else {
+                        join_short(audio, before, (tail, frames), w.scratch);
+                    }
+                    fresh.raw = false;
+                }
                 let end = quiet.map_or(frames, |quiet| quiet.min(frames));
                 let whole = fresh.meta.round + end + stretch.shift;
                 capture.whole = capture.whole.max(whole);
@@ -824,13 +877,14 @@ impl Tape {
                 if loud && fresh.meta.loud.is_none() {
                     fresh.meta.loud = Some(at);
                 }
-                if at >= tail {
+                if at >= tail && !may_hold {
                     sound = before.blend(at - tail, fade, sound);
                 }
                 (*l, *r) = sound;
             }
             audio.write_run(fresh.at.unsigned_abs(), left, right);
             fresh.at += ready;
+            fresh.raw |= may_hold && fresh.at > tail;
         }
     }
 
@@ -873,15 +927,22 @@ impl Tape {
         let Some(fresh) = &mut self.capture.fresh else {
             return true;
         };
+        // What the join at its end may still change.
+        let [before, ..] = &self.capture.before;
+        let join = if before.held == Some(false) {
+            self.fade
+        } else {
+            self.long
+        };
         let played = settled - stretch.shift - fresh.meta.round;
-        let mut limit = played.min(fresh.at).min(fresh.meta.frames - self.fade);
+        let mut limit = played.min(fresh.at).min(fresh.meta.frames - join);
         if stretch.first {
             // The loop may still be cut to fewer bars or beats.
             if unit > 0.0 {
                 let units = (played as f64 / unit).floor().max(1.0);
                 limit = limit.min((units * unit) as i64);
             }
-            limit = limit.min(played) - self.fade;
+            limit = limit.min(played) - join;
         }
         let layer = fresh.meta.layer;
         let audio = &fresh.layer.audio;
@@ -889,11 +950,132 @@ impl Tape {
     }
 }
 
+/// Whether the end of the layer being recorded may get a long join: a sound
+/// is held over its start, the loop is long enough, and it is recorded to its
+/// end. // RT
+fn may_hold(stretch: &Stretch, meta: &Meta, before: &Before, fade: i64, long: i64) -> bool {
+    let known = !stretch.first || stretch.frames.is_some();
+    if !known || before.held != Some(true) || meta.frames < 6 * long {
+        return false;
+    }
+    let end = meta.round_end.min(meta.round + meta.frames);
+    if stretch.close.is_some_and(|close| close < end) {
+        return false;
+    }
+    // The layer first plays a round or more after it was recorded. With a
+    // large shift its end may come in only just before that, and the join
+    // must be made before it is played.
+    let rounds = (stretch.shift + fade - 1).div_euclid(meta.frames) + 1;
+    rounds.max(1) * meta.frames - stretch.shift >= long + 2 * fade
+}
+
+/// Blends the last 5 ms of a layer, which begin at frame `tail`, into its
+/// start, as far as frame `end`. // RT
+fn join_short(
+    audio: &mut LayerAudio,
+    before: &Before,
+    (tail, end): (i64, i64),
+    scratch: &mut Scratch,
+) {
+    let fade = before.left.len() as i64;
+    let mut at = tail;
+    while at < end {
+        let n = usize::try_from(end - at).map_or(PIECE, |n| n.min(PIECE));
+        let left = scratch.left.get_mut(..n).unwrap_or_default();
+        let right = scratch.right.get_mut(..n).unwrap_or_default();
+        audio.read_run(at.unsigned_abs(), left, right);
+        for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            (*l, *r) = before.blend(at - tail + i as i64, fade, (*l, *r));
+        }
+        audio.write_run(at.unsigned_abs(), left, right);
+        at += n as i64;
+    }
+}
+
+/// Blends the last 100 ms of a layer of `frames` frames into its start: they
+/// fade out while what came in before the round fades in.
+///
+/// Fades of equal power keep the level of two sounds that have nothing in
+/// common. Held sounds are partly alike, and what is alike adds up to more,
+/// so the gains are lowered by as much as the two match. // RT
+fn join_long(
+    audio: &mut LayerAudio,
+    before: &Before,
+    (rises, falls): (&[f32], &[f32]),
+    frames: i64,
+    scratch: &mut Scratch,
+) {
+    let first = (frames - rises.len() as i64).unsigned_abs();
+    let alike = alike(audio, before, first, scratch);
+    let mut at = first;
+    let falls = falls.chunks(PIECE);
+    let sides = before.long_left.chunks(PIECE);
+    let sides = sides.zip(before.long_right.chunks(PIECE));
+    for ((into, out), (l, r)) in rises.chunks(PIECE).zip(falls).zip(sides) {
+        let left = scratch.left.get_mut(..into.len()).unwrap_or_default();
+        let right = scratch.right.get_mut(..into.len()).unwrap_or_default();
+        audio.read_run(at, left, right);
+        for (side, from) in [(&mut *left, l), (&mut *right, r)] {
+            let gains = into.iter().zip(out);
+            for ((s, from), (into, out)) in side.iter_mut().zip(from).zip(gains) {
+                let level = (1.0 + alike * 2.0 * into * out).sqrt();
+                *s = (*s * out + from * into) / level;
+            }
+        }
+        audio.write_run(at, left, right);
+        at += into.len() as u64;
+    }
+}
+
+/// The sum of the products of each two samples. // RT
+fn product(a: &[f32], b: &[f32]) -> f64 {
+    // Eight sums side by side, which is much faster than one.
+    let mut sums = [0.0f32; 8];
+    let (eights, others) = (a.chunks_exact(8), b.chunks_exact(8));
+    let left = eights.remainder().iter().zip(others.remainder());
+    let left: f32 = left.map(|(a, b)| a * b).sum();
+    for (a, b) in eights.zip(others) {
+        for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
+            *sum += a * b;
+        }
+    }
+    f64::from(sums.iter().sum::<f32>() + left)
+}
+
+/// How much the end of a layer, from frame `at` on, is like what came in
+/// before the round: from 0, not at all, to 1, the same but for its
+/// level. // RT
+fn alike(audio: &LayerAudio, before: &Before, mut at: u64, scratch: &mut Scratch) -> f32 {
+    let (mut both, mut end, mut start) = (0.0f64, 0.0f64, 0.0f64);
+    let sides = before.long_left.chunks(PIECE);
+    for (l, r) in sides.zip(before.long_right.chunks(PIECE)) {
+        let left = scratch.left.get_mut(..l.len()).unwrap_or_default();
+        let right = scratch.right.get_mut(..l.len()).unwrap_or_default();
+        audio.read_run(at, left, right);
+        for (side, from) in [(&*left, l), (&*right, r)] {
+            both += product(side, from);
+            end += product(side, side);
+            start += product(from, from);
+        }
+        at += l.len() as u64;
+    }
+    let most = (end * start).sqrt();
+    if most > 0.0 {
+        (both / most).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
 impl Fresh {
     /// Goes back to run frame `close`, if it is past it: from there on the
-    /// layer is written again. // RT
-    fn rewrite_from(&mut self, close: i64) {
-        let at = (close - self.meta.round).max(0);
+    /// layer is written again, and all of a join of `long` frames. // RT
+    fn rewrite_from(&mut self, close: i64, long: i64) {
+        let mut at = (close - self.meta.round).max(0);
+        if self.meta.long {
+            at = at.min(self.meta.frames - long);
+            self.meta.long = false;
+        }
         if self.at > at {
             self.written = self.written.max(self.at);
             self.at = at;

@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use super::held::Levels;
+
 /// The frames in one [`Chunk`].
 pub const CHUNK_FRAMES: usize = 16_384;
 
@@ -213,7 +215,7 @@ const HOLDING_SECONDS: f64 = 2.0;
 const HOLDING_MOST: f64 = 1_536_000.0;
 
 /// `buf` as a ring, one turn from the place of run frame `frame`. // RT
-fn ring(buf: &mut [f32], frame: u64) -> impl Iterator<Item = &mut f32> {
+pub(super) fn ring<T>(buf: &mut [T], frame: u64) -> impl Iterator<Item = &mut T> {
     let pos = frame.checked_rem(buf.len() as u64).unwrap_or(0) as usize;
     let (head, tail) = buf.split_at_mut(pos);
     tail.iter_mut().chain(head)
@@ -227,6 +229,8 @@ pub struct Holding {
     start: u64,
     /// One past the newest run frame; None before the first block.
     end: Option<u64>,
+    /// Where it was silent and where it had attacks.
+    pub(super) levels: Levels,
 }
 
 impl Holding {
@@ -246,6 +250,7 @@ impl Holding {
             right: vec![0.0; len].into_boxed_slice(),
             start: 0,
             end: None,
+            levels: Levels::new(sample_rate),
         }
     }
 
@@ -275,6 +280,19 @@ impl Holding {
             *to = *s;
         }
         self.end = Some(run.saturating_add(n as u64));
+        self.levels.add(run, l, r);
+    }
+
+    /// Fills the two sides with the input from run frame `run` on, all of
+    /// which must be here still. // RT
+    pub(super) fn read_run(&self, run: u64, left: &mut [f32], right: &mut [f32]) {
+        let pos = run.checked_rem(self.left.len() as u64).unwrap_or(0) as usize;
+        for (to, from) in [(left, &self.left), (right, &self.right)] {
+            let (head, tail) = from.split_at(pos);
+            for (to, s) in to.iter_mut().zip(tail.iter().chain(head)) {
+                *to = *s;
+            }
+        }
     }
 
     /// The input at run frame `run`: None once it is overwritten, or if it

@@ -37,6 +37,8 @@ const SHORTEST_SECONDS: f64 = 0.020;
 const SMALL_SHIFT_SECONDS: f64 = 0.001;
 /// After a gap longer than this between blocks, recording is over.
 const LONG_GAP_SECONDS: f64 = 1.0;
+/// The join of a held sound.
+const LONG_SECONDS: f64 = 0.100;
 /// An overdub ended this shortly after a round began was to end with the
 /// round before.
 const LATE_FOOT_SECONDS: f64 = 0.100;
@@ -146,6 +148,7 @@ impl LoopEngine {
         let frames = |seconds: f64| ((rate * seconds).round() as i64).max(1);
         let fade = frames(FADE_SECONDS);
         let settle = frames(SETTLE_SECONDS);
+        let long = frames(LONG_SECONDS);
         let late_foot = frames(LATE_FOOT_SECONDS);
         let options = Options {
             take_turns: false,
@@ -168,8 +171,8 @@ impl LoopEngine {
             holding: Holding::new(rate),
             out: Outbox::new(),
             scratch: Scratch::new(),
-            one: Tape::new(LoopId::One, fade, settle, late_foot),
-            two: Tape::new(LoopId::Two, fade, settle, late_foot),
+            one: Tape::new(LoopId::One, fade, long, settle, late_foot),
+            two: Tape::new(LoopId::Two, fade, long, settle, late_foot),
             takes: [None; 2],
             specs: [auto_bars; 2],
             presses: [None; PRESSES],
@@ -747,6 +750,11 @@ impl LoopEngine {
 
     /// Records the input before run frame `until`. // RT
     fn record(&mut self, id: LoopId, until: i64, port: &mut dyn Port) {
+        // Nothing past an end that is set, though it is not reached yet.
+        let take = of(&mut self.takes, id).filter(|take| take.end.is_none());
+        let end = take.and_then(|take| take.set_end);
+        let shift = self.tape(id).capture.newest_shift();
+        let until = end.map_or(until, |end| until.min(end + shift));
         // Each time the memory runs out, less is left to record.
         for _ in 0..4 {
             let (tape, mut w) = self.parts(id);

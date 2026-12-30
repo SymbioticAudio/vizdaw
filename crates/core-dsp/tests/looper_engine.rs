@@ -1,7 +1,8 @@
 //! The loop engine: what it records, layers and plays, frame by frame.
 //!
 //! The last 5 ms of a layer are blended into its start, so tests that
-//! compare a layer with the input leave those frames ([`FADE`]) out.
+//! compare a layer with the input leave those frames ([`FADE`]) out. For a
+//! held sound it is the last 100 ms ([`LONG`]).
 
 use core_dsp::looper::{
     BlockFacts, CHUNK_FRAMES, Chunk, Grid, LayerAudio, LayerFacts, LengthSpec, LoadedLayer,
@@ -17,6 +18,8 @@ const SR: f64 = 48_000.0;
 const BEAT: u64 = 24_000;
 /// 5 ms at [`SR`].
 const FADE: usize = 240;
+/// 100 ms at [`SR`].
+const LONG: usize = 4_800;
 
 const AUTO_BEATS: LengthSpec = LengthSpec {
     unit: Unit::Beats,
@@ -299,7 +302,15 @@ impl Rig {
     }
 }
 
+/// Noise that dips every 50 ms, so that no join is a long one. The dips are
+/// not on the beat.
 fn hash(run: u64) -> f32 {
+    let dip = (1_000..1_384).contains(&(run % 2_400));
+    steady(run) * if dip { 0.002 } else { 1.0 }
+}
+
+/// Noise as loud all the time: a held sound.
+fn steady(run: u64) -> f32 {
     let mut x = run.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 29;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -856,7 +867,9 @@ fn no_step_at_any_join() {
     // in length by a frame.
     for (bpm, cycles) in [(120.0, 50.0), (124.32, 48.0)] {
         let beat = SR * 60.0 / bpm;
-        let most = 1.5 * 0.25 * std::f64::consts::TAU * cycles / beat;
+        // Two joins of 1.41 times the level can fall together: the sine is a
+        // held sound, so the one at the loop's end takes 100 ms.
+        let most = 2.0 * 0.25 * std::f64::consts::TAU * cycles / beat;
         for (what, shift) in [("dry", 0), ("late", 700)] {
             let mut rig = Rig::new(sine(beat, cycles));
             rig.song.bpm = bpm;
@@ -1343,7 +1356,7 @@ struct Dice(u64);
 impl Dice {
     fn below(&mut self, n: u64) -> u64 {
         self.0 = self.0.wrapping_add(1);
-        (hash(self.0.wrapping_mul(0x1_0001)).to_bits() as u64 >> 2) % n
+        (steady(self.0.wrapping_mul(0x1_0001)).to_bits() as u64 >> 2) % n
     }
 }
 
@@ -1460,10 +1473,11 @@ fn any_playing_is_the_same_at_every_block_size() {
             rig.press(Press::ClearAll, rig.run + 2_000);
             rig.settle();
         };
-        let (want, _, mut rig) = any_playing(seed, 4_096, false, Box::new(hash));
+        let sound = if seed % 2 == 0 { hash } else { steady };
+        let (want, _, mut rig) = any_playing(seed, 4_096, false, Box::new(sound));
         clear(&mut rig);
         for block in [512, 77] {
-            let (got, _, mut other) = any_playing(seed, block, false, Box::new(hash));
+            let (got, _, mut other) = any_playing(seed, block, false, Box::new(sound));
             clear(&mut other);
             // The two loops' layers may be sent in another order.
             let of_each = |rig: &Rig| {
@@ -1508,7 +1522,7 @@ fn presses_that_come_late_give_the_same_layers() {
     for seed in 0..60 {
         let made = |late: u64| {
             let mut dice = Dice(seed << 20);
-            let mut rig = Rig::new(hash);
+            let mut rig = Rig::new(if seed % 2 == 0 { hash } else { steady });
             rig.shift = [0, 700][dice.below(2) as usize];
             rig.song.bpm = [120.0, 124.32][dice.below(2) as usize];
             let units = [Unit::Beats, Unit::Beats, Unit::Free];
@@ -1572,7 +1586,7 @@ fn a_first_press_around_the_songs_own_events_may_come_late() {
     for seed in 0..60 {
         let made = |late: u64| {
             let mut dice = Dice(seed << 20 | 7);
-            let mut rig = Rig::new(hash);
+            let mut rig = Rig::new(if seed % 2 == 0 { hash } else { steady });
             rig.block = 96;
             rig.song.playing = dice.below(3) == 0;
             rig.song.bpm = [120.0, 124.32][dice.below(2) as usize];
@@ -2165,4 +2179,598 @@ fn a_press_from_before_a_long_gap_keeps_what_was_played() {
         assert_eq!(left.len() as u64, BEAT, "{late}");
         assert_eq!(left[..1_440], input(BEAT, 1_440)[..], "{late}");
     }
+}
+
+/// Ten seconds of a chord of detuned partials, held all the time.
+static PAD: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| {
+    let notes = [110.0, 164.8, 220.0, 261.6, 329.6];
+    let partials: Vec<[f64; 3]> = notes
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, f)| [(i, f - 0.3), (i, f + 0.4)])
+        .flat_map(|(i, f)| (1..=3).map(move |k| [f * f64::from(k), i as f64, f64::from(k * k)]))
+        .collect();
+    (0..480_000)
+        .map(|run| {
+            let t = run as f64 / SR;
+            let tone = |[f, phase, k]: &[f64; 3]| (std::f64::consts::TAU * f * t + phase).sin() / k;
+            (0.06 * partials.iter().map(tone).sum::<f64>()) as f32
+        })
+        .collect()
+});
+
+fn pad(run: u64) -> f32 {
+    PAD.get(run as usize).copied().unwrap_or(0.0)
+}
+
+/// The layer of `len` frames that the input from `from` on makes, with a join
+/// of `join` frames. A long one is lowered by as much as its two sides match.
+fn joined(sound: &dyn Fn(u64) -> f32, from: u64, len: usize, join: usize) -> Vec<f32> {
+    let rise = |i: usize| {
+        let part = (i + 1) as f64 / (join + 1) as f64;
+        (part * std::f64::consts::FRAC_PI_2).sin() as f32
+    };
+    let mut layer: Vec<f32> = (0..len as u64).map(|k| sound(from + k)).collect();
+    let before: Vec<f32> = (from - join as u64..from).map(sound).collect();
+    let end = &mut layer[len - join..];
+    let sum = |a: &[f32], b: &[f32]| -> f64 {
+        let pairs = a.iter().zip(b);
+        pairs.map(|(a, b)| f64::from(*a) * f64::from(*b)).sum()
+    };
+    let most = (sum(end, end) * sum(&before, &before)).sqrt();
+    let alike = if join == LONG && most > 0.0 {
+        (sum(end, &before) / most).max(0.0) as f32
+    } else {
+        0.0
+    };
+    for (i, (end, before)) in end.iter_mut().zip(before).enumerate() {
+        let (out, into) = (rise(join - 1 - i), rise(i));
+        *end = (*end * out + before * into) / (1.0 + alike * 2.0 * into * out).sqrt();
+    }
+    layer
+}
+
+#[track_caller]
+fn exactly(got: &[f32], want: &[f32], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    // The match of the two sides of a long join is rounded another way here.
+    let first = got.iter().zip(want).position(|(a, b)| (a - b).abs() > 1e-6);
+    assert_eq!(first, None, "{what}");
+}
+
+#[test]
+fn a_held_chord_gets_the_long_join() {
+    let (from, len) = (3 * BEAT, 2 * BEAT as usize);
+    let end = from + len as u64;
+    for (block, late, shift) in [
+        (480, 0, 0),
+        (77, 0, 700),
+        (4_096, 0, 9_600),
+        (480, 960, 0),
+        (480, 4_096, 700),
+        (77, 9_600, 0),
+        (64, 0, 48_000),
+    ] {
+        for case in 0..5 {
+            let what = format!("block {block}, late {late}, shift {shift}, case {case}");
+            let mut rig = Rig::new(move |run| {
+                let heard = run.wrapping_sub(shift as u64);
+                on(from - 48_000, end + 24_000, pad)(heard)
+            });
+            rig.block = block;
+            rig.shift = shift;
+            let count = if case == 1 { 2 } else { 0 };
+            let unit = if case == 2 { Unit::Free } else { Unit::Beats };
+            rig.engine.set_length(One, LengthSpec { unit, count });
+            rig.engine.set(One, case == 3, case == 4, 1.0, 0);
+            rig.press_late(Press::Loop(One), from, late);
+            if case != 1 {
+                rig.press_late(Press::Loop(One), end, late);
+            }
+            rig.to(end + 24_000);
+            rig.settle();
+            let layers = rig.layers();
+            assert_eq!(layers.len(), 1, "{what}");
+            exactly(&layers[0].left, &joined(&pad, from, len, LONG), &what);
+        }
+    }
+}
+
+#[test]
+fn a_held_chord_trimmed_far_back_gets_the_long_join() {
+    // Pressed 2.06 s after the end it is taken for: the input there is gone
+    // from the holding buffer, and a chunk ends within the join.
+    let mut rig = Rig::new(pad);
+    rig.song.bpm = 57.6;
+    let unit = Unit::Bars;
+    rig.engine.set_length(One, LengthSpec { unit, count: 0 });
+    let (from, bar) = (50_000, 4 * 50_000);
+    let chunk = core_dsp::looper::CHUNK_FRAMES as u64;
+    assert!((FADE as u64..LONG as u64).contains(&(bar % chunk)));
+    rig.press(Press::Loop(One), from);
+    rig.to(from);
+    rig.press(Press::Loop(One), from + bar + 99_000);
+    rig.to(from + bar + 104_000);
+    rig.settle();
+    let want = joined(&pad, from, bar as usize, LONG);
+    exactly(&rig.layers()[0].left, &want, "a bar");
+}
+
+#[test]
+fn each_round_of_a_held_overdub_gets_the_long_join() {
+    let len = 2 * BEAT as usize;
+    // Rounds begin at beats 5, 7 and 9; it is pressed on them, or a little
+    // before the first, which makes one more layer.
+    for (open, close, late, first) in [
+        (5 * BEAT, 9 * BEAT, 0, 5),
+        (5 * BEAT, 9 * BEAT, 960, 5),
+        (5 * BEAT, 9 * BEAT + 3_000, 4_096, 5),
+        (5 * BEAT, 7 * BEAT, 0, 5),
+        (5 * BEAT - 2_000, 7 * BEAT, 0, 5),
+    ] {
+        let mut rig = Rig::new(pad);
+        rig.record(One, BEAT, 2);
+        rig.press_late(Press::Loop(One), open, late);
+        rig.press_late(Press::Loop(One), close, late);
+        rig.to(12 * BEAT);
+        rig.settle();
+        let layers = rig.layers();
+        let rounds = (close / BEAT - first) / 2;
+        let skip = layers.len() - rounds as usize;
+        assert_eq!(skip, if open < 5 * BEAT { 2 } else { 1 });
+        for (i, layer) in layers[skip..].iter().enumerate() {
+            let from = (first + 2 * i as u64) * BEAT;
+            let what = format!("{open} {close} {late}: round {i}");
+            exactly(&layer.left, &joined(&pad, from, len, LONG), &what);
+        }
+    }
+}
+
+#[test]
+fn an_overdub_that_does_not_fill_its_round_keeps_the_short_join() {
+    // Closed 20 ms before the round's end, also when that comes late and the
+    // long join is made already.
+    for late in [0, 960, 4_096] {
+        let made = |sound: fn(u64) -> f32| {
+            let mut rig = Rig::new(sound);
+            rig.record(One, BEAT, 2);
+            rig.press_late(Press::Loop(One), 5 * BEAT, late);
+            rig.press_late(Press::Loop(One), 7 * BEAT - 960, late);
+            rig.to(9 * BEAT);
+            rig.settle();
+            rig.layers().remove(1).left
+        };
+        let got = made(pad);
+        let end = 2 * BEAT as usize;
+        let raw: Vec<f32> = (5 * BEAT..7 * BEAT).map(pad).collect();
+        exactly(&got[..end - 960], &raw[..end - 960], "until its end");
+        assert!(got[end - 960 + FADE..end - FADE].iter().all(|s| *s == 0.0));
+    }
+}
+
+/// A hit of 1.9 kHz over a low thump.
+fn hit_at(at: u64, level: f64) -> impl Fn(u64) -> f32 {
+    move |run| {
+        let Some(t) = run.checked_sub(at).map(|t| t as f64 / SR) else {
+            return 0.0;
+        };
+        let click = (std::f64::consts::TAU * 1_900.0 * t).sin() * (-t * 250.0).exp();
+        let thump = (std::f64::consts::TAU * 80.0 * t).sin() * (-t * 22.0).exp();
+        (level * (click + 0.4 * thump)) as f32
+    }
+}
+
+/// Plucks every quarter of a second from run frame `from` on.
+fn plucks(from: u64) -> impl Fn(u64) -> f32 {
+    let line = [110.0, 220.0, 261.6, 329.6, 440.0, 329.6, 261.6, 220.0];
+    move |run| {
+        let mut out = 0.0;
+        for i in 0..32u64 {
+            let Some(t) = run.checked_sub(from + i * 12_000) else {
+                break;
+            };
+            let t = t as f64 / SR;
+            let f = line[i as usize % 8];
+            for k in 1..=6 {
+                let k = f64::from(k);
+                let level = (t / 0.002).min(1.0) * (-t * (3.0 + k)).exp() / k;
+                out += (std::f64::consts::TAU * f * k * t).sin() * level;
+            }
+        }
+        (0.2 * out) as f32
+    }
+}
+
+#[test]
+fn hits_and_plucks_keep_the_short_join() {
+    let (from, len) = (3 * BEAT, 2 * BEAT as usize);
+    let end = from + len as u64;
+    type Sound = Box<dyn Fn(u64) -> f32>;
+    type Made = fn(u64, u64) -> Sound;
+    let sounds: [(&str, Made); 9] = [
+        ("a hit on beat one", |from, _| Box::new(hit_at(from, 0.5))),
+        ("a pickup", |_, end| Box::new(hit_at(end - 2_880, 0.5))),
+        ("a pickup on a pad", |_, end| {
+            let hit = hit_at(end - 2_880, 0.15);
+            Box::new(move |run| pad(run) + hit(run))
+        }),
+        ("a pickup before the start, on a pad", |from, _| {
+            let hit = hit_at(from - 2_880, 0.15);
+            Box::new(move |run| pad(run) + hit(run))
+        }),
+        ("plucks from the start on", |from, _| Box::new(plucks(from))),
+        ("plucks all the time", |_, _| Box::new(plucks(0))),
+        ("a chord from the start on", |from, _| {
+            Box::new(on(from, u64::MAX, pad))
+        }),
+        ("a hit on a pad", |from, _| {
+            let hit = hit_at(from, 0.15);
+            Box::new(move |run| pad(run) + hit(run))
+        }),
+        ("a chord that stops before the end", |_, end| {
+            Box::new(on(0, end - 2_000, pad))
+        }),
+    ];
+    for (what, sound) in sounds {
+        for late in [0, 960] {
+            let mut rig = Rig::new(sound(from, end));
+            rig.press_late(Press::Loop(One), from, late);
+            rig.press_late(Press::Loop(One), end, late);
+            rig.to(end + 24_000);
+            rig.settle();
+            let want = joined(&*sound(from, end), from, len, FADE);
+            assert!(rig.layers()[0].left == want, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_loop_under_600_ms_keeps_the_short_join() {
+    for (len, join) in [(28_799, FADE), (28_800, LONG)] {
+        let mut rig = Rig::new(pad);
+        rig.engine.set_length(One, FREE);
+        rig.press(Press::Loop(One), 72_000);
+        rig.press(Press::Loop(One), 72_000 + len);
+        rig.settle();
+        rig.settle();
+        let want = joined(&pad, 72_000, len as usize, join);
+        exactly(&rig.layers()[0].left, &want, &format!("{len} frames"));
+    }
+}
+
+#[test]
+fn noise_and_silence_decide_the_same_every_time() {
+    let (from, len) = (3 * BEAT, 2 * BEAT as usize);
+    let end = from + len as u64;
+    let mut long = [0, 0];
+    for i in 0..24u64 {
+        // Around -50 dBFS; then louder by about 6 dB from the end or the
+        // start on.
+        let near_silence = i < 12;
+        let level = if near_silence {
+            0.0061 + 0.0001 * i as f32
+        } else {
+            0.2
+        };
+        let step = 1.7 + 0.05 * (i % 12) as f32;
+        let edge = if i % 2 == 0 { from } else { end - 2_400 };
+        let sound = move |run: u64| {
+            let up = !near_silence && (edge..edge + 2_400).contains(&run);
+            steady(run ^ i << 32) * level * if up { step } else { 1.0 }
+        };
+        let made = |block, late, shift: u64| {
+            let mut rig = Rig::new(move |run| sound(run.wrapping_sub(shift)));
+            rig.block = block;
+            rig.shift = shift as i64;
+            rig.press_late(Press::Loop(One), from, late);
+            rig.press_late(Press::Loop(One), end, late);
+            rig.to(end + 24_000);
+            rig.settle();
+            rig.layers().remove(0).left
+        };
+        let want = made(4_096, 0, 0);
+        let join = [FADE, LONG].map(|join| joined(&sound, from, len, join));
+        let is = |join: &Vec<f32>| want.iter().zip(join).all(|(a, b)| (a - b).abs() <= 1e-6);
+        assert!(join.iter().any(is), "{i}: neither join");
+        long[usize::from(!near_silence)] += usize::from(is(&join[1]));
+        for (block, late, shift) in [(77, 0, 0), (480, 960, 0), (64, 4_096, 0), (512, 700, 960)] {
+            let what = format!("{i}: block {block}, late {late}, shift {shift}");
+            exactly(&made(block, late, shift), &want, &what);
+        }
+    }
+    // The levels lie on both sides of each limit.
+    assert!(long.iter().all(|n| (1..12).contains(n)), "{long:?}");
+}
+
+#[test]
+fn a_held_sound_is_no_louder_when_its_loop_comes_in() {
+    let rms = |s: &[f32]| (s.iter().map(|s| f64::from(s * s)).sum::<f64>() / s.len() as f64).sqrt();
+    let windows = |s: &[f32]| s.chunks(1_200).map(rms).collect::<Vec<_>>();
+    let most = |s: &[f32]| windows(s).into_iter().fold(0.0, f64::max);
+    for early in [0, 3_000] {
+        for overdub in [false, true] {
+            let mut rig = Rig::new(pad);
+            rig.press(Press::Loop(One), 3 * BEAT);
+            rig.press(Press::Loop(One), 5 * BEAT - early);
+            if overdub {
+                rig.press(Press::Loop(One), 7 * BEAT);
+                rig.press(Press::Loop(One), 9 * BEAT);
+            }
+            let wet = rig.to(15 * BEAT);
+            let at = |beat: u64| (beat * BEAT) as usize;
+            // The first replay against the later ones, all joins included.
+            let (from, later) = if overdub { (9, 11) } else { (5, 7) };
+            let first = most(&wet[at(from) - 4_800..at(from) + 9_600]);
+            let rest = most(&wet[at(later) - 4_800..at(later + 2) + 9_600]);
+            assert!(first <= rest * 1.001, "{early} {overdub}: {first} {rest}");
+        }
+    }
+}
+
+#[test]
+fn a_gap_over_the_set_end_takes_no_extra_chunk() {
+    let mut rig = Rig::new(hash);
+    let set = LengthSpec {
+        unit: Unit::Beats,
+        count: 2,
+    };
+    rig.engine.set_length(One, set);
+    rig.press(Press::Loop(One), BEAT);
+    rig.to(3 * BEAT - 4_800);
+    // 48,000 frames take 3 chunks; 2 are kept back.
+    assert_eq!(rig.host.taken, 5);
+    rig.host.chunks = rig.host.taken;
+    rig.run += 24_000;
+    rig.settle();
+    assert_eq!(fulls(&rig), 0);
+    assert_eq!(rig.host.taken, 5);
+    let left = &rig.layers()[0].left;
+    assert_eq!(left.len() as u64, 2 * BEAT);
+}
+
+/// Random numbers from 0 to 1.
+struct Chance(u64);
+
+impl Chance {
+    fn next(&mut self) -> f64 {
+        self.0 += 1;
+        f64::from(steady(self.0)) + 0.5
+    }
+
+    fn within(&mut self, from: f64, to: f64) -> f64 {
+        from + (to - from) * self.next()
+    }
+}
+
+/// Sounds of 2.5 seconds, to be looped from 1 second on for 1.2 seconds.
+const CLIP: usize = 120_000;
+
+fn pitch(note: f64) -> f64 {
+    440.0 * 2f64.powf((note - 69.0) / 12.0)
+}
+
+/// A sine that gets `keep` times as loud from frame to frame.
+fn wave(f: f64, phase: f64, keep: f64) -> impl Iterator<Item = f64> {
+    let (turn_y, turn_x) = (std::f64::consts::TAU * f / SR).sin_cos();
+    let mut at = phase.sin_cos();
+    std::iter::from_fn(move || {
+        let (y, x) = at;
+        at = (
+            keep * (y * turn_x + x * turn_y),
+            keep * (x * turn_x - y * turn_y),
+        );
+        Some(y)
+    })
+}
+
+/// Adds tones that go on all the time: each a frequency and a level.
+fn add_tones(clip: &mut [f64], tones: &[(f64, f64)], chance: &mut Chance) {
+    for (f, level) in tones {
+        let wave = wave(*f, chance.within(0.0, std::f64::consts::TAU), 1.0);
+        for (s, wave) in clip.iter_mut().zip(wave) {
+            *s += level * wave;
+        }
+    }
+}
+
+/// Detuned pairs of strings with four partials each.
+fn add_pad(clip: &mut [f64], notes: &[f64], detune: f64, chance: &mut Chance) {
+    let tones: Vec<_> = notes
+        .iter()
+        .flat_map(|n| [pitch(*n) - detune, pitch(*n) + detune])
+        .flat_map(|f| (1..=4).map(move |k| (f * f64::from(k), 0.05 / f64::from(k * k))))
+        .collect();
+    add_tones(clip, &tones, chance);
+}
+
+/// A pluck that decays by 8.7 dB each `decay` seconds, its high partials
+/// faster.
+fn pluck(f: f64, decay: f64, chance: &mut Chance) -> Vec<f64> {
+    // Until it is 60 dB down.
+    let mut out = vec![0.0; (7.0 * decay * SR) as usize];
+    for k in 1..=8 {
+        let k = f64::from(k);
+        let phase = 0.6 * chance.next();
+        let decay = decay / (1.0 + 0.25 * (k - 1.0));
+        let wave = wave(f * k, phase, (-1.0 / (decay * SR)).exp());
+        for (i, (s, wave)) in out.iter_mut().zip(wave).enumerate() {
+            *s += (i as f64 / 96.0).min(1.0) / k * wave;
+        }
+    }
+    out
+}
+
+/// Adds `sound` from `at` seconds on.
+fn add_at(clip: &mut [f64], at: f64, level: f64, sound: &[f64]) {
+    let start = (at * SR).max(0.0) as usize;
+    for (to, s) in clip.iter_mut().skip(start).zip(sound) {
+        *to += level * s;
+    }
+}
+
+/// Notes every `every` seconds: played a little unevenly, and the loop is
+/// pressed up to 15 ms beside them.
+fn onsets(every: f64, chance: &mut Chance) -> Vec<f64> {
+    let off = 1.0 + chance.within(-0.015, 0.015);
+    let first = -(1.0 / every) as i32;
+    (first..)
+        .map(|k| off + f64::from(k) * every)
+        .take_while(|t| *t < 2.5)
+        .map(|t| t + chance.within(-0.005, 0.005))
+        .collect()
+}
+
+/// The layer that `clip` makes, looped from 1 second on for `len` frames, and
+/// whether it got the long join.
+fn looped(clip: Vec<f64>, len: usize) -> (Vec<f32>, bool) {
+    let clip: std::rc::Rc<[f32]> = clip.into_iter().map(|s| s as f32).collect();
+    let input = std::rc::Rc::clone(&clip);
+    let mut rig = Rig::new(move |run| input.get(run as usize).copied().unwrap_or(0.0));
+    rig.block = 4_096;
+    rig.engine.set_length(One, FREE);
+    rig.press(Press::Loop(One), 48_000);
+    rig.press(Press::Loop(One), 48_000 + len as u64);
+    rig.settle();
+    rig.settle();
+    let layer = rig.layers().remove(0).left;
+    let raw = &clip[48_000..48_000 + len];
+    assert_eq!(layer[..len - LONG], raw[..len - LONG]);
+    let long = layer[len - LONG..len - FADE] != raw[len - LONG..len - FADE];
+    (layer, long)
+}
+
+/// How many of `n` such sounds get the long join.
+fn long_joins(n: u64, sound: impl Fn(&mut [f64], &mut Chance)) -> usize {
+    let long = |i: &u64| {
+        let mut clip = vec![0.0; CLIP];
+        sound(&mut clip, &mut Chance(i << 32));
+        looped(clip, 57_600).1
+    };
+    (0..n).filter(long).count()
+}
+
+#[test]
+fn riffs_and_strums_that_ring_keep_the_short_join() {
+    const N: u64 = 20;
+    let scale = [0.0, 3.0, 5.0, 7.0, 10.0, 12.0, 15.0];
+    for every in [0.125, 0.15, 0.25] {
+        let long = long_joins(N, |clip, chance| {
+            let root = 45.0 + (24.0 * chance.next()).floor();
+            let notes = scale.map(|n| pluck(pitch(root + n), 0.5, chance));
+            for at in onsets(every, chance) {
+                let note = &notes[(chance.next() * 6.99) as usize];
+                add_at(clip, at, 0.2 * chance.within(0.7, 1.0), note);
+            }
+        });
+        println!("plucks every {every} s: {long} of {N}");
+        assert!(long as u64 * 20 <= N, "plucks every {every} s: {long}");
+    }
+    let long = long_joins(N, |clip, chance| {
+        let root = 45.0 + (12.0 * chance.next()).floor();
+        let notes = [0.0, 3.0, 7.0, 12.0].map(|n| pluck(pitch(root + n), 0.25, chance));
+        for at in onsets(0.125, chance) {
+            let level = 0.08 * chance.within(0.6, 1.0);
+            for (i, note) in notes.iter().enumerate() {
+                add_at(clip, at + 0.004 * i as f64, level, note);
+            }
+        }
+    });
+    println!("strums: {long} of {N}");
+    assert!(long as u64 * 20 <= N, "strums: {long}");
+}
+
+#[test]
+fn every_held_sound_gets_the_long_join() {
+    const N: u64 = 20;
+    let chord = |chance: &mut Chance| {
+        let root = 45.0 + (24.0 * chance.next()).floor();
+        [0.0, 3.0, 7.0, 12.0].map(|n| root + n)
+    };
+    type Sound<'a> = &'a dyn Fn(&mut [f64], &mut Chance);
+    let sounds: [(&str, Sound); 5] = [
+        ("pad", &|clip, chance| {
+            add_pad(clip, &chord(chance), 0.35, chance)
+        }),
+        ("wide pad", &|clip, chance| {
+            add_pad(clip, &chord(chance), 2.0, chance);
+        }),
+        ("organ", &|clip, chance| {
+            for note in chord(chance) {
+                let tones = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0].map(|k| (pitch(note) * k, 0.03));
+                add_tones(clip, &tones, chance);
+            }
+        }),
+        ("low E", &|clip, chance| {
+            let tones = [1.0, 2.0, 3.0, 4.0].map(|k| (pitch(28.0) * k, 0.3 / (k * k)));
+            add_tones(clip, &tones, chance);
+        }),
+        ("noise", &|clip, chance| {
+            clip.iter_mut().for_each(|s| *s = chance.within(-0.3, 0.3));
+        }),
+    ];
+    for (what, sound) in sounds {
+        let long = long_joins(N, sound);
+        println!("{what}: {long} of {N}");
+        assert_eq!(long as u64, N, "{what}");
+    }
+}
+
+/// The level of some frames, in dB.
+fn level(frames: &[f32]) -> f64 {
+    let sum: f64 = frames.iter().map(|s| f64::from(*s).powi(2)).sum();
+    10.0 * (sum / frames.len() as f64).log10()
+}
+
+/// How far the 20 ms windows in the long join of `layer` rise above the louder
+/// of the 100 ms on either side of it.
+fn swell(layer: &[f32]) -> f64 {
+    let (rest, join) = layer.split_at(layer.len() - LONG);
+    let around = level(&rest[rest.len() - LONG..]).max(level(&layer[..LONG]));
+    let windows = join.windows(960).step_by(48).map(level);
+    windows.fold(f64::MIN, f64::max) - around
+}
+
+#[test]
+fn a_steady_sine_keeps_its_level_through_the_long_join() {
+    for f in [100.0, 440.0, 1_000.0] {
+        let mut clip = vec![0.0; CLIP];
+        add_tones(&mut clip, &[(f, 0.3)], &mut Chance(0));
+        let (layer, long) = looped(clip, 57_600);
+        assert!(long);
+        let whole = level(&layer[..LONG]);
+        for (i, window) in layer.windows(960).enumerate().skip(50_000) {
+            let off = level(window) - whole;
+            assert!(off.abs() <= 0.2, "{f} Hz: {off} dB at {i}");
+        }
+    }
+}
+
+#[test]
+fn the_long_join_of_a_pad_does_not_swell() {
+    let (mut most, mut plain) = (Vec::new(), Vec::new());
+    for i in 0..20 {
+        let mut chance = Chance(i << 32);
+        let mut clip = vec![0.0; CLIP];
+        let root = 45.0 + (24.0 * chance.next()).floor();
+        let chord = [0.0, 3.0, 7.0, 12.0].map(|n| root + n);
+        add_pad(&mut clip, &chord, 0.35, &mut chance);
+        let len = 48_000 + (20_000.0 * chance.next()) as usize;
+        // The same with fades of equal power only.
+        let input = |run: usize| clip[run] as f32;
+        let mut same: Vec<f32> = (0..len).map(|k| input(48_000 + k)).collect();
+        for (i, s) in same[len - LONG..].iter_mut().enumerate() {
+            let part = (i + 1) as f32 / (LONG + 1) as f32 * std::f32::consts::FRAC_PI_2;
+            *s = *s * part.cos() + input(48_000 - LONG + i) * part.sin();
+        }
+        plain.push(swell(&same));
+        let (layer, long) = looped(clip, len);
+        assert!(long);
+        most.push(swell(&layer));
+    }
+    println!("{most:.2?}, by equal power {plain:.2?}");
+    // A pad beats by itself: with no loop at all, a window in 100 ms of it is
+    // more than 1 dB above the 100 ms on either side in 15 cases of 100.
+    let over = |all: &[f64]| all.iter().filter(|swell| **swell > 1.0).count();
+    assert!(over(&most) <= 3 && over(&most) < over(&plain), "{most:.2?}");
+    assert!(most.iter().all(|swell| *swell <= 2.0), "{most:.2?}");
 }
