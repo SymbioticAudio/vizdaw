@@ -790,6 +790,17 @@ impl Inner {
         })
     }
 
+    /// Whether the audio of a layer of loop `id` is still to be read.
+    fn is_reading(&self, slot: PluginInstanceId, id: LoopId) -> bool {
+        let Some(s) = self.loops.slots.get(&slot) else {
+            return false;
+        };
+        let layers = row_of(self.doc(), slot, id).map(|r| r.layers);
+        let mut layers = layers.iter().flatten().map(|l| l.media);
+        // A looper that was shown nothing yet has not asked.
+        layers.any(|m| (s.shown.is_none() || s.wants.contains(&m)) && self.is_readable(m))
+    }
+
     /// Reads the files of the layers that the loopers want, one at a time:
     /// the next when the last is ready to be played.
     fn read_loops(&mut self, id: u64) {
@@ -1180,6 +1191,12 @@ impl Session {
             }
             let mut held = host::position(self.id).is_some();
             if let Press::Loop(id) = press {
+                // It would record a new loop over the one that comes.
+                if inner.is_reading(slot, id) {
+                    return Err(VizError::Busy {
+                        message: "The loop is still loading.".into(),
+                    });
+                }
                 if !held {
                     let seq = inner
                         .selected_seq()
@@ -1316,12 +1333,26 @@ impl Session {
             let mut wanted = row.layers.iter().filter(|l| s.wants.contains(&l.media));
             wanted.any(|l| !inner.is_readable(l.media))
         });
+        let mut view = s.store.view();
+        // The store knows of no audio that it was not given yet, and its
+        // engine has a loop only some blocks after it runs.
+        let held = host::position(self.id).is_some();
+        let cleared = s.shown.as_ref().map_or([false; 2], |s| s.cleared);
+        for id in BOTH {
+            let row = set.loops.get(index(id));
+            let has = row.is_some_and(|r| !r.layers.is_empty()) && !of(&cleared, id);
+            let v = of(&view.loops, id);
+            let comes = held && v.layers == 0 && v.state == LoopState::Empty;
+            let late = has && (inner.is_reading(slot, id) || (comes && !of(&missing, id)));
+            let loading = of(&view.loading, id) || late;
+            put(&mut view.loading, id, loading);
+        }
         let file_error = BOTH.map(|id| {
             let mut open = inner.loops.open.values();
             open.find_map(|o| o.error.clone().filter(|_| o.slot == slot && o.id == id))
         });
         Some(LooperNow {
-            view: s.store.view(),
+            view,
             full: s.full,
             missing,
             file_error,

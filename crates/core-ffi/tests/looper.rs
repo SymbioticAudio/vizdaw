@@ -149,6 +149,10 @@ impl Song {
         self.s.looper_now(self.slot).unwrap().view.loops[at(id)].state
     }
 
+    fn loading(&self, id: LoopId) -> bool {
+        self.s.looper_now(self.slot).unwrap().view.loading[at(id)]
+    }
+
     fn wait_state(&self, id: LoopId, want: LoopState) {
         self.until(&format!("{want:?}"), |x| x.state(id) == want);
     }
@@ -626,9 +630,9 @@ fn save_close_open_plays_the_same_samples() {
     drop(x.s);
     assert_eq!(y.set(), before.0);
     assert_eq!(sounds(&y, &pkg), before.1);
-    y.until("the loop", |y| y.heard(One) == (0, 0));
     // The input is silent now: what sounds is the loop.
     set_fake_input(None);
+    y.until("the files", |y| !y.loading(One));
     y.press(Press::Loop(One));
     y.until("the loop", |y| y.heard(One) == (2, 2));
     y.until("it to be ready", |y| {
@@ -907,6 +911,7 @@ fn a_missing_file_leaves_the_other_layers() {
     y.until("missing", |y| {
         y.s.looper_now(y.slot).unwrap().missing == [true, false]
     });
+    y.until("the first layer's file", |y| !y.loading(One));
     y.press(Press::Loop(One));
     set_fake_input(None);
     y.until("the first layer", |y| y.state(One) == LoopState::Playing);
@@ -1283,5 +1288,82 @@ fn the_row_says_whether_the_input_is_heard() {
     assert_eq!(r.input.unwrap().monitoring, MonitorModeRow::Off);
     assert!(r.not_hearing);
     assert!(row(MonitorModeRow::Auto).not_hearing, "it is not armed");
+    x.s.close().unwrap();
+}
+
+#[test]
+fn an_opened_loop_never_looks_empty() {
+    let _g = serial();
+    let x = song();
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.overdub(One, 200);
+    x.wait_layers(One, 2);
+    let pkg = x.save_as("P");
+    x.s.close().unwrap();
+    // The engine starts at once, or when the files are read.
+    for wait in [false, true] {
+        let y = open(&pkg, x.slot);
+        // Loading, or there; and no rate before an engine runs.
+        let look = |y: &Song, engine: bool| {
+            let (row, view, _) = y.s.looper(y.slot).unwrap();
+            assert_eq!(row.sample_rate > 0.0, engine);
+            let v = view.loops[0];
+            assert!(
+                !engine || view.loading[0] || v.layers == 2,
+                "{v:?} looks empty"
+            );
+            assert!(view.loading[0] || y.s.looper_now(y.slot).unwrap().missing == [false; 2]);
+            v.layers == 2 && !view.loading[0]
+        };
+        assert!(y.loading(One), "its files are not read yet");
+        let early = y.s.looper_press(y.slot, Press::Loop(One), 0);
+        assert!(
+            matches!(&early, Err(VizError::Busy { message }) if message == "The loop is still loading."),
+            "{early:?}"
+        );
+        look(&y, false);
+        if wait {
+            y.until("the files", |y| {
+                look(y, false);
+                !y.loading(One)
+            });
+        }
+        y.s.play(seq).unwrap();
+        look(&y, true);
+        y.until("the loop", |y| look(y, true));
+        assert!(!y.loading(Two), "an empty loop does not load");
+        y.s.close().unwrap();
+        reset_host();
+    }
+}
+
+#[test]
+fn stop_held_while_recording_lands_the_take_and_one_undo_brings_all_back() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 500);
+    x.wait_layers(One, 1);
+    let old = x.set().loops[0].clone();
+    x.press(Press::Loop(Two));
+    x.wait_state(Two, LoopState::Recording);
+    x.run(400);
+    // Stop when it goes down, Clear All when it was held for a second.
+    x.press(Press::Stop);
+    x.run(1_000);
+    x.press(Press::ClearAll);
+    x.until("the clear", |x| {
+        (x.layers(One), x.layers(Two)) == ((0, 0), (0, 0)) && x.state(One) == LoopState::Empty
+    });
+    x.run(1_500);
+    assert_eq!((x.layers(One), x.layers(Two)), ((0, 0), (0, 0)));
+    x.s.undo().unwrap();
+    assert_eq!((x.layers(One), x.layers(Two)), ((1, 1), (1, 1)));
+    assert_eq!(x.set().loops[0].layers, old.layers);
+    x.until("both", |x| (x.heard(One), x.heard(Two)) == ((1, 1), (1, 1)));
+    // The take was a step of its own before that.
+    x.s.undo().unwrap();
+    assert_eq!((x.layers(One), x.layers(Two)), ((1, 1), (0, 0)));
     x.s.close().unwrap();
 }
