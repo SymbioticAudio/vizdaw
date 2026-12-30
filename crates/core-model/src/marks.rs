@@ -15,6 +15,7 @@ use crate::error::Result;
 use crate::ids::{AnyId, DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::Lane;
 use crate::mixer::{PluginSlot, Strip, StripKind};
+use crate::query::routing::strip_for;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a marked track's or strip's name ends with.
@@ -25,17 +26,7 @@ pub const SUFFIX: &str = " (Co-Producer)";
 /// destination; else the built-in synth's strip.
 pub fn lane_strip(doc: &Document, lane: LaneId) -> Option<StripId> {
     let l = doc.sequences().values().find_map(|s| s.lane(lane))?;
-    let m = doc.mixer();
-    if let Some(p) = l.audio_out {
-        return m.find_kind(StripKind::AudioPath(p));
-    }
-    let dest = l.midi_dest?;
-    let d = doc.instruments().get(&dest)?;
-    match &d.kind {
-        DestKind::PluginInstrument { .. } => m.find_kind(StripKind::Instrument(dest)),
-        k if k.is_external() => None,
-        _ => m.find_kind(StripKind::BuiltinSynth),
-    }
+    strip_for(doc, l.midi_dest, l.audio_out)
 }
 
 /// What a lane or strip becomes: its mark, and its name when that changes.

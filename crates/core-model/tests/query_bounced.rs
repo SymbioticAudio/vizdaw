@@ -1,0 +1,492 @@
+//! What Bounce in Place takes: the channels a track sounds through, who
+//! else sounds there, and the time it covers.
+
+use core_model::command::{
+    AudioCmd, Command, EventCmd, GroupCmd, LaneCmd, MediaCmd, MixerCmd, RegionCmd, RoutingCmd,
+    SequenceCmd, apply,
+};
+use core_model::document::{DestKind, Document};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
+use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId, VcaId};
+use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
+use core_model::query::bounced::{Part, Taken, audible_copy, in_part, strip_of_event, taken};
+use core_model::query::{ResolvedEvent, flatten};
+use core_model::selection::ViewFilter;
+use core_model::time::{PPQ, Tick};
+use std::collections::BTreeSet;
+
+const Q: i64 = PPQ;
+const SONG: SeqId = SeqId(0);
+
+fn make(d: &mut Document, c: Command) {
+    *d = apply(d, &c).unwrap().doc;
+}
+
+fn dest(d: &mut Document, name: &str, kind: DestKind) -> DestId {
+    make(
+        d,
+        Command::Routing(RoutingCmd::AddDestination {
+            name: name.into(),
+            kind,
+            default_patch: None,
+        }),
+    );
+    *d.instruments().keys().next_back().unwrap()
+}
+
+fn endpoint(reference: &str) -> DestKind {
+    DestKind::MidiEndpoint {
+        endpoint_ref: reference.into(),
+        group: 0,
+        channel: 0,
+    }
+}
+
+fn lane(d: &mut Document, seq: SeqId, to: Option<DestId>) -> LaneId {
+    make(
+        d,
+        Command::Lane(LaneCmd::Add {
+            seq,
+            name: "Track".into(),
+            index: None,
+        }),
+    );
+    let lane = d.sequence(seq).unwrap().lanes.last().unwrap().id;
+    set_dest(d, seq, lane, to);
+    lane
+}
+
+fn set_dest(d: &mut Document, seq: SeqId, lane: LaneId, dest: Option<DestId>) {
+    make(d, Command::Lane(LaneCmd::SetDest { seq, lane, dest }));
+}
+
+fn insert(d: &mut Document, seq: SeqId, lane: LaneId, events: Vec<EventSpec>) {
+    make(d, Command::Event(EventCmd::Insert { seq, lane, events }));
+}
+
+fn note(beat: i64, beats: i64) -> EventSpec {
+    EventSpec::new(Tick(beat * Q), EventBody::note(60, 100, Tick(beats * Q)))
+}
+
+/// A MIDI region of `beats` at `beat`, filled by one note.
+fn region(d: &mut Document, lane: LaneId, beat: i64, beats: i64) -> EventId {
+    make(
+        d,
+        Command::Region(RegionCmd::Insert {
+            seq: SONG,
+            lane,
+            tick: Tick(beat * Q),
+            length: Tick(beats * Q),
+            name: None,
+            events: vec![note(beat, beats)],
+        }),
+    );
+    let take = d.lane(SONG, lane).unwrap().active().unwrap();
+    take.events
+        .values()
+        .find(|e| e.tick == Tick(beat * Q) && matches!(e.body, EventBody::MidiRegion { .. }))
+        .unwrap()
+        .id
+}
+
+/// A song whose track 0 plays plug-in instrument 0.
+fn song() -> (Document, LaneId, DestId) {
+    let mut d = Document::new();
+    make(
+        &mut d,
+        Command::Sequence(SequenceCmd::New {
+            name: "Song".into(),
+        }),
+    );
+    let keys = dest(&mut d, "Keys", DestKind::plugin("Keys"));
+    let track = d.sequence(SONG).unwrap().lanes[0].id;
+    set_dest(&mut d, SONG, track, Some(keys));
+    (d, track, keys)
+}
+
+/// A second sequence with one track on `to`.
+fn sub(d: &mut Document, to: DestId) -> (SeqId, LaneId) {
+    make(
+        d,
+        Command::Sequence(SequenceCmd::New { name: "Sub".into() }),
+    );
+    let seq = *d.sequences().keys().next_back().unwrap();
+    let inner = d.sequence(seq).unwrap().lanes[0].id;
+    set_dest(d, seq, inner, Some(to));
+    (seq, inner)
+}
+
+fn whole(lane: LaneId) -> Part {
+    Part {
+        lane,
+        regions: None,
+    }
+}
+
+fn flat(d: &Document) -> Vec<ResolvedEvent> {
+    flatten(d, SONG, None, &ViewFilter::default())
+        .unwrap()
+        .collect()
+}
+
+fn take(d: &Document, part: &Part) -> Taken {
+    taken(d, SONG, part, &flat(d))
+}
+
+fn strip(d: &Document, kind: StripKind) -> StripId {
+    d.mixer().find_kind(kind).unwrap()
+}
+
+fn strips(t: &Taken) -> Vec<StripId> {
+    t.channels.iter().map(|c| c.strip).collect()
+}
+
+fn beats(from: i64, to: i64) -> Option<(Tick, Tick)> {
+    Some((Tick(from * Q), Tick(to * Q)))
+}
+
+fn audio_path(d: &mut Document, name: &str) -> OutputPathId {
+    make(
+        d,
+        Command::Routing(RoutingCmd::AddOutput {
+            name: name.into(),
+            reference: name.into(),
+        }),
+    );
+    *d.outputs().keys().next_back().unwrap()
+}
+
+/// Puts one second (2 beats) of audio at `beat` on `lane`, playing to `path`.
+fn audio(d: &mut Document, lane: LaneId, path: OutputPathId, beat: i64) {
+    make(
+        d,
+        Command::Lane(LaneCmd::SetOutput {
+            seq: SONG,
+            lane,
+            output: Some(path),
+        }),
+    );
+    make(
+        d,
+        Command::Media(MediaCmd::Add {
+            path: format!("Media/{beat}.wav"),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 48_000,
+            content_hash: None,
+            name: None,
+            origin: None,
+        }),
+    );
+    let media = *d.media().keys().next_back().unwrap();
+    make(
+        d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SONG,
+            lane,
+            tick: Tick(beat * Q),
+            media,
+            source_offset: 0,
+            length: 48_000,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        }),
+    );
+}
+
+#[test]
+fn a_track_takes_its_channel() {
+    let (mut d, track, keys) = song();
+    insert(&mut d, SONG, track, vec![note(4, 1)]);
+    let t = take(&d, &whole(track));
+    assert_eq!(strips(&t), vec![strip(&d, StripKind::Instrument(keys))]);
+    assert!(t.channels[0].others.is_empty());
+    assert!(t.external.is_empty());
+    assert_eq!(t.span, beats(4, 5));
+}
+
+#[test]
+fn a_shared_instrument_names_the_other_track() {
+    let (mut d, track, keys) = song();
+    let two = lane(&mut d, SONG, Some(keys));
+    insert(&mut d, SONG, track, vec![note(0, 1)]);
+    insert(&mut d, SONG, two, vec![note(8, 1)]);
+    let t = take(&d, &whole(track));
+    assert_eq!(t.channels.len(), 1);
+    assert_eq!(t.channels[0].others, BTreeSet::from([two]));
+    assert_eq!(t.span, beats(0, 1), "the other track adds no time");
+}
+
+#[test]
+fn every_output_of_the_instrument_is_a_channel() {
+    let (mut d, track, keys) = song();
+    let two = lane(&mut d, SONG, Some(keys));
+    // Made in the other order: the outputs come back by number.
+    for index in [3, 2] {
+        make(
+            &mut d,
+            Command::Mixer(MixerCmd::AddInstrumentOutput {
+                dest: keys,
+                index,
+                name: format!("Out {index}"),
+            }),
+        );
+    }
+    insert(&mut d, SONG, track, vec![note(0, 1)]);
+    insert(&mut d, SONG, two, vec![note(0, 1)]);
+    let t = take(&d, &whole(track));
+    assert_eq!(
+        strips(&t),
+        vec![
+            strip(&d, StripKind::Instrument(keys)),
+            strip(&d, StripKind::InstrumentOutput(keys, 2)),
+            strip(&d, StripKind::InstrumentOutput(keys, 3)),
+        ]
+    );
+    for c in &t.channels {
+        assert_eq!(c.others, BTreeSet::from([two]), "on every output");
+    }
+}
+
+#[test]
+fn an_event_with_its_own_destination_adds_a_channel() {
+    let (mut d, track, keys) = song();
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    let mut own = note(2, 1);
+    own.dest = Some(bass);
+    insert(&mut d, SONG, track, vec![note(0, 1), own]);
+    let t = take(&d, &whole(track));
+    assert_eq!(
+        strips(&t),
+        vec![
+            strip(&d, StripKind::Instrument(keys)),
+            strip(&d, StripKind::Instrument(bass)),
+        ]
+    );
+    assert_eq!(t.span, beats(0, 3));
+}
+
+#[test]
+fn a_reference_adds_the_channels_inside_it() {
+    let (mut d, track, _) = song();
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    let two = lane(&mut d, SONG, None);
+    let (seq, inner) = sub(&mut d, bass);
+    insert(&mut d, seq, inner, vec![note(1, 1)]);
+    let at = |beat: i64| EventSpec::new(Tick(beat * Q), EventBody::reference(seq));
+    insert(&mut d, SONG, track, vec![at(4)]);
+    insert(&mut d, SONG, two, vec![at(8)]);
+    let t = take(&d, &whole(track));
+    assert_eq!(strips(&t), vec![strip(&d, StripKind::Instrument(bass))]);
+    // The owner is the track holding the reference, not the one inside.
+    assert_eq!(t.channels[0].others, BTreeSet::from([two]));
+    assert_eq!(t.span, beats(5, 6));
+}
+
+#[test]
+fn a_muted_region_is_not_taken() {
+    let (mut d, track, _) = song();
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    region(&mut d, track, 0, 4);
+    let muted = region(&mut d, track, 8, 4);
+    let notes: Vec<EventId> = d
+        .lane(SONG, track)
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| e.region == Some(muted))
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(notes.len(), 1);
+    make(
+        &mut d,
+        Command::Event(EventCmd::SetDest {
+            events: notes,
+            dest: Some(bass),
+        }),
+    );
+    assert_eq!(take(&d, &whole(track)).channels.len(), 2);
+    make(
+        &mut d,
+        Command::Event(EventCmd::SetMute {
+            events: vec![muted],
+            mute: true,
+        }),
+    );
+    let t = take(&d, &whole(track));
+    assert_eq!(t.channels.len(), 1);
+    assert_eq!(t.span, beats(0, 4));
+}
+
+#[test]
+fn only_the_chosen_regions_count() {
+    let (mut d, track, _) = song();
+    region(&mut d, track, 0, 4);
+    let second = region(&mut d, track, 8, 4);
+    let part = Part {
+        lane: track,
+        regions: Some(BTreeSet::from([second])),
+    };
+    let t = take(&d, &part);
+    assert_eq!(t.span, beats(8, 12));
+    assert!(t.channels[0].others.is_empty(), "its own track is no other");
+    let kept: Vec<bool> = flat(&d).iter().map(|e| in_part(&d, &part, e)).collect();
+    assert_eq!(kept, vec![false, true]);
+}
+
+#[test]
+fn a_chosen_audio_region_or_reference_counts_by_itself() {
+    let (mut d, track, keys) = song();
+    let path = audio_path(&mut d, "Out");
+    audio(&mut d, track, path, 0);
+    audio(&mut d, track, path, 4);
+    let (seq, inner) = sub(&mut d, keys);
+    insert(&mut d, seq, inner, vec![note(0, 1)]);
+    let reference = EventSpec::new(Tick(8 * Q), EventBody::reference(seq));
+    insert(&mut d, SONG, track, vec![reference]);
+    let chosen = |tick: i64| {
+        let events = &d.lane(SONG, track).unwrap().active().unwrap().events;
+        let id = events.values().find(|e| e.tick == Tick(tick * Q));
+        Part {
+            lane: track,
+            regions: Some(BTreeSet::from([id.unwrap().id])),
+        }
+    };
+    assert_eq!(take(&d, &chosen(4)).span, beats(4, 6));
+    assert_eq!(take(&d, &chosen(8)).span, beats(8, 9));
+}
+
+#[test]
+fn a_looped_region_ends_after_its_last_pass() {
+    let (mut d, track, _) = song();
+    let r = region(&mut d, track, 0, 1);
+    make(
+        &mut d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![r],
+            loop_count: LoopCount::Count(4),
+        }),
+    );
+    assert_eq!(take(&d, &whole(track)).span, beats(0, 4));
+}
+
+#[test]
+fn audio_paths_come_after_the_instruments() {
+    let (mut d, track, keys) = song();
+    let other = lane(&mut d, SONG, None);
+    let path = audio_path(&mut d, "Out");
+    audio(&mut d, track, path, 0);
+    audio(&mut d, other, path, 4);
+    let synth = dest(&mut d, "Synth", endpoint(BUILTIN_SYNTH_REF));
+    let mut own = note(6, 1);
+    own.dest = Some(synth);
+    insert(&mut d, SONG, track, vec![own, note(8, 1)]);
+    let t = take(&d, &whole(track));
+    assert_eq!(
+        strips(&t),
+        vec![
+            strip(&d, StripKind::Instrument(keys)),
+            strip(&d, StripKind::BuiltinSynth),
+            strip(&d, StripKind::AudioPath(path)),
+        ]
+    );
+    let others: Vec<usize> = t.channels.iter().map(|c| c.others.len()).collect();
+    assert_eq!(others, vec![0, 0, 1]);
+    assert_eq!(t.span, beats(0, 9));
+}
+
+#[test]
+fn an_external_instrument_is_listed() {
+    let (mut d, track, _) = song();
+    let ext = dest(&mut d, "Ext", endpoint("port:1"));
+    set_dest(&mut d, SONG, track, Some(ext));
+    insert(&mut d, SONG, track, vec![note(0, 1)]);
+    let t = take(&d, &whole(track));
+    assert!(t.channels.is_empty());
+    assert_eq!(t.external, BTreeSet::from([ext]));
+    assert_eq!(strip_of_event(&d, &flat(&d)[0]), None);
+}
+
+#[test]
+fn an_empty_track_has_no_span() {
+    let (mut d, track, keys) = song();
+    let t = take(&d, &whole(track));
+    assert!(t.channels.is_empty());
+    assert_eq!(t.span, None);
+    // Controllers make no sound, and a note with no destination plays
+    // nothing.
+    let cc = EventBody::Cc { index: 1, value: 0 };
+    insert(&mut d, SONG, track, vec![EventSpec::new(Tick(0), cc)]);
+    assert_eq!(
+        strip_of_event(&d, &flat(&d)[0]),
+        Some(strip(&d, StripKind::Instrument(keys)))
+    );
+    let loose = lane(&mut d, SONG, None);
+    insert(&mut d, SONG, loose, vec![note(0, 1)]);
+    for l in [track, loose] {
+        let t = take(&d, &whole(l));
+        assert!(t.channels.is_empty());
+        assert_eq!(t.span, None);
+    }
+}
+
+#[test]
+fn the_copy_keeps_other_mutes() {
+    let (mut d, one, keys) = song();
+    let two = lane(&mut d, SONG, Some(keys));
+    let three = lane(&mut d, SONG, Some(keys));
+    let flags = |lane, mute, solo| {
+        Command::Lane(LaneCmd::SetFlags {
+            seq: SONG,
+            lane,
+            mute,
+            solo,
+            arm: None,
+        })
+    };
+    make(&mut d, flags(one, Some(true), None));
+    make(&mut d, flags(two, Some(true), None));
+    make(&mut d, flags(three, None, Some(true)));
+    let channel = strip(&d, StripKind::Instrument(keys));
+    make(
+        &mut d,
+        Command::Mixer(MixerCmd::SetSolo {
+            strip: channel,
+            solo: true,
+        }),
+    );
+    make(
+        &mut d,
+        Command::Mixer(MixerCmd::SetMute {
+            strip: channel,
+            mute: true,
+        }),
+    );
+    make(
+        &mut d,
+        Command::Groups(GroupCmd::NewVca {
+            name: "VCA".into(),
+            colour: Swatch::Red,
+            members: vec![channel],
+        }),
+    );
+    let vca: VcaId = *d.mixer().vcas().keys().next().unwrap();
+    make(
+        &mut d,
+        Command::Groups(GroupCmd::SetVcaSolo { vca, solo: true }),
+    );
+    let before = d.clone();
+
+    let copy = audible_copy(&d, SONG, &[whole(one)]);
+    let lanes = &copy.sequence(SONG).unwrap().lanes;
+    let muted: Vec<LaneId> = lanes.iter().filter(|l| l.mute).map(|l| l.id).collect();
+    assert_eq!(muted, vec![two]);
+    assert!(lanes.iter().all(|l| !l.solo));
+    assert!(copy.mixer().strips().values().all(|s| !s.solo));
+    assert!(copy.mixer().vcas().values().all(|v| !v.solo));
+    assert!(copy.mixer().strip(channel).unwrap().mute, "mutes stay");
+    assert_eq!(d, before);
+}

@@ -1,5 +1,6 @@
 //! Read-only queries over a [`crate::document::Document`].
 
+pub mod bounced;
 pub mod flatten;
 pub mod length;
 pub mod routing;

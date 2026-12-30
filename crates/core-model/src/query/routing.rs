@@ -4,8 +4,9 @@
 use crate::document::{DestKind, Document};
 use crate::error::Result;
 use crate::event::Event;
-use crate::ids::{DestId, EventId};
+use crate::ids::{DestId, EventId, OutputPathId, StripId};
 use crate::lane::Lane;
+use crate::mixer::StripKind;
 
 /// Where a MIDI event resolves to. `dest == None` means unresolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,4 +50,26 @@ pub fn resolve_event(doc: &Document, id: EventId) -> Result<Routing> {
     let (ev, loc) = doc.event(id)?;
     let lane = doc.lane(loc.seq, loc.lane)?;
     Ok(resolve(doc, lane, ev))
+}
+
+/// The strip that audio path `audio_out`, else destination `dest`, plays
+/// through: the path's strip; else, for a plug-in destination, its
+/// Instrument strip; none for an external destination; else the built-in
+/// synth's strip.
+pub(crate) fn strip_for(
+    doc: &Document,
+    dest: Option<DestId>,
+    audio_out: Option<OutputPathId>,
+) -> Option<StripId> {
+    let m = doc.mixer();
+    if let Some(p) = audio_out {
+        return m.find_kind(StripKind::AudioPath(p));
+    }
+    let dest = dest?;
+    let d = doc.instruments().get(&dest)?;
+    match &d.kind {
+        DestKind::PluginInstrument { .. } => m.find_kind(StripKind::Instrument(dest)),
+        k if k.is_external() => None,
+        _ => m.find_kind(StripKind::BuiltinSynth),
+    }
 }
