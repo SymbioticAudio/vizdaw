@@ -218,6 +218,7 @@ impl Rig {
         let proc = self.inst.activate(self.rate, self.block as u32).unwrap();
         assert!(proc.needs_exact_wraps());
         self.proc = Some(proc);
+        wait_for(|| !self.store.is_converting());
     }
 
     fn stop(&mut self) {
@@ -293,6 +294,8 @@ impl Rig {
             self.run += n as u64;
             if self.idles {
                 self.song.idle(&self.store);
+                // The song's time here is faster than the store's thread.
+                wait_for(|| !self.store.is_converting());
             }
         }
         wet
@@ -871,6 +874,253 @@ fn state_says_which_unit_it_is_and_no_more() {
 
 /// The block sizes at which edits are tried.
 const BLOCKS: [usize; 4] = [64, 480, 1_024, 2_048];
+
+/// The loop of `one_bar(input)`, opened from its files at 48 kHz by a song
+/// that plays on a device at 44.1 kHz; its layers are held back.
+fn opened_at_another_rate(input: fn(f64) -> f32) -> Rig {
+    let old = Rig::one_bar(input);
+    let mut rig = Rig::new(|_| 0.0);
+    rig.restart_at(44_100.0);
+    rig.song.media = old.song.media.clone();
+    rig.song.set = old.song.set.clone();
+    rig.store.hold_conversion(true);
+    rig.song.show(&rig.store);
+    rig
+}
+
+/// The largest step from one sample to the next.
+fn largest_step(wet: &[f32]) -> f32 {
+    wet.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_song_at_another_rate_opens_at_once_and_its_loop_comes_in_on_the_beat() {
+    // `show` returns with the loop not ready yet.
+    let mut rig = opened_at_another_rate(four_tones);
+    assert_eq!(rig.store.view().loading, [true, false]);
+    rig.playing = false;
+    rig.to(1.0);
+    let view = rig.store.view();
+    assert_eq!(view.loading, [true, false]);
+    let one = view.loops[0];
+    assert_eq!((one.state, one.layers), (LoopState::Stopped, 1));
+    assert_eq!((one.len_beats, one.frames), (Some(4), 88_200));
+    // The song plays: the loop goes round, and nothing is heard.
+    rig.beats = -2.0;
+    rig.playing = true;
+    assert!(rig.to(3.7).iter().all(|x| *x == 0.0));
+    assert_eq!(rig.state(One), LoopState::Playing);
+    // Ready: it comes in where it would have been, with a fade.
+    rig.store.hold_conversion(false);
+    let wet = rig.to(4.2);
+    assert!(largest_step(&wet) < 0.05, "{}", largest_step(&wet));
+    assert_eq!(rig.store.view().loading, [false; 2]);
+    // The song's bar began at 1 s.
+    let wet = rig.to(9.0);
+    assert_loops(&wet, 4.2 - 1.0, 44_100.0, 2e-3);
+}
+
+#[test]
+fn a_restart_at_another_rate_is_over_at_once_and_the_loop_keeps_its_place() {
+    // On the beat, and free: 1.3 s, begun at 0.1 s.
+    let mut rig = Rig::one_bar(four_tones);
+    rig.to(4.7);
+    rig.store.hold_conversion(true);
+    rig.restart_at(44_100.0);
+    assert_eq!(rig.store.view().loading, [true, false]);
+    assert!(rig.to(5.6).iter().all(|x| *x == 0.0));
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.store.hold_conversion(false);
+    assert!(largest_step(&rig.to(5.9)) < 0.05);
+    assert_loops(&rig.to(9.0), 5.9, 44_100.0, 2e-3);
+
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.to(0.1);
+    rig.press(Press::Loop(One), 0.1);
+    rig.wait_for_spares();
+    rig.to(1.4);
+    rig.press(Press::Loop(One), 1.4);
+    rig.to(4.0);
+    rig.store.hold_conversion(true);
+    rig.restart_at(44_100.0);
+    rig.to(5.0);
+    rig.store.hold_conversion(false);
+    rig.to(5.2);
+    for (i, w) in rig.to(8.0).iter().enumerate() {
+        let part = (5.2 + i as f64 / 44_100.0 - 0.1) % 1.3;
+        if (0.05..1.25).contains(&part) {
+            let want = sweep(0.1 + part);
+            assert!((w - want).abs() < 5e-3, "at {part}: {w}, not {want}");
+        }
+    }
+}
+
+#[test]
+fn the_buttons_of_a_loop_that_is_not_ready_do_nothing() {
+    let mut rig = Rig::one_bar(four_tones);
+    rig.store.hold_conversion(true);
+    rig.restart_at(44_100.0);
+    rig.to(4.5);
+    // Neither an overdub nor a Clear.
+    rig.press(Press::Loop(One), 4.5);
+    rig.to(5.0);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.press(Press::Clear(One), 5.0);
+    rig.to(5.1);
+    assert_eq!(rig.store.view().loops[0].layers, 1);
+    // Stop is not its own button: it stays stopped when it is ready.
+    rig.press(Press::Stop, 5.1);
+    rig.to(5.5);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    rig.press(Press::Loop(One), 5.5);
+    rig.to(5.6);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    rig.store.hold_conversion(false);
+    rig.to(6.0);
+    let view = rig.store.view();
+    assert_eq!(view.loading, [false; 2]);
+    assert_eq!(view.loops[0].state, LoopState::Stopped);
+    // The song had it on when it was loaded; the Stop was later.
+    assert!(!view.loops[0].on);
+    // Now they work.
+    rig.press(Press::Loop(One), 6.0);
+    rig.to(6.5);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(rig.song.done.len(), 1);
+}
+
+#[test]
+fn a_recording_on_the_other_loop_goes_on_while_one_is_made_ready() {
+    // Loop 1 is long, so that its conversion takes a while, and the main
+    // thread does not come.
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.set.loops[1].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.wait_and_press();
+    rig.to(20.0);
+    rig.press(Press::Loop(One), 20.0);
+    rig.to(21.0);
+    rig.store.hold_conversion(true);
+    rig.restart_at(44_100.0);
+    rig.to(22.0);
+    rig.press(Press::Loop(Two), 22.0);
+    rig.wait_for_spares();
+    rig.to(23.0);
+    assert_eq!(rig.store.view().loading, [true, false]);
+    rig.idles = false;
+    rig.store.hold_conversion(false);
+    // Longer than the spare chunks last. As fast as real time at most, or the thread could not keep up.
+    let began = Instant::now();
+    while rig.now() < 27.0 {
+        rig.to(rig.now() + 0.05);
+        let ahead = rig.now() - 23.0 - began.elapsed().as_secs_f64();
+        if ahead > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(ahead));
+        }
+    }
+    rig.idles = true;
+    rig.press(Press::Loop(Two), 27.0);
+    rig.to(29.0);
+    assert_eq!(rig.store.view().loading, [false; 2]);
+    assert_eq!(rig.song.full(), 0);
+    let (_, id, frames, rate, _) = rig.song.done[1];
+    assert_eq!((id, frames, rate), (Two, 5 * 44_100, 44_100.0));
+    let left = &rig.song.media[&rig.song.set.loops[1].layers[0].media].left;
+    // Its last 0.1 s is blended into its start.
+    for (i, x) in left.iter().enumerate().take(215_000).skip(1_000) {
+        let want = sweep(22.0 + i as f64 / 44_100.0);
+        assert!((x - want).abs() < 1e-3, "frame {i}");
+    }
+}
+
+#[test]
+fn an_edit_while_a_loop_is_made_ready_wins() {
+    let mut rig = opened_at_another_rate(four_tones);
+    rig.to(0.5);
+    // Another song's loop in its place, in the middle of the work.
+    let other = Rig::one_bar(|t| if t < 2.0 { 0.2 } else { 0.0 });
+    let media = MediaId(1 << 41);
+    let row = &other.song.set.loops[0];
+    let pcm = Arc::clone(&other.song.media[&row.layers[0].media]);
+    rig.song.media.insert(media, pcm);
+    rig.song.set.loops[0].layers[0].media = media;
+    rig.store.hold_conversion(false);
+    std::thread::sleep(Duration::from_millis(5));
+    rig.song.show(&rig.store);
+    rig.to(4.0);
+    assert_eq!(rig.store.view().loading, [false; 2]);
+    let wet = rig.to(6.0);
+    assert!((wet[44_100] - 0.2).abs() < 1e-3, "{}", wet[44_100]);
+    // Cleared while it is made ready: it is empty, and records.
+    let mut rig = opened_at_another_rate(four_tones);
+    rig.to(0.5);
+    rig.clear();
+    rig.to(0.6);
+    assert_eq!(rig.store.view().loading, [false; 2]);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    rig.press(Press::Loop(One), 1.0);
+    rig.to(1.5);
+    assert_eq!(rig.state(One), LoopState::Recording);
+}
+
+#[test]
+fn an_edit_of_a_loop_that_plays_leaves_no_hole() {
+    // Its second layer has to come from its file, at another rate.
+    let mut rig = Rig::new(levels);
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.to(7.0);
+    let before = rig.song.set.loops[0].clone();
+    let pcm = &rig.song.media[&before.layers[0].media];
+    let second = layer_at_rate(pcm, before.frames_exact, before.rate, 1.0, 44_100.0);
+    let media = MediaId(1 << 41);
+    rig.song.media.insert(media, Arc::new(second));
+    let row = &mut rig.song.set.loops[0];
+    row.layers.push_back(LoopLayer {
+        media,
+        speed: 1.0,
+        reversed: false,
+    });
+    row.shown = 2;
+    rig.store.hold_conversion(true);
+    rig.song.show(&rig.store);
+    rig.to(8.1);
+    // Within a round: the loop's ends are blended.
+    let wet = rig.to(9.8);
+    assert!(wet.iter().all(|x| (x - 0.01).abs() < 1e-3), "it sounds on");
+    assert_eq!(rig.store.view().loading, [true, false]);
+    rig.store.hold_conversion(false);
+    rig.assert_as_the_song(0.02, "with its second layer");
+    assert_eq!(rig.store.view().loading, [false; 2]);
+}
+
+#[test]
+fn a_store_can_go_while_it_makes_a_loop_ready() {
+    let mut old = Rig::new(sweep);
+    old.song.set.loops[0].unit = LoopUnit::Free;
+    old.song.show(&old.store);
+    old.wait_and_press();
+    old.to(60.0);
+    old.press(Press::Loop(One), 60.0);
+    old.to(62.0);
+    let mut rig = Rig::new(|_| 0.0);
+    rig.restart_at(44_100.0);
+    rig.song.media = old.song.media.clone();
+    rig.song.set = old.song.set.clone();
+    rig.song.show(&rig.store);
+    assert_eq!(rig.store.view().loading, [true, false]);
+    std::thread::sleep(Duration::from_millis(20));
+    let began = Instant::now();
+    drop(rig);
+    // Without optimisation all of it takes about 5 s.
+    assert!(began.elapsed() < Duration::from_secs(2));
+}
 
 /// Another level in each bar, so that the sum tells which layers sound.
 fn levels(t: f64) -> f32 {

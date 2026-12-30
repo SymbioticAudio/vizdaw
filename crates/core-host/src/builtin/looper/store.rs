@@ -5,18 +5,20 @@
 //! effect.
 //!
 //! Three locks, none of which the audio thread takes: `presses` and `supply`
-//! are held for moments, `desk` while loops are built. A thread that needs
-//! two takes `desk` first.
+//! are held for moments, `desk` while messages are built. A thread that needs
+//! two takes `desk` first. Layers are made ready at the engine's rate by the
+//! store's thread, with no lock: until then the engine holds their loop as
+//! long as it is, but silent, so that it keeps its place.
 
 use super::board::{Board, LooperView};
 use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
-use super::resample::layer_at_rate;
+use super::sounds::{Held, Job, Known, Name, Side, Sound};
 use core_dsp::looper::{
-    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLayer, LoadedLoop,
-    LoopId, MAX_LAYERS, Options, Out, Press, SharedChunk, StopAt, Unit,
+    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLoop, LoopId, Options,
+    Out, Press, SharedChunk, StopAt, Unit,
 };
 use core_model::ids::MediaId;
-use core_model::looper::{LoopLayer, LoopRow, LoopSet, LoopStopAt, LoopUnit};
+use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -119,6 +121,11 @@ pub(super) struct Shared {
     /// Whether each loop records, or has layers that the store has not heard
     /// of. Written by the audio thread.
     pub busy: [AtomicBool; 2],
+    /// Whether each loop is not ready yet, so that its buttons do nothing.
+    /// Written with the desk.
+    pub loading: [AtomicBool; 2],
+    /// Makes no layer ready meanwhile. For tests.
+    hold: AtomicBool,
     /// How many blocks the engine played.
     pub blocks: AtomicU32,
     /// How many presses the engine took.
@@ -152,111 +159,6 @@ struct Supply {
     /// How many chunks a layer has places for: 10 minutes. 0 until the rate
     /// is known.
     places: usize,
-}
-
-/// A layer's audio in chunks, shared with the engine.
-#[derive(Clone, Default)]
-struct Held {
-    chunks: Vec<Option<SharedChunk>>,
-    frames: u64,
-}
-
-/// A layer's audio as it was captured or came with the song, and at the rate
-/// it was last played at. It is always converted from the first.
-struct Sound {
-    first: First,
-    /// The rate, and the audio.
-    now: Option<(f64, Held)>,
-}
-
-/// A layer's audio as it was first had.
-enum First {
-    /// In chunks, with its rate.
-    Chunks(Held, f64),
-    /// The song's.
-    File(Arc<LayerPcm>),
-}
-
-impl Sound {
-    /// A layer as the engine made it.
-    fn captured(audio: Held, rate: f64) -> Sound {
-        Sound {
-            first: First::Chunks(audio, rate),
-            now: None,
-        }
-    }
-
-    /// The audio at `rate`, of a layer made at `speed` in a loop of
-    /// `frames_exact` frames at `loop_rate`.
-    fn at(&mut self, rate: f64, frames_exact: f64, loop_rate: f64, speed: f32) -> Held {
-        if let First::Chunks(audio, own) = &self.first {
-            if *own == rate {
-                self.now = None;
-                return audio.clone();
-            }
-        }
-        if let Some((now, audio)) = &self.now {
-            if *now == rate {
-                return audio.clone();
-            }
-        }
-        let to_rate =
-            |pcm: &LayerPcm| Held::new(&layer_at_rate(pcm, frames_exact, loop_rate, speed, rate));
-        let audio = match &self.first {
-            First::Chunks(audio, own) => to_rate(&audio.pcm(*own)),
-            First::File(pcm) => to_rate(pcm),
-        };
-        match &self.first {
-            // The file is not needed any more.
-            First::File(pcm) if pcm.rate == rate => {
-                self.first = First::Chunks(audio.clone(), rate);
-                self.now = None;
-            }
-            _ => self.now = Some((rate, audio.clone())),
-        }
-        audio
-    }
-}
-
-/// What the song calls a layer of the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Name {
-    /// Nothing yet: it is just finished.
-    Unlanded(u32),
-    /// This.
-    Media(MediaId),
-    /// Nothing: the song did not take it.
-    Refused,
-}
-
-/// A layer the engine has. Its audio is in [`Side::sounds`].
-#[derive(Clone, Copy)]
-struct Known {
-    name: Name,
-    speed: f32,
-    reversed: bool,
-    /// Its audio could not be had: it is silent.
-    missing: bool,
-}
-
-/// What the store knows of one of the engine's loops.
-#[derive(Default)]
-struct Side {
-    /// Its layers from the front, undone ones included.
-    known: Vec<Known>,
-    /// How many of them sound.
-    shown: u16,
-    /// The audio of the layers that the engine or the song has. One that the
-    /// engine let go of stays until the song does too.
-    sounds: BTreeMap<Name, Sound>,
-    /// How many finished layers came from the engine.
-    told: u32,
-    /// What the loop will be when the message on its way is carried out.
-    coming: Option<(Vec<Known>, u16)>,
-    /// The loop may not be as the song has it.
-    unsettled: bool,
-    /// The song changed after that message was sent.
-    newer: bool,
 }
 
 /// Everything the main thread and the store's thread do.
@@ -297,77 +199,6 @@ fn count(audio: &LayerAudio) -> i64 {
 
 fn count_all(loop_: &LoadedLoop) -> i64 {
     loop_.layers.iter().flatten().map(|l| count(&l.audio)).sum()
-}
-
-impl Held {
-    /// The audio in new chunks.
-    fn new(pcm: &LayerPcm) -> Held {
-        Held::of(&LayerAudio::from_samples(&pcm.left, &pcm.right))
-    }
-
-    fn of(audio: &LayerAudio) -> Held {
-        Held {
-            chunks: (0..audio.places())
-                .map(|i| audio.chunk(i).cloned())
-                .collect(),
-            frames: audio.frames(),
-        }
-    }
-
-    /// Puts a chunk in its place.
-    fn put(&mut self, index: usize, chunk: SharedChunk) {
-        if self.chunks.len() <= index {
-            self.chunks.resize(index + 1, None);
-        }
-        if let Some(place) = self.chunks.get_mut(index) {
-            *place = Some(chunk);
-        }
-    }
-
-    /// A layer of the same chunks. Only the last is copied: a layer's length
-    /// is what was written to it.
-    fn layer(&self) -> LayerAudio {
-        let frames = usize::try_from(self.frames).unwrap_or(0);
-        let mut layer = LayerAudio::with_capacity(frames.div_ceil(CHUNK_FRAMES));
-        let Some(last) = frames.checked_sub(1).map(|f| f / CHUNK_FRAMES) else {
-            return layer;
-        };
-        for (i, chunk) in self.chunks.iter().enumerate().take(last) {
-            if let Some(chunk) = chunk {
-                let _ = layer.give_at(i, Arc::clone(chunk));
-            }
-        }
-        let _ = layer.give_at(last, Chunk::silent());
-        let from = (last * CHUNK_FRAMES) as u64;
-        let len = frames - last * CHUNK_FRAMES;
-        match self.chunks.get(last).and_then(Option::as_ref) {
-            Some(chunk) => {
-                let sides = (chunk.left.get(..len), chunk.right.get(..len));
-                let (l, r) = (sides.0.unwrap_or_default(), sides.1.unwrap_or_default());
-                layer.write_run(from, l, r);
-            }
-            None => {
-                layer.write(self.frames - 1, 0.0, 0.0);
-            }
-        }
-        layer
-    }
-
-    /// All of it, one sample after another.
-    fn pcm(&self, rate: f64) -> LayerPcm {
-        let frames = usize::try_from(self.frames).unwrap_or(0);
-        let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
-        let sides = left
-            .chunks_mut(CHUNK_FRAMES)
-            .zip(right.chunks_mut(CHUNK_FRAMES));
-        for ((l, r), chunk) in sides.zip(&self.chunks) {
-            if let Some(chunk) = chunk {
-                l.iter_mut().zip(&chunk.left).for_each(|(to, s)| *to = *s);
-                r.iter_mut().zip(&chunk.right).for_each(|(to, s)| *to = *s);
-            }
-        }
-        LayerPcm { left, right, rate }
-    }
 }
 
 /// The options as the engine takes them.
@@ -428,20 +259,6 @@ impl Supply {
                 break;
             }
         }
-    }
-}
-
-impl Side {
-    /// Whether the engine's layers are, from the front, those of `row`.
-    /// A silent one whose audio is there now is not.
-    fn has(&self, row: &LoopRow) -> bool {
-        let same = |(k, l): (&Known, &LoopLayer)| {
-            k.name == Name::Media(l.media)
-                && k.speed == l.speed
-                && k.reversed == l.reversed
-                && !(k.missing && self.sounds.contains_key(&k.name))
-        };
-        row.layers.len() <= self.known.len() && self.known.iter().zip(&row.layers).all(same)
     }
 }
 
@@ -576,10 +393,10 @@ impl Desk {
     }
 
     /// Asks the engine for all in which it differs from the song.
-    fn ask(&mut self, busy: &[AtomicBool; 2], held: &AtomicI64) {
-        if self.rate.is_none() {
+    fn ask(&mut self, shared: &Shared) {
+        let Some(rate) = self.rate else {
             return;
-        }
+        };
         if self.sent.options != self.wanted.options
             && self.msgs.push(Msg::Options(self.wanted.options)).is_ok()
         {
@@ -598,16 +415,25 @@ impl Desk {
         let Some(song) = self.song.take() else {
             return;
         };
-        for ((id, row), busy) in BOTH.into_iter().zip(&song).zip(busy) {
-            self.ask_loop(id, row, busy.load(Ordering::Relaxed), held);
+        let flags = shared.busy.iter().zip(&shared.loading);
+        for ((id, row), (busy, loading)) in BOTH.into_iter().zip(&song).zip(flags) {
+            let busy = busy.load(Ordering::Relaxed);
+            self.ask_loop(id, row, rate, busy, &shared.held);
+            let side = self.side(id);
+            let now = !busy && (side.is_silent() || side.waits(row, rate));
+            loading.store(now, Ordering::Relaxed);
         }
         self.song = Some(song);
     }
 
     /// The same for the layers of one loop. What cannot be done now is tried
     /// again at the next idle.
-    fn ask_loop(&mut self, id: LoopId, row: &LoopRow, busy: bool, held: &AtomicI64) {
-        let side = self.side(id);
+    fn ask_loop(&mut self, id: LoopId, row: &LoopRow, rate: f64, busy: bool, held: &AtomicI64) {
+        let [one, two] = &mut self.sides;
+        let side = match id {
+            LoopId::One => one,
+            LoopId::Two => two,
+        };
         if !side.unsettled || side.coming.is_some() {
             return;
         }
@@ -620,51 +446,32 @@ impl Desk {
             return;
         }
         let empty = row.layers.is_empty();
-        if empty == side.known.is_empty() && side.has(row) {
+        let (waits, same) = (side.waits(row, rate), side.is(row));
+        if same && (waits || !side.is_silent()) {
             if empty || side.shown == row.shown {
-                side.unsettled = false;
+                side.unsettled = waits;
                 return;
             }
-            let (layers, told) = (side.known.len() as u16, side.told);
-            let coming = (side.known.clone(), row.shown);
             let msg = Msg::Shown {
                 id,
                 shown: row.shown,
-                layers,
-                told,
+                layers: side.known.len() as u16,
+                told: side.told,
             };
             if self.msgs.push(msg).is_ok() {
-                let side = self.side(id);
-                side.coming = Some(coming);
+                side.coming = Some((side.known.clone(), row.shown));
                 side.newer = false;
             }
+            return;
+        }
+        if waits && side.is_edit(row) {
+            // What sounds goes on until all of the rest is ready.
             return;
         }
         if busy || self.msgs.is_full() {
             return;
         }
-        let Some(rate) = self.rate else {
-            return;
-        };
-        let mut known = Vec::new();
-        let mut layers: Box<[Option<LoadedLayer>]> =
-            std::iter::repeat_with(|| None).take(MAX_LAYERS).collect();
-        for (place, l) in layers.iter_mut().zip(&row.layers) {
-            let name = Name::Media(l.media);
-            let sound = self.side(id).sounds.get_mut(&name);
-            let audio = sound.map(|s| s.at(rate, row.frames_exact, row.rate, l.speed));
-            known.push(Known {
-                name,
-                speed: l.speed,
-                reversed: l.reversed,
-                missing: audio.is_none(),
-            });
-            *place = Some(LoadedLayer {
-                audio: audio.unwrap_or_default().layer(),
-                speed: l.speed,
-                reversed: l.reversed,
-            });
-        }
+        let (layers, known) = side.build(row, rate);
         let loop_ = LoadedLoop {
             layers,
             len_beats: row.beats,
@@ -680,24 +487,24 @@ impl Desk {
         };
         let chunks = count_all(&loop_);
         let shown = if empty { 0 } else { row.shown };
-        let told = self.side(id).told;
         held.fetch_add(chunks, Ordering::AcqRel);
         let msg = Msg::Load {
             id,
             shown,
-            told,
+            told: side.told,
+            same: same && !empty,
             loop_,
         };
         if let Err(PushError::Full(_)) = self.msgs.push(msg) {
             held.fetch_sub(chunks, Ordering::AcqRel);
             return;
         }
-        let side = self.side(id);
         side.coming = Some((known, shown));
         side.newer = false;
     }
 
-    /// Takes the loops over into an engine at another rate.
+    /// Takes the loops over into an engine at another rate: silent, if they
+    /// are not ready at that.
     fn convert(&mut self, taken: &mut [Option<Taken>; 2], from: f64, to: f64) {
         for (side, taken) in self.sides.iter_mut().zip(taken) {
             side.told = 0;
@@ -706,30 +513,25 @@ impl Desk {
             let Some(taken) = taken else {
                 continue;
             };
-            let layers = taken.loop_.layers.iter().flatten().count();
-            side.known.truncate(layers);
-            let exact = taken.loop_.frames_exact;
-            let mut layers: Box<[Option<LoadedLayer>]> =
-                std::iter::repeat_with(|| None).take(MAX_LAYERS).collect();
-            let old = taken.loop_.layers.iter().zip(layers.iter_mut());
-            for (i, (old, place)) in old.enumerate() {
-                let Some(old) = old else {
-                    continue;
-                };
-                // A missing one stays silent, and one that the song did not
-                // take becomes so.
-                let name = side.known.get(i).map(|k| k.name);
-                let sound = name.and_then(|n| side.sounds.get_mut(&n));
-                let audio = sound.map(|s| s.at(to, exact, from, old.speed));
-                *place = Some(LoadedLayer {
-                    audio: audio.unwrap_or_default().layer(),
-                    speed: old.speed,
-                    reversed: old.reversed,
-                });
-            }
-            taken.loop_.layers = layers;
-            taken.loop_.frames_exact = exact * (to / from);
+            let count = taken.loop_.layers.iter().flatten().count();
+            side.known.truncate(count);
+            (taken.loop_.layers, side.known) = side.rebuild(to);
+            taken.loop_.frames_exact *= to / from;
         }
+    }
+
+    /// The next layer that is to be made ready.
+    fn job(&self) -> Option<Job> {
+        let (rate, song) = (self.rate?, self.song.as_ref()?);
+        let sides = BOTH.into_iter().zip(&self.sides).zip(song);
+        sides
+            .into_iter()
+            .find_map(|((id, side), row)| side.job(id, row, rate))
+    }
+
+    /// Whether what `job` makes is still wanted.
+    fn wants(&mut self, job: &Job) -> bool {
+        self.rate == Some(job.rate) && self.side(job.loop_()).wants(job)
     }
 }
 
@@ -758,7 +560,8 @@ impl Shared {
         if blocks != seen.0 {
             *seen = (blocks, Instant::now());
         }
-        if self.busy.iter().any(|b| b.load(Ordering::Relaxed)) {
+        let mut busy = self.busy.iter().chain(&self.loading);
+        if busy.any(|b| b.load(Ordering::Relaxed)) {
             let still = seen.1.elapsed() >= STILL;
             return Some(if still { SELDOM } else { OFTEN });
         }
@@ -776,16 +579,64 @@ impl Shared {
     fn serve(&self) {
         let mut seen = (0, Instant::now());
         while !self.over.load(Ordering::Acquire) {
-            self.top_up();
-            // The main thread has it: then that does this.
-            if let Ok(mut desk) = self.desk.try_lock() {
-                desk.collect(&self.held);
+            self.keep_up();
+            if self.work() {
+                continue;
             }
             match self.next_look(&mut seen) {
                 Some(soon) => std::thread::park_timeout(soon),
                 None => std::thread::park(),
             }
         }
+    }
+
+    /// What a recording needs all the time.
+    fn keep_up(&self) {
+        if self.pressed.load(Ordering::Acquire) > 0 {
+            self.top_up();
+        }
+        // The main thread has it: then that does this.
+        if let Ok(mut desk) = self.desk.try_lock() {
+            desk.collect(&self.held);
+            if self.is_loading() {
+                desk.ask(self);
+            }
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        self.loading.iter().any(|l| l.load(Ordering::Relaxed))
+    }
+
+    /// Makes one layer ready, without a lock while it takes long. False if
+    /// there is none to be done.
+    fn work(&self) -> bool {
+        if self.hold.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(job) = lock(&self.desk).job() else {
+            return false;
+        };
+        let mut last = Instant::now();
+        let audio = job.run(&mut || {
+            if self.over.load(Ordering::Acquire) {
+                return false;
+            }
+            if last.elapsed() < OFTEN {
+                return true;
+            }
+            last = Instant::now();
+            self.keep_up();
+            // The song may have changed, or the rate.
+            let desk = self.desk.try_lock();
+            desk.map_or(true, |mut desk| desk.wants(&job))
+        });
+        let desk = &mut *lock(&self.desk);
+        if let Some(audio) = audio.filter(|_| desk.wants(&job)) {
+            desk.side(job.loop_()).done(&job, audio);
+            desk.ask(self);
+        }
+        true
     }
 
     /// Ends all recordings of `deck` and takes in its layers. Returns how
@@ -805,8 +656,8 @@ impl Default for LoopStore {
 }
 
 impl LoopStore {
-    /// Two empty loops. It starts no thread and holds no audio memory before
-    /// the first press.
+    /// Two empty loops. It holds no audio memory before the first press, and
+    /// starts no thread before that or the first loop from the song.
     pub fn new() -> LoopStore {
         LoopStore::with_return_queue(BACK)
     }
@@ -830,6 +681,8 @@ impl LoopStore {
             shared: Arc::new(Shared {
                 board: Board::new(),
                 busy: [AtomicBool::new(false), AtomicBool::new(false)],
+                loading: [AtomicBool::new(false), AtomicBool::new(false)],
+                hold: AtomicBool::new(false),
                 blocks: AtomicU32::new(0),
                 taken: AtomicU32::new(0),
                 pressed: AtomicU32::new(0),
@@ -886,8 +739,9 @@ impl LoopStore {
         true
     }
 
-    /// Has the thread look at once; starts it the first time.
-    fn wake(&self) {
+    /// Has the thread look at once; starts it the first time. False if it
+    /// cannot be started.
+    fn wake(&self) -> bool {
         let mut thread = lock(&self.thread);
         if thread.is_none() {
             let shared = Arc::clone(&self.shared);
@@ -900,6 +754,7 @@ impl LoopStore {
         if let Some(thread) = &*thread {
             thread.thread().unpark();
         }
+        thread.is_some()
     }
 
     /// Makes the engine play what the song says: `set` is the slot's loops,
@@ -913,6 +768,10 @@ impl LoopStore {
     /// is changed when that is over, by [`LoopStore::events`]. Whether a loop
     /// is on, and its distance, are taken only with a loop the engine did not
     /// have: the looper itself knows them best.
+    ///
+    /// It returns at once. A loop whose audio must first be brought to the
+    /// device's rate is silent until then, and [`LooperView::loading`] says
+    /// so; an edit of a loop that sounds is heard when all of it is ready.
     pub fn show(&self, set: &LoopSet, audio: &dyn Fn(MediaId) -> Option<Arc<LayerPcm>>) {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
@@ -937,13 +796,15 @@ impl LoopStore {
                     continue;
                 }
                 if let Some(pcm) = audio(l.media) {
-                    let first = First::File(pcm);
-                    side.sounds.insert(name, Sound { first, now: None });
+                    side.sounds.insert(name, Sound::file(pcm));
                 }
             }
         }
         desk.song = Some(set.loops.clone());
-        desk.ask(&shared.busy, &shared.held);
+        desk.ask(shared);
+        if shared.is_loading() {
+            self.wake();
+        }
     }
 
     /// The song took layer `token` as `media`, or did not take it (None). To
@@ -969,14 +830,19 @@ impl LoopStore {
     /// also carries on what [`LoopStore::show`] could not finish.
     pub fn events(&self) -> Vec<StoreEvent> {
         let shared = &*self.shared;
-        let desk = &mut *lock(&shared.desk);
+        let mut desk = lock(&shared.desk);
         desk.collect(&shared.held);
-        desk.ask(&shared.busy, &shared.held);
+        desk.ask(shared);
         if shared.busy.iter().any(|b| b.load(Ordering::Relaxed)) {
             // The thread's work, should it be late.
             shared.top_up();
         }
-        desk.events.drain(..).collect()
+        let events = desk.events.drain(..).collect();
+        drop(desk);
+        if shared.is_loading() && !self.wake() {
+            shared.work();
+        }
+        events
     }
 
     /// The chunks for the loop files since the last call, in the order they
@@ -991,7 +857,11 @@ impl LoopStore {
 
     /// Both loops as they are after the last block.
     pub fn view(&self) -> LooperView {
-        self.shared.board.read()
+        let loading = self.shared.loading.each_ref();
+        LooperView {
+            loading: loading.map(|l| l.load(Ordering::Relaxed)),
+            ..self.shared.board.read()
+        }
     }
 
     /// Ends all recordings of a looper whose effect no longer runs (its slot
@@ -1017,6 +887,19 @@ impl LoopStore {
         SPARE_CHUNKS - supply.chunks.slots()
     }
 
+    /// Whether layers are being made ready. For tests.
+    #[doc(hidden)]
+    pub fn is_converting(&self) -> bool {
+        !self.shared.hold.load(Ordering::Acquire) && lock(&self.shared.desk).job().is_some()
+    }
+
+    /// Makes no layer ready while `hold`. For tests.
+    #[doc(hidden)]
+    pub fn hold_conversion(&self, hold: bool) {
+        self.shared.hold.store(hold, Ordering::Release);
+        self.wake();
+    }
+
     /// The engine for an effect that starts at `rate`, with its loops. None
     /// while another effect still has it.
     pub(super) fn start(&self, rate: f64, max_frames: usize) -> Option<Box<Deck>> {
@@ -1032,10 +915,10 @@ impl LoopStore {
             shared.top_up();
         }
         shared.running.store(true, Ordering::Release);
-        desk.ask(&shared.busy, &shared.held);
-        if let Some(thread) = &*lock(&self.thread) {
-            // Presses may wait.
-            thread.thread().unpark();
+        desk.ask(shared);
+        let waits = shared.pressed.load(Ordering::Acquire) > 0;
+        if waits || shared.is_loading() {
+            self.wake();
         }
         Some(deck)
     }

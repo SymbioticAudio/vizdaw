@@ -4,11 +4,13 @@
 //!
 //! - `store`: the loops of one slot, for the main thread.
 //! - `processor`: the running effect. `board`: what it shows.
-//! - `resample`: a layer at another rate.
+//! - `sounds`: the layers' audio at the rates it is played at.
+//!   `resample`: a layer at another rate.
 
 mod board;
 mod processor;
 mod resample;
+mod sounds;
 mod store;
 
 pub use board::LooperView;

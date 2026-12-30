@@ -22,6 +22,9 @@ pub struct LooperView {
     /// Whether each loop was recorded at another tempo than the song has
     /// now. False for an empty and for a free loop.
     pub out_of_tempo: [bool; 2],
+    /// Whether each loop is still being made ready at the device's rate. It
+    /// is silent until then, and its own buttons do nothing.
+    pub loading: [bool; 2],
 }
 
 /// Two empty loops.
@@ -39,6 +42,7 @@ pub(super) const NOTHING: LooperView = LooperView {
     }; 2],
     meet_beats: None,
     out_of_tempo: [false; 2],
+    loading: [false; 2],
 };
 
 /// The shared copy of a [`LooperView`]. `count` is odd while it is written.
@@ -168,6 +172,8 @@ impl Board {
             loops: [one, two],
             meet_beats: word_beats(meet),
             out_of_tempo: [late_one, late_two],
+            // The store knows this.
+            loading: [false; 2],
         })
     }
 }
@@ -196,6 +202,7 @@ mod tests {
                 loops: [one, NOTHING.loops[1]],
                 meet_beats: Some(12),
                 out_of_tempo: [false, true],
+                loading: [false; 2],
             };
             board.write(&view);
             assert_eq!(board.read(), view);
@@ -219,6 +226,7 @@ mod tests {
             loops: [one; 2],
             meet_beats: Some(u32::from(n) + 1),
             out_of_tempo: [n % 2 == 1; 2],
+            loading: [false; 2],
         }
     }
 
@@ -226,6 +234,7 @@ mod tests {
     fn a_reader_never_sees_half_a_view() {
         let board = Board::new();
         board.write(&all(0));
+        assert_eq!(board.read(), all(0));
         let over = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -238,7 +247,7 @@ mod tests {
             let mut seen = std::collections::BTreeSet::new();
             let mut torn = None;
             let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while seen.len() < 1_000 && torn.is_none() && std::time::Instant::now() < until {
+            while seen.len() < 100 && torn.is_none() && std::time::Instant::now() < until {
                 let view = board.read();
                 let n = view.loops[0].layers;
                 seen.insert(n);

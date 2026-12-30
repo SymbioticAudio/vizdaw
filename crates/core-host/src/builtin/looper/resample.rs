@@ -7,6 +7,8 @@ use std::f64::consts::PI;
 const CROSSINGS: usize = 32;
 /// The filter's stored values from one zero crossing to the next.
 const STEPS: usize = 512;
+/// How many frames are made between two questions whether to go on.
+const PIECE: usize = 1_024;
 /// The part of the band that is kept: the filter's slope needs the rest.
 const BAND: f64 = 0.95;
 
@@ -33,22 +35,47 @@ pub fn layer_at_rate(
     speed: f32,
     to: f64,
 ) -> LayerPcm {
+    let pcm = convert(pcm, frames_exact, loop_rate, speed, to, &mut || true);
+    // It is never told to stop.
+    pcm.unwrap_or(LayerPcm {
+        left: Vec::new(),
+        right: Vec::new(),
+        rate: to,
+    })
+}
+
+/// [`layer_at_rate`], which asks `go_on` every few milliseconds: None once
+/// that says no.
+pub(super) fn convert(
+    pcm: &LayerPcm,
+    frames_exact: f64,
+    loop_rate: f64,
+    speed: f32,
+    to: f64,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Option<LayerPcm> {
     let at = |rate: f64| layer_frames(frames_exact * (rate / loop_rate), speed);
     let (had, wanted) = (at(pcm.rate), at(to));
     let written = |side: &[f32]| side.get(..side.len().min(had)).unwrap_or_default().to_vec();
     let (mut left, mut right) = (written(&pcm.left), written(&pcm.right));
     if had != wanted {
-        (left, right) = stretch(&left, &right, had, wanted);
+        (left, right) = stretch(&left, &right, had, wanted, go_on)?;
     }
-    LayerPcm {
+    Some(LayerPcm {
         left,
         right,
         rate: to,
-    }
+    })
 }
 
 /// Both sides, with silence up to `had` frames, as `wanted` frames.
-fn stretch(left: &[f32], right: &[f32], had: usize, wanted: usize) -> (Vec<f32>, Vec<f32>) {
+fn stretch(
+    left: &[f32],
+    right: &[f32],
+    had: usize,
+    wanted: usize,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Option<(Vec<f32>, Vec<f32>)> {
     let step = had as f64 / wanted as f64;
     // Going down in rate, the filter also takes away what no longer fits.
     let band = BAND * (1.0 / step).min(1.0);
@@ -63,6 +90,9 @@ fn stretch(left: &[f32], right: &[f32], had: usize, wanted: usize) -> (Vec<f32>,
     let scale = band * STEPS as f64;
     (0..wanted)
         .map(|k| {
+            if k % PIECE == 0 && !go_on() {
+                return None;
+            }
             let place = k as f64 * step;
             let whole = place.floor();
             let part = place - whole;
@@ -78,9 +108,9 @@ fn stretch(left: &[f32], right: &[f32], had: usize, wanted: usize) -> (Vec<f32>,
                     r += f64::from(*b) * w;
                 }
             }
-            ((l * band) as f32, (r * band) as f32)
+            Some(((l * band) as f32, (r * band) as f32))
         })
-        .unzip()
+        .collect()
 }
 
 /// One side of a windowed sine cardinal, from its middle on.

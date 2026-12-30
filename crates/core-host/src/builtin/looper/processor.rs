@@ -70,6 +70,9 @@ pub(super) enum Msg {
         id: LoopId,
         shown: u16,
         told: u32,
+        /// It is the loop that is there, only its sound is new: whether it is
+        /// on, and its distance, stay.
+        same: bool,
         loop_: LoadedLoop,
     },
 }
@@ -409,9 +412,12 @@ impl Deck {
             let Ok((press, at)) = self.ends.presses.pop() else {
                 break;
             };
+            pressed += 1;
+            if is_dead(press, engine, shared) {
+                continue;
+            }
             let run = press_run(run, at, info.host_time_ns, self.rate);
             engine.press(TimedPress { press, run });
-            pressed += 1;
         }
         let mut rings = Rings {
             chunks: &mut self.ends.chunks,
@@ -502,9 +508,15 @@ impl Deck {
                     id,
                     shown,
                     told,
-                    loop_,
+                    same,
+                    mut loop_,
                 } => {
                     let has = has(&self.told, engine, id, told);
+                    if same {
+                        let view = engine.view(id);
+                        loop_.on = view.on;
+                        loop_.offset_beats = view.offset_beats;
+                    }
                     let (old, answer) = if has.is_none() || records(engine.view(id).state) {
                         (loop_, Back::Refused { id, has: None })
                     } else {
@@ -552,6 +564,16 @@ fn is_busy(engine: &LoopEngine, id: LoopId) -> bool {
     records(engine.view(id).state) || engine.unannounced(id)
 }
 
+/// Whether `press` is a button of a loop that is not ready yet. One that
+/// ends a recording is not. // RT
+fn is_dead(press: Press, engine: &LoopEngine, shared: &Shared) -> bool {
+    let (Press::Loop(id) | Press::Clear(id)) = press else {
+        return false;
+    };
+    let loading = shared.loading.get(index(id));
+    loading.is_some_and(|l| l.load(Ordering::Relaxed)) && !records(engine.view(id).state)
+}
+
 /// Has the first `shown` layers sound, and leaves the rest as it is. // RT
 fn show(engine: &mut LoopEngine, id: LoopId, switches: &[Switches; 2], shown: u16) {
     if let Some(s) = switches.get(index(id)) {
@@ -589,6 +611,7 @@ fn look(loops: [LoopView; 2], bpm: f64) -> LooperView {
         meet_beats: meet_beats(beats(one, out_one), beats(two, out_two)),
         out_of_tempo,
         loops,
+        loading: [false; 2],
     }
 }
 

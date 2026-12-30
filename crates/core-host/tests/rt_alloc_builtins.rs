@@ -364,6 +364,13 @@ fn nothing_is_freed_on_the_audio_thread() {
     }
     for rate in [48_000.0, 44_100.0, 96_000.0, 48_000.0] {
         looper.restart(&mut inst, rate);
+        // It is silent until its layers are ready at the new rate.
+        play(&mut looper, &mut set, &mut media, 0.5);
+        let until = Instant::now() + Duration::from_secs(60);
+        while store.is_converting() {
+            assert!(Instant::now() < until, "nothing came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         play(&mut looper, &mut set, &mut media, 1.5);
         assert_eq!(store.view().loops[0].state, LoopState::Playing);
         let wet = looper.out[0].iter().zip(&looper.input[0]);
