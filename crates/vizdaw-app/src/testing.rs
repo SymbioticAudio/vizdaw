@@ -1781,6 +1781,11 @@ impl FakeSession {
         self.st().windows.loopers.insert(slot, (row, live));
     }
 
+    /// Slot `slot` holds no looper any more.
+    pub fn forget_looper(&self, slot: u64) {
+        self.st().windows.loopers.remove(&slot);
+    }
+
     /// Slot `slot`'s factory presets and the one it holds (a built-in).
     pub fn set_presets(&self, slot: u64, names: &[&str], current: Option<u32>) {
         self.st().windows.presets.insert(

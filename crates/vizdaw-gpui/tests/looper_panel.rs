@@ -347,7 +347,7 @@ fn a_loading_loop_has_its_controls_off() {
 /// No device runs, so the engine knows nothing: the song's loop shows.
 #[test]
 fn a_loop_the_engine_has_not_taken_shows_stopped() {
-    let mut r = row();
+    let mut r = without_engine();
     r.loops[0] = LooperLoopRow {
         beats: Some(8),
         half: true,
@@ -361,6 +361,77 @@ fn a_loop_the_engine_has_not_taken_shows_stopped() {
     assert_eq!((&*c.length, &*c.layers), ("4 bars", "2 layers"));
     assert!(c.redo.enabled && !c.units.items[1].enabled);
     assert_eq!(p.meet, "Ready");
+}
+
+/// No engine runs.
+fn without_engine() -> LooperRow {
+    LooperRow {
+        sample_rate: 0.,
+        ..row()
+    }
+}
+
+/// A recorded loop of `beats` as the song has it.
+fn recorded(beats: Option<u32>) -> LooperLoopRow {
+    LooperLoopRow {
+        beats_per_bar: 4,
+        beats,
+        layers: 1,
+        shown: 1,
+        ..LooperLoopRow::default()
+    }
+}
+
+/// The engine works out when loops meet only once it has them both.
+#[test]
+fn loops_the_engine_does_not_have_yet_meet_as_the_song_says() {
+    let nothing = live(NOTHING, NOTHING);
+    let mut idle = without_engine();
+    idle.loops = [recorded(Some(4)), recorded(Some(6))];
+    assert_eq!(LooperPanel::of(&idle, &nothing).meet, "Meet every 3 bars");
+    let mut r = LooperRow {
+        sample_rate: RATE,
+        ..idle.clone()
+    };
+    let mut loading = nothing.clone();
+    loading.loading = [true; 2];
+    assert_eq!(LooperPanel::of(&r, &loading).meet, "Meet every 3 bars");
+    // One is there, the other still loads.
+    loading.view.loops[0] = made(LoopState::Playing, 4, 1);
+    loading.loading = [false, true];
+    assert_eq!(LooperPanel::of(&r, &loading).meet, "Meet every 3 bars");
+    // Half counts twice, and a free loop meets nothing.
+    idle.loops[1].half = true;
+    idle.loops[1].beats = Some(5);
+    assert_eq!(LooperPanel::of(&idle, &nothing).meet, "Meet every 5 bars");
+    r.loops[1] = recorded(None);
+    loading.loading = [true; 2];
+    assert_eq!(LooperPanel::of(&r, &loading).meet, "Free: not in step");
+}
+
+/// The engine clears at once, the song a moment later.
+#[test]
+fn a_cleared_loop_is_empty_before_the_song_knows() {
+    let mut r = row();
+    r.loops[0] = recorded(Some(4));
+    let of = |r: &LooperRow, l: &LooperLive| {
+        let p = LooperPanel::of(r, l);
+        let c = &p.cards[0];
+        let facts = (c.layers.clone(), c.clear.enabled, c.units.items[1].enabled);
+        (c.state, c.hint, facts, p.meet)
+    };
+    let mut l = live(NOTHING, NOTHING);
+    let empty = ("0 layers".to_owned(), false, true);
+    assert_eq!(
+        of(&r, &l),
+        ("Empty", "Press to record", empty, "No loops yet".into())
+    );
+    // Not cleared: its files are gone, or it is still being made ready.
+    r.loops[0].missing = true;
+    assert_eq!(of(&r, &l).0, "Stopped");
+    r.loops[0].missing = false;
+    l.loading[0] = true;
+    assert_eq!(of(&r, &l).0, "Loading");
 }
 
 /// The lines of `p`'s first card in `ink`, `width` wide.
@@ -523,9 +594,15 @@ impl Win {
         self.cx.run_until_parked();
     }
 
+    /// As the app's timer runs it: outside every window.
+    fn tick(&mut self) {
+        self.cx.cx.update(plugin_windows::tick);
+        self.cx.run_until_parked();
+    }
+
     fn set(&mut self, row: LooperRow, live: LooperLive) {
         self.s.fake.set_looper(10, row, live);
-        self.cx.update(|_, cx| plugin_windows::tick(cx));
+        self.tick();
     }
 
     /// The commands sent since the last look, as "id name=value …".
@@ -668,30 +745,237 @@ fn a_loop_is_pressed_when_the_button_goes_down(cx: &mut TestAppContext) {
     assert_eq!(w.sent(), Vec::<String>::new());
 }
 
+const STOP: &str = "looper.stop slot=10";
+const CLEAR_ALL: &str = "looper.clear_all slot=10";
+
+impl Win {
+    /// Presses Stop, which sends at once; where it is.
+    fn press_stop(&mut self) -> gpui::Point<gpui::Pixels> {
+        let at = self.element("button", "Stop").bounds.center();
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_down(at, left, none);
+        assert_eq!(self.sent(), vec![STOP], "sent at the press");
+        at
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(ms));
+        self.cx.run_until_parked();
+    }
+
+    fn release(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_up(at, left, none);
+    }
+
+    fn drag_to(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_move(at, left, none);
+    }
+
+    fn sent_nothing(&mut self, why: &str) {
+        assert_eq!(self.sent(), Vec::<String>::new(), "{why}");
+    }
+}
+
 #[gpui::test]
 fn holding_stop_for_a_second_clears_both(cx: &mut TestAppContext) {
     let (r, l) = busy();
     let mut w = open(cx, r, l);
-    let at = w.element("button", "Stop").bounds.center();
-    let nothing = Vec::<String>::new();
-    w.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-    w.cx.executor().advance_clock(Duration::from_millis(990));
+    let at = w.press_stop();
+    w.wait(990);
+    w.sent_nothing("not a second yet");
+    w.wait(110);
+    assert_eq!(w.sent(), vec![CLEAR_ALL]);
+    w.release(at);
+    w.wait(2_000);
+    w.sent_nothing("letting go does nothing more");
+    // Let go in time: only the stop.
+    let at = w.press_stop();
+    w.wait(600);
+    w.release(at);
+    w.wait(2_000);
+    w.sent_nothing("let go in time");
+}
+
+#[gpui::test]
+fn leaving_stop_ends_the_hold(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    let at = w.press_stop();
+    w.wait(300);
+    // Inside it still counts.
+    w.drag_to(at + point(px(20.), px(0.)));
+    w.wait(300);
+    w.drag_to(at + point(px(300.), px(0.)));
+    w.drag_to(at);
+    w.wait(3_000);
+    w.sent_nothing("coming back does not go on");
+    w.release(at);
+    w.sent_nothing("nor does letting go send");
+    let at = w.press_stop();
+    w.drag_to(at + point(px(20.), px(0.)));
+    w.wait(1_100);
+    assert_eq!(w.sent(), vec![CLEAR_ALL], "moving inside is a hold");
+}
+
+#[gpui::test]
+fn losing_the_window_ends_the_hold(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    w.cx.update(|window, _| window.activate_window());
     w.cx.run_until_parked();
-    assert_eq!(w.sent(), nothing);
-    w.cx.executor().advance_clock(Duration::from_millis(20));
+    w.press_stop();
+    w.wait(300);
+    w.cx.deactivate_window();
+    w.cx.update(|window, _| window.activate_window());
+    w.wait(3_000);
+    w.sent_nothing("the window was away");
+}
+
+#[gpui::test]
+fn losing_the_panel_ends_the_hold(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r.clone(), l.clone());
+    w.press_stop();
+    w.wait(300);
+    w.s.fake.forget_looper(10);
+    w.tick();
+    w.set(r, l);
+    w.wait(3_000);
+    w.sent_nothing("the panel was away");
+}
+
+/// A short click while the app stalls: its release waits, and the second
+/// is over before it is seen.
+#[gpui::test]
+fn a_stall_during_a_click_clears_nothing(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    let at = w.press_stop();
+    // The clock jumps, and what waits for it runs before the release.
+    let clock = w.cx.dispatcher.scheduler().clock();
+    clock.advance(Duration::from_secs(3));
     w.cx.run_until_parked();
-    assert_eq!(w.sent(), vec!["looper.clear_all slot=10"]);
-    w.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-    assert_eq!(w.sent(), nothing, "letting go does not also stop");
-    // Let go in time, outside the button: it stops, and clears nothing later.
-    w.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-    w.cx.executor().advance_clock(Duration::from_millis(600));
-    let away = at + point(px(300.), px(0.));
-    w.cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
-    assert_eq!(w.sent(), vec!["looper.stop slot=10"]);
-    w.cx.executor().advance_clock(Duration::from_secs(2));
+    w.sent_nothing("no clear before the release is seen");
+    // A second stall right after it.
+    clock.advance(Duration::from_secs(3));
     w.cx.run_until_parked();
-    assert_eq!(w.sent(), nothing);
+    w.sent_nothing("nor after another stall");
+    w.release(at);
+    w.wait(3_000);
+    w.sent_nothing("it was a click");
+    // Held through a stall, it clears once the app runs again.
+    w.press_stop();
+    clock.advance(Duration::from_secs(3));
+    w.cx.run_until_parked();
+    w.wait(100);
+    assert_eq!(w.sent(), vec![CLEAR_ALL]);
+}
+
+#[gpui::test]
+fn a_ring_is_pressed_only_inside_its_circle(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    let b = w.element("button", "Loop 1").bounds;
+    let corner = b.origin + point(px(12.), px(12.));
+    w.cx.simulate_click(corner, Modifiers::none());
+    w.sent_nothing("the square's corner");
+    let edge = point(b.center().x, b.top() + px(6.));
+    w.cx.simulate_click(edge, Modifiers::none());
+    assert_eq!(w.sent(), vec!["looper.loop_1 slot=10"]);
+}
+
+/// The header cuts a long message off; its help has it all.
+#[gpui::test]
+fn a_long_message_has_help(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    r.loops[0].file_error = Some("The disk is full. ".repeat(20));
+    let mut w = open(cx, r.clone(), l);
+    let text = LooperPanel::of(&r, &live(NOTHING, NOTHING))
+        .message
+        .unwrap();
+    let b = w.element("text", &text).bounds;
+    assert!(b.right() <= px(BODY.0 as f32), "{b:?}");
+    w.cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    let quads = |w: &mut Win| w.cx.update(|window, _| window.painted_quads().len());
+    let before = quads(&mut w);
+    w.wait(1_000);
+    assert!(quads(&mut w) > before, "no help shown");
+}
+
+/// How often `n` was told to draw again.
+fn counted<T: 'static>(w: &mut Win, of: &gpui::Entity<T>) -> Rc<std::cell::Cell<usize>> {
+    let n = Rc::new(std::cell::Cell::new(0));
+    let seen = n.clone();
+    w.cx.update(|_, cx| {
+        cx.observe(of, move |_, _| seen.set(seen.get() + 1))
+            .detach();
+    });
+    n
+}
+
+#[gpui::test]
+fn a_looper_that_moves_redraws_only_its_window(cx: &mut TestAppContext) {
+    let (r, mut l) = busy();
+    let mut w = open(cx, r.clone(), l.clone());
+    let app = w.s.app.clone();
+    let all = counted(&mut w, &app);
+    l.view.loops[0].state = LoopState::Overdubbing;
+    w.set(r, l);
+    let value = w.element("button", "Loop 1").value.unwrap();
+    assert!(value.starts_with("Overdub"), "{value}");
+    assert_eq!(all.get(), 0, "the whole app was told");
+}
+
+#[gpui::test]
+fn a_peak_that_is_no_number_does_not_redraw_for_ever(cx: &mut TestAppContext) {
+    let (r, mut l) = busy();
+    let mut peaks = [0.5; PEAKS];
+    peaks[3] = f32::NAN;
+    l.peaks[0] = vec![Arc::new(peaks)];
+    let mut w = open(cx, r.clone(), l.clone());
+    let h = w.handle.downcast::<PluginWindowView>().unwrap();
+    let view = h.entity(&w.cx).unwrap();
+    // As new as each tick reads them.
+    l.peaks[0] = vec![Arc::new(peaks)];
+    w.set(r, l);
+    w.cx.run_until_parked();
+    let n = counted(&mut w, &view);
+    let app = w.s.app.clone();
+    let all = counted(&mut w, &app);
+    for _ in 0..3 {
+        w.tick();
+    }
+    assert_eq!((n.get(), all.get()), (0, 0));
+}
+
+#[gpui::test]
+fn the_levels_track_has_the_themes_corners(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    for (theme, round) in [("flat", false), ("studio-dark", true)] {
+        let app = w.s.app.clone();
+        app.update(&mut w.cx, |a, cx| a.set_theme(theme, cx));
+        let b = w.element("slider", "Loop 1 Level").bounds;
+        let radii: Vec<f32> = w.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let tracks = quads.iter().filter(|q| {
+                let (y, h) = (q.bounds.origin.y.as_f32(), q.bounds.size.height.as_f32());
+                let x = q.bounds.origin.x.as_f32();
+                h == 4. * scale
+                    && x >= b.left().as_f32() * scale
+                    && x < b.right().as_f32() * scale
+                    && y > f32::from(b.top()) * scale
+                    && y < f32::from(b.bottom()) * scale
+            });
+            tracks.map(|q| q.corner_radii.top_left.as_f32()).collect()
+        });
+        // A rounded shape is painted in pieces, its middle a square one.
+        assert!(!radii.is_empty());
+        assert_eq!(radii.iter().any(|r| *r > 0.), round, "{theme}: {radii:?}");
+    }
 }
 
 #[gpui::test]

@@ -5,8 +5,10 @@
 //!
 //! - **A ring** is its loop's button. It sends at the press, not at the
 //!   click, so that the loop is not late by the length of a click.
-//! - **Stop** sends when it is let go; held for
-//!   [`HOLD_TO_CLEAR`](model::HOLD_TO_CLEAR) it clears both loops instead.
+//! - **Stop** sends at the press too; held for
+//!   [`HOLD_TO_CLEAR`](model::HOLD_TO_CLEAR) it then clears both loops.
+//!   Letting go, leaving the button, and losing the window or the panel
+//!   end the hold.
 //! - **A level** drags along its track, a double-click sets 0 dB, and the
 //!   arrow keys step it when it is focused (⇧ ten steps).
 //! - Every control sends its command through [`PluginWindowView::send`].
@@ -16,7 +18,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle,
@@ -24,7 +26,7 @@ use gpui::{
     KeyDownEvent, LayoutId, LineCap, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     PathBuilder, PathStyle, Pixels, Point, Role, SharedString, Stateful,
     StatefulInteractiveElement, StrokeOptions, Style, Styled, Task, Toggled, WeakEntity, Window,
-    accesskit, canvas, div, fill, point, px, relative, size,
+    accesskit, canvas, div, fill, point, px, relative, rgb, size,
 };
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::looper::{
@@ -35,13 +37,14 @@ use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::theme::{Color, Theme};
 
 use super::view::{Drag, Menu, PluginWindowView, popup_menu};
-use crate::appearance::{ThemedCorners as _, corner, current};
+use crate::appearance::{ThemedCorners as _, corner, current, legend_on};
 use crate::arrangement::colors::paint;
 use crate::cascade_menu::CascadeEntry;
 use crate::controls::STEP;
 use crate::icons::icon;
 use crate::legend::Typed as _;
 use crate::registry::RegistryScope;
+use crate::sheet_host::with_help;
 
 /// A control that is off (the mockup's).
 const OFF: f32 = 0.42;
@@ -53,13 +56,17 @@ const PAD: f32 = 12.;
 const CORNER: f32 = 3.;
 
 /// Takes a panel's commands in place of the app.
+#[cfg(feature = "test-support")]
 type Sender = dyn Fn(&LooperCommand, &mut App);
 
+#[cfg(feature = "test-support")]
 struct SendHook(Rc<Sender>);
 
+#[cfg(feature = "test-support")]
 impl gpui::Global for SendHook {}
 
 /// Sends every looper panel's commands to `send` (tests).
+#[cfg(feature = "test-support")]
 pub fn set_looper_sender(cx: &mut App, send: impl Fn(&LooperCommand, &mut App) + 'static) {
     cx.set_global(SendHook(Rc::new(send)));
 }
@@ -76,8 +83,8 @@ pub(super) struct LooperState {
 /// What the pointer holds on the panel.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum LooperDrag {
-    /// Stop, since then.
-    Stop(Instant),
+    /// Stop, which is there.
+    Stop(Bounds<Pixels>),
     /// Loop `card`'s level, now at `position` of `track`.
     Level {
         card: usize,
@@ -108,32 +115,57 @@ impl PluginWindowView {
             more,
             ..model::command(slot, action, at)
         };
+        #[cfg(feature = "test-support")]
         if let Some(hook) = cx.try_global::<SendHook>().map(|h| h.0.clone()) {
             hook(&command, cx);
-        } else {
-            self.with_plugin(cx, |_, d| model::run(&command, d));
+            return;
         }
+        self.with_plugin(cx, |_, d| model::run(&command, d));
     }
 
     fn send_now(&mut self, action: Action, cx: &mut Context<Self>) {
         self.send(action, Instant::now(), false, cx);
     }
 
-    fn stop_down(&mut self, cx: &mut Context<Self>) {
+    fn stop_down(&mut self, place: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.param_up(cx);
-        self.drag = Some(Drag::Looper(LooperDrag::Stop(Instant::now())));
+        self.send_now(Action::Stop, cx);
+        self.drag = Some(Drag::Looper(LooperDrag::Stop(place)));
         self.looper.hold = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(model::HOLD_TO_CLEAR).await;
+            let clock = cx.background_executor().clone();
+            clock.timer(model::HOLD_TO_CLEAR).await;
+            // If the app stalled, a release may still wait to be handled.
+            // It has been once the app ran for a moment without a stall.
+            loop {
+                let from = clock.now();
+                clock.timer(SEEN).await;
+                if clock.now().duration_since(from) <= 2 * SEEN {
+                    break;
+                }
+            }
             view.update(cx, |v, cx| {
-                // Still held: letting go does nothing more.
-                if let Some(Drag::Looper(LooperDrag::Stop(_))) = v.drag {
+                if v.stop_held() && v.looper_panel(cx).is_some() {
                     v.drag = None;
                     v.send_now(Action::ClearAll, cx);
+                    cx.notify();
                 }
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    fn stop_held(&self) -> bool {
+        matches!(self.drag, Some(Drag::Looper(LooperDrag::Stop(_))))
+    }
+
+    /// Stop is no longer held, whatever the button does next.
+    pub(super) fn end_hold(&mut self, cx: &mut Context<Self>) {
+        if self.stop_held() {
+            self.drag = None;
+            self.looper.hold = None;
+            cx.notify();
+        }
     }
 
     /// Loop `card`'s level goes to `position`; the drag goes on if `more`.
@@ -169,13 +201,18 @@ impl PluginWindowView {
         e: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        let LooperDrag::Level {
-            card,
-            track,
-            position,
-        } = drag
-        else {
-            return;
+        let (card, track, position) = match drag {
+            LooperDrag::Stop(place) => {
+                if !place.contains(&e.position) {
+                    self.end_hold(cx);
+                }
+                return;
+            }
+            LooperDrag::Level {
+                card,
+                track,
+                position,
+            } => (card, track, position),
         };
         let to = place_on(track, e.position.x);
         if to != position {
@@ -192,10 +229,7 @@ impl PluginWindowView {
     /// The mouse-up of `drag`.
     pub(super) fn looper_up(&mut self, drag: LooperDrag, cx: &mut Context<Self>) {
         match drag {
-            LooperDrag::Stop(at) => {
-                self.looper.hold = None;
-                self.send(Action::Stop, at, false, cx);
-            }
+            LooperDrag::Stop(_) => self.looper.hold = None,
             LooperDrag::Level { card, position, .. } => self.set_level(card, position, false, cx),
         }
         cx.notify();
@@ -225,7 +259,7 @@ impl PluginWindowView {
             view: cx.entity().downgrade(),
             t: current(),
             menu: self.menu,
-            stop_held: matches!(self.drag, Some(Drag::Looper(LooperDrag::Stop(_)))),
+            stop_held: self.stop_held(),
             scope: &mut inner,
             window,
         };
@@ -314,6 +348,35 @@ fn said(el: Stateful<gpui::Div>, role: Role, c: &Control) -> Stateful<gpui::Div>
     } else {
         el.aria_description("Not available")
     }
+}
+
+/// How long the app must run without a stall after the hold's second.
+const SEEN: Duration = Duration::from_millis(50);
+
+/// A place that is known once an element is laid out, and what fills the
+/// element to learn it.
+fn measured() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let laid = place.clone();
+    let measure = canvas(move |b, _, _| laid.set(b), |_, _, _, _| {});
+    (place, measure.absolute().top_0().left_0().size_full())
+}
+
+/// A level's slider as the system's screen reader knows it: its way from
+/// 0 to 1, and the value in words.
+fn said_level(el: Stateful<gpui::Div>, l: &Level) -> Stateful<gpui::Div> {
+    el.role(Role::Slider)
+        .aria_label(l.name.clone())
+        .aria_value(l.text.clone())
+        .aria_numeric_value(l.position)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(1.)
+        .aria_numeric_value_step(STEP)
+}
+
+/// The ink on a badge of `fill`.
+fn ink_on(fill: Color, t: &Theme) -> Hsla {
+    rgb(legend_on(t, fill.rgb)).into()
 }
 
 /// The level slider's thumb.
@@ -447,17 +510,18 @@ impl Draw<'_> {
             .child(self.readout("Song Tempo", &p.tempo, 26.))
             .child(div().flex_1());
         if let Some(text) = &p.message {
-            row = row.child(
-                div()
-                    .relative()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.))
-                    .child(text.clone())
-                    .child(self.scope.control("text", text, true)),
-            );
+            let line = div()
+                .id("looper:message")
+                .relative()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.))
+                .child(text.clone())
+                .child(self.scope.control("text", text, true));
+            // It may be cut off: a save error can be long.
+            row = row.child(with_help(line, text.clone()));
         }
         if let Some(c) = &p.listen {
             row = row.child(self.button(c));
@@ -483,7 +547,7 @@ impl Draw<'_> {
                     .py(px(1.))
                     .round_px(2.)
                     .bg(paint(colour(Ink::Loop(c.loop_), t)))
-                    .text_color(paint(t.keys.white)),
+                    .text_color(ink_on(colour(Ink::Loop(c.loop_), t), t)),
             )
             .child(heading(&c.title.to_uppercase(), 11., t))
             .child(div().flex_1())
@@ -629,12 +693,17 @@ impl Draw<'_> {
             ));
         el = said(el, Role::Button, &c.press).aria_value(c.value());
         if c.press.enabled {
+            let (place, measure) = measured();
             let action = c.press.action;
             let (pressed, asked) = (self.view.clone(), self.view.clone());
             el = el
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    pressed.update(cx, |v, cx| v.send_now(action, cx)).ok();
+                .child(measure)
+                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                    let at = e.position - place.get().origin;
+                    if model::on_ring((at.x.into(), at.y.into())) {
+                        pressed.update(cx, |v, cx| v.send_now(action, cx)).ok();
+                    }
                 })
                 .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                     asked.update(cx, |v, cx| v.send_now(action, cx)).ok();
@@ -712,7 +781,7 @@ impl Draw<'_> {
                 .top(px(6.))
                 .h(px(4.))
                 .w(width)
-                .rounded(px(2.))
+                .round_px(2.)
                 .bg(back)
         };
         let mut track = div()
@@ -721,9 +790,6 @@ impl Draw<'_> {
             .w_full()
             .h(px(THUMB))
             .track_focus(&focus)
-            .role(Role::Slider)
-            .aria_label(l.name.clone())
-            .aria_value(l.text.clone())
             .child(line(relative(1.), paint(t.readout.background)))
             .child(line(relative(share), hue))
             .child(
@@ -748,6 +814,7 @@ impl Draw<'_> {
                 self.scope
                     .control_with("slider", &l.name, l.enabled, Some(&l.text), focused),
             );
+        track = said_level(track, l);
         if focused {
             track = track.child(
                 div()
@@ -763,13 +830,18 @@ impl Draw<'_> {
         }
         if l.enabled {
             let (view, stepped, position) = (self.view.clone(), self.view.clone(), l.position);
-            // The press needs the track's place, known once it is laid out.
-            let place = Rc::new(Cell::new(Bounds::default()));
-            let laid = place.clone();
-            let measure = canvas(move |b, _, _| laid.set(b), |_, _, _, _| {});
+            let step = Rc::new(move |by: f64, cx: &mut App| {
+                stepped
+                    .update(cx, |v, cx| v.set_level(i, position + by, false, cx))
+                    .ok();
+            });
+            let (up, down) = (step.clone(), step.clone());
+            let (place, measure) = measured();
             track = track
                 .cursor_pointer()
-                .child(measure.absolute().top_0().left_0().size_full())
+                .child(measure)
+                .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| up(STEP, cx))
+                .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| down(-STEP, cx))
                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
                     window.focus(&focus, cx);
                     let (x, twice) = (e.position.x, e.click_count == 2);
@@ -795,9 +867,7 @@ impl Draw<'_> {
                         _ => return,
                     };
                     let by = sign * STEP * if m.shift { 10. } else { 1. };
-                    stepped
-                        .update(cx, |v, cx| v.set_level(i, position + by, false, cx))
-                        .ok();
+                    step(by, cx);
                     cx.stop_propagation();
                 });
         }
@@ -815,6 +885,7 @@ impl Draw<'_> {
     fn bar(&mut self, p: &LooperPanel) -> AnyElement {
         let t = self.t;
         let (down, asked) = (self.view.clone(), self.view.clone());
+        let (place, measure) = measured();
         let stop = div()
             .id("looper:Stop")
             .relative()
@@ -851,8 +922,9 @@ impl Draw<'_> {
                 Some(HOLD_HELP),
                 false,
             ))
+            .child(measure)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                down.update(cx, |v, cx| v.stop_down(cx)).ok();
+                down.update(cx, |v, cx| v.stop_down(place.get(), cx)).ok();
             })
             .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                 asked.update(cx, |v, cx| v.send_now(Action::Stop, cx)).ok();
@@ -1041,6 +1113,29 @@ fn paint_ring(s: &RingShape, o: Point<Pixels>, t: &Theme, window: &mut Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Console's loop 2 is yellow, its loop 1 green.
+    #[test]
+    fn a_badges_number_can_be_read() {
+        let themes = vizdaw_app::theme::themes();
+        let t = themes.iter().find(|t| t.id == "console").unwrap();
+        let two = colour(Ink::Loop(LoopId::Two), t);
+        assert_eq!(ink_on(two, t), paint(t.keys.black));
+    }
+
+    #[test]
+    fn a_level_has_its_value_range_and_step() {
+        let row = vizdaw_app::looper::Level::at("Loop 1 Level", LoopId::One, -6.);
+        let el = said_level(div().id("level"), &row);
+        let mut node = accesskit::Node::new(Role::Slider);
+        el.write_a11y_info(&mut node);
+        assert_eq!(node.label(), Some("Loop 1 Level"));
+        assert_eq!(node.value(), Some("\u{2212}6.0 dB"));
+        assert_eq!(node.numeric_value(), Some(row.position));
+        assert_eq!(node.min_numeric_value(), Some(0.));
+        assert_eq!(node.max_numeric_value(), Some(1.));
+        assert_eq!(node.numeric_value_step(), Some(STEP));
+    }
 
     /// The system's screen reader is told to say the text when it changes.
     #[test]

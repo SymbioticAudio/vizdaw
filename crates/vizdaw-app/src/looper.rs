@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use core_control::registry::ArgValue;
+use core_dsp::looper::meet_beats;
 use core_model::looper::{LOOPER_ID, LoopStopAt, LoopUnit};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
@@ -37,6 +38,8 @@ pub const LOOPER_FAILED: &str = "Looper Failed";
 
 /// A ring's side in points; its shapes are in this square.
 pub const RING: f32 = 220.;
+/// The disc a ring is drawn on, and the part of its square to press.
+const DISC: f32 = 108.;
 /// The peaks round one layer's ring.
 pub const PEAKS: usize = 72;
 /// The most layers drawn; the card's count says how many there are.
@@ -53,7 +56,7 @@ const SWEEP: f64 = 8.;
 pub type LayerPeaks = Arc<[f32; PEAKS]>;
 
 /// What a looper does right now.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct LooperLive {
     /// The loop store's view.
     pub view: LooperView,
@@ -63,6 +66,23 @@ pub struct LooperLive {
     pub peaks: [Vec<LayerPeaks>; 2],
     /// The loop pressed last, while this is the active looper.
     pub armed: Option<LoopId>,
+}
+
+impl PartialEq for LooperLive {
+    /// Peaks are the same bit for bit: one that is no number would never
+    /// equal itself, and the panel would be made again at every tick.
+    fn eq(&self, other: &LooperLive) -> bool {
+        let bits = |p: &LayerPeaks| p.map(f32::to_bits);
+        let same = |(a, b): (&LayerPeaks, &LayerPeaks)| Arc::ptr_eq(a, b) || bits(a) == bits(b);
+        self.view == other.view
+            && self.loading == other.loading
+            && self.armed == other.armed
+            && self
+                .peaks
+                .iter()
+                .zip(&other.peaks)
+                .all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(same))
+    }
 }
 
 impl From<LooperView> for LooperLive {
@@ -273,6 +293,11 @@ pub enum Ink {
 /// A point of the ring's square, from its top left.
 pub type Pt = (f32, f32);
 
+/// Whether `at` in the ring's square is on its disc.
+pub fn on_ring(at: Pt) -> bool {
+    (at.0 - RING / 2.).hypot(at.1 - RING / 2.) <= DISC
+}
+
 /// One shape of a ring, round the square's centre.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RingShape {
@@ -308,6 +333,17 @@ pub struct Level {
 }
 
 impl Level {
+    /// The level called `name` of loop `loop_`, at `db`.
+    pub fn at(name: impl Into<String>, loop_: LoopId, db: f64) -> Level {
+        Level {
+            name: name.into(),
+            enabled: true,
+            position: MixerMath::fader_position(db),
+            text: StripEntry::level_text(db),
+            loop_,
+        }
+    }
+
     /// The action that puts the slider at `position`.
     pub fn action(&self, position: f64) -> Action {
         Action::SetLevel {
@@ -506,6 +542,12 @@ fn meet_text(one: &Loop, two: &Loop, meet: Option<u32>) -> String {
     if one.beats.is_none() || two.beats.is_none() {
         return "Free: not in step".into();
     }
+    // The engine knows only when the loops it has meet.
+    let meet = if one.from_song || two.from_song {
+        meet_beats(one.beats, two.beats)
+    } else {
+        meet
+    };
     match meet {
         Some(beats) if !one.late && !two.late => {
             // Bars mean something only if both loops have the same ones.
@@ -528,8 +570,8 @@ struct Loop<'a> {
     /// Recorded at another tempo than the song's.
     late: bool,
     state: LoopState,
-    /// The engine has not taken it: no device runs.
-    idle: bool,
+    /// The engine does not have it, or not yet: it is as the song says.
+    from_song: bool,
     layers: u16,
     shown: u16,
     /// Its length in beats as it sounds, if it is recorded and not free.
@@ -543,29 +585,36 @@ impl<'a> Loop<'a> {
     fn of(id: LoopId, row: &'a LooperRow, live: &'a LooperLive) -> Loop<'a> {
         let at = usize::from(number(id)) - 1;
         let (view, loop_) = (live.view.loops[at], &row.loops[at]);
-        // The engine is ahead of the song by the time a file takes, and
-        // knows nothing without a device.
-        let idle = view.state == LoopState::Empty && loop_.shown > 0;
+        let loading = live.loading[at];
+        // The engine is ahead of the song by the time a file takes, so a
+        // loop only the song has was just cleared, unless the engine could
+        // not take it: none runs, it still loads, or its audio is gone.
+        let cannot = row.sample_rate <= 0. || loop_.missing;
+        let from_song = loop_.shown > 0 && (loading || (cannot && view.state == LoopState::Empty));
         let half = if loop_.half { 2 } else { 1 };
         Loop {
             id,
             row: loop_,
             view,
             peaks: &live.peaks[at],
-            loading: live.loading[at],
+            loading,
             armed: live.armed == Some(id),
             late: live.view.out_of_tempo[at],
-            state: if idle { LoopState::Stopped } else { view.state },
-            idle,
-            layers: if idle { loop_.layers } else { view.layers },
-            shown: if idle { loop_.shown } else { view.shown },
-            beats: if idle {
+            state: if from_song {
+                LoopState::Stopped
+            } else {
+                view.state
+            },
+            from_song,
+            layers: if from_song { loop_.layers } else { view.layers },
+            shown: if from_song { loop_.shown } else { view.shown },
+            beats: if from_song {
                 loop_.beats.map(|b| b.saturating_mul(half))
             } else {
                 view.len_beats
             },
             per_bar: loop_.beats_per_bar.into(),
-            seconds: (row.sample_rate > 0. && !idle)
+            seconds: (row.sample_rate > 0. && !from_song)
                 .then_some(view.frames as f64 / row.sample_rate),
         }
     }
@@ -634,7 +683,7 @@ impl<'a> Loop<'a> {
                 (AppIcon::Loop, "Playing", how, Ink::Lit)
             }
             LoopState::Stopped => {
-                let on = self.view.on && row.with_song && !self.idle;
+                let on = self.view.on && row.with_song && !self.from_song;
                 let hint = if on {
                     "Starts with song"
                 } else {
@@ -664,7 +713,7 @@ impl<'a> Loop<'a> {
 
     /// How far round the hand is, 0 to 1.
     fn hand(&self) -> Option<f32> {
-        if self.loading || self.idle || self.state == LoopState::Empty {
+        if self.loading || self.from_song || self.state == LoopState::Empty {
             return None;
         }
         let open_end = self.state == LoopState::Recording && self.set_beats().is_none();
@@ -678,7 +727,7 @@ impl<'a> Loop<'a> {
     fn ring(&self, ink: Ink) -> Vec<RingShape> {
         let mut shapes = vec![
             RingShape::Disc {
-                radius: 108.,
+                radius: DISC,
                 ink: Ink::Back,
             },
             RingShape::Rim {
@@ -771,7 +820,6 @@ impl<'a> Loop<'a> {
         } else {
             vec![]
         };
-        let db = f64::from(self.row.level_db);
         LoopCard {
             loop_: id,
             number: number(id).to_string(),
@@ -807,11 +855,8 @@ impl<'a> Loop<'a> {
                 .enabled(counted && count < MAX_COUNT),
             length: self.length(),
             level: Level {
-                name: format!("{title} Level"),
                 enabled: ready,
-                position: MixerMath::fader_position(db),
-                text: StripEntry::level_text(db),
-                loop_: id,
+                ..Level::at(format!("{title} Level"), id, f64::from(self.row.level_db))
             },
             title,
         }

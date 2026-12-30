@@ -206,6 +206,11 @@ impl PluginWindowView {
                 // inside the resize handler.
                 later(cx, move |cx| user_resized(token, content, cx));
             }),
+            cx.observe_window_activation(window, |v, window, cx| {
+                if !window.is_window_active() {
+                    v.end_hold(cx);
+                }
+            }),
             cx.on_release(move |_, cx| {
                 // Closed some other way (the platform tearing it down):
                 // the editor closes now, if it has not.
@@ -515,6 +520,10 @@ pub(super) fn trace_editor_focus(
 
 impl Render for PluginWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.looper_panel(cx).is_none() {
+            // Stop went away under the pointer.
+            self.end_hold(cx);
+        }
         let mut scope = RegistryScope::root(&self.registry);
         let token = self.token;
         let weak = cx.entity().downgrade();
