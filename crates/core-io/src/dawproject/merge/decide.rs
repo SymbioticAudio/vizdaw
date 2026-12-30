@@ -228,6 +228,9 @@ pub struct MergePlan {
     /// that play elsewhere. The alternate takes are listed when the merge
     /// is applied.
     pub report: Report,
+    /// The devices of each strip ours and theirs both have, matched, by the
+    /// strip's place in theirs' projection.
+    pub(super) paired: BTreeMap<usize, Paired>,
 }
 
 /// Decides every unit (Rulings 5, 7, 11). Units unchanged on both sides
@@ -306,10 +309,10 @@ pub fn plan(
         strip_labels: Vec::new(),
         out: Vec::new(),
         vst: Vec::new(),
-        landed: BTreeMap::new(),
+        paired: BTreeMap::new(),
     };
     d.strip_labels = d.labels();
-    d.landed = d.lands();
+    d.paired = d.pairs();
     for row in 0..matches.tracks.len() {
         stop(cancel)?;
         d.track(row);
@@ -357,6 +360,7 @@ pub fn plan(
         }
     }
     let decisions = d.out;
+    let paired = d.paired;
     held_lines(&settled, &theirs, &matches, &decisions, &mut report);
     let mut plan = MergePlan {
         base,
@@ -365,6 +369,7 @@ pub fn plan(
         decisions,
         preview,
         report,
+        paired,
     };
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
@@ -1266,7 +1271,7 @@ fn target_kind(target: &str) -> &'static str {
 /// the buses theirs adds (step 1); ours' sends and those the strip step
 /// adds (a [`Unit::Send`] decided [`Outcome::Theirs`]), and an added bus's
 /// own; ours' device slots, held to the slot theirs' came from
-/// ([`target::pick`]), or theirs' device list where it lands
+/// ([`target::very_slot`]), or theirs' device list where it lands
 /// ([`Unit::Devices`] decided [`Outcome::Theirs`]).
 struct Leaves<'d, 'a>(&'d Decider<'a>);
 
@@ -1311,17 +1316,11 @@ impl Holds for Leaves<'_, '_> {
 
     fn slot(&self, (row, _): (usize, ()), at: &PluginAt) -> Option<()> {
         let d = self.0;
-        let r = d.m.strips.get(row)?;
-        let (o, t) = (r.ours?, r.theirs?);
-        let (os, ts) = (d.strip_of(Side::Ours, o)?, d.strip_of(Side::Theirs, t)?);
-        let (oi, ti) = (d.ours_strips.strips.get(o)?, d.theirs_strips.strips.get(t)?);
-        if d.decided(&Unit::Devices, row, Outcome::Theirs) {
-            // The strip step gives ours theirs' list (ours' instrument
-            // stays): the slot it keeps or makes for theirs' device.
-            return d.landed.get(&t)?.place(at).map(|_| ());
-        }
-        let origin = target::origin_of(ts, ti, d.theirs_origins, at);
-        target::pick(&os.devices, &oi.devices, at, origin).map(|_| ())
+        let t = d.m.strips.get(row)?.theirs?;
+        let paired = d.paired.get(&t)?;
+        let k = paired.place(at)?;
+        (paired.lands || target::very_slot(k, paired, t, d.theirs_strips, d.theirs_origins))
+            .then_some(())
     }
 }
 
@@ -1365,9 +1364,8 @@ struct Decider<'a> {
     /// The details for `text::VST_KEPT`, each with the name the import
     /// listed under `import::VST` (a VST2 plug-in's).
     vst: Vec<(String, Option<String>)>,
-    /// Theirs' strips whose device list lands on ours', by their place in
-    /// theirs' projection ([`Decider::lands`]).
-    landed: BTreeMap<usize, Paired>,
+    /// [`MergePlan::paired`].
+    paired: BTreeMap<usize, Paired>,
 }
 
 /// How theirs' device list on a strip is decided.
@@ -1519,11 +1517,15 @@ impl<'a> Decider<'a> {
         };
         let strips = &self.side(s).strips;
         for (target, points) in &t.automation {
-            let landed = |c: usize| {
-                let p = self.landed.get(&c).filter(|_| s == Side::Theirs)?;
-                Some(p.at.as_slice())
+            let named = |c: usize| match s {
+                Side::Theirs => Some(self.paired.get(&c)?.at.as_slice()),
+                Side::Base => {
+                    let t = self.m.strips.get(self.skey(s, c)?)?.theirs?;
+                    Some(self.paired.get(&t)?.base_at.as_slice())
+                }
+                Side::Ours => None,
             };
-            let key = target::key(target, s as usize, |c| self.skey(s, c), strips, landed);
+            let key = target::key(target, s as usize, |c| self.skey(s, c), strips, named);
             out.entry(key).or_insert(points.as_slice());
         }
         out
@@ -1725,6 +1727,10 @@ impl<'a> Decider<'a> {
                 }
                 continue;
             }
+            // The curve went with its plug-in there; the plug-in stays here.
+            if v[1].is_none() && v[2].is_some() && self.kept_plugin(target) {
+                continue;
+            }
             let Some(out) = outcome_of(&v, eq) else {
                 continue;
             };
@@ -1739,6 +1745,18 @@ impl<'a> Decider<'a> {
                 self.push_with(unit, row, out, what, ours, theirs);
             }
         }
+    }
+
+    /// Whether curve `key` is on a plug-in theirs' list no longer has, while
+    /// the merge keeps ours' list ([`Unit::Devices`] says so).
+    fn kept_plugin(&self, key: &str) -> bool {
+        let Some((row, at)) = target::plugin_of(key) else {
+            return false;
+        };
+        let strip = self.m.strips.get(row).and_then(|r| r.theirs);
+        strip
+            .and_then(|t| self.paired.get(&t))
+            .is_some_and(|p| !p.lands && !p.at.contains(&at))
     }
 
     /// Theirs' curves decided [`Outcome::Theirs`] whose target ours, as
@@ -2000,8 +2018,16 @@ impl<'a> Decider<'a> {
         ]
     }
 
-    /// Theirs' devices on strip `t` beside ours' on strip `o`.
-    fn paired(&self, t: usize, o: usize) -> Option<Paired> {
+    /// Every strip ours and theirs both have, its devices matched, and
+    /// whether theirs' list lands ([`Unit::Devices`] decided
+    /// [`Outcome::Theirs`]).
+    fn pairs(&self) -> BTreeMap<usize, Paired> {
+        let known: BTreeSet<u64> = self
+            .base_strips
+            .iter()
+            .flat_map(|b| b.strips.iter())
+            .flat_map(|s| s.devices.iter().copied())
+            .collect();
         let side = |s: Side, i: usize, ids: &'a Identity, doc: &'a Document| {
             let ids = ids.strips.get(i)?;
             Some(target::Side {
@@ -2010,34 +2036,45 @@ impl<'a> Decider<'a> {
                 ids: &ids.devices,
             })
         };
-        Some(Paired::new(
-            side(Side::Ours, o, self.ours_strips, self.ours_doc)?,
-            side(Side::Theirs, t, self.theirs_strips, self.theirs_doc)?,
-            self.theirs_origins,
-        ))
-    }
-
-    /// The strips whose device list is decided [`Outcome::Theirs`], with
-    /// theirs' devices beside ours'.
-    fn lands(&self) -> BTreeMap<usize, Paired> {
-        self.m
-            .strips
-            .iter()
-            .filter_map(|r| {
-                let (b, t, o) = (r.base?, r.theirs?, r.ours?);
-                let change = self.list_change([b, t, o]);
-                (change.outcome == Some(Outcome::Theirs))
-                    .then(|| Some((t, self.paired(t, o)?)))
-                    .flatten()
+        let base = |b: usize| {
+            let ids = self.base_strips.and_then(|s| s.strips.get(b));
+            Some(target::BaseSide {
+                devices: &self.strip_of(Side::Base, b)?.devices,
+                ids: ids.map(|s| s.devices.as_slice()).unwrap_or_default(),
+                instruments: self.instruments(Side::Base, b),
             })
-            .collect()
+        };
+        let mut out = BTreeMap::new();
+        for r in &self.m.strips {
+            let (Some(t), Some(o)) = (r.theirs, r.ours) else {
+                continue;
+            };
+            let (Some(ours), Some(theirs)) = (
+                side(Side::Ours, o, self.ours_strips, self.ours_doc),
+                side(Side::Theirs, t, self.theirs_strips, self.theirs_doc),
+            ) else {
+                continue;
+            };
+            let mut paired = Paired::new(
+                r.base.and_then(base),
+                ours,
+                theirs,
+                self.theirs_origins,
+                &known,
+            );
+            if let Some(b) = r.base {
+                paired.lands = self.list_change(b, t, &paired).outcome == Some(Outcome::Theirs);
+            }
+            out.insert(t, paired);
+        }
+        out
     }
 
-    /// Decides the device lists of strips `b`, `t` and `o`.
-    fn list_change(&self, [b, t, o]: [usize; 3]) -> ListChange<'a> {
-        let [_, db] = self.split_devices(Side::Base, b);
-        let [_, dt] = self.split_devices(Side::Theirs, t);
-        let [_, dov] = self.split_devices(Side::Ours, o);
+    /// Decides the device lists of base's strip `b`, theirs' `t` and ours',
+    /// matched as `paired` says: a new order of one plug-in's slots, as the
+    /// file's tags show it, is a change too.
+    fn list_change(&self, b: usize, t: usize, paired: &Paired) -> ListChange<'a> {
+        let [bt, bo, to] = paired.same;
         let had = |id: &String| {
             self.strip_of(Side::Base, b)
                 .is_some_and(|bs| bs.devices.iter().any(|d| &d.1 == id))
@@ -2049,7 +2086,7 @@ impl<'a> Decider<'a> {
             .get(t)
             .and_then(|s| s.strip)
             .and_then(|id| origins.unhosted.get(&StripId(id)))
-            .filter(|_| db != dt)
+            .filter(|_| !bt)
             .map(|v| {
                 v.iter()
                     .filter(|(_, id)| id.as_ref().is_none_or(|id| !had(id)))
@@ -2058,55 +2095,13 @@ impl<'a> Decider<'a> {
             .unwrap_or_default();
         ListChange {
             outcome: if unhosted.is_empty() {
-                outcome_of(&[db, dt, dov], |x, y| x == y)
+                outcome(bt, bo, || to)
             } else {
                 // Theirs' list names them: ours stays, listed.
                 Some(Outcome::Ours)
             },
             unhosted,
         }
-    }
-
-    /// For each of base's devices on strip `b` (the instrument first), its
-    /// place on theirs' strip `t` and on ours' strip `o`, when both still
-    /// have it.
-    fn device_places(&self, [b, t, o]: [usize; 3]) -> Vec<Option<(usize, usize)>> {
-        let (Some(bs), Some(os)) = (self.strip_of(Side::Base, b), self.strip_of(Side::Ours, o))
-        else {
-            return Vec::new();
-        };
-        let (Some(oi), Some(paired)) = (self.ours_strips.strips.get(o), self.paired(t, o)) else {
-            return Vec::new();
-        };
-        let (ib, io) = (
-            self.instruments(Side::Base, b),
-            self.instruments(Side::Ours, o),
-        );
-        let base_ids = self
-            .base_strips
-            .and_then(|s| s.strips.get(b))
-            .map(|s| s.devices.as_slice())
-            .unwrap_or_default();
-        let base = target::owns(
-            bs.devices.get(ib..).unwrap_or_default(),
-            base_ids.get(ib..).unwrap_or_default(),
-        );
-        let ours = target::owns(
-            os.devices.get(io..).unwrap_or_default(),
-            oi.devices.get(io..).unwrap_or_default(),
-        );
-        let own = target::pair(&ours, &base);
-        (0..bs.devices.len())
-            .map(|k| {
-                let o = match k.checked_sub(ib) {
-                    None => (k < io).then_some(k)?,
-                    Some(k) => io.saturating_add(own.get(k).copied().flatten()?),
-                };
-                let slot = oi.devices.get(o).copied()?;
-                let t = paired.ours.iter().position(|x| *x == Some(slot))?;
-                Some((t, o))
-            })
-            .collect()
     }
 
     /// Whether row `k` of `m.strips` is a strip ours deleted that base and
@@ -2447,7 +2442,10 @@ impl<'a> Decider<'a> {
                 self.push_with(Unit::Instrument, row, out, what("instrument"), o, t);
             }
         }
-        let change = self.list_change([b, t, o]);
+        let Some(paired) = self.paired.get(&t).cloned() else {
+            return;
+        };
+        let change = self.list_change(b, t, &paired);
         if let Some(out) = change.outcome {
             let (ours, theirs) = (Some(devices_text(&dov)), Some(devices_text(&dt)));
             self.push_with(Unit::Devices, row, out, what("plug-ins"), ours, theirs);
@@ -2456,8 +2454,7 @@ impl<'a> Decider<'a> {
             let vst = id.is_none().then(|| name.clone());
             self.vst.push((format!("{label}: {name}"), vst));
         }
-        let places = self.device_places([b, t, o]);
-        for (base_dev, place) in bs.devices.iter().zip(places) {
+        for (base_dev, place) in bs.devices.iter().zip(paired.places) {
             let Some((i, at)) = place else {
                 continue;
             };

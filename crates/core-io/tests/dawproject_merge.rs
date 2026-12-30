@@ -6129,7 +6129,9 @@ fn apply_checked(ours: &Document, p: &MergePlan, case: &str) -> (History, Report
     assert_eq!(lines(&p.report), lines(&report), "{case}");
     assert!(rules::validate(h.doc()).is_empty(), "{case}");
     let mut undone = h.clone();
-    undone.undo().expect("undoes");
+    if undone.undo_depth() > 0 {
+        undone.undo().expect("undoes");
+    }
     assert_eq!(
         to_json(undone.doc()).unwrap(),
         to_json(ours).unwrap(),
@@ -6483,9 +6485,21 @@ fn a_moved_plugins_settings_are_decided_as_any_other() {
 #[test]
 fn an_eq_slots_plugin_keeps_what_it_has() {
     let files = strip();
-    let (doc, seq, strip) = with_settings(On::Bass, Some('E'), "xAB");
+    let (doc, seq, strip) = with_settings(On::Bass, None, "xAB");
+    // A plug-in Co-Producer added, with a learned control.
+    let doc = changed(&doc, |h| {
+        h.set_acting(true).unwrap();
+        set_eq(h, strip, Some('E'));
+        h.set_acting(false).unwrap();
+        let slot = plugins(h.doc(), strip)[0].id;
+        h.capture_state(slot, b"ours E").unwrap();
+        let bass = lane(h.doc(), seq, "Bass").id;
+        curve_at(h, seq, bass, slot, 0.0);
+        learn_param(h, slot);
+    });
     let t = trip(&doc, seq);
     let was = plugins(&t.base_doc, strip);
+    assert!(was[0].co_producer);
     let theirs_doc_ = changed(&t.base_doc, |h| {
         let bass = lane(h.doc(), seq, "Bass").id;
         delete_curves(h, seq, bass, was[1].id);
@@ -6513,15 +6527,344 @@ fn an_eq_slots_plugin_keeps_what_it_has() {
     assert_eq!(names(h.doc(), strip), "AEB");
     assert_eq!(h.doc().mixer().strip(strip).unwrap().eq, None);
     assert_eq!([&now[0], &now[2]], [&was[1], &was[2]]);
-    assert_eq!(
-        now[1],
-        PluginSlot {
-            id: now[1].id,
-            ..was[0].clone()
-        }
+    assert_eq!(now[1], was[0]);
+    assert_eq!(slot_points(h.doc(), seq, was[0].id), [(BAR, 0.0)]);
+    assert_eq!(h.doc().settings().learn, t.base_doc.settings().learn);
+}
+
+/// `strip`'s plug-in slot `slot` moved to `index` in its inserts.
+fn move_to(h: &mut History, strip: StripId, slot: PluginInstanceId, index: usize) {
+    run(
+        h,
+        Command::Mixer(MixerCmd::MoveInsert { slot, strip, index }),
     );
-    assert_eq!(slot_points(h.doc(), seq, now[1].id), [(BAR, 0.0)]);
-    assert!(slot_points(h.doc(), seq, was[0].id).is_empty());
+}
+
+/// One plug-in twice, each side removing another of the two: the slot ours
+/// kept is not the one theirs kept, so nothing of theirs' lands on it. The
+/// two lists are listed as a conflict.
+#[test]
+fn a_slot_never_takes_another_slots_settings() {
+    // The strip, theirs removes, ours removes, theirs bypasses.
+    let cases = [
+        ("AA", 1, 0, None),
+        ("AA", 0, 1, None),
+        ("ABA", 2, 0, None),
+        ("ABA", 2, 0, Some(0)),
+        ("AxA", 1, 0, Some(0)),
+    ];
+    for (list, there, here, bypassed) in cases {
+        let case = format!("{list}: {there} there, {here} here, {bypassed:?}");
+        let (doc, seq, strip) = with_settings(On::Bass, None, list);
+        let t = trip(&doc, seq);
+        let bass = lane(&doc, seq, "Bass").id;
+        let was = plugins(&t.base_doc, strip);
+        let without = |k: usize| {
+            changed(&t.base_doc, |h| {
+                delete_curves(h, seq, bass, was[k].id);
+                remove(h, was[k].id);
+            })
+        };
+        let theirs_doc_ = changed(&without(there), |h| {
+            if let Some(k) = bypassed {
+                bypass(h, was[k].id, true);
+            }
+        });
+        let o = without(here);
+        let p = plan_doc(&t, &theirs_doc_, &o);
+        let (h, _) = apply_checked(&o, &p, &case);
+        // Without tags the plug-ins are all there is to go by.
+        if guessed() {
+            continue;
+        }
+        assert_eq!(
+            outcome_on(&p, &Unit::Devices),
+            Some(Outcome::Conflict),
+            "{case}: {:#?}",
+            p.decisions
+        );
+        assert_eq!(plugins(h.doc(), strip), plugins(&o, strip), "{case}");
+        for s in &was {
+            assert_eq!(
+                slot_points(h.doc(), seq, s.id),
+                slot_points(&o, seq, s.id),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Both sides changed the list, so ours' stays; theirs' second slot of a
+/// plug-in before the first does not take the first one's curve away.
+#[test]
+fn a_list_conflict_keeps_ours_curves() {
+    for index in [0, 1] {
+        let (doc, seq, strip) = with_settings(On::Bass, None, "BA");
+        let t = trip(&doc, seq);
+        let bass = lane(&doc, seq, "Bass").id;
+        let theirs_doc_ = changed(&t.base_doc, |h| {
+            let new = insert(h, strip, 'A');
+            move_to(h, strip, new, index);
+            curve_at(h, seq, bass, new, 0.75);
+        });
+        let o = changed(&t.base_doc, |h| {
+            insert(h, strip, 'C');
+        });
+        let p = plan_doc(&t, &theirs_doc_, &o);
+        assert_eq!(outcome_on(&p, &Unit::Devices), Some(Outcome::Conflict));
+        let (h, _) = apply_checked(&o, &p, "BAC");
+        assert_eq!(plugins(h.doc(), strip), plugins(&o, strip));
+        for s in plugins(&o, strip) {
+            assert_eq!(
+                slot_points(h.doc(), seq, s.id),
+                slot_points(&o, seq, s.id),
+                "{index}"
+            );
+        }
+    }
+}
+
+/// Two slots of one plug-in in another order are a changed list, on either
+/// side: the plug-ins' names alone do not show it, the file's tags do.
+#[test]
+fn a_new_order_of_one_plugins_slots_is_a_change() {
+    let (doc, seq, strip) = with_settings(On::Bass, None, "AA");
+    let t = trip(&doc, seq);
+    let was = plugins(&t.base_doc, strip);
+    let swapped = changed(&t.base_doc, |h| move_to(h, strip, was[0].id, 1));
+    let bypassed = changed(&t.base_doc, |h| bypass(h, was[0].id, true));
+
+    // Theirs.
+    let p = plan_doc(&t, &swapped, &t.base_doc);
+    let (h, _) = apply_checked(&t.base_doc, &p, "theirs");
+    if !guessed() {
+        assert_eq!(outcome_on(&p, &Unit::Devices), Some(Outcome::Theirs));
+        assert_eq!(p.decisions.len(), 1, "{:#?}", p.decisions);
+        assert_eq!(
+            plugins(h.doc(), strip),
+            [was[1].clone(), was[0].clone()],
+            "whole slots"
+        );
+        for s in &was {
+            assert_eq!(
+                slot_points(h.doc(), seq, s.id),
+                slot_points(&t.base_doc, seq, s.id)
+            );
+        }
+        merges_twice_to_nothing(&t, &swapped, h);
+    }
+
+    // Ours, while theirs bypasses the first.
+    let p = plan_doc(&t, &bypassed, &swapped);
+    let (h, _) = apply_checked(&swapped, &p, "ours");
+    if !guessed() {
+        assert_eq!(outcome_on(&p, &Unit::Devices), Some(Outcome::Ours));
+        let first = PluginSlot {
+            bypass: true,
+            ..was[0].clone()
+        };
+        assert_eq!(plugins(h.doc(), strip), [was[1].clone(), first]);
+    }
+
+    // Both.
+    let p = plan_doc(&t, &swapped, &swapped);
+    let (h, _) = apply_checked(&swapped, &p, "both");
+    if !guessed() {
+        assert_eq!(to_json(h.doc()).unwrap(), to_json(&swapped).unwrap());
+    }
+}
+
+/// Parameter 7 of `slot` learned from a knob.
+fn learn_param(h: &mut History, slot: PluginInstanceId) {
+    let map = LearnMap {
+        source: LearnSource {
+            port: "Knobs".into(),
+            kind: LearnKind::Cc7 { channel: 0, cc: 7 },
+        },
+        target: AutomationTarget::PluginParam(slot, ParamId(7)),
+        mode: LearnMode::Absolute,
+        pickup: true,
+    };
+    run(h, Command::Settings(SettingsCmd::SetLearn { map }));
+}
+
+/// A small seeded generator (the same songs every run).
+struct Seeded(u64);
+
+impl Seeded {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        usize::try_from((z ^ (z >> 31)) % n as u64).unwrap()
+    }
+}
+
+/// Up to three random list changes, a bypass and settings `tag`.
+fn random_edits(h: &mut History, r: &mut Seeded, strip: StripId, lists: bool, tag: &str) {
+    let (seq, bass) = {
+        let (seq, s) = h.doc().sequences().iter().next().unwrap();
+        (*seq, s.lanes.iter().find(|l| l.name == "Bass").unwrap().id)
+    };
+    for _ in 0..if lists { 1 + r.below(3) } else { 0 } {
+        let now = plugins(h.doc(), strip);
+        let all = h.doc().mixer().strip(strip).unwrap().inserts.len();
+        match r.below(3) {
+            0 if !now.is_empty() => {
+                let slot = now[r.below(now.len())].id;
+                delete_curves(h, seq, bass, slot);
+                remove(h, slot);
+            }
+            1 if !now.is_empty() => {
+                let slot = now[r.below(now.len())].id;
+                move_to(h, strip, slot, r.below(all));
+            }
+            _ => {
+                let slot = insert(h, strip, ['A', 'B'][r.below(2)]);
+                h.capture_state(slot, format!("{tag} new").as_bytes())
+                    .unwrap();
+                move_to(h, strip, slot, r.below(all + 1));
+            }
+        }
+    }
+    for s in plugins(h.doc(), strip) {
+        if r.below(4) == 0 {
+            bypass(h, s.id, !s.bypass);
+        }
+        if r.below(4) == 0 {
+            h.capture_state(s.id, format!("{tag} {}", s.id.0).as_bytes())
+                .unwrap();
+        }
+    }
+}
+
+/// Random lists of two plug-ins, each there several times, changed on one
+/// or both sides: every slot base, theirs and ours have merges by itself
+/// and no curve stays without its slot; ours' list stays whole unless
+/// theirs' lands, which is then in theirs' order.
+#[test]
+fn random_lists_of_doubled_plugins_merge_slot_by_slot() {
+    let mut landed = 0;
+    for case in 0..60 {
+        let mut r = Seeded(case * 7919 + 5);
+        let list: String = (0..2 + r.below(4))
+            .map(|_| ['A', 'A', 'B', 'x'][r.below(4)])
+            .collect();
+        let (doc, seq, strip) = with_settings(On::Bass, None, &list);
+        let t = trip(&doc, seq);
+        let ours_lists = r.below(2) == 0;
+        let there = changed(&t.base_doc, |h| {
+            random_edits(h, &mut r, strip, true, "theirs")
+        });
+        let o = changed(&t.base_doc, |h| {
+            random_edits(h, &mut r, strip, ours_lists, "ours")
+        });
+        let p = plan_doc(&t, &there, &o);
+        let case = format!(
+            "{case}: {list}, there {}, here {}",
+            names(&there, strip),
+            names(&o, strip)
+        );
+        let (h, _) = apply_checked(&o, &p, &case);
+        let merged = h.doc();
+        assert_eq!(builtins(merged, strip), builtins(&o, strip), "{case}");
+        if guessed() {
+            continue;
+        }
+        let ids = |d: &Document| -> Vec<PluginInstanceId> {
+            plugins(d, strip).iter().map(|s| s.id).collect()
+        };
+        let known = |id: &PluginInstanceId| t.base_doc.plugin_slot(*id).is_some();
+        let lands = outcome_on(&p, &Unit::Devices) == Some(Outcome::Theirs);
+        if lands {
+            landed += 1;
+            assert_eq!(names(merged, strip), names(&there, strip), "{case}");
+            for (now, want) in ids(merged).into_iter().zip(ids(&there)) {
+                if known(&want) && o.plugin_slot(want).is_some() {
+                    assert_eq!(now, want, "{case}");
+                } else {
+                    // Theirs' new one, or one of the same plug-in that no
+                    // tag of theirs names.
+                    assert!(!ids(&there).contains(&now) || !known(&now), "{case}");
+                }
+            }
+        } else {
+            assert_eq!(ids(merged), ids(&o), "{case}");
+        }
+        // A new slot there may stand for one theirs removed.
+        let fresh = ids(&there).iter().any(|id| !known(id));
+        for s in plugins(&o, strip) {
+            let points = slot_points(merged, seq, s.id);
+            let Some(now) = merged.plugin_slot(s.id) else {
+                assert!(!known(&s.id) || there.plugin_slot(s.id).is_none(), "{case}");
+                assert!(points.is_empty(), "{case}");
+                continue;
+            };
+            assert_eq!(now.sidechain, s.sidechain, "{case}");
+            if fresh && there.plugin_slot(s.id).is_none() {
+                continue;
+            }
+            assert_eq!(points, slot_points(&o, seq, s.id), "{case}");
+            // Three ways, each value by itself.
+            let Some(b) = t.base_doc.plugin_slot(s.id) else {
+                // One ours added may stand for one ours removed.
+                continue;
+            };
+            let Some(th) = there.plugin_slot(s.id) else {
+                assert_eq!(*now, s, "{case}");
+                continue;
+            };
+            let want = if s.bypass == b.bypass { th } else { &s };
+            assert_eq!(now.bypass, want.bypass, "{case}: {:?}", s.id);
+            let (sb, st, so) = (
+                settings(&t.base_doc, b),
+                settings(&there, th),
+                settings(&o, &s),
+            );
+            let want = if so == sb { st } else { so };
+            assert_eq!(settings(merged, now), want, "{case}: {:?}", s.id);
+        }
+    }
+    assert!(landed > 10 || guessed(), "{landed}");
+}
+
+/// Theirs puts an insert in the EQ slot and the EQ behind the inserts:
+/// each moves whole. The first insert put in an empty EQ slot leaves the
+/// order as it was, so the list is not changed and it stays an insert.
+#[test]
+fn an_insert_theirs_makes_the_eq_moves_whole() {
+    for eq in [None, Some('E')] {
+        let (doc, seq, strip) = with_settings(On::Bass, eq, "xAB");
+        let t = trip(&doc, seq);
+        let was = plugins(&t.base_doc, strip);
+        let a = was[was.len() - 2].clone();
+        let doc = changed(&t.base_doc, |h| learn_param(h, a.id));
+        let theirs_doc_ = changed(&t.base_doc, |h| {
+            if eq.is_some() {
+                let index = usize::MAX;
+                run(h, Command::Mixer(MixerCmd::EqToInsert { strip, index }));
+            }
+            run(h, Command::Mixer(MixerCmd::InsertToEq { slot: a.id }));
+        });
+        let p = plan_doc(&t, &theirs_doc_, &doc);
+        let case = format!("{eq:?}");
+        let (h, _) = apply_checked(&doc, &p, &case);
+        assert_eq!(names(h.doc(), strip), names(&theirs_doc_, strip), "{case}");
+        for s in &was {
+            assert_eq!(h.doc().plugin_slot(s.id), Some(s), "{case}");
+            assert_eq!(
+                slot_points(h.doc(), seq, s.id),
+                slot_points(&doc, seq, s.id),
+                "{case}"
+            );
+        }
+        assert_eq!(h.doc().settings().learn, doc.settings().learn, "{case}");
+        if tagged() {
+            let s = h.doc().mixer().strip(strip).unwrap();
+            assert_eq!(s.eq.as_ref(), eq.map(|_| &a), "{case}");
+        }
+    }
 }
 
 /// A bus or an audio track theirs deleted takes its built-in effects with
@@ -6710,6 +7053,11 @@ stripped!(
     a_moved_plugins_settings_are_decided_as_any_other,
     an_eq_slots_plugin_keeps_what_it_has,
     deleted_strips_with_builtin_effects_are_named,
+    a_slot_never_takes_another_slots_settings,
+    a_list_conflict_keeps_ours_curves,
+    an_insert_theirs_makes_the_eq_moves_whole,
+    a_new_order_of_one_plugins_slots_is_a_change,
+    random_lists_of_doubled_plugins_merge_slot_by_slot,
 );
 
 /// Task 7 fix round (review Minor): every test of this file runs in the

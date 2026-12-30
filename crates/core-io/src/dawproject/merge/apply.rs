@@ -56,7 +56,7 @@
 use super::decide::{MergePlan, Outcome, StripField, Unit, same_note, same_region, ticks_near};
 use super::matching::{Matched, notes, regions};
 use super::normalised;
-use super::target::{self, Landing, Paired, PluginAt};
+use super::target::{self, Landing, PluginAt};
 use super::text;
 use super::theirs::Theirs;
 use crate::dawproject::import::{
@@ -152,7 +152,7 @@ pub fn apply_merge_until(
     let (raw, ids) =
         projection_with_identity(h.doc(), seq).map_err(|e| ModelError::invalid(e.to_string()))?;
     let normal = normalised(&raw, &plan.base);
-    let mut cx = Cx::new(plan, h.doc(), (&raw, &normal, &ids), seq, cancel);
+    let mut cx = Cx::new(plan, (&raw, &normal, &ids), seq, cancel);
     let mut out = Out::default();
 
     // 1. The buses theirs added.
@@ -288,11 +288,6 @@ struct Cx<'a> {
     theirs_tracks: BTreeMap<u64, usize>,
     /// Theirs' scratch bus strips, each with its plan bus.
     theirs_buses: BTreeMap<StripId, usize>,
-    /// Theirs' devices beside ours', per strip of theirs' projection that
-    /// ours has.
-    paired: BTreeMap<usize, Paired>,
-    /// Of those, the strips theirs' device list lands on.
-    lands: BTreeSet<usize>,
     /// The rows of `matches.strips` whose bus step 1 added.
     new_strips: BTreeMap<usize, StripId>,
     /// Whether edits inside uses are refined (Ruling 8): a format-2
@@ -314,7 +309,6 @@ impl<'a> Cx<'a> {
 
     fn new(
         plan: &'a MergePlan,
-        ours: &Document,
         (raw, normal, ids): (&'a Projection, &'a Projection, &'a Identity),
         seq: SeqId,
         cancel: &'a dyn Stop,
@@ -342,36 +336,6 @@ impl<'a> Cx<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let rows = || {
-            let strips = plan.matches.strips.iter().enumerate();
-            strips.filter_map(|(k, r)| Some((k, r.theirs?, r.ours?)))
-        };
-        let paired = rows()
-            .filter_map(|(_, t, o)| {
-                let (oi, ti) = (ids.strips.get(o)?, th.identity.strips.get(t)?);
-                let ours = target::Side {
-                    strip: ours.mixer().strip(StripId(oi.strip?)).ok()?,
-                    devices: &raw.strips.get(o)?.devices,
-                    ids: &oi.devices,
-                };
-                let theirs = target::Side {
-                    strip: th.doc.mixer().strip(StripId(ti.strip?)).ok()?,
-                    devices: &th.projection.strips.get(t)?.devices,
-                    ids: &ti.devices,
-                };
-                Some((t, Paired::new(ours, theirs, &th.origins)))
-            })
-            .collect();
-        let landed: BTreeSet<usize> = plan
-            .decisions
-            .iter()
-            .filter(|d| d.unit == Unit::Devices && d.outcome == Outcome::Theirs)
-            .map(|d| d.row)
-            .collect();
-        let lands = rows()
-            .filter(|(k, _, _)| landed.contains(k))
-            .map(|(_, t, _)| t)
-            .collect();
         Cx {
             plan,
             th,
@@ -383,8 +347,6 @@ impl<'a> Cx<'a> {
             srow,
             theirs_tracks,
             theirs_buses: bus_of_strip(&th.doc),
-            paired,
-            lands,
             new_strips: BTreeMap::new(),
             refine: plan.base.identity.is_some(),
             cancel,
@@ -1284,33 +1246,25 @@ fn curve_key(cx: &Cx<'_>, side: usize, target: &str) -> String {
         (target::OURS, &cx.raw.strips)
     };
     let row = |c: usize| cx.srow.get(side)?.get(c).copied().flatten();
-    let landed = |c: usize| {
-        let on = side == 0 && cx.lands.contains(&c);
-        Some(cx.paired.get(&c).filter(|_| on)?.at.as_slice())
+    let named = |c: usize| {
+        let paired = cx.plan.paired.get(&c).filter(|_| side == 0)?;
+        Some(paired.at.as_slice())
     };
-    target::key(target, tag, row, strips, landed)
+    target::key(target, tag, row, strips, named)
 }
 
 /// Ours as the apply has it so far, for [`target::resolve`]: in step 3
 /// (`after` none) ours' devices as the merge found them; after the strip
-/// step, `doc` projected again, and the slots of theirs' devices where
-/// their list landed.
+/// step, with the slots of theirs' devices where their list landed.
 struct Now<'d, 'a> {
     doc: &'d Document,
     cx: &'d Cx<'a>,
-    after: Option<&'d After>,
+    after: Option<&'d Slots>,
 }
 
 /// Per strip of theirs' projection whose device list landed, the slot each
 /// of theirs' devices is now (`None`: theirs' swapped instrument).
 type Slots = BTreeMap<usize, Vec<Option<u64>>>;
-
-/// Ours after the strip step.
-struct After {
-    projection: Projection,
-    identity: Identity,
-    slots: Slots,
-}
 
 impl target::Holds for Now<'_, '_> {
     type Strip = StripId;
@@ -1337,48 +1291,32 @@ impl target::Holds for Now<'_, '_> {
         Some(SendIndex(u16::try_from(k).ok()?))
     }
 
-    fn slot(&self, (row, strip): (usize, StripId), at: &PluginAt) -> Option<PluginInstanceId> {
+    fn slot(&self, (row, _): (usize, StripId), at: &PluginAt) -> Option<PluginInstanceId> {
         let cx = self.cx;
         let t = cx.m_strip(row)?.theirs?;
-        if cx.lands.contains(&t) {
+        let paired = cx.plan.paired.get(&t)?;
+        let k = paired.place(at)?;
+        let slot = if paired.lands {
             // Theirs' device list lands in the strip step: its slots then.
-            let k = cx.paired.get(&t)?.place(at)?;
-            let slot = self.after?.slots.get(&t)?.get(k).copied().flatten()?;
-            return Some(PluginInstanceId(slot));
-        }
-        let (devices, ids) = match self.after {
-            None => {
-                let o = cx.m_strip(row)?.ours?;
-                (
-                    &cx.raw.strips.get(o)?.devices,
-                    &cx.ids.strips.get(o)?.devices,
-                )
+            self.after?.get(&t)?.get(k).copied().flatten()?
+        } else {
+            let (th, origins) = (&cx.th.identity, &cx.th.origins);
+            if !target::very_slot(k, paired, t, th, origins) {
+                return None;
             }
-            Some(a) => {
-                let strips = &a.identity.strips;
-                let k = strips.iter().position(|s| s.strip == Some(strip.0))?;
-                (
-                    &a.projection.strips.get(k)?.devices,
-                    &strips.get(k)?.devices,
-                )
-            }
+            paired.ours.get(k).copied().flatten()?
         };
-        let (ts, ti) = (
-            cx.th.projection.strips.get(t)?,
-            cx.th.identity.strips.get(t)?,
-        );
-        let origin = target::origin_of(ts, ti, &cx.th.origins, at);
-        target::pick(devices, ids, at, origin).map(PluginInstanceId)
+        Some(PluginInstanceId(slot))
     }
 }
 
-/// Curve `key`'s target in ours as `doc` has it (`after`: projected again
-/// after the strip step).
+/// Curve `key`'s target in ours as `doc` has it (`after`: the slots the
+/// strip step left).
 fn ours_target(
     doc: &Document,
     cx: &Cx<'_>,
     key: &str,
-    after: Option<&After>,
+    after: Option<&Slots>,
 ) -> Option<AutomationTarget> {
     Some(match target::resolve(key, &Now { doc, cx, after }).ok()? {
         Landing::Fader(s) => AutomationTarget::StripFader(s),
@@ -1479,16 +1417,9 @@ fn late_curves(
     if late.is_empty() {
         return Ok(());
     }
-    let (projection, identity) = projection_with_identity(h.doc(), cx.seq)
-        .map_err(|e| ModelError::invalid(e.to_string()))?;
-    let after = After {
-        projection,
-        identity,
-        slots: slots.clone(),
-    };
     for (lane, key, points) in late {
         cx.stop()?;
-        let Some(mapped) = ours_target(h.doc(), cx, &key, Some(&after)) else {
+        let Some(mapped) = ours_target(h.doc(), cx, &key, Some(slots)) else {
             out.report.add(ItemKind::LeftOut, UNPLACED, None);
             continue;
         };
@@ -1952,7 +1883,7 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<Slots, ModelError> {
         let slot_of = |i: usize| -> Option<u64> {
             let now = slots
                 .get(&t)
-                .or_else(|| cx.paired.get(&t).map(|p| &p.ours))?;
+                .or_else(|| cx.plan.paired.get(&t).map(|p| &p.ours))?;
             now.get(i).copied().flatten()
         };
         let cmd = match &d.unit {
@@ -2172,53 +2103,6 @@ fn settle(
     Ok(())
 }
 
-/// A new slot as ours' `from` was: a plug-in that goes between the EQ slot
-/// and the inserts cannot keep its slot (no command moves one there), so
-/// all it had goes to the new one: bypass, state, changed values,
-/// sidechain, and its curves in every sequence and take.
-fn carry(h: &mut History, slot: PluginInstanceId, from: &PluginSlot) -> Result<(), ModelError> {
-    let mut cmds = Vec::new();
-    if from.bypass {
-        cmds.push(MixerCmd::SetBypass { slot, bypass: true });
-    }
-    if let Some(bytes) = from.state.and_then(|b| h.doc().state_arc(b)) {
-        cmds.push(MixerCmd::SetPluginState { slot, bytes });
-    }
-    if !from.params.is_empty() {
-        let params = from.params.iter().map(|(k, v)| (*k, *v)).collect();
-        cmds.push(MixerCmd::SetPluginParams { slot, params });
-    }
-    if from.sidechain.is_some() {
-        let source = from.sidechain;
-        cmds.push(MixerCmd::SetSidechain { slot, source });
-    }
-    for cmd in cmds {
-        run(h, Command::Mixer(cmd))?;
-    }
-    let mut moved = Vec::new();
-    for s in h.doc().sequences().values() {
-        let takes = s.lanes.iter().flat_map(|l| l.takes.iter());
-        for e in takes.flat_map(|t| t.events.values()) {
-            if let EventBody::Automation {
-                target: AutomationTarget::PluginParam(on, param),
-                value,
-                shape,
-            } = e.body
-                && on == from.id
-            {
-                let mut spec = e.spec();
-                let target = AutomationTarget::PluginParam(slot, param);
-                spec.body = EventBody::automation_shaped(target, value, shape);
-                moved.push((e.id, spec));
-            }
-        }
-    }
-    for (event, spec) in moved {
-        run(h, Command::Event(EventCmd::Replace { event, spec }))?;
-    }
-    Ok(())
-}
-
 /// Theirs' device list on ours' `strip` (Ruling 5): the EQ slot, then the
 /// inserts, in theirs' order. A track's instrument belongs to its
 /// destination and is not changed here. Answers the slot of each of theirs'
@@ -2227,10 +2111,9 @@ fn carry(h: &mut History, slot: PluginInstanceId, from: &PluginSlot) -> Result<(
 /// **A plug-in both sides have** ([`target::pair`]) keeps its slot, moved to
 /// its place, with all it had; what theirs changed on it is its bypass and
 /// state units' ([`strips`]). Every other one of theirs is a new slot with
-/// theirs' bypass and state, and every other one of ours goes. Between the
-/// EQ slot and the inserts a plug-in gets a new slot with all it had
-/// ([`carry`]); one that a file without EQ tags gives back as the first
-/// insert is still in the EQ slot.
+/// theirs' bypass and state, and every other one of ours goes. One that a
+/// file without EQ tags gives back as the first insert is still in the EQ
+/// slot.
 ///
 /// **Built-in effects** are in no file, so theirs' list says nothing about
 /// them: each keeps its slot, right after the plug-in it followed
@@ -2242,7 +2125,7 @@ fn devices(
     strip: StripId,
     t: usize,
 ) -> Result<Vec<Option<u64>>, ModelError> {
-    let Some(paired) = cx.paired.get(&t) else {
+    let Some(paired) = cx.plan.paired.get(&t) else {
         return Ok(Vec::new());
     };
     let mut now = paired.ours.clone();
@@ -2264,31 +2147,40 @@ fn devices(
     // Whether the first of them goes in the EQ slot.
     let front = !eq_stays && (ts.eq.is_some() || list.first().is_some_and(|(_, o)| in_eq(*o)));
     let mut slots: Vec<PluginInstanceId> = Vec::with_capacity(list.len());
-    // A new slot for theirs' `s`, which is ours' `o`.
-    let fill = |h: &mut History, cmd: MixerCmd, s: &PluginSlot, o: Option<&PluginSlot>| {
+    // A new slot for theirs' `s`.
+    let fill = |h: &mut History, cmd: MixerCmd, s: &PluginSlot| {
         let r = run(h, Command::Mixer(cmd))?;
         let slot = made(&r).ok_or_else(|| ModelError::invalid("no plug-in slot was made"))?;
-        match o {
-            Some(o) => carry(h, slot, o)?,
-            None => settle(h, cx, slot, s)?,
-        }
+        settle(h, cx, slot, s)?;
         Ok::<_, ModelError>(slot)
     };
-    if let Some((s, o)) = list.first().filter(|_| front) {
+    let inserts = list.get(usize::from(front)..).unwrap_or_default();
+    let first = list.first().filter(|_| front);
+    if let Some(eq) = ours.eq.as_ref().filter(|_| !eq_stays) {
+        if inserts.iter().any(|(_, o)| *o == Some(eq)) {
+            let index = 0;
+            run(h, Command::Mixer(MixerCmd::EqToInsert { strip, index }))?;
+        } else if first.is_none_or(|(_, o)| *o != Some(eq)) {
+            let plugin = None;
+            run(h, Command::Mixer(MixerCmd::SetEq { strip, plugin }))?;
+        }
+    }
+    if let Some((s, o)) = first {
         slots.push(match o {
-            Some(o) if in_eq(Some(o)) => o.id,
-            o => {
+            Some(o) => {
+                if !in_eq(Some(o)) {
+                    run(h, Command::Mixer(MixerCmd::InsertToEq { slot: o.id }))?;
+                }
+                o.id
+            }
+            None => {
                 let plugin = Some(s.plugin.clone());
-                fill(h, MixerCmd::SetEq { strip, plugin }, s, *o)?
+                fill(h, MixerCmd::SetEq { strip, plugin }, s)?
             }
         });
-    } else if ours.eq.is_some() && !eq_stays {
-        let plugin = None;
-        run(h, Command::Mixer(MixerCmd::SetEq { strip, plugin }))?;
     }
-    let inserts = list.get(usize::from(front)..).unwrap_or_default();
     for s in ours.inserts.iter().filter(|s| !target::is_builtin(s)) {
-        if !inserts.iter().any(|(_, o)| *o == Some(s)) {
+        if !list.iter().any(|(_, o)| *o == Some(s)) {
             run(h, Command::Mixer(MixerCmd::RemoveInsert { slot: s.id }))?;
         }
     }
@@ -2310,18 +2202,18 @@ fn devices(
     }
     for (i, (s, o)) in list.iter().enumerate().skip(usize::from(front)) {
         slots.push(match o {
-            Some(o) if !in_eq(Some(o)) => {
+            Some(o) => {
                 stay(h, o.id, at)?;
                 o.id
             }
-            o => {
+            None => {
                 let (index, plugin) = (Some(at), s.plugin.clone());
                 let add = MixerCmd::AddInsert {
                     strip,
                     index,
                     plugin,
                 };
-                fill(h, add, s, *o)?
+                fill(h, add, s)?
             }
         });
         at += 1;
