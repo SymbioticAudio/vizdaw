@@ -242,7 +242,8 @@ fn the_named_rules_are_carried_over() {
             "bus_cut",
             "feeds_composers_bus",
             "into_composers_strip",
-            "synth_sound"
+            "synth_sound",
+            "loop_layers"
         ]
     );
 }

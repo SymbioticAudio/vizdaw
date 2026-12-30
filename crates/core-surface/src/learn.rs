@@ -137,15 +137,23 @@ fn part(kind: LearnKind, m: Msg) -> Option<Part> {
     }
 }
 
-/// Whether `m` puts the control that `msgs` began with (or `m`, if it is
-/// the first) above the middle; `None` for another control, and for a note.
-fn part_of_first(msgs: &[Msg], m: Msg) -> Option<bool> {
-    match (*msgs.first().unwrap_or(&m), m) {
-        (Msg::Cc { ch: a, cc: x, .. }, Msg::Cc { ch: b, cc: y, v }) if (a, x) == (b, y) => {
-            Some(v >= 64)
-        }
-        (Msg::Bend { ch: a, .. }, Msg::Bend { ch: b, v }) if a == b => Some(v >= BEND_FIRE),
-        _ => None,
+/// Whether `p` puts a learned command's control above the middle, where it
+/// was or was not before (`high`); `None` if it does not say, as a note.
+fn level(p: Part, high: bool) -> Option<bool> {
+    match p {
+        Part::Cc(v) | Part::Msb(v) => Some(v >= 64),
+        Part::Bend(v) => Some(v >= BEND_FIRE || (high && v >= BEND_REARM)),
+        Part::Lsb(_) | Part::On(_) | Part::Off => None,
+    }
+}
+
+/// Whether `a` and `b` come from the same controller, wheel or key.
+fn same_control(a: Msg, b: Msg) -> bool {
+    match (a, b) {
+        (Msg::Cc { ch: a, cc: x, .. }, Msg::Cc { ch: b, cc: y, .. }) => (a, x) == (b, y),
+        (Msg::Bend { ch: a, .. }, Msg::Bend { ch: b, .. }) => a == b,
+        (Msg::On { ch: a, note: x, .. }, Msg::On { ch: b, note: y, .. }) => (a, x) == (b, y),
+        _ => false,
     }
 }
 
@@ -171,8 +179,8 @@ pub struct Learner {
     first: Option<Instant>,
     /// The collected CCs, bends and note-ons, at most eight.
     msgs: Vec<Msg>,
-    /// Whether the control's last value was above the middle.
-    last_high: Option<bool>,
+    /// The last message of each control heard, past those eight too.
+    last: Vec<Msg>,
 }
 
 impl Learner {
@@ -190,17 +198,24 @@ impl Learner {
                 Some(p) if p != port => continue,
                 Some(_) => {}
             }
-            self.last_high = part_of_first(&self.msgs, m).or(self.last_high);
+            match self.last.iter_mut().find(|l| same_control(**l, m)) {
+                Some(l) => *l = m,
+                None => self.last.push(m),
+            }
             if self.msgs.len() < LEARN_MESSAGES {
                 self.msgs.push(m);
             }
         }
     }
 
-    /// Whether the control is down now, as a learned command sees it: a
-    /// pedal still held.
+    /// Whether the control that [`Learner::decide`] would name is down now,
+    /// as a learned command sees it: a pedal still held.
     pub fn is_high(&self) -> bool {
-        self.last_high.unwrap_or(false)
+        let Some((kind, _)) = Self::kind(&self.msgs) else {
+            return false;
+        };
+        let mut parts = self.last.iter().filter_map(|m| part(kind, *m));
+        parts.find_map(|p| level(p, false)).unwrap_or(false)
     }
 
     /// The decision once LEARN_WINDOW passed since the first message or 8 arrived (Ruling 7).
@@ -341,11 +356,14 @@ impl Mapper {
         self.commands = commands;
     }
 
-    /// The control `source` is down already: its command runs at the next
-    /// push, not on the way up from this one.
-    pub fn hold(&mut self, source: &LearnSource) {
+    /// The control `source` was learned while it was down (`held`) or up,
+    /// whatever was known of it before. One that is down runs its command
+    /// at the next push, not on the way up from this one.
+    pub fn hold(&mut self, source: &LearnSource, held: bool) {
         for (c, high) in self.commands.iter().zip(self.high.iter_mut()) {
-            *high |= c.source == *source;
+            if c.source == *source {
+                *high = held;
+            }
         }
     }
 
@@ -406,19 +424,19 @@ impl Mapper {
             if c.source.port != port {
                 continue;
             }
-            let level = match part(c.source.kind, m) {
-                Some(Part::On(_)) => {
-                    out.push(SurfaceAction::Command(c.command.clone()));
-                    continue;
-                }
-                Some(Part::Cc(v) | Part::Msb(v)) => v >= 64,
-                Some(Part::Bend(v)) => v >= BEND_FIRE || (*high && v >= BEND_REARM),
-                Some(Part::Lsb(_) | Part::Off) | None => continue,
+            let Some(p) = part(c.source.kind, m) else {
+                continue;
             };
-            if level && !*high {
+            if let Part::On(_) = p {
                 out.push(SurfaceAction::Command(c.command.clone()));
             }
-            *high = level;
+            let Some(now) = level(p, *high) else {
+                continue;
+            };
+            if now && !*high {
+                out.push(SurfaceAction::Command(c.command.clone()));
+            }
+            *high = now;
         }
     }
 

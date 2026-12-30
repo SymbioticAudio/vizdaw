@@ -14,7 +14,7 @@ use core_model::ids::PluginInstanceId;
 use serde_json::{Value, json};
 use vizdaw_ffi::VizError;
 
-use super::{LOOPER_FAILED, LooperCommand, is_looper, number, stop_name, unit_name};
+use super::{LOOPER_FAILED, Loop, LooperCommand, is_looper, number, stop_name, unit_name};
 use crate::alerts::AlertItem;
 use crate::commands::{Ran, check_names, from_viz, ran, unavailable};
 use crate::document::{DocumentModel, Versioned, read_at};
@@ -22,6 +22,8 @@ use crate::editor::GESTURE_OPEN;
 
 /// The notice when a song has several loopers and none was used yet.
 pub const CHOOSE_FIRST: &str = "Choose a looper first";
+/// The notice when a song has none.
+pub const NO_LOOPER: &str = "The song has no looper.";
 /// The undo step of a level that was dragged, as the core names the change.
 const CHANGE: &str = "Change Looper";
 
@@ -79,7 +81,8 @@ pub(crate) struct Loopers {
 enum Drag {
     #[default]
     None,
-    Open,
+    /// For a loop of this looper.
+    Open(PluginInstanceId),
     /// Its end met a busy core: the tick tries again.
     Ending,
 }
@@ -184,7 +187,12 @@ fn complete(
             .ok_or_else(|| ControlError::params(id, "`slot` names no looper"))?
     } else {
         let active = doc.loopers.active.resolve(&all);
-        active.ok_or_else(|| unavailable(CHOOSE_FIRST))?
+        let why = if all.is_empty() {
+            NO_LOOPER
+        } else {
+            CHOOSE_FIRST
+        };
+        active.ok_or_else(|| unavailable(why))?
     };
     let mut args = args.to_vec();
     if !named {
@@ -254,14 +262,14 @@ fn change(id: &str, args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Res
 /// A value on a level's way: the step stays open for the next one. One
 /// that met a busy core is left out, since another follows.
 fn drag_to(command: &LooperCommand, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
-    let (_, _, args) = complete(command.id, &command.args, doc)?;
+    let (slot, _, args) = complete(command.id, &command.args, doc)?;
     let busy = |e: &VizError| matches!(e, VizError::Busy { .. });
     match doc.loopers.drag {
-        Drag::Open => {}
+        Drag::Open(_) => {}
         Drag::Ending => return Ok(ran(doc)),
         Drag::None if doc.editor.gesture_open() => return Err(unavailable(GESTURE_OPEN)),
         Drag::None => match doc.session().begin_edit(CHANGE) {
-            Ok(()) => doc.loopers.drag = Drag::Open,
+            Ok(()) => doc.loopers.drag = Drag::Open(slot),
             Err(e) if busy(&e) => return Ok(ran(doc)),
             Err(e) => return Err(from_viz(&e)),
         },
@@ -302,11 +310,19 @@ impl DocumentModel {
         let told = self.loopers();
         let told = told.iter().filter_map(|place| {
             let (row, live) = self.session().looper(place.slot)?;
-            let loops = row.loops.iter().zip(&live.view.loops).enumerate();
-            let loops = loops.map(|(i, (l, now))| {
-                json!({
-                    "loop": i + 1,
-                    "state": state_name(now.state),
+            let loops = [LoopId::One, LoopId::Two].map(|id| {
+                // As its card has it: one the engine does not have, or not
+                // yet, is not empty.
+                let card = Loop::of(id, &row, &live);
+                let l = card.row;
+                let state = if card.loading {
+                    "loading"
+                } else {
+                    state_name(card.state)
+                };
+                let mut told = json!({
+                    "loop": number(id),
+                    "state": state,
                     "layers": l.shown,
                     "undone_layers": l.layers.saturating_sub(l.shown),
                     "length": {
@@ -317,7 +333,14 @@ impl DocumentModel {
                     "level_db": format!("{:.1}", l.level_db),
                     "reverse": l.reverse,
                     "half": l.half,
-                })
+                });
+                if l.missing {
+                    told["files_missing"] = json!(true);
+                }
+                if let Some(why) = &l.file_error {
+                    told["file_error"] = json!(why);
+                }
+                told
             });
             Some(json!({
                 "slot": place.slot,
@@ -326,7 +349,7 @@ impl DocumentModel {
                 "take_turns": row.take_turns,
                 "stop_at": stop_name(row.stop_at),
                 "with_song": row.with_song,
-                "loops": loops.collect::<Vec<_>>(),
+                "loops": loops,
             }))
         });
         told.collect()
@@ -392,6 +415,14 @@ impl DocumentModel {
         match self.apply_result(result) {
             Ok(()) | Err(VizError::Busy { .. }) => {}
             Err(e) => self.report(&e),
+        }
+    }
+
+    /// [`DocumentModel::end_looper_drag`] if the level is looper `slot`'s:
+    /// its window closes.
+    pub(crate) fn end_looper_drag_of(&mut self, slot: u64) {
+        if self.loopers.drag == Drag::Open(PluginInstanceId(slot)) {
+            self.end_looper_drag();
         }
     }
 

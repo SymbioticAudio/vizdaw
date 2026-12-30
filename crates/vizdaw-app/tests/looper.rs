@@ -8,13 +8,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use core_control::registry::ArgValue;
-use core_dsp::looper::{LoopId, Press};
+use core_dsp::looper::{LoopId, LoopState, Press};
 use core_model::ids::PluginInstanceId;
 use support::{FakeSession, mixer_fake, slot_row};
-use vizdaw_app::looper::{self, Action, ActiveLooper, LOOPER_FAILED, LooperCommand};
+use vizdaw_app::looper::{self, Action, ActiveLooper, LOOPER_FAILED, LoopView, LooperCommand};
+use vizdaw_app::plugin_window::PluginWindowModel;
 use vizdaw_app::surface_relay::{RelayStep, SurfaceCommand};
 use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::looper::{LooperRow, LooperView};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_ffi::surfaces::SurfaceEventRow;
 
@@ -95,8 +97,10 @@ fn the_active_looper_is_the_last_touched_or_the_only_one() {
     assert_eq!(m.armed_loop(10), Some(LoopId::Two));
     assert_eq!(m.armed_loop(20), None);
 
+    // With none there is none to choose.
     let (f, mut m) = song(&[]);
-    assert_eq!(key("looper.stop", &f, &mut m), choose);
+    let none = Err("The song has no looper.".to_owned());
+    assert_eq!(key("looper.stop", &f, &mut m), none);
 }
 
 #[test]
@@ -347,6 +351,60 @@ fn a_level_drag_that_is_lost_or_met_busy_still_ends() {
     assert!(m.alert.is_none());
     looper::run(&level(-2., false), &mut m);
     assert!(!m.gesture_open());
+}
+
+/// Looper `slot` has a panel: two empty loops.
+fn show(f: &FakeSession, slot: u64) {
+    let still = LoopView {
+        state: LoopState::Empty,
+        on: false,
+        position: 0.0,
+        layers: 0,
+        shown: 0,
+        len_beats: None,
+        frames: 0,
+        bpm: 120.0,
+        offset_beats: 0.0,
+    };
+    let view = LooperView {
+        loops: [still, still],
+        loading: [false; 2],
+        out_of_tempo: [false; 2],
+        meet_beats: None,
+    };
+    let row = LooperRow {
+        loops: Default::default(),
+        take_turns: false,
+        stop_at: Default::default(),
+        with_song: true,
+        bpm: 120.0,
+        sample_rate: 48_000.0,
+        input: None,
+        not_hearing: false,
+        own_strip: false,
+    };
+    f.set_looper(slot, row, view.into());
+}
+
+/// The looper goes away under a drag: its window closes, and the step with
+/// it, or Undo would wait for good.
+#[test]
+fn a_level_drag_ends_when_its_window_closes_with_the_slot_gone() {
+    let (f, mut m) = song(&[10, 20]);
+    show(&f, 10);
+    let mut other = PluginWindowModel::new(&mut m, 20);
+    let mut w = PluginWindowModel::new(&mut m, 10);
+    assert!(w.looper_panel().is_some());
+    looper::run(&level(-1., true), &mut m);
+    put(&f, &[]);
+    assert!(w.refresh(&mut m) && w.is_gone());
+    assert!(w.looper_panel().is_none());
+    // Another looper's window leaves the drag alone.
+    other.closed(&mut m, Instant::now());
+    assert!(m.gesture_open());
+    w.closed(&mut m, Instant::now());
+    assert!(!m.gesture_open());
+    assert_eq!(f.count("end_edit"), 1);
 }
 
 #[test]

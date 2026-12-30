@@ -152,7 +152,10 @@ pub fn branch_items(
 }
 
 /// A press or a clear on a looper. What the press does depends on the loop
-/// when it comes, so the row says what it may do.
+/// when it comes, and that can change while the sheet is up: the row's words
+/// are true of every state the loop can be in (`core_dsp`'s looper rules).
+/// A loop that has no layer in the song may have one that was just made,
+/// whose file is still being written.
 fn looper_press(
     doc: &Document,
     id: &str,
@@ -165,15 +168,23 @@ fn looper_press(
     let [one, two] = &set.loops;
     let pressed = |name: &str, l: &core_model::looper::LoopRow| {
         if l.layers.is_empty() {
-            format!("insert Looper {name} pressed: it records")
+            format!(
+                "insert Looper {name} pressed: it starts, ends or cancels a recording, \
+                 or plays one just made"
+            )
         } else {
-            format!("insert Looper {name} pressed: it plays, stops or records a layer")
+            format!(
+                "insert Looper {name} pressed: it plays, records a layer or keeps the one \
+                 being recorded"
+            )
         }
     };
     let what = match id {
         "looper.loop_1" => pressed("Loop 1", one),
         "looper.loop_2" => pressed("Loop 2", two),
-        "looper.stop" => "insert Looper stops both loops".to_string(),
+        "looper.stop" => "insert Looper stops both loops; a first recording under way is kept, \
+                          a layer being added is dropped"
+            .to_string(),
         "looper.clear" => {
             let n = crate::translate::looper::loop_of(id, args)? + 1;
             format!("insert Looper Loop {n} cleared")

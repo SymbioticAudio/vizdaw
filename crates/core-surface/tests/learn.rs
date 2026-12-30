@@ -698,12 +698,75 @@ fn a_pedal_learned_while_down_presses_at_the_next_push() {
             command: "looper.stop".into(),
         };
         m.set(vec![], vec![map]);
-        if held {
-            m.hold(&source);
-        }
+        m.hold(&source, held);
         let mut fires = |v| m.input("Pedal", &cc(v), now, &|_| None).len();
         assert_eq!(fires(100), usize::from(!held), "{heard:?}");
         assert_eq!(fires(0), 0);
         assert_eq!(fires(100), 1);
+    }
+}
+
+/// A latching pedal is learned again with the push that lets it out: what
+/// was held of it before is over.
+#[test]
+fn a_pedal_learned_again_as_it_comes_up_presses_at_the_next_push() {
+    let now = Instant::now();
+    let cc = |v: u8| [0xB0, 64, v];
+    let mut m = Mapper::default();
+    let mut source = None;
+    for (heard, command) in [(127, "looper.stop"), (0, "looper.loop_1")] {
+        let mut l = Learner::default();
+        l.feed("Pedal", &cc(heard), now);
+        let held = l.is_high();
+        let (learnt, _) = l.decide(now + LEARN_WINDOW).unwrap();
+        let map = CommandMap {
+            source: learnt.clone(),
+            command: command.into(),
+        };
+        m.set(vec![], vec![map]);
+        m.hold(&learnt, held);
+        source = Some(learnt);
+    }
+    let mut fires = |v| m.input("Pedal", &cc(v), now, &|_| None);
+    let press = || vec![A::Command("looper.loop_1".into())];
+    assert_eq!(fires(127), press());
+    assert_eq!(fires(0), []);
+    assert_eq!(fires(127), press());
+    // Told that it is down, it waits for the next push.
+    m.hold(&source.unwrap(), true);
+    let mut fires = |v| m.input("Pedal", &cc(v), now, &|_| None);
+    assert_eq!(fires(127), []);
+}
+
+/// A fine control is as high as its high byte says, whichever byte comes
+/// first.
+#[test]
+fn a_fine_control_learned_low_byte_first_presses_at_the_next_push() {
+    let now = Instant::now();
+    for (high, held) in [(0, false), (63, false), (64, true), (127, true)] {
+        for low in [0, 100] {
+            for low_first in [true, false] {
+                let mut pair = [[0xB0, 36, low], [0xB0, 4, high]];
+                if !low_first {
+                    pair.reverse();
+                }
+                let mut l = Learner::default();
+                for m in &pair {
+                    l.feed("Pedal", m, now);
+                }
+                let what = format!("{high} {low} {low_first}");
+                assert_eq!(l.is_high(), held, "{what}");
+                let (source, _) = l.decide(now + LEARN_WINDOW).unwrap();
+                let mut m = Mapper::default();
+                let map = CommandMap {
+                    source: source.clone(),
+                    command: "looper.stop".into(),
+                };
+                m.set(vec![], vec![map]);
+                m.hold(&source, held);
+                let push = m.input("Pedal", &[0xB0, 4, 127], now, &|_| None);
+                assert_eq!(push.len(), usize::from(!held), "{what}");
+            }
+        }
     }
 }

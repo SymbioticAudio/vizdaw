@@ -36,6 +36,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("feeds_composers_bus", feeds_composers_bus_rule),
     ("into_composers_strip", into_composers_strip_rule),
     ("synth_sound", synth_sound_rule),
+    ("loop_layers", loop_layers_rule),
 ];
 
 /// `items` (the step's diff) as sheet rows: [`base_rule`], then each of
@@ -215,6 +216,36 @@ pub fn into_composers_strip_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>)
 pub fn synth_sound_rule(_step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
     for r in rows.iter_mut().filter(|r| r.thing == "Built-in Synth") {
         r.composers_work = true;
+    }
+}
+
+/// What is recorded in a looper is the composer's, whoever made its strip
+/// (looper plan Task 10): its strip's item asks when the step changes which
+/// of a loop's layers sound, or Reverse or Half on a loop that has layers.
+/// The options, a loop's length and its level are as the strip is.
+// Every rule has the one signature, [`Rule`].
+#[allow(clippy::ptr_arg)]
+pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    for (strip, slot) in step.before.mixer().slots() {
+        let now = step.after.plugin_slot(slot.id);
+        let now = now.and_then(|p| p.looper.as_deref());
+        let (Some(was), Some(now)) = (slot.looper.as_deref(), now) else {
+            continue;
+        };
+        let plays_otherwise = was.loops.iter().zip(&now.loops).any(|(a, b)| {
+            !a.layers.is_empty()
+                && ((a.shown, a.reverse, a.half) != (b.shown, b.reverse, b.half)
+                    || a.layers != b.layers)
+        });
+        let Ok(strip) = step.before.mixer().strip(strip) else {
+            continue;
+        };
+        if plays_otherwise {
+            let thing = format!("Strip {}", diff::shown_name(&strip.name));
+            for r in rows.iter_mut().filter(|r| r.thing == thing) {
+                r.composers_work = true;
+            }
+        }
     }
 }
 

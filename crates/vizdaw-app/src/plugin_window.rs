@@ -678,9 +678,8 @@ impl PluginWindowModel {
     /// [`PluginWindowModel::retry_close`] returns true.
     pub fn closed(&mut self, doc: &mut DocumentModel, now: Instant) -> bool {
         self.end_open_drags(doc, now);
-        if self.looper.is_some() {
-            doc.end_looper_drag();
-        }
+        // The slot may be gone by now, and its panel with it.
+        doc.end_looper_drag_of(self.slot);
         let _ = doc.session().set_window_open(self.slot, false);
         self.open_owed = false;
         doc.plugin_news.window_closed(self.slot);

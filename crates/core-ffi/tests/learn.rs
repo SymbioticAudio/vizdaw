@@ -925,3 +925,29 @@ fn a_learned_command_says_when_its_message_came() {
     let id = || "looper.loop_1".to_owned();
     assert_eq!(asked(&s), [(id(), Some(came)), (id(), Some(came + 2))]);
 }
+
+/// Looper plan Task 10: a control learned again is as down as it was heard
+/// last, not as its old command left it.
+#[test]
+fn a_control_learned_again_does_not_miss_its_next_press() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    // A latching pedal: on, then learned with the push that turns it off.
+    learn(&s, "looper.stop", &[0xB0, 64, 127]);
+    learn(&s, "looper.stop", &[0xB0, 64, 0]);
+    asked(&s);
+    s.inject_midi("Pedal".into(), vec![0xB0, 64, 127]).unwrap();
+    assert_eq!(asked(&s).len(), 1, "the next push is a press");
+    // A fine control that sends its low byte first, near its bottom.
+    learn_command("looper.loop_1".into()).unwrap();
+    for bytes in [[0xB0, 36, 100], [0xB0, 4, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    debug_advance(301);
+    asked(&s);
+    for bytes in [[0xB0, 4, 127], [0xB0, 36, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    assert_eq!(asked(&s).len(), 1, "the next push is a press");
+}

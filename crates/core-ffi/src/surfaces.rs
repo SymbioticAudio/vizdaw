@@ -1734,9 +1734,7 @@ impl Registry {
                     command,
                 });
                 self.reset_mapper_commands();
-                if held {
-                    self.mapper.hold(&source);
-                }
+                self.mapper.hold(&source, held);
                 self.save();
                 None
             }

@@ -2413,6 +2413,42 @@ fn the_pump_tells_of_the_songs_loopers(cx: &mut TestAppContext) {
     );
     assert_eq!(one["level_db"], json!("-3.5"));
     assert_eq!(l["loops"][1]["state"], json!("empty"));
+    for l in [one, &l["loops"][1]] {
+        assert_eq!(l.get("files_missing"), None, "{l}");
+        assert_eq!(l.get("file_error"), None, "{l}");
+    }
+}
+
+/// A loop whose audio is not there, or not yet, is not told as an empty one.
+#[gpui::test]
+fn the_pump_tells_of_a_loop_that_loads_or_lost_its_files(cx: &mut TestAppContext) {
+    use vizdaw_app::DocSession;
+    use vizdaw_app::looper::LooperLive;
+    use vizdaw_ffi::looper::LooperRow;
+    let r = rig(cx);
+    put_looper(&r, cx);
+    let told = |change: &dyn Fn(&mut LooperRow, &mut LooperLive), cx: &mut TestAppContext| {
+        let (mut row, mut live) = r.f.looper(10).expect("a looper");
+        row.loops[1] = row.loops[0].clone();
+        change(&mut row, &mut live);
+        r.f.set_looper(10, row, live);
+        cx.update(|cx| co_producer::pump(&r.co, cx));
+        r.co.loopers.borrow()[0]["loops"][1].clone()
+    };
+    let l = told(&|_, live| live.loading[1] = true, cx);
+    assert_eq!((&l["state"], &l["layers"]), (&json!("loading"), &json!(1)));
+    let l = told(
+        &|row, live| {
+            live.loading[1] = false;
+            row.loops[1].missing = true;
+        },
+        cx,
+    );
+    assert_eq!(l["state"], json!("stopped"));
+    assert_eq!(l["files_missing"], json!(true));
+    let why = "The disk is full.";
+    let l = told(&|row, _| row.loops[1].file_error = Some(why.into()), cx);
+    assert_eq!(l["file_error"], json!(why));
 }
 
 /// A press and a clear are answered with what was asked for; a setting is

@@ -148,19 +148,19 @@ fn the_sheet_says_what_a_looper_does() {
         (
             "looper.loop_1",
             vec![slot()],
-            "insert Looper Loop 1 pressed: it plays, stops or records a layer",
+            "insert Looper Loop 1 pressed: it plays, records a layer or keeps the one being recorded",
             true,
         ),
         (
             "looper.loop_2",
             vec![slot()],
-            "insert Looper Loop 2 pressed: it records",
+            "insert Looper Loop 2 pressed: it starts, ends or cancels a recording, or plays one just made",
             true,
         ),
         (
             "looper.stop",
             vec![slot()],
-            "insert Looper stops both loops",
+            "insert Looper stops both loops; a first recording under way is kept, a layer being added is dropped",
             true,
         ),
         (
@@ -205,6 +205,91 @@ fn the_sheet_says_what_a_looper_does() {
     }];
     let e = message(s.co_producer_preview(plan).unwrap_err());
     assert!(e.contains("names no looper"), "{e}");
+}
+
+/// The layers are the composer's, whoever made the looper's strip: a change
+/// to which of them sound, or to how they play, needs a yes.
+#[test]
+fn a_change_to_recorded_layers_asks_on_co_producers_own_strip() {
+    use core_model::command::{LooperCmd, NewLoop, NewMedia};
+    use core_model::ids::{PluginInstanceId, SeqId};
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let asks = |id: &str, more: Vec<ControlArg>| {
+        let mut args = vec![int("slot", slot)];
+        args.extend(more);
+        let plan = vec![PlannedRow {
+            id: id.into(),
+            args,
+        }];
+        let p = s
+            .co_producer_preview(plan)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        assert_eq!(p.items.len(), 1, "{id}: {:?}", p.items);
+        assert_eq!(p.items[0].thing, "Strip Fixture Loops (Co-Producer)");
+        assert_eq!(p.needs_yes, p.items[0].composers_work, "{id}");
+        s.co_producer_forget(p.token);
+        p.needs_yes
+    };
+    let two = || int("loop", 2);
+    // Nothing is recorded on Loop 2: these are settings only.
+    for id in ["looper.reverse", "looper.half"] {
+        assert!(!asks(id, vec![two()]), "{id} on an empty loop");
+    }
+    // The composer records three layers there by hand, and undoes one.
+    let media = s.media().unwrap();
+    let like = media.iter().find(|m| m.name == "Loop 1").expect("a layer");
+    let file = std::path::PathBuf::from(s.media_file(like.id).unwrap());
+    for n in 1..=3 {
+        let name = format!("By Hand {n}.wav");
+        std::fs::copy(&file, file.with_file_name(&name)).unwrap();
+        s.looper_edit(LooperCmd::AddLayer {
+            slot: PluginInstanceId(slot),
+            seq: SeqId(s.snapshot().unwrap().sequences[0].id),
+            loop_: 1,
+            media: NewMedia {
+                path: format!("Media/{name}"),
+                sample_rate: like.sample_rate,
+                channels: 1,
+                length_frames: like.frames,
+                content_hash: format!("by-hand-{n}"),
+                name: format!("By hand {n}"),
+            },
+            row: NewLoop {
+                unit: Default::default(),
+                count: 0,
+                beats: None,
+                frames_exact: like.frames as f64,
+                rate: f64::from(like.sample_rate),
+                bpm: 120.0,
+                beats_per_bar: 4,
+                offset_beats: 0.0,
+                on: false,
+                speed: 1.0,
+                reversed: false,
+            },
+        })
+        .unwrap();
+    }
+    s.looper_change(
+        "looper.undo_layer",
+        &args(slot, &[("loop", ArgValue::Int(2))]),
+    )
+    .unwrap();
+    let now = row(&s, slot);
+    assert_eq!((now.loops[1].layers, now.loops[1].shown), (3, 2));
+    for id in [
+        "looper.undo_layer",
+        "looper.redo_layer",
+        "looper.reverse",
+        "looper.half",
+    ] {
+        assert!(asks(id, vec![two()]), "{id}");
+    }
+    assert!(!asks("looper.set_level", vec![two(), text("db", "-3.5")]));
+    let option = vec![text("option", "take_turns"), text("value", "on")];
+    assert!(!asks("looper.set_option", option));
 }
 
 /// The app opens an edit for a level that is dragged.
