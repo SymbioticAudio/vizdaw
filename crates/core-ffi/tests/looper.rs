@@ -24,11 +24,13 @@ use core_model::looper::{LoopSet, LoopUnit};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::media::{MediaOriginRow, OfflineReasonRow};
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::session::simulate_crash;
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::{EditCommand, LaneEdit, SequenceEdit, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -1199,5 +1201,87 @@ fn a_clear_in_a_long_bypass_comes_after_the_take_it_ends() {
     x.s.undo().unwrap();
     assert_eq!(x.layers(One), (2, 2), "one Undo brings back everything");
     x.until("the loop", |x| x.heard(One) == (2, 2));
+    x.s.close().unwrap();
+}
+
+// ---- The panel's row ----
+
+#[test]
+fn the_row_says_what_the_panel_shows() {
+    let _g = serial();
+    let x = song();
+    let row = |x: &Song| x.s.looper(x.slot).unwrap();
+    let (r, _, peaks) = row(&x);
+    assert_eq!((r.loops[0].layers, r.loops[0].beats_per_bar), (0, 4));
+    assert_eq!((r.bpm, r.sample_rate), (120.0, 0.0), "no engine yet");
+    assert!(peaks.iter().all(Vec::is_empty));
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.overdub(One, 200);
+    x.wait_layers(One, 2);
+    x.until("the shapes", |x| row(x).2[0].len() == 2);
+    let (r, view, peaks) = row(&x);
+    assert_eq!((r.loops[0].layers, r.loops[0].shown), (2, 2));
+    assert!(r.sample_rate > 0.0 && view.loops[0].frames > 0);
+    assert!(peaks[0][0].iter().all(|p| *p > 0.1), "sound all round");
+    // The overdub was shorter than the loop.
+    assert!(peaks[0][1].contains(&0.0) && peaks[0][1].iter().any(|p| *p > 0.1));
+    // An undone layer has no ring; the shape is worked out once.
+    x.edit(LooperCmd::ShowLayers {
+        slot: PluginInstanceId(x.slot),
+        loop_: 0,
+        shown: 1,
+    });
+    let again = row(&x).2;
+    assert_eq!(again[0].len(), 1);
+    assert!(Arc::ptr_eq(&again[0][0], &peaks[0][0]));
+    // The same from the file.
+    let pkg = x.save_as("P");
+    x.s.close().unwrap();
+    let y = open(&pkg, x.slot);
+    y.until("the shape", |y| row(y).2[0].len() == 1);
+    assert_eq!(row(&y).2[0], again[0]);
+    assert!(y.s.looper(999).is_none());
+    y.s.close().unwrap();
+}
+
+#[test]
+fn the_row_says_whether_the_input_is_heard() {
+    let _g = serial();
+    let x = song();
+    let doc = x.s.mixer().unwrap();
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    let lane = x.s.lanes(seq).unwrap()[0].id;
+    // On the master there is no input of its own.
+    let on_master = x.s.looper(x.slot).unwrap().0;
+    assert_eq!((on_master.input, on_master.own_strip), (None, false));
+    let strip = doc.strips.iter().find(|s| s.name == "Out").unwrap().id;
+    let looper = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: core_model::looper::LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    x.s.add_insert(strip, None, looper).unwrap();
+    let strips = x.s.mixer().unwrap().strips;
+    let slot = strips.iter().find(|s| s.id == strip).unwrap().inserts[0].id;
+    x.run(50);
+    let row = |mode| {
+        let edit = LaneEdit::SetMonitor {
+            seq,
+            lane,
+            monitor: mode,
+        };
+        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+        x.s.looper(slot).unwrap().0
+    };
+    let r = row(MonitorModeRow::Input);
+    let input = r.input.unwrap();
+    assert_eq!((input.seq, input.lane, r.not_hearing), (seq, lane, false));
+    let r = row(MonitorModeRow::Off);
+    assert_eq!(r.input.unwrap().monitoring, MonitorModeRow::Off);
+    assert!(r.not_hearing);
+    assert!(row(MonitorModeRow::Auto).not_hearing, "it is not armed");
     x.s.close().unwrap();
 }

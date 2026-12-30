@@ -66,11 +66,11 @@ pub struct LooperLive {
 }
 
 impl From<LooperView> for LooperLive {
-    /// Nothing loading, no peaks, not the active looper.
+    /// No peaks, not the active looper.
     fn from(view: LooperView) -> LooperLive {
         LooperLive {
             view,
-            loading: [false; 2],
+            loading: view.loading,
             peaks: [vec![], vec![]],
             armed: None,
         }

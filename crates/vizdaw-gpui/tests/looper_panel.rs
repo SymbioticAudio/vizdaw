@@ -95,6 +95,7 @@ fn live(one: LoopView, two: LoopView) -> LooperLive {
         loops: [one, two],
         meet_beats: meet_beats(one.len_beats, two.len_beats),
         out_of_tempo: [false; 2],
+        loading: [false; 2],
     })
 }
 

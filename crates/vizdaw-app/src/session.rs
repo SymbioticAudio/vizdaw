@@ -770,6 +770,14 @@ pub trait DocSession: Send + Sync {
 }
 
 impl DocSession for Session {
+    fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
+        let (row, view, peaks) = Session::looper(self, slot)?;
+        let live = LooperLive {
+            peaks,
+            ..view.into()
+        };
+        Some((row, live))
+    }
     fn path(&self) -> Result<Option<String>, VizError> {
         Session::path(self)
     }

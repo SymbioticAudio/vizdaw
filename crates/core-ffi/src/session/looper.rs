@@ -20,6 +20,7 @@
 //!
 //! A song without a looper pays one comparison of pointers per idle.
 
+use super::looper_row::{LayerPeaks, Peaks, of_file};
 use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, plugins, recording_busy, slot_name,
 };
@@ -64,7 +65,7 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// The longest a looper records, over all its layers, in seconds.
 const LIMIT_SECONDS: f64 = 600.0;
 
-const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
+pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 
 /// "The loop is still being saved."
 fn still_saving() -> VizError {
@@ -102,12 +103,12 @@ fn name(id: LoopId) -> &'static str {
     }
 }
 
-fn index(id: LoopId) -> usize {
+pub(super) fn index(id: LoopId) -> usize {
     usize::from(id == LoopId::Two)
 }
 
 /// The value of loop `id`, of a pair.
-fn of<T: Copy>(pair: &[T; 2], id: LoopId) -> T {
+pub(super) fn of<T: Copy>(pair: &[T; 2], id: LoopId) -> T {
     let [one, two] = *pair;
     match id {
         LoopId::One => one,
@@ -156,6 +157,7 @@ pub(super) struct Loops {
     /// What the song has yet to take, in order.
     queue: Vec<Item>,
     reader: Reader,
+    pub peaks: Peaks,
     /// The song closed: nothing is looked for any more.
     closed: bool,
     /// Save again once the loops that record now are in the song.
@@ -246,10 +248,13 @@ struct Clear {
     emptied: [Option<Instant>; 2],
 }
 
+/// A file that was read: its audio and its shape.
+type ReadLayer = Result<(LayerPcm, LayerPeaks), MediaError>;
+
 /// Reads the layers' files, one at a time.
 #[derive(Default)]
 struct Reader {
-    now: Option<(MediaId, Receiver<Result<LayerPcm, MediaError>>)>,
+    now: Option<(MediaId, Receiver<ReadLayer>)>,
     /// What could not be read, with the path and hash it had then.
     bad: BTreeMap<MediaId, (String, Option<String>)>,
 }
@@ -485,7 +490,7 @@ fn loopers(doc: &Document) -> Vec<PluginInstanceId> {
 }
 
 /// The loops of slot `id`, if it is a looper.
-fn set_of(doc: &Document, id: PluginInstanceId) -> Option<LoopSet> {
+pub(super) fn set_of(doc: &Document, id: PluginInstanceId) -> Option<LoopSet> {
     let slot = doc.plugin_slot(id).filter(|p| is_looper(&p.plugin))?;
     let set = slot.looper.as_deref().cloned();
     Some(set.unwrap_or_else(|| LoopSet::new(SeqId(0))))
@@ -595,6 +600,8 @@ impl Inner {
                         // All of it was silent.
                         open.chunks.push((0, Chunk::silent()));
                     }
+                    let chunks = open.chunks.clone();
+                    loops.peaks.layer(token, chunks, frames);
                     let layer = Layer {
                         slot,
                         token,
@@ -795,7 +802,10 @@ impl Inner {
             };
             self.loops.reader.now = None;
             match got {
-                Ok(pcm) => self.show_with(id, None, Some((m, Arc::new(pcm)))),
+                Ok((pcm, peaks)) => {
+                    self.loops.peaks.read(m, peaks);
+                    self.show_with(id, None, Some((m, Arc::new(pcm))));
+                }
                 Err(why) => {
                     if let Some(i) = self.history.doc().media().get(&m) {
                         let key = (i.path.clone(), i.content_hash.clone());
@@ -821,7 +831,11 @@ impl Inner {
         let (to, from) = channel();
         let thread = std::thread::Builder::new().name("vizdaw-loop-read".into());
         let read = move || {
-            let _ = to.send(read_layer(&path));
+            let read = read_layer(&path).map(|pcm| {
+                let peaks = of_file(&pcm.left, &pcm.right);
+                (pcm, peaks)
+            });
+            let _ = to.send(read);
         };
         if thread.spawn(read).is_ok() {
             self.loops.reader.now = Some((next, from));
@@ -1021,6 +1035,7 @@ impl Session {
                 None
             }
         };
+        inner.loops.peaks.landed(l.token, media);
         if let Some(s) = inner.loops.slots.get_mut(&l.slot) {
             s.store.landed(l.token, media);
             s.moved = s.used;

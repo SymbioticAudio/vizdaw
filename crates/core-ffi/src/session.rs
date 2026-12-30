@@ -54,6 +54,7 @@ pub mod co_producer_mixer;
 mod fixes;
 mod groups;
 pub mod looper;
+pub mod looper_row;
 mod translated;
 
 /// Package extension.
