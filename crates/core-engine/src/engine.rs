@@ -1521,6 +1521,13 @@ impl Engine {
         self.shared.set_regions_muted(on);
     }
 
+    /// The user's trim of the device's input delay, in frames, as
+    /// recordings are placed with: `BlockInfo::input_delay` is the delay
+    /// less it.
+    pub fn set_input_trim(&self, frames: i64) {
+        self.shared.set_input_trim(frames);
+    }
+
     /// Current counters.
     pub fn counters(&self) -> Counters {
         self.shared.counters()

@@ -50,6 +50,14 @@ pub trait EffectNode: Send {
     /// returns. // RT
     fn skipped(&mut self) {}
 
+    /// Whether this processor keeps time by the song: blocks are then cut
+    /// where the song wraps or ends, and [`BlockInfo`] gives the position
+    /// of the first frame played, not rounded to a tick. Read when the
+    /// node joins a graph.
+    fn needs_exact_wraps(&self) -> bool {
+        false
+    }
+
     /// [`EffectNode::process`] with the block's transport facts; plugin
     /// processors override this. // RT
     fn process_block(

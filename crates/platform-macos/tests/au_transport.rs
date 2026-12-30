@@ -12,6 +12,7 @@ fn block(playing: bool, frame: u64, beats: f64, tempo_bpm: f64) -> BlockInfo {
         frame,
         beats,
         tempo_bpm,
+        ..BlockInfo::default()
     }
 }
 

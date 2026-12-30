@@ -883,3 +883,46 @@ fn many_ramping_parameters_of_one_plugin_all_reach_their_final_values() {
         );
     }
 }
+
+/// A processor that keeps time by the song.
+struct Timed;
+
+impl AudioProcessor for Timed {
+    fn process(&mut self, _: &mut ProcessCtx<'_>) -> ProcessStatus {
+        ProcessStatus::Ok
+    }
+
+    fn reset(&mut self) {}
+
+    fn needs_exact_wraps(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn an_insert_needs_exact_wraps_when_its_processor_does() {
+    use core_engine::graph::EffectNode;
+    let (fx, _) = probe_effect();
+    assert!(!fx.needs_exact_wraps());
+    let info = PluginInfo {
+        plugin: plugin("vizdaw.test.timed"),
+        kind: PluginKind::Effect,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        note_input: false,
+        params: Vec::new(),
+        latency: 0,
+        tail: Tail::None,
+    };
+    let (_, audio) = param_queues();
+    let (back, _returned) = channel();
+    let fx = core_host::adapt::PluginEffect::new(
+        PluginInstanceId(1),
+        Box::new(Timed),
+        &info,
+        64,
+        audio,
+        back,
+    );
+    assert!(fx.needs_exact_wraps());
+}

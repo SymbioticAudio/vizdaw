@@ -2785,6 +2785,7 @@ impl Host {
         self.engine
             .set_automation_suspended(crate::automation::suspended());
         let report = self.engine.load(doc, seq)?;
+        self.engine.set_input_trim(crate::record::latency_trim());
         // The live engine alone clicks (Ruling 19): a bounce or an export
         // builds its own engine and never sends this.
         self.engine
@@ -4083,6 +4084,8 @@ pub fn service(owner: u64, doc: &Document, plugins: &mut PluginHost) -> IdleRepo
     let mut slot = lock_host();
     match slot.as_mut() {
         Some(h) if h.owner == owner && h.factory_owner == owner => {
+            // A changed Latency trim reaches the plug-ins that use it.
+            h.engine.set_input_trim(crate::record::latency_trim());
             h.plugins_in_engine |= has_slots(doc);
             match plugins.service(&mut h.engine, doc, h.seq) {
                 Ok(r) => {
