@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer::PlannedRow;
-use vizdaw_ffi::co_producer_fixture::{self, Fixture, int, text};
+use vizdaw_ffi::co_producer_fixture::{self, Fixture, flag, int, text};
 use vizdaw_ffi::control::ControlArg;
 use vizdaw_ffi::looper::LooperRow;
 use vizdaw_ffi::{Session, VizError};
@@ -148,13 +148,13 @@ fn the_sheet_says_what_a_looper_does() {
         (
             "looper.loop_1",
             vec![slot()],
-            "insert Looper Loop 1 pressed: it plays, records a layer or keeps the one being recorded",
+            "insert Looper Loop 1 pressed: it plays, records a layer or keeps the one being recorded; a recording on the other loop ends and is kept",
             true,
         ),
         (
             "looper.loop_2",
             vec![slot()],
-            "insert Looper Loop 2 pressed: it starts, ends or cancels a recording, or plays one just made",
+            "insert Looper Loop 2 pressed: it starts, ends or cancels a recording, or plays one just made; a recording on the other loop ends and is kept",
             true,
         ),
         (
@@ -205,6 +205,109 @@ fn the_sheet_says_what_a_looper_does() {
     }];
     let e = message(s.co_producer_preview(plan).unwrap_err());
     assert!(e.contains("names no looper"), "{e}");
+}
+
+/// In Take Turns a press also stops the other loop.
+#[test]
+fn the_sheet_says_what_a_press_does_to_the_other_loop() {
+    use core_model::command::LooperCmd;
+    use core_model::ids::PluginInstanceId;
+    use core_model::looper::LoopStopAt;
+    let _g = serial();
+    let (s, fx) = fixture();
+    let said = |id: &str| {
+        let plan = vec![PlannedRow {
+            id: id.into(),
+            args: vec![int("slot", fx.own_looper)],
+        }];
+        let p = s.co_producer_preview(plan).unwrap();
+        s.co_producer_forget(p.token);
+        p.items[0].change.clone()
+    };
+    for take_turns in [false, true] {
+        s.looper_edit(LooperCmd::SetOptions {
+            slot: PluginInstanceId(fx.own_looper),
+            take_turns,
+            stop_at: LoopStopAt::LoopEnd,
+            with_song: true,
+        })
+        .unwrap();
+        for id in ["looper.loop_1", "looper.loop_2"] {
+            let said = said(id);
+            let end = if take_turns {
+                "; a recording on the other loop ends and is kept, and the other loop stops"
+            } else {
+                "; a recording on the other loop ends and is kept"
+            };
+            assert!(said.ends_with(end), "{said}");
+        }
+    }
+}
+
+/// To Track adds, so it needs no yes; the preview says what comes, and where.
+#[test]
+fn the_preview_of_to_track_says_what_is_made() {
+    use core_model::time::PPQ;
+    use vizdaw_ffi::{EditCommand, SequenceEdit};
+    let _g = serial();
+    let (s, fx) = fixture();
+    let told = |loop_: u64, split: Option<bool>| {
+        let mut args = vec![int("slot", fx.own_looper), int("loop", loop_)];
+        args.extend(split.map(|on| flag("split", on)));
+        s.co_producer_preview(vec![PlannedRow {
+            id: "looper.to_track".into(),
+            args,
+        }])
+        .map(|p| {
+            assert!(!p.needs_yes);
+            s.co_producer_forget(p.token);
+            let line = |i: &vizdaw_ffi::co_producer::ChangeItemRow| {
+                assert!(!i.composers_work);
+                format!("{}: {}", i.thing, i.change)
+            };
+            p.items.iter().map(line).collect::<Vec<_>>()
+        })
+    };
+    let before = s.debug_document_json();
+    let rows = s.snapshot().unwrap().sequences;
+    let seq = rows.iter().find(|r| r.top_level).unwrap().id;
+    let doc = core_model::file::from_json(&before).unwrap();
+    let lanes = &doc.sequence(core_model::ids::SeqId(seq)).unwrap().lanes;
+    let last = lanes.last().unwrap().name.clone();
+    s.locate(4 * PPQ + 10).unwrap();
+    let ends = "then Loop 1 of the looper stops and is kept";
+    assert_eq!(
+        told(1, None).unwrap(),
+        [format!(
+            "Track \"Loop 1\": added below \"{last}\", one copy at 2.1.0; {ends}"
+        )]
+    );
+    let two = told(1, Some(true)).unwrap();
+    assert!(two.len() > 1, "{two:?}");
+    assert!(
+        two[0].starts_with("Track \"Loop 1 layer 1\": added below"),
+        "{two:?}"
+    );
+    assert!(
+        two[1].starts_with("Track \"Loop 1 layer 2\": added below"),
+        "{two:?}"
+    );
+    assert!(two[1].contains("below \"Loop 1 layer 1\""), "{two:?}");
+    assert_eq!(message(told(2, None).unwrap_err()), "Loop 2 is empty.");
+    assert_eq!(s.debug_document_json(), before, "a preview runs nothing");
+    // The song's loop range is filled.
+    let range = vizdaw_ffi::selection::TickRange {
+        start: 0,
+        end: 400 * PPQ,
+    };
+    let edit = SequenceEdit::SetLoopRange {
+        seq,
+        range: Some(range),
+    };
+    s.edit(EditCommand::Sequence { edit }, None).unwrap();
+    s.set_loop(true).unwrap();
+    let line = told(1, None).unwrap().remove(0);
+    assert!(line.contains(" copies from 1.1.0 to 101.1.0;"), "{line}");
 }
 
 /// The layers are the composer's, whoever made the looper's strip: a change

@@ -3,8 +3,8 @@
 //! commands with undo.
 
 use core_model::command::{
-    AudioCmd, Command, LoopChange, LooperCmd, MediaCmd, MixerCmd, NewLoop, NewMedia, RoutingCmd,
-    SequenceCmd,
+    AudioCmd, Command, LaneCmd, LoopChange, LoopCopy, LoopTrack, LooperCmd, MediaCmd, MixerCmd,
+    NewLoop, NewMedia, RoutingCmd, SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MediaOrigin};
 use core_model::event::{Fade, LoopCount};
@@ -1023,4 +1023,115 @@ fn a_change_to_a_looper_is_put_in_words() {
         assert_eq!(said.join("; "), words);
         assert_eq!(items[0].thing, "Strip Bus");
     }
+}
+
+/// A new file on a new track, with `copies` at (tick, offset, length).
+fn track(name: &str, copies: &[(i64, u64, u64)]) -> LoopTrack {
+    let copy = |&(tick, source_offset, length): &(i64, u64, u64)| LoopCopy {
+        tick: Tick(tick),
+        source_offset,
+        length,
+    };
+    LoopTrack {
+        name: name.into(),
+        media: NewMedia {
+            path: format!("Media/{name}.caf"),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 1_000,
+            content_hash: "abc".into(),
+            name: name.into(),
+        },
+        copies: copies.iter().map(copy).collect(),
+    }
+}
+
+/// To Track: tracks below the looper's own, each on a channel of its own that
+/// is set as the looper's, in one step.
+#[test]
+fn to_track_is_one_step() {
+    let mut s = Song::new();
+    let seq = SeqId(0);
+    for name in ["Mine", "Last"] {
+        s.run(Command::Lane(LaneCmd::Add {
+            seq,
+            name: name.into(),
+            index: None,
+        }));
+    }
+    // No track plays through the bus: the new ones go to the end.
+    let both = Command::Looper(LooperCmd::ToTrack {
+        slot: s.slot,
+        seq,
+        tracks: vec![
+            track("Loop 1 layer 1", &[(0, 0, 1_000), (700, 3, 500)]),
+            track("Loop 1 layer 2", &[(0, 0, 1_000)]),
+        ],
+    });
+    let names = |s: &Song| -> Vec<String> {
+        let lanes = &s.h.doc().sequence(seq).unwrap().lanes;
+        lanes.iter().map(|l| l.name.clone()).collect()
+    };
+    let old = names(&s);
+    let (strip, gain_db) = (s.strip, -3.5);
+    s.run(Command::Mixer(MixerCmd::SetGain { strip, gain_db }));
+    s.run(Command::Mixer(MixerCmd::SetPan { strip, pan: 0.25 }));
+    let before = s.h.doc().clone();
+    let r = s.run(both);
+    assert_eq!(s.h.undo_label(), Some("Loop to Track"));
+    let mut want = old.clone();
+    want.extend(["Loop 1 layer 1".to_string(), "Loop 1 layer 2".to_string()]);
+    assert_eq!(names(&s), want);
+    let doc = s.h.doc();
+    let lanes: Vec<_> = r
+        .created
+        .iter()
+        .filter_map(|id| match id {
+            AnyId::Lane(l) => Some(*l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lanes.len(), 2);
+    let mut outs = Vec::new();
+    for lane in &lanes {
+        let l = doc.lane(seq, *lane).unwrap();
+        assert!(!l.arm && l.input.is_none());
+        outs.push(l.audio_out.unwrap());
+        let at = core_model::marks::lane_strip(doc, *lane).unwrap();
+        let new = doc.mixer().strip(at).unwrap();
+        let own = doc.mixer().strip(strip).unwrap();
+        assert_eq!((new.gain_db, new.pan), (-3.5, 0.25));
+        assert_eq!(new.output, own.output);
+        assert!(new.inserts.is_empty());
+    }
+    assert_ne!(outs[0], outs[1]);
+    let mine = doc
+        .media()
+        .values()
+        .filter(|m| m.name.starts_with("Loop 1 l"));
+    assert_eq!(mine.count(), 2);
+    let regions = doc
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, core_model::event::EventBody::AudioRegion { .. }));
+    assert_eq!(regions.count(), 3);
+    s.h.undo().unwrap();
+    assert_eq!(s.h.doc().media(), before.media());
+    assert_eq!(s.h.doc().sequences(), before.sequences());
+    assert_eq!(s.h.doc().mixer(), before.mixer());
+    assert_eq!(s.h.doc().outputs(), before.outputs());
+
+    // From a looper that is not there, or no looper, nothing is made.
+    let other = s.insert(plugin("limiter"));
+    let before = s.h.doc().clone();
+    for slot in [PluginInstanceId(999), other] {
+        let tracks = vec![track("Loop 2", &[(0, 0, 10)])];
+        let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+        assert!(s.try_run(cmd).is_err());
+    }
+    // A copy past the file's end is none.
+    let tracks = vec![track("Loop 2", &[(0, 600, 500)])];
+    let slot = s.slot;
+    let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+    assert!(s.try_run(cmd).is_err());
+    assert_eq!(*s.h.doc(), before);
 }

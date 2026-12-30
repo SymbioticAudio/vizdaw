@@ -523,8 +523,10 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
             files::run_plugins(id, args, cx)
         }
         // A Region command: Reload's import is answered when it ends, as
-        // `media.import`'s.
-        Command::CommandRun { id, args, window } if menus::is_region(id) => {
+        // `media.import`'s; so is To Track.
+        Command::CommandRun { id, args, window }
+            if menus::is_region(id) || id == "looper.to_track" =>
+        {
             let entry = match target(window.as_ref(), cx) {
                 Ok(entry) => entry,
                 Err(e) => return Handled::Reply(Err(e)),

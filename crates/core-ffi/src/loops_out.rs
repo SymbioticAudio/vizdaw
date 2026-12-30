@@ -14,16 +14,18 @@
 
 use crate::bounce::{Job, media_words, strip_name};
 use crate::media::OfflineReasonRow;
+use core_dsp::looper::LayerPcm;
 use core_host::builtin::looper::{LayerSound, LoopStore, layer_at_rate};
 use core_io::report::{ItemKind, Report};
 use core_media::loops::read_layer;
-use core_model::document::Document;
+use core_model::document::{Document, MediaItem};
 use core_model::groups::vca_muted;
 use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
-use core_model::looper::LoopSet;
+use core_model::looper::{LoopRow, LoopSet};
 use core_model::mixer::Output;
 use core_model::mixer_rules::audible;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -155,6 +157,34 @@ pub(crate) fn lost(offline: &BTreeMap<MediaId, OfflineReasonRow>) -> BTreeSet<Me
     lost.map(|(id, _)| *id).collect()
 }
 
+/// What is said of a layer whose file cannot be had.
+pub(crate) fn offline(name: &str) -> String {
+    format!("{name}: the loop's file is offline")
+}
+
+/// The audio of `item`, a layer of `row` made at `speed`, at `rate`, and what
+/// is wrong with it: a file that is too short is given as far as it goes. Not
+/// for the main thread.
+pub(crate) fn read_for_loop(
+    item: &MediaItem,
+    root: &Path,
+    row: &LoopRow,
+    speed: f32,
+    rate: f64,
+) -> (Option<LayerPcm>, Option<String>) {
+    match read_layer(&root.join(&item.path)) {
+        Ok(pcm) => {
+            // The media check may have seen it whole.
+            let short = (pcm.left.len() as u64) < item.length_frames;
+            let why = "the loop's file is shorter than it should be";
+            let problem = short.then(|| format!("{}: {why}", item.name));
+            let pcm = layer_at_rate(&pcm, row.frames_exact, row.rate, speed, rate);
+            (Some(pcm), problem)
+        }
+        Err(e) => (None, Some(format!("{}: {}", item.name, media_words(&e)))),
+    }
+}
+
 /// Gives the bounce's own loopers the loops they play, ready at its rate, and
 /// the place that Play from the start begins at. Not for the main thread: it
 /// reads all their files. Returns a line for each layer that cannot be had,
@@ -196,22 +226,15 @@ pub(crate) fn fill(
                     continue;
                 };
                 if job.lost.contains(&l.media) {
-                    problems.push(format!("{}: the loop's file is offline", item.name));
+                    problems.push(offline(&item.name));
                     continue;
                 }
-                match read_layer(&job.root.join(&item.path)) {
-                    Ok(pcm) => {
-                        // The media check may have seen it whole.
-                        if (pcm.left.len() as u64) < item.length_frames {
-                            let short = "the loop's file is shorter than it should be";
-                            problems.push(format!("{}: {short}", item.name));
-                        }
-                        // Here and not in the store, which would begin
-                        // without it.
-                        let pcm = layer_at_rate(&pcm, row.frames_exact, row.rate, l.speed, rate);
-                        sounds.insert(l.media, LayerSound::new(&pcm));
-                    }
-                    Err(e) => problems.push(format!("{}: {}", item.name, media_words(&e))),
+                // At the bounce's rate here and not in the store, which would
+                // begin without it.
+                let (pcm, problem) = read_for_loop(item, &job.root, row, l.speed, rate);
+                problems.extend(problem);
+                if let Some(pcm) = pcm {
+                    sounds.insert(l.media, LayerSound::new(&pcm));
                 }
             }
         }

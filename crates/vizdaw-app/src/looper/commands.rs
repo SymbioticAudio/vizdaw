@@ -12,13 +12,15 @@ use core_control::registry::ArgValue;
 use core_dsp::looper::{LoopId, LoopState, Press};
 use core_model::ids::PluginInstanceId;
 use serde_json::{Value, json};
-use vizdaw_ffi::VizError;
+use vizdaw_ffi::looper::ToTrackReport;
+use vizdaw_ffi::{JobKindRow, VizError};
 
 use super::{LOOPER_FAILED, Loop, LooperCommand, is_looper, number, stop_name, unit_name};
 use crate::alerts::AlertItem;
 use crate::commands::{Ran, check_names, from_viz, ran, unavailable};
 use crate::document::{DocumentModel, Versioned, read_at};
 use crate::editor::GESTURE_OPEN;
+use crate::session::DocSession;
 
 /// The notice when a song has several loopers and none was used yet.
 pub const CHOOSE_FIRST: &str = "Choose a looper first";
@@ -170,6 +172,33 @@ fn slot_in(args: &[(String, ArgValue)]) -> Option<PluginInstanceId> {
     })
 }
 
+/// What To Track made, for the status line.
+pub fn made_text(made: &ToTrackReport) -> String {
+    let (n, copies) = (made.tracks.len(), made.copies);
+    let name = format!("Loop {}", made.loop_ + 1);
+    let mut said = match (made.split, copies) {
+        (false, 0 | 1) => format!("{name} is on a new track."),
+        (false, _) => format!("{name} is on a new track, {copies} copies."),
+        (true, _) => {
+            let tracks = if n == 1 {
+                "a new track".to_owned()
+            } else {
+                format!("{n} new tracks")
+            };
+            let each = if copies > 1 {
+                format!(", {copies} copies on each")
+            } else {
+                String::new()
+            };
+            format!("{name} is on {tracks}, one for each layer{each}.")
+        }
+    };
+    if made.effects_not_copied {
+        said.push_str(" Effects after the looper were not copied.");
+    }
+    said
+}
+
 type Args = Vec<(String, ArgValue)>;
 
 /// `args` with the looper and the loop that they leave out.
@@ -232,7 +261,6 @@ fn perform(
         "looper.stop" => Some(Press::Stop),
         "looper.clear" => Some(Press::Clear(loop_)),
         "looper.clear_all" => Some(Press::ClearAll),
-        "looper.to_track" => return Err(unavailable("Not built yet.")),
         _ => None,
     };
     if let Some(press) = press {
@@ -247,6 +275,21 @@ fn perform(
     }
     if doc.editor.gesture_open() || doc.loopers.drag == Drag::Ending {
         return Err(unavailable(GESTURE_OPEN));
+    }
+    if id == "looper.to_track" {
+        let split = |(name, v): &(String, ArgValue)| name == "split" && *v == ArgValue::Flag(true);
+        let split = args.iter().any(split);
+        let start = |s: &dyn DocSession| {
+            let loop_ = number(loop_) - 1;
+            s.looper_to_track(slot.0, loop_, split, host_time_ns)
+        };
+        let job = doc
+            .try_start_job(JobKindRow::LoopToTrack, start)
+            .map_err(|e| from_viz(&e))?;
+        return Ok(Ran {
+            job: Some(job),
+            ..ran(doc)
+        });
     }
     let result = change(id, &args, doc);
     doc.end_looper_drag();
@@ -356,8 +399,8 @@ impl DocumentModel {
     }
 
     /// What Co-Producer is told after it ran looper command `id`, when that
-    /// is not done yet: a press waits for its beat, and a clear leaves the
-    /// song once every layer it clears is there.
+    /// is not done yet: a press waits for its beat, a clear leaves the song
+    /// once every layer it clears is there, and tracks need their files.
     pub fn looper_asked(&self, id: &str, args: &[(String, ArgValue)]) -> Option<&'static str> {
         let cleared = match id {
             "looper.loop_1" | "looper.loop_2" | "looper.stop" => {
@@ -368,6 +411,9 @@ impl DocumentModel {
                 vec![usize::from(number(loop_)) - 1]
             }
             "looper.clear_all" => vec![0, 1],
+            "looper.to_track" => {
+                return Some("started; the tracks come when their files are made");
+            }
             _ => return None,
         };
         let (row, _) = self.session().looper(slot_in(args)?.0)?;

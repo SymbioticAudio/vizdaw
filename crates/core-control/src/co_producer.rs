@@ -204,7 +204,7 @@ pub const TRANSLATED: &[&str] = &[
 /// app-wide plug-in and surface settings); then the window layout's marks
 /// and record modes, which are not the document, so no model translator
 /// exists for them. Each branch describes its outcome in words without
-/// running it, and always asks.
+/// running it, and always asks, but for To Track, which only adds.
 pub const OWN_BRANCHES: &[&str] = &[
     "edit.undo",
     "edit.redo",
@@ -228,6 +228,8 @@ pub const OWN_BRANCHES: &[&str] = &[
     "looper.stop",
     "looper.clear",
     "looper.clear_all",
+    // Its files are made by a job. It adds tracks, so it needs no yes.
+    "looper.to_track",
 ];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
@@ -821,6 +823,11 @@ pub const TARGETS: &[Target] = &[
         message: LOOP_MESSAGE,
     },
     Target {
+        id: "looper.to_track",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
         id: "looper.loop_1",
         params: LOOPER,
         message: LOOPER_MESSAGE,
@@ -1212,7 +1219,9 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     }
     // A free bus is an add (8d Ruling 1): only its `strip` form previews.
     // So is an empty group or VCA (groups-vcas-transport Ruling 10).
-    let free_add = effective_class(spec, &p.args) == Class::Add;
+    // To Track may be previewed all the same: how many copies come, and
+    // where, is known only from the playhead and the song's loop range.
+    let free_add = effective_class(spec, &p.args) == Class::Add && id != "looper.to_track";
     if !PREVIEWABLE.contains(&id) || free_add {
         return Err(match effective_class(spec, &p.args) {
             Class::Change | Class::Remove => {

@@ -56,6 +56,7 @@ mod groups;
 pub mod looper;
 mod looper_commands;
 pub mod looper_row;
+mod looper_to_track;
 mod translated;
 
 /// Package extension.
@@ -240,6 +241,8 @@ pub(crate) struct Inner {
     bounce_copies: Option<(u64, u64)>,
     /// Finished bounces' files and media, by job (Ruling 10).
     bounce_results: std::collections::BTreeMap<u64, crate::bounce::BounceResultRow>,
+    /// What To Track jobs made, by job.
+    to_track_results: std::collections::BTreeMap<u64, crate::looper::ToTrackReport>,
     /// The last MIDI import's or export's report (plan 6a; runtime only).
     interchange_report: Option<crate::interchange::ReportRow>,
     /// Each region's external-edit copy while the project is open (plan
@@ -459,6 +462,7 @@ impl Inner {
             meters: Default::default(),
             bounce_copies: None,
             bounce_results: Default::default(),
+            to_track_results: Default::default(),
             interchange_report: None,
             edits: Default::default(),
             edits_writing: 0,
@@ -679,8 +683,13 @@ impl Inner {
     /// import converts into the project format, plan 6d). An Import Audio
     /// job does not block them.
     fn media_jobs_idle(&self) -> Result<(), VizError> {
+        self.media_jobs_idle_but(&[])
+    }
+
+    /// The same, but a job of one of the kinds `but` may be running.
+    fn media_jobs_idle_but(&self, but: &[crate::jobs::JobKindRow]) -> Result<(), VizError> {
         use crate::jobs::JobKindRow;
-        if self.jobs.pending(&[
+        let mut kinds = vec![
             JobKindRow::Format,
             JobKindRow::Convert,
             JobKindRow::Relink,
@@ -693,7 +702,10 @@ impl Inner {
             JobKindRow::ExportAaf,
             JobKindRow::ImportAaf,
             JobKindRow::ImportStems,
-        ]) {
+            JobKindRow::LoopToTrack,
+        ];
+        kinds.retain(|k| !but.contains(k));
+        if self.jobs.pending(&kinds) {
             return Err(VizError::Busy {
                 message: "Wait for the media job to finish.".into(),
             });
@@ -5731,7 +5743,14 @@ impl Session {
                 });
             }
             let plan = cp::plan_of(&plan)?;
-            let host = co_producer_mixer::LiveLookup(self.id);
+            let at = inner.playhead(self.id, 0);
+            let host = co_producer_mixer::PreviewLookup {
+                live: co_producer_mixer::LiveLookup(self.id),
+                playhead: at.map(|at| crate::co_producer_branches::Playhead {
+                    at,
+                    looped: inner.looped,
+                }),
+            };
             let (items, files) = crate::translate::midi::recording_reads(|| {
                 cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
             });
@@ -6595,6 +6614,7 @@ impl Drop for Session {
                     crate::jobs::JobKindRow::ExportAaf,
                     crate::jobs::JobKindRow::ImportAaf,
                     crate::jobs::JobKindRow::ImportStems,
+                    crate::jobs::JobKindRow::LoopToTrack,
                 ])
             {
                 let root = inner.root(self.id);
@@ -6746,6 +6766,7 @@ pub(crate) fn discard(
             .collect(),
         // What an external edit imported; its copy stays (plan 5f-3).
         Work::ExternalEdit { file, .. } => file.into_iter().flatten().map(|i| i.path).collect(),
+        Work::LoopToTrack { files, .. } => files.into_iter().flatten().map(|i| i.path).collect(),
         // An import wrote nothing; an export's files are in place and its
         // partials already gone (plan 6a).
         Work::ImportMidi { .. } | Work::ExportMidi { .. } | Work::ExportAaf { .. } => Vec::new(),
@@ -6767,6 +6788,10 @@ impl Session {
     /// `busy()` stays true) and apply when the edit closes:
     /// `end_edit`/`abort_edit` call [`Session::apply_jobs_after_edit`],
     /// and `idle`/`job` apply them too.
+    ///
+    /// Nor does a job that changes the song land while it records: it would
+    /// join the take's undo step, and go with it. It waits until the take is
+    /// in ([`crate::jobs::Jobs::finished`]); the next `idle` applies it.
     fn apply_jobs(&self, inner: &mut Inner) -> bool {
         if inner.history.in_transaction() {
             return false;
@@ -6792,7 +6817,18 @@ impl Session {
     fn apply_finished_jobs(&self, inner: &mut Inner) -> bool {
         use crate::jobs::{JobStateRow, Work, row};
         let mut changed = false;
-        for (id, kind, work, co_producer) in inner.jobs.finished() {
+        let records = inner.recording.is_some()
+            || inner.finishing
+            || inner.pending_pass.is_some()
+            || inner.history.in_group();
+        for f in inner.jobs.finished(records) {
+            let (id, kind, work, co_producer) = (f.id, f.kind, f.work, f.co_producer);
+            if f.dropped {
+                let root = inner.root(self.id);
+                let row = drop_waiting(inner, &root, id, kind, work);
+                inner.jobs.finish(id, row);
+                continue;
+            }
             // Co-Producer's job lands in its request while that is open
             // (plan 8c Ruling 6): acting for this landing alone, under this
             // lock, with the same switch `co_producer_enter` uses. A hand
@@ -6857,6 +6893,11 @@ impl Session {
                 }
                 Work::ExternalEdit { event, from, file } => {
                     let r = apply_external_edit_work(inner, &root, id, event, from, file);
+                    changed |= r.state == JobStateRow::Done;
+                    r
+                }
+                Work::LoopToTrack { plan, files } => {
+                    let r = self.land_to_track(inner, &root, id, &plan, files);
                     changed |= r.state == JobStateRow::Done;
                     r
                 }
@@ -7195,6 +7236,32 @@ fn swap_merge(
     inner.interchange_report = Some(report.clone());
     remove_job_media(inner, root, files);
     Ok(report)
+}
+
+/// A job cancelled while its work waited for a recording to end: what it made
+/// for the song goes. The files it exported are in place, and are named.
+fn drop_waiting(
+    inner: &mut Inner,
+    root: &Path,
+    id: u64,
+    kind: crate::jobs::JobKindRow,
+    work: crate::jobs::Work,
+) -> crate::jobs::JobRow {
+    use crate::jobs::{JobStateRow, Work, row};
+    let mut r = row(id, kind, JobStateRow::Cancelled, None, vec![], vec![]);
+    match &work {
+        Work::Bounce { exported, .. } => {
+            let made = crate::bounce::BounceResultRow {
+                files: exported.clone(),
+                media: Vec::new(),
+            };
+            inner.bounce_results.insert(id, made);
+        }
+        Work::ExportForDaw { written, .. } => r.written = written.clone(),
+        _ => {}
+    }
+    discard(root, work, &inner.kept());
+    r
 }
 
 /// Applies a finished DAWproject merge job (plan 6e Task 8): Preview is
@@ -13103,6 +13170,7 @@ impl Session {
             JobKindRow::ExportAaf,
             JobKindRow::ImportAaf,
             JobKindRow::ImportStems,
+            JobKindRow::LoopToTrack,
         ]) {
             return Err(VizError::Busy {
                 message: "Wait for the running import, export or bounce to finish.".into(),

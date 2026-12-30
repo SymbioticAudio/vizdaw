@@ -390,6 +390,10 @@ pub trait PluginLookup {
     fn has_sidechain_input(&self, _slot: PluginInstanceId) -> Option<bool> {
         None
     }
+    /// Where the song is now, for a preview; `None` where nothing plays it.
+    fn playhead(&self) -> Option<crate::co_producer_branches::Playhead> {
+        None
+    }
 }
 
 /// Whether [`commands_for`] builds `id`: one of [`MIXER_IDS`] but

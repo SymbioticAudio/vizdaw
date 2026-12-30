@@ -22,7 +22,7 @@ pub use drum::DrumCmd;
 pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
 pub use groups::GroupCmd;
 pub use lane::LaneCmd;
-pub use looper::{LoopChange, LooperCmd, NewLoop};
+pub use looper::{LoopChange, LoopCopy, LoopTrack, LooperCmd, NewLoop};
 pub use media::{MediaCmd, MediaSwap, NewMedia};
 pub use mixer::MixerCmd;
 pub use record::{

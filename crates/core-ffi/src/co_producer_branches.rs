@@ -4,7 +4,7 @@
 //! its arguments, checks every target against the song (or the app's
 //! plug-ins and surfaces), and says in words what the apply will do,
 //! without running anything. Every row is the composer's work, so every
-//! branch asks.
+//! branch asks, but for To Track, which only adds.
 //!
 //! Undo and Redo keep their branch in [`crate::co_producer`]: they run on
 //! the preview's history clone.
@@ -12,10 +12,11 @@
 use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
 use crate::translate::args::{
-    id_list, model, need_flag, need_id, need_int, need_text, opt_id, opt_text,
+    id_list, model, need_flag, need_id, need_int, need_text, opt_flag, opt_id, opt_text,
 };
 use core_control::co_producer::Planned;
 use core_control::registry::ArgValue;
+use core_dsp::looper::LoopId;
 use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
 use core_model::event::EventBody;
@@ -43,13 +44,16 @@ fn row(thing: impl Into<String>, change: impl Into<String>) -> ChangeItemRow {
 /// What branch command `p` would do to `doc` (saved at `package`, if it
 /// is), described without running it. `shown` is the sequence the
 /// window's transport counts in: the punch range and locators are said
-/// in its meter, as the transport shows them after the apply. Every row is the composer's work.
+/// in its meter, as the transport shows them after the apply. To Track goes
+/// by `playhead` (with none: the start of that sequence, its loop off). Every
+/// row but To Track's is the composer's work.
 /// An id with no branch here, a bad argument or an unknown target is
 /// `VizError::Model` naming the parameter.
 pub fn branch_items(
     doc: &Document,
     package: Option<&Path>,
     shown: Option<SeqId>,
+    playhead: Option<Playhead>,
     p: &Planned,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
     let id = p.id.as_str();
@@ -147,8 +151,83 @@ pub fn branch_items(
         "looper.loop_1" | "looper.loop_2" | "looper.stop" | "looper.clear" | "looper.clear_all" => {
             vec![looper_press(doc, id, args)?]
         }
+        "looper.to_track" => to_track(doc, id, args, shown, playhead)?,
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
+}
+
+/// Where the song is, for To Track.
+#[derive(Debug, Clone, Copy)]
+pub struct Playhead {
+    /// The sequence, and the place in it.
+    pub at: (SeqId, Tick),
+    /// Whether the song's loop is on.
+    pub looped: bool,
+}
+
+/// The tracks that To Track adds.
+fn to_track(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    shown: Option<SeqId>,
+    playhead: Option<Playhead>,
+) -> Result<Vec<ChangeItemRow>, VizError> {
+    let (slot, _) = crate::translate::looper::looper_of(doc, id, args)?;
+    let loop_ = match crate::translate::looper::loop_of(id, args)? {
+        0 => LoopId::One,
+        _ => LoopId::Two,
+    };
+    let split = opt_flag(id, args, "split")?.unwrap_or(false);
+    let first = || {
+        let seq = shown.or_else(|| doc.sequences().keys().min().copied());
+        seq.map(|seq| Playhead {
+            at: (seq, Tick::ZERO),
+            looped: false,
+        })
+    };
+    let from = playhead.or_else(first);
+    let from = from.ok_or_else(|| model("the song has no sequence"))?;
+    let plan =
+        crate::loop_to_track::plan(doc, slot, loop_, split, from.at, from.looped).map_err(model)?;
+    let seq = Some(plan.seq);
+    let begins = plan.copies.first().map_or(0, |c| c.tick.0);
+    let place = match doc.sequence(plan.seq)?.loop_range.filter(|_| plan.in_range) {
+        Some(range) => {
+            let n = plan.copies.len();
+            let copies = if n == 1 {
+                "one copy".to_string()
+            } else {
+                format!("{n} copies")
+            };
+            let end = position(doc, seq, range.end.0);
+            format!("{copies} from {} to {end}", position(doc, seq, begins))
+        }
+        None => format!("one copy at {}", position(doc, seq, begins)),
+    };
+    let mut ends = format!(
+        "; then {} of the looper stops and is kept",
+        crate::loop_to_track::loop_name(loop_)
+    );
+    if plan.effects_not_copied {
+        ends.push_str("; effects after the looper are not copied");
+    }
+    let lanes = &doc.sequence(plan.seq)?.lanes;
+    let index = core_model::command::looper::track_index(doc, plan.seq, slot)?;
+    let above = index.checked_sub(1).and_then(|i| lanes.get(i));
+    let mut above = above.map(|l| l.name.clone());
+    let mut rows = Vec::new();
+    for name in plan.names() {
+        let below = above.replace(name.clone());
+        let below = below.map(|b| format!(" below \"{}\"", shown_name(&b)));
+        rows.push(ChangeItemRow {
+            thing: format!("Track \"{}\"", shown_name(&name)),
+            change: format!("added{}, {place}{ends}", below.unwrap_or_default()),
+            // It only adds.
+            composers_work: false,
+        });
+    }
+    Ok(rows)
 }
 
 /// A press or a clear on a looper. What the press does depends on the loop
@@ -166,18 +245,21 @@ fn looper_press(
     let strip = slots.find(|(_, p)| p.id == slot).map(|(strip, _)| strip);
     let strip = strip.and_then(|s| doc.mixer().strip(s).ok());
     let [one, two] = &set.loops;
+    let turns = if set.take_turns {
+        ", and the other loop stops"
+    } else {
+        ""
+    };
     let pressed = |name: &str, l: &core_model::looper::LoopRow| {
-        if l.layers.is_empty() {
-            format!(
-                "insert Looper {name} pressed: it starts, ends or cancels a recording, \
-                 or plays one just made"
-            )
+        let own = if l.layers.is_empty() {
+            "it starts, ends or cancels a recording, or plays one just made"
         } else {
-            format!(
-                "insert Looper {name} pressed: it plays, records a layer or keeps the one \
-                 being recorded"
-            )
-        }
+            "it plays, records a layer or keeps the one being recorded"
+        };
+        format!(
+            "insert Looper {name} pressed: {own}; a recording on the other loop ends and is \
+             kept{turns}"
+        )
     };
     let what = match id {
         "looper.loop_1" => pressed("Loop 1", one),
