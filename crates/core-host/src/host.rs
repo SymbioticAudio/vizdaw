@@ -269,7 +269,8 @@ pub(crate) struct Live {
     pub(crate) keep_refused: bool,
     /// Overlay values of the document over the state it refused on an undo
     /// or a redo: they belong to that state, so they do not go over the
-    /// sound it plays on with. One counts while the document says it.
+    /// sound it plays on with. One counts while the document says it, and
+    /// until the parameter is set to it (`own_the_value`).
     withheld: BTreeMap<ParamId, f64>,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
@@ -941,6 +942,7 @@ impl PluginHost {
                 id.0,
                 trace::values(&[(param, value)])
             );
+            own_the_value(l, param, value);
             if push(l, param, value) {
                 l.sent.insert(param, value);
                 l.pending.insert(
@@ -2237,6 +2239,15 @@ fn overlay_value(l: &Live, doc: &BTreeMap<ParamId, f64>, param: ParamId) -> Opti
         .filter(|v| l.withheld.get(&param) != Some(v))
 }
 
+/// `param` was set to `value` here: a withheld value equal to it is the
+/// user's from now on. At any other value it stays withheld, so undoing
+/// that edit returns to what played.
+fn own_the_value(l: &mut Live, param: ParamId, value: f64) {
+    if l.withheld.get(&param) == Some(&value) {
+        l.withheld.remove(&param);
+    }
+}
+
 /// The document's overlay `doc` without the values withheld from `l`.
 fn overlay_to_send(l: &Live, doc: &BTreeMap<ParamId, f64>) -> BTreeMap<ParamId, f64> {
     doc.keys()
@@ -2503,6 +2514,7 @@ pub(crate) fn note_own_values(
     let mut queue = Vec::new();
     for &(p, _, held, overlay) in &changes {
         if overlay {
+            own_the_value(l, p, held);
             l.sent.insert(p, held);
             l.pending.insert(
                 p,
@@ -2602,6 +2614,7 @@ fn collect_gestures(
                 }
             }
             ParamEvent::Value(p, v) => {
+                own_the_value(l, p, v);
                 l.sent.insert(p, v);
                 l.pending.insert(
                     p,
@@ -2675,9 +2688,9 @@ fn same_bytes(want: &Want, held: &mut Option<Arc<[u8]>>) -> bool {
 ///
 /// A state the plug-in refuses is returned, and leaves what it plays, as in
 /// [`PluginHost::load_sound`]: the document's overlay goes with that state
-/// and is withheld, until an edit gives a parameter another value. Unlike
-/// there, a plug-in that cannot give its settings is given the state all the
-/// same: the document has it already, and it normally loads.
+/// and is withheld, until an edit sets a parameter. Unlike there, a plug-in
+/// that cannot give its settings is given the state all the same: the
+/// document has it already, and it normally loads.
 #[must_use]
 fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Refusal> {
     let want_state = want.state.as_ref().map(|(sid, _)| *sid);

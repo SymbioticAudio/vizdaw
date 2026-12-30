@@ -2555,3 +2555,118 @@ fn a_restart_after_a_refused_undo_sends_none_of_its_values() {
     assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
     drop(engine);
 }
+
+/// Who sets a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Mixer,
+    Window,
+    /// The plug-in itself, by a preset of its own.
+    Own,
+}
+
+#[test]
+fn a_mixer_control_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Mixer);
+}
+
+#[test]
+fn the_plugin_window_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Window);
+}
+
+#[test]
+fn a_plugins_own_change_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Own);
+}
+
+/// The refused version has a switch at 1 while the plug-in plays 0; `by`
+/// can set it to 1 all the same.
+fn sets_a_withheld_switch(by: By) {
+    let script = Arc::new(Script::default());
+    script.stepped_other.store(true, Ordering::Relaxed);
+    let (mut hist, song, id, mut host, script) = with_script(script);
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let on = BTreeMap::from([(OTHER, 1.0)]);
+    hist.capture_state_keeping(id, VALUED.as_bytes(), &on)
+        .unwrap();
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=0;"[..]),
+        },
+    );
+    host.sync(hist.doc());
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(told, vec![id]);
+    assert_eq!(script.held(OTHER), 0.0, "withheld");
+    assert_eq!(gain_params(&hist, id), vec![(OTHER, 1.0)]);
+
+    let mut set = |host: &mut PluginHost, hist: &mut History, by: By, v: f64| {
+        let step = MixerCmd::SetPluginParams {
+            slot: id,
+            params: vec![(OTHER, v)],
+        };
+        match by {
+            By::Mixer => {
+                host.set_param(id, OTHER, v);
+                run(hist, step);
+            }
+            By::Window => script.emit(&[
+                ParamEvent::Begin(OTHER),
+                ParamEvent::Value(OTHER, v),
+                ParamEvent::End(OTHER),
+            ]),
+            By::Own => own(&script, OTHER, v),
+        }
+        for _ in 0..5 {
+            let r = tick(host, &mut engine, &mut be, hist, song);
+            PluginHost::commit_gestures(hist, &r.gestures).unwrap();
+        }
+        script.held(OTHER)
+    };
+    if by != By::Own {
+        // Another value, and its undo: back to what played.
+        assert_eq!(set(&mut host, &mut hist, by, 5.0), 5.0, "{by:?}");
+        hist.undo().unwrap();
+    }
+    assert_eq!(set(&mut host, &mut hist, by, 1.0), 1.0, "{by:?}: on");
+    if by != By::Own {
+        assert_eq!(set(&mut host, &mut hist, by, 0.0), 0.0, "{by:?}: off");
+        assert_eq!(set(&mut host, &mut hist, by, 1.0), 1.0, "{by:?}: on");
+    }
+    drop(engine);
+}
+
+/// Undoing an edit to another value returns to what played, and to
+/// the song's value once the user had set that.
+#[test]
+fn undoing_an_edit_after_a_refused_undo_returns_to_what_played() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    refusals(&mut host, &mut engine, &mut be, &hist, song);
+    for (first, played) in [(None, 4.0), (Some(3.5), 3.5)] {
+        for v in first.into_iter().chain([5.0]) {
+            host.set_param(id, OTHER, v);
+            run(
+                &mut hist,
+                MixerCmd::SetPluginParams {
+                    slot: id,
+                    params: vec![(OTHER, v)],
+                },
+            );
+            refusals(&mut host, &mut engine, &mut be, &hist, song);
+            assert_eq!(script.held(OTHER), v);
+        }
+        hist.undo().unwrap();
+        refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert_eq!(script.held(OTHER), played);
+    }
+    drop(engine);
+}
