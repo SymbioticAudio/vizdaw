@@ -44,6 +44,9 @@ pub const BAD_NAME: &str = "A media name cannot hold control characters.";
 /// The channel's words for the same refusal (Ruling 8).
 const BAD_NAME_PARAM: &str = "media.rename: a media name cannot hold control characters.";
 
+/// The status when only loops use an item: there is no region to select.
+pub const LOOPER_USES: &str = "A looper uses this item.";
+
 /// The pool's commands: the two windows and the two key-only edits.
 pub const MEDIA_POOL_COMMANDS: &[&str] = &[
     "window.media_pool",
@@ -356,7 +359,10 @@ pub fn delete_answered(doc: &mut DocumentModel, q: &DeleteQuestion) -> bool {
 pub fn select_users(doc: &mut DocumentModel, media: u64) {
     let used = users(doc, media);
     let Some(first) = used.first() else {
-        doc.set_status(Some(NO_USERS.into()));
+        let rows = doc.media_rows();
+        let looped = rows.iter().any(|r| r.id == media && r.uses > 0);
+        let why = if looped { LOOPER_USES } else { NO_USERS };
+        doc.set_status(Some(why.into()));
         return;
     };
     let seq = first.seq;

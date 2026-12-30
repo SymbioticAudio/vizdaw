@@ -291,7 +291,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
         MediaCmd::Remove { media, replacement } => {
             item(d, *media)?;
             if looped_media(d).contains(media) {
-                return Err(ModelError::invalid("used by a looper"));
+                return Err(ModelError::UsedByLooper);
             }
             let regions = regions_using(d, *media);
             let users = regions.iter().map(|e| AnyId::Event(*e)).collect();

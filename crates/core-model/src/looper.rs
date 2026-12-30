@@ -236,8 +236,7 @@ pub(crate) fn sequence_removed(d: &mut Document, gone: SeqId) -> Result<()> {
     if slots.is_empty() {
         return Ok(());
     }
-    let next = next_shown(d)
-        .ok_or_else(|| ModelError::invalid("a song with loops keeps at least one sequence"))?;
+    let next = next_shown(d).ok_or(ModelError::LoopsNeedSequence)?;
     for id in slots {
         if let Some(s) = d.slot_mut(id)?.looper.as_mut() {
             let s = Arc::make_mut(s);

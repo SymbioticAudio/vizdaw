@@ -377,16 +377,29 @@ impl LoopWriter {
     }
 }
 
-impl Drop for LoopWriter {
-    /// Finishes what is queued, and tries the layers whose file failed once
-    /// more, as their audio goes with the writer. A layer that has not ended
-    /// leaves the file a crash would.
-    fn drop(&mut self) {
+impl LoopWriter {
+    /// Drops the writer, and gives the results that nobody has taken, with
+    /// those of the last tries. Waits for the disk.
+    pub fn finish(mut self) -> Vec<LoopWritten> {
+        self.end();
+        self.finished()
+    }
+
+    fn end(&mut self) {
         guard(&self.shared.state).closing = true;
         self.shared.work.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for LoopWriter {
+    /// Finishes what is queued, and tries the layers whose file failed once
+    /// more, as their audio goes with the writer. A layer that has not ended
+    /// leaves the file a crash would.
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -1194,6 +1207,28 @@ mod tests {
         // It may never have reached the disk; this one has.
         holds(dir.path(), "Loop 1 2.caf", 1, 1);
         assert_eq!(self::files(dir.path()), 2);
+    }
+
+    /// What the last tries wrote is known to the one who ends the writer.
+    #[test]
+    fn finishing_gives_the_results_of_the_last_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = LoopWriter::start(dir.path()).unwrap();
+        w.shared.room.store(0, Ordering::Relaxed);
+        for layer in [1, 2] {
+            send(&w, layer, 0);
+            w.done(layer, CHUNK_FRAMES as u64);
+        }
+        assert!(w.wait(1, LONG).unwrap().result.is_err());
+        assert!(w.wait(2, LONG).unwrap().result.is_err());
+        w.shared.room.store(1, Ordering::Relaxed);
+        let results = w.finish();
+        assert_eq!(results.len(), 2);
+        let written: Vec<u64> = (results.iter().filter(|w| w.result.is_ok()))
+            .map(|w| w.layer)
+            .collect();
+        assert_eq!(written, [1], "there was room for one");
+        assert_eq!(files(dir.path()), 1);
     }
 
     /// A part that was kept beside the best goes with it once all of the

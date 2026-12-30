@@ -2086,16 +2086,17 @@ impl DocumentWindow {
     }
 
     /// Saves (asking for a location when untitled), then closes the window
-    /// if `close` and the save went through.
+    /// if `close` and the save went through, that of its loops too.
     fn save_then_close(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc;
         let result = self.app.update(cx, |s, cx| {
             let r = s.save(doc);
             cx.notify();
-            r
+            let closes = close && r == SaveAction::Saved && s.save_loops(doc);
+            (r, closes)
         });
-        match result {
-            SaveAction::Saved if close => window.remove_window(),
+        match result.0 {
+            _ if result.1 => window.remove_window(),
             SaveAction::NeedsSaveAs => self.prompt_save_as(close, window, cx),
             _ => {}
         }
@@ -2144,7 +2145,7 @@ impl DocumentWindow {
     ) {
         let saved = self.app.update(cx, |s, cx| {
             cx.notify();
-            s.save_as(doc, path).is_ok()
+            s.save_as(doc, path).is_ok() && (!close || s.save_loops(doc))
         });
         if saved && close {
             window.remove_window();

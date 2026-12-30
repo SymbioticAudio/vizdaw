@@ -11,8 +11,8 @@ use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_host::builtin::looper::{
-    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LoopStore, LooperInstance, StoreEvent, layer_at_rate,
-    looper_ref,
+    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent,
+    layer_at_rate, looper_ref,
 };
 use core_host::catalog::builtin_rows;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
@@ -68,7 +68,9 @@ impl Song {
     }
 
     fn show(&self, store: &LoopStore) {
-        store.show(&self.set, &|id| self.media.get(&id).cloned());
+        store.show(&self.set, &|id| {
+            self.media.get(&id).map(|pcm| LayerSound::new(pcm))
+        });
     }
 
     /// What the app does on idle: takes finished layers into the song.
@@ -502,6 +504,138 @@ fn half_and_reversed_layers_survive_another_rate() {
     assert_eq!(differs, 0);
 }
 
+/// Whether a finished layer of Loop 1 may come, of Loop 2.
+fn may_come(rig: &Rig) -> (bool, bool) {
+    (rig.store.may_come(One), rig.store.may_come(Two))
+}
+
+#[test]
+fn the_store_knows_whether_a_layer_may_still_come() {
+    let mut rig = Rig::new(four_tones);
+    assert_eq!(may_come(&rig), (false, false));
+    rig.press(Press::Loop(One), 0.0);
+    // Not taken yet: it could be of either loop.
+    assert_eq!(may_come(&rig), (true, true));
+    rig.wait_for_spares();
+    rig.to(1.0);
+    assert_eq!(may_come(&rig), (true, false), "it records");
+    rig.store.chunks();
+    assert!(!rig.store.is_due(One), "and has not ended");
+    rig.to(2.0);
+    rig.idles = false;
+    rig.press(Press::Loop(One), 2.0);
+    rig.to(2.1);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.store.chunks();
+    assert_eq!(may_come(&rig), (true, false), "it is not announced");
+    assert!(rig.store.is_due(One));
+    rig.to(4.0);
+    assert!(may_come(&rig).0, "nobody has taken it");
+    let events = rig.store.events();
+    assert!(may_come(&rig).0, "nor its sound");
+    rig.store.chunks();
+    assert!(!rig.store.may_come(One) && !rig.store.is_due(One));
+    let done = |e: &StoreEvent| matches!(e, StoreEvent::LayerDone { .. });
+    assert!(events.iter().any(done));
+}
+
+#[test]
+fn a_take_is_ended_while_the_blocks_stand_still() {
+    // The closing press was carried out, still waits, or was never made.
+    for closed in 0..3 {
+        let mut rig = Rig::new(sweep);
+        rig.press(Press::Loop(One), 0.0);
+        rig.wait_for_spares();
+        rig.to(2.0);
+        if closed < 2 {
+            rig.press(Press::Loop(One), 2.0);
+        }
+        if closed == 0 {
+            rig.to(2.05);
+        }
+        assert!(rig.store.finish());
+        assert!(!rig.store.may_come(Two), "{closed}: no press waits");
+        rig.song.idle(&rig.store);
+        assert_eq!(rig.song.done.len(), 1, "{closed}");
+        assert_eq!(rig.song.done[0].2, 96_000, "{closed}");
+        assert!(!rig.store.may_come(One));
+        // The effect was there all the time, and goes on.
+        rig.skip(1.2);
+        rig.to(rig.now() + 1.0);
+        assert_eq!(rig.state(One), LoopState::Playing);
+        assert_eq!(rig.song.done.len(), 1, "not once more");
+    }
+}
+
+#[test]
+fn a_loop_keeps_its_time_when_a_take_is_ended_in_a_gap() {
+    // Counted in beats or free, with the song or without it.
+    for (unit, playing) in [
+        (LoopUnit::Beats, true),
+        (LoopUnit::Free, true),
+        (LoopUnit::Free, false),
+    ] {
+        for away in [0.3, 1.7, 5.0] {
+            let mut rig = Rig::new(four_tones);
+            rig.playing = playing;
+            rig.song.set.loops[0].unit = unit;
+            rig.song.show(&rig.store);
+            rig.press(Press::Loop(One), 0.0);
+            rig.wait_for_spares();
+            rig.to(2.0);
+            rig.press(Press::Loop(One), 2.0);
+            rig.to(4.5);
+            rig.press(Press::Loop(Two), 4.5);
+            rig.to(5.0);
+            assert_eq!(rig.state(Two), LoopState::Recording);
+            rig.skip(away / 2.0);
+            assert!(rig.store.finish());
+            rig.song.idle(&rig.store);
+            assert_eq!(rig.song.done.len(), 2);
+            // Loop 2 is silent, to hear Loop 1 alone.
+            rig.song.set.loops[1].level_db = -144.0;
+            rig.song.show(&rig.store);
+            rig.skip(away / 2.0);
+            rig.to(rig.now() + 0.2);
+            let from = rig.now();
+            let wet = rig.to(from + 2.0);
+            assert_loops(&wet, from, SR, 0.02);
+        }
+    }
+}
+
+#[test]
+fn a_stop_and_a_clear_made_in_a_gap_are_carried_out_there() {
+    for press in [Press::Stop, Press::Clear(One), Press::ClearAll] {
+        let mut rig = Rig::one_bar(sweep);
+        rig.take(4.0, 6.0);
+        rig.to(6.05);
+        rig.press(press, rig.now());
+        assert!(rig.store.finish());
+        let cleared = press != Press::Stop;
+        let want = if cleared {
+            LoopState::Empty
+        } else {
+            LoopState::Stopped
+        };
+        assert_eq!(rig.state(One), want, "at once");
+        assert!(!rig.store.may_come(Two));
+        // The overdub comes all the same.
+        rig.song.idle(&rig.store);
+        assert_eq!(rig.song.done.len(), 2);
+        if cleared {
+            rig.song.set.loops[0].layers.clear();
+            rig.song.set.loops[0].shown = 0;
+            rig.song.set.loops[0].on = false;
+            rig.song.show(&rig.store);
+        }
+        rig.skip(0.5);
+        let wet = rig.to(rig.now() + 3.0);
+        assert!(wet.iter().all(|x| x.abs() < 1e-3));
+        assert_eq!(rig.state(One), want);
+    }
+}
+
 #[test]
 fn a_restart_while_recording_keeps_what_was_played() {
     // It ends there, as if pressed, and plays.
@@ -534,7 +668,6 @@ fn a_removed_looper_gives_what_it_recorded() {
     rig.press(Press::Loop(One), 0.0);
     rig.wait_for_spares();
     rig.to(1.0);
-    assert!(!rig.store.finish(), "the effect runs");
     rig.stop();
     assert!(rig.store.finish());
     rig.song.idle(&rig.store);
@@ -1746,25 +1879,20 @@ fn restarts_and_long_bypasses_at_random_start_nothing_and_lose_nothing() {
 fn a_cleared_loop_lets_go_of_its_audio() {
     let mut rig = opened_at_another_rate(four_tones);
     rig.to(0.5);
-    // How many others have the file: the first song is gone by now.
-    let held = |rig: &Rig| {
-        let mut files = rig.song.media.values();
-        files.next().map_or(0, |pcm| Arc::strong_count(pcm) - 1)
-    };
-    assert_eq!(held(&rig), 1);
+    assert!(rig.store.sound_chunks() > 0);
     rig.clear();
     rig.to(0.6);
     assert_eq!(rig.store.view().loops[0].layers, 0);
-    assert_eq!(held(&rig), 0);
+    assert_eq!(rig.store.sound_chunks(), 0);
     // In the middle of the work.
     let mut rig = opened_at_another_rate(four_tones);
     rig.to(0.5);
     rig.store.hold_conversion(false);
     std::thread::sleep(Duration::from_millis(5));
-    assert_eq!(held(&rig), 2, "the work has it too");
+    assert!(rig.store.is_converting());
     rig.clear();
     rig.to(0.6);
-    wait_for(|| held(&rig) == 0);
+    wait_for(|| !rig.store.is_converting() && rig.store.sound_chunks() == 0);
 }
 
 #[test]

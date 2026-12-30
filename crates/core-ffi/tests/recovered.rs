@@ -175,6 +175,48 @@ fn declined_recordings_go_to_the_trash() {
     s.close().unwrap();
 }
 
+/// A recording that only a copy names (an undone take, say) is not lost, so
+/// it is not offered, and never leaves the copy without it.
+#[test]
+fn a_recording_that_a_copy_names_is_offered_only_after_a_crash() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg, _) = project(dir.path());
+    let rel = "Media/Recorded/Mic 2026-10-20 120000.caf";
+    let lost = "Media/Recorded/Mic 2026-10-20 130000.caf";
+    s.close().unwrap();
+    for rel in [rel, lost] {
+        unfinished(&pkg.join(rel), 4800);
+    }
+    // The autosave of a song that has the first one.
+    let s = Session::open(pkg.display().to_string()).unwrap();
+    s.recover_recordings(true).unwrap();
+    let with = s
+        .debug_document_json()
+        .replace(lost, "Media/Recorded/x.caf");
+    simulate_crash(s);
+    let auto = pkg.join("Autosave");
+    std::fs::create_dir_all(&auto).unwrap();
+    std::fs::write(auto.join("project-1.json"), with).unwrap();
+    assert_eq!(core_model::file::list_autosaves(&pkg).unwrap().len(), 1);
+    let offered = |s: &Session| s.recovered_recordings().unwrap();
+    let open = || {
+        let s = Session::open(pkg.display().to_string()).unwrap();
+        s.debug_set_trash_dir(Some(dir.path().join("Trash").display().to_string()));
+        s
+    };
+    let s = open();
+    assert_eq!(offered(&s), [rel, lost], "after a crash");
+    s.recover_recordings(false).unwrap();
+    assert!(pkg.join(rel).is_file(), "the autosave needs it");
+    assert!(!pkg.join(lost).exists());
+    s.close().unwrap();
+    unfinished(&pkg.join(lost), 4800);
+    let s = open();
+    assert_eq!(offered(&s), [lost], "after a clean close");
+    s.close().unwrap();
+}
+
 // Task 10 carries (dispatch rulings).
 
 fn spec() -> RecordSpecRow {
@@ -256,6 +298,8 @@ fn offered_files_tell_a_finished_take_from_a_crash_leftover() {
     s.save().unwrap();
     s.close().unwrap();
     assert!(pkg.join(&rel).is_file(), "redo named it");
+    // Nor does an autosave.
+    std::fs::remove_dir_all(pkg.join("Autosave")).unwrap();
     let left = "Media/Recorded/Mic 2026-10-19 120000.caf";
     unfinished(&pkg.join(left), 4800);
     let s = Session::open(pkg.display().to_string()).unwrap();

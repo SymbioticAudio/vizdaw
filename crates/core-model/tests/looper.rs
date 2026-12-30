@@ -370,7 +370,7 @@ fn media_of_a_loop_cannot_be_removed() {
                 replacement,
             }))
             .unwrap_err();
-        assert_eq!(e, ModelError::invalid("used by a looper"));
+        assert_eq!(e, ModelError::UsedByLooper);
     }
     assert_eq!(*s.h.doc(), before);
     // An undone layer's file is in use too, and Remove Unused leaves it.

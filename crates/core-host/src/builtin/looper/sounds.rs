@@ -20,10 +20,28 @@ pub(super) struct Held {
     pub frames: u64,
 }
 
+/// The audio of a layer's file, in chunks. Those that are silent are left
+/// out.
+#[derive(Clone)]
+pub struct LayerSound {
+    audio: Held,
+    rate: f64,
+}
+
+impl LayerSound {
+    /// Takes in a file that was read. Not for the audio thread.
+    pub fn new(pcm: &LayerPcm) -> LayerSound {
+        LayerSound {
+            audio: Held::new(pcm),
+            rate: pcm.rate,
+        }
+    }
+}
+
 /// A layer's audio as it was captured or came with the song, and at the rate
 /// it was last played at. It is always converted from the first.
 pub(super) struct Sound {
-    first: First,
+    first: Cut,
     now: Option<Cut>,
 }
 
@@ -37,60 +55,45 @@ struct Cut {
     frames: usize,
 }
 
-/// A layer's audio as it was first had.
-#[derive(Clone)]
-enum First {
-    /// In chunks.
-    Chunks(Cut),
-    /// The song's.
-    File(Arc<LayerPcm>),
-}
-
 impl Sound {
     /// A layer as the engine made it, which reads `frames` of it.
     pub fn captured(audio: Held, rate: f64, frames: usize) -> Sound {
         Sound {
-            first: First::Chunks(Cut {
+            first: Cut {
                 audio,
                 rate,
                 frames,
-            }),
+            },
             now: None,
         }
     }
 
-    /// A layer from its file.
-    pub fn file(pcm: Arc<LayerPcm>) -> Sound {
-        Sound {
-            first: First::File(pcm),
-            now: None,
-        }
+    /// Layer `l` of `row`, from its file. One that ends before its loop does
+    /// is silent from there on.
+    pub fn file(file: LayerSound, row: &LoopRow, l: &LoopLayer) -> Sound {
+        let LayerSound { audio, rate } = file;
+        let long = usize::try_from(audio.frames).unwrap_or(usize::MAX);
+        let frames = frames_of(row, l, rate).max(long);
+        Sound::captured(audio, rate, frames)
     }
 
     /// The audio at `rate` for an engine that reads `frames` of it, if it is
     /// there.
     fn at(&self, rate: f64, frames: usize) -> Option<&Held> {
-        let first = match &self.first {
-            First::Chunks(cut) => Some(cut),
-            First::File(_) => None,
-        };
-        let mut cuts = first.into_iter().chain(&self.now);
+        let mut cuts = [&self.first].into_iter().chain(&self.now);
         let cut = cuts.find(|c| c.rate == rate && is_as_long(c.frames, frames));
         cut.map(|c| &c.audio)
     }
 
+    /// How many chunks it holds.
+    pub fn chunks(&self) -> usize {
+        let count = |c: &Cut| c.audio.chunks.iter().flatten().count();
+        count(&self.first) + self.now.as_ref().map_or(0, count)
+    }
+
     /// Takes in what was made of it.
     fn put(&mut self, cut: Cut) {
-        let whole = |pcm: &LayerPcm| {
-            pcm.rate == cut.rate && pcm.left.len().max(pcm.right.len()) <= cut.frames
-        };
-        if matches!(&self.first, First::File(pcm) if whole(pcm)) {
-            // The file is not needed any more.
-            self.first = First::Chunks(cut);
-            self.now = None;
-        } else {
-            self.now = Some(cut);
-        }
+        self.now = Some(cut);
     }
 }
 
@@ -108,7 +111,7 @@ fn frames_of(row: &LoopRow, l: &LoopLayer, rate: f64) -> usize {
 pub(super) struct Job {
     id: LoopId,
     name: Name,
-    first: First,
+    first: Cut,
     /// The length of its loop, and the rate that is counted at.
     frames_exact: f64,
     loop_rate: f64,
@@ -127,16 +130,9 @@ impl Job {
     /// The layer at the rate wanted. `go_on` is asked every few
     /// milliseconds; None once it says no.
     pub fn run(&self, go_on: &mut dyn FnMut() -> bool) -> Option<Held> {
-        let from_chunks;
-        let pcm = match &self.first {
-            First::Chunks(cut) => {
-                from_chunks = cut.audio.pcm(cut.rate);
-                &from_chunks
-            }
-            First::File(pcm) => &**pcm,
-        };
+        let pcm = self.first.audio.pcm(self.first.rate);
         let (exact, rate) = (self.frames_exact, self.loop_rate);
-        let pcm = convert(pcm, exact, rate, self.speed, self.rate, go_on)?;
+        let pcm = convert(&pcm, exact, rate, self.speed, self.rate, go_on)?;
         go_on().then(|| Held::new(&pcm))
     }
 }
@@ -186,17 +182,17 @@ pub(super) struct Side {
 }
 
 impl Held {
-    /// The audio in new chunks.
+    /// The audio in new chunks, but for the silent ones.
     fn new(pcm: &LayerPcm) -> Held {
-        Held::of(&LayerAudio::from_samples(&pcm.left, &pcm.right))
-    }
-
-    fn of(audio: &LayerAudio) -> Held {
+        let sides = (pcm.left.chunks(CHUNK_FRAMES)).zip(pcm.right.chunks(CHUNK_FRAMES));
+        let chunk = |(l, r): (&[f32], &[f32])| {
+            let silent = l.iter().chain(r).all(|s| *s == 0.0);
+            let part = (!silent).then(|| LayerAudio::from_samples(l, r))?;
+            part.chunk(0).cloned()
+        };
         Held {
-            chunks: (0..audio.places())
-                .map(|i| audio.chunk(i).cloned())
-                .collect(),
-            frames: audio.frames(),
+            chunks: sides.map(chunk).collect(),
+            frames: pcm.left.len().min(pcm.right.len()) as u64,
         }
     }
 

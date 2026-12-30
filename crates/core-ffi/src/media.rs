@@ -694,6 +694,10 @@ fn vizdaw_own(rel: &str, dir: bool) -> bool {
         .any(|d| rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
 }
 
+/// How often [`only_loops`] looked at every event (test hook).
+#[cfg(feature = "test-hooks")]
+pub static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The recorded loops of `doc` that no region uses. A looper plays a file at
 /// any rate and depth, so these stay as they were recorded whatever the
 /// project's format is.
@@ -705,6 +709,8 @@ pub fn only_loops(doc: &Document) -> BTreeSet<MediaId> {
         .map(|m| m.id)
         .collect();
     if !out.is_empty() {
+        #[cfg(feature = "test-hooks")]
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for (_, e) in doc.all_events() {
             if let EventBody::AudioRegion { media, .. } = e.body {
                 out.remove(&media);

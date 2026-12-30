@@ -1,8 +1,8 @@
 //! The loop store (looper design, "How it is built"): it belongs to the
 //! plug-in slot, not to the running effect. It hands the audio thread memory
 //! before it is needed, takes finished layers out, makes the engine play what
-//! the song says, and holds the engine with its loops while there is no
-//! effect.
+//! the song says, and keeps the engine with its loops, also while there is
+//! no effect.
 //!
 //! Three locks, none of which the audio thread takes: `presses` and `supply`
 //! are held for moments, `desk` while messages are built. A thread that needs
@@ -13,13 +13,14 @@
 use super::board::{Board, LooperView};
 use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
 use super::resample::layer_frames;
-use super::sounds::{Held, Job, Known, Name, Side, Sound};
+use super::sounds::{Held, Job, Known, LayerSound, Name, Side, Sound};
 use core_dsp::looper::{
-    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLoop, LoopId, Options,
-    Out, Press, SharedChunk, StopAt, Unit,
+    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LengthSpec, LoadedLoop, LoopId, Options, Out,
+    Press, SharedChunk, StopAt, Unit,
 };
 use core_model::ids::MediaId;
 use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
+use crossbeam_queue::ArrayQueue;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -122,6 +123,9 @@ pub(super) struct Shared {
     /// Whether each loop records, or has layers that the store has not heard
     /// of. Written by the audio thread.
     pub busy: [AtomicBool; 2],
+    /// The same without a loop that still records: whether the store has not
+    /// heard of a layer of one that has ended.
+    pub due: [AtomicBool; 2],
     /// Whether each loop is not ready yet, so that its buttons do nothing.
     /// Written with the desk.
     pub loading: [AtomicBool; 2],
@@ -142,8 +146,12 @@ pub(super) struct Shared {
     presses: Mutex<Presses>,
     supply: Mutex<Supply>,
     desk: Mutex<Desk>,
-    /// The engine, while no effect has it.
-    parked: Mutex<Option<Box<Deck>>>,
+    /// The engine's one place. Whoever works with it takes it out and puts
+    /// it back: the effect for a block, the store to end a take, or to give
+    /// it to a new effect. Neither waits for the other on the audio thread.
+    pub deck: ArrayQueue<Box<Deck>>,
+    /// How many blocks there were when last looked, and since when.
+    seen: Mutex<(u32, Instant)>,
 }
 
 /// The way in for presses.
@@ -541,10 +549,35 @@ impl Desk {
 }
 
 impl Shared {
-    /// Takes the engine back from an effect that is over.
-    pub fn park(&self, deck: Box<Deck>) {
-        *lock(&self.parked) = Some(deck);
+    /// The effect is over. Not for the audio thread.
+    pub fn park(&self) {
+        // The store is done with it in a moment.
+        if let Some(mut deck) = self.take_deck(Duration::from_secs(5)) {
+            deck.stop();
+            self.put_deck(deck);
+        }
+        lock(&self.seen).1 = Instant::now();
         self.running.store(false, Ordering::Release);
+    }
+
+    /// Takes the engine out of its place, waiting for it up to `up_to`. Not
+    /// for the audio thread.
+    fn take_deck(&self, up_to: Duration) -> Option<Box<Deck>> {
+        let start = Instant::now();
+        loop {
+            if let Some(deck) = self.deck.pop() {
+                return Some(deck);
+            }
+            if start.elapsed() >= up_to {
+                return None;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn put_deck(&self, deck: Box<Deck>) {
+        // Its place is free: there is one engine.
+        let _ = self.deck.push(deck);
     }
 
     /// Fills the queues to the engine.
@@ -675,17 +708,19 @@ impl LoopStore {
         let (chunks, chunks_out) = RingBuffer::new(SPARE_CHUNKS);
         let (layers, layers_out) = RingBuffer::new(SPARE_LAYERS);
         let (back, back_out) = RingBuffer::new(back);
-        let deck = Deck::new(Ends {
+        let place = ArrayQueue::new(1);
+        let _ = place.push(Box::new(Deck::new(Ends {
             presses: presses_out,
             msgs: msgs_out,
             chunks: chunks_out,
             layers: layers_out,
             back,
-        });
+        })));
         LoopStore {
             shared: Arc::new(Shared {
                 board: Board::new(),
                 busy: [AtomicBool::new(false), AtomicBool::new(false)],
+                due: [AtomicBool::new(false), AtomicBool::new(false)],
                 loading: [AtomicBool::new(false), AtomicBool::new(false)],
                 hold: AtomicBool::new(false),
                 blocks: AtomicU32::new(0),
@@ -715,7 +750,8 @@ impl LoopStore {
                     chunks: VecDeque::new(),
                     events: VecDeque::new(),
                 }),
-                parked: Mutex::new(Some(Box::new(deck))),
+                deck: place,
+                seen: Mutex::new((0, Instant::now())),
             }),
             thread: Mutex::new(None),
         }
@@ -781,7 +817,7 @@ impl LoopStore {
     /// It returns at once. A loop whose audio must first be brought to the
     /// device's rate is silent until then, and [`LooperView::loading`] says
     /// so; an edit of a loop that sounds is heard when all of it is ready.
-    pub fn show(&self, set: &LoopSet, audio: &dyn Fn(MediaId) -> Option<Arc<LayerPcm>>) {
+    pub fn show(&self, set: &LoopSet, audio: &dyn Fn(MediaId) -> Option<LayerSound>) {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         desk.collect(&shared.held);
@@ -799,8 +835,8 @@ impl LoopStore {
                 if side.sounds.contains_key(&name) {
                     continue;
                 }
-                if let Some(pcm) = audio(l.media) {
-                    side.sounds.insert(name, Sound::file(pcm));
+                if let Some(file) = audio(l.media) {
+                    side.sounds.insert(name, Sound::file(file, row, l));
                 }
             }
         }
@@ -868,19 +904,113 @@ impl LoopStore {
         }
     }
 
-    /// Ends all recordings of a looper whose effect no longer runs (its slot
-    /// was removed, or the song closes), as if pressed when it stopped:
-    /// [`LoopStore::events`] then gives their layers. False, and nothing
-    /// happens, while the effect runs.
+    /// Whether a finished layer of loop `id` may still come: it records, or
+    /// has a layer that was not handed out, or a press waits that nobody
+    /// knows the outcome of. When this is false, [`LoopStore::events`] and
+    /// [`LoopStore::chunks`] have given all there is.
+    pub fn may_come(&self, id: LoopId) -> bool {
+        self.is_owed(id, &self.shared.busy)
+    }
+
+    /// The same, but not while loop `id` records: whether a layer of a
+    /// recording that is over is still to come, or a press waits.
+    pub fn is_due(&self, id: LoopId) -> bool {
+        self.is_owed(id, &self.shared.due)
+    }
+
+    fn is_owed(&self, id: LoopId, flags: &[AtomicBool; 2]) -> bool {
+        let shared = &*self.shared;
+        // In this order: see `Deck::play`.
+        let taken = shared.taken.load(Ordering::Acquire);
+        if taken != shared.pressed.load(Ordering::Acquire) {
+            return true;
+        }
+        let [one, two] = flags;
+        let flag = match id {
+            LoopId::One => one,
+            LoopId::Two => two,
+        };
+        if flag.load(Ordering::Acquire) {
+            return true;
+        }
+        let desk = lock(&shared.desk);
+        !desk.back.is_empty()
+            || desk.chunks.iter().any(|c| c.loop_ == id)
+            || (desk.events.iter())
+                .any(|e| matches!(e, StoreEvent::LayerDone { loop_, .. } if *loop_ == id))
+    }
+
+    /// Whether what [`LoopStore::show`] said last of loop `id` waits for the
+    /// engine to carry out what it said before: a press now would be for the
+    /// older loop.
+    pub fn is_behind(&self, id: LoopId) -> bool {
+        let desk = &mut *lock(&self.shared.desk);
+        let side = desk.side(id);
+        side.coming.is_some() && side.newer
+    }
+
+    /// Whether audio of loop `id` is still being brought to the engine's rate:
+    /// unlike [`LooperView::loading`], not while the loop only waits for a
+    /// block to take it.
+    pub fn converts(&self, id: LoopId) -> bool {
+        let desk = &mut *lock(&self.shared.desk);
+        let (Some(rate), Some(song)) = (desk.rate, &desk.song) else {
+            return false;
+        };
+        let mut sides = BOTH.into_iter().zip(&desk.sides).zip(song);
+        sides.any(|((at, side), row)| at == id && side.waits(row, rate))
+    }
+
+    /// For how long no block has come, as far as this was asked: the effect
+    /// is bypassed or gone, or the device stands still.
+    pub fn still_for(&self) -> Duration {
+        let blocks = self.shared.blocks.load(Ordering::Relaxed);
+        if blocks == 0 && self.is_parked() {
+            // It has yet to begin.
+            return Duration::ZERO;
+        }
+        let mut seen = lock(&self.shared.seen);
+        if seen.0 != blocks {
+            *seen = (blocks, Instant::now());
+        }
+        seen.1.elapsed()
+    }
+
+    /// Ends all recordings, as if pressed after the last block, and carries
+    /// out a Stop or a Clear that waits; another press that waits goes, as
+    /// after a restart. [`LoopStore::events`] then gives the layers, and
+    /// [`LoopStore::may_come`] is false once they are taken.
+    ///
+    /// No block has to come for it, and the effect stays where it is: nothing
+    /// else in the song is touched. The loops go on in their time when blocks
+    /// come again; if they come meanwhile, the sound passes without the loops
+    /// for that moment. Main thread. False if the engine could not be had.
     pub fn finish(&self) -> bool {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
-        let mut parked = lock(&shared.parked);
-        let Some(deck) = parked.as_mut() else {
+        let Some(mut deck) = shared.take_deck(Duration::from_millis(100)) else {
             return false;
         };
-        shared.settle(deck, desk);
-        shared.idle();
+        desk.collect(&shared.held);
+        let taken = shared.taken.load(Ordering::Acquire);
+        let waits = taken != shared.pressed.load(Ordering::Acquire);
+        if waits || shared.busy.iter().any(|b| b.load(Ordering::Acquire)) {
+            let paused = deck.stopped_at();
+            deck.stop();
+            let mut passed = shared.settle(&mut deck, desk);
+            passed += deck.carry_out(shared, &mut || desk.collect(&shared.held));
+            deck.show_on(shared);
+            if deck.engine.is_some() {
+                let rate = deck.rate;
+                self.renew(&mut deck, desk, rate, 0, passed);
+                deck.paused = paused;
+            }
+            shared.idle();
+        }
+        shared.put_deck(deck);
+        if shared.running.load(Ordering::Acquire) {
+            desk.ask(shared);
+        }
         true
     }
 
@@ -889,6 +1019,14 @@ impl LoopStore {
     pub fn spare_chunks(&self) -> usize {
         let supply = lock(&self.shared.supply);
         SPARE_CHUNKS - supply.chunks.slots()
+    }
+
+    /// How many chunks of audio are held for the song's layers. For tests.
+    #[doc(hidden)]
+    pub fn sound_chunks(&self) -> usize {
+        let desk = lock(&self.shared.desk);
+        let sounds = desk.sides.iter().flat_map(|s| s.sounds.values());
+        sounds.map(Sound::chunks).sum()
     }
 
     /// Whether layers are being made ready. For tests.
@@ -904,17 +1042,24 @@ impl LoopStore {
         self.wake();
     }
 
-    /// The engine for an effect that starts at `rate`, with its loops. None
-    /// while another effect still has it.
-    pub(super) fn start(&self, rate: f64, max_frames: usize) -> Option<Box<Deck>> {
+    /// Readies the engine, with its loops, for an effect that starts at
+    /// `rate`. False while another effect still has it.
+    pub(super) fn start(&self, rate: f64, max_frames: usize) -> bool {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
-        let mut deck = lock(&shared.parked).take()?;
+        if shared.running.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(mut deck) = shared.take_deck(Duration::from_millis(100)) else {
+            return false;
+        };
         // A take ends with a restart, and one that waits is given up: a new
         // engine has neither.
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
-            self.renew(&mut deck, desk, rate, max_frames);
+            self.renew(&mut deck, desk, rate, max_frames, 0);
         }
+        shared.put_deck(deck);
+        lock(&shared.seen).1 = Instant::now();
         desk.rate = Some(rate);
         if shared.pressed.load(Ordering::Acquire) > 0 {
             // One may wait to record in the first block.
@@ -926,14 +1071,15 @@ impl LoopStore {
         if waits || shared.is_loading() {
             self.wake();
         }
-        Some(deck)
+        true
     }
 
-    /// Gives `deck` a new engine at `rate` that plays the same loops.
-    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize) {
+    /// Gives `deck` a new engine at `rate` that plays the same loops. It has
+    /// run on for `passed` frames after the last block.
+    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize, passed: u64) {
         let shared = &*self.shared;
         let from = deck.rate;
-        let passed = shared.settle(deck, desk);
+        let passed = passed + shared.settle(deck, desk);
         // What was still asked of the old engine is asked again of the new.
         while let Ok(msg) = deck.ends.msgs.pop() {
             if let Msg::Load { loop_, .. } = msg {
@@ -965,17 +1111,17 @@ impl LoopStore {
         Arc::clone(&self.shared)
     }
 
-    /// Whether the engine is here, for an effect to take.
+    /// Whether no effect has the engine.
     pub(super) fn is_parked(&self) -> bool {
-        lock(&self.shared.parked).is_some()
+        !self.shared.running.load(Ordering::Acquire)
     }
 }
 
 impl Shared {
     /// No loop records any more.
     fn idle(&self) {
-        for busy in &self.busy {
-            busy.store(false, Ordering::Relaxed);
+        for busy in self.busy.iter().chain(&self.due) {
+            busy.store(false, Ordering::Release);
         }
     }
 }
@@ -1010,7 +1156,7 @@ mod tests {
         let mut next_look = || shared.next_look(&mut seen);
         assert!(store.press(Press::Stop, 0));
         assert_eq!(next_look(), None, "no effect runs");
-        let deck = store.start(48_000.0, 512).unwrap();
+        assert!(store.start(48_000.0, 512));
         assert_eq!(next_look(), Some(OFTEN), "a press waits");
         shared.taken.fetch_add(1, Ordering::Release);
         assert_eq!(next_look(), None);
@@ -1022,7 +1168,7 @@ mod tests {
         assert_eq!(next_look(), Some(SELDOM));
         shared.blocks.fetch_add(1, Ordering::Relaxed);
         assert_eq!(next_look(), Some(OFTEN), "and on again");
-        shared.park(deck);
+        shared.park();
         assert_eq!(next_look(), None, "no effect runs");
     }
 }

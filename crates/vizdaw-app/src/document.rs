@@ -1570,6 +1570,18 @@ impl DocumentModel {
         }
     }
 
+    /// After a Save that a close follows: whether its loops are saved too.
+    /// If not, an alert says which, and the document must stay open.
+    pub fn save_loops(&mut self) -> bool {
+        match self.session.save_loops() {
+            Ok(()) => true,
+            Err(e) => {
+                self.alert = Some(AlertItem::from_error(&e, "Save Failed"));
+                false
+            }
+        }
+    }
+
     /// A Save made while recording lands with the pass: closing then saves
     /// the song whatever the close prompt says.
     pub fn save_after_pass_pending(&self) -> bool {

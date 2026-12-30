@@ -773,17 +773,25 @@ impl Inner {
     fn refresh_media_with(&mut self, id: u64, force: bool, reverify: bool) -> bool {
         let root = self.root(id);
         let doc = self.history.doc();
-        let loops = crate::media::only_loops(doc);
-        let same = !force
-            && loops == self.only_loops
-            && self.media_seen.as_ref().is_some_and(|(d, r)| {
-                *r == root
-                    && d.settings().format == doc.settings().format
-                    && (d.media().ptr_eq(doc.media()) || d.media() == doc.media())
-            });
-        if same {
+        let seen = self.media_seen.as_ref().filter(|(d, r)| {
+            !force
+                && *r == root
+                && d.settings().format == doc.settings().format
+                && (d.media().ptr_eq(doc.media()) || d.media() == doc.media())
+        });
+        // Which loops a region uses comes of the events alone.
+        if seen.is_some_and(|(d, _)| d.sequences().ptr_eq(doc.sequences())) {
             return false;
         }
+        let loops = crate::media::only_loops(doc);
+        if seen.is_some() && loops == self.only_loops {
+            self.media_seen = Some((doc.clone(), root));
+            return false;
+        }
+        if force {
+            self.forget_bad_loops();
+        }
+        let doc = self.history.doc();
         let mut offline = crate::media::check(doc, &root, &loops);
         // A file that failed the hash check stays offline while the item
         // still names that file and hash (plan 5b Ruling 2).
@@ -1563,7 +1571,7 @@ impl Session {
         // Loops whose file is whole are saved too; what could not be written
         // is tried again. One that is still written waits for the next save.
         inner.loops.retry();
-        self.tick_loops(inner);
+        self.land_owed_loops(inner);
         let captured = self.capture_all(inner)?;
         // After the capture: a `Busy` capture leaves the document as it was.
         let stamp = (inner.doc().settings().project_id.is_none()
@@ -1904,7 +1912,12 @@ impl Session {
     /// plugin call is on the stack: the removal is refused rather than
     /// losing the state.
     fn capture_removed(&self, next: &Document) -> Result<(), VizError> {
-        self.finish_loops(next)?;
+        self.capture_removed_by(next, Instant::now() + crate::record::FINISH_WAIT)
+    }
+
+    /// The same; what loopers recorded is waited for until `until`.
+    fn capture_removed_by(&self, next: &Document, until: Instant) -> Result<(), VizError> {
+        self.finish_loops(next, until)?;
         let (mut scratch, gone, riding) = {
             let inner = self.lock_inner();
             let before = mixer::slot_ids(inner.doc());
@@ -2019,7 +2032,8 @@ impl Session {
             (inner.version, inner.history.present_serial())
         };
         // So is a loop's layer that ended just now, once its file is there.
-        self.settle_loops()?;
+        let until = Instant::now() + crate::record::FINISH_WAIT;
+        self.settle_loops(until)?;
         let next = {
             let mut inner = self.lock_inner();
             // A gesture the plugin finished since the last timer tick is
@@ -2058,7 +2072,7 @@ impl Session {
             next
         };
         if let Some(next) = next {
-            self.capture_removed(&next)?;
+            self.capture_removed_by(&next, until)?;
         }
         let mut inner = self.lock_inner();
         let before = inner.doc().clone();
@@ -2459,6 +2473,8 @@ impl Session {
                     (doc.clone(), doc, left_out)
                 }
             };
+            // Before the session leaves a marker of its own.
+            let crashed = recovery::is_crashed(&recovery::key(&p));
             let s = Session::with(doc, Some(p.clone()), options.plugins_off)?;
             // Only once the package is this session's (final review M1,
             // M2): a refused open leaves another session's imports alone,
@@ -2469,8 +2485,21 @@ impl Session {
             {
                 let mut inner = s.lock_inner();
                 // Plan 5c Task 10: kept takes, and what a crash left.
-                let (kept, unread) = crate::record::kept_at_open(&p, inner.doc());
-                let recovered = crate::record::offered(&p, inner.doc(), &kept);
+                let (mut kept, unread) = crate::record::kept_at_open(&p, inner.doc());
+                let mut recovered = crate::record::offered(&p, inner.doc(), &kept);
+                // One that only an autosave or a copy names was let go of by
+                // the user, unless VizDAW quit unexpectedly: then it is
+                // offered until that is answered.
+                let files: Vec<String> = recovered.iter().map(|r| r.path.clone()).collect();
+                if !files.is_empty()
+                    && let Ok(named) = crate::retention::named_on_disk(&p, &files)
+                {
+                    if crashed {
+                        kept.extend(named);
+                    } else {
+                        recovered.retain(|r| kept.contains(&r.path) || !named.contains(&r.path));
+                    }
+                }
                 inner.keep_recordings = kept;
                 inner.recovered = recovered;
                 inner.news.problems.extend(left_out);
@@ -2547,6 +2576,7 @@ impl Session {
             let path = inner.path.clone().ok_or_else(|| VizError::Io {
                 message: "the document has no file yet; use Save As".into(),
             })?;
+            inner.loops.tell_again();
             self.save_to(&mut inner, &path)?;
             core_fsafe::app_log!("saved {}", path.display());
             // A stand-in a first save could not empty is tried again.
@@ -2582,7 +2612,9 @@ impl Session {
     pub fn saves_after_pass(&self) -> Result<bool, VizError> {
         ffi_guard(|| {
             let inner = self.lock_inner();
-            Ok(inner.save_after_pass || inner.loops.save_after)
+            // A loop that cannot be written promises nothing.
+            let loops = inner.loops.save_after && !inner.loops.has_bad();
+            Ok(inner.save_after_pass || loops)
         })
     }
 
@@ -2704,6 +2736,7 @@ impl Session {
                     }
                 }
             }
+            inner.loops.tell_again();
             self.save_to(&mut inner, &p)?;
             // A Save As ends the pending preview (release gate Task 5): its
             // yes was for the song under its old name.
@@ -3455,7 +3488,7 @@ impl Session {
             self.commit_held(&mut inner);
             self.apply_pending_automation(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
-            self.tick_loops(&mut inner);
+            self.tick_loops(&mut inner, false);
             let notes = note_lines(std::mem::take(&mut inner.last_warnings));
             inner.snapshot_with(notes)
         })
@@ -4491,7 +4524,15 @@ impl Session {
                 if self.lock_inner().recording.is_some() {
                     self.finish_recording(None)?;
                 }
-                // So does a loop, while the looper still runs.
+                // So does a loop, while the looper still runs. It becomes a
+                // step of its own: an edit left open ends first.
+                let edit = {
+                    let inner = self.lock_inner();
+                    inner.history.in_transaction() && inner.static_edit.is_none()
+                };
+                if edit {
+                    self.end_edit()?;
+                }
                 self.close_loops();
                 // Another thread may have started finishing meanwhile
                 // (review minor a): checked again under the lock kept.
@@ -4766,6 +4807,16 @@ impl Session {
     /// path)` of every file reloads play (test hook, preflight M2).
     pub fn debug_engine_media(&self) -> Vec<(u64, String)> {
         host::debug_media(self.id)
+    }
+
+    /// What the engine of looper `slot` itself has (test hook).
+    pub fn debug_looper_engine(&self, slot: u64) -> Option<crate::looper::LooperView> {
+        self.lock_inner().loops.engine(PluginInstanceId(slot))
+    }
+
+    /// How many chunks of audio looper `slot` holds for the song (test hook).
+    pub fn debug_looper_chunks(&self, slot: u64) -> Option<usize> {
+        self.lock_inner().loops.chunks(PluginInstanceId(slot))
     }
 
     /// How many loop passes of the pass being written have landed (plan
@@ -5248,7 +5299,7 @@ impl Session {
             inner.last_warnings.clear();
             self.commit_held(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
-            self.tick_loops(&mut inner);
+            self.tick_loops(&mut inner, false);
             inner.snapshot()
         })
     }
@@ -5300,7 +5351,7 @@ impl Session {
         self.apply_pending_automation(inner);
         self.apply_mpe_reports(inner);
         self.pump(inner);
-        self.tick_loops(inner);
+        self.land_owed_loops(inner);
     }
 
     /// After a Co-Producer call (plan 8b Ruling 5): what it changed since
@@ -6522,10 +6573,9 @@ impl Drop for Session {
             }
             // A held merge's media goes with it (plan 6e Task 8).
             drop_held_merge(&mut inner, self.id);
-            // What the loopers handed out is written; the next open offers
-            // it.
-            inner.end_writer(self.id);
         }
+        // What the loopers handed out is written; the next open offers it.
+        self.write_last_loops();
         release_packages(self.id);
         // An untitled package left here (no `close`) keeps its owner file:
         // the next launch's rescue looks at it.
@@ -7634,10 +7684,6 @@ fn apply_relink(
                         field: "relink.length_frames",
                         ..
                     } => "the file is shorter than the regions using this item".to_string(),
-                    core_model::ModelError::OutOfRange {
-                        field: "relink.channels",
-                        ..
-                    } => "a loop needs a file with one or two channels".to_string(),
                     other => other.to_string(),
                 };
                 problems.push(format!("{name}: {why}"));
@@ -8383,7 +8429,20 @@ impl Session {
                 .collect();
             if !import {
                 let dir = crate::retention::trash_dir(inner.trash_dir.as_deref());
+                let named = match crate::retention::named_on_disk(&root, &files) {
+                    Ok(named) => named,
+                    Err(line) => {
+                        inner.news.problems.push(line);
+                        inner.keep_recordings.extend(files);
+                        return inner.snapshot();
+                    }
+                };
                 for rel in files {
+                    if named.contains(&rel) {
+                        // It goes when the autosave or the copy does.
+                        inner.keep_recordings.remove(&rel);
+                        continue;
+                    }
                     match crate::retention::trash(dir.as_deref(), &root.join(&rel)) {
                         Ok(()) => {
                             inner.keep_recordings.remove(&rel);

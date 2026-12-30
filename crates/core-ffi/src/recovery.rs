@@ -245,6 +245,12 @@ pub fn before_sync() {
     }
 }
 
+/// Whether a marker is left at `key` and no session has it open: VizDAW
+/// quit unexpectedly while the project was open.
+pub fn is_crashed(key: &Path) -> bool {
+    marker_path(key).exists() && !lock(&OPEN).contains_key(key)
+}
+
 /// What the app must ask before opening a project (spec §10).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RecoveryInfo {
