@@ -61,6 +61,11 @@ id_type!(
     "row"
 );
 id_type!(
+    /// Identifies a row within a step pattern.
+    StepRowId,
+    "steprow"
+);
+id_type!(
     /// Identifies a mixer strip.
     StripId,
     "strip"
