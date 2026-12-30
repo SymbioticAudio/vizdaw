@@ -1283,10 +1283,11 @@ impl Renderer {
             return;
         }
         self.block_ns = time.host_time_ns;
+        self.drain_commands();
+        // After the commands: a trim set before one of them counts with it.
         self.input_delay = input
             .delay_frames
             .saturating_sub(self.shared.input_trim.load(Ordering::Relaxed));
-        self.drain_commands();
         // A count-in that ends at this block's start rolls the transport.
         let roll = self
             .counting
