@@ -14,6 +14,7 @@ use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, SeqId};
 use core_model::input_fx::{Arp, Euclid, EuclidSource, InputFx, InputFxKind};
 use core_model::lane::FxActsOn;
 use core_model::mixer::{PluginRef, StripKind};
+use core_model::mpe::MpeConfig;
 use core_model::query::bounced::Part;
 use core_model::shape::SegmentShape;
 use core_model::time::Tick;
@@ -115,6 +116,46 @@ fn the_other_tracks_controller_stays() {
         ]
     );
     assert_eq!(ons(&s), [(0, 60)]);
+}
+
+/// On an MPE instrument poly pressure belongs to its note: without it, it
+/// would go to the whole zone, which the song never does.
+#[test]
+fn another_tracks_poly_pressure_goes_with_its_note_on_an_mpe_instrument() {
+    let (mut b, seq, one, two, pad) = shared();
+    let pressure = |pitch| EventBody::PolyPressure {
+        pitch,
+        value: cc32(64),
+    };
+    b.event(seq, one, Q / 2, pressure(60)).unwrap();
+    b.event(seq, two, Q + Q / 2, pressure(64)).unwrap();
+    let o = only(&b, one, None, &[StripKind::Instrument(pad)]);
+    let sent = |doc: &Document, only| -> Vec<(u64, Vec<u8>)> {
+        let s = compiled(doc, seq, only);
+        let bytes = s
+            .entries
+            .iter()
+            .map(|e| (e.frame, s.bytes(&e.msg).to_vec()));
+        bytes.collect()
+    };
+    // A plain instrument gets the message as any controller.
+    let plain = sent(b.doc(), Some(o.clone()));
+    assert!(
+        plain.contains(&(QF + QF / 2, vec![0xA0, 64, 64])),
+        "{plain:?}"
+    );
+
+    b.run(Command::Routing(RoutingCmd::SetMpe {
+        dest: pad,
+        mpe: Some(MpeConfig::default()),
+    }))
+    .unwrap();
+    let got = sent(b.doc(), Some(o));
+    let pressed: Vec<&(u64, Vec<u8>)> = got.iter().filter(|(_, m)| m[0] & 0xF0 == 0xD0).collect();
+    assert!(pressed.iter().any(|(f, m)| (*f, m[1]) == (QF / 2, 64)));
+    b.run(Command::Lane(LaneCmd::Remove { seq, lane: two }))
+        .unwrap();
+    assert_eq!(got, sent(b.doc(), None), "as without the other track");
 }
 
 #[test]

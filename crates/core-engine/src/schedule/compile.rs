@@ -183,7 +183,7 @@ pub fn compile(
 
     let mut flat: Vec<_> = flatten(doc, seq, None, &ViewFilter::default())?.collect();
     if let Some(only) = &opts.only {
-        flat.retain(|r| only.keeps(doc, r));
+        only.retain(doc, &mut flat);
     }
     // Automation (Plan 4d Rulings 7-9): lanes for the renderer; velocity
     // scale is applied to the note-ons below (it ignores shapes).
