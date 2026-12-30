@@ -543,6 +543,12 @@ fn name_swapped_moves(
     r: &mut Report,
 ) -> Result<()> {
     let is_move = |ev: &ResolvedEvent| matches!(ev.body, EventBody::Automation { .. });
+    let compare = |old: &Document, now: &Document| -> Result<_> {
+        let now = all_events(now, b.seq)?;
+        Ok((moves(&all_events(old, b.seq)?), moves(&now), now))
+    };
+    // The song as it is, the same for every source that is heard.
+    let mut song_now = None;
     for p in b.parts.iter().filter(|p| p.regions.is_some()) {
         if !b.flat.iter().any(|ev| is_move(ev) && in_part(b.doc, p, ev)) {
             continue;
@@ -552,24 +558,29 @@ fn name_swapped_moves(
         let Some((_, new)) = pairs.find(|(t, _)| t.part.lane == p.lane) else {
             continue;
         };
-        let (old, now) = if b.is_heard(p.lane) {
-            (all_events(b.doc, b.seq)?, all_events(d, b.seq)?)
+        let own;
+        let (old, moves_now, now) = if b.is_heard(p.lane) {
+            if song_now.is_none() {
+                song_now = Some(compare(b.doc, d)?);
+            }
+            let Some(both) = &song_now else { continue };
+            both
         } else {
             let whole = |lane| Part {
                 lane,
                 regions: None,
             };
             let ours = [whole(p.lane), whole(new.lane)];
-            (
-                all_events(&audible_copy(b.doc, b.seq, &ours[..1]), b.seq)?,
-                all_events(&audible_copy(d, b.seq, &ours), b.seq)?,
-            )
+            own = compare(
+                &audible_copy(b.doc, b.seq, &ours[..1]),
+                &audible_copy(d, b.seq, &ours),
+            )?;
+            &own
         };
-        let (old, moves_now) = (moves(&old), moves(&now));
         // By control: the first tick, how many, and whether the value that
         // counts from there on is another one.
         let mut found: BTreeMap<AutomationTarget, (Tick, usize, bool)> = BTreeMap::new();
-        for ((target, tick), now) in &moves_now {
+        for ((target, tick), now) in moves_now {
             let Some(was) = old.get(&(*target, *tick)) else {
                 continue;
             };
@@ -590,7 +601,7 @@ fn name_swapped_moves(
         }
         let song = b.doc.sequence(b.seq)?;
         for (target, (tick, times, counts)) in found {
-            if !counts_still(d, b, tracks, &now, target) {
+            if !counts_still(d, b, tracks, now, target) {
                 continue;
             }
             let at = song.meter.tick_to_bbu(tick, 1);
@@ -972,6 +983,9 @@ struct Source<'a> {
     tick: Tick,
     /// The frames that play in the song.
     frames: u64,
+    /// Something in it starts at bar 1 or later, so a pass without the
+    /// time before bar 1 played that.
+    goes_on: bool,
     /// The file has a tail, or its source would ring on.
     rings: bool,
 }
@@ -1026,6 +1040,13 @@ fn name_other_uses(
                 end,
                 t.media.sample_rate,
             )),
+            goes_on: ours().any(|ev| {
+                ev.tick >= Tick::ZERO
+                    && matches!(
+                        ev.body,
+                        EventBody::Note { .. } | EventBody::AudioRegion { .. }
+                    )
+            }),
             rings: !is_audio || audio_end(d, song, e.tick, media, length) > stops + Tick(1),
         });
     }
@@ -1081,7 +1102,7 @@ fn name_other_uses(
                 });
                 own.map(|ev| ev.tick - from).collect()
             };
-            if s.tick < Tick::ZERO {
+            if s.tick < Tick::ZERO && s.goes_on {
                 let (should, does) = (starts(&every, Tick::ZERO), starts(&flat, s.tick));
                 let how = match does.len() {
                     n if n >= should.len() => continue,

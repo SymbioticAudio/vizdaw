@@ -1932,6 +1932,14 @@ fn a_start_before_bar_1_counts_only_where_it_does_not_play() {
         s.h.undo().unwrap();
         b.warnings
     };
+    // One long note from before bar 1 played only the first time before, too.
+    let (mut s, pad, strip) = pickup_song();
+    s.h.undo().unwrap();
+    s.insert(pad, vec![note(-1, 3)]);
+    let (all, lane) = s.sequence("All");
+    s.insert_in(all, lane, vec![twice(SONG, 4)]);
+    assert_eq!(bounce(&mut s, pad, strip), NONE);
+
     // The use of the use repeats with the song at beat 4: it plays twice.
     let (mut s, pad, strip) = pickup_song();
     let up = uses(&mut s, "Up", SONG, 0, None);
