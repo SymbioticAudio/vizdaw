@@ -51,7 +51,8 @@ fn serial() -> MutexGuard<'static, ()> {
 const SR: u32 = 48_000;
 /// A beat at 120 BPM and [`SR`].
 const BEAT: usize = 24_000;
-/// 5 ms, and the 1.5 ms of an ordinary region's edge.
+/// 5 ms: the end of a round, where a loop's length is no whole number of
+/// frames.
 const FADE: usize = 240;
 const SLOT_ONE: u8 = 0;
 
@@ -158,6 +159,31 @@ impl Song {
             loop_,
             change,
         });
+    }
+
+    /// Track "Last" records the first input.
+    fn arm_last(&mut self) {
+        use core_model::command::LaneCmd;
+        use core_model::lane::{InputChannels, LaneInput};
+        let seq = self.seq;
+        let lanes = &self.b.doc().sequence(seq).unwrap().lanes;
+        let lane = lanes.last().unwrap().id;
+        let input = Some(LaneInput::Audio {
+            channels: InputChannels::Mono(0),
+            return_of: None,
+        });
+        for cmd in [
+            LaneCmd::SetInput { seq, lane, input },
+            LaneCmd::SetFlags {
+                seq,
+                lane,
+                mute: None,
+                solo: None,
+                arm: Some(true),
+            },
+        ] {
+            self.b.run(Command::Lane(cmd)).unwrap();
+        }
     }
 
     fn range(&mut self, start: i64, end: i64) {
@@ -905,6 +931,11 @@ fn both_playing() -> (Open, PluginInstanceId) {
     let both = |x: &Open| [LoopId::One, LoopId::Two].map(|id| x.state(slot, id).0);
     x.s.play_from(x.seq.0, 0, None).unwrap();
     x.until("both play", || both(&x) == [LoopState::Playing; 2]);
+    // The engine plays a loop, silent, before its files are read. The panel
+    // says Loading until then, and a press is refused.
+    x.until("the files", || {
+        x.s.looper_now(slot.0).unwrap().view.loading == [false; 2]
+    });
     (x, slot)
 }
 
@@ -1051,6 +1082,22 @@ fn a_bus_loopers_track_goes_to_the_end() {
     x.s.close().unwrap();
 }
 
+/// The new track of a looper on the master plays through the master's effects
+/// as the loop did.
+#[test]
+fn the_masters_effects_are_not_missed() {
+    let _g = serial();
+    let mut a = Song::new();
+    let master = a.b.doc().mixer().find_kind(StripKind::Master).unwrap();
+    let slot = a.looper(master);
+    let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+    a.b.insert(master, limiter).unwrap();
+    a.plain(slot, SLOT_ONE, Long::Beats(1));
+    let x = a.open();
+    assert!(!x.put(slot, SLOT_ONE, false).effects_not_copied);
+    x.s.close().unwrap();
+}
+
 #[test]
 fn what_cannot_be_put_on_a_track_says_why() {
     let _g = serial();
@@ -1171,6 +1218,164 @@ fn a_looper_that_is_gone_by_then_leaves_no_files() {
     hold(false);
     assert_eq!(x.wait(job).state, JobStateRow::Done);
     assert_eq!(x.on(slot), [true, false]);
+    x.s.close().unwrap();
+}
+
+/// A track that is ready while the song records lands after the take, as a
+/// step of its own, and the loop plays until then.
+#[test]
+fn undoing_a_take_leaves_a_track_that_was_ready_meanwhile() {
+    let _g = serial();
+    set_fake_input(Some(core_engine::offline::FakeInput::Signals));
+    let mut a = Song::new();
+    let slot = a.looper(a.strip);
+    a.plain(slot, SLOT_ONE, Long::Beats(2));
+    a.arm_last();
+    let x = a.open();
+    let takes = || {
+        let doc = x.doc();
+        let last = &doc.sequence(x.seq).unwrap().lanes;
+        let last = last.iter().find(|l| l.name == "Last").unwrap();
+        last.takes.iter().map(|t| t.events.len()).sum::<usize>()
+    };
+    for at_once in [true, false] {
+        x.s.debug_hold_jobs(true).unwrap();
+        let job = x.s.looper_to_track(slot.0, 0, false, 0).unwrap();
+        let spec = vizdaw_ffi::RecordSpecRow {
+            replace: true,
+            punch: None,
+            looped: false,
+            count_in_bars: 0,
+            pre_roll_bars: 0,
+            passes_as_takes: true,
+        };
+        x.s.record(x.seq.0, spec).unwrap();
+        x.s.debug_hold_jobs(false).unwrap();
+        x.until("the file", || x.s.debug_jobs_settled());
+        x.until("a take", || x.s.record_state().unwrap().frames > 4_800);
+        let then = (x.s.job(job).unwrap().state, x.on(slot)[0]);
+        x.s.stop().unwrap();
+        let label = || x.s.snapshot().unwrap().undo_label.unwrap();
+        assert_eq!((label().as_str(), takes()), ("Record", 1));
+        if at_once {
+            x.s.undo().unwrap();
+            assert_eq!(takes(), 0);
+        }
+        assert_eq!(x.wait(job).state, JobStateRow::Done);
+        // With the take, Last plays through the looper's strip too.
+        let names = if at_once {
+            ["Keys", "Loop 1", "Last"]
+        } else {
+            ["Keys", "Last", "Loop 1"]
+        };
+        assert_eq!(x.names(), names);
+        assert_eq!(then, (JobStateRow::Running, true));
+        assert_eq!(x.on(slot), [false; 2]);
+        assert_eq!(label(), "Loop to Track");
+        x.s.undo().unwrap();
+        assert_eq!(x.names(), ["Keys", "Last"]);
+        assert_eq!(takes(), usize::from(!at_once), "the take stays");
+        // For the second time round.
+        x.s.looper_press(slot.0, Press::Loop(LoopId::One), 0)
+            .unwrap();
+        x.until("it plays", || x.on(slot)[0]);
+        x.s.stop().unwrap();
+    }
+    x.s.close().unwrap();
+}
+
+/// The track has the loop's level, Half and Reverse as they were: with
+/// another by then the loop is not the same any more, and plays on.
+#[test]
+fn a_loop_that_is_set_otherwise_by_then_plays_on() {
+    let _g = serial();
+    for change in [
+        LoopChange::Level(-9.0),
+        LoopChange::Half(true),
+        LoopChange::Reverse(true),
+    ] {
+        let mut a = Song::new();
+        let slot = a.looper(a.strip);
+        a.plain(slot, SLOT_ONE, Long::Beats(1));
+        let x = a.open();
+        x.s.debug_hold_jobs(true).unwrap();
+        let job = x.s.looper_to_track(slot.0, 0, false, 0).unwrap();
+        x.s.looper_edit(LooperCmd::Set {
+            slot,
+            loop_: 0,
+            change,
+        })
+        .unwrap();
+        x.s.debug_hold_jobs(false).unwrap();
+        assert_eq!(x.wait(job).state, JobStateRow::Done);
+        assert_eq!(x.on(slot), [true, false]);
+        x.s.close().unwrap();
+    }
+}
+
+/// A looper that takes no press cannot be stopped: the user is told.
+#[test]
+fn a_stop_that_is_refused_is_told() {
+    let _g = serial();
+    let (x, slot) = both_playing();
+    // In a bypass no block takes the presses, but for the last few.
+    x.s.set_bypass(slot.0, true).unwrap();
+    x.s.debug_hold_jobs(true).unwrap();
+    let job = x.s.looper_to_track(slot.0, 0, false, 0).unwrap();
+    let refused = || x.s.looper_press(slot.0, Press::Stop, 0).is_err();
+    x.until("presses are refused, and stay so", || {
+        while !refused() {}
+        std::thread::sleep(Duration::from_millis(100));
+        refused()
+    });
+    x.s.debug_hold_jobs(false).unwrap();
+    // No `idle`, which would tell the line.
+    let until = Instant::now() + common::wait_limit();
+    while x.s.job(job).unwrap().state == JobStateRow::Running {
+        assert!(Instant::now() < until, "still running");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(x.s.job(job).unwrap().state, JobStateRow::Done);
+    let told = x.s.idle().unwrap().problems;
+    let line = "Loop 1 could not be stopped: it may sound beside its new track.";
+    assert!(told.iter().any(|p| p == line), "{told:?}");
+    x.s.close().unwrap();
+}
+
+/// What reads the song's files or moves them waits for the job.
+#[test]
+fn save_as_and_exports_wait_for_the_job() {
+    let _g = serial();
+    let mut a = Song::new();
+    let slot = a.looper(a.strip);
+    a.plain(slot, SLOT_ONE, Long::Beats(1));
+    let x = a.open();
+    x.s.debug_hold_jobs(true).unwrap();
+    let job = x.s.looper_to_track(slot.0, 0, false, 0).unwrap();
+    let at = |name: &str| x.dir.path().join(name).display().to_string();
+    let export = vizdaw_ffi::dawproject::DawprojectExportRequestRow {
+        seq: x.seq.0,
+        path: at("Q.dawproject"),
+        replace: false,
+        region_gain: vizdaw_ffi::dawproject::RegionGainRow::Apply,
+        blocks: vizdaw_ffi::blocks::BlockRule::FixedBars { bars: 4 },
+    };
+    let format = vizdaw_ffi::ProjectFormatRow {
+        sample_rate: 44_100,
+        depth: vizdaw_ffi::BitDepthRow::Int24,
+    };
+    let all: [(&str, Result<(), VizError>); 3] = [
+        ("save as", x.s.save_as(at("Q.vizdaw"))),
+        ("export", x.s.export_dawproject(export).map(|_| ())),
+        ("format", x.s.set_project_format(format).map(|_| ())),
+    ];
+    for (what, r) in all {
+        assert!(matches!(r, Err(VizError::Busy { .. })), "{what}: {r:?}");
+    }
+    assert!(!x.dir.path().join("Q.vizdaw").exists());
+    x.s.debug_hold_jobs(false).unwrap();
+    assert_eq!(x.wait(job).state, JobStateRow::Done);
+    x.s.save_as(at("Q.vizdaw")).unwrap();
     x.s.close().unwrap();
 }
 

@@ -9,14 +9,14 @@ use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, recording_busy, remove_unkept,
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
-use crate::loop_to_track::{Job, Plan, plan, run};
+use crate::loop_to_track::{Job, Plan, loop_name, plan, run};
 use crate::looper::ToTrackReport;
 use core_dsp::looper::{LoopId, Press};
 use core_engine::schedule::TempoTable;
 use core_media::import::Imported;
 use core_model::command::Command;
 use core_model::ids::{AnyId, PluginInstanceId, SeqId};
-use core_model::looper::LoopPlace;
+use core_model::looper::{LoopPlace, LoopRow};
 use core_model::selection::ViewFilter;
 use core_model::time::Tick;
 use std::path::Path;
@@ -192,11 +192,15 @@ impl Session {
         }
         let (slot, id) = (plan.slot, plan.id);
         // The loop as it was put on the tracks stops. What was recorded on it
-        // or shown since is on no track, and plays on.
+        // or shown since is on no track, and one with another level, Half or
+        // Reverse is not what is on the track: they play on.
         let records = inner.loops.records(slot, id);
         let same = row_of(inner.doc(), slot, id).is_some_and(|r| {
             let shown = usize::from(r.shown);
-            shown == plan.row.layers.len() && r.layers.iter().take(shown).eq(&plan.row.layers)
+            let sound = |r: &LoopRow| (r.level_db, r.half, r.reverse);
+            shown == plan.row.layers.len()
+                && r.layers.iter().take(shown).eq(&plan.row.layers)
+                && sound(&r) == sound(&plan.row)
         });
         let stops = same && !records;
         let set = set_of(inner.doc(), slot).ok_or_else(not_a_looper)?;
@@ -224,9 +228,15 @@ impl Session {
             }
         };
         if stops {
-            // Where no block comes it waits for the next one. A looper that
-            // does not run takes it from the song.
-            let _ = self.press_now(inner, slot, Press::StopLoop(id), 0);
+            // Where no block comes it waits for the next one. A looper the
+            // engine does not have yet takes it from the song.
+            let has = inner.loops.has(slot);
+            if self.press_now(inner, slot, Press::StopLoop(id), 0).is_err() && has {
+                inner.news.problems.push(format!(
+                    "{} could not be stopped: it may sound beside its new track.",
+                    loop_name(id)
+                ));
+            }
         }
         let lanes = made.created.iter().filter_map(|c| match c {
             AnyId::Lane(l) => Some(*l),

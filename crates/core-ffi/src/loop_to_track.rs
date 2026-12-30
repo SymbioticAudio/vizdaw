@@ -31,10 +31,12 @@ use core_model::document::{Document, MediaItem, SlotOwner};
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{PluginInstanceId, SeqId};
 use core_model::looper::LoopRow;
+use core_model::mixer::StripKind;
 use core_model::sequence::Sequence;
 use core_model::time::Tick;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// More copies than this are refused: each is a region of the song.
@@ -66,7 +68,8 @@ pub struct Plan {
     pub(crate) copies: Vec<LoopCopy>,
     /// Whether they fill the song's loop range.
     pub(crate) in_range: bool,
-    /// Effects after the looper on its strip: they are not in the file.
+    /// Effects after the looper on its strip, which the new tracks do not play
+    /// through.
     pub(crate) effects_not_copied: bool,
     /// The song's rate, at which the file is made.
     rate: u32,
@@ -184,7 +187,10 @@ pub(crate) fn plan(
         Some(SlotOwner::Insert(strip, i)) => doc
             .mixer()
             .strip(strip)
-            .is_ok_and(|s| s.inserts.iter().skip(i + 1).any(|p| !p.bypass)),
+            // What is on the master is heard on the new tracks too.
+            .is_ok_and(|s| {
+                s.kind != StripKind::Master && s.inserts.iter().skip(i + 1).any(|p| !p.bypass)
+            }),
         _ => false,
     };
     Ok(Plan {
@@ -335,18 +341,12 @@ fn make(
     Ok(())
 }
 
-/// One layer as it is heard, ready to play.
-struct Layer {
-    left: Vec<f32>,
-    right: Vec<f32>,
-    speed: f32,
-    reversed: bool,
-}
-
 /// Some layers of a loop, as a source of audio.
 struct Sound<'a> {
     plan: &'a Plan,
-    layers: Vec<Layer>,
+    /// The engine that plays them, before its first block. It alone holds
+    /// their audio, which can be hundreds of megabytes; it plays once.
+    engine: Mutex<Option<LoopEngine>>,
 }
 
 impl<'a> Sound<'a> {
@@ -364,47 +364,40 @@ impl<'a> Sound<'a> {
             };
             let (pcm, problem) =
                 read_for_loop(item, &job.root, &plan.row, l.speed, f64::from(plan.rate));
-            match (pcm, problem) {
-                (_, Some(why)) => return Err(MediaError::Io(why)),
-                (Some(pcm), None) => layers.push(Layer {
-                    left: pcm.left,
-                    right: pcm.right,
+            if let Some(why) = problem {
+                return Err(MediaError::Io(why));
+            }
+            layers.extend(pcm.map(|pcm| {
+                Some(LoadedLayer {
+                    audio: LayerAudio::from_samples(&pcm.left, &pcm.right),
                     speed: l.speed,
                     reversed: l.reversed,
-                }),
-                (None, None) => {}
-            }
+                })
+            }));
         }
-        Ok(Sound { plan, layers })
+        let engine = Mutex::new(Some(engine(plan, layers)?));
+        Ok(Sound { plan, engine })
     }
+}
 
-    /// The engine with these layers, before its first block.
-    fn engine(&self) -> Result<LoopEngine, MediaError> {
-        let (row, id) = (&self.plan.row, self.plan.id);
-        let mut engine = LoopEngine::new(f64::from(self.plan.rate), BLOCK);
-        let layers = self.layers.iter().map(|l| {
-            Some(LoadedLayer {
-                audio: LayerAudio::from_samples(&l.left, &l.right),
-                speed: l.speed,
-                reversed: l.reversed,
-            })
-        });
-        let loop_ = LoadedLoop {
-            layers: layers.collect(),
-            len_beats: row.beats,
-            frames_exact: exact_at(row, self.plan.rate),
-            bpm: row.bpm,
-            offset_beats: 0.0,
-            on: false,
-        };
-        if engine.load(id, loop_).is_err() {
-            return Err(MediaError::Io("the loop cannot be played".into()));
-        }
-        let shown = u16::try_from(self.layers.len()).unwrap_or(u16::MAX);
-        let level = loop_level(row.level_db);
-        engine.set(id, row.reverse, row.half, level, shown);
-        Ok(engine)
+/// The engine with these layers, before its first block.
+fn engine(plan: &Plan, layers: Vec<Option<LoadedLayer>>) -> Result<LoopEngine, MediaError> {
+    let (row, id) = (&plan.row, plan.id);
+    let shown = u16::try_from(layers.len()).unwrap_or(u16::MAX);
+    let mut engine = LoopEngine::new(f64::from(plan.rate), BLOCK);
+    let loop_ = LoadedLoop {
+        layers: layers.into(),
+        len_beats: row.beats,
+        frames_exact: exact_at(row, plan.rate),
+        bpm: row.bpm,
+        offset_beats: 0.0,
+        on: false,
+    };
+    if engine.load(id, loop_).is_err() {
+        return Err(MediaError::Io("the loop cannot be played".into()));
     }
+    engine.set(id, row.reverse, row.half, loop_level(row.level_db), shown);
+    Ok(engine)
 }
 
 /// Nothing is recorded, so nothing is asked for.
@@ -446,7 +439,8 @@ impl MediaImporter for Sound<'_> {
     ) -> Result<u64, MediaError> {
         let row = &self.plan.row;
         let (width, exact) = (width(row), exact_at(row, self.plan.rate));
-        let mut engine = self.engine()?;
+        let engine = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut engine = engine.ok_or_else(|| MediaError::Io("the loop was played".into()))?;
         // The run frame 0 is where the loop's round 0 began.
         let mut run = round_start(self.plan.round.saturating_sub(1) * width, exact);
         let from = round_start(self.plan.round * width, exact);

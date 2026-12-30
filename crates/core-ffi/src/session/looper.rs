@@ -321,6 +321,11 @@ impl Slot {
 }
 
 impl Loops {
+    /// Whether looper `slot` has a store, which an engine may play.
+    pub(super) fn has(&self, slot: PluginInstanceId) -> bool {
+        self.slots.contains_key(&slot)
+    }
+
     /// Whether loop `id` of looper `slot` recorded in the last block.
     pub(super) fn records(&self, slot: PluginInstanceId, id: LoopId) -> bool {
         self.slots.get(&slot).is_some_and(|s| s.records(id))

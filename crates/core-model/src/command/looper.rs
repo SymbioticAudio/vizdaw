@@ -283,7 +283,12 @@ fn count(l: &LoopRow) -> u16 {
 /// Where in `seq` the new tracks of looper `slot` go: below the last track
 /// that plays through its strip, else at the end.
 pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<usize> {
-    let strip = strip_of(d, slot)?;
+    index_below(d, seq, strip_of(d, slot)?)
+}
+
+/// Where in `seq` a new track for what `strip` plays goes: below the last
+/// track that plays through it, else at the end.
+pub fn index_below(d: &Document, seq: SeqId, strip: StripId) -> Result<usize> {
     let lanes = &d.sequence(seq)?.lanes;
     let own = lanes
         .iter()
@@ -291,16 +296,18 @@ pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<u
     Ok(own.map_or(lanes.len(), |i| i + 1))
 }
 
-/// Makes one track of a loop, at `index`.
+/// Makes one track of audio that `strip` played, at `index`; its media is of
+/// `origin`.
 fn add_track(
     d: &mut Document,
     seq: SeqId,
     index: usize,
     strip: StripId,
     t: &LoopTrack,
+    origin: MediaOrigin,
     r: &mut Report,
 ) -> Result<()> {
-    let media = add_file(d, &t.media, MediaOrigin::Looped, r)?;
+    let media = add_file(d, &t.media, origin, r)?;
     let own = d.mixer().strip(strip)?;
     // The master's fader works on the new track too.
     let set = (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan));
@@ -408,9 +415,9 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
         }),
         LooperCmd::ToTrack { slot, seq, tracks } => {
             let strip = strip_of(d, *slot)?;
-            let first = track_index(d, *seq, *slot)?;
+            let first = index_below(d, *seq, strip)?;
             for (i, t) in tracks.iter().enumerate() {
-                add_track(d, *seq, first + i, strip, t, r)?;
+                add_track(d, *seq, first + i, strip, t, MediaOrigin::Looped, r)?;
             }
             Ok(())
         }
