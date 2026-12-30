@@ -355,6 +355,27 @@ fn tap_buf<'a>(g: &Graph, from: usize, src: &'a NodeState, tap: Tap) -> &'a Ster
     }
 }
 
+/// Whether sound comes through the edge `inp` in this run: neither it nor
+/// the fader before it is all the way down. // RT
+fn carries(g: &Graph, inp: &Input) -> bool {
+    let open = match (inp.tap, g.defs.get(inp.from)) {
+        (
+            Tap::Post,
+            Some(NodeDef::Strip {
+                gain_l,
+                gain_r,
+                start_l,
+                start_r,
+                ..
+            }),
+        ) => [gain_l, gain_r, start_l, start_r]
+            .iter()
+            .any(|g| **g != 0.0),
+        _ => true,
+    };
+    open && (inp.start != 0.0 || inp.gain != 0.0)
+}
+
 fn delay_at(v: &[Vec<u32>], i: usize, k: usize) -> u32 {
     v.get(i).and_then(|d| d.get(k)).copied().unwrap_or(0)
 }
@@ -1189,7 +1210,7 @@ unsafe fn render_node(
                 let Some(src) = g.nodes.get(inp.from).map(|c| unsafe { &*c.get() }) else {
                     continue;
                 };
-                if let Some(live) = src.live.filter(|_| inp.start != 0.0 || inp.gain != 0.0) {
+                if let Some(live) = src.live.filter(|_| carries(g, inp)) {
                     // This strip's own input before one that comes from
                     // another strip.
                     let is_own = matches!(g.defs.get(inp.from), Some(NodeDef::Regions { .. }));

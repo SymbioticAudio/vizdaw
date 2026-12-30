@@ -14,7 +14,7 @@ use core_model::document::Document;
 use core_model::ids::{AnyId, SeqId, StripId};
 use core_model::lane::MonitorMode;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
-use core_model::mixer::{Output, PluginSlot, StripKind};
+use core_model::mixer::{GAIN_FLOOR_DB, Output, PluginSlot, StripKind};
 use core_model::sequence::SeqLength;
 use core_model::time::Tick;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -723,8 +723,12 @@ fn an_insert_is_told_where_it_is_and_how_far_its_live_input_reads_ahead() {
         let all = vec![strips[0], strips[1], strips[2], bus, master];
         (b, seq, all, lanes, paths)
     };
-    let told = |live: &[usize]| {
+    let told = |live: &[usize], closed: Option<usize>| {
         let (mut b, seq, strips, lanes, paths) = make();
+        if let Some(i) = closed {
+            let (strip, gain_db) = (strips[i], GAIN_FLOOR_DB);
+            b.mixer(MixerCmd::SetGain { strip, gain_db }).unwrap();
+        }
         let monitor = live.iter().map(|i| MonitorRoute {
             lane: lanes[*i],
             path: paths[*i],
@@ -742,12 +746,13 @@ fn an_insert_is_told_where_it_is_and_how_far_its_live_input_reads_ahead() {
     // The song comes to a strip's last insert as late as the slowest way
     // there, so that all of it comes together.
     let arrive = [100, 100, 107, 107, 107];
-    let leads = |live: &[usize]| {
-        let told = told(live);
+    let leads_with = |live: &[usize], closed| {
+        let told = told(live, closed);
         let (at, leads): (Vec<u64>, Vec<u64>) = told.into_iter().unzip();
         assert_eq!(at, arrive, "{live:?}");
         leads
     };
+    let leads = |live: &[usize]| leads_with(live, None);
     assert_eq!(leads(&[]), [0, 0, 0, 0, 0]);
     // The first strip needs all of the time.
     assert_eq!(leads(&[0]), [0, 0, 0, 0, 0]);
@@ -756,4 +761,6 @@ fn an_insert_is_told_where_it_is_and_how_far_its_live_input_reads_ahead() {
     // Its own first, then the first in the graph.
     assert_eq!(leads(&[2, 1]), [0, 60, 107, 60, 60]);
     assert_eq!(leads(&[0, 1, 2]), [0, 60, 107, 0, 0]);
+    // One with its fader all the way down is not heard further on.
+    assert_eq!(leads_with(&[0, 1], Some(0)), [0, 60, 0, 60, 60]);
 }

@@ -1770,13 +1770,12 @@ fn the_first_press_counts_after_the_engine_was_let_go() {
             x.wait_layers(One, 1);
             let_go(&x, &y, how);
             assert_eq!(x.layers(One), (1, 1));
-            let idle = how != LetGo::DeviceChanged;
-            if idle {
+            // Loop 1 goes on when only the device was opened again.
+            let stopped = how != LetGo::DeviceChanged;
+            if stopped {
                 assert_eq!(x.state(One), LoopState::Stopped, "{how:?}: nothing sounds");
             }
             x.press(Press::Loop(id));
-            // Another song stopped Loop 1. Without one it goes on.
-            let stopped = matches!(how, LetGo::SongPlayed | LetGo::LooperUsed);
             let start = Instant::now();
             x.until("the press", |x| {
                 assert!(start.elapsed().as_secs() < 5, "{how:?} {id:?}: dropped");
