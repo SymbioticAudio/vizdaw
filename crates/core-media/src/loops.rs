@@ -20,10 +20,10 @@
 //! **When a file fails** (a full disk, a folder that is gone) its layer
 //! stays in memory, and the other layers go on. The error comes once, as the
 //! layer's result, maybe before the layer has ended. [`LoopWriter::retry`]
-//! then writes all of it into a new file. Until that is whole, the fullest
-//! part that reached the disk is kept, for a crash: a retry needs room for
-//! the whole layer beside that part. A file that failed to sync never takes
-//! the place of a synced one.
+//! then writes all of it into a new file. Until that is whole, the best part
+//! that reached the disk is kept, for a crash: a synced one before one whose
+//! sync failed, then the one that holds more. A retry needs room for the
+//! whole layer beside that part.
 
 use crate::MediaError;
 use crate::caf::{CafWriter, WriteMode, new_file};
@@ -124,6 +124,19 @@ impl State {
         let result = Err(e);
         self.results.push((LoopWritten { layer, result }, None));
     }
+
+    /// The writer closes: every layer that failed gets its last try.
+    fn close(&mut self) {
+        let failed = self.layers.iter_mut().filter(|(_, l)| l.failed);
+        let again: Vec<u64> = failed
+            .map(|(layer, l)| {
+                l.failed = false;
+                *layer
+            })
+            .collect();
+        again.into_iter().for_each(|layer| self.write(layer));
+        self.closing = true;
+    }
 }
 
 /// Never held while the disk is used.
@@ -140,6 +153,10 @@ struct Shared {
     /// Test hook: layers whose file's next sync fails.
     #[cfg(test)]
     bad_syncs: Mutex<Vec<u64>>,
+    /// Test hook: the next write or sync that fails has the writer close at
+    /// that moment, and is the last to fail.
+    #[cfg(test)]
+    close_in_failure: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
@@ -149,6 +166,15 @@ impl Shared {
         if let Some(i) = bad.iter().position(|l| *l == layer) {
             bad.remove(i);
             writer.fail_sync_for_test();
+            self.failing();
+        }
+    }
+
+    fn failing(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.close_in_failure.swap(false, Relaxed) {
+            self.room.store(usize::MAX, Relaxed);
+            guard(&self.state).close();
         }
     }
 }
@@ -168,6 +194,10 @@ impl LoopWriter {
     /// Starts the thread for the song in the folder `package`, which must be
     /// there. [`LOOPS_DIR`] is made with the first file.
     pub fn start(package: &Path) -> Result<LoopWriter, MediaError> {
+        LoopWriter::start_syncing(package, SYNC_EVERY)
+    }
+
+    fn start_syncing(package: &Path, every: Duration) -> Result<LoopWriter, MediaError> {
         check_package(package)?;
         let shared = Arc::new(Shared::default());
         #[cfg(test)]
@@ -180,6 +210,7 @@ impl LoopWriter {
             open: BTreeMap::new(),
             names: Names { one: 1, two: 1 },
             synced: Instant::now(),
+            every,
         };
         let thread = std::thread::Builder::new()
             .name("vizdaw-loops".into())
@@ -298,9 +329,10 @@ impl LoopWriter {
     }
 
     /// Writes a layer that failed again, all of it into a new file unless
-    /// nothing is wrong with the one it has; another result follows. It needs room for the whole layer beside the
-    /// part that is on the disk. It may still be being recorded. False if the
-    /// layer has not failed. An error nobody has taken is forgotten.
+    /// nothing is wrong with the one it has; another result follows. It needs
+    /// room for the whole layer beside the part that is on the disk. The
+    /// layer may still be being recorded. False if it has not failed. An
+    /// error nobody has taken is forgotten.
     pub fn retry(&self, layer: u64) -> bool {
         let mut state = guard(&self.shared.state);
         match state.layers.get_mut(&layer) {
@@ -346,18 +378,7 @@ impl Drop for LoopWriter {
     /// more: their audio goes with the writer. A layer that has not ended
     /// leaves the file a crash would.
     fn drop(&mut self) {
-        {
-            let mut state = guard(&self.shared.state);
-            let failed = state.layers.iter_mut().filter(|(_, l)| l.failed);
-            let again: Vec<u64> = failed
-                .map(|(layer, l)| {
-                    l.failed = false;
-                    *layer
-                })
-                .collect();
-            again.into_iter().for_each(|layer| state.write(layer));
-            state.closing = true;
-        }
+        guard(&self.shared.state).close();
         self.shared.work.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -410,14 +431,12 @@ struct Part {
 }
 
 impl Part {
-    /// Whether it is to take the place of `old`. As a file is only added to,
-    /// the one with more chunks has all that is in the other.
+    /// Whether it is to take the place of `old`. Only what is surely on the
+    /// disk counts, so a synced one is better than one that is not, however
+    /// much that holds. Among equals more chunks are better: as a file is
+    /// only added to, they are all of the other's too.
     fn beats(&self, old: &Part) -> bool {
-        match (self.synced, old.synced) {
-            (true, false) => self.chunks >= old.chunks,
-            (false, true) => false,
-            _ => self.chunks > old.chunks,
-        }
+        (self.synced, self.chunks) > (old.synced, old.chunks)
     }
 }
 
@@ -483,6 +502,8 @@ struct Files {
     open: BTreeMap<u64, Slot>,
     names: Names,
     synced: Instant,
+    /// How often it syncs.
+    every: Duration,
 }
 
 impl Files {
@@ -504,7 +525,7 @@ impl Files {
                 }
                 None => {}
             }
-            if self.synced.elapsed() >= SYNC_EVERY {
+            if self.synced.elapsed() >= self.every {
                 self.sync();
             }
         }
@@ -531,7 +552,7 @@ impl Files {
             }
             let work = &self.shared.work;
             state = if syncs {
-                let Some(left) = SYNC_EVERY.checked_sub(self.synced.elapsed()) else {
+                let Some(left) = self.every.checked_sub(self.synced.elapsed()) else {
                     return Some(None);
                 };
                 let woken = work.wait_timeout(state, left);
@@ -542,8 +563,13 @@ impl Files {
         }
     }
 
+    fn closing(&self) -> bool {
+        guard(&self.shared.state).closing
+    }
+
     /// Syncs the files, and finds those that are gone.
     fn sync(&mut self) {
+        let closing = self.closing();
         let mut failed = Vec::new();
         for (layer, slot) in &mut self.open {
             let Some(open) = &mut slot.open else {
@@ -564,7 +590,7 @@ impl Files {
             }
         }
         for (layer, e) in failed {
-            self.fail(layer, e);
+            self.fail(layer, e, closing);
         }
         self.synced = Instant::now();
     }
@@ -572,10 +598,11 @@ impl Files {
     /// Brings a layer's file up to what is in memory, and finishes it if
     /// the layer has ended.
     fn write(&mut self, layer: u64) {
+        let closing = self.closing();
         let (file, made) = match guarded(|| self.bring_up(layer)) {
             Ok(None) => return,
             Ok(Some(finished)) => finished,
-            Err(e) => return self.fail(layer, e),
+            Err(e) => return self.fail(layer, e, closing),
         };
         let slot = self.open.remove(&layer).unwrap_or_default();
         if let Some(part) = slot.part {
@@ -648,10 +675,12 @@ impl Files {
         Ok(Some((file, open.made)))
     }
 
-    /// Gives up a layer's file. The fullest part on the disk stays until the
+    /// Gives up a layer's file. The best part on the disk stays until the
     /// layer is written or dropped.
-    fn fail(&mut self, layer: u64, e: MediaError) {
-        let closing = guard(&self.shared.state).closing;
+    ///
+    /// `closing` is whether the writer was closing before what failed was
+    /// begun: if so, that was the last try.
+    fn fail(&mut self, layer: u64, e: MediaError, closing: bool) {
         let slot = self.open.entry(layer).or_default();
         let shut = slot.shut.take();
         let part = slot.open.take().map(|open| {
@@ -671,8 +700,8 @@ impl Files {
         }
         let mut state = guard(&self.shared.state);
         if state.closing && !closing && state.layers.contains_key(&layer) {
-            // The writer closed meanwhile, and did not see the failure: this
-            // layer still has its last try.
+            // It closed meanwhile, maybe before this layer had failed: that
+            // still has its last try.
             state.write(layer);
             return;
         }
@@ -714,7 +743,10 @@ impl Open {
     fn take_room(&mut self, shared: &Shared) {
         use std::sync::atomic::Ordering::Relaxed;
         match shared.room.load(Relaxed) {
-            0 => self.writer.fail_writes_for_test(),
+            0 => {
+                self.writer.fail_writes_for_test();
+                shared.failing();
+            }
             room => shared.room.store(room - 1, Relaxed),
         }
     }
@@ -1050,7 +1082,7 @@ mod tests {
             ((1, true), (1, false), old_one, old_one),
             ((1, false), (2, true), new_one, new_one),
             ((1, false), (1, true), new_one, new_one),
-            ((2, false), (1, true), old_one, both),
+            ((2, false), (1, true), new_one, both),
             ((1, false), (2, false), new_one, both),
             ((2, false), (1, false), old_one, both),
         ] {
@@ -1075,6 +1107,217 @@ mod tests {
                 assert_eq!(paths.map(|p| p.exists()), stay, "{what}");
             }
         }
+    }
+
+    /// The writer starts to close while a write, the sync at a layer's end or
+    /// one in between is failing: the layer still gets its last try.
+    #[test]
+    fn closing_during_a_failure_still_gives_the_last_try() {
+        for (what, ended) in [("write", false), ("sync", true), ("sync", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let every = Duration::from_millis(5);
+            let mut w = LoopWriter::start_syncing(dir.path(), every).unwrap();
+            w.shared.close_in_failure.store(true, Ordering::Relaxed);
+            if what == "write" {
+                w.shared.room.store(0, Ordering::Relaxed);
+            } else {
+                guard(&w.shared.bad_syncs).push(1);
+            }
+            {
+                // Both at once, so that the end is known in the first try.
+                let mut state = guard(&w.shared.state);
+                state.layers.insert(
+                    1,
+                    Layer {
+                        id: LoopId::One,
+                        rate: 48_000.0,
+                        chunks: vec![Some(chunk(1.0))],
+                        frames: ended.then_some(CHUNK),
+                        failed: false,
+                    },
+                );
+                state.write(1);
+            }
+            w.shared.work.notify_one();
+            // The thread ends by itself; only then is the writer dropped.
+            let thread = w.thread.take().unwrap();
+            thread.join().unwrap();
+            drop(w);
+            let what = format!("{what}, ended: {ended}");
+            assert_eq!(files(dir.path()), 1, "{what}");
+            let path = dir.path().join(LOOPS_DIR).join("Loop 1 2.caf");
+            assert!(path.exists(), "{what}: no last try");
+            holds(dir.path(), "Loop 1 2.caf", 1, 1);
+        }
+    }
+
+    /// The next number of a small random generator.
+    fn random(seed: &mut u64, below: u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 20) % below
+    }
+
+    /// What a layer of the random run was given, and what came of it.
+    #[derive(Default)]
+    struct Played {
+        /// The value of each chunk; 0 is a gap.
+        values: Vec<f32>,
+        frames: Option<usize>,
+        dropped: bool,
+        tries: usize,
+        errors: usize,
+        file: Option<LoopFile>,
+    }
+
+    impl Played {
+        fn frames(&self) -> usize {
+            self.frames.unwrap_or(self.values.len() * CHUNK_FRAMES)
+        }
+
+        /// Whether `pcm` is the layer's beginning.
+        fn begins(&self, pcm: &LayerPcm) -> bool {
+            let sides = pcm
+                .left
+                .chunks(CHUNK_FRAMES)
+                .zip(pcm.right.chunks(CHUNK_FRAMES));
+            sides.enumerate().all(|(i, (left, right))| {
+                let value = self.values.get(i).copied().unwrap_or(0.0);
+                let same = |side: &[f32], v: f32| side.iter().all(|s| s.to_bits() == v.to_bits());
+                same(left, value) && same(right, if value == 0.0 { 0.0 } else { -value })
+            })
+        }
+
+        fn took(&mut self, written: LoopWritten, what: &str) {
+            match written.result {
+                Err(_) => self.errors += 1,
+                Ok(file) => {
+                    assert!(self.file.is_none(), "{what}: finished twice");
+                    self.file = Some(file);
+                }
+            }
+            assert!(self.errors <= self.tries, "{what}: an error told twice");
+        }
+
+        /// The finished file is the layer, bit for bit.
+        fn check(&self, file: &LoopFile, what: &str) {
+            assert_eq!(
+                file.hash,
+                crate::caf::hash_file(&file.path).unwrap(),
+                "{what}"
+            );
+            let pcm = read_layer(&file.path, 48_000.0, None).unwrap();
+            assert_eq!(Some(pcm.left.len()), self.frames, "{what}");
+            assert_eq!(file.frames as usize, pcm.left.len(), "{what}");
+            assert!(self.begins(&pcm), "{what}");
+        }
+    }
+
+    /// The files of layer 0 or 1, which are of loop 1 and 2.
+    fn files_of(package: &Path, layer: usize) -> Vec<PathBuf> {
+        let name = ["Loop 1", "Loop 2"][layer];
+        let Ok(dir) = std::fs::read_dir(package.join(LOOPS_DIR)) else {
+            return Vec::new();
+        };
+        let paths = dir.map(|e| e.unwrap().path());
+        paths
+            .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with(name))
+            .collect()
+    }
+
+    fn random_round(round: u64) {
+        let seed = &mut (0x9E37_79B9_7F4A_7C15 ^ (round + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
+        let dir = tempfile::tempdir().unwrap();
+        let every = [Duration::from_millis(4), SYNC_EVERY][random(seed, 2) as usize];
+        let w = LoopWriter::start_syncing(dir.path(), every).unwrap();
+        let ids = [LoopId::One, LoopId::Two];
+        let mut played = [Played::default(), Played::default()];
+        played.iter_mut().for_each(|p| p.tries = 1);
+        for step in 0..18 {
+            let what = format!("round {round}, step {step}");
+            let l = random(seed, 2) as usize;
+            let (layer, p) = (l as u64, &mut played[l]);
+            let open = p.frames.is_none() && !p.dropped;
+            match random(seed, 16) {
+                0..=6 if open => {
+                    let gap = random(seed, 6).saturating_sub(3) as usize;
+                    p.values.resize(p.values.len() + gap, 0.0);
+                    let value = (1 + l * 100 + p.values.len()) as f32 / 256.0;
+                    let index = p.values.len() as u32;
+                    w.chunk(layer, ids[l], 48_000.0, index, chunk(value));
+                    p.values.push(value);
+                }
+                7 if open && !p.values.is_empty() => {
+                    let index = random(seed, p.values.len() as u64) as u32;
+                    w.chunk(layer, ids[l], 48_000.0, index, chunk(0.9));
+                }
+                8 | 9 => w
+                    .shared
+                    .room
+                    .store(random(seed, 3) as usize, Ordering::Relaxed),
+                10 => w.shared.room.store(usize::MAX, Ordering::Relaxed),
+                11 => guard(&w.shared.bad_syncs).push(layer),
+                12 | 13 => p.tries += usize::from(w.retry(layer)),
+                14 if open && !p.values.is_empty() => {
+                    // Inside the last chunk, or in silence after it.
+                    let last = (p.values.len() - 1) * CHUNK_FRAMES;
+                    let frames = last + 1 + random(seed, 2 * CHUNK) as usize;
+                    w.done(layer, frames as u64);
+                    p.frames = Some(frames);
+                }
+                15 if random(seed, 4) == 0 => {
+                    w.drop_layer(layer);
+                    p.dropped = true;
+                }
+                _ => {}
+            }
+            for written in w.finished() {
+                played[written.layer as usize].took(written, &what);
+            }
+            for l in 0..2 {
+                let there = files_of(dir.path(), l).len();
+                assert!(there <= 2, "{what}: {there} files of layer {l}");
+            }
+            std::thread::sleep(Duration::from_micros(random(seed, 400)));
+        }
+        let works = random(seed, 4) > 0;
+        if works {
+            w.shared.room.store(usize::MAX, Ordering::Relaxed);
+            guard(&w.shared.bad_syncs).clear();
+        }
+        drop(w);
+        for (l, p) in played.iter().enumerate() {
+            let what = format!("round {round}, layer {l}, the disk works: {works}");
+            let there = files_of(dir.path(), l);
+            if let Some(file) = &p.file {
+                p.check(file, &what);
+                assert_eq!(there, std::slice::from_ref(&file.path), "{what}");
+                continue;
+            }
+            if p.dropped {
+                assert!(there.is_empty(), "{what}: dropped");
+                continue;
+            }
+            let read: Vec<LayerPcm> = there
+                .iter()
+                .map(|path| read_layer(path, 48_000.0, None).unwrap())
+                .collect();
+            assert!(read.iter().all(|pcm| p.begins(pcm)), "{what}");
+            if works && !p.values.is_empty() {
+                let whole = read.iter().any(|pcm| pcm.left.len() == p.frames());
+                assert!(whole, "{what}: not all of it is on the disk");
+            }
+        }
+    }
+
+    #[test]
+    fn a_random_run_loses_nothing() {
+        std::thread::scope(|scope| {
+            for part in 0..10 {
+                scope.spawn(move || (part * 18..(part + 1) * 18).for_each(random_round));
+            }
+        });
     }
 
     #[test]

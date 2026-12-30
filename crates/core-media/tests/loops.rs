@@ -1,6 +1,6 @@
-//! Loop files (looper design, "Loop files"): a layer's chunks go into a
-//! file of their own as they come, in any order, and read back as they were
-//! played.
+//! Loop files (looper design, "Loop files"): a layer's chunks, which come
+//! once each and in ascending order, go into a file of their own as they
+//! come, and read back as they were played.
 
 use core_dsp::looper::{CHUNK_FRAMES, Chunk, LayerPcm, LoopId, SharedChunk};
 use core_media::MediaError;
