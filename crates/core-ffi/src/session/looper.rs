@@ -30,6 +30,7 @@ use super::looper_row::{LayerPeaks, Peaks, of_file, whole_frames};
 use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, plugins, recording_busy, slot_name,
 };
+use crate::loop_to_track::loop_name as name;
 use crate::media::OfflineReasonRow;
 use crate::snapshot::DocSnapshot;
 use core_dsp::looper::{
@@ -52,7 +53,7 @@ use std::time::{Duration, Instant};
 
 /// How long an undo, a removal or a close waits for a layer's file: as long
 /// as for a recording's.
-const WAIT: Duration = crate::record::FINISH_WAIT;
+pub(super) const WAIT: Duration = crate::record::FINISH_WAIT;
 /// How often it looks meanwhile.
 const LOOK: Duration = Duration::from_millis(5);
 /// No block came for this long: the device stands still, and what has to wait
@@ -105,16 +106,8 @@ fn not_saved(id: LoopId) -> VizError {
     }
 }
 
-fn not_a_looper() -> VizError {
+pub(super) fn not_a_looper() -> VizError {
     crate::events::bad("that plug-in is not a looper")
-}
-
-/// A loop as the user knows it.
-fn name(id: LoopId) -> &'static str {
-    match id {
-        LoopId::One => "Loop 1",
-        LoopId::Two => "Loop 2",
-    }
 }
 
 pub(super) fn index(id: LoopId) -> usize {
@@ -328,6 +321,25 @@ impl Slot {
 }
 
 impl Loops {
+    /// Whether loop `id` of looper `slot` recorded in the last block.
+    pub(super) fn records(&self, slot: PluginInstanceId, id: LoopId) -> bool {
+        self.slots.get(&slot).is_some_and(|s| s.records(id))
+    }
+
+    /// Why the song does not have all of loop `id` of looper `slot` yet.
+    pub(super) fn not_whole(&self, slot: PluginInstanceId, id: LoopId) -> Option<VizError> {
+        if self.records(slot, id) {
+            return Some(loop_records());
+        }
+        let mut bad = self.in_line(slot, id).map(|l| self.is_bad(l)).peekable();
+        bad.peek()?;
+        Some(if bad.any(|b| b) {
+            not_saved(id)
+        } else {
+            still_saving()
+        })
+    }
+
     /// How many layers of a loop are in line, and whether one of them has no
     /// file because writing it failed.
     fn in_line(&self, slot: PluginInstanceId, id: LoopId) -> impl Iterator<Item = &Layer> {
@@ -611,7 +623,7 @@ pub(super) fn set_of(doc: &Document, id: PluginInstanceId) -> Option<LoopSet> {
     Some(set.unwrap_or_else(|| LoopSet::new(SeqId(0))))
 }
 
-fn row_of(doc: &Document, slot: PluginInstanceId, id: LoopId) -> Option<LoopRow> {
+pub(super) fn row_of(doc: &Document, slot: PluginInstanceId, id: LoopId) -> Option<LoopRow> {
     set_of(doc, slot).and_then(|s| s.loops.into_iter().nth(index(id)))
 }
 
@@ -1428,7 +1440,7 @@ impl Session {
     }
 
     /// Hands a press to the looper's engine.
-    fn press_now(
+    pub(super) fn press_now(
         &self,
         inner: &mut Inner,
         slot: PluginInstanceId,

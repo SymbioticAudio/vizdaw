@@ -234,6 +234,7 @@ pub fn failure_title(kind: JobKindRow) -> &'static str {
         K::ExportAaf => "AAF Export Failed",
         K::ImportAaf => "AAF Import Failed",
         K::ImportStems => "Stems Import Failed",
+        K::LoopToTrack => "To Track Failed",
     }
 }
 
@@ -255,6 +256,7 @@ pub fn job_text(kind: JobKindRow) -> &'static str {
         K::ExportAaf => "Exporting AAF…",
         K::ImportAaf => "Importing AAF…",
         K::ImportStems => "Importing Stems…",
+        K::LoopToTrack => "Putting the loop on a track…",
     }
 }
 
@@ -516,6 +518,10 @@ impl DocumentModel {
     /// the app's polling and the control channel both answer through
     /// here.
     pub fn job_answer(&self, r: &JobRow) -> JobAnswer {
+        if (r.kind, r.state) == (JobKindRow::LoopToTrack, JobStateRow::Done) {
+            let made = self.session.looper_to_track_report(r.id).ok().flatten();
+            return JobAnswer::Ok(made.map(|m| crate::looper::made_text(&m)));
+        }
         let bounced = if r.kind == JobKindRow::Bounce {
             self.session.bounce_result(r.id).ok().flatten()
         } else {
@@ -571,7 +577,7 @@ impl DocumentModel {
             );
             match answer {
                 JobAnswer::Wait => still.push(r),
-                JobAnswer::Ok(_) => {
+                JobAnswer::Ok(status) => {
                     if !r.problems.is_empty() {
                         self.job_problems = r.problems.clone();
                     }
@@ -606,6 +612,9 @@ impl DocumentModel {
                     // A done Hold job is a preview, not a report.
                     self.merge_job_done(&r);
                     self.refresh_after_job();
+                    if r.kind == JobKindRow::LoopToTrack && status.is_some() {
+                        self.set_status(status);
+                    }
                 }
                 JobAnswer::Failed(message) => {
                     if r.state == JobStateRow::Cancelled {

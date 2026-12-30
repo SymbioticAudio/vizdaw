@@ -3,6 +3,7 @@
 //! one-line hooks these tasks name.
 
 use super::{Inner, Session, edit_open_busy, records_busy};
+use crate::co_producer_branches::Playhead;
 use crate::control::ControlArg;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
@@ -55,6 +56,30 @@ impl PluginLookup for LiveLookup {
         })
         .ok()
         .flatten()
+    }
+}
+
+/// [`LiveLookup`] for a preview, which also knows where the song is.
+pub(super) struct PreviewLookup {
+    pub(super) live: LiveLookup,
+    pub(super) playhead: Option<Playhead>,
+}
+
+impl PluginLookup for PreviewLookup {
+    fn resolve(&self, text: &str, want: PluginKind) -> Result<PluginRef, VizError> {
+        self.live.resolve(text, want)
+    }
+
+    fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
+        self.live.params(slot)
+    }
+
+    fn has_sidechain_input(&self, slot: PluginInstanceId) -> Option<bool> {
+        self.live.has_sidechain_input(slot)
+    }
+
+    fn playhead(&self) -> Option<Playhead> {
+        self.playhead
     }
 }
 

@@ -23,7 +23,9 @@ use crate::plugin_window::HEADER_HEIGHT;
 
 mod commands;
 
-pub use commands::{ActiveLooper, CHOOSE_FIRST, LooperPlace, host_ns, is_command, run, run_key};
+pub use commands::{
+    ActiveLooper, CHOOSE_FIRST, LooperPlace, host_ns, is_command, made_text, run, run_key,
+};
 pub(crate) use commands::{Loopers, run_command};
 pub use core_dsp::looper::{LoopId, LoopState, LoopView, Press};
 

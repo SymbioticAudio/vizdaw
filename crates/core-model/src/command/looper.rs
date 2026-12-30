@@ -3,13 +3,20 @@
 //! ([`crate::looper`]).
 
 use super::Report;
+use super::audio::{self, AudioCmd};
 use super::media::{NewMedia, add_file};
+use super::routing::add_output;
 use crate::document::{Document, MediaOrigin, SlotOwner};
 use crate::error::{ModelError, Result};
-use crate::ids::{AnyId, PluginInstanceId, SeqId};
+use crate::event::Fade;
+use crate::ids::{AnyId, PluginInstanceId, SeqId, StripId};
+use crate::lane::Lane;
 use crate::looper::{
     LoopLayer, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS, check, is_looper, next_shown,
 };
+use crate::marks::lane_strip;
+use crate::mixer::StripKind;
+use crate::time::Tick;
 use std::sync::Arc;
 
 /// What a finished layer was made as. A loop's first layer gives the row
@@ -56,6 +63,28 @@ pub enum LoopChange {
     Reverse(bool),
     /// Half speed or not.
     Half(bool),
+}
+
+/// One new track that a loop is put on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopTrack {
+    /// The track's name, and its channel's.
+    pub name: String,
+    /// Its file.
+    pub media: NewMedia,
+    /// The regions of that file.
+    pub copies: Vec<LoopCopy>,
+}
+
+/// One copy of a loop on a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopCopy {
+    /// Where it begins.
+    pub tick: Tick,
+    /// Its first frame in the file.
+    pub source_offset: u64,
+    /// Its length in frames.
+    pub length: u64,
 }
 
 /// Looper edits. `loop_` is 0 for Loop 1 and 1 for Loop 2.
@@ -113,6 +142,17 @@ pub enum LooperCmd {
         /// With Song.
         with_song: bool,
     },
+    /// Put a loop on new audio tracks, below the looper's own track or else
+    /// at the end. Each has a channel of its own with the output, fader and
+    /// pan of the looper's. The loop stays as it is.
+    ToTrack {
+        /// The looper.
+        slot: PluginInstanceId,
+        /// The sequence the tracks are in.
+        seq: SeqId,
+        /// The tracks, from the top.
+        tracks: Vec<LoopTrack>,
+    },
 }
 
 impl LooperCmd {
@@ -128,6 +168,7 @@ impl LooperCmd {
             } => "Clear Loops",
             LooperCmd::Clear { .. } => "Clear Loop",
             LooperCmd::Set { .. } | LooperCmd::SetOptions { .. } => "Change Looper",
+            LooperCmd::ToTrack { .. } => "Loop to Track",
         }
     }
 
@@ -155,6 +196,27 @@ impl LooperCmd {
     }
 }
 
+/// The strip of looper `slot`.
+fn strip_of(d: &Document, slot: PluginInstanceId) -> Result<StripId> {
+    check_looper(d, slot)?;
+    match d.find_slot(slot) {
+        Some(SlotOwner::Insert(strip, _)) => Ok(strip),
+        _ => Err(ModelError::invalid("that plug-in is not a looper")),
+    }
+}
+
+/// Refuses a slot that holds no looper.
+fn check_looper(d: &Document, slot: PluginInstanceId) -> Result<()> {
+    let held = d
+        .plugin_slot(slot)
+        .ok_or(ModelError::UnknownId(AnyId::Plugin(slot)))?;
+    let instrument = matches!(d.find_slot(slot), Some(SlotOwner::Instrument(_)));
+    if instrument || !is_looper(&held.plugin) {
+        return Err(ModelError::invalid("that plug-in is not a looper"));
+    }
+    Ok(())
+}
+
 /// Changes the loop set of looper `slot` with `f` and checks the result. A
 /// looper without one starts from a new looper's, and stays without one if
 /// `f` leaves it at that.
@@ -163,13 +225,10 @@ fn edit(
     slot: PluginInstanceId,
     f: impl FnOnce(&mut LoopSet) -> Result<()>,
 ) -> Result<()> {
+    check_looper(d, slot)?;
     let held = d
         .plugin_slot(slot)
         .ok_or(ModelError::UnknownId(AnyId::Plugin(slot)))?;
-    let instrument = matches!(d.find_slot(slot), Some(SlotOwner::Instrument(_)));
-    if instrument || !is_looper(&held.plugin) {
-        return Err(ModelError::invalid("that plug-in is not a looper"));
-    }
     let (mut set, fresh) = match &held.looper {
         Some(old) => (old.as_ref().clone(), None),
         None => {
@@ -219,6 +278,59 @@ fn add_layer(l: &mut LoopRow, layer: LoopLayer, row: &NewLoop) -> Result<()> {
 /// How many layers `l` has.
 fn count(l: &LoopRow) -> u16 {
     u16::try_from(l.layers.len()).unwrap_or(u16::MAX)
+}
+
+/// Where in `seq` the new tracks of looper `slot` go: below the last track
+/// that plays through its strip, else at the end.
+pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<usize> {
+    let strip = strip_of(d, slot)?;
+    let lanes = &d.sequence(seq)?.lanes;
+    let own = lanes
+        .iter()
+        .rposition(|l| lane_strip(d, l.id) == Some(strip));
+    Ok(own.map_or(lanes.len(), |i| i + 1))
+}
+
+/// Makes one track of a loop, at `index`.
+fn add_track(
+    d: &mut Document,
+    seq: SeqId,
+    index: usize,
+    strip: StripId,
+    t: &LoopTrack,
+    r: &mut Report,
+) -> Result<()> {
+    let media = add_file(d, &t.media, MediaOrigin::Looped, r)?;
+    let own = d.mixer().strip(strip)?;
+    // The master's fader works on the new track too.
+    let set = (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan));
+    let out = add_output(d, &t.name, "audio:1-2", r);
+    let new = d.mixer().find_kind(StripKind::AudioPath(out));
+    if let (Some(new), Some((output, gain_db, pan))) = (new, set) {
+        let new = d.mixer_mut().strip_mut(new)?;
+        (new.output, new.gain_db, new.pan) = (output, gain_db, pan);
+    }
+    let c = d.counters_mut();
+    let (lane, take) = (c.alloc_lane(), c.alloc_take());
+    let mut row = Lane::new(lane, take, t.name.clone());
+    row.audio_out = Some(out);
+    d.seq_mut(seq)?.lanes.insert(index, row);
+    r.created.extend([AnyId::Lane(lane), AnyId::Take(take)]);
+    for copy in &t.copies {
+        let region = AudioCmd::Insert {
+            seq,
+            lane,
+            tick: copy.tick,
+            media,
+            source_offset: copy.source_offset,
+            length: copy.length,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        };
+        audio::apply(d, &region, r)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result<()> {
@@ -294,5 +406,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             set.with_song = *with_song;
             Ok(())
         }),
+        LooperCmd::ToTrack { slot, seq, tracks } => {
+            let strip = strip_of(d, *slot)?;
+            let first = track_index(d, *seq, *slot)?;
+            for (i, t) in tracks.iter().enumerate() {
+                add_track(d, *seq, first + i, strip, t, r)?;
+            }
+            Ok(())
+        }
     }
 }

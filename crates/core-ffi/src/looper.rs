@@ -3,6 +3,7 @@
 //! loop store's [`LooperView`].
 
 use crate::edit::MonitorModeRow;
+use core_model::ids::LaneId;
 use core_model::looper::{LoopStopAt, LoopUnit};
 
 pub use core_host::builtin::looper::LooperView;
@@ -62,6 +63,23 @@ pub struct LooperLoopRow {
     pub missing: bool,
     /// Why a layer's file could not be written, as a sentence.
     pub file_error: Option<String>,
+}
+
+/// What To Track made of a loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToTrackReport {
+    /// 0 is Loop 1.
+    pub loop_: u8,
+    /// The new tracks, from the top.
+    pub tracks: Vec<LaneId>,
+    /// One track for each layer.
+    pub split: bool,
+    /// The copies on each track.
+    pub copies: usize,
+    /// Whether they fill the song's loop range.
+    pub in_range: bool,
+    /// Effects after the looper on its strip are not on the tracks.
+    pub effects_not_copied: bool,
 }
 
 /// The track a looper listens to.

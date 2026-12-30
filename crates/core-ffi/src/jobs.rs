@@ -46,6 +46,8 @@ pub enum JobKindRow {
     ImportAaf,
     /// Import a folder of stems as a new project (stems import, Task 5).
     ImportStems,
+    /// Put a loop on new tracks (To Track).
+    LoopToTrack,
 }
 
 /// Where a job is.
@@ -230,6 +232,13 @@ pub enum Work {
         /// The tracks and maps (boxed: they are large), or why there are
         /// none (`"Cancelled"`: it was cancelled).
         result: Result<Box<crate::stems::StemsImported>, String>,
+    },
+    /// Loop to Track.
+    LoopToTrack {
+        /// What is to be made.
+        plan: Box<crate::loop_to_track::Plan>,
+        /// A file for each track, or why there are none.
+        files: Result<Vec<Imported>, String>,
     },
     /// Cancelled before it finished (whatever it wrote is removed).
     Cancelled,

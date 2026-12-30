@@ -80,6 +80,8 @@ pub enum Press {
     Loop(LoopId),
     /// The looper's Stop.
     Stop,
+    /// One loop stops at once, for its track (To Track). It is no button.
+    StopLoop(LoopId),
     /// Clear on one loop.
     Clear(LoopId),
     /// Clear both loops.
@@ -217,7 +219,7 @@ impl Rules {
 
     /// What `p`, pressed at run frame `run`, does. A button pressed again
     /// within 40 ms does nothing, nor does a loop's button within 150 ms of
-    /// that loop ending by itself; the song's presses are always taken. // RT
+    /// that loop ending by itself; what is no button is always taken. // RT
     pub fn press(&mut self, p: Press, run: u64) -> Acts {
         let mut acts = Acts {
             list: [None; MAX_ACTS],
@@ -231,6 +233,7 @@ impl Rules {
                 self.stop_button(LoopId::One, &mut acts);
                 self.stop_button(LoopId::Two, &mut acts);
             }
+            Press::StopLoop(id) => self.stop_loop(id, &mut acts),
             Press::Clear(id) => self.clear_button(id, &mut acts),
             Press::ClearAll => {
                 self.clear_button(LoopId::One, &mut acts);
@@ -389,15 +392,15 @@ impl Rules {
         last.is_some_and(|at| at.abs_diff(run) <= window)
     }
 
-    /// Where the time of a button's last press is held; none for the
-    /// song. // RT
+    /// Where the time of a button's last press is held; none for what
+    /// is no button. // RT
     fn last(&mut self, p: Press) -> Option<&mut Option<u64>> {
         match p {
             Press::Loop(id) => Some(&mut self.side(id).pressed),
             Press::Clear(id) => Some(&mut self.side(id).cleared),
             Press::Stop => Some(&mut self.stopped),
             Press::ClearAll => Some(&mut self.cleared_all),
-            Press::SongPlay | Press::SongStop => None,
+            Press::StopLoop(_) | Press::SongPlay | Press::SongStop => None,
         }
     }
 
@@ -507,6 +510,17 @@ impl Rules {
             }
             // A second press.
             LoopState::Ending => self.silence(id, StopAt::Now, acts),
+        }
+        self.side(id).on = false;
+    }
+
+    /// Stops a loop that is now on a track. One that records goes on: its
+    /// layer is not on that track. // RT
+    fn stop_loop(&mut self, id: LoopId, acts: &mut Acts) {
+        match self.state(id) {
+            LoopState::Playing | LoopState::Ending => self.silence(id, StopAt::Now, acts),
+            LoopState::Stopped => {}
+            _ => return,
         }
         self.side(id).on = false;
     }

@@ -804,3 +804,50 @@ fn a_press_from_before_the_beat_finds_the_loop_waiting() {
     rig.rules.waits_again(One);
     assert_eq!(rig.state(One), Playing);
 }
+
+#[test]
+fn one_loop_is_stopped_at_once_and_the_other_goes_on() {
+    for id in [One, Two] {
+        // Whatever the looper's own Stop does.
+        for stop_at in [StopAt::Now, StopAt::LoopEnd, StopAt::Fade] {
+            for take_turns in [false, true] {
+                let o = Options {
+                    stop_at,
+                    take_turns,
+                    ..options()
+                };
+                for state in [Playing, Ending] {
+                    if state == Ending && stop_at == StopAt::Now {
+                        continue;
+                    }
+                    let mut rig = Rig::new(o);
+                    rig.to(id, state);
+                    let acts = rig.press(Press::StopLoop(id));
+                    assert_eq!(acts, [Silence(id, StopAt::Now)]);
+                    assert_eq!((rig.state(id), rig.on(id)), (Stopped, false));
+                }
+            }
+        }
+        let mut rig = Rig::new(options());
+        rig.to(One, Playing);
+        rig.to(Two, Playing);
+        rig.press(Press::StopLoop(id));
+        assert_eq!(rig.state(other(id)), Playing);
+        assert!(rig.on(other(id)));
+        // One that waits for the song's Play no longer does.
+        let mut rig = Rig::new(options());
+        rig.to(id, Stopped);
+        assert!(rig.on(id));
+        assert_eq!(rig.press(Press::StopLoop(id)), []);
+        assert!(!rig.on(id));
+        assert_eq!(rig.press(Press::SongPlay), []);
+        // One that records goes on.
+        for state in [Empty, Waiting, Recording, Finishing, Overdubbing] {
+            let mut rig = Rig::new(options());
+            rig.to(id, state);
+            let on = rig.on(id);
+            assert_eq!(rig.press(Press::StopLoop(id)), []);
+            assert_eq!((rig.state(id), rig.on(id)), (state, on));
+        }
+    }
+}
