@@ -100,10 +100,10 @@ fn problems(v: &Value) -> Vec<String> {
 
 #[test]
 fn a_v18_song_opens_unchanged() {
-    assert_eq!(VERSION, 19);
+    assert_eq!(VERSION, 20);
     let d = plain_song();
     let now = to_json(&d).unwrap();
-    let old = now.replace("\"version\": 19", "\"version\": 18");
+    let old = now.replace("\"version\": 20", "\"version\": 18");
     assert_ne!(old, now);
     let v: Value = serde_json::from_str(&old).unwrap();
     assert_eq!(migrate_v18_to_v19(v.clone()).unwrap(), v);
@@ -141,11 +141,11 @@ fn an_older_build_is_told_the_song_is_newer() {
     // A build stops at the header when the version is above its own, so
     // it never sees the unknown field.
     let mut v = json_of(&pattern_song().0);
-    assert_eq!(v["version"], json!(19));
-    v["version"] = json!(20);
+    assert_eq!(v["version"], json!(20));
+    v["version"] = json!(21);
     region(&mut v)["body"]["something_new"] = json!(1);
     let refused = from_json(&v.to_string());
-    assert_eq!(refused, Err(ModelError::NewerFormat { found: 20 }));
+    assert_eq!(refused, Err(ModelError::NewerFormat { found: 21 }));
     assert!(refused.unwrap_err().to_string().contains("newer"));
 }
 

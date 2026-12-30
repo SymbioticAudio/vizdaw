@@ -375,6 +375,20 @@ fn commands(f: &Fixture) -> Vec<EditCommand> {
                 take: f.take1.0,
             },
         },
+        EditCommand::Lane {
+            edit: LaneEdit::SetHidden {
+                seq: s,
+                lanes: vec![l1, l2],
+                hidden: true,
+            },
+        },
+        EditCommand::Lane {
+            edit: LaneEdit::SetLocked {
+                seq: s,
+                lanes: vec![l1, l2],
+                locked: true,
+            },
+        },
         EditCommand::Sequence {
             edit: SequenceEdit::New {
                 name: "Fresh".into(),
@@ -527,7 +541,7 @@ fn every_variant_applies_and_undoes() {
     let all = commands(&f);
     assert_eq!(
         all.len(),
-        51,
+        53,
         "every variant (Move twice) but FromSelection, with 4b's four and 4c's Replace"
     );
     for cmd in all {
@@ -947,4 +961,43 @@ fn a_panic_inside_step_entry_closes_its_transaction() {
         s.snapshot().unwrap().undo_label.as_deref(),
         Some("Step Entry")
     );
+}
+
+#[test]
+fn hidden_and_locked_reach_the_track_rows() {
+    let f = fixture();
+    let s = Session::from_document(f.doc.clone()).unwrap();
+    let flags = || -> Vec<(bool, bool)> {
+        let rows = s.lanes(f.s.0).unwrap();
+        rows.iter().map(|l| (l.hidden, l.locked)).collect()
+    };
+    let run = |edit| s.edit(EditCommand::Lane { edit }, None).unwrap();
+    assert_eq!(flags(), [(false, false); 3]);
+    let snap = run(LaneEdit::SetHidden {
+        seq: f.s.0,
+        lanes: vec![f.l1.0, f.l3.0],
+        hidden: true,
+    });
+    assert_eq!(snap.undo_label.as_deref(), Some("Hide Track"));
+    assert_eq!(flags(), [(true, false), (false, false), (true, false)]);
+    let snap = run(LaneEdit::SetLocked {
+        seq: f.s.0,
+        lanes: vec![f.l1.0, f.l2.0],
+        locked: true,
+    });
+    assert_eq!(snap.undo_label.as_deref(), Some("Lock Track"));
+    assert_eq!(flags(), [(true, true), (false, true), (true, false)]);
+    let snap = run(LaneEdit::SetHidden {
+        seq: f.s.0,
+        lanes: vec![f.l1.0],
+        hidden: false,
+    });
+    assert_eq!(snap.undo_label.as_deref(), Some("Show Track"));
+    let snap = run(LaneEdit::SetLocked {
+        seq: f.s.0,
+        lanes: vec![f.l2.0],
+        locked: false,
+    });
+    assert_eq!(snap.undo_label.as_deref(), Some("Unlock Track"));
+    assert_eq!(flags(), [(false, true), (false, false), (true, false)]);
 }

@@ -39,9 +39,9 @@ pub enum LaneCmd {
     },
     /// Duplicate a lane (Plan Tracks Ruling 4): a copy just below it named
     /// "‹name› copy", with its settings and every take's events and
-    /// regions under fresh IDs and `arm` off. Automation points are not
-    /// copied (they target strips, plugin parameters and destinations, not
-    /// the lane). A Track Synth return lane is refused.
+    /// regions under fresh IDs, not armed, hidden or locked. Automation
+    /// points are not copied (they target strips, plugin parameters and
+    /// destinations, not the lane). A Track Synth return lane is refused.
     Duplicate {
         /// Sequence.
         seq: SeqId,
@@ -76,7 +76,8 @@ pub enum LaneCmd {
         /// Output (must exist).
         output: Option<OutputPathId>,
     },
-    /// Set mute/solo/arm; `None` leaves a flag unchanged.
+    /// Set mute/solo/arm; `None` leaves a flag unchanged. Arming a hidden
+    /// lane shows it.
     SetFlags {
         /// Sequence.
         seq: SeqId,
@@ -88,6 +89,24 @@ pub enum LaneCmd {
         solo: Option<bool>,
         /// Record arm.
         arm: Option<bool>,
+    },
+    /// Hide lanes, which disarms them, or show them.
+    SetHidden {
+        /// Sequence.
+        seq: SeqId,
+        /// The lanes (at least one).
+        lanes: Vec<LaneId>,
+        /// Hide.
+        hidden: bool,
+    },
+    /// Lock lanes, which disarms them, or unlock them.
+    SetLocked {
+        /// Sequence.
+        seq: SeqId,
+        /// The lanes (at least one).
+        lanes: Vec<LaneId>,
+        /// Lock.
+        locked: bool,
     },
     /// Set the lane's own length, loop flag and length lock.
     SetLength {
@@ -251,6 +270,10 @@ impl LaneCmd {
             LaneCmd::SetDest { .. } => "Set Track Destination",
             LaneCmd::SetOutput { .. } => "Set Track Output",
             LaneCmd::SetFlags { .. } => "Set Track Mute/Solo/Arm",
+            LaneCmd::SetHidden { hidden: true, .. } => "Hide Track",
+            LaneCmd::SetHidden { hidden: false, .. } => "Show Track",
+            LaneCmd::SetLocked { locked: true, .. } => "Lock Track",
+            LaneCmd::SetLocked { locked: false, .. } => "Unlock Track",
             LaneCmd::SetLength { .. } => "Set Track Length",
             LaneCmd::SetPlayQuantize { .. } => "Set Play Quantize",
             LaneCmd::SetPlayShift { .. } => "Set Play Shift",
@@ -340,8 +363,20 @@ pub(crate) fn apply(d: &mut Document, cmd: &LaneCmd, r: &mut Report) -> Result<(
                 l.solo = *v;
             }
             if let Some(v) = arm {
-                l.arm = *v;
+                l.set_arm(*v);
             }
+        }
+        LaneCmd::SetHidden { seq, lanes, hidden } => {
+            each_lane(d, *seq, lanes, |l| {
+                l.hidden = *hidden;
+                l.arm &= !*hidden;
+            })?;
+        }
+        LaneCmd::SetLocked { seq, lanes, locked } => {
+            each_lane(d, *seq, lanes, |l| {
+                l.locked = *locked;
+                l.arm &= !*locked;
+            })?;
         }
         LaneCmd::SetLength {
             seq,
@@ -449,6 +484,22 @@ pub(crate) fn apply(d: &mut Document, cmd: &LaneCmd, r: &mut Report) -> Result<(
     Ok(())
 }
 
+/// Changes each of `lanes`, of which there must be one.
+fn each_lane(
+    d: &mut Document,
+    seq: SeqId,
+    lanes: &[LaneId],
+    change: impl Fn(&mut Lane),
+) -> Result<()> {
+    if lanes.is_empty() {
+        return Err(ModelError::invalid("choose at least one track"));
+    }
+    for lane in lanes {
+        change(d.lane_mut(seq, *lane)?);
+    }
+    Ok(())
+}
+
 /// Plan 8e Task 6c (fix round 1): each new audio track has its own
 /// output path, so a deleted track's path and its strip go with it, in
 /// the same step, when no track left in the song plays through it. A
@@ -493,6 +544,8 @@ fn duplicate(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Resu
     copy.id = c.alloc_lane();
     copy.name = format!("{} copy", src.name);
     copy.arm = false;
+    copy.hidden = false;
+    copy.locked = false;
     r.created.push(AnyId::Lane(copy.id));
     r.copied.push((AnyId::Lane(src.id), AnyId::Lane(copy.id)));
     let mut takes = im::Vector::new();
@@ -579,7 +632,7 @@ fn track_synth(
     }
     let l = d.lane_mut(seq, audio)?;
     l.input = Some(input);
-    l.arm = true;
-    d.lane_mut(seq, lane)?.arm = arm_midi;
+    l.set_arm(true);
+    d.lane_mut(seq, lane)?.set_arm(arm_midi);
     Ok(())
 }

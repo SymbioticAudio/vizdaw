@@ -6337,6 +6337,8 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         takes: vec![],
         active_take_id: 0,
         co_producer: false,
+        hidden: false,
+        locked: false,
     }
 }
 

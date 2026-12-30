@@ -439,6 +439,24 @@ pub enum LaneEdit {
         /// Record arm.
         arm: Option<bool>,
     },
+    /// Hide lanes, which disarms them, or show them.
+    SetHidden {
+        /// Sequence.
+        seq: u64,
+        /// The lanes (at least one).
+        lanes: Vec<u64>,
+        /// Hide.
+        hidden: bool,
+    },
+    /// Lock lanes, which disarms them, or unlock them.
+    SetLocked {
+        /// Sequence.
+        seq: u64,
+        /// The lanes (at least one).
+        lanes: Vec<u64>,
+        /// Lock.
+        locked: bool,
+    },
     /// Set the lane's own length, loop flag and lock.
     SetLength {
         /// Sequence.
@@ -1371,6 +1389,16 @@ fn lane_cmd(e: &LaneEdit) -> LaneCmd {
             mute: *mute,
             solo: *solo,
             arm: *arm,
+        },
+        LaneEdit::SetHidden { seq, lanes, hidden } => LaneCmd::SetHidden {
+            seq: SeqId(*seq),
+            lanes: lanes.iter().copied().map(LaneId).collect(),
+            hidden: *hidden,
+        },
+        LaneEdit::SetLocked { seq, lanes, locked } => LaneCmd::SetLocked {
+            seq: SeqId(*seq),
+            lanes: lanes.iter().copied().map(LaneId).collect(),
+            locked: *locked,
         },
         LaneEdit::SetLength {
             seq,
