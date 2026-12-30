@@ -1495,6 +1495,94 @@ fn a_stop_and_a_clear_made_before_a_restart_are_carried_out() {
 }
 
 #[test]
+fn no_press_made_before_the_end_of_a_long_bypass_starts_anything() {
+    // The button is pressed while no block comes; or before, for a time
+    // that comes meanwhile or after.
+    for at in [3.5, 3.05, 4.4] {
+        let mut rig = Rig::new(sweep);
+        rig.to(3.0);
+        if at != 3.5 {
+            rig.press(Press::Loop(One), at);
+            rig.to(3.02);
+        }
+        rig.skip(0.5);
+        if at == 3.5 {
+            rig.press(Press::Loop(One), at);
+        }
+        rig.skip(0.6);
+        rig.to(6.0);
+        assert_eq!(rig.state(One), LoopState::Empty, "{at}");
+        assert!(rig.song.done.is_empty());
+        // One made after it works.
+        rig.press(Press::Loop(One), 6.0);
+        rig.to(6.5);
+        assert_eq!(rig.state(One), LoopState::Recording, "{at}");
+    }
+    // A take that waits for its beat is given up.
+    let mut rig = Rig::new(sweep);
+    rig.to(2.8);
+    rig.press(Press::Loop(One), 2.8);
+    rig.to(2.85);
+    assert_eq!(rig.state(One), LoopState::Waiting);
+    rig.skip(1.1);
+    rig.to(5.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    // One that records ends at the bypass, and a press for its end begins no
+    // overdub.
+    let mut rig = Rig::new(sweep);
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.skip(0.5);
+    rig.press(Press::Loop(One), rig.now());
+    rig.skip(0.6);
+    rig.to(6.0);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(rig.song.done.len(), 1);
+    assert_eq!(rig.song.done[0].2, 96_000);
+}
+
+#[test]
+fn a_stop_and_a_clear_made_in_a_long_bypass_are_carried_out() {
+    let bypassed = |presses: &[Press], cleared: bool| {
+        let mut rig = Rig::one_bar(sweep);
+        rig.skip(0.6);
+        for p in presses {
+            // For a time still to come: they count at once.
+            rig.press(*p, rig.now() + 1.5);
+        }
+        if cleared {
+            rig.song.set.loops[0] = LoopRow::default();
+        }
+        rig.skip(0.6);
+        rig.to(rig.now() + 0.1);
+        rig.song.show(&rig.store);
+        let state = rig.state(One);
+        rig.to(rig.now() + 3.0);
+        assert_eq!(rig.state(One), state);
+        state
+    };
+    assert_eq!(bypassed(&[Press::Stop], false), LoopState::Stopped);
+    let clear = [Press::Clear(One), Press::Loop(One)];
+    assert_eq!(bypassed(&clear, true), LoopState::Empty);
+}
+
+#[test]
+fn a_press_made_in_a_short_gap_keeps_its_time() {
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.to(3.0);
+    rig.skip(0.8);
+    rig.press(Press::Loop(One), 3.7);
+    rig.skip(0.1);
+    rig.to(5.0);
+    assert_eq!(rig.state(One), LoopState::Recording);
+    rig.press(Press::Loop(One), 5.0);
+    rig.to(6.0);
+    assert_eq!(rig.song.done[0].2, 62_400);
+}
+
+#[test]
 fn a_song_stopped_during_a_restart_keeps_the_loops_place() {
     for rate in RATES {
         for stopped_before in [false, true] {
@@ -1541,7 +1629,7 @@ fn a_song_stopped_during_a_restart_keeps_the_loops_place() {
 }
 
 #[test]
-fn restarts_at_random_start_nothing_and_lose_nothing() {
+fn restarts_and_long_bypasses_at_random_start_nothing_and_lose_nothing() {
     for seed in 1..=12u64 {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // From 0 to 1.
@@ -1555,6 +1643,7 @@ fn restarts_at_random_start_nothing_and_lose_nothing() {
         rig.song.parts = true;
         rig.song.set.loops[1].unit = LoopUnit::Free;
         rig.song.show(&rig.store);
+        // Presses at random; true if that clears Loop 1.
         let press = |rig: &mut Rig, x: f64, ahead: f64| {
             let p = match (x * 10.0) as u32 {
                 0..=3 => Press::Loop(One),
@@ -1571,7 +1660,10 @@ fn restarts_at_random_start_nothing_and_lose_nothing() {
                 rig.song.set.loops[0].shown = 0;
                 rig.song.show(&rig.store);
             }
+            p == Press::Clear(One)
         };
+        // How many layers of each loop must have come in the end.
+        let mut owed = [0; 2];
         // Since when each loop records, and whether one may.
         let mut since = [None::<f64>; 2];
         let mut may = true;
@@ -1589,7 +1681,9 @@ fn restarts_at_random_start_nothing_and_lose_nothing() {
         for _ in 0..14 {
             for _ in 0..(random() * 3.0) as u32 {
                 let ahead = if random() < 0.5 { 0.0 } else { random() * 5.0 };
-                press(&mut rig, random(), ahead);
+                if press(&mut rig, random(), ahead) {
+                    owed[0] = 0;
+                }
                 may = true;
             }
             let to = rig.now() + 0.05 + random() * 1.5;
@@ -1598,28 +1692,46 @@ fn restarts_at_random_start_nothing_and_lose_nothing() {
                 continue;
             }
             let count = |rig: &Rig, id| rig.song.done.iter().filter(|d| d.1 == id).count();
-            let had = [One, Two].map(|id| count(&rig, id));
-            let took = since.map(|at| at.is_some_and(|at| rig.now() - at > 0.3));
-            rig.stop();
-            if random() < 0.5 {
-                press(&mut rig, random(), random() * 5.0 - 1.0);
+            for ((id, owed), at) in [One, Two].into_iter().zip(&mut owed).zip(since) {
+                if at.is_some_and(|at| rig.now() - at > 0.3) {
+                    *owed = count(&rig, id).max(*owed) + 1;
+                }
             }
-            let away = if random() < 0.5 { 0.0 } else { random() * 3.0 };
-            let rate = RATES[usize::from(random() < 0.5)];
-            rig.come_back(away, rate);
+            // A restart, or a long bypass.
+            let bypass = random() < 0.3;
+            if bypass {
+                rig.skip(0.6 + random() * 2.0);
+            } else {
+                rig.stop();
+            }
+            if random() < 0.5 && press(&mut rig, random(), random() * 5.0 - 1.0) && bypass {
+                owed[0] = 0;
+            }
+            if bypass {
+                rig.skip(0.5);
+            } else {
+                let away = if random() < 0.5 { 0.0 } else { random() * 3.0 };
+                let rate = RATES[usize::from(random() < 0.5)];
+                rig.come_back(away, rate);
+            }
             since = [None; 2];
             may = false;
             let to = rig.now() + 0.05 + random() * 2.0;
             look(&mut rig, to, &mut since, may);
-            for ((id, had), took) in [One, Two].into_iter().zip(had).zip(took) {
+            // After a bypass a take comes once its first round has settled.
+            for (id, owed) in [One, Two].into_iter().zip(owed) {
                 let has = count(&rig, id);
-                assert!(!took || has > had, "{seed}: a take of {id:?} is lost");
+                assert!(bypass || has >= owed, "{seed}: a take of {id:?} is lost");
             }
         }
         // Presses still to come may begin something: stop that too.
         for _ in 0..2 {
             rig.press(Press::Stop, rig.now());
             rig.to(rig.now() + 3.0);
+        }
+        for (id, owed) in [One, Two].into_iter().zip(owed) {
+            let has = rig.song.done.iter().filter(|d| d.1 == id).count();
+            assert!(has >= owed, "{seed}: a take of {id:?} is lost");
         }
         let view = rig.store.view();
         assert_eq!(view.loading, [false; 2], "{seed}");

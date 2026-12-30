@@ -212,6 +212,13 @@ impl LoopEngine {
         self.next_press(FAR).map(|(press, _)| press)
     }
 
+    /// Whether a block at `run` comes so long after the last one that
+    /// recording is over. // RT
+    pub fn ends_takes(&self, run: u64) -> bool {
+        let own = self.own_run(run);
+        self.seen && run <= FAR.unsigned_abs() && own <= FAR && own - self.now > self.long_gap
+    }
+
     /// Takes new settings; they act from the next press. // RT
     pub fn set_options(&mut self, o: Options) {
         self.options = o;
@@ -420,7 +427,7 @@ impl LoopEngine {
             self.skew += self.now - run;
         } else if run > self.now {
             let gap = run - self.now;
-            if gap > self.long_gap {
+            if self.ends_takes(facts.run) {
                 self.late_presses(port);
                 self.break_off(port);
             }

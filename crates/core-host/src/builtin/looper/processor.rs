@@ -174,8 +174,8 @@ pub(super) struct Deck {
     last: Option<(BlockFacts, u64)>,
     /// The engine ran on alone since then, or is a new one.
     apart: bool,
-    /// The next block is the first after a restart: no press made before it
-    /// starts anything.
+    /// The next block is the first after a restart or a long bypass: no press
+    /// made before it starts anything.
     restarted: bool,
     /// Of those presses the ones that still count, for that block: Stop,
     /// Clear All and the two Clears at most.
@@ -248,8 +248,8 @@ impl Deck {
         }
     }
 
-    /// The effect has stopped. Presses that waited for their time go, but for
-    /// a Stop or a Clear. Not for the audio thread.
+    /// The effect has stopped, or no block came for long. Presses that waited
+    /// for their time go, but for a Stop or a Clear. // RT
     fn stop(&mut self) {
         while let Some(press) = self.engine.as_mut().and_then(LoopEngine::take_press) {
             keep(&mut self.kept, press);
@@ -416,6 +416,10 @@ impl Deck {
             song_stopped: !info.playing && played,
             shift: shift(info),
         };
+        if self.engine.as_ref().is_some_and(|e| e.ends_takes(run)) {
+            // Bypassed for long: as after a restart.
+            self.stop();
+        }
         self.last = Some((facts, end));
         self.take_messages();
         let Some(engine) = &mut self.engine else {

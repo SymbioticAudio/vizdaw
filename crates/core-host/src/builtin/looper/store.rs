@@ -727,8 +727,8 @@ impl LoopStore {
     /// brings the memory for its recording.
     ///
     /// Once the effect has run, a press made before the first block after a
-    /// restart starts nothing: a Stop or a Clear is carried out in that
-    /// block, any other is dropped.
+    /// restart, or after a bypass long enough to end a take, starts nothing:
+    /// a Stop or a Clear is carried out in that block, any other is dropped.
     ///
     /// The song must hear of a Clear too: until [`LoopStore::show`] is given
     /// a set without the loop, the store may bring it back.
