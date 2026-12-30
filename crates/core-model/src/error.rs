@@ -71,6 +71,12 @@ pub enum ModelError {
         /// Why the request was refused.
         reason: String,
     },
+    /// A looper plays the media item.
+    #[error("A looper uses this item. Clear its loop first.")]
+    UsedByLooper,
+    /// The song's loops belong to its last sequence.
+    #[error("A song with loops keeps at least one sequence.")]
+    LoopsNeedSequence,
     /// A filesystem error, formatted.
     #[error("i/o error: {0}")]
     Io(String),

@@ -772,17 +772,25 @@ impl Inner {
     fn refresh_media_with(&mut self, id: u64, force: bool, reverify: bool) -> bool {
         let root = self.root(id);
         let doc = self.history.doc();
-        let loops = crate::media::only_loops(doc);
-        let same = !force
-            && loops == self.only_loops
-            && self.media_seen.as_ref().is_some_and(|(d, r)| {
-                *r == root
-                    && d.settings().format == doc.settings().format
-                    && (d.media().ptr_eq(doc.media()) || d.media() == doc.media())
-            });
-        if same {
+        let seen = self.media_seen.as_ref().filter(|(d, r)| {
+            !force
+                && *r == root
+                && d.settings().format == doc.settings().format
+                && (d.media().ptr_eq(doc.media()) || d.media() == doc.media())
+        });
+        // Which loops a region uses comes of the events alone.
+        if seen.is_some_and(|(d, _)| d.sequences().ptr_eq(doc.sequences())) {
             return false;
         }
+        let loops = crate::media::only_loops(doc);
+        if seen.is_some() && loops == self.only_loops {
+            self.media_seen = Some((doc.clone(), root));
+            return false;
+        }
+        if force {
+            self.forget_bad_loops();
+        }
+        let doc = self.history.doc();
         let mut offline = crate::media::check(doc, &root, &loops);
         // A file that failed the hash check stays offline while the item
         // still names that file and hash (plan 5b Ruling 2).
@@ -7675,10 +7683,6 @@ fn apply_relink(
                         field: "relink.length_frames",
                         ..
                     } => "the file is shorter than the regions using this item".to_string(),
-                    core_model::ModelError::OutOfRange {
-                        field: "relink.channels",
-                        ..
-                    } => "a loop needs a file with one or two channels".to_string(),
                     other => other.to_string(),
                 };
                 problems.push(format!("{name}: {why}"));

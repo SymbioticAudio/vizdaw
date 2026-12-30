@@ -291,6 +291,19 @@ fn selecting_users_shows_their_sequence() {
 }
 
 #[test]
+fn an_item_that_a_looper_uses_says_so() {
+    let (f, mut m) = model(media_fake());
+    f.set_media(vec![MediaRow {
+        origin: MediaOriginRow::Looped,
+        uses: 1,
+        ..media_row(1, "Loop 1")
+    }]);
+    bump(&f, &mut m);
+    media_pool::select_users(&mut m, 1);
+    assert_eq!(m.status(), Some("A looper uses this item."));
+}
+
+#[test]
 fn select_unused_picks_items_without_regions() {
     let rows: Vec<PoolRow> = [
         MediaRow {

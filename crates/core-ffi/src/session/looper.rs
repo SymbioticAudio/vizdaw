@@ -508,6 +508,7 @@ impl Open {
     /// The file failed. What to tell the user, once.
     fn fail(&mut self, why: &str) -> Option<String> {
         self.error = Some(why.to_string());
+        let why = bare(why);
         (!std::mem::replace(&mut self.told, true)).then(|| {
             format!(
                 "{} could not be saved ({why}). It is kept in memory; save the song to try again.",
@@ -515,6 +516,11 @@ impl Open {
             )
         })
     }
+}
+
+/// A reason as a part of another sentence.
+fn bare(why: &str) -> &str {
+    why.trim_end_matches('.')
 }
 
 /// Every loop file in `package`, as a song names it.
@@ -816,6 +822,11 @@ impl Inner {
         }
     }
 
+    /// What could not be read may be again: its file is looked at anew.
+    pub(super) fn forget_bad_loops(&mut self) {
+        self.loops.reader.bad.clear();
+    }
+
     /// Whether a layer's file can be read now.
     fn is_readable(&self, m: MediaId) -> bool {
         let item = self.doc().media().get(&m);
@@ -859,7 +870,7 @@ impl Inner {
                     if let Some(i) = self.history.doc().media().get(&m) {
                         let key = (i.path.clone(), i.content_hash.clone());
                         self.loops.reader.bad.insert(m, key);
-                        let line = format!("{} could not be read ({why}).", i.name);
+                        let line = format!("{} could not be read ({}).", i.name, bare(&why));
                         self.news.problems.push(line);
                     }
                 }
@@ -1098,8 +1109,9 @@ impl Session {
             Ok(m) => Some(m),
             Err(why) => {
                 let line = format!(
-                    "{} could not be added to the song ({why}). Its file is kept.",
-                    name(l.id)
+                    "{} could not be added to the song ({}). Its file is kept.",
+                    name(l.id),
+                    bare(&why.to_string())
                 );
                 inner.news.problems.push(line);
                 inner.keep_recordings.insert(path);
@@ -1810,4 +1822,20 @@ fn add_layer(
         _ => None,
     });
     media.ok_or_else(|| crate::events::bad("no media item was made"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_that_is_a_sentence_brings_no_second_full_stop() {
+        let mut o = Open::new(PluginInstanceId(1), LoopId::One, 48_000.0);
+        assert_eq!(
+            o.fail("The disk is full.").as_deref(),
+            Some(
+                "Loop 1 could not be saved (The disk is full). It is kept in memory; save the song to try again."
+            )
+        );
+    }
 }

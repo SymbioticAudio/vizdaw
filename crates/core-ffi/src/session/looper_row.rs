@@ -33,7 +33,8 @@ pub(super) struct Peaks {
 
 enum Shape {
     Coming(Receiver<LayerPeaks>),
-    Here(LayerPeaks),
+    /// As it was recorded, and the other way round once that was asked for.
+    Here(LayerPeaks, Option<LayerPeaks>),
 }
 
 impl Peaks {
@@ -58,14 +59,15 @@ impl Peaks {
 
     /// The shape of a file that was read.
     pub fn read(&mut self, media: MediaId, peaks: LayerPeaks) {
-        self.of.insert(media, Shape::Here(peaks));
+        self.of.insert(media, Shape::Here(peaks, None));
     }
 
-    fn get(&mut self, media: MediaId) -> Option<LayerPeaks> {
+    /// `turned`: the other way round.
+    fn get(&mut self, media: MediaId, turned: bool) -> Option<LayerPeaks> {
         let shape = self.of.get_mut(&media)?;
         if let Shape::Coming(from) = shape {
             match from.try_recv() {
-                Ok(peaks) => *shape = Shape::Here(peaks),
+                Ok(peaks) => *shape = Shape::Here(peaks, None),
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
                     self.of.remove(&media);
@@ -74,7 +76,15 @@ impl Peaks {
             }
         }
         match shape {
-            Shape::Here(peaks) => Some(Arc::clone(peaks)),
+            Shape::Here(peaks, _) if !turned => Some(Arc::clone(peaks)),
+            Shape::Here(peaks, back) => {
+                let turn = || {
+                    let mut all = **peaks;
+                    all.reverse();
+                    Arc::new(all)
+                };
+                Some(Arc::clone(back.get_or_insert_with(turn)))
+            }
             Shape::Coming(_) => None,
         }
     }
@@ -254,15 +264,7 @@ impl Session {
         let peaks = loops.each_ref().map(|row| {
             let layers = row.layers.iter().take(usize::from(row.shown));
             layers
-                .filter_map(|l| {
-                    let peaks = all.get(l.media)?;
-                    if !l.reversed {
-                        return Some(peaks);
-                    }
-                    let mut forward = *peaks;
-                    forward.reverse();
-                    Some(Arc::new(forward))
-                })
+                .filter_map(|l| all.get(l.media, l.reversed))
                 .collect()
         });
         let row = LooperRow {
