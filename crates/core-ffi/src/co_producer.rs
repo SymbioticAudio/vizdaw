@@ -392,6 +392,7 @@ pub fn preview_document_shown(
                     h.doc(),
                     package,
                     shown.map(core_model::ids::SeqId),
+                    host.playhead(),
                     p,
                 )?);
             }

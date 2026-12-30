@@ -248,12 +248,17 @@ fn switches(row: &LoopRow) -> Switches {
     Switches {
         reverse: row.reverse,
         half: row.half,
-        // The song's lowest level is silence.
-        level: if row.level_db <= -144.0 {
-            0.0
-        } else {
-            10f32.powf(row.level_db / 20.0)
-        },
+        level: loop_level(row.level_db),
+    }
+}
+
+/// A loop's level in dB as its engine takes it. The song's lowest level is
+/// silence.
+pub fn loop_level(db: f32) -> f32 {
+    if db <= -144.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
     }
 }
 

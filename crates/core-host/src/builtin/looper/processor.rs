@@ -188,8 +188,8 @@ pub(super) struct Deck {
     /// made before it starts anything.
     restarted: bool,
     /// Of those presses the ones that still count, for that block: Stop,
-    /// Clear All and the two Clears at most.
-    kept: [Option<Press>; 4],
+    /// Clear All, and each loop's own stop and Clear at most.
+    kept: [Option<Press>; 6],
     /// Loops to start in the first block: how many frames ago their round
     /// began.
     resume: [Option<u64>; 2],
@@ -287,7 +287,7 @@ impl Deck {
             last: None,
             apart: true,
             restarted: false,
-            kept: [None; 4],
+            kept: [None; 6],
             resume: [None; 2],
             layers: [0; 2],
             emptied: [false; 2],
@@ -761,10 +761,13 @@ fn is_busy(engine: &LoopEngine, id: LoopId) -> bool {
     records(engine.view(id).state) || engine.unannounced(id)
 }
 
-/// Takes note of a press made before a restart, if it still counts: a Stop or
+/// Takes note of a press made before a restart, if it still counts: a stop or
 /// a Clear. One of each is enough. // RT
-fn keep(kept: &mut [Option<Press>; 4], press: Press) {
-    let counts = matches!(press, Press::Stop | Press::Clear(_) | Press::ClearAll);
+fn keep(kept: &mut [Option<Press>; 6], press: Press) {
+    let counts = matches!(
+        press,
+        Press::Stop | Press::StopLoop(_) | Press::Clear(_) | Press::ClearAll
+    );
     if counts && !kept.contains(&Some(press)) {
         if let Some(place) = kept.iter_mut().find(|k| k.is_none()) {
             *place = Some(press);

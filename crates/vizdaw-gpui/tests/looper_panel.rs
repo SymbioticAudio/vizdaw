@@ -713,16 +713,20 @@ fn to_track_asks_how_when_there_are_layers(cx: &mut TestAppContext) {
     let (r, mut l) = busy();
     l.view.loops[1] = made(LoopState::Playing, 6, 1);
     let mut w = open(cx, r, l);
-    // The command itself comes with a later task: it says so.
-    let not_yet = Some("Not built yet.".to_owned());
+    let sent = |loop_: u8, split: bool| {
+        vec![format!(
+            "looper.to_track slot=10 loop={loop_} split={split}"
+        )]
+    };
     w.click("button", "To Track: Loop 2");
-    assert_eq!(w.alert(), not_yet);
-    for choice in ["Mixed", "One Track per Layer"] {
+    assert_eq!(w.sent(), sent(2, false));
+    for (choice, split) in [("Mixed", false), ("One Track per Layer", true)] {
         w.click("button", "To Track: Loop 1");
-        assert_eq!(w.alert(), None, "it asks first");
+        assert_eq!(w.sent(), Vec::<String>::new(), "it asks first");
         w.click("menuitem", choice);
-        assert_eq!(w.alert(), not_yet, "{choice}");
+        assert_eq!(w.sent(), sent(1, split), "{choice}");
     }
+    assert_eq!(w.alert(), None);
 }
 
 #[gpui::test]

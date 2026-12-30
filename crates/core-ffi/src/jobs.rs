@@ -46,6 +46,8 @@ pub enum JobKindRow {
     ImportAaf,
     /// Import a folder of stems as a new project (stems import, Task 5).
     ImportStems,
+    /// Put a loop on new tracks (To Track).
+    LoopToTrack,
 }
 
 /// Where a job is.
@@ -231,8 +233,61 @@ pub enum Work {
         /// none (`"Cancelled"`: it was cancelled).
         result: Result<Box<crate::stems::StemsImported>, String>,
     },
+    /// Loop to Track.
+    LoopToTrack {
+        /// What is to be made.
+        plan: Box<crate::loop_to_track::Plan>,
+        /// A file for each track, or why there are none.
+        files: Result<Vec<Imported>, String>,
+    },
     /// Cancelled before it finished (whatever it wrote is removed).
     Cancelled,
+}
+
+impl Work {
+    /// Whether applying it changes the song. An export has done its work, and
+    /// a failure has none.
+    fn changes_song(&self) -> bool {
+        match self {
+            Work::Import { files, .. } => files.iter().any(|(_, r)| r.is_ok()),
+            Work::Convert { format, files, .. } => {
+                format.is_some() || files.iter().any(|(_, r)| r.is_ok())
+            }
+            Work::Relink { files } => files.iter().any(|(_, r)| r.is_ok()),
+            Work::Bounce { files, .. } => files.iter().any(|(_, r)| r.is_ok()),
+            Work::ExternalEdit { file, .. } => file.is_ok(),
+            Work::ImportMidi { result, .. } => result.is_ok(),
+            Work::ExportForDaw { files, result, .. } => {
+                result.is_ok() && files.iter().any(|(_, r)| r.is_ok())
+            }
+            Work::ImportProject { result, .. } => result.is_ok(),
+            Work::ImportAaf { result, .. } => result.is_ok(),
+            Work::ImportStems { result, .. } => result.is_ok(),
+            Work::LoopToTrack { files, .. } => files.is_ok(),
+            // A merge is never swapped in while the song records: it fails
+            // at once, in words of its own.
+            Work::MergeDawproject { .. }
+            | Work::ExportMidi { .. }
+            | Work::ExportAaf { .. }
+            | Work::Cancelled => false,
+        }
+    }
+}
+
+/// A job whose thread has ended, to be applied.
+#[derive(Debug)]
+pub struct Finished {
+    /// The job.
+    pub id: u64,
+    /// Its kind.
+    pub kind: JobKindRow,
+    /// What it made.
+    pub work: Work,
+    /// Co-Producer started it in the request still open.
+    pub co_producer: bool,
+    /// It was cancelled while its work waited to be applied: that is to be
+    /// removed.
+    pub dropped: bool,
 }
 
 /// A file in `Media/` a media item is to be relinked to.
@@ -253,6 +308,8 @@ struct Job {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Work>>,
+    /// Its work, while that waits for a recording to end.
+    waits: Option<Work>,
     row: Option<JobRow>,
 }
 
@@ -321,6 +378,7 @@ impl Jobs {
                 progress,
                 cancel,
                 thread: Some(thread),
+                waits: None,
                 row: None,
             },
         );
@@ -362,14 +420,21 @@ impl Jobs {
     }
 
     /// The finished jobs' work, to apply (each once; a panicked thread
-    /// becomes a failure row at once), each with whether Co-Producer
-    /// started it in the request still open.
-    pub fn finished(&mut self) -> Vec<(u64, JobKindRow, Work, bool)> {
+    /// becomes a failure row at once). While the song `records`, work that
+    /// changes the song waits here, and its job still counts as running.
+    pub fn finished(&mut self, records: bool) -> Vec<Finished> {
         let mut out = Vec::new();
         for (id, j) in self.list.iter_mut() {
             if j.thread.as_ref().is_some_and(JoinHandle::is_finished) {
                 match j.thread.take().map(JoinHandle::join) {
-                    Some(Ok(w)) => out.push((*id, j.kind, w, j.co_producer)),
+                    Some(Ok(w)) if records && w.changes_song() => j.waits = Some(w),
+                    Some(Ok(work)) => out.push(Finished {
+                        id: *id,
+                        kind: j.kind,
+                        work,
+                        co_producer: j.co_producer,
+                        dropped: false,
+                    }),
                     _ => {
                         self.unapplied.fetch_sub(1, Ordering::SeqCst);
                         j.row = Some(row(
@@ -382,6 +447,18 @@ impl Jobs {
                         ));
                     }
                 }
+            }
+            let dropped = j.cancel.load(Ordering::Relaxed);
+            if (dropped || !records)
+                && let Some(work) = j.waits.take()
+            {
+                out.push(Finished {
+                    id: *id,
+                    kind: j.kind,
+                    work,
+                    co_producer: j.co_producer,
+                    dropped,
+                });
             }
         }
         out
@@ -421,14 +498,18 @@ impl Jobs {
         }))
     }
 
-    /// Cancels every job and waits for the threads (the session closes).
+    /// Cancels every job and waits for the threads (the session closes): the
+    /// work that was never applied.
     pub fn shutdown(&mut self) -> Vec<Work> {
         for j in self.list.values() {
             j.cancel.store(true, Ordering::Relaxed);
         }
         self.list
             .values_mut()
-            .filter_map(|j| j.thread.take()?.join().ok())
+            .filter_map(|j| match j.thread.take() {
+                Some(t) => t.join().ok(),
+                None => j.waits.take(),
+            })
             .collect()
     }
 }

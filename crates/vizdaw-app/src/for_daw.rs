@@ -58,7 +58,7 @@ pub const NO_SEQUENCE: &str = "No sequence is shown.";
 
 /// Jobs the core cannot run an export beside (Swift
 /// `ForDawModel.blocking`); a held merge blocks too.
-pub const BLOCKING: [JobKindRow; 10] = [
+pub const BLOCKING: [JobKindRow; 11] = [
     JobKindRow::Bounce,
     JobKindRow::ImportMidi,
     JobKindRow::ExportMidi,
@@ -69,6 +69,7 @@ pub const BLOCKING: [JobKindRow; 10] = [
     JobKindRow::ExportAaf,
     JobKindRow::ImportAaf,
     JobKindRow::ImportStems,
+    JobKindRow::LoopToTrack,
 ];
 /// Jobs that change the media "Add" would add to (Swift `mediaJobs`).
 pub const MEDIA_JOBS: [JobKindRow; 4] = [

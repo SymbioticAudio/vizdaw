@@ -31,7 +31,7 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, LaneEvents, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow,
 };
 use vizdaw_ffi::live::InputChannelsRow;
-use vizdaw_ffi::looper::LooperRow;
+use vizdaw_ffi::looper::{LooperRow, ToTrackReport};
 use vizdaw_ffi::mixer::{
     BusRow, DestRow, GroupRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot,
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
@@ -306,6 +306,10 @@ struct Windows {
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
     /// The loopers.
     loopers: HashMap<u64, (LooperRow, LooperLive)>,
+    /// When each `looper_to_track` was asked for.
+    to_track_times: Vec<u64>,
+    /// What a done `LoopToTrack` job answers.
+    to_track_report: Option<ToTrackReport>,
     /// Every `looper_press`, in order.
     looper_presses: Vec<(u64, Press, u64)>,
     /// The slots with an editor, and the size it opens at.
@@ -538,6 +542,8 @@ impl JobScript {
 /// What started a job, as given.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobRequest {
+    /// To Track; the log has its looper and loop.
+    LoopToTrack,
     Import {
         paths: Vec<String>,
         target: Option<ImportTargetRow>,
@@ -1798,6 +1804,16 @@ impl FakeSession {
         self.st().windows.looper_presses.clone()
     }
 
+    /// What every To Track that is done says it made.
+    pub fn set_to_track_report(&self, report: ToTrackReport) {
+        self.st().windows.to_track_report = Some(report);
+    }
+
+    /// The host time of every To Track that was started.
+    pub fn to_track_times(&self) -> Vec<u64> {
+        self.st().windows.to_track_times.clone()
+    }
+
     /// Slot `slot` holds no looper any more.
     pub fn forget_looper(&self, slot: u64) {
         self.st().windows.loopers.remove(&slot);
@@ -2619,6 +2635,7 @@ impl DocSession for FakeSession {
             Press::Loop(LoopId::One) => format!("looper.loop_1 slot={slot}"),
             Press::Loop(LoopId::Two) => format!("looper.loop_2 slot={slot}"),
             Press::Stop => format!("looper.stop slot={slot}"),
+            Press::StopLoop(id) => format!("stop {id:?} slot={slot}"),
             Press::Clear(LoopId::One) => format!("looper.clear slot={slot} loop=1"),
             Press::Clear(LoopId::Two) => format!("looper.clear slot={slot} loop=2"),
             Press::ClearAll => format!("looper.clear_all slot={slot}"),
@@ -2626,6 +2643,32 @@ impl DocSession for FakeSession {
         });
         s.windows.looper_presses.push((slot, press, host_time_ns));
         Ok(())
+    }
+    /// Logged as the command that starts it.
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError> {
+        let id = self.start_job(
+            "looper_to_track",
+            format!(
+                "looper.to_track slot={slot} loop={} split={split}",
+                loop_ + 1
+            ),
+            JobKindRow::LoopToTrack,
+            JobRequest::LoopToTrack,
+        )?;
+        self.st().windows.to_track_times.push(host_time_ns);
+        Ok(id)
+    }
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError> {
+        let mut s = self.st();
+        let j = Self::job_mut(&mut s.files, job)?;
+        let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
+        Ok(s.windows.to_track_report.clone().filter(|_| done))
     }
     /// Logged as "id name=value …".
     fn looper_change(

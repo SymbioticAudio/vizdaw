@@ -23,7 +23,7 @@ use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
-use vizdaw_ffi::looper::LooperRow;
+use vizdaw_ffi::looper::{LooperRow, ToTrackReport};
 use vizdaw_ffi::mixer::{
     DestRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow,
     SwatchRow,
@@ -569,6 +569,18 @@ pub trait DocSession: Send + Sync {
     /// A press on looper `slot`, made at `host_time_ns` on the host clock
     /// (0: now).
     fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError>;
+    /// Starts putting loop `loop_` (0 is Loop 1) of looper `slot` on a new
+    /// track, or with `split` on one for each layer (a `LoopToTrack` job).
+    /// The playhead counts as it was at `host_time_ns` (0: now).
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError>;
+    /// What such a job made, once it is done.
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError>;
     /// Runs looper command `id`, a change to the song, with every argument
     /// given: one undo step, or part of the open edit.
     fn looper_change(&self, id: &str, args: &[(String, ArgValue)])
@@ -792,6 +804,18 @@ impl DocSession for Session {
     }
     fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError> {
         Session::looper_press(self, slot, press, host_time_ns)
+    }
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError> {
+        Session::looper_to_track(self, slot, loop_, split, host_time_ns)
+    }
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError> {
+        Session::looper_to_track_report(self, job)
     }
     fn looper_change(
         &self,

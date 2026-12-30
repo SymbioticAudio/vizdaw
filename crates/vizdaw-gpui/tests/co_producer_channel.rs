@@ -2480,3 +2480,40 @@ fn a_loopers_answer_says_what_was_asked_for(cx: &mut TestAppContext) {
     assert_eq!(e.code, ErrorCode::NotAllowed);
     assert!(r.f.calls().is_empty(), "{:?}", r.f.calls());
 }
+
+/// To Track only adds, so it runs without a yes; the answer comes when the
+/// tracks are there, and says what they are. In an applied plan it is said to
+/// go on.
+#[gpui::test]
+fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    put_looper(&r, cx);
+    r.f.set_to_track_report(vizdaw_ffi::looper::ToTrackReport {
+        loop_: 0,
+        tracks: vec![core_model::ids::LaneId(7)],
+        split: false,
+        copies: 4,
+        in_range: true,
+        effects_not_copied: true,
+    });
+    r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
+    let p = json!({ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } });
+    let token = r.send(cx, "command.run", p);
+    let sent = "looper.to_track slot=10 loop=1 split=false".to_owned();
+    assert!(r.f.calls().contains(&sent), "{:?}", r.f.calls());
+    assert!(r.co.reply_to(token).is_none(), "its files are being made");
+    let mut told = None;
+    for _ in 0..10 {
+        r.pump(cx);
+        told = told.or_else(|| r.co.reply_to(token));
+    }
+    let v = ok(told.expect("answered once the job ended"));
+    assert_eq!(
+        v["status"],
+        "Loop 1 is on a new track, 4 copies. Effects after the looper were not copied."
+    );
+    let plan = json!([{ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } }]);
+    let v = ok(r.apply_allowed(cx, plan));
+    let said = "looper.to_track: started; the tracks come when their files are made";
+    assert_eq!(v["results"], json!([said]));
+}

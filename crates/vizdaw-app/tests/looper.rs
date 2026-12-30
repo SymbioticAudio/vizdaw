@@ -9,16 +9,17 @@ use std::time::{Duration, Instant};
 
 use core_control::registry::ArgValue;
 use core_dsp::looper::{LoopId, LoopState, Press};
-use core_model::ids::PluginInstanceId;
+use core_model::ids::{LaneId, PluginInstanceId};
 use support::{FakeSession, mixer_fake, slot_row};
 use vizdaw_app::looper::{self, Action, ActiveLooper, LOOPER_FAILED, LoopView, LooperCommand};
 use vizdaw_app::plugin_window::PluginWindowModel;
 use vizdaw_app::surface_relay::{RelayStep, SurfaceCommand};
+use vizdaw_app::testing::JobScript;
 use vizdaw_app::{DocumentModel, commands};
-use vizdaw_ffi::VizError;
-use vizdaw_ffi::looper::{LooperRow, LooperView};
+use vizdaw_ffi::looper::{LooperRow, LooperView, ToTrackReport};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_ffi::surfaces::SurfaceEventRow;
+use vizdaw_ffi::{JobKindRow, VizError};
 
 /// A song whose first strips have the loopers `slots`, one on each.
 fn song(slots: &[u64]) -> (Arc<FakeSession>, DocumentModel) {
@@ -253,21 +254,97 @@ fn every_panel_command_reaches_the_core() {
         assert_eq!(looped(&f), [want]);
         assert!(m.alert.is_none(), "{want}");
     }
-    // Loop to Track comes with a later task.
-    f.clear_calls();
-    let track = ToTrack {
-        loop_: one,
+}
+
+/// To Track by panel, key and Co-Producer: one way into the core, as a job
+/// whose end the status line tells.
+#[test]
+fn to_track_is_a_job_that_says_what_it_made() {
+    let (f, mut m) = song(&[10]);
+    let made = |split: bool, copies: usize, tracks: u64, effects_not_copied: bool| ToTrackReport {
+        loop_: 1,
+        tracks: (0..tracks).map(LaneId).collect(),
+        split,
+        copies,
+        in_range: copies > 1,
+        effects_not_copied,
+    };
+    let two = LoopId::Two;
+    for (split, report, says) in [
+        (false, made(false, 1, 1, false), "Loop 2 is on a new track."),
+        (
+            false,
+            made(false, 4, 1, true),
+            "Loop 2 is on a new track, 4 copies. Effects after the looper were not copied.",
+        ),
+        (
+            true,
+            made(true, 1, 3, false),
+            "Loop 2 is on 3 new tracks, one for each layer.",
+        ),
+        (
+            true,
+            made(true, 4, 3, false),
+            "Loop 2 is on 3 new tracks, one for each layer, 4 copies on each.",
+        ),
+    ] {
+        f.clear_calls();
+        m.set_status(None);
+        f.set_to_track_report(report);
+        f.script_job(JobScript::done().steps(&[0.5]));
+        panel(10, Action::ToTrack { loop_: two, split }, &mut m);
+        assert!(m.alert.is_none());
+        let want = format!("looper.to_track slot=10 loop=2 split={split}");
+        assert_eq!(looped(&f), [want]);
+        assert_eq!(m.jobs()[0].kind, JobKindRow::LoopToTrack);
+        assert_eq!(m.status(), None, "nothing is made yet");
+        while !m.jobs().is_empty() {
+            m.poll_jobs();
+        }
+        assert_eq!(m.status(), Some(says));
+    }
+    // A key: the loop pressed last, mixed.
+    panel(10, Action::Loop(two), &mut m);
+    let got = key("looper.to_track", &f, &mut m);
+    let one_track = "looper.to_track slot=10 loop=2 split=false".to_owned();
+    assert_eq!(got, Ok(vec![one_track]));
+    // Co-Producer hears that it goes on.
+    let args = [("slot".to_owned(), ArgValue::Int(10))];
+    let ran = commands::run("looper.to_track", &args, &mut m).unwrap();
+    assert!(ran.job.is_some());
+    let said = m.looper_asked("looper.to_track", &args);
+    assert_eq!(
+        said,
+        Some("started; the tracks come when their files are made")
+    );
+    // A refusal is told as any other.
+    let records = VizError::Busy {
+        message: "Stop recording the loop first.".into(),
+    };
+    f.fail_next("looper_to_track", records);
+    let track = Action::ToTrack {
+        loop_: LoopId::One,
         split: false,
     };
     panel(10, track, &mut m);
-    assert!(looped(&f).is_empty());
     let alert = m.alert.take().expect("an alert");
     assert_eq!(alert.title, LOOPER_FAILED);
-    assert_eq!(alert.message, "Not built yet.");
-    assert_eq!(
-        key("looper.to_track", &f, &mut m),
-        Err("Not built yet.".into())
-    );
+    assert_eq!(alert.message, "Stop recording the loop first.");
+    // So is a failure on the way.
+    f.script_job(JobScript::failed("Loop 1: the loop's file is offline"));
+    panel(10, track, &mut m);
+    m.poll_jobs();
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, "To Track Failed");
+    assert_eq!(alert.message, "Loop 1: the loop's file is offline");
+}
+
+/// A pedal's press counts from its own time.
+#[test]
+fn a_pedals_to_track_counts_from_the_press() {
+    let (f, mut m) = song(&[10]);
+    looper::run_key("looper.to_track", Some(77), &mut m).unwrap();
+    assert_eq!(f.to_track_times(), [77]);
 }
 
 #[test]
