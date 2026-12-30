@@ -10,8 +10,10 @@ use crate::groups::{Group, Vca};
 use crate::ids::{
     AnyId, Counters, DestId, GroupId, OutputPathId, PluginInstanceId, StateBlobId, StripId, VcaId,
 };
+use crate::looper::LoopSet;
 use im::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Endpoint reference that selects Apple's built-in synth (engine spec §5).
 pub const BUILTIN_SYNTH_REF: &str = "builtin:synth";
@@ -111,10 +113,14 @@ pub struct PluginSlot {
     /// 8b Ruling 1); absent in files when not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub co_producer: bool,
+    /// A looper's loops (song format 18 and later); absent for any other
+    /// plug-in, and for a looper nothing was set on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looper: Option<Arc<LoopSet>>,
 }
 
 impl PluginSlot {
-    /// An active slot with no sidechain, state or overlay.
+    /// An active slot with no sidechain, state, overlay or loops.
     pub fn new(id: PluginInstanceId, plugin: PluginRef) -> PluginSlot {
         PluginSlot {
             id,
@@ -124,6 +130,7 @@ impl PluginSlot {
             state: None,
             params: OrdMap::new(),
             co_producer: false,
+            looper: None,
         }
     }
 }

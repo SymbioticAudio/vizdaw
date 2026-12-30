@@ -766,7 +766,9 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
                     MediaOriginRow::Imported,
                     Some(original_name.clone()).filter(|n| !n.is_empty()),
                 ),
-                MediaOrigin::Recorded { .. } => (MediaOriginRow::Recorded, None),
+                MediaOrigin::Recorded { .. } | MediaOrigin::Looped => {
+                    (MediaOriginRow::Recorded, None)
+                }
                 MediaOrigin::Bounced => (MediaOriginRow::Bounced, None),
                 MediaOrigin::ExternalEdit { .. } => (MediaOriginRow::ExternalEdit, None),
             };

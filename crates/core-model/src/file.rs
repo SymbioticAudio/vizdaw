@@ -1,6 +1,6 @@
 //! The `.vizdaw` package: `project.json`, `Media/` and `Autosave/`.
 //!
-//! `project.json` is `{ "format": "vizdaw-project", "version": 17,
+//! `project.json` is `{ "format": "vizdaw-project", "version": 18,
 //! "document": { … } }`. Loading migrates older versions step by step,
 //! refuses newer ones, rejects unknown fields and runs every integrity
 //! check. Saving writes a temporary file, syncs it, renames it over the old
@@ -28,7 +28,7 @@ use std::sync::Arc;
 /// The `format` tag.
 pub const FORMAT: &str = "vizdaw-project";
 /// The version this build writes.
-pub const VERSION: u64 = 17;
+pub const VERSION: u64 = 18;
 /// The oldest version this build can migrate from.
 pub const FIRST_VERSION: u64 = 1;
 /// The project file name inside a package.
@@ -55,6 +55,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migrate_v14_to_v15,
     migrate_v15_to_v16,
     migrate_v16_to_v17,
+    migrate_v17_to_v18,
 ];
 
 /// The project rate a migrated project gets (5a Ruling 2): the most
@@ -79,6 +80,15 @@ fn fade_frames(tempo: &TempoMap, start: i64, ticks: i64, rate: f64) -> u64 {
     let e = tempo.tick_to_seconds(Tick(start.saturating_add(ticks.max(0))));
     // Float-to-int `as` saturates (and maps NaN to 0).
     ((e - s) * rate).round().max(0.0) as u64
+}
+
+/// Version 17 → 18 (looper): a looper's plug-in slot gains optional
+/// `looper`, its loops, and a media item may have the origin `looped`. A
+/// song without them is unchanged. The bump makes an older build refuse a
+/// version-18 song with its `NewerFormat` message rather than an
+/// unknown-field error.
+pub fn migrate_v17_to_v18(v: Value) -> Result<Value> {
+    Ok(v)
 }
 
 /// Version 16 → 17 (built-in plug-ins): a plug-in slot may hold the

@@ -413,6 +413,8 @@ pub enum MediaOrigin {
         /// The item the edit started from.
         from: MediaId,
     },
+    /// Recorded by a looper, as a layer of a loop.
+    Looped,
 }
 
 impl Default for MediaOrigin {

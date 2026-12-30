@@ -6,6 +6,7 @@ use crate::command::{Command, Context, Report, apply_in};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::ids::{AnyId, PluginInstanceId, StateBlobId};
+use crate::looper::LoopPlace;
 use crate::mixer::PluginRef;
 use crate::modify::Modify;
 use crate::rule::SelectMode;
@@ -981,5 +982,38 @@ impl History {
         let (doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
         self.present.doc = doc;
         Ok(id)
+    }
+
+    /// Keeps where looper `slot`'s loops stand after presses, in the
+    /// present version, without an undo step (looper design, "Undo in the
+    /// app": starting and stopping are not steps). An empty loop is left
+    /// as it is: it is never on. Refused inside an open transaction.
+    pub fn capture_loops(&mut self, slot: PluginInstanceId, loops: [LoopPlace; 2]) -> Result<()> {
+        if self.txn.is_some() {
+            return Err(ModelError::invalid(
+                "cannot capture loops inside a transaction",
+            ));
+        }
+        let held = self
+            .present
+            .doc
+            .plugin_slot(slot)
+            .ok_or(ModelError::UnknownId(AnyId::Plugin(slot)))?;
+        let Some(old) = &held.looper else {
+            return Ok(());
+        };
+        let mut set = old.as_ref().clone();
+        for (l, place) in set.loops.iter_mut().zip(loops) {
+            if !l.layers.is_empty() {
+                l.on = place.on;
+                l.offset_beats = place.offset_beats;
+            }
+        }
+        if set == **old {
+            return Ok(());
+        }
+        crate::looper::check(&self.present.doc, &set)?;
+        self.present.doc.slot_mut(slot)?.looper = Some(std::sync::Arc::new(set));
+        Ok(())
     }
 }

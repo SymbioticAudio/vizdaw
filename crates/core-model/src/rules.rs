@@ -530,6 +530,7 @@ pub fn validate(doc: &Document) -> Vec<String> {
         p.push(ModelError::Cycle { path }.to_string());
     }
     p.extend(crate::mixer_rules::mixer_problems(doc));
+    p.extend(crate::looper::problems(doc));
     p.extend(crate::learn::problems(&doc.settings().learn));
     p.extend(crate::crossfade::problems(doc));
     p

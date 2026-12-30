@@ -1,0 +1,786 @@
+//! Loops in the song (looper plan Task 5): a looper effect's loops live on
+//! its plug-in slot, as rows of layers over media items, changed by
+//! commands with undo.
+
+use core_model::command::{
+    AudioCmd, Command, LoopChange, LooperCmd, MediaCmd, MixerCmd, NewLoop, NewMedia, RoutingCmd,
+    SequenceCmd,
+};
+use core_model::document::{DestKind, Document, MediaOrigin};
+use core_model::event::{Fade, LoopCount};
+use core_model::history::History;
+use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS};
+use core_model::mixer::{PluginFormat, PluginRef, PluginSlot};
+use core_model::rules::validate;
+use core_model::selection::ViewFilter;
+use core_model::time::Tick;
+use core_model::{ModelError, Result};
+use std::sync::Arc;
+
+fn plugin(id: &str) -> PluginRef {
+    PluginRef {
+        format: PluginFormat::Builtin,
+        id: id.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    }
+}
+
+struct Song {
+    h: History,
+    slot: PluginInstanceId,
+    strip: StripId,
+    files: u32,
+}
+
+impl Song {
+    /// Sequences 0 "A" and 1 "B", a bus, and a looper on it.
+    fn new() -> Song {
+        let mut s = Song {
+            h: History::new(Document::new()),
+            slot: PluginInstanceId(0),
+            strip: StripId(0),
+            files: 0,
+        };
+        for name in ["A", "B"] {
+            s.run(Command::Sequence(SequenceCmd::New { name: name.into() }));
+        }
+        s.strip = s.bus("Bus");
+        s.slot = s.insert(plugin("looper"));
+        s
+    }
+
+    fn try_run(&mut self, c: Command) -> Result<core_model::command::Report> {
+        self.h.execute(&c, &ViewFilter::default())
+    }
+
+    fn run(&mut self, c: Command) -> core_model::command::Report {
+        let r = self.try_run(c).unwrap();
+        assert_eq!(validate(self.h.doc()), Vec::<String>::new());
+        r
+    }
+
+    fn bus(&mut self, name: &str) -> StripId {
+        let r = self.run(Command::Mixer(MixerCmd::AddBus {
+            name: name.into(),
+            index: None,
+        }));
+        match r.created[0] {
+            AnyId::Strip(id) => id,
+            _ => panic!("no strip"),
+        }
+    }
+
+    fn insert(&mut self, plugin: PluginRef) -> PluginInstanceId {
+        let r = self.run(Command::Mixer(MixerCmd::AddInsert {
+            strip: self.strip,
+            index: None,
+            plugin,
+        }));
+        match r.created[0] {
+            AnyId::Plugin(id) => id,
+            _ => panic!("no slot"),
+        }
+    }
+
+    /// The command that adds a layer over a new file to loop `loop_`.
+    fn layer(&mut self, loop_: u8, seq: u64) -> Command {
+        self.files += 1;
+        Command::Looper(LooperCmd::AddLayer {
+            slot: self.slot,
+            seq: SeqId(seq),
+            loop_,
+            media: NewMedia {
+                path: path(self.files),
+                sample_rate: 48_000,
+                channels: 2,
+                length_frames: 96_000,
+                content_hash: format!("hash-{}", self.files),
+                name: format!("Loop {}", self.files),
+            },
+            row: made(),
+        })
+    }
+
+    fn add(&mut self, loop_: u8, seq: u64) -> MediaId {
+        let c = self.layer(loop_, seq);
+        let r = self.run(c);
+        r.created
+            .iter()
+            .find_map(|c| match c {
+                AnyId::Media(m) => Some(*m),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn show(&mut self, shown: u16) {
+        self.run(Command::Looper(LooperCmd::ShowLayers {
+            slot: self.slot,
+            loop_: 0,
+            shown,
+        }));
+    }
+
+    fn clear(&mut self, loops: [bool; 2]) {
+        self.run(Command::Looper(LooperCmd::Clear {
+            slot: self.slot,
+            loops,
+        }));
+    }
+
+    fn set(&mut self, loop_: u8, change: LoopChange) {
+        self.run(Command::Looper(LooperCmd::Set {
+            slot: self.slot,
+            loop_,
+            change,
+        }));
+    }
+
+    fn loops(&self) -> Option<&LoopSet> {
+        self.h.doc().plugin_slot(self.slot)?.looper.as_deref()
+    }
+
+    fn row(&self, i: usize) -> &LoopRow {
+        &self.loops().unwrap().loops[i]
+    }
+
+    fn layers(&self, i: usize) -> Vec<MediaId> {
+        self.row(i).layers.iter().map(|l| l.media).collect()
+    }
+
+    fn label(&self) -> &str {
+        self.h.undo_label().unwrap()
+    }
+}
+
+fn path(n: u32) -> String {
+    format!("Media/Loops/Loop {n}.caf")
+}
+
+/// A one-bar loop at 120 BPM, playing.
+fn made() -> NewLoop {
+    NewLoop {
+        unit: LoopUnit::Beats,
+        count: 0,
+        beats: Some(4),
+        frames_exact: 96_000.0,
+        rate: 48_000.0,
+        bpm: 120.0,
+        beats_per_bar: 4,
+        offset_beats: 1.5,
+        on: true,
+        speed: 1.0,
+        reversed: false,
+    }
+}
+
+#[test]
+fn a_first_layer_makes_the_loop_and_its_media() {
+    let mut s = Song::new();
+    let m = s.add(0, 1);
+    assert_eq!(s.label(), "Record Loop");
+    let item = s.h.doc().media().get(&m).unwrap();
+    assert_eq!(item.origin, MediaOrigin::Looped);
+    assert_eq!(item.path, path(1));
+    assert_eq!(item.name, "Loop 1");
+    assert_eq!((item.sample_rate, item.channels), (48_000, 2));
+    assert_eq!(item.length_frames, 96_000);
+    assert_eq!(item.content_hash.as_deref(), Some("hash-1"));
+    let set = s.loops().unwrap();
+    assert_eq!(set.seq, SeqId(1));
+    assert!(set.with_song && !set.take_turns);
+    assert_eq!(set.stop_at, LoopStopAt::Now);
+    let row = s.row(0);
+    assert_eq!((row.unit, row.count), (LoopUnit::Beats, 0));
+    assert_eq!(row.beats, Some(4));
+    assert_eq!((row.frames_exact, row.rate), (96_000.0, 48_000.0));
+    assert_eq!((row.bpm, row.beats_per_bar), (120.0, 4));
+    assert_eq!(row.offset_beats, 1.5);
+    assert!(row.on);
+    assert_eq!(row.shown, 1);
+    assert_eq!(s.layers(0), [m]);
+    assert!(s.row(1).layers.is_empty());
+    // One step takes back both.
+    s.h.undo().unwrap();
+    assert!(s.loops().is_none());
+    assert!(s.h.doc().media().is_empty());
+}
+
+#[test]
+fn an_overdub_adds_a_layer_and_keeps_the_loops_facts() {
+    let mut s = Song::new();
+    let a = s.add(0, 0);
+    let before = s.row(0).clone();
+    let mut c = s.layer(0, 0);
+    if let Command::Looper(LooperCmd::AddLayer { row, .. }) = &mut c {
+        *row = NewLoop {
+            frames_exact: 1.0,
+            bpm: 60.0,
+            on: false,
+            speed: 2.0,
+            reversed: true,
+            ..made()
+        };
+    }
+    s.run(c);
+    assert_eq!(s.label(), "Overdub Loop");
+    let row = s.row(0).clone();
+    assert_eq!(row.shown, 2);
+    assert_eq!(row.layers[0].media, a);
+    assert_eq!((row.layers[0].speed, row.layers[0].reversed), (1.0, false));
+    assert_eq!((row.layers[1].speed, row.layers[1].reversed), (2.0, true));
+    assert_eq!(
+        LoopRow {
+            shown: 1,
+            layers: before.layers.clone(),
+            ..row
+        },
+        before
+    );
+}
+
+#[test]
+fn an_overdub_after_undone_layers_drops_them() {
+    let mut s = Song::new();
+    let a = s.add(0, 0);
+    let b = s.add(0, 0);
+    let c = s.add(0, 0);
+    s.show(1);
+    assert_eq!(s.layers(0), [a, b, c]);
+    let new = s.add(0, 0);
+    assert_eq!(s.layers(0), [a, new]);
+    assert_eq!(s.row(0).shown, 2);
+    // The song no longer lists the dropped files; the history does.
+    assert_eq!(
+        s.h.doc().media().keys().copied().collect::<Vec<_>>(),
+        [a, new]
+    );
+    let held = s.h.referenced_media_anywhere();
+    assert!(held.contains_key(&path(2)) && held.contains_key(&path(3)));
+    s.h.undo().unwrap();
+    assert_eq!(s.layers(0), [a, b, c]);
+    assert_eq!(s.row(0).shown, 1);
+    assert!(s.h.doc().media().contains_key(&b));
+}
+
+#[test]
+fn clear_and_undo_bring_the_loop_back() {
+    let mut s = Song::new();
+    let a = s.add(0, 0);
+    s.add(0, 0);
+    let c = s.add(1, 0);
+    s.set(0, LoopChange::Level(-6.0));
+    s.set(0, LoopChange::Reverse(true));
+    s.set(0, LoopChange::Half(true));
+    let before = s.h.doc().clone();
+    s.clear([true, false]);
+    assert_eq!(s.label(), "Clear Loop");
+    let row = s.row(0);
+    assert_eq!(
+        *row,
+        LoopRow {
+            unit: LoopUnit::Beats,
+            count: 0,
+            level_db: -6.0,
+            ..LoopRow::default()
+        }
+    );
+    assert!(!row.on && !row.reverse && !row.half && row.shown == 0);
+    assert_eq!(s.layers(1), [c]);
+    assert!(!s.h.doc().media().contains_key(&a));
+    assert!(s.h.referenced_media_anywhere().contains_key(&path(1)));
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+    s.clear([true, true]);
+    assert_eq!(s.label(), "Clear Loops");
+    assert!(s.h.doc().media().is_empty());
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn clearing_nothing_is_no_step() {
+    let mut s = Song::new();
+    let depth = s.h.undo_depth();
+    s.clear([true, true]);
+    s.show(1);
+    assert_eq!(s.h.undo_depth(), depth);
+    assert!(s.loops().is_none());
+}
+
+#[test]
+fn a_loop_file_a_region_plays_stays_when_the_loop_is_cleared() {
+    let mut s = Song::new();
+    let m = s.add(0, 0);
+    let lane = s.h.doc().sequence(SeqId(0)).unwrap().lanes[0].id;
+    s.run(Command::Audio(AudioCmd::Insert {
+        seq: SeqId(0),
+        lane,
+        tick: Tick(0),
+        media: m,
+        source_offset: 0,
+        length: 48_000,
+        gain_db: 0.0,
+        fade_in: Fade::default(),
+        fade_out: Fade::default(),
+    }));
+    s.clear([true, false]);
+    assert!(s.h.doc().media().contains_key(&m));
+}
+
+#[test]
+fn undo_layer_and_redo_layer_keep_at_least_one_and_at_most_all() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    s.add(0, 0);
+    s.show(1);
+    assert_eq!((s.row(0).shown, s.label()), (1, "Undo Layer"));
+    let depth = s.h.undo_depth();
+    s.show(0);
+    assert_eq!(s.row(0).shown, 1);
+    assert_eq!(s.h.undo_depth(), depth, "nothing changed");
+    s.show(9);
+    assert_eq!((s.row(0).shown, s.label()), (2, "Redo Layer"));
+}
+
+#[test]
+fn media_of_a_loop_cannot_be_removed() {
+    let mut s = Song::new();
+    let m = s.add(0, 0);
+    let other = s.run(Command::Media(MediaCmd::Add {
+        path: "Media/a.caf".into(),
+        sample_rate: 48_000,
+        channels: 2,
+        length_frames: 96_000,
+        content_hash: None,
+        name: None,
+        origin: None,
+    }));
+    let AnyId::Media(other) = other.created[0] else {
+        panic!("no media")
+    };
+    let before = s.h.doc().clone();
+    for replacement in [None, Some(other)] {
+        let e = s
+            .try_run(Command::Media(MediaCmd::Remove {
+                media: m,
+                replacement,
+            }))
+            .unwrap_err();
+        assert_eq!(e, ModelError::invalid("used by a looper"));
+    }
+    assert_eq!(*s.h.doc(), before);
+    // An undone layer's file is in use too, and Remove Unused leaves it.
+    let b = s.add(0, 0);
+    s.show(1);
+    s.run(Command::Media(MediaCmd::Compact));
+    let left: Vec<MediaId> = s.h.doc().media().keys().copied().collect();
+    assert_eq!(left, [m, b]);
+}
+
+#[test]
+fn a_loop_file_is_not_relinked_to_a_shorter_one() {
+    let mut s = Song::new();
+    let m = s.add(0, 0);
+    let relink = |frames: u64, rate: u32| {
+        Command::Media(MediaCmd::Relink {
+            media: m,
+            path: "Media/Loops/found.caf".into(),
+            content_hash: None,
+            length_frames: frames,
+            channels: 2,
+            sample_rate: rate,
+        })
+    };
+    assert!(matches!(
+        s.try_run(relink(95_999, 48_000)),
+        Err(ModelError::OutOfRange {
+            field: "relink.length_frames",
+            ..
+        })
+    ));
+    s.run(relink(192_000, 96_000));
+    // The loop's length is in frames at the rate it was made at.
+    assert_eq!((s.row(0).frames_exact, s.row(0).rate), (96_000.0, 48_000.0));
+    assert_eq!(s.layers(0), [m]);
+}
+
+#[test]
+fn moving_the_insert_keeps_its_loops() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    s.add(1, 0);
+    let before = s.loops().unwrap().clone();
+    let media = s.h.doc().media().clone();
+    let to = s.bus("Other");
+    s.run(Command::Mixer(MixerCmd::MoveInsert {
+        slot: s.slot,
+        strip: to,
+        index: 0,
+    }));
+    assert_eq!(s.h.doc().mixer().strip(to).unwrap().inserts.len(), 1);
+    assert_eq!(*s.loops().unwrap(), before);
+    assert_eq!(*s.h.doc().media(), media);
+}
+
+#[test]
+fn duplicating_the_sequence_leaves_the_loops_with_the_first() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let before = s.loops().unwrap().clone();
+    s.run(Command::Sequence(SequenceCmd::Duplicate { seq: SeqId(0) }));
+    assert_eq!(*s.loops().unwrap(), before);
+}
+
+#[test]
+fn removing_the_insert_and_undo() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    s.run(Command::Mixer(MixerCmd::RemoveInsert { slot: s.slot }));
+    assert!(s.loops().is_none());
+    assert!(s.h.doc().media().is_empty(), "no one uses the file");
+    assert!(s.h.referenced_media_anywhere().contains_key(&path(1)));
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+    // The same when its strip goes.
+    s.run(Command::Mixer(MixerCmd::RemoveBus { strip: s.strip }));
+    assert!(s.h.doc().media().is_empty());
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn deleting_its_sequence_keeps_the_loops() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    let rows = s.loops().unwrap().loops.clone();
+    let delete = |seq| {
+        Command::Sequence(SequenceCmd::Delete {
+            seq: SeqId(seq),
+            delete_references: true,
+        })
+    };
+    s.run(delete(0));
+    let set = s.loops().unwrap();
+    assert_eq!(set.seq, SeqId(1));
+    assert!(!set.with_song);
+    assert_eq!(set.loops, rows);
+    // The last sequence stays while loops belong to it.
+    assert!(s.try_run(delete(1)).is_err());
+    assert_eq!(s.h.doc().sequences().len(), 1);
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+    // Another sequence going changes nothing here.
+    s.run(delete(1));
+    let set = s.loops().unwrap();
+    assert_eq!((set.seq, set.with_song), (SeqId(0), true));
+}
+
+#[test]
+fn the_sequence_shown_next_is_the_first_that_none_uses() {
+    let mut s = Song::new();
+    s.run(Command::Sequence(SequenceCmd::New { name: "C".into() }));
+    // C plays B, so C is shown when A goes.
+    let lane = s.h.doc().sequence(SeqId(2)).unwrap().lanes[0].id;
+    s.run(Command::Reference(
+        core_model::command::ReferenceCmd::Insert {
+            seq: SeqId(2),
+            lane,
+            tick: Tick(0),
+            target: SeqId(1),
+            length: None,
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        },
+    ));
+    s.add(0, 0);
+    s.run(Command::Sequence(SequenceCmd::Delete {
+        seq: SeqId(0),
+        delete_references: false,
+    }));
+    assert_eq!(s.loops().unwrap().seq, SeqId(2));
+}
+
+#[test]
+fn media_in_loops_counts_in_referenced_media_anywhere() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    s.add(0, 0);
+    s.show(1);
+    s.clear([true, false]);
+    let all = s.h.referenced_media_anywhere();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all.get(&path(1)), Some(&Some("hash-1".to_string())));
+    assert!(all.contains_key(&path(2)));
+}
+
+#[test]
+fn an_empty_looper_leaves_the_slot_without_a_loop_set_until_something_is_set() {
+    let mut s = Song::new();
+    assert!(s.loops().is_none());
+    // What it already is: nothing to keep.
+    let depth = s.h.undo_depth();
+    s.set(0, LoopChange::Level(0.0));
+    assert!(s.loops().is_none());
+    assert_eq!(s.h.undo_depth(), depth);
+    let length = LoopChange::Length {
+        unit: LoopUnit::Beats,
+        count: 6,
+    };
+    s.set(1, length);
+    assert_eq!(s.label(), "Change Looper");
+    assert_eq!((s.row(1).unit, s.row(1).count), (LoopUnit::Beats, 6));
+    s.run(Command::Looper(LooperCmd::SetOptions {
+        slot: s.slot,
+        take_turns: true,
+        stop_at: LoopStopAt::Fade,
+        with_song: false,
+    }));
+    assert_eq!(s.label(), "Change Looper");
+    let set = s.loops().unwrap();
+    assert!(set.take_turns && !set.with_song);
+    assert_eq!(set.stop_at, LoopStopAt::Fade);
+    s.h.undo().unwrap();
+    assert!(!s.loops().unwrap().take_turns);
+    s.h.undo().unwrap();
+    assert!(s.loops().is_none());
+    // The options are there for the first layer.
+    s.h.redo().unwrap();
+    s.h.redo().unwrap();
+    s.add(0, 1);
+    let set = s.loops().unwrap();
+    assert_eq!((set.seq, set.stop_at), (SeqId(1), LoopStopAt::Fade));
+}
+
+#[test]
+fn an_empty_loopers_sequence_may_go() {
+    let mut s = Song::new();
+    s.set(0, LoopChange::Level(-3.0));
+    for seq in [0, 1] {
+        s.run(Command::Sequence(SequenceCmd::Delete {
+            seq: SeqId(seq),
+            delete_references: false,
+        }));
+    }
+    assert!(s.loops().unwrap().with_song);
+}
+
+#[test]
+fn a_recorded_loops_length_is_fixed() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let r = s.try_run(Command::Looper(LooperCmd::Set {
+        slot: s.slot,
+        loop_: 0,
+        change: LoopChange::Length {
+            unit: LoopUnit::Bars,
+            count: 2,
+        },
+    }));
+    assert!(r.is_err());
+    s.clear([true, false]);
+    s.set(
+        0,
+        LoopChange::Length {
+            unit: LoopUnit::Bars,
+            count: 2,
+        },
+    );
+}
+
+#[test]
+fn loops_belong_to_the_first_loops_sequence() {
+    let mut s = Song::new();
+    s.add(0, 1);
+    s.add(1, 0);
+    assert_eq!(s.loops().unwrap().seq, SeqId(1));
+    s.clear([true, false]);
+    s.add(0, 0);
+    assert_eq!(s.loops().unwrap().seq, SeqId(1));
+    s.clear([true, true]);
+    s.add(1, 0);
+    assert_eq!(s.loops().unwrap().seq, SeqId(0));
+}
+
+#[test]
+fn a_looper_command_on_another_plugin_is_refused() {
+    let mut s = Song::new();
+    let slot = s.insert(plugin("reverb"));
+    let all = |slot| {
+        [
+            LooperCmd::AddLayer {
+                slot,
+                seq: SeqId(0),
+                loop_: 0,
+                media: NewMedia {
+                    path: path(1),
+                    sample_rate: 48_000,
+                    channels: 2,
+                    length_frames: 1,
+                    content_hash: "h".into(),
+                    name: "n".into(),
+                },
+                row: made(),
+            },
+            LooperCmd::ShowLayers {
+                slot,
+                loop_: 0,
+                shown: 1,
+            },
+            LooperCmd::Clear {
+                slot,
+                loops: [true, true],
+            },
+            LooperCmd::Set {
+                slot,
+                loop_: 0,
+                change: LoopChange::Half(true),
+            },
+            LooperCmd::SetOptions {
+                slot,
+                take_turns: true,
+                stop_at: LoopStopAt::Now,
+                with_song: true,
+            },
+        ]
+    };
+    let before = s.h.doc().clone();
+    for c in all(slot) {
+        let e = s.try_run(Command::Looper(c)).unwrap_err();
+        assert!(matches!(e, ModelError::Invalid { .. }), "{e}");
+    }
+    for c in all(PluginInstanceId(99)) {
+        let e = s.try_run(Command::Looper(c)).unwrap_err();
+        let unknown = ModelError::UnknownId(AnyId::Plugin(PluginInstanceId(99)));
+        assert_eq!(e, unknown);
+    }
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn bad_layers_and_values_are_refused() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    type Change = fn(&mut u8, &mut SeqId, &mut NewMedia, &mut NewLoop);
+    let bad: [(&str, Change); 14] = [
+        ("loop", |l, _, _, _| *l = 2),
+        ("sequence", |_, q, _, _| *q = SeqId(9)),
+        ("path in the pool", |_, _, m, _| m.path = path(1)),
+        ("path outside", |_, _, m, _| m.path = "../a.caf".into()),
+        ("no frames", |_, _, m, _| m.length_frames = 0),
+        ("channels", |_, _, m, _| m.channels = 3),
+        ("hash", |_, _, m, _| m.content_hash.clear()),
+        ("speed", |_, _, _, r| r.speed = 1.5),
+        ("length", |_, _, _, r| r.frames_exact = f64::NAN),
+        ("no length", |_, _, _, r| r.frames_exact = 0.0),
+        ("rate", |_, _, _, r| r.rate = 0.0),
+        ("tempo", |_, _, _, r| r.bpm = f64::INFINITY),
+        ("offset", |_, _, _, r| r.offset_beats = f64::NAN),
+        ("beats", |_, _, _, r| r.beats = Some(0)),
+    ];
+    for (what, change) in bad {
+        // Loop 2 is empty, so every fact counts.
+        let mut c = s.layer(1, 0);
+        if let Command::Looper(LooperCmd::AddLayer {
+            seq,
+            loop_,
+            media,
+            row,
+            ..
+        }) = &mut c
+        {
+            change(loop_, seq, media, row);
+        }
+        assert!(s.try_run(c).is_err(), "{what}");
+        assert_eq!(*s.h.doc(), before, "{what}");
+    }
+    for db in [f32::NAN, f32::NEG_INFINITY, 13.0] {
+        let c = Command::Looper(LooperCmd::Set {
+            slot: s.slot,
+            loop_: 0,
+            change: LoopChange::Level(db),
+        });
+        assert!(s.try_run(c).is_err(), "{db}");
+    }
+}
+
+#[test]
+fn a_loop_holds_at_most_128_layers() {
+    let mut s = Song::new();
+    for _ in 0..MAX_LAYERS {
+        s.add(0, 0);
+    }
+    let c = s.layer(0, 0);
+    assert!(s.try_run(c).is_err());
+    // An undone one makes room.
+    s.show(127);
+    s.add(0, 0);
+    assert_eq!(s.row(0).layers.len(), 128);
+}
+
+#[test]
+fn where_loops_stand_is_kept_without_a_step() {
+    let mut s = Song::new();
+    let place = |on, offset_beats| LoopPlace { on, offset_beats };
+    // Nothing recorded: nothing to keep.
+    s.h.capture_loops(s.slot, [place(true, 1.0), place(true, 2.0)])
+        .unwrap();
+    assert!(s.loops().is_none());
+    s.add(0, 0);
+    s.add(0, 0);
+    s.h.undo().unwrap();
+    let (undo, redo) = (s.h.undo_depth(), s.h.redo_label().map(str::to_owned));
+    s.h.capture_loops(s.slot, [place(false, 3.0), place(true, 2.0)])
+        .unwrap();
+    assert_eq!((s.row(0).on, s.row(0).offset_beats), (false, 3.0));
+    // Loop 2 is empty: it is never on.
+    assert_eq!(*s.row(1), LoopRow::default());
+    assert_eq!(s.h.undo_depth(), undo);
+    assert_eq!(s.h.redo_label().map(str::to_owned), redo);
+    assert_eq!(validate(s.h.doc()), Vec::<String>::new());
+    assert!(
+        s.h.capture_loops(s.slot, [place(true, f64::NAN), place(true, 0.0)])
+            .is_err()
+    );
+    s.h.begin("Drag").unwrap();
+    assert!(
+        s.h.capture_loops(s.slot, [place(true, 0.0), place(true, 0.0)])
+            .is_err()
+    );
+}
+
+#[test]
+fn an_instruments_own_slot_has_no_loops() {
+    let mut s = Song::new();
+    let mut slot = PluginSlot::new(PluginInstanceId(0), plugin("looper"));
+    let add = |slot: &PluginSlot| {
+        Command::Routing(RoutingCmd::AddDestination {
+            name: "I".into(),
+            kind: DestKind::PluginInstrument { slot: slot.clone() },
+            default_patch: None,
+        })
+    };
+    s.run(add(&slot));
+    let own =
+        s.h.doc()
+            .instruments()
+            .values()
+            .find_map(|d| match &d.kind {
+                DestKind::PluginInstrument { slot } => Some(slot.id),
+                DestKind::MidiEndpoint { .. } => None,
+            });
+    let set = Command::Looper(LooperCmd::Set {
+        slot: own.unwrap(),
+        loop_: 0,
+        change: LoopChange::Half(true),
+    });
+    assert!(s.try_run(set).is_err());
+    slot.looper = Some(Arc::new(LoopSet::new(SeqId(0))));
+    assert!(s.try_run(add(&slot)).is_err());
+}

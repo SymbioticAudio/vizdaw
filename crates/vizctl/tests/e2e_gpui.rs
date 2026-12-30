@@ -11133,8 +11133,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    // Song format v17: plugin-suite adds the Builtin plug-in format.
-    assert_eq!(project["version"], 17);
+    // Song format v18: the looper adds loops to a plug-in slot.
+    assert_eq!(project["version"], 18);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");

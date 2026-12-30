@@ -5,6 +5,7 @@ pub mod drum;
 pub mod event;
 pub mod groups;
 pub mod lane;
+pub mod looper;
 pub mod media;
 pub mod mixer;
 pub mod record;
@@ -21,7 +22,8 @@ pub use drum::DrumCmd;
 pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
 pub use groups::GroupCmd;
 pub use lane::LaneCmd;
-pub use media::{MediaCmd, MediaSwap};
+pub use looper::{LoopChange, LooperCmd, NewLoop};
+pub use media::{MediaCmd, MediaSwap, NewMedia};
 pub use mixer::MixerCmd;
 pub use record::{
     AutomationWrite, LaneRecord, MAX_WRITE_POINTS, RecordPass, RecordedContent, RecordedMedia,
@@ -106,6 +108,8 @@ pub enum Command {
     Media(MediaCmd),
     /// Mixer edits.
     Mixer(MixerCmd),
+    /// Looper edits.
+    Looper(LooperCmd),
     /// Fader-group edits.
     Groups(GroupCmd),
     /// Document-settings edits.
@@ -157,6 +161,7 @@ impl Command {
             Command::Routing(c) => c.name(),
             Command::Media(c) => c.name(),
             Command::Mixer(c) => c.name(),
+            Command::Looper(c) => c.name(),
             Command::Groups(c) => c.name(),
             Command::Settings(c) => c.name(),
             Command::Record(p) => p.name(),
@@ -170,10 +175,11 @@ impl Command {
 
     /// The undo label of this command applied to `before`: its
     /// [`Command::name`], except where the label names what changed
-    /// ([`SettingsCmd::label`]).
+    /// ([`SettingsCmd::label`], [`LooperCmd::label`]).
     pub fn label(&self, before: &Document) -> &'static str {
         match self {
             Command::Settings(c) => c.label(before),
+            Command::Looper(c) => c.label(before),
             _ => self.name(),
         }
     }
@@ -242,6 +248,10 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
             mixer::apply(&mut d, c, &mut report)?;
             None
         }
+        Command::Looper(c) => {
+            looper::apply(&mut d, c, &mut report)?;
+            None
+        }
         Command::Groups(c) => {
             groups::apply(&mut d, c, &mut report)?;
             None
@@ -298,6 +308,8 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
     };
     crate::crossfade::settle(doc, &mut d, &mut report)?;
+    let unused = crate::looper::drop_unused_media(doc, &mut d);
+    report.removed.extend(unused.into_iter().map(AnyId::Media));
     Ok(Applied {
         doc: d,
         report,
