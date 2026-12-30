@@ -26,7 +26,7 @@
 //!
 //! A song without a looper pays one comparison of pointers per idle.
 
-use super::looper_row::{LayerPeaks, Peaks, of_file};
+use super::looper_row::{LayerPeaks, Peaks, of_file, whole_frames};
 use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, plugins, recording_busy, slot_name,
 };
@@ -536,7 +536,9 @@ impl Loops {
         let mut place = 0;
         while let Some(i) = self.aside.iter().position(|a| a.before == now) {
             for (l, mut o) in self.aside.remove(i).layers {
-                self.peaks.layer(l.token, o.chunks.clone(), l.frames);
+                let whole = whole_frames(l.facts.frames_exact, l.facts.speed);
+                let chunks = o.chunks.clone();
+                self.peaks.layer(l.token, chunks, l.frames, whole);
                 if o.file.is_none() {
                     o.turn += 1;
                     o.restart();
@@ -706,7 +708,8 @@ impl Inner {
                         open.chunks.push((0, Chunk::silent()));
                     }
                     let chunks = open.chunks.clone();
-                    loops.peaks.layer(token, chunks, frames);
+                    let whole = whole_frames(facts.frames_exact, facts.speed);
+                    loops.peaks.layer(token, chunks, frames, whole);
                     let layer = Layer {
                         slot,
                         token,
@@ -938,11 +941,22 @@ impl Inner {
             return;
         };
         let path = self.root(id).join(&item.path);
+        let sets = loopers(self.doc()).into_iter();
+        let mut rows = sets
+            .filter_map(|s| set_of(self.doc(), s))
+            .flat_map(|s| s.loops);
+        // The file may have another rate than its loop.
+        let whole = rows.find_map(|r| {
+            let l = r.layers.iter().find(|l| l.media == next)?;
+            let rate = f64::from(item.sample_rate) / r.rate;
+            Some(whole_frames(r.frames_exact * rate, l.speed))
+        });
+        let whole = whole.unwrap_or(0);
         let (to, from) = channel();
         let thread = std::thread::Builder::new().name("vizdaw-loop-read".into());
         let read = move || {
             let read = read_layer(&path).map(|pcm| {
-                let peaks = of_file(&pcm.left, &pcm.right);
+                let peaks = of_file(&pcm.left, &pcm.right, whole);
                 (LayerSound::new(&pcm), peaks)
             });
             let _ = to.send(read);

@@ -761,11 +761,19 @@ fn a_close_while_the_files_are_read_waits_for_nothing() {
     x.s.close().unwrap();
     let before = (json(&pkg), on_disk(&pkg));
     for idles in 0..3 {
-        let y = open(&pkg, x.slot);
-        for _ in 0..idles {
-            y.s.idle().unwrap();
-        }
-        assert!(y.loading(One));
+        // On a busy machine the file may be read before this looks.
+        let until = Instant::now() + common::wait_limit();
+        let y = loop {
+            let y = open(&pkg, x.slot);
+            for _ in 0..idles {
+                y.s.idle().unwrap();
+            }
+            if y.loading(One) {
+                break y;
+            }
+            y.s.close().unwrap();
+            assert!(Instant::now() < until, "always read at once");
+        };
         let start = Instant::now();
         y.s.close().unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -1329,7 +1337,8 @@ fn a_loop_brought_back_after_the_save_is_offered() {
         x.s.undo().unwrap();
         assert_eq!(x.layers(One), (1, 1));
         if closed {
-            // Don't Save.
+            // Don't Save. The save may still owe one for the loop's end.
+            x.s.cancel_save_after_pass().unwrap();
             x.s.close().unwrap();
         } else {
             simulate_crash(x.s);
@@ -1474,6 +1483,7 @@ fn a_clear_that_is_not_saved_leaves_the_loop() {
     x.wait_layers(One, 0);
     assert!(x.s.has_unsaved_changes().unwrap());
     // Don't Save.
+    x.s.cancel_save_after_pass().unwrap();
     x.s.close().unwrap();
     assert_eq!(on_disk(&pkg), ["Loop 1.caf"]);
     let y = open(&pkg, x.slot);
@@ -1846,6 +1856,8 @@ fn the_row_says_what_the_panel_shows() {
     assert!(peaks.iter().all(Vec::is_empty));
     x.record(One, 700);
     x.wait_layers(One, 1);
+    // Later than the edge of the round, which belongs to its end too.
+    x.until("a place", |x| (0.05..0.15).contains(&x.position(One)));
     x.overdub(One, 200);
     x.wait_layers(One, 2);
     x.until("the shapes", |x| row(x).2[0].len() == 2);
@@ -1856,8 +1868,10 @@ fn the_row_says_what_the_panel_shows() {
     let whole = 72 * (frames - JOIN) / frames;
     let all_round = peaks[0][0].iter().take(whole).all(|p| *p > 0.1);
     assert!(all_round, "sound all round");
-    // The overdub was shorter than the loop.
-    assert!(peaks[0][1].contains(&0.0) && peaks[0][1].iter().any(|p| *p > 0.1));
+    // The overdub ended in the first half of the round: its file is shorter
+    // than the loop, and the rest of the ring is silent.
+    assert!(peaks[0][1].iter().any(|p| *p > 0.1));
+    assert!(peaks[0][1][44..64].iter().all(|p| *p == 0.0), "{peaks:?}");
     // An undone layer has no ring; the shape is worked out once.
     x.edit(LooperCmd::ShowLayers {
         slot: PluginInstanceId(x.slot),
@@ -1867,12 +1881,17 @@ fn the_row_says_what_the_panel_shows() {
     let again = row(&x).2;
     assert_eq!(again[0].len(), 1);
     assert!(Arc::ptr_eq(&again[0][0], &peaks[0][0]));
-    // The same from the file.
+    x.edit(LooperCmd::ShowLayers {
+        slot: PluginInstanceId(x.slot),
+        loop_: 0,
+        shown: 2,
+    });
+    // The same from the files.
     let pkg = x.save_as("P");
     x.s.close().unwrap();
     let y = open(&pkg, x.slot);
-    y.until("the shape", |y| row(y).2[0].len() == 1);
-    assert_eq!(row(&y).2[0], again[0]);
+    y.until("the shapes", |y| row(y).2[0].len() == 2);
+    assert_eq!(row(&y).2[0], peaks[0]);
     assert!(y.s.looper(999).is_none());
     y.s.close().unwrap();
 }

@@ -18,7 +18,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// The parts a layer's shape has.
 pub const LAYER_PEAKS: usize = 72;
-/// A layer's highest level, 0 to 1, in each of [`LAYER_PEAKS`] equal parts.
+/// A layer's highest level, 0 to 1, in each of [`LAYER_PEAKS`] equal parts of
+/// its loop.
 pub type LayerPeaks = Arc<[f32; LAYER_PEAKS]>;
 
 /// The shapes of the layers, in the order their files play. Each is worked
@@ -38,11 +39,12 @@ enum Shape {
 }
 
 impl Peaks {
-    /// A layer has ended: `chunks` are its audio, `frames` its length.
-    pub fn layer(&mut self, token: u32, chunks: Vec<(u32, SharedChunk)>, frames: u64) {
+    /// A layer has ended: `chunks` are its audio, `frames` its length, and
+    /// `whole` that of all its loop.
+    pub fn layer(&mut self, token: u32, chunks: Vec<(u32, SharedChunk)>, frames: u64, whole: u64) {
         let (to, from) = channel();
         let work = move || {
-            let _ = to.send(Arc::new(of_chunks(&chunks, frames)));
+            let _ = to.send(Arc::new(of_chunks(&chunks, frames, whole)));
         };
         let thread = std::thread::Builder::new().name("vizdaw-loop-peaks".into());
         if thread.spawn(work).is_ok() {
@@ -90,34 +92,50 @@ impl Peaks {
     }
 }
 
+/// How many frames a layer made at `speed` has in all of a loop of
+/// `frames_exact` frames. One that ends before is silent from there on.
+pub(super) fn whole_frames(frames_exact: f64, speed: f32) -> u64 {
+    // The cast saturates, and takes NaN to 0.
+    (frames_exact * f64::from(speed)).round() as u64
+}
+
 /// The part that frame `at` of `frames` is in.
 fn part(at: u64, frames: u64) -> usize {
     let part = u128::from(at) * LAYER_PEAKS as u128 / u128::from(frames.max(1));
     usize::try_from(part).map_or(LAYER_PEAKS - 1, |p| p.min(LAYER_PEAKS - 1))
 }
 
-/// Raises the parts by the samples of a stretch that begins at frame `from`.
-fn raise(to: &mut [f32; LAYER_PEAKS], from: u64, frames: u64, left: &[f32], right: &[f32]) {
+/// Raises the parts of `whole` frames by the samples of a stretch that begins
+/// at frame `from`, up to frame `frames`.
+fn raise(
+    to: &mut [f32; LAYER_PEAKS],
+    from: u64,
+    [frames, whole]: [u64; 2],
+    left: &[f32],
+    right: &[f32],
+) {
     for (at, (l, r)) in (from..frames).zip(left.iter().zip(right)) {
-        if let Some(p) = to.get_mut(part(at, frames)) {
+        if let Some(p) = to.get_mut(part(at, whole)) {
             *p = p.max(l.abs().max(r.abs()).min(1.0));
         }
     }
 }
 
-fn of_chunks(chunks: &[(u32, SharedChunk)], frames: u64) -> [f32; LAYER_PEAKS] {
+fn of_chunks(chunks: &[(u32, SharedChunk)], frames: u64, whole: u64) -> [f32; LAYER_PEAKS] {
+    let ends = [frames, whole.max(frames)];
     let mut out = [0.0; LAYER_PEAKS];
     for (place, c) in chunks {
         let from = u64::from(*place) * CHUNK_FRAMES as u64;
-        raise(&mut out, from, frames, &c.left, &c.right);
+        raise(&mut out, from, ends, &c.left, &c.right);
     }
     out
 }
 
-/// The shape of a whole file.
-pub(super) fn of_file(left: &[f32], right: &[f32]) -> LayerPeaks {
+/// The shape of a whole file, whose loop is `whole` frames long.
+pub(super) fn of_file(left: &[f32], right: &[f32], whole: u64) -> LayerPeaks {
     let mut out = [0.0; LAYER_PEAKS];
-    raise(&mut out, 0, left.len() as u64, left, right);
+    let frames = left.len() as u64;
+    raise(&mut out, 0, [frames, whole.max(frames)], left, right);
     Arc::new(out)
 }
 
@@ -305,9 +323,15 @@ mod tests {
             Arc::get_mut(&mut c).unwrap().left[..part.len()].copy_from_slice(part);
             chunks.push((i as u32, c));
         }
-        let shape = of_chunks(&chunks, frames);
-        assert_eq!(shape, *of_file(&left, &vec![0.0; left.len()]));
+        let right = vec![0.0; left.len()];
+        let shape = of_chunks(&chunks, frames, frames);
+        assert_eq!(shape, *of_file(&left, &right, frames));
         assert_eq!((shape[10], shape[LAYER_PEAKS - 1]), (0.5, 1.0));
+        assert_eq!(shape.iter().filter(|p| **p > 0.0).count(), 2);
+        // It ends in the middle of its loop, and is silent from there on.
+        let shape = of_chunks(&chunks, frames, 2 * frames);
+        assert_eq!(shape, *of_file(&left, &right, 2 * frames));
+        assert_eq!((shape[5], shape[LAYER_PEAKS / 2 - 1]), (0.5, 1.0));
         assert_eq!(shape.iter().filter(|p| **p > 0.0).count(), 2);
     }
 }
