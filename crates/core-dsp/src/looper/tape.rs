@@ -6,7 +6,7 @@ use super::clock::LengthSpec;
 use super::memory::{Holding, LayerAudio};
 use super::outbox::{Finished, News, Outbox, Sending};
 use super::place::{FAR, Rounds};
-use super::playback::{Ending, Level, PIECE, Scratch, Tail, Voice, Which};
+use super::playback::{Ending, Enter, Level, PIECE, Scratch, Tail, Voice, Which};
 use super::port::{LayerFacts, LoadedLayer, LoadedLoop, MAX_LAYERS, Port};
 use super::rules::LoopId;
 
@@ -67,8 +67,11 @@ pub(super) struct Meta {
     pub round_end: i64,
     /// Its length.
     pub frames: i64,
-    /// The run frame from which it sounds.
+    /// The run frame at which it starts to sound, and how.
     pub from: i64,
+    pub enter: Enter,
+    /// The peak of what was played just before its round, if known.
+    pub lead: Option<f32>,
     /// Its first frame above the silence limit.
     pub loud: Option<i64>,
     /// The run frame at which it is handed to the host. Until then a late
@@ -80,6 +83,17 @@ pub(super) struct Meta {
     pub facts: LayerFacts,
 }
 
+impl Meta {
+    /// The layer was faded out at run frame `now`, or not there, and comes
+    /// back. // RT
+    pub fn come_back(&mut self, now: i64, fade: i64) {
+        if self.from - now < fade {
+            self.from = self.from.max(now);
+            self.enter = Enter::Soft;
+        }
+    }
+}
+
 /// One of the two loops.
 pub(super) struct Tape {
     id: LoopId,
@@ -87,6 +101,9 @@ pub(super) struct Tape {
     pub fade: i64,
     /// How long a layer stays open to a press that comes late, in frames.
     settle: i64,
+    /// How long after a round's start an overdub's end still means that
+    /// start, in frames.
+    late_foot: i64,
     pub made: Made,
     pub rounds: Rounds,
     pub reverse: bool,
@@ -116,9 +133,8 @@ pub(super) struct Tape {
 }
 
 impl Tape {
-    /// An empty loop, with fades and settling of these many frames.
-    /// Allocates.
-    pub fn new(id: LoopId, fade: i64, settle: i64) -> Tape {
+    /// An empty loop, with these times in frames. Allocates.
+    pub fn new(id: LoopId, fade: i64, settle: i64, late_foot: i64) -> Tape {
         let none = Meta {
             layer: 0,
             stretch: 0,
@@ -126,6 +142,8 @@ impl Tape {
             round_end: 0,
             frames: 0,
             from: i64::MIN,
+            enter: Enter::Soft,
+            lead: None,
             loud: None,
             due: 0,
             announced: true,
@@ -137,6 +155,7 @@ impl Tape {
             id,
             fade,
             settle,
+            late_foot,
             made: Made::NOTHING,
             rounds: Rounds::none(),
             reverse: false,
@@ -165,20 +184,34 @@ impl Tape {
         layer
     }
 
-    /// Fades the loop in from run frame `from`, now or later. // RT
-    pub fn start(&mut self, from: i64) {
+    /// Starts the loop at run frame `from`, now or later. // RT
+    pub fn start(&mut self, from: i64, w: &mut Work) {
         if !self.sounds() {
             self.level.land();
         }
         self.voice = Some(Voice {
             from,
+            soft: false,
             ending: Ending::Never,
         });
         self.began = from;
-        for meta in self.metas.iter_mut().take(self.count) {
-            meta.from = meta.from.min(from);
+        self.enter_all(from, w);
+    }
+
+    /// Has every layer come in at run frame `from`, each in its way. // RT
+    fn enter_all(&mut self, from: i64, w: &mut Work) {
+        for i in 0..self.count {
+            let layer = self.layers.get(i).and_then(Option::as_ref);
+            let Some((layer, meta)) = layer.zip(self.metas.get(i)) else {
+                continue;
+            };
+            let enter = self.enter(layer, meta, (from, w.now), w.scratch);
+            if let Some(meta) = self.metas.get_mut(i) {
+                meta.from = from;
+                meta.enter = enter;
+            }
         }
-        self.time_fresh(from);
+        self.time_fresh(from, w);
     }
 
     /// Stops the sound, with a fade. // RT
@@ -192,13 +225,14 @@ impl Tape {
     pub fn play_on(&mut self, w: &mut Work) {
         let Some(Voice { ending, .. }) = self.voice else {
             // It had ended before the press came in.
-            self.start(w.now);
+            self.start(w.now, w);
             return;
         };
         if matches!(ending, Ending::Fade(..)) {
             self.fade_out(Which::All, w.now, w.scratch);
             self.voice = Some(Voice {
                 from: w.now,
+                soft: true,
                 ending: Ending::Never,
             });
         } else if let Some(voice) = &mut self.voice {
@@ -213,9 +247,11 @@ impl Tape {
         self.rounds = rounds;
         self.reverse = reverse;
         self.later = None;
+        let waits = self.voice.map(|v| v.from).filter(|from| *from > w.now);
         if let Some(voice) = &mut self.voice {
             // One that waits for its beat waits on.
             voice.from = voice.from.max(w.now);
+            voice.soft = waits.is_none();
             if matches!(voice.ending, Ending::At(_)) {
                 let end = rounds.round_at(w.now).end() - self.fade;
                 voice.ending = Ending::At(end.max(w.now));
@@ -225,11 +261,16 @@ impl Tape {
         let ready = w.now + self.capture.shift() + self.fade;
         for meta in self.metas.iter_mut().take(self.count) {
             meta.from = meta.from.min(w.now);
+            meta.enter = Enter::Soft;
         }
         if let Some(Fresh { meta, .. }) = &mut self.capture.fresh {
             meta.from = ready;
+            meta.enter = Enter::Soft;
         }
         self.reopen(w);
+        if let Some(from) = waits {
+            self.enter_all(from, w);
+        }
     }
 
     /// Shows the first `shown` layers; the first always shows. // RT
@@ -240,7 +281,7 @@ impl Tape {
         }
         let shown_again = self.metas.iter_mut().take(shown).skip(self.shown);
         for meta in shown_again {
-            meta.from = meta.from.max(w.now);
+            meta.come_back(w.now, self.fade);
         }
         self.shown = shown;
     }
@@ -313,6 +354,27 @@ impl Tape {
             frames: meta.frames,
             facts: meta.facts,
             sending: meta.sending,
+        }
+    }
+
+    /// The earliest run frame at which the recording may still be ended: the
+    /// host has got what came before. // RT
+    pub fn open_since(&self, now: i64) -> i64 {
+        now - self.settle - self.capture.newest_shift()
+    }
+
+    /// The run frame that is meant by the end of the overdub at `close`: a
+    /// foot that comes down just after a round began meant the end of the
+    /// one before. // RT
+    pub fn meant_close(&self, close: i64) -> i64 {
+        let Some(open) = self.capture.newest().filter(|s| !s.first) else {
+            return close;
+        };
+        let round = open.round_start(close);
+        if open.open < round && close - round <= self.late_foot {
+            round
+        } else {
+            close
         }
     }
 
@@ -408,6 +470,8 @@ impl Tape {
         for meta in &mut self.metas {
             meta.announced = true;
             meta.from = i64::MIN;
+            meta.enter = Enter::Soft;
+            meta.lead = None;
         }
         self.later = None;
         if !full {
@@ -416,8 +480,10 @@ impl Tape {
             self.made = Made::NOTHING;
             return Ok(old);
         }
+        let waits = self.voice.map(|v| v.from).filter(|from| *from > w.now);
         if let Some(voice) = &mut self.voice {
             voice.from = voice.from.max(w.now);
+            voice.soft = waits.is_none();
         }
         if self.rounds.exact != new.frames_exact {
             self.rounds = Rounds {
@@ -436,6 +502,9 @@ impl Tape {
             offset_beats: or_none(new.offset_beats),
             ..Made::NOTHING
         };
+        if let Some(from) = waits {
+            self.enter_all(from, w);
+        }
         Ok(old)
     }
 

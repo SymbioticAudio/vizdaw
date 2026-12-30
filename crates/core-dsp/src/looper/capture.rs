@@ -13,7 +13,7 @@
 use super::memory::{CHUNK_FRAMES, Holding, LayerAudio, SharedChunk};
 use super::outbox::Sending;
 use super::place::{FAR, Round, Rounds, fall, rise};
-use super::playback::{PIECE, Which};
+use super::playback::{Enter, PIECE, ReadScratch, Scratch, Which};
 use super::port::{LoadedLayer, Port};
 use super::tape::{Made, Meta, Tape, Work, give_up};
 
@@ -48,6 +48,11 @@ pub(super) struct Stretch {
 }
 
 impl Stretch {
+    /// The start of the round that run frame `at` is in. // RT
+    pub fn round_start(&self, at: i64) -> i64 {
+        self.rounds.round_at(at).start
+    }
+
     /// Whether it is recorded with Half on. // RT
     pub fn is_half(&self) -> bool {
         self.speed == 2.0
@@ -89,10 +94,15 @@ pub(super) struct Fresh {
 struct Before {
     left: Box<[f32]>,
     right: Box<[f32]>,
-    /// The round's first run frame.
+    /// The round's first run frame, and the stretch it was recorded in: two
+    /// overdubs may lie in one round.
     round: i64,
-    /// Whether there is any sound in it.
-    any: bool,
+    stretch: u32,
+    /// The loudest in it.
+    peak: f32,
+    /// The run frame until which it is played, if its layer was whole only
+    /// as it came in.
+    played: i64,
 }
 
 impl Before {
@@ -102,19 +112,29 @@ impl Before {
             left: vec![0.0; fade].into_boxed_slice(),
             right: vec![0.0; fade].into_boxed_slice(),
             round: i64::MIN,
-            any: false,
+            stretch: 0,
+            peak: 0.0,
+            played: i64::MIN,
         }
     }
 
     /// Takes what `stretch` has before `round`. // RT
     fn fill(&mut self, stretch: &Stretch, round: i64, fade: i64, holding: &Holding) {
         self.round = round;
-        self.any = false;
+        self.stretch = stretch.number;
+        self.peak = 0.0;
+        self.played = i64::MIN;
         let sides = self.left.iter_mut().zip(self.right.iter_mut());
         for (i, (l, r)) in sides.enumerate() {
             (*l, *r) = stretch.input(round - fade + i as i64, fade, holding);
-            self.any |= *l != 0.0 || *r != 0.0;
+            self.peak = self.peak.max(l.abs()).max(r.abs());
         }
+    }
+
+    /// Whether it belongs to the layer recorded in this round and
+    /// stretch. // RT
+    fn is_of(&self, round: i64, stretch: u32) -> bool {
+        self.round == round && self.stretch == stretch
     }
 
     /// Blends frame `i` of a round's last frames into the round's
@@ -135,12 +155,13 @@ pub(super) struct Capture {
     stretches: [Option<Stretch>; STRETCHES],
     pub fresh: Option<Fresh>,
     /// For the newest layer, then for the one before it, which a late press
-    /// may bring back.
-    before: [Before; 2],
+    /// may bring back, then for others that still come in.
+    before: [Before; 4],
     /// The audio for the first layer, until its beat.
     hand: Option<LayerAudio>,
-    /// A chunk kept back, so that a layer can always be ended with a fade.
-    spare: Option<SharedChunk>,
+    /// Chunks kept back, so that a layer's last 5 ms can always be written.
+    /// They may lie in two chunks.
+    spare: [Option<SharedChunk>; 2],
     /// The next stretch's number.
     number: u32,
     /// The run frame at which the last layer was whole: only then does the
@@ -166,9 +187,9 @@ impl Capture {
         Capture {
             stretches: [None; STRETCHES],
             fresh: None,
-            before: [Before::new(fade), Before::new(fade)],
+            before: [(); 4].map(|()| Before::new(fade)),
             hand: None,
-            spare: None,
+            spare: [None, None],
             number: 0,
             whole: 0,
         }
@@ -214,12 +235,58 @@ impl Capture {
         self.stretches.rotate_left(1);
     }
 
-    /// Makes sure of the chunk kept back. // RT
+    /// Makes sure of the chunks kept back. // RT
     pub fn keep_spare(&mut self, port: &mut dyn Port) -> bool {
-        if self.spare.is_none() {
-            self.spare = port.chunk();
+        for spare in &mut self.spare {
+            if spare.is_none() {
+                *spare = port.chunk();
+            }
         }
-        self.spare.is_some()
+        self.spare.iter().all(Option::is_some)
+    }
+
+    /// The newest stretch. // RT
+    pub fn newest(&self) -> Option<&Stretch> {
+        self.stretches.iter().flatten().last()
+    }
+
+    /// How late the newest stretch's input comes in. // RT
+    pub fn newest_shift(&self) -> i64 {
+        self.newest().map_or(0, |s| s.shift)
+    }
+
+    /// Whether the stretch being written has been ended already, though not
+    /// all of its input is in. // RT
+    pub fn writes_closed(&self) -> bool {
+        let first = self.stretches.first().copied().flatten();
+        first.is_some_and(|s| s.close.is_some())
+    }
+
+    /// Room for what came in before the next layer, now the first: the oldest
+    /// that is played no more at run frame `now`. // RT
+    fn next_before(&mut self, now: i64) -> &mut Before {
+        let oldest = self.before.iter().rposition(|b| b.played <= now);
+        if let Some(to_it) = self.before.get_mut(..=oldest.unwrap_or(3).max(1)) {
+            to_it.rotate_right(1);
+        }
+        let [first, ..] = &mut self.before;
+        first
+    }
+
+    /// Gives what came in before the round of layer `meta`: `n` of its 5 ms
+    /// from the `first`th on. // RT
+    pub fn read_before(&self, meta: &Meta, first: i64, n: usize, to: &mut ReadScratch) {
+        let (left, right) = (to.left.iter_mut().take(n), to.right.iter_mut().take(n));
+
+        let before = self
+            .before
+            .iter()
+            .find(|b| b.is_of(meta.round, meta.stretch));
+        for (i, (l, r)) in left.zip(right).enumerate() {
+            let place = usize::try_from(first + i as i64).ok();
+            let get = |side: &[f32]| place.and_then(|p| side.get(p)).copied().unwrap_or(0.0);
+            (*l, *r) = before.map_or((0.0, 0.0), |b| (get(&b.left), get(&b.right)));
+        }
     }
 }
 
@@ -262,7 +329,7 @@ impl Tape {
     /// `exact`. May be called again with another length before the loop
     /// plays. The part after the end is cut off, and the end blended into
     /// the start. // RT
-    pub fn end_first(&mut self, frames: i64, exact: f64, made: Made) {
+    pub fn end_first(&mut self, frames: i64, exact: f64, made: Made, scratch: &mut Scratch) {
         let fade = self.fade;
         let Some(stretch) = self.capture.stretches.first_mut() else {
             return;
@@ -295,11 +362,19 @@ impl Tape {
         }
         // The input there may be too old to be read again; the layer has it.
         let audio = &mut fresh.layer.audio;
-        let [before, _] = &self.capture.before;
-        for at in tail..frames.min(fresh.at) {
-            let place = at.unsigned_abs();
-            let (l, r) = before.blend(at - tail, fade, audio.read(place));
-            audio.write(place, l, r);
+        let [before, ..] = &self.capture.before;
+        let mut at = tail;
+        let end = frames.min(fresh.at);
+        while at < end {
+            let n = usize::try_from(end - at).map_or(PIECE, |n| n.min(PIECE));
+            let left = scratch.left.get_mut(..n).unwrap_or_default();
+            let right = scratch.right.get_mut(..n).unwrap_or_default();
+            audio.read_run(at.unsigned_abs(), left, right);
+            for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                (*l, *r) = before.blend(at - tail + i as i64, fade, (*l, *r));
+            }
+            audio.write_run(at.unsigned_abs(), left, right);
+            at += n as i64;
         }
         if fresh.at > frames {
             fresh.at = frames;
@@ -311,7 +386,7 @@ impl Tape {
     /// silence follows. // RT
     pub fn cut_first(&mut self, close: i64) {
         if let Some(s) = self.capture.stretches.iter_mut().flatten().next() {
-            s.close = Some(close);
+            s.close = Some(s.close.map_or(close, |was| was.min(close)));
         }
         if let Some(fresh) = &mut self.capture.fresh {
             fresh.rewrite_from(close);
@@ -371,25 +446,52 @@ impl Tape {
             if let Some((layer, meta)) = last.and_then(|_| self.lift_newest(w)) {
                 let at = meta.frames;
                 // Its sound was faded out just now.
-                let from = meta.from.max(w.now);
-                self.recall_before(&stretch, meta.round, w.holding);
+                let mut meta = meta;
+                meta.come_back(w.now, self.fade);
+                self.recall_before(&stretch, meta.round, w.now, w.holding);
                 self.capture.fresh = Some(Fresh {
                     layer,
-                    meta: Meta { from, ..meta },
+                    meta,
                     at,
                     written: at,
                 });
             }
         }
+        self.rewrite_fresh(&stretch, close, w);
+    }
+
+    /// Writes the layer being recorded in `stretch` again from run frame
+    /// `close`, where the stretch now ends. // RT
+    fn rewrite_fresh(&mut self, stretch: &Stretch, close: i64, w: &mut Work) {
         let past = |f: &Fresh| f.meta.stretch == stretch.number && f.at > close - f.meta.round;
         if self.capture.fresh.as_ref().is_some_and(past) {
             // In a short loop it may sound already.
             self.fade_out(Which::Fresh, w.now, w.scratch);
+            let fade = self.fade;
             if let Some(fresh) = &mut self.capture.fresh {
-                fresh.meta.from = fresh.meta.from.max(w.now);
+                fresh.meta.come_back(w.now, fade);
                 fresh.rewrite_from(close);
             }
         }
+    }
+
+    /// The memory ran out for an overdub that has been ended, while its
+    /// input still came in: it ends at run frame `close` instead, or goes if
+    /// that leaves nothing. // RT
+    pub fn cut_short(&mut self, close: i64, w: &mut Work) {
+        let first = self.capture.stretches.first_mut();
+        let Some(stretch) = first.and_then(Option::as_mut) else {
+            return;
+        };
+        let close = stretch.close.map_or(close, |was| was.min(close));
+        stretch.close = Some(close);
+        let stretch = *stretch;
+        self.take_back(&stretch, close, w);
+        if close <= stretch.open {
+            self.capture.next_stretch();
+            return;
+        }
+        self.rewrite_fresh(&stretch, close, w);
     }
 
     /// Ends the overdub and drops the round that run frame `at` is in. The
@@ -449,17 +551,18 @@ impl Tape {
     }
 
     /// Puts back what came in before an earlier round. // RT
-    fn recall_before(&mut self, stretch: &Stretch, round: i64, holding: &Holding) {
-        let [newest, _] = &self.capture.before;
-        if newest.round != round {
-            self.capture.before.swap(0, 1);
+    fn recall_before(&mut self, stretch: &Stretch, round: i64, now: i64, holding: &Holding) {
+        let all = &mut self.capture.before;
+        if let Some(i) = all.iter().position(|b| b.is_of(round, stretch.number)) {
+            if let Some(to_it) = all.get_mut(..=i) {
+                to_it.rotate_right(1);
+            }
+            return;
         }
-        let [before, _] = &mut self.capture.before;
-        if before.round != round {
-            // More than one round back: the loop is short, so the holding
-            // buffer still has it.
-            before.fill(stretch, round, self.fade, holding);
-        }
+        // More than one round back: the loop is short, so the holding buffer
+        // still has it.
+        let before = self.capture.next_before(now);
+        before.fill(stretch, round, self.fade, holding);
     }
 
     /// Records the input that came in before run frame `until`. // RT
@@ -500,7 +603,8 @@ impl Tape {
                 );
             }
             let round = stretch.rounds.round_at(stretch.next);
-            if stretch.close.is_none_or(|close| round.start < close) {
+            let left = |close| round.start < close && stretch.open < close;
+            if stretch.close.is_none_or(left) {
                 break (stretch, round);
             }
             self.capture.next_stretch();
@@ -530,11 +634,19 @@ impl Tape {
         } else {
             super::place::layer_frames(stretch.rounds.exact, f64::from(stretch.speed))
         };
-        let from = self.repeats_from(&stretch, &round);
-        let from = from.max(self.capture.whole).max(w.now);
-        self.capture.before.swap(0, 1);
-        let [before, _] = &mut self.capture.before;
+        // It begins as its first frame comes in, as the layer before it is
+        // whole, or at a press that came late: not with the piece.
+        let first_in = round.start + at + stretch.shift;
+        let now = w.now.max(first_in).max(self.capture.whole);
+        let repeats = self.repeats_from(&stretch, &round);
+        // A loop that waits for its beat has all its layers wait.
+        let waits = self.voice.map_or(now, |v| v.from);
+        let from = repeats.max(now).max(waits);
+        let first = from == repeats && self.as_played(&stretch) && from - now >= self.fade;
+        // What comes in ahead of this is still to be played in this piece.
+        let before = self.capture.next_before(w.now);
         before.fill(&stretch, round.start, self.fade, w.holding);
+        let lead = Some(before.peak);
         let meta = Meta {
             layer: self.number(),
             stretch: stretch.number,
@@ -542,6 +654,8 @@ impl Tape {
             round_end: round.end(),
             frames,
             from,
+            enter: if first { Enter::First } else { Enter::Soft },
+            lead,
             loud: None,
             due: 0,
             announced: false,
@@ -561,13 +675,18 @@ impl Tape {
         Written::Whole
     }
 
+    /// Whether the loop still plays as it did while `stretch` was
+    /// recorded. // RT
+    fn as_played(&self, stretch: &Stretch) -> bool {
+        !stretch.turned
+            && stretch.reversed == self.reverse
+            && (self.rounds.half || !stretch.is_half())
+    }
+
     /// The run frame from which a layer recorded in `round` may sound,
     /// though its end is still coming in. // RT
     fn repeats_from(&self, stretch: &Stretch, round: &Round) -> i64 {
-        let as_played = !stretch.turned
-            && stretch.reversed == self.reverse
-            && (self.rounds.half || !stretch.is_half());
-        if as_played {
+        if self.as_played(stretch) {
             // The place that plays stays behind the place that is written,
             // by enough to write a fade out ahead.
             let ready = round.start + stretch.shift + self.fade;
@@ -582,7 +701,7 @@ impl Tape {
 
     /// Times the layer being recorded for a loop that starts at run frame
     /// `from`. // RT
-    pub fn time_fresh(&mut self, from: i64) {
+    pub fn time_fresh(&mut self, from: i64, w: &mut Work) {
         let Some(Some(stretch)) = self.capture.stretches.first().copied() else {
             return;
         };
@@ -594,9 +713,19 @@ impl Tape {
             start: meta.round,
             len: meta.round_end - meta.round,
         };
-        let repeats = self.repeats_from(&stretch, &round).max(from);
+        let own = self.repeats_from(&stretch, &round);
+        let from = own.max(from);
+        let in_place = self.as_played(&stretch) && self.rounds.round_at(from).start == from;
+        let enter = match &self.capture.fresh {
+            _ if !in_place => Enter::Soft,
+            _ if from - w.now >= self.fade => Enter::First,
+            // Its first 5 ms are in.
+            Some(f) if f.at >= self.fade => self.enter(&f.layer, &f.meta, (from, w.now), w.scratch),
+            _ => Enter::Soft,
+        };
         if let Some(fresh) = &mut self.capture.fresh {
-            fresh.meta.from = repeats;
+            fresh.meta.from = from;
+            fresh.meta.enter = enter;
         }
     }
 
@@ -610,7 +739,7 @@ impl Tape {
         else {
             return Written::UpToDate;
         };
-        let [before, _] = &capture.before;
+        let [before, ..] = &capture.before;
         let audio = &mut fresh.layer.audio;
         let frames = fresh.meta.frames;
         let known = !stretch.first || stretch.frames.is_some();
@@ -619,19 +748,21 @@ impl Tape {
         let quiet = stretch.close.map(|c| c + fade - fresh.meta.round);
         loop {
             if let Some(quiet) = quiet.filter(|q| known && fresh.at >= *q.max(&fresh.written)) {
-                if before.any {
+                if before.peak > 0.0 {
                     fresh.at = fresh.at.max(tail);
                 } else {
                     let end = quiet.min(frames);
                     audio.shorten(end.unsigned_abs());
-                    capture.whole = fresh.meta.round + end + stretch.shift;
+                    let whole = fresh.meta.round + end + stretch.shift;
+                    capture.whole = capture.whole.max(whole);
                     fresh.meta.frames = if stretch.first { frames } else { end };
                     return Written::Whole;
                 }
             }
             if fresh.at >= frames {
                 let end = quiet.map_or(frames, |quiet| quiet.min(frames));
-                capture.whole = fresh.meta.round + end + stretch.shift;
+                let whole = fresh.meta.round + end + stretch.shift;
+                capture.whole = capture.whole.max(whole);
                 return Written::Whole;
             }
             let run = fresh.meta.round + fresh.at;
@@ -656,10 +787,13 @@ impl Tape {
             let index = usize::try_from(fresh.at / CHUNK).unwrap_or(usize::MAX);
             if audio.chunk(index).is_none() {
                 let mut chunk = None;
+                // The last 5 ms are always written: silence before them can
+                // be left out, but not the way back to the start.
+                let last = known && fresh.at / CHUNK >= tail / CHUNK;
                 if index < audio.places() {
                     chunk = port.chunk();
-                    if stretch.close.is_some() && chunk.is_none() {
-                        chunk = capture.spare.take();
+                    if stretch.close.is_some() && last && chunk.is_none() {
+                        chunk = capture.spare.iter_mut().find_map(Option::take);
                     }
                 }
                 match chunk {
@@ -669,8 +803,11 @@ impl Tape {
                             std::mem::forget(chunk);
                         }
                     }
-                    None if stretch.close.is_some() => {}
-                    None if stretch.first => return Written::Full(run),
+                    // Nothing is lost but silence.
+                    None if past_quiet => {}
+                    None if stretch.first && stretch.close.is_none() => {
+                        return Written::Full(run);
+                    }
                     None => {
                         // Early enough to fade out in the memory there is.
                         return Written::Full((run - fade).max(fresh.meta.round));
@@ -700,9 +837,19 @@ impl Tape {
     /// The layer being recorded is whole: it joins the others, unless it is
     /// silent. // RT
     fn finish_layer(&mut self, w: &mut Work) {
-        let Some(Fresh { layer, meta, .. }) = self.capture.fresh.take() else {
+        let Some(Fresh {
+            layer, mut meta, ..
+        }) = self.capture.fresh.take()
+        else {
             return;
         };
+        if w.now.max(self.capture.whole) <= meta.from - self.fade {
+            // All of it is in before it is needed.
+            meta.enter = Enter::Ahead;
+        } else if meta.enter == Enter::First {
+            let [before, ..] = &mut self.capture.before;
+            before.played = meta.from;
+        }
         if meta.facts.first {
             self.capture.next_stretch();
         } else if let Some(Some(stretch)) = self.capture.stretches.first_mut() {

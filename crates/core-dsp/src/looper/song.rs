@@ -202,6 +202,12 @@ impl SongClock {
             .unwrap_or_else(|| self.back(kept.saturating_sub(1)))
     }
 
+    /// Whether the song has played since run frame `run`. // RT
+    pub fn played_since(&self, run: i64) -> bool {
+        let kept = (0..self.count.min(SECTIONS)).map(|i| self.back(i));
+        kept.take_while(|s| s.run > run).any(|s| s.playing)
+    }
+
     /// Adds a section. // RT
     fn begin(&mut self, section: Section) {
         if let Some(place) = self.sections.get_mut(self.count % SECTIONS) {

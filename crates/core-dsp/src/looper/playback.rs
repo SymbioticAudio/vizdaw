@@ -8,7 +8,8 @@
 
 use super::memory::LayerAudio;
 use super::place::{Reading, Round, fall, hermite, rise};
-use super::tape::Tape;
+use super::port::LoadedLayer;
+use super::tape::{Meta, Tape};
 
 /// The most frames worked on at once.
 pub(super) const PIECE: usize = 256;
@@ -30,10 +31,51 @@ pub(super) enum Ending {
 /// A loop that sounds, or is about to.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Voice {
-    /// The run frame at which it fades in.
+    /// The run frame at which it starts.
     pub from: i64,
+    /// Whether all of it fades in there, over another sound of the same
+    /// loop. If not, each layer has its own way: [`Enter`].
+    pub soft: bool,
     pub ending: Ending,
 }
+
+/// How a layer comes in, so that there is no step and no hit is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Enter {
+    /// It fades in from its start on.
+    Soft,
+    /// At full level at once: it begins with a hit, which hides the edge.
+    Full,
+    /// Known early enough: it fades in before its start, from the layer's
+    /// frames before it, and is at full level there.
+    Ahead,
+    /// The same for its first repeat. Its end is still coming in, so what
+    /// fades in is the input from before its round.
+    First,
+}
+
+impl Enter {
+    /// The gain at run frame `at` of a layer that starts at `from`. // RT
+    fn gain(self, at: i64, from: i64, fade: i64) -> f32 {
+        match self {
+            Enter::Soft => rise(at - from, fade),
+            Enter::Full => rise(at - from, 0),
+            Enter::Ahead | Enter::First => rise(at - from + fade, fade),
+        }
+    }
+
+    /// The first run frame at which such a layer is heard. // RT
+    fn heard(self, from: i64, fade: i64) -> i64 {
+        match self {
+            Enter::Soft | Enter::Full => from,
+            Enter::Ahead | Enter::First => from - fade,
+        }
+    }
+}
+
+/// A layer begins with a hit if the 5 ms before are at least this much, 18
+/// dB, below the peak of the 5 ms after.
+const HIT: f32 = 0.125_892_54;
 
 impl Voice {
     /// Its gain at run frame `at`. // RT
@@ -42,7 +84,11 @@ impl Voice {
             Ending::Fade(from, to) => fall(at - from, to - from),
             _ => 1.0,
         };
-        rise(at - self.from, fade) * ending
+        if self.soft {
+            rise(at - self.from, fade) * ending
+        } else {
+            ending
+        }
     }
 }
 
@@ -170,9 +216,9 @@ pub(super) struct Scratch {
 }
 
 /// Buffers for reading one layer.
-struct ReadScratch {
-    left: [f32; PIECE],
-    right: [f32; PIECE],
+pub(super) struct ReadScratch {
+    pub left: [f32; PIECE],
+    pub right: [f32; PIECE],
     source_left: [f32; SOURCE],
     source_right: [f32; SOURCE],
     /// The voice's gain.
@@ -281,7 +327,8 @@ impl Tape {
             let t = at + done as i64;
             let round = self.rounds.round_at(t);
             let piece = usize::try_from(round.end() - t).map_or(1, |p| p.clamp(1, n - done));
-            if t + piece as i64 > voice.from {
+            let heard = if voice.soft { 0 } else { self.fade };
+            if t + piece as i64 > voice.from - heard {
                 let l = l.get_mut(done..done + piece).unwrap_or_default();
                 let r = r.get_mut(done..done + piece).unwrap_or_default();
                 self.mix_in_round(&voice, &round, t, which, (l, r), read);
@@ -304,35 +351,90 @@ impl Tape {
             *gain = voice.gain(t + i as i64, self.fade);
         }
         let listed = self.layers.iter().zip(&self.metas);
-        let listed = listed.map(|(layer, meta)| (layer.as_ref(), meta.from));
+        let listed = listed.map(|(layer, meta)| (layer.as_ref(), meta));
         let listed = listed.take(self.shown).enumerate();
         let listed = listed.filter(|(i, _)| which == Which::All || which == Which::One(*i));
         let fresh = self.capture.fresh.as_ref();
         let fresh = fresh.filter(|_| matches!(which, Which::All | Which::Fresh));
-        let fresh = fresh.map(|f| (Some(&f.layer), f.meta.from));
-        for (layer, from) in listed.map(|(_, l)| l).chain(fresh) {
+        let fresh = fresh.map(|f| (Some(&f.layer), &f.meta));
+        for (layer, meta) in listed.map(|(_, l)| l).chain(fresh) {
             let Some(layer) = layer else {
                 continue;
             };
-            if t + l.len() as i64 <= from {
+            let (from, enter) = (meta.from, meta.enter);
+            if t + l.len() as i64 <= enter.heard(from, self.fade) {
                 continue;
             }
             let backward = layer.reversed != self.reverse;
             let speed = f64::from(layer.speed);
             let how = Reading::new(&self.rounds, round.len, speed, backward, self.fade);
-            read_layer(&layer.audio, &how, t - round.start, l.len(), read);
-            // A layer that was there when the voice began fades in with it.
-            let own_fade = from > voice.from;
+            if enter == Enter::First && t < from {
+                // It starts with a round, so this ends before that.
+                let first = t - from + self.fade;
+                self.capture.read_before(meta, first, l.len(), read);
+            } else {
+                read_layer(&layer.audio, &how, t - round.start, l.len(), read);
+            }
+            // A layer that was there when the voice came up does so with it.
+            let own = !(voice.soft && from <= voice.from);
+            let own = own && enter.gain(t, from, self.fade) != 1.0;
             let sound = read.left.iter().zip(&read.right).zip(&read.gain);
             let out = l.iter_mut().zip(r.iter_mut());
             for (i, ((l, r), ((a, b), gain))) in out.zip(sound).enumerate() {
                 let mut gain = *gain;
-                if own_fade {
-                    gain *= rise(t + i as i64 - from, self.fade);
+                if own {
+                    gain *= enter.gain(t + i as i64, from, self.fade);
                 }
                 *l += a * gain;
                 *r += b * gain;
             }
+        }
+    }
+
+    /// The loudest of the 5 ms of `layer` from run frame `at` on. // RT
+    fn peak(&self, layer: &LoadedLayer, at: i64, read: &mut ReadScratch) -> f32 {
+        let mut most = 0.0f32;
+        let mut done = 0;
+        while done < self.fade {
+            let t = at + done;
+            let round = self.rounds.round_at(t);
+            let left = (round.end() - t).min(self.fade - done).max(1);
+            let n = usize::try_from(left).map_or(PIECE, |n| n.min(PIECE));
+            let backward = layer.reversed != self.reverse;
+            let speed = f64::from(layer.speed);
+            let how = Reading::new(&self.rounds, round.len, speed, backward, self.fade);
+            read_layer(&layer.audio, &how, t - round.start, n, read);
+            let both = read.left.iter().take(n).chain(read.right.iter().take(n));
+            most = both.fold(most, |most, s| most.max(s.abs()));
+            done += n as i64;
+        }
+        most
+    }
+
+    /// How `layer`, all there, comes in at run frame `from`, seen from
+    /// `now`. // RT
+    pub fn enter(
+        &self,
+        layer: &LoadedLayer,
+        meta: &Meta,
+        (from, now): (i64, i64),
+        scratch: &mut Scratch,
+    ) -> Enter {
+        if from - now >= self.fade {
+            return Enter::Ahead;
+        }
+        let read = &mut scratch.read;
+        let from_top = self.rounds.round_at(from).start == from;
+        let before = match meta.lead {
+            // What was played before it says more than the layer's end,
+            // which has the loop's last sound in it.
+            Some(lead) if from_top && layer.reversed == self.reverse => lead,
+            _ => self.peak(layer, from - self.fade, read),
+        };
+        if before <= self.peak(layer, from, read) * HIT {
+            Enter::Full
+        } else {
+            Enter::Soft
         }
     }
 

@@ -6,7 +6,8 @@
 //! A player starts and ends a loop of two bars with presses that miss the
 //! beat by the same 60 ms. Each file begins with the player, then the loop
 //! takes over and goes round five times. The finished loops are the same;
-//! what differs is how the loop comes in.
+//! what differs is how the loop comes in. The plucked
+//! line has a hit on its first beat, which every round must keep.
 
 use std::error::Error;
 use std::f64::consts::TAU;
@@ -76,12 +77,24 @@ fn chord(t: f64) -> [f64; 2] {
     out.map(|s| s * level)
 }
 
-/// A plucked line in eighth notes; the last ones ring over the loop's end.
+/// A hit: a click with a low thump under it, loudest in its first
+/// millisecond.
+fn hit(t: f64) -> f64 {
+    if t < 0.0 {
+        return 0.0;
+    }
+    let click = (TAU * 1_900.0 * t).sin() * (-t * 250.0).exp();
+    let thump = (TAU * 80.0 * t).sin() * (-t * 22.0).exp();
+    3.0 * click + 1.2 * thump
+}
+
+/// A plucked line in eighth notes with a hit on its first beat; the last
+/// notes ring over the loop's end.
 fn plucked(t: f64) -> [f64; 2] {
     let line = [
         45, 57, 60, 64, 69, 64, 60, 57, 41, 53, 57, 60, 65, 60, 57, 52,
     ];
-    let mut out = [0.0; 2];
+    let mut out = [hit(t); 2];
     for (i, note) in line.into_iter().enumerate() {
         let t = t - i as f64 * 30.0 / BPM;
         if t < 0.0 {

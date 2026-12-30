@@ -21,7 +21,7 @@ use super::place::{FAR, Rounds};
 use super::playback::{Ending, PIECE, Scratch};
 use super::port::{BlockFacts, LoadedLoop, LoopView, Out, Port, TimedPress};
 use super::rules::{LoopId, LoopState, Options, Press, Rules, StopAt};
-use super::song::SongClock;
+use super::song::{Section, SongClock};
 use super::tape::{Tape, Work};
 
 /// How many presses can wait.
@@ -37,6 +37,9 @@ const SHORTEST_SECONDS: f64 = 0.020;
 const SMALL_SHIFT_SECONDS: f64 = 0.001;
 /// After a gap longer than this between blocks, recording is over.
 const LONG_GAP_SECONDS: f64 = 1.0;
+/// An overdub ended this shortly after a round began was to end with the
+/// round before.
+const LATE_FOOT_SECONDS: f64 = 0.100;
 /// The most the input may come late.
 const MOST_SHIFT_SECONDS: f64 = 1.0;
 
@@ -65,11 +68,17 @@ struct Take {
     jumped: bool,
 }
 
+/// What the song did.
+#[derive(Debug, Clone, Copy)]
+enum Done {
+    Press(Press),
+    Jump,
+}
+
 /// Records, layers and plays two loops.
 pub struct LoopEngine {
     /// Lengths in frames.
     fade: i64,
-    settle: i64,
     shortest: i64,
     small_shift: i64,
     long_gap: i64,
@@ -88,6 +97,9 @@ pub struct LoopEngine {
     presses: [Option<TimedPress>; PRESSES],
     /// The song's own Stop and Play, for the next frame.
     song: [Option<Press>; 2],
+    /// The last of them that were carried out, and of the song's jumps,
+    /// oldest first, for a press made before them that is still to come in.
+    song_done: [Option<(Done, i64)>; 4],
     /// Whether a block has come.
     seen: bool,
     /// The run frame that sounds next.
@@ -134,6 +146,7 @@ impl LoopEngine {
         let frames = |seconds: f64| ((rate * seconds).round() as i64).max(1);
         let fade = frames(FADE_SECONDS);
         let settle = frames(SETTLE_SECONDS);
+        let late_foot = frames(LATE_FOOT_SECONDS);
         let options = Options {
             take_turns: false,
             stop_at: StopAt::Now,
@@ -145,7 +158,6 @@ impl LoopEngine {
         };
         LoopEngine {
             fade,
-            settle,
             shortest: frames(SHORTEST_SECONDS).max(4 * fade),
             small_shift: frames(SMALL_SHIFT_SECONDS),
             long_gap: frames(LONG_GAP_SECONDS),
@@ -156,12 +168,13 @@ impl LoopEngine {
             holding: Holding::new(rate),
             out: Outbox::new(),
             scratch: Scratch::new(),
-            one: Tape::new(LoopId::One, fade, settle),
-            two: Tape::new(LoopId::Two, fade, settle),
+            one: Tape::new(LoopId::One, fade, settle, late_foot),
+            two: Tape::new(LoopId::Two, fade, settle, late_foot),
             takes: [None; 2],
             specs: [auto_bars; 2],
             presses: [None; PRESSES],
             song: [None; 2],
+            song_done: [None; 4],
             seen: false,
             now: 0,
             skew: 0,
@@ -198,6 +211,9 @@ impl LoopEngine {
     /// [`LoopEngine::view`] says, unless it is to change. // RT
     pub fn set(&mut self, id: LoopId, reverse: bool, half: bool, level: f32, shown: u16) {
         let now = self.now;
+        if (reverse, half) != (self.tape(id).reverse, self.tape(id).half) {
+            self.hold_back(id);
+        }
         let (tape, mut w) = self.parts(id);
         let fade = if tape.sounds() { tape.fade } else { 0 };
         tape.level.go_to(level, fade);
@@ -232,6 +248,7 @@ impl LoopEngine {
     pub fn load(&mut self, id: LoopId, loop_: LoadedLoop) -> Option<LoadedLoop> {
         let on = loop_.on;
         let was_on = self.rules.is_on(id);
+        self.hold_back(id);
         let (tape, mut w) = self.parts(id);
         match tape.load(loop_, &mut w) {
             Err(back) => Some(back),
@@ -333,6 +350,16 @@ impl LoopEngine {
         }
     }
 
+    /// A loop that is about to follow its recording has begun to come in, but
+    /// what it follows changes: it waits again. // RT
+    fn hold_back(&mut self, id: LoopId) {
+        let waits = self.takes.get(index(id)).copied().flatten().is_some();
+        let (tape, mut w) = self.parts(id);
+        if waits && tape.voice.is_some() {
+            tape.stop(&mut w);
+        }
+    }
+
     /// The loop, and what it works with. // RT
     fn parts(&mut self, id: LoopId) -> (&mut Tape, Work<'_>) {
         let tape = match id {
@@ -385,7 +412,8 @@ impl LoopEngine {
             ],
         };
         if facts.jumped && facts.playing && !facts.song_started {
-            self.find_the_beat();
+            self.find_the_beat(self.now);
+            self.note_song(Done::Jump);
         }
     }
 
@@ -401,15 +429,22 @@ impl LoopEngine {
         }
     }
 
-    /// The song jumped: moves what counts by its beats onto the beat, by
+    /// Keeps what the song did just now. // RT
+    fn note_song(&mut self, done: Done) {
+        self.song_done.rotate_left(1);
+        let [.., last] = &mut self.song_done;
+        *last = Some((done, self.now));
+    }
+
+    /// The song jumped at run frame `at`: moves what counts by its beats onto the beat, by
     /// less than a beat. // RT
-    fn find_the_beat(&mut self) {
+    fn find_the_beat(&mut self, at: i64) {
         let here = self.clock.now();
         self.origin += here.off_the_beat(self.origin, here.beat(), self.now);
         for id in BOTH {
             let take = *of(&mut self.takes, id);
             if let Some(mut take) = take {
-                if take.start > self.now {
+                if take.start > at {
                     let by = here.off_the_beat(take.start as f64, take.beat, self.now);
                     let by = by.round() as i64;
                     self.parts(id).0.move_first(by);
@@ -417,6 +452,7 @@ impl LoopEngine {
                     take.set_end = take.set_end.map(|end| end + by);
                 } else {
                     take.jumped = true;
+                    self.hold_back(id);
                 }
                 *of(&mut self.takes, id) = Some(take);
             } else {
@@ -434,11 +470,7 @@ impl LoopEngine {
         let Some(voice) = tape.voice else {
             return;
         };
-        let made = &tape.made;
-        if made.beat <= 0.0 || (made.bpm - here.grid.bpm).abs() > 1e-6 * made.bpm {
-            return;
-        }
-        let by = here.off_the_beat(tape.rounds.start as f64, made.beat, w.now);
+        let by = beat_offset(tape, &here, w.now);
         tape.later = None;
         // Rounding puts a loop up to a frame beside the beat.
         if by.abs() <= 1.0 {
@@ -452,7 +484,7 @@ impl LoopEngine {
         move_rounds(tape, by, &mut w);
         if voice.from > w.now {
             // It waits for its beat, which has moved.
-            tape.start((voice.from + by).max(w.now));
+            tape.start((voice.from + by).max(w.now), &mut w);
         }
     }
 
@@ -462,18 +494,42 @@ impl LoopEngine {
         while let Some((press, run)) = self.next_press(self.now - 1) {
             self.arrive_all(run, port);
             self.carry_out_press(press, run, port);
+            self.song_again(run, port);
         }
         self.arrive_all(self.now, port);
         for i in 0..self.song.len() {
             if let Some(press) = self.song.get_mut(i).and_then(Option::take) {
                 self.carry_out_press(press, self.now, port);
+                self.note_song(Done::Press(press));
             }
         }
         while let Some((press, run)) = self.next_press(self.now) {
             self.carry_out_press(press, run, port);
+            // One that comes in later must not undo this.
+            self.song_done = [None; 4];
             self.arrive_all(self.now, port);
         }
         self.arrive_all(self.now, port);
+    }
+
+    /// A press made at run frame `run` came in late: the song's Stop, Play
+    /// or jump that came after it now meets what it did. // RT
+    fn song_again(&mut self, run: i64, port: &mut dyn Port) {
+        for i in 0..self.song_done.len() {
+            let done = self.song_done.get(i).copied().flatten();
+            let Some((done, at)) = done.filter(|(_, at)| *at > run) else {
+                // A later press has met what it did: it is over.
+                if let Some(done) = self.song_done.get_mut(i) {
+                    *done = None;
+                }
+                continue;
+            };
+            self.arrive_all(at, port);
+            match done {
+                Done::Press(song) => self.carry_out_press(song, at, port),
+                Done::Jump => self.find_the_beat(at),
+            }
+        }
     }
 
     /// Takes the earliest press at or before run frame `until`. // RT
@@ -510,8 +566,10 @@ impl LoopEngine {
         let presses = self.presses.iter().flatten();
         let presses = presses.map(|p| self.press_run(p));
         let takes = self.takes.iter().flatten();
-        let takes =
-            takes.flat_map(|t| [Some(t.start), t.set_end.filter(|_| t.end.is_none()), t.end]);
+        let takes = takes.flat_map(|t| {
+            let end = t.end.or(t.set_end);
+            [Some(t.start), end, end.map(|end| end - self.fade)]
+        });
         let loops = [&self.one, &self.two].into_iter().flat_map(|tape| {
             let ending = tape.voice.and_then(|v| match v.ending {
                 Ending::Never => None,
@@ -538,7 +596,8 @@ impl LoopEngine {
             if take.start <= at {
                 self.rules.arrived(id, LoopState::Recording);
             }
-            let by_itself = take.set_end.filter(|end| *end <= at);
+            // A little ahead, so that the loop can come in before its start.
+            let by_itself = take.set_end.filter(|end| *end - self.fade <= at);
             if let Some(end) = by_itself.filter(|_| self.rules.state(id) == LoopState::Recording) {
                 let acts = self.rules.ended(id, end.unsigned_abs());
                 self.carry_out(acts, end, port);
@@ -546,17 +605,27 @@ impl LoopEngine {
         }
         // Read again: it may have ended just now.
         if let Some((take, end)) = of(&mut self.takes, id).and_then(|t| Some((t, t.end?))) {
+            let (tape, mut w) = self.parts(id);
+            let waits = take.then_play && !take.jumped && tape.voice.is_none();
+            if waits && end > w.now && end - tape.fade <= w.now {
+                tape.start(end, &mut w);
+            }
             if end <= at {
                 *of(&mut self.takes, id) = None;
                 self.parts(id).0.first_end = end;
                 if take.then_play {
-                    let now = self.now;
-                    let (tape, _) = self.parts(id);
-                    tape.start(end.max(now));
-                    tape.began = end;
+                    let here = self.clock.now();
+                    let (tape, mut w) = self.parts(id);
                     if take.jumped {
-                        self.onto_the_beat(id);
+                        let by = beat_offset(tape, &here, w.now).round() as i64;
+                        if by != 0 {
+                            move_rounds(tape, by, &mut w);
+                        }
                     }
+                    if tape.voice.is_none() {
+                        tape.start(end.max(w.now), &mut w);
+                    }
+                    tape.began = end;
                     self.rules.arrived(id, LoopState::Playing);
                 } else {
                     self.rules.arrived(id, LoopState::Stopped);
@@ -587,15 +656,16 @@ impl LoopEngine {
             if take.is_some_and(|take| run < take.start) {
                 self.rules.waits_again(id);
             }
-            let finishing = run < self.tape(id).first_end;
-            let over = matches!(
-                self.rules.state(id),
-                LoopState::Playing | LoopState::Stopped
-            );
-            if let (true, true, Press::Loop(pressed)) = (finishing, over, press) {
-                // Either loop's button ends a recording.
-                self.rules.end_was_meant(id);
-                if pressed == id {
+            let end = match self.rules.state(id) {
+                LoopState::Playing | LoopState::Stopped => Some(self.tape(id).first_end),
+                LoopState::Finishing => take.and_then(|take| take.end),
+                _ => None,
+            };
+            // Either loop's button ends a recording, and so does a stop.
+            let ends = matches!(press, Press::Loop(_) | Press::Stop | Press::SongStop);
+            if ends && end.is_some_and(|end| run < end) {
+                self.rules.pressed_before_end(id, press, run.unsigned_abs());
+                if press == Press::Loop(id) {
                     return;
                 }
             }
@@ -628,6 +698,9 @@ impl LoopEngine {
                 take.offset_beats = distance(take.start, take.beat);
                 take.offset_beats
             });
+            if taken.is_some() {
+                self.hold_back(id);
+            }
             let ending = self.rules.state(id) == LoopState::Ending;
             let (tape, _) = self.parts(id);
             if let Some(offset) = taken {
@@ -699,6 +772,16 @@ fn on_a_beat(distance: f64, synced: bool, grid: &Grid) -> f64 {
     } else {
         distance
     }
+}
+
+/// How far to move a loop onto the song's beat: 0 if it is free or has
+/// another tempo. // RT
+fn beat_offset(tape: &Tape, here: &Section, now: i64) -> f64 {
+    let made = &tape.made;
+    if made.beat <= 0.0 || (made.bpm - here.grid.bpm).abs() > 1e-6 * made.bpm {
+        return 0.0;
+    }
+    here.off_the_beat(tape.rounds.start as f64, made.beat, now)
 }
 
 /// Moves a loop's rounds by some frames from now on. // RT

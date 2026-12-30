@@ -12,12 +12,11 @@ impl LoopEngine {
     /// Carries out the acts of a press made at run frame `run`. // RT
     pub(super) fn carry_out(&mut self, acts: Acts, run: i64, port: &mut dyn Port) {
         for act in acts {
-            // A layer is changed only while the host has not got it.
-            let settled = run.max(self.now - self.settle - self.shift);
             match act {
                 Act::StartRecording(id) => self.start_recording(id, run, port),
                 Act::EndRecording { id, then_play } => {
-                    self.end_recording(id, then_play, settled);
+                    let open = self.tape(id).open_since(self.now);
+                    self.end_recording(id, then_play, run.max(open));
                 }
                 Act::PlayFromTop(id) => self.play_from_top(id, run),
                 Act::OpenOverdub(id) => {
@@ -27,11 +26,12 @@ impl LoopEngine {
                 }
                 Act::KeepOverdub(id) => {
                     let (tape, mut w) = self.parts(id);
-                    tape.close_overdub(settled, &mut w);
+                    let close = tape.meant_close(run.max(tape.open_since(w.now)));
+                    tape.close_overdub(close, &mut w);
                 }
                 Act::DropRound(id) => {
                     let (tape, mut w) = self.parts(id);
-                    tape.drop_round(settled, &mut w);
+                    tape.drop_round(run.max(tape.open_since(w.now)), &mut w);
                 }
                 Act::Silence(id, at) => self.silence(id, at, run),
                 Act::PlayOn(id) => {
@@ -59,7 +59,10 @@ impl LoopEngine {
             LoopState::Empty | LoopState::Waiting | LoopState::Stopped
         );
         if alone && !here.playing {
-            self.clock.restart(run, self.now);
+            // If the song plays by now, the beat is its own already.
+            if !self.clock.played_since(run) {
+                self.clock.restart(run, self.now);
+            }
             self.origin = run as f64;
             return (run, 0.0);
         }
@@ -137,6 +140,12 @@ impl LoopEngine {
             return;
         };
         take.then_play = then_play;
+        if !then_play {
+            self.hold_back(id);
+        }
+        let Some(take) = of(&mut self.takes, id) else {
+            return;
+        };
         if take.end.is_some() {
             return;
         }
@@ -159,7 +168,8 @@ impl LoopEngine {
         let frames = (exact.round() as i64).min(FAR);
         take.end = Some(take.start + frames);
         let take = *take;
-        let (tape, _) = self.parts(id);
+        self.hold_back(id);
+        let (tape, w) = self.parts(id);
         let at_half = tape.capture.first().is_some_and(|s| s.is_half());
         let made = Made {
             spec: take.spec,
@@ -169,7 +179,7 @@ impl LoopEngine {
             beats_per_bar: take.grid.beats_per_bar,
             offset_beats: take.offset_beats,
         };
-        tape.end_first(frames, exact, made);
+        tape.end_first(frames, exact, made, w.scratch);
     }
 
     /// Plays a stopped loop from its top. // RT
@@ -185,7 +195,7 @@ impl LoopEngine {
             ..tape.rounds
         };
         tape.turn(rounds, tape.reverse, &mut w);
-        tape.start(start.max(w.now));
+        tape.start(start.max(w.now), &mut w);
         tape.began = start;
     }
 
@@ -202,8 +212,13 @@ impl LoopEngine {
             half: tape.half,
             ..tape.rounds
         };
+        let plays = tape.voice.is_some_and(|v| v.ending == Ending::Never);
+        if plays && tape.rounds == rounds {
+            // It is in its place.
+            return;
+        }
         tape.turn(rounds, tape.reverse, &mut w);
-        tape.start(w.now);
+        tape.start(w.now, &mut w);
     }
 
     /// Stops the loop's sound as pressed at run frame `run`. // RT
@@ -231,15 +246,18 @@ impl LoopEngine {
                 ..voice
             });
         } else {
-            let mut from = voice.from;
+            let mut voice = voice;
             if run < w.now {
                 // Part of the fade is missed: go on from where it is.
                 tape.fade_out(Which::All, w.now, w.scratch);
-                from = from.max(w.now);
+                if voice.from <= w.now {
+                    voice.from = w.now;
+                    voice.soft = true;
+                }
             }
             tape.voice = Some(Voice {
-                from,
                 ending: Ending::Fade(run, end),
+                ..voice
             });
         }
     }
@@ -247,6 +265,17 @@ impl LoopEngine {
     /// The memory ran out: ends the recording at run frame `close`. // RT
     pub(super) fn run_out(&mut self, id: LoopId, close: i64, port: &mut dyn Port) {
         *of(&mut self.full, id) = true;
+        if self.tape(id).capture.writes_closed() {
+            // Its button was pressed before; only the end of its input is
+            // still coming in.
+            let (tape, mut w) = self.parts(id);
+            if tape.capture.first().is_some() {
+                tape.cut_first(close);
+            } else {
+                tape.cut_short(close, &mut w);
+            }
+            return;
+        }
         let acts = self.rules.ended(id, close.unsigned_abs());
         self.carry_out(acts, close, port);
         let Some(first) = self.tape(id).capture.first().copied() else {

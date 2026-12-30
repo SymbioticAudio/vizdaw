@@ -301,10 +301,19 @@ impl Rules {
         }
     }
 
-    /// The loop's button was pressed for an end that is reached by now. The
-    /// next press is not. // RT
-    pub fn end_was_meant(&mut self, id: LoopId) {
-        self.side(id).ended = None;
+    /// `p`, a loop's button or a stop, was pressed at run frame `run`, before
+    /// the end that loop `id` has reached by now. If it was a press and no
+    /// bounce, it was meant for that end, and the next press is not. If it is
+    /// that loop's own button, that was all it did: it is only noted. // RT
+    pub fn pressed_before_end(&mut self, id: LoopId, p: Press, run: u64) {
+        let bounced = if p == Press::Loop(id) {
+            self.bounced(p, run)
+        } else {
+            self.is_bounce(p, run)
+        };
+        if !bounced {
+            self.side(id).ended = None;
+        }
     }
 
     /// The loop's state. // RT
@@ -350,20 +359,33 @@ impl Rules {
     /// Whether `p` is its button bouncing; if not, notes when it was
     /// pressed. Presses may come slightly out of order. // RT
     fn bounced(&mut self, p: Press, run: u64) -> bool {
-        let window = self.bounce;
-        let last = match p {
-            Press::Loop(id) => &mut self.side(id).pressed,
-            Press::Clear(id) => &mut self.side(id).cleared,
-            Press::Stop => &mut self.stopped,
-            Press::ClearAll => &mut self.cleared_all,
-            Press::SongPlay | Press::SongStop => return false,
-        };
-        if last.is_some_and(|at| at.abs_diff(run) <= window) {
+        if self.is_bounce(p, run) {
             return true;
         }
-        // One that comes late does not turn the time back.
-        *last = Some(last.map_or(run, |at| at.max(run)));
+        if let Some(last) = self.last(p) {
+            // One that comes late does not turn the time back.
+            *last = Some(last.map_or(run, |at| at.max(run)));
+        }
         false
+    }
+
+    /// Whether `p` comes too soon after its button's last press. // RT
+    fn is_bounce(&mut self, p: Press, run: u64) -> bool {
+        let window = self.bounce;
+        let last = self.last(p).and_then(|last| *last);
+        last.is_some_and(|at| at.abs_diff(run) <= window)
+    }
+
+    /// Where the time of a button's last press is held; none for the
+    /// song. // RT
+    fn last(&mut self, p: Press) -> Option<&mut Option<u64>> {
+        match p {
+            Press::Loop(id) => Some(&mut self.side(id).pressed),
+            Press::Clear(id) => Some(&mut self.side(id).cleared),
+            Press::Stop => Some(&mut self.stopped),
+            Press::ClearAll => Some(&mut self.cleared_all),
+            Press::SongPlay | Press::SongStop => None,
+        }
     }
 
     /// Whether `p` is a loop's button pressed for the end that the loop has
