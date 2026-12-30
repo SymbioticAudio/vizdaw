@@ -1,4 +1,4 @@
-//! Renders loops pressed late, early and exactly, to hear how the looper
+//! Renders loops pressed late and exactly, to hear how the looper
 //! rounds their lengths:
 //!
 //! `cargo run --release -p core-dsp --example looper_rounding -- <folder>`
@@ -7,7 +7,9 @@
 //! beat by the same 60 ms. Each file begins with the player, then the loop
 //! takes over and goes round five times. The finished loops are the same;
 //! what differs is how the loop comes in. The plucked
-//! line has a hit on its first beat, which every round must keep.
+//! line has a hit on its first beat, which every round must keep. The held pad
+//! sounds before the loop and after it, so its end is joined over 100 ms; with
+//! a hit on the first beat it is joined over 5 ms, as the line is.
 
 use std::error::Error;
 use std::f64::consts::TAU;
@@ -54,13 +56,14 @@ fn pitch(note: i32) -> f64 {
     440.0 * 2f64.powf(f64::from(note - 69) / 12.0)
 }
 
-/// One chord, held from the loop's start until just after its end.
-fn chord(t: f64) -> [f64; 2] {
-    let held = LEN as f64 / f64::from(RATE) + 0.1;
-    if t < 0.0 {
+/// A pad: a chord that sounds before the loop's start and goes on for half a
+/// second after its end.
+fn pad(t: f64) -> [f64; 2] {
+    let end = LEN as f64 / f64::from(RATE);
+    let level = ((t + 1.5) / 0.5).min(1.0) * ((end + 0.5 - t) / 0.4).min(1.0);
+    if level <= 0.0 {
         return [0.0; 2];
     }
-    let level = (t / 0.03).min(1.0) * ((held + 0.4 - t) / 0.4).clamp(0.0, 1.0);
     let mut out = [0.0; 2];
     for (i, note) in [45, 52, 57, 60, 64].into_iter().enumerate() {
         // Two strings a little apart, one to each side.
@@ -68,13 +71,20 @@ fn chord(t: f64) -> [f64; 2] {
             let f = pitch(note) + detune * (0.3 + 0.1 * i as f64);
             for k in 1..=6 {
                 let k = f64::from(k);
-                let tone = (TAU * f * k * t).sin() / (k * k);
+                // Each partial at its own place in its wave.
+                let phase = 2.4 * (k + 6.0 * i as f64) + side as f64;
+                let tone = (TAU * f * k * t + phase).sin() / (k * k);
                 out[side] += tone * 0.75;
                 out[1 - side] += tone * 0.25;
             }
         }
     }
     out.map(|s| s * level)
+}
+
+/// The pad with a soft drum hit on the loop's first beat.
+fn pad_with_hit(t: f64) -> [f64; 2] {
+    pad(t).map(|s| s + 0.4 * hit(t))
 }
 
 /// A hit: a click with a low thump under it, loudest in its first
@@ -195,9 +205,13 @@ fn wav([left, right]: &[Vec<f32>; 2]) -> Vec<u8> {
 fn main() -> Result<(), Box<dyn Error>> {
     let folder = std::env::args().nth(1).ok_or("give a folder to write to")?;
     fs::create_dir_all(&folder)?;
-    let sounds: [(&str, Sound); 2] = [("chord", chord), ("plucked line", plucked)];
+    let sounds: [(&str, Sound); 3] = [
+        ("held pad", pad),
+        ("plucked line", plucked),
+        ("held pad with a hit", pad_with_hit),
+    ];
     for (name, sound) in sounds {
-        for (pressed, off) in [("exactly", 0), ("late", OFF), ("early", -OFF)] {
+        for (pressed, off) in [("exactly", 0), ("late", OFF)] {
             let mut audio = render(sound, off);
             assert!(audio.iter().flatten().all(|s| s.is_finite()));
             let peak = audio.iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));

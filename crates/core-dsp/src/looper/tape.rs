@@ -72,6 +72,8 @@ pub(super) struct Meta {
     pub enter: Enter,
     /// The peak of what was played just before its round, if known.
     pub lead: Option<f32>,
+    /// Whether its end is blended by a long join.
+    pub long: bool,
     /// Its first frame above the silence limit.
     pub loud: Option<i64>,
     /// The run frame at which it is handed to the host. Until then a late
@@ -99,6 +101,8 @@ pub(super) struct Tape {
     id: LoopId,
     /// The length of a fade, in frames.
     pub fade: i64,
+    /// The length of a long join, in frames.
+    pub long: i64,
     /// How long a layer stays open to a press that comes late, in frames.
     settle: i64,
     /// How long after a round's start an overdub's end still means that
@@ -134,7 +138,7 @@ pub(super) struct Tape {
 
 impl Tape {
     /// An empty loop, with these times in frames. Allocates.
-    pub fn new(id: LoopId, fade: i64, settle: i64, late_foot: i64) -> Tape {
+    pub fn new(id: LoopId, fade: i64, long: i64, settle: i64, late_foot: i64) -> Tape {
         let none = Meta {
             layer: 0,
             stretch: 0,
@@ -144,6 +148,7 @@ impl Tape {
             from: LONG_AGO,
             enter: Enter::Soft,
             lead: None,
+            long: false,
             loud: None,
             due: 0,
             announced: true,
@@ -154,6 +159,7 @@ impl Tape {
         Tape {
             id,
             fade,
+            long,
             settle,
             late_foot,
             made: Made::NOTHING,
@@ -170,7 +176,7 @@ impl Tape {
             later: None,
             level: Level::ONE,
             tail: Tail::new(size),
-            capture: Capture::new(size),
+            capture: Capture::new(size, usize::try_from(long).unwrap_or(1)),
             unit: 0.0,
             // Loop 1 has the even numbers, loop 2 the odd ones.
             next_layer: u32::from(id == LoopId::Two),

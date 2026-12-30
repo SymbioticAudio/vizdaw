@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use super::held::Levels;
+
 /// The frames in one [`Chunk`].
 pub const CHUNK_FRAMES: usize = 16_384;
 
@@ -227,6 +229,8 @@ pub struct Holding {
     start: u64,
     /// One past the newest run frame; None before the first block.
     end: Option<u64>,
+    /// How loud it was, by the millisecond.
+    pub(super) levels: Levels,
 }
 
 impl Holding {
@@ -246,6 +250,7 @@ impl Holding {
             right: vec![0.0; len].into_boxed_slice(),
             start: 0,
             end: None,
+            levels: Levels::new(sample_rate, len),
         }
     }
 
@@ -275,6 +280,19 @@ impl Holding {
             *to = *s;
         }
         self.end = Some(run.saturating_add(n as u64));
+        self.levels.add(run, l, r);
+    }
+
+    /// Fills the two sides with the input from run frame `run` on, all of
+    /// which must be here still. // RT
+    pub(super) fn read_run(&self, run: u64, left: &mut [f32], right: &mut [f32]) {
+        let pos = run.checked_rem(self.left.len() as u64).unwrap_or(0) as usize;
+        for (to, from) in [(left, &self.left), (right, &self.right)] {
+            let (head, tail) = from.split_at(pos);
+            for (to, s) in to.iter_mut().zip(tail.iter().chain(head)) {
+                *to = *s;
+            }
+        }
     }
 
     /// The input at run frame `run`: None once it is overwritten, or if it

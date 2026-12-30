@@ -265,3 +265,73 @@ fn the_loop_engine_never_allocates() {
     assert_eq!(engine.view(LoopId::One).state, LoopState::Playing);
     assert!(host.chunks.is_empty());
 }
+
+#[test]
+fn a_held_join_never_allocates() {
+    let _alone = alone();
+    let mut engine = LoopEngine::new(SR, BLOCK);
+    let mut host = Host {
+        chunks: (0..20).map(|_| Chunk::silent()).collect(),
+        layers: (0..4).map(|_| LayerAudio::with_capacity(20)).collect(),
+        out: Vec::with_capacity(100),
+        refuse: false,
+    };
+    engine.set_length(
+        LoopId::One,
+        LengthSpec {
+            unit: Unit::Free,
+            count: 0,
+        },
+    );
+    // Steady noise: a held sound. The loop is 100 blocks long, and an
+    // overdub follows whose end is taken back after it was joined.
+    let src = noise(1, BLOCK);
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let presses = [(100, 100), (200, 200), (300, 300), (402, 399)];
+
+    let before = rt_check::count();
+    rt_check::arm();
+    for b in 0..700u64 {
+        for (_, at) in presses.iter().filter(|(on, _)| *on == b) {
+            engine.press(TimedPress {
+                press: Press::Loop(LoopId::One),
+                run: at * BLOCK as u64,
+            });
+        }
+        l.copy_from_slice(&src);
+        r.copy_from_slice(&src);
+        let facts = BlockFacts {
+            run: b * BLOCK as u64,
+            playing: false,
+            beats: 0.0,
+            bar_start_beats: 0.0,
+            grid: Grid {
+                bpm: 120.0,
+                sample_rate: SR,
+                quarters_per_beat: 1.0,
+                beats_per_bar: 4,
+            },
+            jumped: false,
+            song_started: false,
+            song_stopped: false,
+            shift: 0,
+        };
+        engine.process(&mut l, &mut r, &facts, &mut host);
+    }
+    rt_check::disarm();
+    assert_eq!(rt_check::count() - before, 0, "allocations or frees");
+
+    // The first layer is changed in its last 100 ms, not only in 5.
+    let frames = 100 * BLOCK;
+    let at = frames - 4_000;
+    let heard = host.out.iter().find_map(|o| match o {
+        Out::LayerChunk { index, chunk, .. } if *index as usize == at / CHUNK_FRAMES => {
+            Some(chunk.left[at % CHUNK_FRAMES])
+        }
+        _ => None,
+    });
+    let raw = src[at % BLOCK];
+    assert!(heard.is_some_and(|heard| heard != raw), "{heard:?} {raw}");
+    let done = |o: &&Out| matches!(o, Out::LayerDone { .. });
+    assert_eq!(host.out.iter().filter(done).count(), 2);
+}
