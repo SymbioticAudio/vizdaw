@@ -165,20 +165,22 @@ fn channels(doc: &Document, users: BTreeMap<StripId, Users>) -> Vec<Channel> {
 }
 
 /// `doc` with the mutes a bounce ignores taken off: the parts' own track
-/// mutes, every solo (tracks of every sequence, strips and VCAs). Every
+/// mutes, and every solo of `seq`'s tracks, of strips and of VCAs. Every
 /// other mute stays: a muted key is silent in the song too.
+///
+/// Mutes and solos inside a referenced sequence stay as they are: they
+/// are part of what the reference plays, and a bounce must sound like the
+/// song.
 pub fn audible_copy(doc: &Document, seq: SeqId, parts: &[Part]) -> Document {
     let mut d = doc.clone();
     // Only what changes is touched, so the copy shares the rest.
-    for s in doc.sequences().values() {
-        for l in &s.lanes {
-            let unmute = l.mute && s.id == seq && parts.iter().any(|p| p.lane == l.id);
-            if (l.solo || unmute)
-                && let Ok(x) = d.lane_mut(s.id, l.id)
-            {
-                x.solo = false;
-                x.mute = l.mute && !unmute;
-            }
+    for l in doc.sequence(seq).iter().flat_map(|s| &s.lanes) {
+        let unmute = l.mute && parts.iter().any(|p| p.lane == l.id);
+        if (l.solo || unmute)
+            && let Ok(x) = d.lane_mut(seq, l.id)
+        {
+            x.solo = false;
+            x.mute = l.mute && !unmute;
         }
     }
     for s in doc.mixer().strips().values().filter(|s| s.solo) {

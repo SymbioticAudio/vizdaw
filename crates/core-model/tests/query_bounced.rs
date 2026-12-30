@@ -490,3 +490,33 @@ fn the_copy_keeps_other_mutes() {
     assert!(copy.mixer().strip(channel).unwrap().mute, "mutes stay");
     assert_eq!(d, before);
 }
+
+#[test]
+fn the_copy_keeps_a_solo_inside_a_reference() {
+    let (mut d, track, keys) = song();
+    let (seq, soloed) = sub(&mut d, keys);
+    let plain = lane(&mut d, seq, Some(keys));
+    insert(&mut d, seq, soloed, vec![note(0, 1)]);
+    insert(&mut d, seq, plain, vec![note(2, 1)]);
+    let reference = EventSpec::new(Tick(4 * Q), EventBody::reference(seq));
+    insert(&mut d, SONG, track, vec![reference]);
+    for (seq, lane) in [(SONG, track), (seq, soloed)] {
+        make(
+            &mut d,
+            Command::Lane(LaneCmd::SetFlags {
+                seq,
+                lane,
+                mute: None,
+                solo: Some(true),
+                arm: None,
+            }),
+        );
+    }
+    let copy = audible_copy(&d, SONG, &[whole(track)]);
+    assert!(!copy.lane(SONG, track).unwrap().solo);
+    let heard: Vec<(Tick, LaneId)> = flat(&copy)
+        .iter()
+        .map(|e| (e.tick, e.path.last().unwrap().lane))
+        .collect();
+    assert_eq!(heard, vec![(Tick(4 * Q), soloed)]);
+}
