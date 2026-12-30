@@ -1,0 +1,1011 @@
+//! The hosted looper (looper plan Task 7): its loops outlive restarts, moves
+//! and removals, presses land at their time, and memory is there before it
+//! is needed.
+//!
+//! The song plays at 120 BPM in 4/4 unless a test says otherwise, so two
+//! seconds are a bar.
+
+use core_dsp::looper::{CHUNK_FRAMES, LayerFacts, LayerPcm, LoopId, LoopState, MAX_LAYERS, Press};
+use core_engine::backend::{AudioBackend, BlockInfo};
+use core_engine::engine::{Engine, EngineConfig, find_sequence};
+use core_engine::fixtures::{Builder, demo_document};
+use core_engine::offline::{OfflineBackend, OfflineSinks};
+use core_host::builtin::looper::{
+    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LoopStore, LooperInstance, StoreEvent, layer_at_rate,
+    looper_ref,
+};
+use core_host::catalog::builtin_rows;
+use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
+use core_model::command::MixerCmd;
+use core_model::document::Document;
+use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::looper::{LoopLayer, LoopSet, LoopUnit};
+use core_model::mixer::StripKind;
+use std::collections::BTreeMap;
+use std::f64::consts::TAU;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use LoopId::{One, Two};
+
+const SR: f64 = 48_000.0;
+/// The host time of run frame 0 (any but 0).
+const EPOCH: f64 = 5e9;
+
+/// The song's side: its loops, and the audio of their layers.
+struct Song {
+    set: LoopSet,
+    media: BTreeMap<MediaId, Arc<LayerPcm>>,
+    /// Chunks whose layer is not finished.
+    open: Vec<LayerChunk>,
+    /// Every event but finished layers.
+    other: Vec<StoreEvent>,
+    /// Every finished layer: its token, loop, frames, rate and facts.
+    done: Vec<(u32, LoopId, u64, f64, LayerFacts)>,
+}
+
+impl Song {
+    /// Two empty loops, each counted in beats.
+    fn new() -> Song {
+        let mut set = LoopSet::new(SeqId(0));
+        for row in &mut set.loops {
+            row.unit = LoopUnit::Beats;
+        }
+        Song {
+            set,
+            media: BTreeMap::new(),
+            open: Vec::new(),
+            other: Vec::new(),
+            done: Vec::new(),
+        }
+    }
+
+    fn show(&self, store: &LoopStore) {
+        store.show(&self.set, &|id| self.media.get(&id).cloned());
+    }
+
+    /// What the app does on idle: takes finished layers into the song.
+    fn idle(&mut self, store: &LoopStore) {
+        let events = store.events();
+        self.open.extend(store.chunks());
+        let mut changed = false;
+        for e in events {
+            let StoreEvent::LayerDone {
+                token,
+                loop_,
+                frames,
+                rate,
+                facts,
+            } = e
+            else {
+                self.other.push(e);
+                continue;
+            };
+            let n = frames as usize;
+            let (mut left, mut right) = (vec![0.0; n], vec![0.0; n]);
+            self.open.retain(|c| {
+                if c.token != token {
+                    return true;
+                }
+                assert_eq!((c.loop_, c.rate), (loop_, rate), "chunk of {token}");
+                let at = c.index as usize * CHUNK_FRAMES;
+                let m = CHUNK_FRAMES.min(n.saturating_sub(at));
+                left[at..at + m].copy_from_slice(&c.chunk.left[..m]);
+                right[at..at + m].copy_from_slice(&c.chunk.right[..m]);
+                false
+            });
+            let media = MediaId(u64::from(token));
+            let pcm = LayerPcm { left, right, rate };
+            assert!(self.media.insert(media, Arc::new(pcm)).is_none());
+            let row = &mut self.set.loops[usize::from(loop_ == Two)];
+            if facts.first {
+                row.layers.clear();
+                row.beats = facts.beats;
+                row.frames_exact = facts.frames_exact;
+                row.rate = rate;
+                row.bpm = facts.bpm;
+                row.beats_per_bar = facts.beats_per_bar;
+                row.offset_beats = facts.offset_beats;
+                row.on = true;
+            } else {
+                row.layers.truncate(usize::from(row.shown));
+            }
+            row.layers.push_back(LoopLayer {
+                media,
+                speed: facts.speed,
+                reversed: facts.reversed,
+            });
+            row.shown = row.layers.len() as u16;
+            store.landed(token, Some(media));
+            self.done.push((token, loop_, frames, rate, facts));
+            changed = true;
+        }
+        if changed {
+            self.show(store);
+        }
+    }
+
+    fn full(&self) -> usize {
+        let full = |e: &&StoreEvent| matches!(e, StoreEvent::Full(_));
+        self.other.iter().filter(full).count()
+    }
+}
+
+/// A looper on a strip, without an engine: the input is a function of the
+/// time in seconds.
+struct Rig {
+    store: Arc<LoopStore>,
+    inst: LooperInstance,
+    proc: Option<Box<dyn AudioProcessor>>,
+    rate: f64,
+    block: usize,
+    /// Device frames so far, at `rate`.
+    run: u64,
+    /// The time of run frame 0.
+    since: f64,
+    playing: bool,
+    bpm: f64,
+    /// The song's place at time 0, in beats.
+    beats: f64,
+    input: fn(f64) -> f32,
+    song: Song,
+    /// Whether the main thread idles after each block.
+    idles: bool,
+}
+
+/// A tone for each beat of the first bar, then silence.
+fn four_tones(t: f64) -> f32 {
+    if (0.0..2.0).contains(&t) {
+        let beat = (t * 2.0).floor();
+        (0.4 * (TAU * (200.0 + 100.0 * beat) * t).sin()) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Never the same again, never silent, and slow enough to compare between
+/// rates.
+fn sweep(t: f64) -> f32 {
+    (0.4 * (TAU * (100.0 * t + 20.0 * t * t)).sin()) as f32
+}
+
+impl Rig {
+    fn new(input: fn(f64) -> f32) -> Rig {
+        let store = Arc::new(LoopStore::new());
+        let song = Song::new();
+        song.show(&store);
+        let mut rig = Rig {
+            inst: LooperInstance::new(Arc::clone(&store)),
+            store,
+            proc: None,
+            rate: SR,
+            block: 480,
+            run: 0,
+            since: 0.0,
+            playing: true,
+            bpm: 120.0,
+            beats: 0.0,
+            input,
+            song,
+            idles: true,
+        };
+        rig.start();
+        rig
+    }
+
+    fn start(&mut self) {
+        let proc = self.inst.activate(self.rate, self.block as u32).unwrap();
+        assert!(proc.needs_exact_wraps());
+        self.proc = Some(proc);
+    }
+
+    fn stop(&mut self) {
+        self.inst.deactivate(self.proc.take().unwrap());
+    }
+
+    /// The device stops and starts at another rate: its frames count from 0.
+    fn restart_at(&mut self, rate: f64) {
+        self.stop();
+        self.since = self.now();
+        self.run = 0;
+        self.rate = rate;
+        self.start();
+    }
+
+    fn now(&self) -> f64 {
+        self.since + self.run as f64 / self.rate
+    }
+
+    fn info(&self) -> BlockInfo {
+        let beats = if self.playing {
+            self.beats + self.now() * self.bpm / 60.0
+        } else {
+            self.beats
+        };
+        BlockInfo {
+            playing: self.playing,
+            beats,
+            bar_start_beats: (beats / 4.0 + 1e-9).floor() * 4.0,
+            tempo_bpm: self.bpm,
+            run: self.run,
+            host_time_ns: self.ns(self.now()),
+            ..BlockInfo::default()
+        }
+    }
+
+    fn ns(&self, t: f64) -> u64 {
+        (EPOCH + t * 1e9).round() as u64
+    }
+
+    fn press(&self, p: Press, t: f64) {
+        assert!(self.store.press(p, self.ns(t)));
+    }
+
+    /// Runs until time `t`; what the loops added to the input.
+    fn to(&mut self, t: f64) -> Vec<f32> {
+        let end = ((t - self.since) * self.rate).round() as u64;
+        let mut wet = Vec::new();
+        while self.run < end {
+            let n = self.block.min((end - self.run) as usize);
+            let info = self.info();
+            let dry: Vec<f32> = (0..n)
+                .map(|i| (self.input)(self.since + (self.run + i as u64) as f64 / self.rate))
+                .collect();
+            let mut input: Vec<Box<[f32]>> = vec![dry.clone().into(), dry.clone().into()];
+            let mut out: Vec<Box<[f32]>> = vec![vec![0.0; n].into(), vec![0.0; n].into()];
+            let mut none = ParamOut::default();
+            let mut ctx = ProcessCtx {
+                frames: n as u32,
+                input: &mut input,
+                sidechain: &mut [],
+                outputs: &mut out,
+                events: &[],
+                params_in: &[],
+                params_out: &mut none,
+                transport: &info,
+                sidechain_routed: false,
+            };
+            self.proc.as_mut().unwrap().process(&mut ctx);
+            wet.extend(out[0].iter().zip(&dry).map(|(o, d)| o - d));
+            self.run += n as u64;
+            if self.idles {
+                self.song.idle(&self.store);
+            }
+        }
+        wet
+    }
+
+    /// Frames in which nothing happens to the looper: they were skipped.
+    fn skip(&mut self, seconds: f64) {
+        self.run += (seconds * self.rate).round() as u64;
+    }
+
+    fn state(&self, id: LoopId) -> LoopState {
+        self.store.view().loops[usize::from(id == Two)].state
+    }
+
+    /// Records Loop 1 over the first bar and takes it into the song.
+    fn one_bar(input: fn(f64) -> f32) -> Rig {
+        let mut rig = Rig::new(input);
+        rig.press(Press::Loop(One), 0.0);
+        rig.wait_for_spares();
+        rig.to(2.0);
+        rig.press(Press::Loop(One), 2.0);
+        rig.to(4.0);
+        assert_eq!(rig.state(One), LoopState::Playing);
+        assert_eq!(rig.song.done.len(), 1);
+        rig
+    }
+
+    fn wait_for_spares(&self) {
+        wait_for(|| self.store.spare_chunks() == 8);
+    }
+}
+
+fn wait_for(ready: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < until, "nothing came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// `wet`, from time `from` on at `rate`, is what `source` gave in the first
+/// bar, repeated. The blends at the tones' joins are left out.
+fn assert_loops(wet: &[f32], from: f64, rate: f64, off: f32) {
+    assert!(!wet.is_empty());
+    for (i, w) in wet.iter().enumerate() {
+        let t = (from + i as f64 / rate) % 2.0;
+        let near = (t * 2.0).fract();
+        if !(0.05..0.75).contains(&near) {
+            continue;
+        }
+        let want = four_tones(t);
+        assert!((w - want).abs() < off, "at {t}: {w}, not {want}");
+    }
+}
+
+#[test]
+fn loops_survive_a_restart() {
+    let mut rig = Rig::one_bar(four_tones);
+    assert_loops(&rig.to(6.3), 4.0, SR, 1e-3);
+    // Another block size: the same engine plays on.
+    rig.stop();
+    rig.block = 1_024;
+    rig.start();
+    let view = rig.store.view();
+    assert_eq!(view.loops[0].len_beats, Some(4));
+    assert_loops(&rig.to(9.1), 6.3, SR, 1e-3);
+    // Another rate: resampled, as long in beats, on the beat.
+    rig.restart_at(44_100.0);
+    let wet = rig.to(14.0);
+    assert_loops(&wet[500..], 9.1 + 500.0 / 44_100.0, 44_100.0, 0.03);
+    let view = rig.store.view().loops[0];
+    assert_eq!((view.len_beats, view.frames), (Some(4), 88_200));
+    assert_eq!((view.layers, view.state), (1, LoopState::Playing));
+    // And back.
+    rig.restart_at(SR);
+    let wet = rig.to(18.0);
+    assert_loops(&wet[500..], 14.0 + 500.0 / SR, SR, 0.03);
+    assert_eq!(rig.song.done.len(), 1, "no layer came twice");
+}
+
+#[test]
+fn a_loop_of_another_length_than_the_bar_comes_back_on_its_beat() {
+    // Three beats, restarted in the second round.
+    let mut rig = Rig::new(four_tones);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    rig.to(1.5);
+    rig.press(Press::Loop(One), 1.5);
+    rig.to(5.2);
+    rig.restart_at(44_100.0);
+    let wet = rig.to(9.0);
+    let from = 5.2;
+    for (i, w) in wet.iter().enumerate().skip(500) {
+        let t = (from + i as f64 / 44_100.0) % 1.5;
+        if (0.05..0.75).contains(&(t * 2.0).fract()) {
+            assert!((w - four_tones(t)).abs() < 0.03, "at {t}");
+        }
+    }
+}
+
+#[test]
+fn half_and_reversed_layers_survive_another_rate() {
+    let mut rig = Rig::one_bar(four_tones);
+    rig.song.set.loops[0].half = true;
+    rig.song.set.loops[0].reverse = true;
+    rig.song.show(&rig.store);
+    let before = rig.to(8.0);
+    assert!(before.iter().any(|x| x.abs() > 0.1));
+    rig.restart_at(44_100.0);
+    let view = rig.store.view().loops[0];
+    rig.to(8.1);
+    assert_eq!(view.len_beats, Some(8), "as it sounds");
+    // Two rounds of four seconds: each is the round before the restart.
+    let mut now = rig.to(16.0);
+    now.drain(..now.len() - 4 * 44_100);
+    let mut differs = 0;
+    for (i, w) in now.iter().enumerate() {
+        let t = i as f64 / 44_100.0;
+        if !(0.05..0.75).contains(&t.fract()) {
+            continue;
+        }
+        let at = t * SR;
+        let k = at as usize;
+        let want = before[k] + (before[k + 1] - before[k]) * at.fract() as f32;
+        differs += usize::from((w - want).abs() > 0.03);
+    }
+    assert_eq!(differs, 0);
+}
+
+#[test]
+fn a_restart_while_recording_keeps_what_was_played() {
+    // At the same rate the recording goes on.
+    let mut rig = Rig::new(four_tones);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    rig.to(1.2);
+    rig.stop();
+    rig.block = 256;
+    rig.start();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    assert_loops(&rig.to(7.0)[4_800..], 2.1, SR, 1e-3);
+    assert_eq!(rig.song.done.len(), 1);
+
+    // At another rate it ends there, as if pressed, and plays.
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    rig.to(1.2);
+    rig.restart_at(44_100.0);
+    rig.to(1.3);
+    rig.song.idle(&rig.store);
+    let (_, id, frames, rate, facts) = rig.song.done[0];
+    assert_eq!((id, frames, rate), (One, 57_600, SR));
+    assert!(facts.first);
+    let media = rig.song.set.loops[0].layers[0].media;
+    let pcm = &rig.song.media[&media];
+    for (i, x) in pcm.left.iter().enumerate().skip(6_000).take(45_000) {
+        assert!((x - sweep(i as f64 / SR)).abs() < 1e-3, "frame {i}");
+    }
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert!(rig.to(3.0).iter().any(|x| x.abs() > 0.1));
+}
+
+#[test]
+fn a_removed_looper_gives_what_it_recorded() {
+    let mut rig = Rig::new(sweep);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    rig.to(1.0);
+    assert!(!rig.store.finish(), "the effect runs");
+    rig.stop();
+    assert!(rig.store.finish());
+    rig.song.idle(&rig.store);
+    assert_eq!(rig.song.done.len(), 1);
+    assert_eq!(rig.song.done[0].2, 48_000);
+}
+
+#[test]
+fn a_press_lands_at_its_time() {
+    let record = |late: f64| {
+        let mut rig = Rig::new(sweep);
+        rig.song.set.loops[0].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        rig.block = 48;
+        rig.to(1.0 + late);
+        rig.press(Press::Loop(One), 1.0);
+        rig.to(2.5 + late);
+        rig.press(Press::Loop(One), 2.5);
+        rig.to(4.0);
+        assert_eq!(rig.song.done.len(), 1);
+        let media = rig.song.set.loops[0].layers[0].media;
+        Arc::clone(&rig.song.media[&media])
+    };
+    let on_time = record(0.0);
+    assert_eq!(on_time.left.len(), 72_000);
+    assert!((on_time.left[10_000] - sweep(1.0 + 10_000.0 / SR)).abs() < 1e-3);
+    for late in [0.003, 0.016, 0.090] {
+        assert_eq!(record(late).left, on_time.left, "{late} s late");
+    }
+}
+
+/// Records from the press on, a second of audio at a time, with an idle
+/// every 16 ms of it. A second of audio takes a moment here, so the store's
+/// thread is given the time it has in life.
+fn record_long(rig: &mut Rig, seconds: u32) {
+    rig.block = 768;
+    let from = rig.now();
+    for s in 1..=seconds {
+        rig.to(from + f64::from(s));
+        if rig.song.full() == 0 {
+            let until = Instant::now() + Duration::from_secs(1);
+            while rig.store.spare_chunks() < 8 && Instant::now() < until {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+    }
+}
+
+#[test]
+fn chunks_are_there_before_they_are_needed() {
+    let mut rig = Rig::new(sweep);
+    rig.playing = false;
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    record_long(&mut rig, 598);
+    assert_eq!(rig.song.full(), 0);
+    assert_eq!(rig.state(One), LoopState::Recording);
+}
+
+#[test]
+fn memory_stops_at_ten_minutes() {
+    let mut rig = Rig::new(sweep);
+    rig.playing = false;
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    record_long(&mut rig, 603);
+    assert_eq!(rig.song.full(), 1, "{:?}", rig.song.other);
+    // What was recorded stays and plays.
+    assert_eq!(rig.state(One), LoopState::Playing);
+    let (_, _, frames, _, _) = rig.song.done[0];
+    let seconds = frames as f64 / SR;
+    assert!((599.0..=601.0).contains(&seconds), "{seconds}");
+    // Clearing it gives the memory back.
+    rig.song.set.loops[0] = LoopSet::new(SeqId(0)).loops[0].clone();
+    rig.song.show(&rig.store);
+    rig.press(Press::Clear(One), rig.now());
+    let t = rig.now();
+    rig.to(t + 1.0);
+    rig.press(Press::Loop(One), t + 1.0);
+    rig.to(t + 1.1);
+    rig.wait_for_spares();
+    rig.to(t + 6.0);
+    assert_eq!(rig.state(One), LoopState::Recording);
+    assert_eq!(rig.song.full(), 1);
+}
+
+#[test]
+fn every_layer_has_its_own_token() {
+    let mut rig = Rig::one_bar(sweep);
+    // Loop 2, then a layer on Loop 1.
+    rig.press(Press::Loop(Two), 4.0);
+    rig.to(6.0);
+    rig.press(Press::Loop(Two), 6.0);
+    rig.to(8.0);
+    rig.restart_at(44_100.0);
+    rig.to(10.0);
+    rig.press(Press::Loop(One), 10.0);
+    rig.to(12.0);
+    rig.press(Press::Loop(One), 12.0);
+    rig.to(15.0);
+    let mut other = Rig::one_bar(sweep);
+    other.to(5.0);
+    let mut tokens: Vec<u32> = rig.song.done.iter().map(|d| d.0).collect();
+    tokens.extend(other.song.done.iter().map(|d| d.0));
+    let all = tokens.len();
+    tokens.sort_unstable();
+    tokens.dedup();
+    assert_eq!(tokens.len(), all);
+    let of = |id| rig.song.done.iter().filter(move |d| d.1 == id);
+    assert_eq!(of(Two).count(), 1);
+    assert!(of(One).count() >= 2);
+    let last = of(One).next_back().unwrap();
+    assert_eq!(last.3, 44_100.0, "the rate it was captured at");
+}
+
+#[test]
+fn undo_and_redo_play_what_the_song_says() {
+    let mut rig = Rig::one_bar(four_tones);
+    rig.input = |t| if (4.0..6.0).contains(&t) { 0.2 } else { 0.0 };
+    rig.press(Press::Loop(One), 4.0);
+    rig.to(6.0);
+    rig.press(Press::Loop(One), 6.0);
+    rig.to(8.0);
+    assert_eq!(rig.song.set.loops[0].shown, 2);
+    // Undo: the first layer alone; redo: both.
+    rig.song.set.loops[0].shown = 1;
+    rig.song.show(&rig.store);
+    assert_loops(&rig.to(10.0)[4_800..], 8.1, SR, 1e-3);
+    rig.song.set.loops[0].shown = 2;
+    rig.song.show(&rig.store);
+    let both = rig.to(12.0);
+    let k = 24_000 + 9_600;
+    assert!((both[k] - four_tones(0.7) - 0.2).abs() < 1e-3);
+    // Clear, then undo of it: it comes back, stopped but on.
+    let kept = rig.song.set.clone();
+    rig.song.set.loops[0] = LoopSet::new(SeqId(0)).loops[0].clone();
+    rig.song.show(&rig.store);
+    rig.to(13.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    rig.song.set = kept;
+    rig.song.show(&rig.store);
+    rig.to(14.0);
+    let view = rig.store.view().loops[0];
+    assert_eq!((view.state, view.on), (LoopState::Stopped, true));
+    assert_eq!((view.layers, view.shown), (2, 2));
+    rig.press(Press::Loop(One), 14.0);
+    let back = rig.to(17.0);
+    assert!((back[48_000 + k] - four_tones(0.7) - 0.2).abs() < 0.01);
+}
+
+#[test]
+fn an_undo_does_not_cut_a_take() {
+    let mut rig = Rig::one_bar(four_tones);
+    rig.input = |t| if (4.0..8.0).contains(&t) { 0.2 } else { 0.0 };
+    // Loop 2 records while Loop 1 is replaced as a whole.
+    rig.press(Press::Loop(Two), 4.0);
+    rig.to(5.0);
+    let mut set = rig.song.set.clone();
+    set.loops[0].layers.clear();
+    set.loops[0].shown = 0;
+    set.loops[0].on = false;
+    rig.song.set = set;
+    rig.song.show(&rig.store);
+    rig.to(6.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    assert_eq!(rig.state(Two), LoopState::Recording);
+    // And Loop 2, shown empty by the song, records on too.
+    rig.song.show(&rig.store);
+    rig.to(8.0);
+    assert_eq!(rig.state(Two), LoopState::Recording);
+    rig.press(Press::Loop(Two), 8.0);
+    rig.to(10.0);
+    assert_eq!(
+        rig.song.done.last().map(|d| (d.1, d.2)),
+        Some((Two, 192_000))
+    );
+    assert_eq!(rig.state(Two), LoopState::Playing);
+}
+
+#[test]
+fn a_song_with_loops_opens_and_plays_them() {
+    let old = Rig::one_bar(four_tones);
+    let mut rig = Rig::new(|_| 0.0);
+    // Its files are at another rate than the loop was made at.
+    let row = &old.song.set.loops[0];
+    rig.song.media = old.song.media.clone();
+    for pcm in rig.song.media.values_mut() {
+        let had = layer_at_rate(pcm, row.frames_exact, row.rate, 1.0, 96_000.0);
+        *pcm = Arc::new(had);
+    }
+    rig.song.set = old.song.set.clone();
+    rig.song.show(&rig.store);
+    rig.playing = false;
+    rig.to(1.0);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    // The song's Play starts it.
+    rig.playing = true;
+    let wet = rig.to(5.0);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    let there = wet.iter().filter(|x| x.abs() > 0.1).count();
+    assert!(there > wet.len() / 3, "{there} of {}", wet.len());
+    assert_eq!(rig.song.done.len(), 0);
+}
+
+#[test]
+fn a_layer_without_its_file_is_silent_until_it_is_found() {
+    let old = Rig::one_bar(four_tones);
+    let mut rig = Rig::new(|_| 0.0);
+    rig.song.set = old.song.set.clone();
+    rig.song.show(&rig.store);
+    rig.to(1.0);
+    let view = rig.store.view().loops[0];
+    assert_eq!((view.layers, view.len_beats), (1, Some(4)));
+    assert_eq!(view.state, LoopState::Playing);
+    assert!(rig.to(4.0).iter().all(|x| *x == 0.0));
+    rig.song.media = old.song.media.clone();
+    rig.song.show(&rig.store);
+    rig.to(4.5);
+    assert!(rig.to(6.5).iter().any(|x| x.abs() > 0.1));
+}
+
+#[test]
+fn skipped_blocks_leave_the_loop_on_the_beat() {
+    let mut rig = Rig::one_bar(four_tones);
+    rig.to(4.7);
+    // Busy blocks: the device moved, and so did the song.
+    rig.skip(0.0107);
+    let from = rig.now();
+    let wet = rig.to(6.0);
+    assert_loops(&wet[4_800..], from + 0.1, SR, 1e-3);
+    // Long bypassed, and the song was located meanwhile to a place 0.3 beats
+    // off the loop's beat: the loop goes on where it is, moved onto the beat.
+    rig.skip(3.3);
+    rig.beats += 1.3;
+    let from = rig.now();
+    let wet = rig.to(from + 4.0);
+    let song = from + 0.65 + 0.2;
+    let off = |beats: usize| {
+        let at = wet[9_600..].iter().enumerate().map(|(i, w)| {
+            let t = (song + beats as f64 * 0.5 + i as f64 / SR) % 2.0;
+            let inside = (0.05..0.75).contains(&(t * 2.0).fract());
+            if inside {
+                (w - four_tones(t)).abs()
+            } else {
+                0.0
+            }
+        });
+        at.fold(0.0, f32::max)
+    };
+    let off = [0, 1, 2, 3].map(off);
+    assert!(off.iter().any(|o| *o < 0.03), "on no beat: {off:?}");
+}
+
+#[test]
+fn the_view_says_when_loops_meet_and_which_are_out_of_tempo() {
+    let mut rig = Rig::one_bar(sweep);
+    assert_eq!(rig.store.view().meet_beats, None);
+    rig.press(Press::Loop(Two), 4.0);
+    rig.to(7.0);
+    rig.press(Press::Loop(Two), 7.0);
+    rig.to(9.0);
+    let view = rig.store.view();
+    assert_eq!(view.loops[1].len_beats, Some(6));
+    assert_eq!(view.meet_beats, Some(12));
+    assert_eq!(view.out_of_tempo, [false, false]);
+    rig.bpm = 100.0;
+    rig.to(9.1);
+    let view = rig.store.view();
+    assert_eq!(view.out_of_tempo, [true, true]);
+    assert_eq!(view.meet_beats, None);
+    let on = |e: &StoreEvent| matches!(e, StoreEvent::OnChanged([true, true]));
+    assert!(rig.song.other.iter().any(on), "{:?}", rig.song.other);
+}
+
+#[test]
+fn a_full_queue_refuses_a_press() {
+    let store = LoopStore::new();
+    for _ in 0..64 {
+        assert!(store.press(Press::Stop, 0));
+    }
+    assert!(!store.press(Press::Stop, 0));
+}
+
+#[test]
+fn a_press_before_the_effect_runs_is_kept() {
+    let store = Arc::new(LoopStore::new());
+    assert!(store.press(Press::Loop(One), 0));
+    let mut rig = Rig::new(sweep);
+    rig.stop();
+    rig.inst = LooperInstance::new(Arc::clone(&store));
+    rig.store = store;
+    rig.start();
+    rig.to(0.5);
+    assert_eq!(rig.state(One), LoopState::Recording);
+}
+
+#[test]
+fn a_second_effect_waits_for_the_engine() {
+    let mut rig = Rig::one_bar(four_tones);
+    let mut second = LooperInstance::new(Arc::clone(&rig.store));
+    let empty = second.activate(SR, 480).unwrap();
+    assert!(!second.idle().restart, "the first still has it");
+    rig.to(5.0);
+    rig.stop();
+    assert!(second.idle().restart);
+    assert!(!second.idle().restart, "asked once");
+    second.deactivate(empty);
+    rig.inst = second;
+    rig.start();
+    assert_loops(&rig.to(7.0), 5.0, SR, 1e-3);
+}
+
+#[test]
+fn store_and_effect_can_go_in_any_order() {
+    // The store first, while the effect runs and records.
+    let mut rig = Rig::new(sweep);
+    rig.press(Press::Loop(One), 0.0);
+    rig.wait_for_spares();
+    rig.to(0.5);
+    let proc = rig.proc.take().unwrap();
+    let alone = std::mem::replace(&mut rig.store, Arc::new(LoopStore::new()));
+    rig.inst = LooperInstance::new(Arc::clone(&rig.store));
+    assert_eq!(Arc::strong_count(&alone), 1);
+    let gone = Instant::now();
+    drop(alone);
+    assert!(gone.elapsed() < Duration::from_secs(5), "its thread ended");
+    rig.proc = Some(proc);
+    rig.idles = false;
+    rig.to(8.0);
+    drop(rig);
+    // The effect first.
+    let mut rig = Rig::one_bar(sweep);
+    rig.stop();
+    drop(rig);
+}
+
+#[test]
+fn state_says_which_unit_it_is_and_no_more() {
+    let mut inst = LooperInstance::new(Arc::new(LoopStore::new()));
+    let state = inst.save_state().unwrap();
+    let text = String::from_utf8(state.clone()).unwrap();
+    assert_eq!(text, r#"{"unit":"looper","version":1}"#);
+    inst.load_state(&state).unwrap();
+    assert!(inst.load_state(br#"{"unit":"delay"}"#).is_err());
+    assert!(inst.info().params.is_empty());
+    assert_eq!(inst.info().latency, 0);
+}
+
+// In a host.
+
+struct Hosted {
+    b: Builder,
+    song: SeqId,
+    slot: PluginInstanceId,
+    strip: StripId,
+    host: PluginHost,
+    engine: Engine,
+    be: OfflineBackend,
+}
+
+impl Hosted {
+    /// The demo song with a looper on the synth's strip, playing.
+    fn new() -> Hosted {
+        let doc = demo_document().unwrap();
+        let song = find_sequence(&doc, "Song").unwrap();
+        let mut b = Builder::from_doc(doc);
+        let strip = b.strip_of(StripKind::BuiltinSynth).unwrap();
+        let slot = b.insert(strip, looper_ref()).unwrap();
+        let mut host = PluginHost::new(SR, 512).unwrap();
+        host.sync(b.doc());
+        let r = host.wait_ready(Duration::from_secs(30));
+        assert_eq!(r.loaded, [slot], "{:?}", r.failed);
+        let sinks = OfflineSinks::new(1 << 16).with_tone();
+        let (mut engine, r) = Engine::new(EngineConfig::new(SR), Box::new(sinks)).unwrap();
+        engine.set_insert_factory(Box::new(host.factory()));
+        let mut be = OfflineBackend::new(SR, 512);
+        be.start(r).unwrap();
+        engine.load(b.doc(), song).unwrap();
+        engine.play().unwrap();
+        Hosted {
+            b,
+            song,
+            slot,
+            strip,
+            host,
+            engine,
+            be,
+        }
+    }
+
+    fn store(&self) -> Arc<LoopStore> {
+        self.host.looper(self.slot).unwrap()
+    }
+
+    /// Takes an edited song, as the app does.
+    fn edit(&mut self, b: Builder) {
+        self.b = b;
+        self.host.sync(self.b.doc());
+        self.engine.load(self.b.doc(), self.song).unwrap();
+    }
+
+    fn mixer(&mut self, cmd: MixerCmd) {
+        let mut b = Builder::from_doc(self.b.doc().clone());
+        b.mixer(cmd).unwrap();
+        self.edit(b);
+    }
+
+    /// Blocks, with the main thread's service after each.
+    fn run(&mut self, blocks: usize) -> f32 {
+        let mut peak = 0.0f32;
+        for _ in 0..blocks {
+            peak = peak.max(self.be.block(512));
+            let doc = self.b.doc().clone();
+            self.host
+                .service(&mut self.engine, &doc, self.song)
+                .unwrap();
+        }
+        peak
+    }
+
+    /// Runs until `ready`: the engine gives an effect back from a thread of
+    /// its own, some real time later.
+    fn run_until(&mut self, ready: impl Fn(&Hosted) -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            assert!(Instant::now() < until, "it never came");
+            self.run(1);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Records two seconds or so of the synth, then stops the song: the
+    /// loop alone plays on.
+    fn record(&mut self) {
+        let store = self.store();
+        let mut set = LoopSet::new(self.song);
+        set.with_song = false;
+        set.loops[0].unit = LoopUnit::Free;
+        store.show(&set, &|_| None);
+        assert!(store.press(Press::Loop(One), 0));
+        wait_for(|| store.spare_chunks() == 8);
+        self.run(150);
+        assert!(store.press(Press::Loop(One), 0));
+        self.run(20);
+        self.engine.stop().unwrap();
+        self.run(400);
+        assert_eq!(store.view().loops[0].state, LoopState::Playing);
+        assert!(self.run(200) > 0.01, "the loop is heard");
+    }
+}
+
+#[test]
+fn moving_the_insert_and_removing_then_undoing_keep_the_loop() {
+    let mut h = Hosted::new();
+    h.record();
+    let store = h.store();
+    let frames = store.view().loops[0].frames;
+    // To the master strip.
+    let master = h.b.strip_of(StripKind::Master).unwrap();
+    let slot = h.slot;
+    h.mixer(MixerCmd::MoveInsert {
+        slot,
+        strip: master,
+        index: 0,
+    });
+    h.run(20);
+    assert!(h.run(200) > 0.01, "moved");
+    assert!(Arc::ptr_eq(&h.store(), &store));
+    // Removed, and gone from the engine; then undone.
+    let with = h.b.doc().clone();
+    h.mixer(MixerCmd::RemoveInsert { slot });
+    h.run(100);
+    assert!(h.run(100) < 1e-4, "removed");
+    h.run_until(|h| h.host.retiring() == 0);
+    h.edit(Builder::from_doc(with.clone()));
+    h.run_until(|h| h.host.live_count() > 0);
+    h.run(20);
+    assert!(h.run(200) > 0.01, "back");
+    // Undone before the engine let go of it.
+    h.mixer(MixerCmd::RemoveInsert { slot });
+    h.edit(Builder::from_doc(with));
+    h.run(40);
+    assert!(h.run(200) > 0.01, "back at once");
+    assert!(Arc::ptr_eq(&h.store(), &store));
+    let view = store.view().loops[0];
+    assert_eq!((view.layers, view.frames), (1, frames));
+}
+
+#[test]
+fn a_bypassed_looper_keeps_its_loop() {
+    let mut h = Hosted::new();
+    h.record();
+    let slot = h.slot;
+    h.mixer(MixerCmd::SetBypass { slot, bypass: true });
+    h.run(50);
+    assert!(h.run(100) < 1e-4, "bypassed");
+    h.mixer(MixerCmd::SetBypass {
+        slot,
+        bypass: false,
+    });
+    h.run(50);
+    assert!(h.run(200) > 0.01);
+    assert_eq!(h.store().view().loops[0].layers, 1);
+}
+
+#[test]
+fn another_rate_reaches_the_hosted_loop() {
+    let mut h = Hosted::new();
+    h.record();
+    let frames = h.store().view().loops[0].frames as f64;
+    h.host.reconfigure(44_100.0, 512);
+    h.engine.restart_instance(h.slot);
+    h.engine.load(h.b.doc(), h.song).unwrap();
+    h.run_until(|h| h.store().view().loops[0].frames as f64 != frames);
+    let view = h.store().view().loops[0];
+    let want = (frames * 44_100.0 / 48_000.0).round();
+    assert_eq!((view.layers, view.frames as f64), (1, want));
+    assert_eq!(view.state, LoopState::Playing);
+}
+
+#[test]
+fn a_bounce_passes_the_strips_own_sound() {
+    // A bounce has a host of its own, whose loops nobody filled.
+    let play = |doc: &Document, song, host: Option<&PluginHost>| {
+        let sinks = OfflineSinks::new(1 << 16).with_tone();
+        let (mut engine, r) = Engine::new(EngineConfig::new(SR), Box::new(sinks)).unwrap();
+        if let Some(host) = host {
+            engine.set_insert_factory(Box::new(host.factory()));
+        }
+        let mut be = OfflineBackend::new(SR, 512);
+        be.start(r).unwrap();
+        engine.load(doc, song).unwrap();
+        engine.play().unwrap();
+        let mut out = Vec::new();
+        for _ in 0..200 {
+            be.block(512);
+            out.extend_from_slice(be.output(512).0);
+        }
+        out
+    };
+    let h = Hosted::new();
+    let mut host = PluginHost::new(SR, 512).unwrap();
+    host.set_offline_render(true);
+    host.sync(h.b.doc());
+    host.wait_ready(Duration::from_secs(30));
+    let wet = play(h.b.doc(), h.song, Some(&host));
+    let dry = play(&demo_document().unwrap(), h.song, None);
+    assert!(dry.iter().any(|x| *x != 0.0));
+    assert!(wet == dry);
+}
+
+#[test]
+fn an_unoffered_looper_is_not_in_the_catalogue_but_a_song_with_one_opens() {
+    let listed = builtin_rows().iter().any(|r| r.plugin.id == LOOPER_ID);
+    assert_eq!(listed, LOOPER_OFFERED);
+    const { assert!(!LOOPER_OFFERED) };
+    let h = Hosted::new();
+    assert_eq!(h.host.failure(h.slot), None);
+    assert!(h.host.looper(h.slot).is_some());
+    assert!(h.host.looper(PluginInstanceId(u64::MAX)).is_none());
+    assert_eq!(h.b.doc().mixer().strip(h.strip).unwrap().inserts.len(), 1);
+    // The song and the engine agree on how many layers there can be.
+    const { assert!(MAX_LAYERS == core_model::looper::MAX_LAYERS) };
+}

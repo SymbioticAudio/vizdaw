@@ -6,6 +6,7 @@
 //! restarts plugins that ask for it. Main thread only (it is not `Send`).
 
 use crate::adapt::{PluginEffect, PluginSynth, Returned};
+use crate::builtin::looper::{LoopStore, LooperInstance};
 use crate::clap::ClapFormat;
 use crate::error::HostError;
 use crate::instance::{
@@ -24,6 +25,7 @@ use core_model::command::{Command, MixerCmd};
 use core_model::document::{DestKind, Document};
 use core_model::history::History;
 use core_model::ids::{PluginInstanceId, SeqId, StateBlobId};
+use core_model::looper::is_looper;
 use core_model::mixer::{ParamId, PluginFormat as Format, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Sequence;
@@ -409,6 +411,9 @@ pub struct PluginHost {
     /// What each instance answered when asked to render offline; an entry
     /// goes when its slot is dropped.
     offline_states: BTreeMap<PluginInstanceId, OfflineRender>,
+    /// The loops of every looper slot the document has had: a slot keeps
+    /// its ID when it is moved, and when its removal is undone.
+    loopers: BTreeMap<PluginInstanceId, Arc<LoopStore>>,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -474,6 +479,7 @@ impl PluginHost {
             loader: Some(loader),
             offline: false,
             offline_states: BTreeMap::new(),
+            loopers: BTreeMap::new(),
         })
     }
 
@@ -577,6 +583,13 @@ impl PluginHost {
     /// Removed instances whose processor the engine has not given back.
     pub fn retiring(&self) -> usize {
         self.retiring.values().map(Vec::len).sum()
+    }
+
+    /// The loops of looper slot `id`: there from the first [`PluginHost::sync`]
+    /// with it in the document, whether or not its effect runs, and the same ones
+    /// after it was moved, or removed and brought back.
+    pub fn looper(&self, id: PluginInstanceId) -> Option<Arc<LoopStore>> {
+        self.loopers.get(&id).cloned()
     }
 
     /// Instance `id`, if loaded (for its editor and parameter list).
@@ -978,6 +991,9 @@ impl PluginHost {
             self.remove(id);
         }
         for (id, want) in wanted {
+            if !want.instrument && is_looper(&want.plugin) {
+                self.loopers.entry(id).or_default();
+            }
             let key = (want.plugin.format, want.plugin.id.clone());
             let unavailable = self.unavailable.get(&key).cloned();
             match self.slots.get_mut(&id) {
@@ -1261,13 +1277,15 @@ impl PluginHost {
             return;
         };
         let req = self.request(&want.plugin);
-        let made = match self
+        let looper = self.loopers.get(&id).filter(|_| is_looper(&want.plugin));
+        let format = self
             .formats
             .iter_mut()
-            .find(|f| f.format() == want.plugin.format)
-        {
-            Some(f) => f.finish(&req, prepared),
-            None => Err(HostError::NotFound(want.plugin.id.clone())),
+            .find(|f| f.format() == want.plugin.format);
+        let made: Result<Box<dyn PluginInstance>, HostError> = match (looper, format) {
+            (Some(store), _) => Ok(Box::new(LooperInstance::new(store.clone()))),
+            (None, Some(f)) => f.finish(&req, prepared),
+            (None, None) => Err(HostError::NotFound(want.plugin.id.clone())),
         };
         let mut inst = match made {
             Ok(i) => i,

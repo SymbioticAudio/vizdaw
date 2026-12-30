@@ -1,22 +1,27 @@
 //! Built-in effects render in a real graph without allocating (plug-in
 //! suite spec §9): every registered unit as an insert, a keyed unit with a
 //! sidechain from another strip, automation of every automatable
-//! parameter and preset loads while it plays.
+//! parameter and preset loads while it plays; and a looper through
+//! recordings, edits and the end of its memory.
 
-use core_engine::backend::AudioBackend;
+use core_dsp::looper::{LoopId, LoopState, Press};
+use core_engine::backend::{AudioBackend, BlockInfo};
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, Q, demo_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::rt_check::{self, CountingAlloc};
-use core_host::PluginHost;
 use core_host::builtin::builtin_ref;
+use core_host::builtin::looper::{LoopStore, LooperInstance, StoreEvent};
+use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
 use core_model::automation::AutomationTarget;
 use core_model::command::MixerCmd;
 use core_model::event::{EventBody, EventSpec};
-use core_model::ids::PluginInstanceId;
+use core_model::ids::{MediaId, PluginInstanceId, SeqId};
+use core_model::looper::{LoopLayer, LoopSet, LoopUnit};
 use core_model::mixer::{AuxSend, ParamId, StripKind};
 use core_model::time::Tick;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -128,4 +133,190 @@ fn builtins_render_without_allocating() {
     assert!(faults.is_empty(), "faulted (bypassed): {faults:?}");
     drop(be.stop().unwrap());
     drop(engine);
+}
+
+/// A looper's processor, run with the allocator armed.
+struct Armed {
+    proc: Box<dyn AudioProcessor>,
+    input: Vec<Box<[f32]>>,
+    out: Vec<Box<[f32]>>,
+    run: u64,
+}
+
+const BLOCK: usize = 512;
+
+impl Armed {
+    fn new(inst: &mut LooperInstance) -> Armed {
+        let two = || vec![vec![0.25; BLOCK].into(), vec![0.25; BLOCK].into()];
+        Armed {
+            proc: inst.activate(48_000.0, BLOCK as u32).unwrap(),
+            input: two(),
+            out: two(),
+            run: 0,
+        }
+    }
+
+    fn block(&mut self) {
+        let beats = self.run as f64 / 24_000.0;
+        let info = BlockInfo {
+            playing: true,
+            run: self.run,
+            beats,
+            bar_start_beats: (beats / 4.0).floor() * 4.0,
+            ..BlockInfo::default()
+        };
+        let mut none = ParamOut::default();
+        let mut ctx = ProcessCtx {
+            frames: BLOCK as u32,
+            input: &mut self.input,
+            sidechain: &mut [],
+            outputs: &mut self.out,
+            events: &[],
+            params_in: &[],
+            params_out: &mut none,
+            transport: &info,
+            sidechain_routed: false,
+        };
+        rt_check::arm();
+        self.proc.process(&mut ctx);
+        rt_check::disarm();
+        self.run += BLOCK as u64;
+    }
+}
+
+/// Waits until the store's thread has filled up the spare chunks, or a
+/// quarter of a second.
+fn catch_up(store: &LoopStore) {
+    let until = Instant::now() + Duration::from_millis(250);
+    while store.spare_chunks() < 8 && Instant::now() < until {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// The song's answer to finished layers. Returns whether memory ran out.
+fn answer(store: &LoopStore, set: &mut LoopSet) -> bool {
+    let mut full = false;
+    for e in store.events() {
+        match e {
+            StoreEvent::LayerDone {
+                token,
+                loop_,
+                rate,
+                facts,
+                ..
+            } => {
+                let media = MediaId(u64::from(token));
+                let row = &mut set.loops[usize::from(loop_ == LoopId::Two)];
+                if facts.first {
+                    row.layers.clear();
+                    row.beats = facts.beats;
+                    row.frames_exact = facts.frames_exact;
+                    row.rate = rate;
+                    row.bpm = facts.bpm;
+                    row.on = true;
+                } else {
+                    row.layers.truncate(usize::from(row.shown));
+                }
+                row.layers.push_back(LoopLayer {
+                    media,
+                    speed: facts.speed,
+                    reversed: facts.reversed,
+                });
+                row.shown = row.layers.len() as u16;
+                store.landed(token, Some(media));
+                store.show(set, &|_| None);
+            }
+            StoreEvent::Full(_) => full = true,
+            _ => {}
+        }
+    }
+    drop(store.chunks());
+    full
+}
+
+#[test]
+fn nothing_is_freed_on_the_audio_thread() {
+    let store = Arc::new(LoopStore::new());
+    let mut set = LoopSet::new(SeqId(0));
+    for row in &mut set.loops {
+        row.unit = LoopUnit::Beats;
+    }
+    store.show(&set, &|_| None);
+    let mut inst = LooperInstance::new(Arc::clone(&store));
+    let mut looper = Armed::new(&mut inst);
+    let before = rt_check::count();
+    let one = LoopId::One;
+    let play = |looper: &mut Armed, set: &mut LoopSet, seconds: f64| {
+        let mut full = false;
+        for i in 0..(seconds * 48_000.0) as usize / BLOCK {
+            looper.block();
+            full |= answer(&store, set);
+            if i % 90 == 0 {
+                catch_up(&store);
+            }
+        }
+        full
+    };
+    // Record, overdub for some rounds, stop overdubbing.
+    assert!(store.press(Press::Loop(one), 0));
+    catch_up(&store);
+    play(&mut looper, &mut set, 2.0);
+    assert!(store.press(Press::Loop(one), 0));
+    play(&mut looper, &mut set, 2.0);
+    assert!(store.press(Press::Loop(one), 0));
+    play(&mut looper, &mut set, 6.5);
+    assert!(store.press(Press::Loop(one), 0));
+    play(&mut looper, &mut set, 2.0);
+    let layers = set.loops[0].layers.len();
+    assert!(layers >= 3, "{layers}");
+    // Undo, and an overdub that drops the undone layers.
+    set.loops[0].shown = 1;
+    store.show(&set, &|_| None);
+    play(&mut looper, &mut set, 1.0);
+    assert_eq!(store.view().loops[0].shown, 1);
+    assert!(store.press(Press::Loop(one), 0));
+    play(&mut looper, &mut set, 2.0);
+    assert!(store.press(Press::Loop(one), 0));
+    play(&mut looper, &mut set, 2.0);
+    assert!(store.view().loops[0].layers < layers as u16);
+    // Clear; undo of it, which loads the loop as a whole.
+    let kept = set.clone();
+    set.loops[0].layers.clear();
+    set.loops[0].shown = 0;
+    set.loops[0].on = false;
+    assert!(store.press(Press::Clear(one), 0));
+    store.show(&set, &|_| None);
+    play(&mut looper, &mut set, 1.0);
+    assert_eq!(store.view().loops[0].state, LoopState::Empty);
+    set = kept;
+    store.show(&set, &|_| None);
+    play(&mut looper, &mut set, 1.0);
+    assert!(store.view().loops[0].layers > 0);
+    // Five minutes on Loop 1, then Loop 2 until the memory is used up.
+    for row in &mut set.loops {
+        row.layers.clear();
+        row.shown = 0;
+        row.on = false;
+    }
+    store.show(&set, &|_| None);
+    play(&mut looper, &mut set, 1.0);
+    assert!(store.press(Press::Loop(one), 0));
+    let from = looper.run;
+    assert!(!play(&mut looper, &mut set, 300.0));
+    assert!(store.press(Press::Loop(LoopId::Two), 0));
+    while !play(&mut looper, &mut set, 1.0) {
+        assert!(looper.run - from < 605 * 48_000, "it never ends");
+    }
+    assert!(looper.run - from > 595 * 48_000, "{}", looper.run - from);
+    play(&mut looper, &mut set, 3.0);
+    let states = store.view().loops.map(|l| l.state);
+    assert_eq!(states, [LoopState::Playing; 2]);
+    // The store goes while the effect runs on.
+    drop(inst);
+    let alone = Arc::try_unwrap(store).unwrap();
+    drop(alone);
+    for _ in 0..500 {
+        looper.block();
+    }
+    assert_eq!(rt_check::count() - before, 0, "allocated or freed");
 }

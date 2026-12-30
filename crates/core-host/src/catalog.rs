@@ -6,6 +6,7 @@
 //! [`Catalog::apply`] tells a [`crate::PluginHost`] where plugins live and
 //! which are unavailable.
 
+use crate::builtin::looper::{LOOPER_OFFERED, looper_ref};
 use crate::bundled::{MULTIQ_CLAP_BUNDLE, MULTIQ_CLAP_ID};
 use crate::host::PluginHost;
 use crate::info::{PluginInfo, PluginKind};
@@ -622,11 +623,13 @@ impl Catalog {
     }
 }
 
-/// The built-in effects as browser rows, in the registry's (name) order.
+/// The built-in effects as browser rows, in the registry's (name) order,
+/// and the looper once it is offered.
 pub fn builtin_rows() -> Vec<CatalogRow> {
     core_dsp::registry()
         .iter()
         .filter_map(|d| crate::builtin::builtin_ref(d.id))
+        .chain(LOOPER_OFFERED.then(looper_ref))
         .map(|plugin| CatalogRow {
             source: Source {
                 format: PluginFormat::Builtin,

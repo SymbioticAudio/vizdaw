@@ -5,6 +5,7 @@
 //! reduction through a lock-free mirror.
 
 mod instance;
+pub mod looper;
 mod processor;
 mod state;
 
