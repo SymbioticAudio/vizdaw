@@ -56,6 +56,37 @@ pub fn named_on_disk(package: &Path, files: &[String]) -> Result<BTreeSet<String
     Ok(files.iter().filter(is_named).cloned().collect())
 }
 
+/// Which of the loop `files`, that the saved project does not name, the user
+/// surely cleared (or undid) before that was saved: an autosave or a copy
+/// names each, as an item that the project once had and has no more. None
+/// where anything cannot be read. The caller asks only for files that the
+/// list of kept recordings does not name either.
+pub fn let_go(package: &Path, files: &BTreeSet<String>) -> BTreeSet<String> {
+    let read = || {
+        let load = |p: &Path| file::from_json(&std::fs::read_to_string(p).ok()?).ok();
+        let saved = load(&package.join(file::PROJECT_FILE))?;
+        let mut others = file::list_autosaves(package).ok()?;
+        others.extend(file::list_copies(package).ok()?);
+        let others: Option<Vec<Document>> = others.iter().map(|p| load(p)).collect();
+        Some((saved, others?))
+    };
+    let Some((saved, others)) = read() else {
+        return BTreeSet::new();
+    };
+    let is_past = |id| saved.media().get(id).is_none() && id.0 < saved.counters().media;
+    let mut sure = BTreeSet::new();
+    let mut unsure = BTreeSet::new();
+    for (id, m) in others.iter().flat_map(|d| d.media()) {
+        let same = |f: &&String| f.eq_ignore_ascii_case(&m.path);
+        if let Some(f) = files.iter().find(same) {
+            let to = if is_past(id) { &mut sure } else { &mut unsure };
+            to.insert(f.clone());
+        }
+    }
+    sure.retain(|f| !unsure.contains(f));
+    sure
+}
+
 /// The media paths and hashes the package's saved project, autosaves and
 /// Co-Producer copies name (copies stay complete, plan 8a Ruling 9); `Err`
 /// names the kind of file that could not be listed, read or parsed (then
