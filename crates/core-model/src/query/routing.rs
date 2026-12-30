@@ -56,7 +56,7 @@ pub fn resolve_event(doc: &Document, id: EventId) -> Result<Routing> {
 /// through: the path's strip; else, for a plug-in destination, its
 /// Instrument strip; none for an external destination; else the built-in
 /// synth's strip.
-pub(crate) fn strip_for(
+pub fn strip_for(
     doc: &Document,
     dest: Option<DestId>,
     audio_out: Option<OutputPathId>,
