@@ -9,9 +9,13 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId, StepRowId};
+use crate::lane::QuantizeSpec;
 use crate::midi_region::{owned, window};
-use crate::pattern::{MAX_ROWS, MAX_STEPS, NEW_HIT, Step, StepPattern, StepRow, StepSize, spread};
+use crate::pattern::{
+    MAX_HITS, MAX_ROWS, MAX_STEPS, NEW_HIT, Step, StepPattern, StepRow, StepSize, spread,
+};
 use crate::query::routing::resolve;
+use crate::query::{loop_ghosts, seq_length};
 use crate::rules::check_event_fields;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +38,9 @@ pub const NOT_NOTES: &str = "Only a MIDI region with notes becomes a pattern";
 pub const ONLY_NOTES: &str =
     "This region also holds controllers or bends. A pattern keeps only notes.";
 
-/// The refusal when a note plays on another channel than a row would.
+/// The refusal when a note has a channel of its own: a row would play it on
+/// the destination's, and without a destination of its own through the
+/// track's MIDI effects.
 pub const OWN_CHANNEL: &str =
     "This region has notes on a channel of their own. A pattern cannot keep it.";
 
@@ -44,11 +50,18 @@ pub const SILENT_NOTES: &str = "This region has muted or hidden notes. Delete th
 /// The refusal when a row would need more steps than it can have.
 pub const TOO_MANY_STEPS: &str = "A row has at most 64 steps. Split the region first.";
 
+/// The refusal when the rows Make Pattern finds would play too many notes.
+pub const TOO_MANY_HITS: &str =
+    "This pattern would play more than 20,000 notes. Split the region first.";
+
+/// The refusal of a row the pattern does not have.
+pub const NO_ROW: &str = "This row is no longer in the pattern";
+
 /// What Create says when the track has more drum rows than fit.
 pub const FIRST_ROWS_ONLY: &str = "Only the first 32 rows were copied";
 
-/// What Convert to Notes says on a track with play quantize, which leaves
-/// patterns alone.
+/// What Convert to Notes says when the track's play quantize, which leaves
+/// patterns alone, moves one of the notes.
 pub const QUANTIZE_APPLIES: &str = "This track's play quantize now moves these notes";
 
 /// The steps of a new row, and its hit length in percent.
@@ -248,6 +261,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &PatternCmd, r: &mut Report) -> Resul
         }),
         PatternCmd::AddRow { region, note, name } => {
             let row = new_row(d, *note, name.clone(), None);
+            r.created.push(AnyId::StepRow(row.id));
             edit(d, *region, |p| {
                 if p.rows.len() >= MAX_ROWS {
                     return Err(ModelError::invalid(TOO_MANY_ROWS));
@@ -338,17 +352,13 @@ fn edit_row(
 ) -> Result<()> {
     edit(d, region, |p| {
         let x = p.rows.iter_mut().find(|x| x.id == row);
-        f(x.ok_or_else(|| no_row(row))?)
+        f(x.ok_or_else(|| ModelError::invalid(NO_ROW))?)
     })
 }
 
 fn row_index(p: &StepPattern, row: StepRowId) -> Result<usize> {
     let i = p.rows.iter().position(|x| x.id == row);
-    i.ok_or_else(|| no_row(row))
-}
-
-fn no_row(row: StepRowId) -> ModelError {
-    ModelError::invalid(format!("the pattern has no row {row}"))
+    i.ok_or_else(|| ModelError::invalid(NO_ROW))
 }
 
 /// Gives region `id` the pattern, or none, and checks the result.
@@ -373,6 +383,9 @@ fn create(
     let drum = d.lane(seq, lane)?.drum.iter().flat_map(|l| &l.rows);
     let mut rows: Vec<(u8, String, Option<DestId>)> =
         drum.map(|x| (x.note, x.name.clone(), x.dest)).collect();
+    // A replaced destination can leave two drum rows for the same notes.
+    let mut seen = BTreeSet::new();
+    rows.retain(|(note, _, dest)| seen.insert((*note, *dest)));
     if rows.is_empty() {
         rows.extend(BASIC_KIT.map(|(note, name)| (note, name.to_owned(), None)));
     }
@@ -415,8 +428,10 @@ fn to_notes(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result<()>
             return Err(ModelError::invalid(NOT_A_PATTERN));
         };
         let hits = p.hits(end - start);
-        let play_quantize = d.lane(loc.seq, loc.lane)?.play_quantize.is_some();
-        quantized |= play_quantize && !hits.is_empty();
+        if let Some(q) = Quantized::of(d, id)? {
+            let heard = |row: usize| p.rows.get(row).is_some_and(|r| !r.mute);
+            quantized |= hits.iter().any(|h| heard(h.row) && q.moves(start + h.at));
+        }
         // First, as a pattern owns no notes.
         put_pattern(d, id, None)?;
         for h in hits {
@@ -433,7 +448,15 @@ fn to_notes(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result<()>
             let note_id = note.id;
             d.insert_event(loc.seq, loc.lane, Some(loc.take), note)?;
             r.created.push(AnyId::Event(note_id));
+            let made = r.created.len();
             ensure_drum_row(d, note_id, r)?;
+            if let Some(AnyId::DrumRow(new)) = r.created.get(made).copied() {
+                let drum = d.lane_mut(loc.seq, loc.lane)?.drum.as_mut();
+                let mut rows = drum.into_iter().flat_map(|l| l.rows.iter_mut());
+                if let Some(x) = rows.find(|x| x.id == new) {
+                    x.name = row.name.clone();
+                }
+            }
         }
     }
     if quantized {
@@ -442,12 +465,60 @@ fn to_notes(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result<()>
     Ok(())
 }
 
+/// The most different places in its grid [`Quantized`] looks at; more than
+/// any real song has.
+const MAX_PLACES: usize = 4096;
+
+/// How a track's play quantize meets the notes of one of its regions.
+struct Quantized {
+    spec: QuantizeSpec,
+    /// How much later than in its first pass a note plays in each other
+    /// one, of the region's loop and the track's, within the grid.
+    later: BTreeSet<i64>,
+}
+
+impl Quantized {
+    /// `None` when region `id`'s track has no play quantize.
+    fn of(d: &Document, id: EventId) -> Result<Option<Quantized>> {
+        let (e, loc) = d.event(id)?;
+        let lane = d.lane(loc.seq, loc.lane)?;
+        let Some(spec) = lane.play_quantize.clone() else {
+            return Ok(None);
+        };
+        // It does the same again after each round of its groove.
+        let round = spec.grid.times(spec.groove.len().max(1) as i64).0.max(1);
+        let ghosts = loop_ghosts(d, id)?;
+        let mut passes = BTreeSet::from([0]);
+        passes.extend(ghosts.iter().map(|g| (g.0 - e.tick).0.rem_euclid(round)));
+        let mut laps = BTreeSet::from([0]);
+        if let Some(l) = lane.length.filter(|l| lane.looped && l.0 > 0) {
+            let end = seq_length(d, loc.seq)?;
+            let starts = (1..).map(|k| l.times(k)).take_while(|t| *t < end);
+            laps.extend(starts.take(MAX_PLACES).map(|t| t.0.rem_euclid(round)));
+        }
+        let all = laps.iter().flat_map(|a| passes.iter().map(move |b| a + b));
+        let later = all.take(MAX_PLACES).collect();
+        Ok(Some(Quantized { spec, later }))
+    }
+
+    /// Whether a note at `t` is moved in any pass.
+    fn moves(&self, t: Tick) -> bool {
+        let mut at = self.later.iter().map(|by| t + Tick(*by));
+        at.any(|t| self.spec.apply(t) != t)
+    }
+}
+
 /// A note as Make Pattern reads it.
 struct Played {
     /// From the region's start.
     at: i64,
+    /// As heard: not past the region's end.
     length: i64,
     velocity: u16,
+    /// It has a release velocity.
+    release: bool,
+    /// The track's play quantize moves it.
+    quantized: bool,
 }
 
 /// What Make Pattern had to change, over all rows.
@@ -459,6 +530,11 @@ struct Fitted {
     sharing: usize,
     shared: usize,
     most: usize,
+    /// Hits kept that lost their length, their place under play quantize,
+    /// or their release velocity.
+    relengthed: usize,
+    quantized: usize,
+    released: usize,
 }
 
 impl Fitted {
@@ -477,6 +553,26 @@ impl Fitted {
             m => out.push(format!(
                 "{n} notes shared {m} steps; the {kept} ones were kept"
             )),
+        }
+        let notes = |n: usize| match n {
+            1 => "1 note".to_owned(),
+            n => format!("{n} notes"),
+        };
+        if self.relengthed > 0 {
+            out.push(format!("{} changed length", notes(self.relengthed)));
+        }
+        if self.quantized > 0 {
+            out.push(format!(
+                "Play quantize moved {}, but does not move a pattern",
+                notes(self.quantized)
+            ));
+        }
+        if self.released > 0 {
+            let their = if self.released == 1 { "its" } else { "their" };
+            out.push(format!(
+                "{} lost {their} release velocity",
+                notes(self.released)
+            ));
         }
         out
     }
@@ -497,16 +593,17 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
         .values()
         .filter(|e| e.region == Some(id))
         .collect();
+    let quantized = Quantized::of(d, id)?;
     let mut notes: BTreeMap<(u8, Option<DestId>), Vec<Played>> = BTreeMap::new();
     let (mut own_channel, mut silent) = (false, false);
     for e in &events {
         let EventBody::Note {
             pitch,
             velocity,
+            release_velocity,
             duration,
             attribute: None,
             per_note,
-            ..
         } = &e.body
         else {
             return Err(ModelError::invalid(ONLY_NOTES));
@@ -518,13 +615,16 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
             group_channel: None,
             ..(*e).clone()
         };
-        own_channel |= resolve(d, lane, e) != resolve(d, lane, &plain);
+        own_channel |= e.group_channel.is_some()
+            && (e.dest.is_none() || resolve(d, lane, e) != resolve(d, lane, &plain));
         silent |= e.mute || !(start <= e.tick && e.tick < end);
         notes.entry((*pitch, e.dest)).or_default().push(Played {
             at: (e.tick - start).0,
-            length: duration.0,
+            length: (*duration).min(end - e.tick).0,
             // A step at 0 would be off.
             velocity: (*velocity).max(1),
+            release: *release_velocity > 0,
+            quantized: quantized.as_ref().is_some_and(|q| q.moves(e.tick)),
         });
     }
     if silent {
@@ -560,15 +660,18 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
         fit(&mut row, &played, (end - start).0, bar, &mut fitted)?;
         rows.push(row);
     }
-    for note in ids {
-        d.remove_event(note)?;
-        r.removed.push(AnyId::Event(note));
-    }
     let pattern = StepPattern {
         phase: Tick::ZERO,
         swing: 50,
         rows,
     };
+    if pattern.hit_count(end - start) > MAX_HITS {
+        return Err(ModelError::invalid(TOO_MANY_HITS));
+    }
+    for note in ids {
+        d.remove_event(note)?;
+        r.removed.push(AnyId::Event(note));
+    }
     put_pattern(d, id, Some(pattern))?;
     r.warnings.extend(fitted.words());
     Ok(())
@@ -604,6 +707,7 @@ fn fit(
         on_step.entry(step).or_default().push(p);
     }
     let mut hits: BTreeMap<i64, u16> = BTreeMap::new();
+    let mut all_kept: Vec<(i64, &Played)> = Vec::new();
     for (step, notes) in &on_step {
         if notes.len() > 1 {
             fitted.sharing += notes.len();
@@ -614,8 +718,11 @@ fn fit(
         let kept = notes
             .iter()
             .max_by_key(|p| (p.velocity, !off_step(p, size)));
-        if let Some(p) = kept {
+        if let Some(p) = kept.copied() {
             fitted.moved += usize::from(off_step(p, size));
+            fitted.quantized += usize::from(p.quantized);
+            fitted.released += usize::from(p.release);
+            all_kept.push((*step, p));
             hits.insert(*step, p.velocity);
         }
     }
@@ -648,5 +755,13 @@ fn fit(
     let middle = lengths.get(lengths.len() / 2).copied().unwrap_or(0);
     let percent = (middle.clamp(0, size) * 100 + size / 2) / size;
     row.hit_len = u8::try_from(percent.clamp(1, 100)).unwrap_or(NEW_HIT_LEN);
+    // Whole percents are at most half a percent off, and then whole ticks.
+    let rounding = size / 200 + 1;
+    let hit = (size * i64::from(row.hit_len) / 100).max(1);
+    let changed = |(step, p): &&(i64, &Played)| {
+        let now = hit.min(length - step * size);
+        (now - p.length).abs() > rounding
+    };
+    fitted.relengthed += all_kept.iter().filter(changed).count();
     Ok(())
 }

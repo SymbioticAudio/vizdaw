@@ -16,6 +16,7 @@ use core_model::event::{
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, SeqId, StepRowId};
 use core_model::lane::{InputChannels, LaneInput, QuantizeSpec};
+use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::placement::MIDI_ON_AUDIO;
 use core_model::query::flatten;
@@ -316,6 +317,25 @@ fn with_33_drum_rows_the_first_32_come() {
     assert_eq!(notes, (59..=90).rev().collect::<Vec<u8>>());
 }
 
+/// Replacing a destination can leave two drum rows for one note.
+#[test]
+fn a_drum_row_that_is_there_twice_comes_once() {
+    let d = drum_lane(&add_dest(&add_dest(&song(), "A"), "B"));
+    let d = drum_row(&d, "First", 36, Some(DestId(0)));
+    let d = drum_row(&d, "Second", 36, Some(DestId(1)));
+    let replace = RoutingCmd::RemoveDestination {
+        dest: DestId(0),
+        replacement: Some(DestId(1)),
+    };
+    let d = run(&d, Command::Routing(replace));
+    assert_eq!(drum_rows(&d).len(), 2);
+    let a = create(&d, 0, BAR);
+    let rows = pattern(&a.doc).rows;
+    let rows: Vec<_> = rows.iter().map(|r| (&*r.name, r.dest)).collect();
+    assert_eq!(rows, [("First", Some(DestId(1)))]);
+    assert_eq!(a.report.warnings, [""; 0]);
+}
+
 #[test]
 fn an_audio_track_refuses_a_pattern() {
     let input = LaneCmd::SetInput {
@@ -468,6 +488,14 @@ fn rows_are_added_up_to_32() {
 }
 
 #[test]
+fn a_new_row_is_reported() {
+    let d = with(vec![row(36, StepSize::Eighth, "x")]);
+    let a = try_edit(&d, add_row(&d, 40)).unwrap();
+    let created: Vec<_> = a.report.created.iter().map(AnyId::to_string).collect();
+    assert_eq!(created, [pattern(&a.doc).rows[1].id.to_string()]);
+}
+
+#[test]
 fn rows_move_and_go_but_one_stays() {
     let d = with([36, 38, 42].map(|n| row(n, StepSize::Eighth, "x")).into());
     let to = |row, to| PatternCmd::MoveRow {
@@ -482,7 +510,7 @@ fn rows_move_and_go_but_one_stays() {
         region: region(&d),
         row: StepRowId(row),
     };
-    refused(&d, remove(7), "no row steprow7");
+    refused(&d, remove(7), "This row is no longer in the pattern");
     let d2 = edit(&edit(&d, remove(38)), remove(36));
     assert_eq!(row_notes(&d2), [42]);
     assert_eq!(NEEDS_ONE_ROW, "A pattern needs one row");
@@ -811,9 +839,18 @@ fn converted_rows_become_notes_of_the_region() {
         ]
     );
     // The track's drum rows show them.
-    let rows = drum_rows(h.doc());
-    let rows: Vec<_> = rows.iter().map(|r| (r.1, r.2)).collect();
-    assert_eq!(rows, [(36, None), (38, Some(DestId(0)))]);
+    let named = |name: &str, note, dest| (name.to_owned(), note, dest);
+    assert_eq!(
+        drum_rows(h.doc()),
+        [
+            named("Row 36", 36, None),
+            named("Row 38", 38, Some(DestId(0)))
+        ]
+    );
+    // One that was there keeps its name.
+    let there = drum_row(&d, "Mine", 36, None);
+    let made = edit(&there, PatternCmd::ToNotes { regions: vec![id] });
+    assert_eq!(drum_rows(&made)[0], named("Mine", 36, None));
     h.undo().unwrap();
     assert_eq!(events(h.doc()), events(&d));
     assert_eq!(drum_rows(h.doc()), []);
@@ -836,24 +873,79 @@ fn a_pattern_on_another_take_converts_there() {
     assert_eq!(d.lane(S, L).unwrap().take(take).unwrap().events.len(), 1);
 }
 
-#[test]
-fn convert_says_when_track_quantize_applies() {
+fn quantize(d: &Document, grid: i64) -> Document {
     let quantize = LaneCmd::SetPlayQuantize {
         seq: S,
         lane: L,
-        quantize: Some(QuantizeSpec::grid(Tick(Q), 100)),
+        quantize: Some(QuantizeSpec::grid(Tick(grid), 100)),
     };
-    let convert = |s| {
-        let d = with(vec![row(36, StepSize::Sixteenth, s)]);
-        to_notes(&run(&d, Command::Lane(quantize.clone())))
-    };
+    run(d, Command::Lane(quantize))
+}
+
+#[test]
+fn convert_says_when_track_quantize_applies() {
+    let warnings = |d: &Document| to_notes(&quantize(d, Q)).report.warnings;
+    let one = |s| with(vec![row(36, StepSize::Sixteenth, s)]);
     assert_eq!(
         QUANTIZE_APPLIES,
         "This track's play quantize now moves these notes"
     );
-    assert_eq!(convert(".x..").report.warnings, [QUANTIZE_APPLIES]);
-    // Without notes there is nothing to say.
-    assert_eq!(convert("....").report.warnings, [""; 0]);
+    assert_eq!(warnings(&one(".x..")), [QUANTIZE_APPLIES]);
+    // Without a hit off its grid there is nothing to say.
+    assert_eq!(warnings(&one("....")), [""; 0]);
+    assert_eq!(warnings(&one("x...")), [""; 0]);
+    let mut muted = row(36, StepSize::Sixteenth, ".x..");
+    muted.mute = true;
+    assert_eq!(warnings(&with(vec![muted])), [""; 0]);
+}
+
+/// A region of five sixteenths is off a grid of quarters from its second
+/// pass, whether the region loops or the track does.
+#[test]
+fn quantize_counts_in_later_loops_too() {
+    let rows = vec![row(36, StepSize::Sixteenth, "x....")];
+    let d = insert_on(&song(), 0, vec![with_pattern(0, 5 * S16, rows)]);
+    let looped = RegionCmd::SetLoop {
+        regions: vec![region(&d)],
+        loop_count: LoopCount::Count(2),
+    };
+    let track = LaneCmd::SetLength {
+        seq: S,
+        lane: L,
+        length: Some(Tick(5 * S16)),
+        looped: true,
+        locked: false,
+    };
+    let warnings = |d: &Document| to_notes(&quantize(d, Q)).report.warnings;
+    assert_eq!(warnings(&d), [""; 0]);
+    let region_loop = run(&d, Command::Region(looped));
+    assert_eq!(warnings(&region_loop), [QUANTIZE_APPLIES]);
+    // As long as one bar, the song plays the track's loop four times.
+    let track_loop = run(&d, Command::Lane(track));
+    assert_eq!(warnings(&track_loop), [QUANTIZE_APPLIES]);
+}
+
+/// 160 bars of sixteenths: 2,560 steps.
+#[test]
+fn an_edit_past_20_000_hits_is_refused() {
+    let rows = vec![row(36, StepSize::Sixteenth, "x")];
+    let d = insert_on(&song(), 0, vec![with_pattern(0, 160 * BAR, rows)]);
+    let repeats = |repeats| PatternCmd::SetSteps {
+        region: region(&d),
+        row: StepRowId(36),
+        steps: vec![(
+            0,
+            Step {
+                velocity: NEW_HIT,
+                repeats,
+            },
+        )],
+    };
+    refused(&d, repeats(8), "more than 20,000 notes");
+    let d = edit(&d, repeats(7));
+    let a = to_notes(&d);
+    assert_eq!(events(&a.doc).len(), 17_921);
+    assert_eq!(heard(&a.doc), heard(&d));
 }
 
 // ---- Make Pattern ----
@@ -974,8 +1066,101 @@ fn make_pattern_says_what_moved() {
 fn a_late_last_note_stays_in_the_region() {
     let d = notes_region(&song(), 0, BAR, vec![note(BAR - 10, 36, 100, 10)]);
     let a = from_notes(&d);
-    assert_eq!(a.report.warnings, ["1 hit moved onto a step"]);
+    // Its length, 10 ticks, becomes the least a step has: 1 %.
+    assert_eq!(
+        a.report.warnings,
+        ["1 hit moved onto a step", "1 note changed length"]
+    );
     assert_eq!(starts(&a.doc), [(BAR - S16, 36)]);
+}
+
+/// What Make Pattern says of a bar with these notes.
+fn said(notes: Vec<EventSpec>) -> Vec<String> {
+    from_notes(&notes_region(&song(), 0, BAR, notes))
+        .report
+        .warnings
+}
+
+#[test]
+fn make_pattern_says_when_lengths_change() {
+    let hit = |step: i64, length| note(step * S16, 36, 100, length);
+    // Any share of a step up to the whole is only rounded.
+    for length in [39, 384, 1_000, 1_919, 3_839, S16] {
+        assert_eq!(said(vec![hit(0, length), hit(1, length)]), [""; 0]);
+    }
+    assert_eq!(said(vec![hit(0, BAR)]), ["1 note changed length"]);
+    // The row takes the middle length, here a tenth of a step.
+    let mixed = [384, 384, S16, S16 / 2, 384];
+    let mixed = (0..).zip(mixed).map(|(i, l)| hit(i, l)).collect();
+    let a = from_notes(&notes_region(&song(), 0, BAR, mixed));
+    assert_eq!(a.report.warnings, ["2 notes changed length"]);
+    assert_eq!(first(&a.doc).hit_len, 10);
+    // What the region's end cut is not heard, and not counted.
+    assert_eq!(said(vec![hit(15, BAR)]), [""; 0]);
+    // A note that gave way in its step is said by that.
+    let shared = vec![hit(0, S16), note(0, 36, 90, BAR)];
+    assert_eq!(
+        said(shared),
+        ["2 notes shared a step; the louder one was kept"]
+    );
+}
+
+#[test]
+fn make_pattern_says_when_release_velocities_go() {
+    let hit = |step: i64, release| {
+        let mut n = note(step * S16, 36, 100, S16);
+        if let EventBody::Note {
+            release_velocity, ..
+        } = &mut n.body
+        {
+            *release_velocity = release;
+        }
+        n
+    };
+    let lost = "1 note lost its release velocity";
+    assert_eq!(said(vec![hit(0, 40_000), hit(1, 0)]), [lost]);
+    let lost = "2 notes lost their release velocity";
+    assert_eq!(said(vec![hit(0, 1), hit(1, 2)]), [lost]);
+}
+
+#[test]
+fn make_pattern_says_what_quantize_moved() {
+    let notes = [0, S16, Q, Q + S16].map(|t| note(t, 36, 100, S16));
+    let d = notes_region(&song(), 0, BAR, notes.into());
+    let warnings = |grid| from_notes(&quantize(&d, grid)).report.warnings;
+    assert_eq!(
+        warnings(Q),
+        ["Play quantize moved 2 notes, but does not move a pattern"]
+    );
+    assert_eq!(warnings(S16), [""; 0]);
+}
+
+#[test]
+fn notes_only_in_a_later_bar_stay_there() {
+    let d = notes_region(&song(), 0, 2 * BAR, vec![note(BAR, 36, 100, S16)]);
+    let made = from_notes(&d).doc;
+    assert_eq!(first(&made).steps.len(), 32);
+    assert_eq!(starts(&made), [(BAR, 36)]);
+}
+
+#[test]
+fn bars_follow_the_meter() {
+    let three = SequenceCmd::SetMeter {
+        seq: S,
+        meter: MeterMap::new(vec![MeterEntry {
+            tick: Tick(0),
+            meter: Meter { num: 3, den: 4 },
+            key: KeySig::default(),
+        }])
+        .unwrap(),
+    };
+    let d = run(&song(), Command::Sequence(three));
+    // Four bars of three quarters, the same in each.
+    let hits = (0..4).map(|b| note(b * 3 * Q, 36, 100, S16)).collect();
+    let d = notes_region(&d, 0, 12 * Q, hits);
+    let made = from_notes(&d).doc;
+    assert_eq!(first(&made).steps.len(), 12);
+    assert_eq!(starts(&made), starts(&d));
 }
 
 /// Make Pattern refuses `d` with `words`.
@@ -1010,7 +1195,21 @@ fn make_pattern_refuses() {
     not_made(&made(tuned), ONLY_NOTES);
     let mut channel = note(S16, 36, 100, S16);
     channel.group_channel = Some((0, 5));
-    not_made(&made(channel), OWN_CHANNEL);
+    not_made(&made(channel.clone()), OWN_CHANNEL);
+    // The same channel as the track's is still the note's own: it passes
+    // the MIDI effects by. A row with a destination does so too.
+    let to_kit = LaneCmd::SetDest {
+        seq: S,
+        lane: L,
+        dest: Some(DestId(0)),
+    };
+    let kit = run(&add_dest(&song(), "Kit"), Command::Lane(to_kit));
+    channel.group_channel = Some((0, 3));
+    let d = notes_region(&kit, 0, BAR, vec![channel.clone()]);
+    not_made(&d, OWN_CHANNEL);
+    channel.dest = Some(DestId(0));
+    let d = notes_region(&kit, 0, BAR, vec![channel]);
+    assert_eq!(heard(&from_notes(&d).doc), heard(&d));
 
     assert_eq!(
         SILENT_NOTES,
@@ -1024,6 +1223,13 @@ fn make_pattern_refuses() {
         region: region(&d),
         start: Tick(0),
         length: Tick(Q),
+    };
+    not_made(&run(&d, Command::Region(trim)), SILENT_NOTES);
+    // Hidden before its start.
+    let trim = RegionCmd::Trim {
+        region: region(&d),
+        start: Tick(Q),
+        length: Tick(3 * Q),
     };
     not_made(&run(&d, Command::Region(trim)), SILENT_NOTES);
 
@@ -1044,6 +1250,12 @@ fn make_pattern_refuses() {
 
     let many = (0..33).map(|n| note(0, n, 100, S16)).collect();
     not_made(&notes_region(&song(), 0, BAR, many), TOO_MANY_ROWS);
+    // One bar that repeats would play 20,001 sixteenths.
+    let many = (0..20_001).map(|i| note(i * S16, 36, 100, S16)).collect();
+    not_made(
+        &notes_region(&song(), 0, 20_001 * S16, many),
+        "This pattern would play more than 20,000 notes. Split the region first.",
+    );
     not_made(&notes_region(&song(), 0, BAR, vec![]), NOT_NOTES);
     not_made(&with(vec![row(36, StepSize::Eighth, "x")]), NOT_NOTES);
 }

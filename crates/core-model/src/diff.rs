@@ -525,7 +525,10 @@ fn changed_regions(
                 joins.get(id).map_or(&[][..], Vec::as_slice),
             ));
             match (o.pattern(), e.pattern()) {
-                (Some(a), Some(b)) => parts.extend(changed_pattern(a, b)),
+                (Some(a), Some(b)) => {
+                    let changes = changed_pattern(a, b).into_iter();
+                    parts.extend(changes.map(|c| format!("{label}: {c}")));
+                }
                 (Some(_), None) => parts.push(format!("{label} converted to notes")),
                 (None, Some(_)) => parts.push(format!("{label} made a pattern")),
                 (None, None) => {}

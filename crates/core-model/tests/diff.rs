@@ -4175,9 +4175,9 @@ fn the_diff_words_a_patterns_edits() {
         items[0].change.clone()
     };
     let six = set_steps(&d, region, 0, &[1, 2, 3, 5, 6, 7], true);
-    assert_eq!(change(&six), "6 steps changed in Kick");
+    assert_eq!(change(&six), "region \"Beat\": 6 steps changed in Kick");
     let one = set_steps(&d, region, 0, &[0, 1], false);
-    assert_eq!(change(&one), "1 step changed in Kick");
+    assert_eq!(change(&one), "region \"Beat\": 1 step changed in Kick");
     let row = |i, c| change(&set_row(&d, region, i, c));
     let none = RowChange::default;
     let quarters = RowChange {
@@ -4185,12 +4185,18 @@ fn the_diff_words_a_patterns_edits() {
         size: Some(StepSize::Quarter),
         ..none()
     };
-    assert_eq!(row(0, quarters), "Kick is now 6 steps of 1/4");
+    assert_eq!(
+        row(0, quarters),
+        "region \"Beat\": Kick is now 6 steps of 1/4"
+    );
     let single = RowChange {
         steps: Some(1),
         ..none()
     };
-    assert_eq!(row(0, single), "Kick is now 1 step of 1/16");
+    assert_eq!(
+        row(0, single),
+        "region \"Beat\": Kick is now 1 step of 1/16"
+    );
     let named = RowChange {
         name: Some("Boom".into()),
         note: Some(35),
@@ -4198,7 +4204,7 @@ fn the_diff_words_a_patterns_edits() {
     };
     assert_eq!(
         row(0, named),
-        "Row Kick renamed to \"Boom\", Boom plays B1, not C2"
+        "region \"Beat\": Row Kick renamed to \"Boom\", region \"Beat\": Boom plays B1, not C2"
     );
     let short = RowChange {
         hit_len: Some(80),
@@ -4207,18 +4213,18 @@ fn the_diff_words_a_patterns_edits() {
     };
     assert_eq!(
         row(1, short),
-        "Snare hits are now 80 % long, Row Snare muted"
+        "region \"Beat\": Snare hits are now 80 % long, region \"Beat\": Row Snare muted"
     );
     let edit = |c| change(&run(&d, Command::Pattern(c)));
     let snare = step_row(&d, region, 1);
     let remove = PatternCmd::RemoveRow { region, row: snare };
-    assert_eq!(edit(remove), "Row Snare removed");
+    assert_eq!(edit(remove), "region \"Beat\": Row Snare removed");
     let to = PatternCmd::MoveRow {
         region,
         row: snare,
         to: 0,
     };
-    assert_eq!(edit(to), "Rows in a new order");
+    assert_eq!(edit(to), "region \"Beat\": Rows in a new order");
     let add = PatternCmd::AddRow {
         region,
         note: 50,
@@ -4226,11 +4232,14 @@ fn the_diff_words_a_patterns_edits() {
     };
     assert_eq!(
         edit(add),
-        format!("Row {} added", core_model::diff::shown_name("Tom\n"))
+        format!(
+            "region \"Beat\": Row {} added",
+            core_model::diff::shown_name("Tom\n")
+        )
     );
     assert_eq!(
         edit(PatternCmd::SetSwing { region, swing: 58 }),
-        "Swing is now 58"
+        "region \"Beat\": Swing is now 58"
     );
     // The hits stay, so only the kind changes.
     let regions = vec![region];
@@ -4270,6 +4279,23 @@ fn removing_a_row_or_clearing_steps_counts_as_a_removal() {
     };
     assert!(free(&set_steps(&d, region, 0, &[1], true)));
     assert!(!free(&set_steps(&d, region, 0, &[0], false)));
+    // A roll with fewer repeats loses hits.
+    let roll = |d: &Document, repeats| {
+        let step = core_model::pattern::Step {
+            velocity: core_model::pattern::NEW_HIT,
+            repeats,
+        };
+        let set = PatternCmd::SetSteps {
+            region,
+            row: step_row(d, region, 0),
+            steps: vec![(0, step)],
+        };
+        run(d, Command::Pattern(set))
+    };
+    let rolled = roll(&d, 4);
+    assert!(free(&rolled));
+    assert!(!describe(&rolled, &roll(&rolled, 3))[0].co_producers);
+    assert!(describe(&rolled, &roll(&rolled, 5))[0].co_producers);
     // Shorter takes hits away only where there were some.
     assert!(free(&set_row(&d, region, 0, steps(13))));
     assert!(!free(&set_row(&d, region, 0, steps(12))));
@@ -4361,7 +4387,7 @@ fn counts_include_a_patterns_hits() {
     let edited = set_steps(&more, region, 0, &[1], true);
     assert_eq!(
         describe(&d, &edited)[0].change,
-        "1 region → 2 regions, 6 notes → 8 notes, 1 step changed in Kick"
+        "1 region → 2 regions, 6 notes → 8 notes, region \"Beat\": 1 step changed in Kick"
     );
     // Half as long, it plays half.
     let trim = core_model::command::RegionCmd::Trim {
