@@ -520,3 +520,110 @@ fn the_copy_keeps_a_solo_inside_a_reference() {
         .collect();
     assert_eq!(heard, vec![(Tick(4 * Q), soloed)]);
 }
+
+#[test]
+fn what_is_silent_in_the_song_is_not_taken_from_the_copy() {
+    let (mut d, track, keys) = song();
+    let ext = dest(&mut d, "Ext", endpoint("port:1"));
+    let (seq, inner) = sub(&mut d, keys);
+    let muted_inner = lane(&mut d, seq, Some(ext));
+    insert(&mut d, seq, inner, vec![note(0, 1)]);
+    insert(&mut d, seq, muted_inner, vec![note(2, 1)]);
+    let reference = EventSpec::new(Tick(4 * Q), EventBody::reference(seq));
+    insert(&mut d, SONG, track, vec![reference]);
+    let muted = lane(&mut d, SONG, Some(keys));
+    let heard = lane(&mut d, SONG, Some(keys));
+    insert(&mut d, SONG, muted, vec![note(0, 1)]);
+    insert(&mut d, SONG, heard, vec![note(0, 1)]);
+    // The part's own track is muted too, and is taken all the same.
+    for (seq, lane) in [(SONG, track), (SONG, muted), (seq, muted_inner)] {
+        make(
+            &mut d,
+            Command::Lane(LaneCmd::SetFlags {
+                seq,
+                lane,
+                mute: Some(true),
+                solo: None,
+                arm: None,
+            }),
+        );
+    }
+    let part = whole(track);
+    let copy = audible_copy(&d, SONG, std::slice::from_ref(&part));
+    let t = taken(&d, SONG, &part, &flat(&copy));
+    assert_eq!(strips(&t), vec![strip(&d, StripKind::Instrument(keys))]);
+    assert_eq!(t.channels[0].others, BTreeSet::from([heard]));
+    assert!(t.external.is_empty());
+    assert_eq!(t.span, beats(4, 5));
+}
+
+#[test]
+fn a_note_cut_at_its_regions_end_ends_there() {
+    let (mut d, track, _) = song();
+    make(
+        &mut d,
+        Command::Region(RegionCmd::Insert {
+            seq: SONG,
+            lane: track,
+            tick: Tick(0),
+            length: Tick(4 * Q),
+            name: None,
+            events: vec![note(2, 8)],
+        }),
+    );
+    assert_eq!(take(&d, &whole(track)).span, beats(2, 4));
+}
+
+#[test]
+fn a_reference_inside_a_reference_belongs_to_the_top_one() {
+    let (mut d, track, keys) = song();
+    let two = lane(&mut d, SONG, None);
+    let (deep, deep_lane) = sub(&mut d, keys);
+    let (middle, middle_lane) = sub(&mut d, keys);
+    let at = |beat: i64, seq| EventSpec::new(Tick(beat * Q), EventBody::reference(seq));
+    insert(&mut d, deep, deep_lane, vec![note(1, 1)]);
+    insert(&mut d, middle, middle_lane, vec![at(4, deep)]);
+    insert(&mut d, SONG, track, vec![at(0, middle), at(16, middle)]);
+    insert(&mut d, SONG, two, vec![at(8, middle)]);
+    let top = d.lane(SONG, track).unwrap().active().unwrap();
+    let second = top.events.values().find(|e| e.tick == Tick(16 * Q));
+    let part = Part {
+        lane: track,
+        regions: Some(BTreeSet::from([second.unwrap().id])),
+    };
+    let t = take(&d, &part);
+    assert_eq!(strips(&t), vec![strip(&d, StripKind::Instrument(keys))]);
+    assert_eq!(t.channels[0].others, BTreeSet::from([two]));
+    assert_eq!(t.span, beats(21, 22));
+}
+
+#[test]
+fn a_chosen_region_on_a_looped_track_is_taken_on_every_pass() {
+    let (mut d, track, keys) = song();
+    region(&mut d, track, 0, 1);
+    let second = region(&mut d, track, 4, 1);
+    make(
+        &mut d,
+        Command::Lane(LaneCmd::SetLength {
+            seq: SONG,
+            lane: track,
+            length: Some(Tick(8 * Q)),
+            looped: true,
+            locked: false,
+        }),
+    );
+    // Another track makes the song 16 beats long: two passes.
+    let two = lane(&mut d, SONG, Some(keys));
+    insert(&mut d, SONG, two, vec![note(15, 1)]);
+    let part = Part {
+        lane: track,
+        regions: Some(BTreeSet::from([second])),
+    };
+    let ours: Vec<Tick> = flat(&d)
+        .iter()
+        .filter(|e| in_part(&d, &part, e))
+        .map(|e| e.tick)
+        .collect();
+    assert_eq!(ours, vec![Tick(4 * Q), Tick(12 * Q)]);
+    assert_eq!(take(&d, &part).span, beats(4, 13));
+}

@@ -25,15 +25,18 @@ pub struct Part {
 pub struct Channel {
     /// Its strip.
     pub strip: StripId,
-    /// Other tracks whose notes or audio sound here, by top track.
+    /// Other tracks whose notes or audio sound here, by top track. Muted
+    /// tracks are not in it: [`taken`] reads what the audible copy plays.
     pub others: BTreeSet<LaneId>,
 }
 
 /// What a bounce of one [`Part`] takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taken {
-    /// Instrument channel first, then its outputs in number order, then
-    /// audio paths by id.
+    /// Plug-in instruments by destination id, each followed by its extra
+    /// outputs in number order; then the built-in synth; then audio paths
+    /// by id. The track's own instrument is not always first: a note's own
+    /// destination may have a lower id.
     pub channels: Vec<Channel>,
     /// The external destinations the parts play notes on.
     pub external: BTreeSet<DestId>,
@@ -78,7 +81,10 @@ struct Users {
 /// What a bounce of `part` takes. Only notes and audio sound; controllers
 /// and automation take no channel and no time.
 ///
-/// `flat` is flattened as if no track were muted or soloed.
+/// `flat` is the flattening of `audible_copy(doc, seq, parts)`, with
+/// `part` one of `parts`: the part plays though its track is muted, and
+/// what is silent in the song, on another track or inside a reference,
+/// takes nothing.
 pub fn taken(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) -> Taken {
     let mut external = BTreeSet::new();
     let mut span: Option<(Tick, Tick)> = None;
@@ -171,6 +177,11 @@ fn channels(doc: &Document, users: BTreeMap<StripId, Users>) -> Vec<Channel> {
 /// Mutes and solos inside a referenced sequence stay as they are: they
 /// are part of what the reference plays, and a bounce must sound like the
 /// song.
+///
+/// `parts` are the parts of one render pass, not of a whole bounce. A
+/// muted part unmuted here is heard by every other part's sidechains, so
+/// it would duck them as it does not in the song: such a part needs a
+/// pass, and a copy, of its own.
 pub fn audible_copy(doc: &Document, seq: SeqId, parts: &[Part]) -> Document {
     let mut d = doc.clone();
     // Only what changes is touched, so the copy shares the rest.
