@@ -2,12 +2,15 @@
 //! sound through, who else sounds there, and the time they cover.
 
 use super::flatten::ResolvedEvent;
-use super::length::audio_end;
+use super::length::{Lengths, audio_end, fill_stop};
 use super::routing::strip_for;
 use crate::document::Document;
-use crate::event::EventBody;
+use crate::event::{EventBody, LoopCount};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId};
+use crate::input_fx::InputFx;
+use crate::lane::Lane;
 use crate::mixer::StripKind;
+use crate::sequence::Sequence;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +71,133 @@ pub fn in_part(doc: &Document, part: &Part, ev: &ResolvedEvent) -> bool {
         || doc
             .event(top.event)
             .is_ok_and(|(e, _)| e.region.is_some_and(|r| chosen.contains(&r)))
+}
+
+/// `part` with the regions of its track that overlap a chosen one, and
+/// those that overlap them: an audio region covers or crossfades with the
+/// one it starts inside, so one alone, or one muted, does not sound as it
+/// does in the song. Regions that only touch stay apart, and a reference
+/// neither covers a region nor is covered.
+///
+/// MIDI regions never cover each other. They join only when the track's
+/// MIDI effects act on playback, which hear overlapping notes as one chord.
+///
+/// `flat` is the flattening of [`audible_copy`], so a muted region neither
+/// joins nor connects others. A whole track comes back unchanged.
+pub fn with_overlaps(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) -> Part {
+    let (Some(chosen), Ok(s)) = (&part.regions, doc.sequence(seq)) else {
+        return part.clone();
+    };
+    let mut groups = overlapping(audio_spans(doc, s, part.lane, flat));
+    if let Some(lane) = s.lane(part.lane)
+        && playback_effects(lane).next().is_some()
+    {
+        groups.extend(overlapping(midi_spans(doc, seq, lane)));
+    }
+    let mut all = chosen.clone();
+    // On a looped track one region can be in several groups.
+    loop {
+        let before = all.len();
+        for g in &groups {
+            if !g.is_disjoint(&all) {
+                all.extend(g);
+            }
+        }
+        if all.len() == before {
+            break;
+        }
+    }
+    Part {
+        lane: part.lane,
+        regions: Some(all),
+    }
+}
+
+/// The effects of `lane`'s chain that act on what plays back.
+fn playback_effects(lane: &Lane) -> impl Iterator<Item = &InputFx> {
+    let on = !lane.acts_on.is_input();
+    lane.input_fx.iter().filter(move |f| on && !f.bypass)
+}
+
+/// Where a region plays: its start, its end and its id.
+type Span = (i64, i64, EventId);
+
+/// The audio regions that play directly on track `lane`, in media frames
+/// from the song's start, rounded as playback rounds them.
+fn audio_spans(doc: &Document, s: &Sequence, lane: LaneId, flat: &[ResolvedEvent]) -> Vec<Span> {
+    let rate_of = |m| doc.media().get(m).map_or(48_000, |m| m.sample_rate.max(1));
+    let regions = || {
+        flat.iter()
+            .filter_map(move |ev| match (ev.path.as_slice(), &ev.body) {
+                ([top], EventBody::AudioRegion { media, length, .. }) if top.lane == lane => {
+                    Some((top.event, ev.seconds, rate_of(media), *length))
+                }
+                _ => None,
+            })
+    };
+    let rate = f64::from(regions().map(|r| r.2).max().unwrap_or(48_000));
+    let origin = s.tempo.tick_to_seconds(-s.start_offset);
+    regions()
+        .map(|(id, seconds, own, length)| {
+            // Float-to-int `as` saturates.
+            let start = ((seconds - origin) * rate).round() as i64;
+            let frames = (length as f64 * rate / f64::from(own)).round() as i64;
+            (start, start.saturating_add(frames), id)
+        })
+        .collect()
+}
+
+/// The MIDI regions that play on `lane`, with their loops, in ticks.
+fn midi_spans(doc: &Document, seq: SeqId, lane: &Lane) -> Vec<Span> {
+    let Some(take) = lane.active() else {
+        return Vec::new();
+    };
+    let mut lengths = Lengths::default();
+    let mut out = Vec::new();
+    for e in take.events.values().filter(|e| !e.mute) {
+        let EventBody::MidiRegion {
+            length, loop_count, ..
+        } = e.body
+        else {
+            continue;
+        };
+        let one = e.tick + length;
+        let end = match loop_count {
+            LoopCount::Count(n) => e.tick + length.times(i64::from(n.max(1))),
+            LoopCount::Fill => {
+                fill_stop(&mut lengths, doc, seq, (lane, take), e).map_or(one, |f| f.max(one))
+            }
+        };
+        let end = lane.length.map_or(end, |l| end.min(l));
+        out.push((e.tick.0, end.0, e.id));
+    }
+    out
+}
+
+/// `spans` that overlap by more than one frame (or tick), in groups. One
+/// is a split's rounding, or the tick past a last point that a MIDI
+/// region's window needs.
+fn overlapping(mut spans: Vec<Span>) -> Vec<BTreeSet<EventId>> {
+    spans.sort_unstable();
+    let mut out: Vec<BTreeSet<EventId>> = Vec::new();
+    // The last end in the current group.
+    let mut last = i64::MIN;
+    for (start, end, id) in spans {
+        if end.saturating_sub(start) <= 1 {
+            continue;
+        }
+        match out.last_mut() {
+            Some(g) if last.saturating_sub(start) > 1 => {
+                g.insert(id);
+                last = last.max(end);
+            }
+            _ => {
+                out.push(BTreeSet::from([id]));
+                last = end;
+            }
+        }
+    }
+    out
 }
 
 /// Who sounds on one channel.

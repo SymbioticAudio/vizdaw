@@ -2,14 +2,18 @@
 //! else sounds there, and the time it covers.
 
 use core_model::command::{
-    AudioCmd, Command, EventCmd, GroupCmd, LaneCmd, MediaCmd, MixerCmd, RegionCmd, RoutingCmd,
-    SequenceCmd, apply,
+    AudioCmd, Command, CrossfadeLength, EventCmd, GroupCmd, LaneCmd, MediaCmd, MixerCmd, RegionCmd,
+    RoutingCmd, SequenceCmd, apply,
 };
 use core_model::document::{DestKind, Document};
-use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
+use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
 use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId, VcaId};
+use core_model::input_fx::{Arp, InputFx, InputFxKind};
+use core_model::lane::FxActsOn;
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
-use core_model::query::bounced::{Part, Taken, audible_copy, in_part, strip_of_event, taken};
+use core_model::query::bounced::{
+    Part, Taken, audible_copy, in_part, strip_of_event, taken, with_overlaps,
+};
 use core_model::query::{ResolvedEvent, flatten};
 use core_model::selection::ViewFilter;
 use core_model::time::{PPQ, Tick};
@@ -629,4 +633,254 @@ fn a_chosen_region_on_a_looped_track_is_taken_on_every_pass() {
         .collect();
     assert_eq!(ours, vec![Tick(4 * Q), Tick(12 * Q)]);
     assert_eq!(take(&d, &part).span, beats(4, 13));
+}
+
+/// A song with an audio track and one long media item.
+fn audio_song() -> (Document, LaneId) {
+    let (mut d, _, _) = song();
+    let track = lane(&mut d, SONG, None);
+    let path = audio_path(&mut d, "Out");
+    make(
+        &mut d,
+        Command::Lane(LaneCmd::SetOutput {
+            seq: SONG,
+            lane: track,
+            output: Some(path),
+        }),
+    );
+    make(
+        &mut d,
+        Command::Media(MediaCmd::Add {
+            path: "Media/long.wav".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 480_000,
+            content_hash: None,
+            name: None,
+            origin: None,
+        }),
+    );
+    (d, track)
+}
+
+/// An audio region of `frames` at `tick` (120 BPM: 24 000 frames a beat).
+fn clip(d: &mut Document, lane: LaneId, tick: i64, frames: u64) -> EventId {
+    let before: BTreeSet<EventId> = ids(d, lane);
+    make(
+        d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SONG,
+            lane,
+            tick: Tick(tick),
+            media: *d.media().keys().next().unwrap(),
+            source_offset: 0,
+            length: frames,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        }),
+    );
+    *ids(d, lane).difference(&before).next().unwrap()
+}
+
+fn ids(d: &Document, lane: LaneId) -> BTreeSet<EventId> {
+    let take = d.lane(SONG, lane).unwrap().active().unwrap();
+    take.events.values().map(|e| e.id).collect()
+}
+
+fn mute(d: &mut Document, event: EventId) {
+    make(
+        d,
+        Command::Event(EventCmd::SetMute {
+            events: vec![event],
+            mute: true,
+        }),
+    );
+}
+
+/// What a bounce of region `chosen` alone takes along.
+fn along(d: &Document, lane: LaneId, chosen: EventId) -> BTreeSet<EventId> {
+    let part = Part {
+        lane,
+        regions: Some(BTreeSet::from([chosen])),
+    };
+    let copy = audible_copy(d, SONG, std::slice::from_ref(&part));
+    let got = with_overlaps(d, SONG, &part, &flat(&copy));
+    assert_eq!(got.lane, lane);
+    got.regions.unwrap()
+}
+
+/// Choosing any of `group` takes exactly `group`.
+#[track_caller]
+fn assert_together(d: &Document, lane: LaneId, group: &[EventId]) {
+    for id in group {
+        let want: BTreeSet<EventId> = group.iter().copied().collect();
+        assert_eq!(along(d, lane, *id), want, "from {id}");
+    }
+}
+
+#[test]
+fn overlapping_audio_regions_go_together() {
+    let (mut d, track) = audio_song();
+    let a = clip(&mut d, track, 0, 24_000);
+    let b = clip(&mut d, track, Q / 2, 24_000);
+    let far = clip(&mut d, track, 8 * Q, 24_000);
+    assert_together(&d, track, &[a, b]);
+    assert_together(&d, track, &[far]);
+    make(
+        &mut d,
+        Command::Audio(AudioCmd::Crossfade {
+            event: b,
+            length: CrossfadeLength::Frames(400),
+            shape: FadeShape::Linear,
+        }),
+    );
+    assert_together(&d, track, &[a, b]);
+    // The track's own mute changes nothing.
+    make(
+        &mut d,
+        Command::Lane(LaneCmd::SetFlags {
+            seq: SONG,
+            lane: track,
+            mute: Some(true),
+            solo: None,
+            arm: None,
+        }),
+    );
+    assert_together(&d, track, &[a, b]);
+}
+
+#[test]
+fn a_region_inside_another_and_a_chain_go_together() {
+    let (mut d, track) = audio_song();
+    // B is inside A, and C overlaps only A's end, after B.
+    let a = clip(&mut d, track, 0, 48_000);
+    let b = clip(&mut d, track, Q / 2, 6_000);
+    let c = clip(&mut d, track, 3 * Q / 2, 24_000);
+    assert_together(&d, track, &[a, b, c]);
+    // A chain: each overlaps only the next.
+    let x = clip(&mut d, track, 8 * Q, 30_000);
+    let y = clip(&mut d, track, 9 * Q, 30_000);
+    let z = clip(&mut d, track, 10 * Q, 30_000);
+    assert_together(&d, track, &[x, y, z]);
+}
+
+#[test]
+fn a_muted_region_neither_joins_nor_connects() {
+    let (mut d, track) = audio_song();
+    let x = clip(&mut d, track, 0, 30_000);
+    let y = clip(&mut d, track, Q, 30_000);
+    let z = clip(&mut d, track, 2 * Q, 30_000);
+    mute(&mut d, y);
+    assert_together(&d, track, &[x]);
+    assert_together(&d, track, &[z]);
+}
+
+#[test]
+fn regions_that_touch_stay_apart() {
+    let (mut d, track) = audio_song();
+    // A tick between two frames: both halves round.
+    let whole = clip(&mut d, track, 0, 48_000);
+    make(
+        &mut d,
+        Command::Audio(AudioCmd::Split {
+            event: whole,
+            at: Tick(Q / 2 + 1),
+        }),
+    );
+    let halves: Vec<EventId> = ids(&d, track).into_iter().collect();
+    assert_eq!(halves.len(), 2);
+    for half in halves {
+        assert_together(&d, track, &[half]);
+    }
+    // One frame over the next region is rounding; two are an overlap.
+    let one = clip(&mut d, track, 8 * Q, 24_001);
+    let next = clip(&mut d, track, 9 * Q, 24_002);
+    let last = clip(&mut d, track, 10 * Q, 24_000);
+    assert_together(&d, track, &[one]);
+    assert_together(&d, track, &[next, last]);
+}
+
+#[test]
+fn references_and_other_tracks_do_not_join() {
+    let (mut d, track) = audio_song();
+    make(
+        &mut d,
+        Command::Sequence(SequenceCmd::New { name: "Sub".into() }),
+    );
+    let sub = *d.sequences().keys().next_back().unwrap();
+    let two = lane(&mut d, SONG, None);
+    let a = clip(&mut d, track, 0, 48_000);
+    clip(&mut d, two, 0, 48_000);
+    let reference = EventSpec::new(Tick(Q), EventBody::reference(sub));
+    insert(&mut d, SONG, track, vec![reference]);
+    let r = *ids(&d, track).iter().find(|id| **id != a).unwrap();
+    assert_together(&d, track, &[a]);
+    assert_together(&d, track, &[r]);
+}
+
+#[test]
+fn a_whole_track_stays_whole() {
+    let (mut d, track) = audio_song();
+    clip(&mut d, track, 0, 24_000);
+    clip(&mut d, track, Q / 2, 24_000);
+    let part = whole(track);
+    assert_eq!(with_overlaps(&d, SONG, &part, &flat(&d)), part);
+}
+
+fn effects(d: &mut Document, lane: LaneId, chain: Vec<InputFx>, acts_on: FxActsOn) {
+    make(
+        d,
+        Command::Lane(LaneCmd::SetInputFx {
+            seq: SONG,
+            lane,
+            chain,
+        }),
+    );
+    make(
+        d,
+        Command::Lane(LaneCmd::SetFxActsOn {
+            seq: SONG,
+            lane,
+            acts_on,
+        }),
+    );
+}
+
+#[test]
+fn midi_regions_go_together_only_under_playback_effects() {
+    let (mut d, track, _) = song();
+    let a = region(&mut d, track, 0, 4);
+    let b = region(&mut d, track, 2, 4);
+    let touching = region(&mut d, track, 6, 2);
+    let looped = region(&mut d, track, 12, 1);
+    let under = region(&mut d, track, 14, 2);
+    let muted = region(&mut d, track, 5, 2);
+    mute(&mut d, muted);
+    make(
+        &mut d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![looped],
+            loop_count: LoopCount::Count(3),
+        }),
+    );
+    let arp = InputFx::new(InputFxKind::Arpeggiator(Arp::default()));
+    let off = InputFx {
+        bypass: true,
+        ..arp.clone()
+    };
+    for (chain, on) in [
+        (vec![], FxActsOn::Playback),
+        (vec![off], FxActsOn::Playback),
+        (vec![arp.clone()], FxActsOn::Input),
+    ] {
+        effects(&mut d, track, chain, on);
+        for id in [a, b, touching, looped, under] {
+            assert_together(&d, track, &[id]);
+        }
+    }
+    effects(&mut d, track, vec![arp], FxActsOn::Playback);
+    assert_together(&d, track, &[a, b]);
+    assert_together(&d, track, &[touching]);
+    assert_together(&d, track, &[looped, under]);
 }

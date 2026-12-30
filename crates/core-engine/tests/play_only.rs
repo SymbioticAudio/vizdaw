@@ -7,17 +7,22 @@ use core_engine::fixtures::{BAR, Builder, Q, cc32, demo_audio_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::schedule::{CompileOptions, PlayOnly, Schedule, TargetKind, TargetTable, compile};
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, LaneCmd, RegionCmd, RoutingCmd};
+use core_model::command::{
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, RegionCmd, RoutingCmd,
+};
 use core_model::document::Document;
-use core_model::event::{EventBody, EventSpec, Fade};
+use core_model::event::{EventBody, EventSpec, Fade, FadeShape};
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, SeqId};
 use core_model::input_fx::{Arp, Euclid, EuclidSource, InputFx, InputFxKind};
 use core_model::lane::FxActsOn;
 use core_model::mixer::{PluginRef, StripKind};
 use core_model::mpe::MpeConfig;
-use core_model::query::bounced::Part;
+use core_model::query::bounced::{Part, with_overlaps};
+use core_model::query::flatten;
+use core_model::selection::ViewFilter;
 use core_model::shape::SegmentShape;
 use core_model::time::Tick;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SR: f64 = 48_000.0;
 /// Frames of a quarter at 120 BPM.
@@ -413,4 +418,137 @@ fn without_a_filter_nothing_changes() {
         strips: Default::default(),
     };
     assert_eq!(compiled(&doc, song.id, Some(all)), s);
+}
+
+/// What each schedule frame sounds: `(media, file frame, gain)` of every
+/// segment there, in order.
+fn sounds(s: &Schedule) -> BTreeMap<u64, Vec<(u64, u64, u32)>> {
+    let mut out: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+    for g in s.audio.paths().flat_map(|(_, segments)| segments) {
+        for k in 0..g.frames {
+            let f = g.file_frame + k;
+            let at = out.entry(g.start + k).or_default();
+            at.push((g.media.0, f, g.gain_at(f).to_bits()));
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable();
+    }
+    out
+}
+
+/// The frames where a bounce of region `chosen` and the regions that go
+/// with it, plus the song with those muted, differ from the song.
+fn changed(b: &Builder, seq: SeqId, lane: LaneId, chosen: EventId) -> Vec<u64> {
+    let part = Part {
+        lane,
+        regions: Some([chosen].into()),
+    };
+    let flat: Vec<_> = flatten(b.doc(), seq, None, &ViewFilter::default())
+        .unwrap()
+        .collect();
+    let part = with_overlaps(b.doc(), seq, &part, &flat);
+    let taken = part.regions.clone().unwrap();
+    let path = b.doc().lane(seq, lane).unwrap().audio_out.unwrap();
+    let only = PlayOnly {
+        parts: vec![part],
+        strips: [b.strip_of(StripKind::AudioPath(path)).unwrap()].into(),
+    };
+    let song = sounds(&compiled(b.doc(), seq, None));
+    let mut both = sounds(&compiled(b.doc(), seq, Some(only)));
+    assert!(!both.is_empty());
+    let mut stays = b.clone();
+    stays
+        .run(Command::Event(EventCmd::SetMute {
+            events: taken.into_iter().collect(),
+            mute: true,
+        }))
+        .unwrap();
+    let rest = sounds(&compiled(stays.doc(), seq, None));
+    assert!(!rest.is_empty());
+    for (f, mut v) in rest {
+        let at = both.entry(f).or_default();
+        at.append(&mut v);
+        at.sort_unstable();
+    }
+    let frames: BTreeSet<u64> = song.keys().chain(both.keys()).copied().collect();
+    frames
+        .into_iter()
+        .filter(|f| song.get(f) != both.get(f))
+        .collect()
+}
+
+/// An audio track with regions `(tick, frames)`, each of its own media, and
+/// one more at beat 8, which overlaps nothing.
+fn clips(regions: &[(i64, u64)]) -> (Builder, SeqId, LaneId, Vec<EventId>) {
+    let mut b = Builder::new();
+    let (seq, lane) = b.sequence("Song", "Audio", None).unwrap();
+    let f = Fade::default();
+    let ids = regions
+        .iter()
+        .chain(&[(8 * Q, 3_000)])
+        .enumerate()
+        .map(|(n, (tick, frames))| {
+            let m = b.media(&format!("Media/{n}.caf"), 480_000, 2).unwrap();
+            b.region(seq, lane, *tick, m, 0, *frames, 0.0, f, f)
+                .unwrap()
+        })
+        .collect();
+    (b, seq, lane, ids)
+}
+
+/// The print and what stays are the song, frame by frame, whichever of the
+/// overlapping regions is chosen.
+#[test]
+fn overlapping_regions_bounce_as_in_the_song() {
+    // An eighth of a beat is 3 000 frames.
+    let e = Q / 8;
+    for regions in [
+        vec![(0, 6_000), (e, 6_000)],
+        vec![(0, 9_000), (e, 3_000)],
+        vec![(0, 4_000), (e, 4_000), (2 * e, 4_000)],
+    ] {
+        let (mut b, seq, lane, ids) = clips(&regions);
+        for crossfaded in [false, true] {
+            if crossfaded {
+                for later in &ids[1..regions.len()] {
+                    b.run(Command::Audio(AudioCmd::Crossfade {
+                        event: *later,
+                        length: CrossfadeLength::Frames(800),
+                        shape: FadeShape::EqualPower,
+                    }))
+                    .unwrap();
+                }
+            }
+            for id in &ids {
+                let got = changed(&b, seq, lane, *id);
+                assert_eq!(got, [0u64; 0], "{regions:?}, {crossfaded}, {id}");
+            }
+        }
+    }
+}
+
+/// Two halves of a split stay apart. Each then meets silence at the cut, so
+/// each ramps there: the left half's last 71 frames and the right half's
+/// first 72 (the 72nd from the end is at full level).
+#[test]
+fn a_split_differs_only_in_the_ramps_at_the_cut() {
+    let (mut b, seq, lane, ids) = clips(&[(0, 12_000)]);
+    b.run(Command::Audio(AudioCmd::Split {
+        event: ids[0],
+        at: Tick(Q / 4),
+    }))
+    .unwrap();
+    let take = b.doc().lane(seq, lane).unwrap().active().unwrap();
+    let halves: Vec<EventId> = take
+        .events
+        .values()
+        .filter(|e| e.tick < Tick(8 * Q))
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(halves.len(), 2);
+    let ramps: Vec<u64> = (6_000 - 71..6_000 + 72).collect();
+    for half in halves {
+        assert_eq!(changed(&b, seq, lane, half), ramps);
+    }
 }
