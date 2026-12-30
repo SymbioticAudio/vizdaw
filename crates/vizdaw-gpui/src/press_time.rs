@@ -22,6 +22,10 @@ use vizdaw_app::looper;
 /// A held key repeats sooner than this, its first repeat too.
 const REPEATS_WITHIN: Duration = Duration::from_millis(1_500);
 
+/// A mouse press older than this has no true time: a made-up one can come
+/// without any.
+const OLDEST_CLICK: Duration = Duration::from_secs(2);
+
 /// What the platform says about the key event being handled (in tests, the
 /// mouse press too).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -99,7 +103,17 @@ pub(crate) fn clicked(cx: &App) -> u64 {
         Some(f) => (f.0)().age,
         None => live_click(),
     };
-    at(age, Instant::now())
+    at(click_age(age), Instant::now())
+}
+
+/// How long ago a mouse press said to be `age` old was: one older than
+/// [`OLDEST_CLICK`] counts as now.
+fn click_age(age: Duration) -> Duration {
+    if age > OLDEST_CLICK {
+        Duration::ZERO
+    } else {
+        age
+    }
 }
 
 /// The host clock's time `age` before `now`.
@@ -146,4 +160,19 @@ fn live_click() -> Duration {
 #[cfg(not(target_os = "macos"))]
 fn live() -> KeyFacts {
     KeyFacts::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_without_a_true_time_counts_as_now() {
+        let ms = Duration::from_millis;
+        assert_eq!(click_age(ms(16)), ms(16));
+        assert_eq!(click_age(OLDEST_CLICK), OLDEST_CLICK);
+        assert_eq!(click_age(OLDEST_CLICK + ms(1)), Duration::ZERO);
+        // An event at time 0: as old as the machine's uptime.
+        assert_eq!(click_age(Duration::from_secs(800_000)), Duration::ZERO);
+    }
 }
