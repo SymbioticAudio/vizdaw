@@ -22,7 +22,7 @@ use core_model::command::{Command, LaneCmd, RoutingCmd};
 use core_model::format::BitDepth;
 use core_model::ids::{AnyId, PluginInstanceId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
-use core_model::looper::{LoopSet, LoopUnit};
+use core_model::looper::{LoopSet, LoopStopAt, LoopUnit};
 use left::{Left, autosave_ten_times, autosaved, leave};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -147,6 +147,14 @@ impl Song {
             assert!(Instant::now() < until, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The nearest an offline device comes to it: the output is opened again,
+    /// with the song still loaded. Nothing idles.
+    fn open_device_again(&self) {
+        let event = core_engine::backend::BackendEvent::DefaultDeviceChanged;
+        vizdaw_ffi::host::simulate_event(event);
+        let _ = self.s.transport().unwrap();
     }
 
     /// Idles for `ms`.
@@ -611,6 +619,17 @@ fn a_song_without_a_looper_is_as_before() {
 /// start: a tone may meet itself upside down there, and be all but silent.
 const JOIN: usize = 4_800;
 
+/// Fails if a part of a tone is missing from `both`, one channel after the
+/// other. Where the tone meets itself it is quiet, but not exactly 0.
+fn assert_whole(both: &[f32]) {
+    let (mut run, mut longest) = (0, 0);
+    for v in &both[..both.len() / 2] {
+        run = if *v == 0.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    assert!(longest < 48, "{longest} frames of nothing");
+}
+
 /// The samples of every loop file the song names.
 fn sounds(x: &Song, package: &Path) -> Vec<Vec<f32>> {
     let read = |(path, _): (String, String)| {
@@ -915,6 +934,7 @@ fn save_as_while_a_loop_records_loses_nothing() {
     let row = x.set().loops[1].clone();
     assert_eq!(all[1].len() as f64, 2.0 * row.frames_exact.round());
     // It heard the tone from the start: no hole where the folder changed.
+    assert_whole(&all[1]);
     let left = &all[1][..all[1].len() / 2 - JOIN];
     for (i, part) in left.chunks(2_000).enumerate() {
         assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
@@ -1476,6 +1496,66 @@ fn a_loop_from_a_restored_autosave_is_cleared_for_good() {
     z.s.close().unwrap();
 }
 
+/// What `pkg` holds, without its autosaves.
+fn files_of(pkg: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![pkg.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if !path.is_dir() {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            } else if !path.ends_with("Autosave") {
+                dirs.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn an_autosave_of_a_song_without_loops_writes_nothing_else() {
+    let _g = serial();
+    let _place = Untitled::new();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.level(One, -6.0);
+    // The first one writes the looper's plug-in state too.
+    autosaved(&x.s, &pkg, "");
+    assert!(!pkg.join("recordings.json").exists());
+    let before = files_of(&pkg);
+    another_sequence(&x);
+    autosaved(&x.s, &pkg, "\"Other\"");
+    assert!(files_of(&pkg) == before, "only the autosave is new");
+    x.s.close().unwrap();
+}
+
+/// Neither the song nor the autosave names it: only a Redo has it.
+#[test]
+fn a_loop_that_only_the_history_knows_is_listed_at_an_autosave() {
+    let _g = serial();
+    let _place = Untitled::new();
+    let x = song();
+    let pkg = x.save_as("P");
+    // The song is unsaved without the loop too.
+    x.level(One, -6.0);
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.s.undo().unwrap();
+    x.wait_layers(One, 0);
+    let list = pkg.join("recordings.json");
+    let names = |p: &Path| std::fs::read_to_string(p).is_ok_and(|s| s.contains(FILE));
+    assert!(!names(&list));
+    autosaved(&x.s, &pkg, "");
+    assert!(names(&list));
+    simulate_crash(x.s);
+    reset_host();
+    let y = open(&pkg, x.slot);
+    assert_eq!(offered(&y), [FILE]);
+    y.s.close().unwrap();
+}
+
 #[test]
 fn a_clear_that_is_not_saved_leaves_the_loop() {
     let _g = serial();
@@ -1695,20 +1775,160 @@ fn the_first_press_counts_after_the_engine_was_let_go() {
                 assert_eq!(x.state(One), LoopState::Stopped, "{how:?}: nothing sounds");
             }
             x.press(Press::Loop(id));
-            // Loop 1 goes on where it was, so this is an overdub.
+            // Another song stopped Loop 1. Without one it goes on.
+            let stopped = matches!(how, LetGo::SongPlayed | LetGo::LooperUsed);
             let start = Instant::now();
             x.until("the press", |x| {
                 assert!(start.elapsed().as_secs() < 5, "{how:?} {id:?}: dropped");
                 x.state(id)
                     == match id {
+                        One if stopped => LoopState::Playing,
                         One => LoopState::Overdubbing,
                         Two => LoopState::Recording,
                     }
             });
+            if stopped && id == One {
+                x.run(100);
+                assert_eq!(x.state(One), LoopState::Playing, "{how:?}: no overdub");
+            }
             x.s.close().unwrap();
             y.s.close().unwrap();
             reset_host();
         }
+    }
+}
+
+/// The effect in the opened engine starts with the next `idle`, or with the
+/// press.
+#[test]
+fn a_press_right_after_the_device_was_opened_again_counts() {
+    let _g = serial();
+    for (id, ms) in [(One, 0), (Two, 0), (One, 20), (Two, 20)] {
+        let x = song();
+        x.record(One, 300);
+        x.wait_layers(One, 1);
+        x.open_device_again();
+        std::thread::sleep(Duration::from_millis(ms));
+        x.press(Press::Loop(id));
+        let start = Instant::now();
+        x.until("the press", |x| {
+            assert!(start.elapsed().as_secs() < 5, "{id:?}, {ms} ms: dropped");
+            x.state(id)
+                == match id {
+                    One => LoopState::Overdubbing,
+                    Two => LoopState::Recording,
+                }
+        });
+        x.s.close().unwrap();
+        reset_host();
+    }
+}
+
+/// Both loops play, `unit` long, when another song takes the engine.
+fn both_stopped_by_another_song(unit: LoopUnit, how: LetGo) -> (Song, Song) {
+    let (x, y) = (song(), song());
+    for id in [One, Two] {
+        if unit == LoopUnit::Bars {
+            x.edit(LooperCmd::Set {
+                slot: PluginInstanceId(x.slot),
+                loop_: at(id) as u8,
+                change: LoopChange::Length { unit, count: 1 },
+            });
+            // It ends by itself.
+            x.press(Press::Loop(id));
+            x.wait_state(id, LoopState::Playing);
+        } else {
+            x.record(id, 1_000);
+        }
+        x.wait_layers(id, 1);
+    }
+    x.until("the middle", |x| (0.4..0.6).contains(&x.position(One)));
+    let_go(&x, &y, how);
+    for id in [One, Two] {
+        assert_eq!(x.state(id), LoopState::Stopped);
+    }
+    (x, y)
+}
+
+#[test]
+fn a_loop_that_another_song_stopped_plays_from_the_top() {
+    let _g = serial();
+    for (unit, id, how) in [
+        (LoopUnit::Free, One, LetGo::SongPlayed),
+        (LoopUnit::Free, Two, LetGo::LooperUsed),
+        (LoopUnit::Bars, One, LetGo::LooperUsed),
+        (LoopUnit::Bars, Two, LetGo::SongPlayed),
+    ] {
+        let what = format!("{unit:?} {id:?}");
+        let (x, y) = both_stopped_by_another_song(unit, how);
+        let other = if id == One { Two } else { One };
+        let view = |x: &Song, id| x.s.looper_now(x.slot).unwrap().view.loops[at(id)];
+        x.press(Press::Loop(id));
+        x.until("the press", |x| {
+            let now = view(x, id);
+            assert_ne!(now.state, LoopState::Overdubbing, "{what}");
+            assert_eq!(view(x, other).state, LoopState::Stopped, "{what}");
+            now.state == LoopState::Playing
+        });
+        let now = view(&x, id);
+        assert!(now.position < 0.3, "{what}: {now:?}");
+        if unit == LoopUnit::Bars {
+            let beats = now.offset_beats;
+            assert!((beats - beats.round()).abs() < 0.01, "{what}: {now:?}");
+        }
+        x.run(400);
+        assert_eq!(view(&x, id).state, LoopState::Playing, "{what}");
+        assert_eq!(view(&x, other).state, LoopState::Stopped, "{what}");
+        assert!(view(&x, other).on, "{what}: the song's Play starts it");
+        // The next press is an overdub.
+        x.press(Press::Loop(id));
+        x.wait_state(id, LoopState::Overdubbing);
+        x.run(200);
+        x.press(Press::Loop(id));
+        x.wait_state(id, LoopState::Playing);
+        x.s.play(x.s.snapshot().unwrap().sequences[0].id).unwrap();
+        x.wait_state(other, LoopState::Playing);
+        assert_eq!(x.state(id), LoopState::Playing, "{what}");
+        x.s.close().unwrap();
+        y.s.close().unwrap();
+        reset_host();
+    }
+}
+
+/// With Song decides, whether or not the song played when it was cut off.
+#[test]
+fn play_starts_the_loops_that_another_song_stopped() {
+    let _g = serial();
+    for (played, with_song) in [(false, true), (true, true), (true, false)] {
+        let (x, y) = (song(), song());
+        let seq = x.s.snapshot().unwrap().sequences[0].id;
+        x.record(One, 400);
+        x.wait_layers(One, 1);
+        x.edit(LooperCmd::SetOptions {
+            slot: PluginInstanceId(x.slot),
+            take_turns: false,
+            stop_at: LoopStopAt::Now,
+            with_song,
+        });
+        if played {
+            x.s.play(seq).unwrap();
+            x.run(200);
+            assert_eq!(x.state(One), LoopState::Playing);
+        }
+        let_go(&x, &y, LetGo::SongPlayed);
+        assert_eq!(x.state(One), LoopState::Stopped);
+        x.s.play(seq).unwrap();
+        let want = if with_song {
+            LoopState::Playing
+        } else {
+            LoopState::Stopped
+        };
+        x.run(300);
+        assert_eq!(x.state(One), want, "played {played}, with song {with_song}");
+        assert!(x.s.looper_now(x.slot).unwrap().view.loops[0].on);
+        x.s.close().unwrap();
+        y.s.close().unwrap();
+        reset_host();
     }
 }
 
@@ -1734,13 +1954,8 @@ fn let_go(x: &Song, y: &Song, how: LetGo) {
                 x.s.project_info().unwrap().format == format
             });
         }
-        // The nearest an offline device comes to it: the output is opened
-        // again, with the song still loaded.
         LetGo::DeviceChanged => {
-            vizdaw_ffi::host::simulate_event(
-                core_engine::backend::BackendEvent::DefaultDeviceChanged,
-            );
-            let _ = x.s.transport().unwrap();
+            x.open_device_again();
         }
     }
     x.run(50);
@@ -1873,6 +2088,7 @@ fn the_row_says_what_the_panel_shows() {
     let whole = 72 * (frames - JOIN) / frames;
     let all_round = peaks[0][0].iter().take(whole).all(|p| *p > 0.1);
     assert!(all_round, "sound all round");
+    assert_whole(&sounds(&x, &x.root())[0]);
     // The overdub ended in the first half of the round: its file is shorter
     // than the loop, and the rest of the ring is silent.
     assert!(peaks[0][1].iter().any(|p| *p > 0.1));
@@ -2230,6 +2446,7 @@ fn a_take_that_ended_just_before_a_bypass_is_saved_whole() {
         assert!(long > ms as f64 * 0.9, "{long} of {ms} ms");
         let sound = &sounds(&y, &pkg)[0];
         assert_eq!(sound.len() as f64, 2.0 * row.frames_exact.round());
+        assert_whole(sound);
         let left = &sound[..sound.len() / 2 - JOIN];
         for (i, part) in left.chunks(4_000).filter(|p| p.len() == 4_000).enumerate() {
             assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");

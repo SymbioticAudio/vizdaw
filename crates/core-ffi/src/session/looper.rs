@@ -1379,6 +1379,9 @@ impl Session {
         slot: PluginInstanceId,
         id: LoopId,
     ) -> Result<std::sync::MutexGuard<'a, Inner>, VizError> {
+        // A restart may still be to come, after which the effect that runs
+        // now takes no press.
+        self.pump_before_press(&mut inner);
         let start = Instant::now();
         loop {
             let open = |i: &Item| match i {
@@ -1408,12 +1411,19 @@ impl Session {
             }
             if begins {
                 // After a change of rate the effect starts with this.
-                self.pump(&mut inner);
+                self.pump_before_press(&mut inner);
             }
             drop(inner);
             std::thread::sleep(LOOK);
             inner = self.lock_inner();
             inner.poll_loops(self.id, true);
+        }
+    }
+
+    /// [`Session::pump`], outside of `idle`, which tells the change later.
+    fn pump_before_press(&self, inner: &mut Inner) {
+        if self.pump(inner) {
+            inner.news.doc_changed = true;
         }
     }
 
@@ -1543,7 +1553,8 @@ impl Session {
                 };
                 put(&mut view.loops, id, v);
             } else if !plays && v.state != LoopState::Empty {
-                (v.state, v.on) = (LoopState::Stopped, false);
+                // Whether it is on does not change.
+                v.state = LoopState::Stopped;
                 put(&mut view.loops, id, v);
             }
             if has && v.state == LoopState::Empty {
@@ -1785,8 +1796,15 @@ impl Inner {
 
     /// Before an autosave or a copy is written to `package`: the loops that
     /// only it may name are on the list of kept recordings first, so that
-    /// they are offered wherever the song is opened next.
+    /// they are offered wherever the song is opened next. `package` is the
+    /// song's own.
     pub(super) fn list_loops(&mut self, package: &Path) {
+        // Its folder comes with the first loop file. Without one there is
+        // none to offer, and no need to go through the whole history.
+        let none = matches!(package.join(LOOPS_DIR).try_exists(), Ok(false));
+        if none && self.unsaved_loops.is_empty() {
+            return;
+        }
         let saved = self.clean.clone();
         self.note_loops(&saved);
         if !self.unsaved_loops.is_empty() {

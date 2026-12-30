@@ -305,6 +305,13 @@ impl Deck {
         self.restarted = self.last.is_some();
     }
 
+    /// The song stopped while no block came: it starts with its next Play.
+    pub fn song_stopped(&mut self) {
+        if let Some((facts, _)) = &mut self.last {
+            facts.playing = false;
+        }
+    }
+
     /// Whether a loop takes in sound, or is about to.
     pub fn records(&self) -> bool {
         let engine = self.engine.as_ref();

@@ -173,6 +173,10 @@ pub(crate) fn holder_now() -> u64 {
     HOLDER.load(Ordering::Relaxed)
 }
 static FORCE_OFFLINE: AtomicBool = AtomicBool::new(false);
+/// The session that an engine was last readied for: another one's loopers
+/// are stopped when that gets the engine back. 0: none, or one whose
+/// loopers do not know of it yet.
+static LAST_OWNER: AtomicU64 = AtomicU64::new(0);
 /// Engine loads made by the host (test hook counter).
 static LOADS: AtomicU64 = AtomicU64::new(0);
 static HOSTS_CREATED: AtomicU64 = AtomicU64::new(0);
@@ -2731,6 +2735,14 @@ impl Host {
     fn attach(&mut self, owner: u64, plugins: Option<&mut PluginHost>) -> bool {
         let mut restarted = false;
         let block = self.engine.block_frames();
+        // Before anything of it is activated.
+        if LAST_OWNER.load(Ordering::Relaxed) != owner {
+            if let Some(p) = plugins.as_deref() {
+                p.rest_loopers();
+            }
+            let told = if plugins.is_some() { owner } else { 0 };
+            LAST_OWNER.store(told, Ordering::Relaxed);
+        }
         if self.factory_owner != owner {
             match plugins.as_deref() {
                 Some(p) => {
