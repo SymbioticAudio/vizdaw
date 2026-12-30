@@ -170,12 +170,16 @@ fn edit(
     if instrument || !is_looper(&held.plugin) {
         return Err(ModelError::invalid("that plug-in is not a looper"));
     }
-    let old = held.looper.clone();
-    let fresh = LoopSet::new(next_shown(d).unwrap_or(SeqId(0)));
-    let mut set = old.as_deref().unwrap_or(&fresh).clone();
+    let (mut set, fresh) = match &held.looper {
+        Some(old) => (old.as_ref().clone(), None),
+        None => {
+            let fresh = LoopSet::new(next_shown(d).unwrap_or(SeqId(0)));
+            (fresh.clone(), Some(fresh))
+        }
+    };
     f(&mut set)?;
     check(d, &set)?;
-    if old.is_some() || set != fresh {
+    if fresh.as_ref() != Some(&set) {
         d.slot_mut(slot)?.looper = Some(Arc::new(set));
     }
     Ok(())

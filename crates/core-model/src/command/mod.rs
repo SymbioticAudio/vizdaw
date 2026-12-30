@@ -308,8 +308,6 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
     };
     crate::crossfade::settle(doc, &mut d, &mut report)?;
-    let unused = crate::looper::drop_unused_media(doc, &mut d);
-    report.removed.extend(unused.into_iter().map(AnyId::Media));
     Ok(Applied {
         doc: d,
         report,

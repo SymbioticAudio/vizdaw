@@ -7,16 +7,24 @@ use crate::document::{DestKind, Document};
 use crate::error::{ModelError, Result};
 use crate::event::EventBody;
 use crate::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
-use crate::mixer::{PluginFormat, PluginRef};
+use crate::mixer::{PluginFormat, PluginRef, PluginSlot};
+use crate::tempo::Bpm;
 use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 /// The unit ID of the built-in looper.
 pub const LOOPER_ID: &str = "looper";
 /// The most layers one loop holds, undone ones included.
 pub const MAX_LAYERS: usize = 128;
+/// The sample rates a loop may be made at.
+const RATES: RangeInclusive<f64> = 8_000.0..=768_000.0;
+/// The longest loop, in seconds.
+const MAX_SECONDS: f64 = 600.0;
+/// The farthest a loop may be from its looper's origin, in quarter notes.
+const MAX_OFFSET: f64 = 1_000_000.0;
 
 /// Whether `plugin` is the built-in looper, the only plug-in whose slot
 /// holds loops.
@@ -276,6 +284,27 @@ pub(crate) fn drop_unused_media(before: &Document, after: &mut Document) -> Vec<
     gone
 }
 
+/// Turns off every empty loop of a loaded song that a file has on or with
+/// layers shown: there is nothing to play.
+pub(crate) fn settle_empty(d: &mut Document) {
+    let wrong = |l: &LoopRow| l.layers.is_empty() && (l.on || l.shown != 0);
+    let slots: Vec<PluginInstanceId> = loop_sets(d)
+        .filter(|(_, s)| s.loops.iter().any(wrong))
+        .map(|(id, _)| id)
+        .collect();
+    for id in slots {
+        if let Ok(PluginSlot {
+            looper: Some(s), ..
+        }) = d.slot_mut(id)
+        {
+            for l in Arc::make_mut(s).loops.iter_mut().filter(|l| wrong(l)) {
+                l.on = false;
+                l.shown = 0;
+            }
+        }
+    }
+}
+
 /// Checks a loop set's values and that its media and sequence exist in `d`;
 /// the first problem, with the loop it is in.
 pub(crate) fn check(d: &Document, set: &LoopSet) -> Result<()> {
@@ -299,18 +328,20 @@ fn need(ok: bool, field: &'static str, value: impl std::fmt::Display) -> Result<
 fn check_row(d: &Document, l: &LoopRow) -> Result<()> {
     crate::mixer_rules::level("loop.level_db", f64::from(l.level_db))?;
     need(
-        l.offset_beats.is_finite(),
+        l.offset_beats.abs() <= MAX_OFFSET,
         "loop.offset_beats",
         l.offset_beats,
     )?;
     let full = !l.layers.is_empty();
-    // Only an empty loop has no length, rate or tempo.
-    for (field, v) in [
-        ("loop.frames_exact", l.frames_exact),
-        ("loop.rate", l.rate),
-        ("loop.bpm", l.bpm),
+    // Only an empty loop has no rate, length or tempo.
+    let frames = 1.0..=l.rate * MAX_SECONDS;
+    let tempos = Bpm::MIN.as_f64()..=Bpm::MAX.as_f64();
+    for (field, v, range) in [
+        ("loop.rate", l.rate, RATES),
+        ("loop.frames_exact", l.frames_exact, frames),
+        ("loop.bpm", l.bpm, tempos),
     ] {
-        need(v.is_finite() && (v > 0.0 || !full), field, v)?;
+        need(range.contains(&v) || (!full && v == 0.0), field, v)?;
     }
     need(l.layers.len() <= MAX_LAYERS, "loop.layers", l.layers.len())?;
     if !full {

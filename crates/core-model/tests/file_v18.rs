@@ -145,7 +145,7 @@ fn a_looper_song_round_trips() {
 fn bad_loops_are_refused_with_the_slot_named() {
     let good = json_of(&looper_song());
     type Change = fn(&mut Value);
-    let bad: [(&str, Change); 21] = [
+    let bad: [(&str, Change); 30] = [
         // What a value that is not a number is written as.
         ("level NaN", |l| l["loops"][0]["level_db"] = Value::Null),
         ("tempo NaN", |l| l["loops"][0]["bpm"] = Value::Null),
@@ -167,6 +167,25 @@ fn bad_loops_are_refused_with_the_slot_named() {
         ("tempo 0", |l| l["loops"][0]["bpm"] = json!(0.0)),
         ("length 0", |l| l["loops"][0]["frames_exact"] = json!(0.0)),
         ("rate below 0", |l| l["loops"][0]["rate"] = json!(-1.0)),
+        ("rate too low", |l| l["loops"][0]["rate"] = json!(7_999.0)),
+        ("rate too high", |l| {
+            l["loops"][0]["rate"] = json!(768_001.0)
+        }),
+        ("under a frame", |l| {
+            l["loops"][0]["frames_exact"] = json!(0.9)
+        }),
+        ("over 10 minutes", |l| {
+            l["loops"][0]["frames_exact"] = json!(44_100.0 * 600.0 + 1.0)
+        }),
+        ("too slow", |l| l["loops"][0]["bpm"] = json!(4.9)),
+        ("too fast", |l| l["loops"][0]["bpm"] = json!(999.1)),
+        ("too far on", |l| {
+            l["loops"][0]["offset_beats"] = json!(1_000_001.0)
+        }),
+        ("too far back", |l| {
+            l["loops"][0]["offset_beats"] = json!(-1_000_001.0)
+        }),
+        ("empty loop's rate", |l| l["loops"][1]["rate"] = json!(1.0)),
         ("no beats", |l| l["loops"][0]["beats"] = json!(0)),
         ("no beats in a bar", |l| {
             l["loops"][0]["beats_per_bar"] = json!(0)
@@ -215,6 +234,33 @@ fn bad_loops_are_refused_with_the_slot_named() {
     let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][0];
     l["layers"] = Value::Array(vec![l["layers"][0].clone(); 128]);
     assert!(from_json(&v.to_string()).is_ok());
+}
+
+#[test]
+fn a_loop_at_the_bounds_opens() {
+    let good = json_of(&looper_song());
+    for (rate, frames, bpm, offset) in [
+        (8_000.0, 1.0, 5.0, -1_000_000.0),
+        (768_000.0, 768_000.0 * 600.0, 999.0, 1_000_000.0),
+    ] {
+        let mut v = good.clone();
+        let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][0];
+        l["rate"] = json!(rate);
+        l["frames_exact"] = json!(frames);
+        l["bpm"] = json!(bpm);
+        l["offset_beats"] = json!(offset);
+        assert!(from_json(&v.to_string()).is_ok(), "{rate}");
+    }
+}
+
+#[test]
+fn an_empty_loop_opens_off_with_nothing_shown() {
+    let d = looper_song();
+    let mut v = json_of(&d);
+    let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][1];
+    l["on"] = json!(true);
+    l["shown"] = json!(3);
+    assert_eq!(from_json(&v.to_string()).unwrap(), d);
 }
 
 #[test]

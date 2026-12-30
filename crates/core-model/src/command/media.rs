@@ -123,8 +123,8 @@ pub enum MediaCmd {
     },
     /// Point a media item at another file; refused while a region uses
     /// frames beyond the new file's end, or a loop uses the item and the
-    /// new file is shorter. A file at another rate rescales
-    /// the item's regions by the rate ratio (5b Ruling 9).
+    /// new file is shorter or has more than two channels. A file at another
+    /// rate rescales the item's regions by the rate ratio (5b Ruling 9).
     Relink {
         /// Target.
         media: MediaId,
@@ -336,8 +336,12 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
             let ratio = f64::from(*sample_rate) / f64::from(old_rate);
             let slack = if *sample_rate == old_rate { 0.0 } else { 1.0 };
             let too_short = |end: u64| (end as f64 * ratio).round() > *length_frames as f64 + slack;
+            let looped = looped_media(d).contains(media);
+            if looped && *channels > 2 {
+                return Err(ModelError::range("relink.channels", channels));
+            }
             // A layer plays its whole file.
-            let mut short = looped_media(d).contains(media) && too_short(old_length);
+            let mut short = looped && too_short(old_length);
             for id in regions_using(d, *media) {
                 if let EventBody::AudioRegion {
                     source_offset,
