@@ -134,6 +134,9 @@ pub(super) struct Shared {
     hold: AtomicBool,
     /// How many blocks the engine played.
     pub blocks: AtomicU32,
+    /// The engine has had no block since the effect started or the store
+    /// ended its recordings: a Loop press now would start nothing.
+    pub fresh: AtomicBool,
     /// How many presses the engine took.
     pub taken: AtomicU32,
     /// How many were made.
@@ -727,6 +730,7 @@ impl LoopStore {
                 loading: [AtomicBool::new(false), AtomicBool::new(false)],
                 hold: AtomicBool::new(false),
                 blocks: AtomicU32::new(0),
+                fresh: AtomicBool::new(true),
                 taken: AtomicU32::new(0),
                 pressed: AtomicU32::new(0),
                 held: AtomicI64::new(0),
@@ -977,6 +981,12 @@ impl LoopStore {
         sides.any(|((at, side), row)| at == id && side.waits(row, rate))
     }
 
+    /// Whether the effect runs and has had its first block: only then does a
+    /// press on a loop count, see [`LoopStore::press`].
+    pub fn has_begun(&self) -> bool {
+        !self.is_parked() && !self.shared.fresh.load(Ordering::Acquire)
+    }
+
     /// For how long no block has come, as far as this was asked: the effect
     /// is bypassed or gone, or the device stands still.
     pub fn still_for(&self) -> Duration {
@@ -1020,6 +1030,7 @@ impl LoopStore {
                 let rate = deck.rate;
                 self.renew(&mut deck, desk, rate, 0, passed);
                 deck.paused = paused;
+                shared.fresh.store(true, Ordering::Release);
             }
             shared.idle();
         }
@@ -1074,6 +1085,7 @@ impl LoopStore {
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
             self.renew(&mut deck, desk, rate, max_frames, 0);
         }
+        shared.fresh.store(true, Ordering::Release);
         shared.put_deck(deck);
         lock(&shared.seen).1 = Instant::now();
         desk.rate = Some(rate);

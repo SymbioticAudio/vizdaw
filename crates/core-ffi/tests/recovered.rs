@@ -7,6 +7,8 @@
 #![recursion_limit = "256"]
 
 mod common;
+#[path = "common/left.rs"]
+mod left;
 
 use core_engine::fixtures::Builder;
 use core_engine::offline::FakeInput;
@@ -14,6 +16,7 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_model::command::{Command, LaneCmd};
 use core_model::format::BitDepth;
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+use left::{Left, autosave_ten_times, autosaved, leave};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -175,46 +178,35 @@ fn declined_recordings_go_to_the_trash() {
     s.close().unwrap();
 }
 
-/// A recording that only a copy names (an undone take, say) is not lost, so
-/// it is not offered, and never leaves the copy without it.
+/// A take that the user never threw away is offered, wherever the song is
+/// and whatever the dates say, and no save takes it away.
 #[test]
-fn a_recording_that_a_copy_names_is_offered_only_after_a_crash() {
+fn an_autosaved_take_is_offered_however_the_song_was_left() {
     let _g = serial();
-    let dir = tempfile::tempdir().unwrap();
-    let (s, pkg, _) = project(dir.path());
-    let rel = "Media/Recorded/Mic 2026-10-20 120000.caf";
-    let lost = "Media/Recorded/Mic 2026-10-20 130000.caf";
-    s.close().unwrap();
-    for rel in [rel, lost] {
-        unfinished(&pkg.join(rel), 4800);
-    }
-    // The autosave of a song that has the first one.
-    let s = Session::open(pkg.display().to_string()).unwrap();
-    s.recover_recordings(true).unwrap();
-    let with = s
-        .debug_document_json()
-        .replace(lost, "Media/Recorded/x.caf");
-    simulate_crash(s);
-    let auto = pkg.join("Autosave");
-    std::fs::create_dir_all(&auto).unwrap();
-    std::fs::write(auto.join("project-1.json"), with).unwrap();
-    assert_eq!(core_model::file::list_autosaves(&pkg).unwrap().len(), 1);
-    let offered = |s: &Session| s.recovered_recordings().unwrap();
-    let open = || {
-        let s = Session::open(pkg.display().to_string()).unwrap();
+    for left in Left::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, pkg, seq) = project(dir.path());
+        s.record(seq, spec()).unwrap();
+        let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+        wait_until("audio", || s.record_state().unwrap().frames >= 4800);
+        s.stop().unwrap();
+        autosaved(&s, &pkg, &rel);
+        let at = leave(s, &pkg, left);
+        let s = Session::open(at.display().to_string()).unwrap();
         s.debug_set_trash_dir(Some(dir.path().join("Trash").display().to_string()));
-        s
-    };
-    let s = open();
-    assert_eq!(offered(&s), [rel, lost], "after a crash");
-    s.recover_recordings(false).unwrap();
-    assert!(pkg.join(rel).is_file(), "the autosave needs it");
-    assert!(!pkg.join(lost).exists());
-    s.close().unwrap();
-    unfinished(&pkg.join(lost), 4800);
-    let s = open();
-    assert_eq!(offered(&s), [lost], "after a clean close");
-    s.close().unwrap();
+        assert_eq!(
+            s.recovered_recordings().unwrap(),
+            std::slice::from_ref(&rel),
+            "{left:?}"
+        );
+        autosave_ten_times(&s, &at, seq);
+        s.save().unwrap();
+        assert!(at.join(&rel).is_file(), "{left:?}");
+        s.close().unwrap();
+        assert!(at.join(&rel).is_file(), "{left:?}");
+        vizdaw_ffi::recovery::set_autosave_interval_ms(120_000);
+        reset_host();
+    }
 }
 
 // Task 10 carries (dispatch rulings).
@@ -298,8 +290,6 @@ fn offered_files_tell_a_finished_take_from_a_crash_leftover() {
     s.save().unwrap();
     s.close().unwrap();
     assert!(pkg.join(&rel).is_file(), "redo named it");
-    // Nor does an autosave.
-    std::fs::remove_dir_all(pkg.join("Autosave")).unwrap();
     let left = "Media/Recorded/Mic 2026-10-19 120000.caf";
     unfinished(&pkg.join(left), 4800);
     let s = Session::open(pkg.display().to_string()).unwrap();

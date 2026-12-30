@@ -156,6 +156,14 @@ pub(crate) struct Inner {
     /// file the writer could not close; pre-flight I3): crash recovery
     /// offers them at the next open.
     keep_recordings: std::collections::BTreeSet<String>,
+    /// Loop files that the song had here and its saved project does not
+    /// name. The list of kept recordings names them while the song is open,
+    /// so that they are offered whatever becomes of it. True: let go of by a
+    /// save, and forgotten at a clean close.
+    unsaved_loops: std::collections::BTreeMap<String, bool>,
+    /// Loop files that were not offered at open, as the user cleared them:
+    /// the Trash leaves them all the same.
+    cleared_loops: std::collections::BTreeSet<String>,
     /// The files of the pass being finished without the session lock
     /// (pre-flight I1): a save meanwhile must leave them.
     finishing_files: Vec<String>,
@@ -423,6 +431,8 @@ impl Inner {
             finishing: false,
             pending_pass: None,
             keep_recordings: Default::default(),
+            unsaved_loops: Default::default(),
+            cleared_loops: Default::default(),
             finishing_files: Vec::new(),
             record_faults: Vec::new(),
             recovered: Vec::new(),
@@ -541,6 +551,7 @@ impl Inner {
     fn recorded_keep(&self) -> Vec<String> {
         let mut out: Vec<String> = self.keep_recordings.iter().cloned().collect();
         out.extend(self.recovered.iter().map(|r| r.path.clone()));
+        out.extend(self.cleared_loops.iter().cloned());
         out.extend(self.finishing_files.iter().cloned());
         if let Some(r) = &self.recording {
             out.extend(r.files());
@@ -615,7 +626,9 @@ impl Inner {
     /// Writes `package`'s keep file from the kept takes (plan 5c Task 10);
     /// a failure is a problem for the next `idle`.
     fn write_kept(&mut self, package: &Path) {
-        if let Err(e) = crate::record::write_kept(package, &self.keep_recordings) {
+        let mut kept = self.keep_recordings.clone();
+        kept.extend(self.unsaved_loops.keys().cloned());
+        if let Err(e) = crate::record::write_kept(package, &kept) {
             self.news
                 .problems
                 .push(format!("The list of kept recordings was not saved ({e})."));
@@ -1457,6 +1470,9 @@ impl Session {
             .copies_home(true)?
             .ok_or_else(|| crate::events::bad("the copy has no folder"))?;
         let _g = lock(&SAVE_LOCK);
+        if let Some(path) = inner.path.clone() {
+            inner.list_loops(&path);
+        }
         Ok(match media_root {
             Some(root) => file::write_copy_with_media(inner.doc(), &home, stamp, title, &root)?,
             None => file::write_copy(inner.doc(), &home, stamp, title)?,
@@ -1552,6 +1568,7 @@ impl Session {
         inner.last_autosave = Instant::now();
         let _g = lock(&SAVE_LOCK);
         let saved = inner.made_root(self.id).and_then(|path| {
+            inner.list_loops(&path);
             file::autosave(inner.doc(), &path, Timestamp::now()).map_err(VizError::from)
         });
         if let Err(e) = saved {
@@ -1602,6 +1619,7 @@ impl Session {
             inner.history.stamp_project_id(id)?;
         }
         write_windows(path, &inner.windows, inner.editor_layout.as_ref());
+        inner.loops_saved();
         inner.write_kept(path);
         // Reads `project.json` and the autosaves under the save lock
         // (preflight M4: whole-document reads, not media-file reads).
@@ -2473,8 +2491,6 @@ impl Session {
                     (doc.clone(), doc, left_out)
                 }
             };
-            // Before the session leaves a marker of its own.
-            let crashed = recovery::is_crashed(&recovery::key(&p));
             let s = Session::with(doc, Some(p.clone()), options.plugins_off)?;
             // Only once the package is this session's (final review M1,
             // M2): a refused open leaves another session's imports alone,
@@ -2487,18 +2503,26 @@ impl Session {
                 // Plan 5c Task 10: kept takes, and what a crash left.
                 let (mut kept, unread) = crate::record::kept_at_open(&p, inner.doc());
                 let mut recovered = crate::record::offered(&p, inner.doc(), &kept);
-                // One that only an autosave or a copy names was let go of by
-                // the user, unless VizDAW quit unexpectedly: then it is
-                // offered until that is answered.
-                let files: Vec<String> = recovered.iter().map(|r| r.path.clone()).collect();
-                if !files.is_empty()
-                    && let Ok(named) = crate::retention::named_on_disk(&p, &files)
-                {
-                    if crashed {
-                        kept.extend(named);
-                    } else {
-                        recovered.retain(|r| kept.contains(&r.path) || !named.contains(&r.path));
-                    }
+                // A loop that was cleared and saved so is not lost: an
+                // autosave may still name it.
+                let mut loops: std::collections::BTreeSet<String> =
+                    recovered.iter().map(|r| r.path.clone()).collect();
+                loops.retain(|f| looper::is_loop_file(f) && !kept.contains(f));
+                if !loops.is_empty() {
+                    let cleared = crate::retention::let_go(&p, &loops);
+                    recovered.retain(|r| !cleared.contains(&r.path));
+                    // One that is offered stays so until it is answered.
+                    kept.extend(loops.difference(&cleared).cloned());
+                    inner.cleared_loops = cleared;
+                }
+                // Those that a restored autosave has are the song's again.
+                let named = inner.kept();
+                let is_back =
+                    |f: &String| looper::is_loop_file(f) && named.contains(&f.to_lowercase());
+                let back: Vec<String> = kept.iter().filter(|f| is_back(f)).cloned().collect();
+                for f in back {
+                    kept.remove(&f);
+                    inner.unsaved_loops.insert(f, false);
                 }
                 inner.keep_recordings = kept;
                 inner.recovered = recovered;
@@ -4583,6 +4607,7 @@ impl Session {
                 let before = inner.news.problems.len();
                 // Takes kept since the last save stay kept (plan 5c Task
                 // 10), saved or not.
+                inner.forget_let_go();
                 inner.write_kept(&p);
                 before_close_tidy();
                 // Watching ends with the project: its copies may go (plan
@@ -8429,20 +8454,25 @@ impl Session {
                 .collect();
             if !import {
                 let dir = crate::retention::trash_dir(inner.trash_dir.as_deref());
-                let named = match crate::retention::named_on_disk(&root, &files) {
-                    Ok(named) => named,
-                    Err(line) => {
-                        inner.news.problems.push(line);
-                        inner.keep_recordings.extend(files);
-                        return inner.snapshot();
+                let (loops, takes): (Vec<String>, Vec<String>) =
+                    files.into_iter().partition(|f| looper::is_loop_file(f));
+                let mut go = takes;
+                if !loops.is_empty() {
+                    match crate::retention::named_on_disk(&root, &loops) {
+                        // Those go when the autosave or the copy does.
+                        Ok(named) => {
+                            for f in &named {
+                                inner.keep_recordings.remove(f);
+                            }
+                            go.extend(loops.into_iter().filter(|f| !named.contains(f)));
+                        }
+                        Err(line) => {
+                            inner.news.problems.push(line);
+                            inner.keep_recordings.extend(loops);
+                        }
                     }
-                };
-                for rel in files {
-                    if named.contains(&rel) {
-                        // It goes when the autosave or the copy does.
-                        inner.keep_recordings.remove(&rel);
-                        continue;
-                    }
+                }
+                for rel in go {
                     match crate::retention::trash(dir.as_deref(), &root.join(&rel)) {
                         Ok(()) => {
                             inner.keep_recordings.remove(&rel);

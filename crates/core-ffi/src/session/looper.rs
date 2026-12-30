@@ -26,7 +26,7 @@
 //!
 //! A song without a looper pays one comparison of pointers per idle.
 
-use super::looper_row::{LayerPeaks, Peaks, of_file};
+use super::looper_row::{LayerPeaks, Peaks, of_file, whole_frames};
 use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, plugins, recording_busy, slot_name,
 };
@@ -65,6 +65,12 @@ const AGAIN: Duration = Duration::from_secs(1);
 const LIMIT_SECONDS: f64 = 600.0;
 
 pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
+
+fn not_ready() -> VizError {
+    VizError::Busy {
+        message: "The looper is not ready yet.".into(),
+    }
+}
 
 /// "The loop is still being saved."
 fn still_saving() -> VizError {
@@ -405,6 +411,7 @@ impl Loops {
     /// Returns what to tell the user.
     fn take_files(&mut self, root: &Path, written: Vec<LoopWritten>) -> Vec<String> {
         let mut problems = Vec::new();
+        let cleared = self.cleared();
         for w in written {
             let mut open = self.open.iter_mut();
             let Some((_, o)) = open.find(|(token, o)| o.key(**token) == w.layer) else {
@@ -415,10 +422,27 @@ impl Loops {
                     o.file = Some((relative(root, &file.path), file.hash));
                     o.error = None;
                 }
-                Err(e) => problems.extend(o.fail(&e.to_string())),
+                Err(e) => {
+                    // Not for one that a Clear is about to take along.
+                    let line = o.fail(&e.to_string(), !cleared.contains(&w.layer));
+                    problems.extend(line);
+                }
             }
         }
         problems
+    }
+
+    /// The layers that a Clear waits for: those in line before it, and those
+    /// that have not ended.
+    fn cleared(&self) -> Vec<u64> {
+        let goes = |(token, o): &(&u32, &Open)| {
+            let is_it = |i: &&Item| matches!(i, Item::Layer(l) if l.token == **token);
+            let mut later = self.queue.iter().rev().take_while(|i| !is_it(i));
+            let meant = (o.slot, index(o.id));
+            later.any(|i| matches!(i, Item::Clear(_)) && i.loops().contains(&meant))
+        };
+        let open = self.open.iter().filter(goes);
+        open.map(|(token, o)| o.key(*token)).collect()
     }
 
     /// Has the writer try again what failed. True if there was any.
@@ -446,8 +470,14 @@ impl Loops {
 
     /// Lays the layers in line before place `i` aside that a Clear of `loops`
     /// takes with it. `before` is the step an Undo of it goes back to; `None`
-    /// if it makes none, and they are gone.
-    fn lay_aside(&mut self, i: usize, loops: &[(PluginInstanceId, usize)], before: Option<u64>) {
+    /// if it makes none, and they are gone. Returns what to tell the user of
+    /// those.
+    fn lay_aside(
+        &mut self,
+        i: usize,
+        loops: &[(PluginInstanceId, usize)],
+        before: Option<u64>,
+    ) -> Vec<String> {
         let mut layers = Vec::new();
         let mut place = 0;
         self.queue.retain(|item| {
@@ -476,14 +506,29 @@ impl Loops {
             }
             aside.push((l, o));
         }
-        if let (Some(before), false) = (before, aside.is_empty()) {
-            let layers = aside;
-            self.aside.push(Aside { before, layers });
+        let mut gone = Vec::new();
+        match before {
+            Some(before) if !aside.is_empty() => {
+                let layers = aside;
+                self.aside.push(Aside { before, layers });
+            }
+            Some(_) => {}
+            None => {
+                let mut lost = BOTH.to_vec();
+                lost.retain(|id| aside.iter().any(|(l, _)| l.id == *id));
+                gone.extend(lost.into_iter().map(|id| {
+                    format!(
+                        "{} was cleared before it could be saved. Undo cannot bring it back.",
+                        name(id)
+                    )
+                }));
+            }
         }
         // No more than a looper holds.
         while self.aside.iter().map(Aside::seconds).sum::<f64>() > LIMIT_SECONDS {
             self.aside.remove(0);
         }
+        gone
     }
 
     /// Puts back in line what was laid aside after step `now`.
@@ -491,7 +536,9 @@ impl Loops {
         let mut place = 0;
         while let Some(i) = self.aside.iter().position(|a| a.before == now) {
             for (l, mut o) in self.aside.remove(i).layers {
-                self.peaks.layer(l.token, o.chunks.clone(), l.frames);
+                let whole = whole_frames(l.facts.frames_exact, l.facts.speed);
+                let chunks = o.chunks.clone();
+                self.peaks.layer(l.token, chunks, l.frames, whole);
                 if o.file.is_none() {
                     o.turn += 1;
                     o.restart();
@@ -505,11 +552,11 @@ impl Loops {
 }
 
 impl Open {
-    /// The file failed. What to tell the user, once.
-    fn fail(&mut self, why: &str) -> Option<String> {
+    /// The file failed. What to tell the user, once, if it is to be `told`.
+    fn fail(&mut self, why: &str, told: bool) -> Option<String> {
         self.error = Some(why.to_string());
         let why = bare(why);
-        (!std::mem::replace(&mut self.told, true)).then(|| {
+        (told && !std::mem::replace(&mut self.told, true)).then(|| {
             format!(
                 "{} could not be saved ({why}). It is kept in memory; save the song to try again.",
                 name(self.id)
@@ -620,14 +667,15 @@ impl Inner {
 
     fn poll_looper(&mut self, slot: PluginInstanceId, loaded: Option<SeqId>, asked: bool) {
         let bypassed = (self.history.doc().plugin_slot(slot)).is_some_and(|p| p.bypass);
-        let gap = match (asked, bypassed) {
-            (true, true) => Duration::ZERO,
-            (true, false) => STILL,
-            _ => GAP,
-        };
         let loops = &mut self.loops;
         let Some(s) = loops.slots.get_mut(&slot) else {
             return;
+        };
+        let gap = match (asked, bypassed) {
+            (true, true) => Duration::ZERO,
+            // Nor does what is asked for cut a take short that may go on.
+            (true, false) if !BOTH.into_iter().any(|id| s.records(id)) => STILL,
+            _ => GAP,
         };
         if s.owes() {
             // Asked each time: it is measured from one to the next.
@@ -660,7 +708,8 @@ impl Inner {
                         open.chunks.push((0, Chunk::silent()));
                     }
                     let chunks = open.chunks.clone();
-                    loops.peaks.layer(token, chunks, frames);
+                    let whole = whole_frames(facts.frames_exact, facts.speed);
+                    loops.peaks.layer(token, chunks, frames, whole);
                     let layer = Layer {
                         slot,
                         token,
@@ -727,8 +776,11 @@ impl Inner {
                     self.loops.writer = None;
                     self.loops.failed_at = Some(now);
                     let mut lines: Vec<String> = Vec::new();
-                    for o in self.loops.open.values_mut().filter(|o| o.file.is_none()) {
-                        lines.extend(o.fail(&e.to_string()));
+                    let cleared = self.loops.cleared();
+                    let open = self.loops.open.iter_mut();
+                    for (token, o) in open.filter(|(_, o)| o.file.is_none()) {
+                        let stays = !cleared.contains(&o.key(*token));
+                        lines.extend(o.fail(&e.to_string(), stays));
                     }
                     self.news.problems.extend(lines);
                     return;
@@ -889,11 +941,22 @@ impl Inner {
             return;
         };
         let path = self.root(id).join(&item.path);
+        let sets = loopers(self.doc()).into_iter();
+        let mut rows = sets
+            .filter_map(|s| set_of(self.doc(), s))
+            .flat_map(|s| s.loops);
+        // The file may have another rate than its loop.
+        let whole = rows.find_map(|r| {
+            let l = r.layers.iter().find(|l| l.media == next)?;
+            let rate = f64::from(item.sample_rate) / r.rate;
+            Some(whole_frames(r.frames_exact * rate, l.speed))
+        });
+        let whole = whole.unwrap_or(0);
         let (to, from) = channel();
         let thread = std::thread::Builder::new().name("vizdaw-loop-read".into());
         let read = move || {
             let read = read_layer(&path).map(|pcm| {
-                let peaks = of_file(&pcm.left, &pcm.right);
+                let peaks = of_file(&pcm.left, &pcm.right, whole);
                 (LayerSound::new(&pcm), peaks)
             });
             let _ = to.send(read);
@@ -1093,7 +1156,8 @@ impl Session {
                 inner.news.problems.push(line);
             }
         }
-        inner.loops.lay_aside(i, &item.loops(), before);
+        let gone = inner.loops.lay_aside(i, &item.loops(), before);
+        inner.news.problems.extend(gone);
     }
 
     /// Adds a layer to the song. One that the song does not take keeps its
@@ -1300,7 +1364,8 @@ impl Session {
     /// that was just cleared, so that what is recorded now is known from
     /// that, and until it has what the song said last: after two quick Undos
     /// the press would be an overdub on a loop that is gone, and one on a
-    /// loop that gets ready does nothing.
+    /// loop that gets ready does nothing. Nor does one before the first block
+    /// after the engine was another song's, or the device was opened again.
     fn until_ready<'a>(
         &'a self,
         mut inner: std::sync::MutexGuard<'a, Inner>,
@@ -1315,21 +1380,28 @@ impl Session {
             };
             let clears = inner.loops.queue.iter().any(open);
             let slots = &inner.loops.slots;
-            // Where no block comes, the press does nothing anyway.
+            // In a bypass, where no block comes, the press does nothing anyway.
+            let bypassed = (inner.doc().plugin_slot(slot)).is_some_and(|p| p.bypass);
+            let begins = !bypassed && !slots.get(&slot).is_some_and(|s| s.store.has_begun());
             let behind = |s: &Slot| {
                 let takes = s.store.is_behind(id) || of(&s.store.view().loading, id);
                 let runs = s.store.still_for() < STILL;
                 (s.store.converts(id) || takes && runs) && !s.records(id)
             };
-            if !clears && !slots.get(&slot).is_some_and(behind) {
+            let behind = slots.get(&slot).is_some_and(behind);
+            if !clears && !begins && !behind {
                 return Ok(inner);
             }
             if start.elapsed() >= 2 * STILL {
-                return Err(if clears {
-                    still_saving()
-                } else {
-                    still_loading()
+                return Err(match (clears, begins) {
+                    (true, _) => still_saving(),
+                    (_, true) => not_ready(),
+                    _ => still_loading(),
                 });
+            }
+            if begins {
+                // After a change of rate the effect starts with this.
+                self.pump(&mut inner);
             }
             drop(inner);
             std::thread::sleep(LOOK);
@@ -1346,13 +1418,7 @@ impl Session {
         press: Press,
         host_time_ns: u64,
     ) -> Result<(), VizError> {
-        let s = inner
-            .loops
-            .slots
-            .get_mut(&slot)
-            .ok_or_else(|| VizError::Busy {
-                message: "The looper is not ready yet.".into(),
-            })?;
+        let s = inner.loops.slots.get_mut(&slot).ok_or_else(not_ready)?;
         if !s.store.press(press, host_time_ns) {
             return Err(VizError::Busy {
                 message: "The looper is not running.".into(),
@@ -1442,13 +1508,33 @@ impl Session {
             wanted.any(|l| !inner.is_readable(l.media))
         });
         let mut view = s.store.view();
+        // Its loops are silent while the engine is another song's, or
+        // nobody's: only what it recorded is still theirs.
+        let plays = host::position(self.id).is_some();
         let cleared = s.shown.as_ref().map_or([false; 2], |s| s.cleared);
         for (id, row) in BOTH.into_iter().zip(&set.loops) {
             let has = !row.layers.is_empty() && !of(&cleared, id);
             // The store knows of no audio that it was not given yet.
             let loading = s.store.converts(id) || (has && inner.is_reading(slot, id));
             put(&mut view.loading, id, loading);
-            let v = of(&view.loops, id);
+            let mut v = of(&view.loops, id);
+            let mut open = inner.loops.open.values();
+            if !plays && !has && !open.any(|o| o.slot == slot && o.id == id) {
+                v = LoopView {
+                    state: LoopState::Empty,
+                    on: false,
+                    position: 0.0,
+                    layers: 0,
+                    shown: 0,
+                    len_beats: None,
+                    frames: 0,
+                    ..v
+                };
+                put(&mut view.loops, id, v);
+            } else if !plays && v.state != LoopState::Empty {
+                (v.state, v.on) = (LoopState::Stopped, false);
+                put(&mut view.loops, id, v);
+            }
             if has && v.state == LoopState::Empty {
                 // Its engine takes a loop with the next block, which may be
                 // long in coming.
@@ -1674,6 +1760,50 @@ impl Item {
 }
 
 impl Inner {
+    /// Brings [`Inner::unsaved_loops`] up to date: the loop files that the
+    /// song has or had and its saved project `saved` does not name.
+    fn note_loops(&mut self, saved: &Document) {
+        let saved: BTreeSet<&String> = saved.media().values().map(|m| &m.path).collect();
+        self.unsaved_loops.retain(|p, _| !saved.contains(p));
+        for p in self.history.referenced_media_anywhere().into_keys() {
+            if is_loop_file(&p) && !saved.contains(&p) {
+                self.unsaved_loops.entry(p).or_insert(false);
+            }
+        }
+    }
+
+    /// Before an autosave or a copy is written to `package`: the loops that
+    /// only it may name are on the list of kept recordings first, so that
+    /// they are offered wherever the song is opened next.
+    pub(super) fn list_loops(&mut self, package: &Path) {
+        let saved = self.clean.clone();
+        self.note_loops(&saved);
+        if !self.unsaved_loops.is_empty() {
+            self.write_kept(package);
+        }
+    }
+
+    /// The song was saved: what it does not name now was let go of, though
+    /// an Undo may still bring it back.
+    pub(super) fn loops_saved(&mut self) {
+        let doc = self.doc().clone();
+        self.note_loops(&doc);
+        self.unsaved_loops
+            .values_mut()
+            .for_each(|gone| *gone = true);
+    }
+
+    /// The song closes, and no Undo comes any more: what a save let go of is
+    /// not kept, unless the song has it again.
+    pub(super) fn forget_let_go(&mut self) {
+        let saved = self.clean.clone();
+        self.note_loops(&saved);
+        let doc = self.history.doc();
+        let now: BTreeSet<&String> = doc.media().values().map(|m| &m.path).collect();
+        self.unsaved_loops
+            .retain(|p, gone| !*gone || now.contains(p));
+    }
+
     /// Whether a layer that ended, of a looper that `is_meant`, has yet to
     /// become a step, other than one that could not be written and what waits
     /// for that.
@@ -1832,7 +1962,7 @@ mod tests {
     fn a_reason_that_is_a_sentence_brings_no_second_full_stop() {
         let mut o = Open::new(PluginInstanceId(1), LoopId::One, 48_000.0);
         assert_eq!(
-            o.fail("The disk is full.").as_deref(),
+            o.fail("The disk is full.", true).as_deref(),
             Some(
                 "Loop 1 could not be saved (The disk is full). It is kept in memory; save the song to try again."
             )

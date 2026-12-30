@@ -587,6 +587,7 @@ impl Deck {
             to.store(busy, Ordering::Release);
         }
         shared.blocks.fetch_add(1, Ordering::Relaxed);
+        shared.fresh.store(false, Ordering::Release);
         // After `busy`: once a press counts as taken, what it does shows.
         shared.taken.fetch_add(pressed as u32, Ordering::Release);
     }
