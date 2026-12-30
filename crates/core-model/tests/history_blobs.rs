@@ -97,6 +97,45 @@ fn dropped_steps_are_counted_once() {
     assert_eq!(h.take_dropped_for_size(), 0);
 }
 
+/// A preset load is a transaction, and may be rolled back.
+#[test]
+fn dropped_steps_are_counted_when_a_transaction_commits() {
+    let mut h = hist();
+    set(&mut h, &settings(b'A'));
+    set(&mut h, &settings(b'B'));
+
+    // Aborted: nothing goes, nothing is counted.
+    h.begin("Load").unwrap();
+    set(&mut h, &settings(b'C'));
+    set(&mut h, &settings(b'D'));
+    h.abort().unwrap();
+    assert_eq!(h.undo_depth(), 2);
+    assert_eq!(h.take_dropped_for_size(), 0);
+
+    // Committed: its two steps are one, and the two before B's go.
+    h.begin("Load").unwrap();
+    set(&mut h, &settings(b'C'));
+    set(&mut h, &settings(b'D'));
+    assert_eq!(h.take_dropped_for_size(), 0, "none go while it is open");
+    h.commit().unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    assert_eq!(h.take_dropped_for_size(), 2);
+}
+
+#[test]
+fn restoring_a_clone_restores_the_dropped_count() {
+    let mut h = hist();
+    for fill in *b"ABC" {
+        set(&mut h, &settings(fill));
+    }
+    let before = h.clone();
+    set(&mut h, &settings(b'D'));
+    assert_eq!(h.take_dropped_for_size(), 3);
+    h = before;
+    assert_eq!(stored(&h).as_deref(), Some(&settings(b'C')[..]));
+    assert_eq!(h.take_dropped_for_size(), 2);
+}
+
 #[test]
 fn steps_dropped_by_the_depth_setting_are_not_counted() {
     let mut h = hist();

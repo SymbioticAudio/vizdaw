@@ -628,6 +628,8 @@ impl History {
     /// report, or `None`, changing nothing, when it may not amend; on an
     /// error nothing changes. Loop files it leaves unused stay in the pool:
     /// the version it replaces may be the only other one that lists them.
+    /// Plug-in settings it stores are not shared with the history's equal
+    /// ones ([`History::shared_blob`]): no caller amends with settings.
     pub fn amend(
         &mut self,
         cmd: &Command,
