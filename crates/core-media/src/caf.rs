@@ -163,6 +163,8 @@ pub struct CafWriter {
     poisoned: bool,
     #[cfg(test)]
     fail_writes: bool,
+    #[cfg(test)]
+    fail_sync: std::sync::atomic::AtomicBool,
     dither: Tpdf,
     /// Integer depths add TPDF dither (default: at 16 bits only).
     dither_on: bool,
@@ -251,6 +253,8 @@ impl CafWriter {
             poisoned: false,
             #[cfg(test)]
             fail_writes: false,
+            #[cfg(test)]
+            fail_sync: false.into(),
             dither: Tpdf::new(),
             dither_on: depth == BitDepth::Int16,
             bytes: Vec::new(),
@@ -403,6 +407,25 @@ impl CafWriter {
         self.fail_writes = true;
     }
 
+    /// Test hook: the next sync fails, and those after it work: a system
+    /// may tell of lost data only once.
+    #[cfg(test)]
+    pub(crate) fn fail_sync_for_test(&self) {
+        self.fail_sync
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn sync_data(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self
+            .fail_sync
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(std::io::Error::other("injected sync failure"));
+        }
+        self.file.sync_data()
+    }
+
     #[cfg(test)]
     pub(crate) fn hash_hex_for_test(&self) -> String {
         self.hasher.finalize().to_hex().to_string()
@@ -416,7 +439,7 @@ impl CafWriter {
     /// Flushes what was written to the disk (a recording does this every
     /// 2 s, spec §6.2); the data size stays −1 until [`CafWriter::finish`].
     pub fn sync(&self) -> Result<(), MediaError> {
-        self.file.sync_data()?;
+        self.sync_data()?;
         Ok(())
     }
 
@@ -440,7 +463,7 @@ impl CafWriter {
         let bytes = self.frames * (self.depth.bytes() as u64) * u64::from(self.channels);
         let size = i64::try_from(bytes.saturating_add(4)).unwrap_or(-1);
         // Data first, so a crash cannot persist a size beyond the data.
-        let synced = self.file.sync_data();
+        let synced = self.sync_data();
         self.file.seek(SeekFrom::Start(self.size_at))?;
         self.file.write_all(&size.to_be_bytes())?;
         self.file.sync_all()?;

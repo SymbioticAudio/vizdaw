@@ -21,7 +21,8 @@
 //! layer's result, maybe before the layer has ended. [`LoopWriter::retry`]
 //! then writes all of it into a new file. Until that is whole, the fullest
 //! part that reached the disk is kept, for a crash: a retry needs room for
-//! the whole layer beside that part.
+//! the whole layer beside that part. A file that failed to sync never takes
+//! the place of a synced one.
 
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, WriteMode, new_file};
@@ -139,6 +140,20 @@ struct Shared {
     /// Test hook: how many more chunks fit on the disk.
     #[cfg(test)]
     room: std::sync::atomic::AtomicUsize,
+    /// Test hook: layers whose file's next sync fails.
+    #[cfg(test)]
+    bad_syncs: Mutex<Vec<u64>>,
+}
+
+#[cfg(test)]
+impl Shared {
+    fn spoil_sync(&self, layer: u64, writer: &CafWriter) {
+        let mut bad = guard(&self.bad_syncs);
+        if let Some(i) = bad.iter().position(|l| *l == layer) {
+            bad.remove(i);
+            writer.fail_sync_for_test();
+        }
+    }
 }
 
 /// Writes the layers of a song's loopers into its package.
@@ -166,6 +181,7 @@ impl LoopWriter {
             package: package.to_path_buf(),
             shared: Arc::clone(&shared),
             open: BTreeMap::new(),
+            names: Names::default(),
             synced: Instant::now(),
         };
         let thread = std::thread::Builder::new()
@@ -351,6 +367,8 @@ impl Drop for LoopWriter {
 struct Made {
     path: PathBuf,
     id: FileId,
+    /// Its number among the files this writer made.
+    number: u64,
 }
 
 impl Made {
@@ -364,12 +382,60 @@ impl Made {
             Err(e) => Err(gone(e.to_string())),
         }
     }
+}
 
-    /// Removes it, unless its path names another file by now.
-    fn remove(&self) {
-        if self.check().is_ok() {
-            let _ = std::fs::remove_file(&self.path);
+/// The files this writer made: the newest number by path.
+///
+/// When a file is removed from outside, its name, and even its id, may come
+/// back with a new one. The old [`Made`] must then not stand for that.
+#[derive(Default)]
+struct Names {
+    newest: BTreeMap<PathBuf, u64>,
+    count: u64,
+}
+
+impl Names {
+    /// Notes a new file at `path`.
+    fn add(&mut self, path: PathBuf, id: FileId) -> Made {
+        self.count += 1;
+        let number = self.count;
+        self.newest.insert(path.clone(), number);
+        Made { path, id, number }
+    }
+
+    /// Whether the file is still there, and is that one.
+    fn has(&self, made: &Made) -> bool {
+        self.newest.get(&made.path) == Some(&made.number) && made.check().is_ok()
+    }
+
+    /// Removes the file, if it is still there.
+    fn remove(&self, made: &Made) {
+        if self.has(made) {
+            let _ = std::fs::remove_file(&made.path);
         }
+    }
+}
+
+/// A file that failed but holds a part of its layer.
+struct Part {
+    made: Made,
+    /// Which chunks were written into it; holes were not.
+    chunks: Vec<bool>,
+    /// No sync of it ever failed, and the last one came after all of it was
+    /// written.
+    synced: bool,
+}
+
+impl Part {
+    fn count(&self) -> usize {
+        self.chunks.iter().filter(|c| **c).count()
+    }
+
+    /// Whether nothing is lost when only this one stays.
+    fn replaces(&self, other: &Part) -> bool {
+        let here = |i: usize| self.chunks.get(i).copied().unwrap_or(false);
+        let mut chunks = other.chunks.iter().enumerate();
+        self.synced && chunks.all(|(i, there)| !there || here(i))
     }
 }
 
@@ -381,34 +447,52 @@ struct Open {
     from: Vec<Option<SharedChunk>>,
     /// Something was written since the last sync.
     dirty: bool,
+    /// A sync failed.
+    unsynced: bool,
 }
 
 /// The files of one layer.
 #[derive(Default)]
 struct Slot {
     open: Option<Open>,
-    /// The fullest file that failed but holds a part of the layer, and how
-    /// many chunks were written into it (holes are none).
-    part: Option<(Made, usize)>,
+    /// The file whose sync failed as it was finished.
+    shut: Option<Part>,
+    /// The best part of the layer that is on the disk.
+    part: Option<Part>,
 }
 
 impl Slot {
-    /// Keeps a file that failed if it holds more of the layer than the one
-    /// kept so far. The other goes: it would take the room the next try
-    /// needs.
-    fn keep(&mut self, made: Made, chunks: usize) {
-        if chunks == 0 || made.check().is_err() {
-            made.remove();
+    /// Keeps a file that failed, or the part kept so far. The other goes: it
+    /// would take the room the next try needs. While the writer lives, the
+    /// whole layer is in memory too. When it closes, that goes: then only a
+    /// file goes whose every chunk is in the other, synced one.
+    fn keep(&mut self, new: Part, closing: bool, names: &Names) {
+        if new.count() == 0 {
+            names.remove(&new.made);
             return;
         }
-        match &self.part {
-            Some((old, most)) if *most >= chunks && old.check().is_ok() => made.remove(),
-            _ => {
-                if let Some((old, _)) = self.part.replace((made, chunks)) {
-                    old.remove();
-                }
-            }
+        if !names.has(&new.made) {
+            return;
         }
+        let old = self.part.take().filter(|old| names.has(&old.made));
+        let Some(old) = old else {
+            self.part = Some(new);
+            return;
+        };
+        let (new_stays, old_stays) = if closing {
+            let new_stays = !old.replaces(&new);
+            (new_stays, !(new_stays && new.replaces(&old)))
+        } else {
+            let new_stays = new.count() > old.count() && (new.synced || !old.synced);
+            (new_stays, !new_stays)
+        };
+        if !new_stays {
+            names.remove(&new.made);
+        }
+        if !old_stays {
+            names.remove(&old.made);
+        }
+        self.part = Some(if old_stays { old } else { new });
     }
 }
 
@@ -418,6 +502,7 @@ struct Files {
     shared: Arc<Shared>,
     /// By layer.
     open: BTreeMap<u64, Slot>,
+    names: Names,
     synced: Instant,
 }
 
@@ -429,10 +514,11 @@ impl Files {
                 Some(Job::Remove(layer, made)) => {
                     let slot = self.open.remove(&layer).unwrap_or_default();
                     let open = slot.open.map(|o| o.made);
-                    let part = slot.part.map(|(made, _)| made);
-                    for made in open.into_iter().chain(part).chain(made) {
+                    let parts = slot.shut.into_iter().chain(slot.part);
+                    let parts = parts.map(|part| part.made);
+                    for made in open.into_iter().chain(parts).chain(made) {
                         let _ = guarded(|| {
-                            made.remove();
+                            self.names.remove(&made);
                             Ok(())
                         });
                     }
@@ -444,10 +530,10 @@ impl Files {
             }
         }
         self.sync();
-        // What is open still holds all that came of its layer.
+        // What is open now is synced and holds all that came of its layer.
         for slot in self.open.values_mut().filter(|s| s.open.is_some()) {
-            if let Some((part, _)) = slot.part.take() {
-                part.remove();
+            if let Some(part) = slot.part.take() {
+                self.names.remove(&part.made);
             }
         }
     }
@@ -487,11 +573,14 @@ impl Files {
             let dirty = std::mem::take(&mut open.dirty);
             let synced = guarded(|| {
                 if dirty {
+                    #[cfg(test)]
+                    self.shared.spoil_sync(*layer, &open.writer);
                     open.writer.sync()?;
                 }
                 open.made.check()
             });
             if let Err(e) = synced {
+                open.unsynced = true;
                 failed.push((*layer, e));
             }
         }
@@ -510,8 +599,9 @@ impl Files {
             Err(e) => return self.fail(layer, e),
         };
         let slot = self.open.remove(&layer).unwrap_or_default();
-        if let Some((part, _)) = slot.part {
-            part.remove();
+        if let Some(part) = slot.part {
+            // The finished file is whole and synced.
+            self.names.remove(&part.made);
         }
         let mut state = guard(&self.shared.state);
         let audio = state.layers.remove(&layer);
@@ -543,7 +633,7 @@ impl Files {
         check_length(frames, rate)?;
         let slot = self.open.entry(layer).or_default();
         if slot.open.is_none() {
-            slot.open = Some(create(&self.package, id, rate)?);
+            slot.open = Some(create(&self.package, id, rate, &mut self.names)?);
         }
         let Some(open) = &mut slot.open else {
             return Ok(None);
@@ -555,13 +645,19 @@ impl Files {
         let Some(open) = slot.open.take() else {
             return Ok(None);
         };
-        let here = open.chunks();
+        let chunks = open.chunks();
+        #[cfg(test)]
+        self.shared.spoil_sync(layer, &open.writer);
         let written = open.writer.finish();
         let checked = written.and_then(|w| open.made.check().map(|()| w));
         let written = match checked {
             Ok(written) => written,
             Err(e) => {
-                slot.keep(open.made, here);
+                slot.shut = Some(Part {
+                    made: open.made,
+                    chunks,
+                    synced: false,
+                });
                 return Err(e);
             }
         };
@@ -576,23 +672,40 @@ impl Files {
     /// Gives up a layer's file. The fullest part on the disk stays until the
     /// layer is written or dropped.
     fn fail(&mut self, layer: u64, e: MediaError) {
+        let closing = guard(&self.shared.state).closing;
         let slot = self.open.entry(layer).or_default();
-        if let Some(open) = slot.open.take() {
-            let here = open.chunks();
+        let shut = slot.shut.take();
+        let part = slot.open.take().map(|open| {
+            let chunks = open.chunks();
             // If the size cannot be written, the file reads as a crash
-            // leaves it.
-            let _ = guarded(|| open.writer.finish_partial());
-            slot.keep(open.made, here);
+            // leaves it. A sync that works now proves nothing if one failed
+            // before: a system may tell of lost data only once.
+            let finished = guarded(|| open.writer.finish_partial());
+            Part {
+                made: open.made,
+                chunks,
+                synced: finished.is_ok() && !open.unsynced,
+            }
+        });
+        if let Some(part) = part.or(shut) {
+            slot.keep(part, closing, &self.names);
         }
-        guard(&self.shared.state).fail(layer, e);
+        let mut state = guard(&self.shared.state);
+        if state.closing && !closing && state.layers.contains_key(&layer) {
+            // The writer closed meanwhile, and did not see the failure: this
+            // layer still has its last try.
+            state.write(layer);
+            return;
+        }
+        state.fail(layer, e);
         self.shared.news.notify_all();
     }
 }
 
 impl Open {
-    /// How many chunks were written into it.
-    fn chunks(&self) -> usize {
-        self.from.iter().flatten().count()
+    /// Which chunks were written into it.
+    fn chunks(&self) -> Vec<bool> {
+        self.from.iter().map(Option::is_some).collect()
     }
 
     /// Writes what differs from the first `frames` frames of `chunks`.
@@ -623,6 +736,8 @@ impl Open {
             let both = c.left.iter().zip(&c.right).take(n);
             samples.extend(both.flat_map(|(l, r)| [*l, *r]));
             if let Some(old) = self.from.get_mut(i) {
+                // Neither the old one nor the new if that fails halfway.
+                *old = None;
                 self.writer.rewrite(i as u64 * CHUNK, &samples)?;
                 *old = new.cloned();
             } else {
@@ -684,7 +799,7 @@ fn check_package(package: &Path) -> Result<(), MediaError> {
 }
 
 /// A new file for a layer of loop `id`: "Loop 1", "Loop 1 2", ….
-fn create(package: &Path, id: LoopId, rate: u32) -> Result<Open, MediaError> {
+fn create(package: &Path, id: LoopId, rate: u32, names: &mut Names) -> Result<Open, MediaError> {
     let dir = package.join(LOOPS_DIR);
     check_package(package)?;
     std::fs::create_dir_all(&dir)?;
@@ -714,9 +829,10 @@ fn create(package: &Path, id: LoopId, rate: u32) -> Result<Open, MediaError> {
         return match begun {
             Ok((writer, id)) => Ok(Open {
                 writer,
-                made: Made { path, id },
+                made: names.add(path, id),
                 from: Vec::new(),
                 dirty: false,
+                unsynced: false,
             }),
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
@@ -1075,6 +1191,180 @@ mod tests {
         let back = read_layer(&part("Loop 1 3.caf"), 48_000.0, None).unwrap();
         is_layer(&back, 1, 2 * CHUNK_FRAMES);
         assert_eq!(files(dir.path()), 2);
+    }
+
+    /// Layer 1 of two chunks, the first of which is in a synced part, its
+    /// second try about to fail on a sync.
+    fn unsynced(package: &Path, ended: bool) -> LoopWriter {
+        let w = full(package);
+        send(&w, 1, 1);
+        assert!(w.wait(1, LONG).unwrap().result.is_err());
+        if ended {
+            w.done(1, 2 * CHUNK_FRAMES as u64);
+        }
+        w.shared.room.store(usize::MAX, Ordering::Relaxed);
+        guard(&w.shared.bad_syncs).push(1);
+        w
+    }
+
+    fn holds(package: &Path, name: &str, layer: u64, chunks: usize) {
+        let path = package.join(LOOPS_DIR).join(name);
+        let back = read_layer(&path, 48_000.0, None).expect(name);
+        is_layer(&back, layer, chunks * CHUNK_FRAMES);
+    }
+
+    #[test]
+    fn a_file_that_failed_to_sync_never_replaces_a_synced_part() {
+        for ended in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = unsynced(dir.path(), ended);
+            for _ in 0..2 {
+                assert!(w.retry(1));
+                assert!(w.wait(1, LONG).unwrap().result.is_err());
+                holds(dir.path(), "Loop 1.caf", 1, 1);
+                // Layer 2 has the other.
+                assert_eq!(files(dir.path()), 2, "ended: {ended}");
+                guard(&w.shared.bad_syncs).push(1);
+            }
+            is_layer(&w.audio(1).unwrap(), 1, 2 * CHUNK_FRAMES);
+            // A sync that works lets the whole take its place.
+            guard(&w.shared.bad_syncs).clear();
+            assert!(w.retry(1));
+            w.done(1, 2 * CHUNK_FRAMES as u64);
+            let file = w.wait(1, LONG).unwrap().result.unwrap();
+            assert_eq!(file.path.file_name().unwrap(), "Loop 1 3.caf");
+            holds(dir.path(), "Loop 1 3.caf", 1, 2);
+            assert_eq!(files(dir.path()), 2);
+        }
+    }
+
+    #[test]
+    fn a_last_try_that_fails_to_sync_leaves_both_files() {
+        for ended in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            drop(unsynced(dir.path(), ended));
+            holds(dir.path(), "Loop 1.caf", 1, 1);
+            holds(dir.path(), "Loop 1 2.caf", 2, 1);
+            holds(dir.path(), "Loop 1 3.caf", 1, 2);
+            assert_eq!(files(dir.path()), 3, "ended: {ended}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_failed_to_sync_is_kept_when_there_is_no_other() {
+        for ended in [false, true] {
+            for alive in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let w = LoopWriter::start(dir.path()).unwrap();
+                guard(&w.shared.bad_syncs).push(1);
+                send(&w, 1, 0);
+                if ended {
+                    w.done(1, CHUNK_FRAMES as u64);
+                }
+                if alive {
+                    assert!(w.wait(1, LONG).unwrap().result.is_err());
+                    holds(dir.path(), "Loop 1.caf", 1, 1);
+                    assert_eq!(files(dir.path()), 1);
+                    is_layer(&w.audio(1).unwrap(), 1, CHUNK_FRAMES);
+                }
+                drop(w);
+                // The last try, if there was one, wrote all of it again.
+                let one = dir.path().join(LOOPS_DIR).join("Loop 1.caf");
+                let name = if one.exists() {
+                    "Loop 1.caf"
+                } else {
+                    "Loop 1 2.caf"
+                };
+                holds(dir.path(), name, 1, 1);
+                assert_eq!(files(dir.path()), 1, "ended {ended}, alive {alive}");
+            }
+        }
+    }
+
+    /// A part was removed from outside; its name came back with a new file,
+    /// and so did its id.
+    #[test]
+    fn a_new_file_in_an_old_place_is_never_taken_for_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names::default();
+        let new_one = |names: &mut Names| {
+            let mut open = create(dir.path(), LoopId::One, 48_000, names).unwrap();
+            open.writer.write(&[0.5; 2]).unwrap();
+            open.made
+        };
+        let old = new_one(&mut names);
+        std::fs::remove_file(&old.path).unwrap();
+        let new = new_one(&mut names);
+        assert_eq!(new.path, old.path);
+        let old = |chunks: usize| Part {
+            made: Made {
+                path: new.path.clone(),
+                id: new.id,
+                number: old.number,
+            },
+            chunks: vec![true; chunks],
+            synced: true,
+        };
+        names.remove(&old(1).made);
+        assert!(names.has(&new));
+        // Neither does it keep the new one from being the part.
+        for closing in [false, true] {
+            let mut slot = Slot {
+                part: Some(old(5)),
+                ..Slot::default()
+            };
+            let part = Part {
+                made: Made {
+                    path: new.path.clone(),
+                    ..new
+                },
+                chunks: vec![true],
+                synced: false,
+            };
+            slot.keep(part, closing, &names);
+            assert_eq!(slot.part.unwrap().made.number, new.number);
+            assert!(names.has(&new));
+        }
+    }
+
+    /// When the memory goes too, a part goes only for one that holds all of
+    /// it.
+    #[test]
+    fn closing_removes_no_part_that_has_something_of_its_own() {
+        // Chunks of the old and the new part, whether each is synced, and
+        // which stay.
+        for (old, new, stay) in [
+            (
+                (vec![false, true], true),
+                (vec![true, false], true),
+                [true, true],
+            ),
+            ((vec![true], true), (vec![true, true], true), [false, true]),
+            ((vec![true, true], true), (vec![true], true), [true, false]),
+            ((vec![true, true], true), (vec![true], false), [true, false]),
+            ((vec![true], true), (vec![true, true], false), [true, true]),
+            ((vec![true], false), (vec![true, true], false), [true, true]),
+            ((vec![true], true), (vec![true], true), [true, false]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut names = Names::default();
+            let what = format!("{old:?} {new:?}");
+            let mut part = |(chunks, synced): (Vec<bool>, bool)| Part {
+                made: create(dir.path(), LoopId::One, 48_000, &mut names)
+                    .unwrap()
+                    .made,
+                chunks,
+                synced,
+            };
+            let (old, new) = (part(old), part(new));
+            let paths = [old.made.path.clone(), new.made.path.clone()];
+            let mut slot = Slot {
+                part: Some(old),
+                ..Slot::default()
+            };
+            slot.keep(new, true, &names);
+            assert_eq!(paths.map(|p| p.exists()), stay, "{what}");
+        }
     }
 
     #[test]
