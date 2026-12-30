@@ -64,6 +64,7 @@ pub mod mpe;
 pub mod notes;
 pub mod overviews;
 pub mod passes;
+pub mod pattern;
 pub mod platform;
 pub mod plugins;
 pub mod project_id;
@@ -184,6 +185,7 @@ pub use modify::{
 };
 pub use mpe::{MpeRow, MpeZoneRow};
 pub use overviews::{OverviewRows, OverviewStateRow};
+pub use pattern::{PatternHitRow, PatternRow, StepCell, StepRowRow, StepSizeRow};
 pub use record::{RecordLaneRow, RecordSpecRow, RecordStateRow, set_record_latency_trim};
 pub use recovery::RecoveryInfo;
 pub use revs::LaneRev;

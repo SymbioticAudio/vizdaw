@@ -37,6 +37,7 @@ use vizdaw_ffi::mixer::{
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
+use vizdaw_ffi::pattern::{PatternHitRow, PatternRow};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::revs::LaneRev;
@@ -3178,6 +3179,8 @@ impl DocSession for FakeSession {
         {
             *e = EventRow {
                 id: *event,
+                // A region keeps its pattern when the row has none.
+                pattern: row.pattern.clone().or(e.pattern.take()),
                 ..row.clone()
             };
         }
@@ -3438,6 +3441,27 @@ impl DocSession for FakeSession {
             rev: s.snap.version,
             events: s.events.get(&(seq, lane)).cloned().unwrap_or_default(),
         })
+    }
+    fn pattern(&self, region: u64) -> Result<Option<PatternRow>, VizError> {
+        // Of the scripted rows.
+        let s = self.st();
+        let row = s.events.values().flatten().find(|r| r.id == region);
+        row.map(|r| r.pattern.clone())
+            .ok_or_else(|| VizError::Model {
+                message: format!("no such event: {region}"),
+            })
+    }
+    fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError> {
+        // Of the scripted rows, worked out by the core.
+        let s = self.st();
+        let mut hits = Vec::new();
+        for r in s.events.get(&(seq, lane)).into_iter().flatten() {
+            if r.pattern.is_some() {
+                let e = vizdaw_ffi::events::spec(r)?.with_id(core_model::ids::EventId(r.id));
+                hits.extend(vizdaw_ffi::pattern::region_hits(&e));
+            }
+        }
+        Ok(hits)
     }
     fn markers(&self, _seq: u64) -> Result<Vec<MarkerRow>, VizError> {
         Ok(vec![])

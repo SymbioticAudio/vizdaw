@@ -83,6 +83,7 @@ pub struct ViewFilterRow {
 }
 
 /// Every edit an editor sends (spec §3.2).
+#[allow(clippy::large_enum_variant)] // as [`EventEdit`]: its rows are wide
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum EditCommand {
     /// Event edits.

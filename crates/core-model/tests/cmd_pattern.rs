@@ -1284,3 +1284,28 @@ fn make_pattern_refuses() {
     not_made(&notes_region(&song(), 0, BAR, vec![]), NOT_NOTES);
     not_made(&with(vec![row(36, StepSize::Eighth, "x")]), NOT_NOTES);
 }
+
+#[test]
+fn a_replaced_region_keeps_its_pattern() {
+    let d = with(vec![row(36, StepSize::Quarter, "x")]);
+    let (id, kept) = (region(&d), pattern(&d));
+    let mut spec = EventSpec::new(Tick(BAR), with_pattern(0, BAR, vec![]).body);
+    if let EventBody::MidiRegion { pattern, .. } = &mut spec.body {
+        *pattern = None;
+    }
+    let replace = |d: &Document, spec: &EventSpec| {
+        let spec = spec.clone();
+        run(d, Command::Event(EventCmd::Replace { event: id, spec }))
+    };
+    let moved = replace(&d, &spec);
+    assert_eq!(moved.event(id).unwrap().0.tick, Tick(BAR));
+    assert_eq!(pattern(&moved), kept);
+    // One that brings a pattern gives the region that one.
+    let other = with_pattern(0, BAR, vec![row(40, StepSize::Eighth, "x.")]);
+    assert_eq!(first(&replace(&d, &other)).note, 40);
+    // A region of notes stays one.
+    let notes = notes_region(&song(), 0, BAR, vec![note(0, 36, 100, S16)]);
+    let id = region(&notes);
+    let rename = Command::Event(EventCmd::Replace { event: id, spec });
+    assert!(run(&notes, rename).event(id).unwrap().0.pattern().is_none());
+}
