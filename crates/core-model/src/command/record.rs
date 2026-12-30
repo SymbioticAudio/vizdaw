@@ -14,7 +14,7 @@ use crate::lane::{Lane, Take};
 use crate::midi_region::{
     bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
 };
-use crate::query::length::{Lengths, fill_stop, region_end};
+use crate::query::length::{Lengths, fill_stop, loop_ghosts, region_end};
 use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
@@ -202,8 +202,9 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 /// Its MIDI goes into one region over the pass window (MIDI regions
 /// spec, "Recording"): with `merge`, the latest-starting region the
 /// span overlaps, muted and looped ones aside, owns it and grows to
-/// cover it; otherwise a new region named after the track does. Without a window each event is placed by
-/// the insert rule.
+/// cover it, unless that would change what already plays; otherwise a new
+/// region named after the track does. Without a window each event is
+/// placed by the insert rule.
 #[allow(clippy::too_many_arguments)]
 fn insert_content(
     d: &mut Document,
@@ -334,13 +335,58 @@ fn region_for(
         let latest = latest.filter(|(s, ..)| *s <= lo || from >= lo);
         if let Some((s, id, x)) = latest {
             let (s2, x2) = (s.min(lo), x.max(hi));
-            if (s2, x2) != (s, x) {
-                set_window(d, id, s2, x2)?;
+            if (s2, x2) == (s, x) {
+                return Ok(Some(id));
             }
-            return Ok(Some(id));
+            if !growing_is_heard(d, seq, lane, take, id, (s2, x2))? {
+                set_window(d, id, s2, x2)?;
+                return Ok(Some(id));
+            }
         }
     }
     new_region_for(d, seq, lane, take, start, end, r).map(Some)
+}
+
+/// Whether growing region `id` on `take` to `[start, end)` changes what
+/// the take already plays: the region hides an event there, which would
+/// play again, or its start is where a loop until the next region stops,
+/// and that loop would play on.
+fn growing_is_heard(
+    d: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: TakeId,
+    id: EventId,
+    (start, end): (Tick, Tick),
+) -> Result<bool> {
+    let Some((s, x)) = window_of(d.event(id)?.0) else {
+        return Ok(false);
+    };
+    let t = d
+        .lane(seq, lane)?
+        .take(take)
+        .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
+    let hidden = |t: Tick| start <= t && t < end && !(s <= t && t < x);
+    if t.events
+        .values()
+        .any(|e| e.region == Some(id) && hidden(e.tick))
+    {
+        return Ok(true);
+    }
+    // The loops it would no longer come after.
+    let mut grown = d.clone();
+    set_window(&mut grown, id, start, end)?;
+    for e in t.events.values().filter(|e| start <= e.tick && e.tick < s) {
+        if let EventBody::MidiRegion {
+            loop_count: LoopCount::Fill,
+            ..
+        } = e.body
+            && loop_ghosts(d, e.id)? != loop_ghosts(&grown, e.id)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A looped MIDI region whose playing span meets the clear range
