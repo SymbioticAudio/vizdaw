@@ -61,6 +61,7 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod looper;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -82,6 +83,7 @@ use other as platform;
 #[cfg(windows)]
 use windows as platform;
 
+pub use looper::set_looper_sender;
 pub use platform::{EditorHost, Parked};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 
@@ -580,6 +582,9 @@ impl PluginWindows {
                     step.open = e.attached;
                 }
                 if m.follow_values(d) {
+                    step.changed = true;
+                }
+                if m.follow_looper(d) {
                     step.changed = true;
                 }
                 if m.take_editor_resize(d).is_some() {

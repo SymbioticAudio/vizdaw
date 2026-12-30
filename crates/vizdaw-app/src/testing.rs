@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use crate::DocSession;
+use crate::looper::LooperLive;
 use crate::session::CoreCalls;
 use crate::session::IdleNews;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, LaneEvents, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow,
 };
 use vizdaw_ffi::live::InputChannelsRow;
+use vizdaw_ffi::looper::LooperRow;
 use vizdaw_ffi::mixer::{
     BusRow, DestRow, GroupRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot,
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
@@ -299,6 +301,8 @@ struct Windows {
     params: HashMap<u64, Vec<ParamRow>>,
     /// Each built-in slot's factory presets (plugin-suite Task 6).
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
+    /// The loopers.
+    loopers: HashMap<u64, (LooperRow, LooperLive)>,
     /// The slots with an editor, and the size it opens at.
     editors: HashMap<u64, EditorSize>,
     /// Every `open_editor(slot, parent, scale)` that opened.
@@ -1772,6 +1776,11 @@ impl FakeSession {
         self.st().windows.params.insert(slot, params);
     }
 
+    /// What the looper in slot `slot` holds and does.
+    pub fn set_looper(&self, slot: u64, row: LooperRow, live: LooperLive) {
+        self.st().windows.loopers.insert(slot, (row, live));
+    }
+
     /// Slot `slot`'s factory presets and the one it holds (a built-in).
     pub fn set_presets(&self, slot: u64, names: &[&str], current: Option<u32>) {
         self.st().windows.presets.insert(
@@ -2576,6 +2585,9 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "plugin_presets")?;
         Ok(s.windows.presets.get(&slot).cloned().unwrap_or_default())
+    }
+    fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
+        self.st().windows.loopers.get(&slot).cloned()
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         let mut s = self.st();
