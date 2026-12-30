@@ -1350,8 +1350,8 @@ impl Dice {
 /// Everything at once, at places nobody would choose: presses, some 10 to 40
 /// ms apart, some just before or after the song starts, stops or jumps;
 /// switches, layers undone, a shift that changes. If `late`, presses come in
-/// late, and there may be little memory. Returns what the loops added, and
-/// the most layers that sounded.
+/// late, there may be little memory, and blocks may stay away for more than
+/// a second. Returns what the loops added, and the most layers that sounded.
 fn any_playing(
     seed: u64,
     block: usize,
@@ -1374,8 +1374,22 @@ fn any_playing(
         rig.host.chunks = 8 + dice.below(60) as usize;
     }
     let (mut wet, mut most) = (Vec::new(), 0);
+    // The run frames left out so far; what happened that may begin a
+    // recording; and the times the memory was full by the last of them.
+    let (mut left_out, mut begun, mut full_by) = (0, 0, 0);
     for step in 0..220 {
-        let from = step * STEP;
+        if late && dice.below(100) == 0 {
+            // Where the sine is 0, before it and after: the hole it leaves in
+            // the input is no step of the looper's.
+            wet.extend(rig.to(rig.run.next_multiple_of(480)));
+            let gap = 480 * (101 + dice.below(120));
+            rig.run += gap;
+            left_out += gap;
+            // What sounds jumps there.
+            wet.push(f32::NAN);
+        }
+        let from = step * STEP + left_out;
+        let (had, before) = (rig.due.len(), begun);
         let id = if dice.below(2) == 0 { One } else { Two };
         if dice.below(100) < 35 {
             let press = match dice.below(20) {
@@ -1403,6 +1417,7 @@ fn any_playing(
             let by = if late { dice.below(2_000) } else { 0 };
             rig.press_late(Press::Loop(id), at, by);
         }
+        begun += rig.due.len() - had + usize::from(what <= 10);
         match what {
             0 | 1 => rig.engine.set(id, true, false, 1.0, shown),
             2 => rig.engine.set(id, false, true, 1.0, shown),
@@ -1421,6 +1436,15 @@ fn any_playing(
             _ => {}
         }
         wet.extend(rig.to(from + STEP));
+        // Once for each recording. A loop has up to 4 not all in yet.
+        if begun != before || !rig.due.is_empty() {
+            full_by = fulls(&rig);
+        }
+        assert!(
+            fulls(&rig) <= full_by + 8,
+            "seed {seed}: full again and again"
+        );
+        assert!(fulls(&rig) <= begun, "seed {seed}: full too often");
         let shown = |id| usize::from(rig.engine.view(id).shown) + 1;
         most = most.max(shown(One) + shown(Two));
     }
@@ -1464,7 +1488,10 @@ fn any_playing_has_no_step_and_loses_no_memory() {
         let step = 2.0 * 1.5 * 0.25 * std::f64::consts::TAU / 480.0 * most as f64;
         for (i, w) in wet.windows(2).enumerate() {
             let got = f64::from((w[1] - w[0]).abs());
-            assert!(got <= step, "seed {seed}: {got} > {step} at {i}");
+            assert!(
+                got <= step || got.is_nan(),
+                "seed {seed}: {got} > {step} at {i}"
+            );
         }
         // Every layer the host gave comes back, and at most once.
         rig.settle();
@@ -1957,4 +1984,185 @@ fn a_shift_that_changes_does_not_open_a_layer_that_was_sent() {
         .map(|k| layer[k].abs())
         .fold(0.0, f32::max);
     assert!(faded < 0.1, "{faded}");
+}
+
+/// Three loud layers from the song, undone and shown again at once.
+#[test]
+fn layers_of_a_loaded_loop_are_undone_and_come_back_without_a_step() {
+    let tone = sine(BEAT as f64, 50.0);
+    let samples: Vec<f32> = (0..2 * BEAT).map(|run| tone(run + 120)).collect();
+    let three = || {
+        let mut new = loaded(&samples, 2);
+        for layer in &mut new.layers[1..3] {
+            *layer = Some(LoadedLayer {
+                audio: LayerAudio::from_samples(&samples, &samples),
+                speed: 1.0,
+                reversed: false,
+            });
+        }
+        new
+    };
+    let most = 3.0 * 1.5 * 0.25 * std::f64::consts::TAU / 480.0;
+    for (playing, wait) in [(true, 0), (true, 9_120), (false, 0), (false, 9_120)] {
+        let mut rig = Rig::new(sine(BEAT as f64, 50.0));
+        let mut wet = Vec::new();
+        if playing {
+            rig.record(One, BEAT, 2);
+            wet.extend(rig.to(6 * BEAT));
+        }
+        assert!(rig.engine.load(One, three()).is_some());
+        for shown in [1, 3, 2, 3] {
+            wet.extend(rig.to(rig.run + wait));
+            rig.engine.set(One, false, false, 1.0, shown);
+        }
+        wet.extend(rig.to(rig.run + BEAT));
+        if !playing {
+            assert!(wet.iter().all(|s| *s == 0.0));
+            rig.press(Press::Loop(One), rig.run);
+        }
+        for shown in [3, 1, 3] {
+            rig.engine.set(One, false, false, 1.0, shown);
+            wet.extend(rig.to(rig.run + BEAT + 120));
+        }
+        let peak = wet
+            .iter()
+            .rev()
+            .take(4_800)
+            .fold(0.0f32, |p, s| p.max(s.abs()));
+        assert!(peak > 0.7, "all three play again: {peak}");
+        for (i, w) in wet.windows(2).enumerate() {
+            let step = f64::from((w[1] - w[0]).abs());
+            assert!(step <= most, "playing {playing}, {wait}: {step} at {i}");
+        }
+    }
+}
+
+#[test]
+fn a_first_layer_without_a_frame_is_dropped_after_a_long_gap() {
+    for places in [0, 1, 2] {
+        let mut rig = Rig::new(hash);
+        rig.shift = 9_600;
+        rig.press(Press::Loop(One), BEAT);
+        // Not a frame of it is in when the blocks stop.
+        rig.to(BEAT + 4_800);
+        assert_eq!(rig.state(One), LoopState::Recording);
+        rig.host.chunks = rig.host.taken + places;
+        rig.run += 60_000;
+        rig.settle();
+        assert!(fulls(&rig) <= 1, "{places}: {} times", fulls(&rig));
+        if places == 0 {
+            assert_eq!(rig.state(One), LoopState::Empty);
+        }
+        // It can be used again.
+        rig.host.chunks = usize::MAX;
+        rig.press(Press::Clear(One), rig.run);
+        let from = (rig.run / BEAT + 2) * BEAT;
+        rig.to(from - 480);
+        rig.record(One, from, 2);
+        rig.to(from + 3 * BEAT);
+        assert_eq!(rig.state(One), LoopState::Playing);
+    }
+}
+
+/// Song Stop had stopped the loop when the press came: it starts and is
+/// stopped at once.
+#[test]
+fn a_late_press_before_song_stop_leaves_the_loop_its_place() {
+    for (late, finished) in [
+        (960, true),
+        (960, false),
+        (4_096, true),
+        (0, true),
+        (0, false),
+    ] {
+        let mut rig = Rig::new(hash);
+        rig.block = 96;
+        // From beat 2 of a bar.
+        rig.press(Press::Loop(One), 6 * BEAT);
+        let stop = if finished {
+            rig.press(Press::Loop(One), 10 * BEAT);
+            let stop = 13 * BEAT + 9_600;
+            rig.press_late(Press::Loop(One), stop - 480, late);
+            stop
+        } else {
+            // The recording's end, a little after the beat it is taken for.
+            let stop = 10 * BEAT + 1_440;
+            rig.press_late(Press::Loop(One), stop - 480, late);
+            stop
+        };
+        rig.to(stop);
+        rig.song_stop();
+        rig.to(stop + 2 * BEAT);
+        let what = format!("late by {late}, finished {finished}");
+        assert_eq!(rig.state(One), LoopState::Stopped, "{what}");
+        assert_eq!(rig.engine.view(One).offset_beats, 2.0, "{what}");
+        rig.song_play(16.0);
+        let now = rig.run;
+        rig.to(now + 480);
+        let wet = rig.to(now + BEAT);
+        // The bar's first beat is the loop's third.
+        let layers = rig.layers();
+        let first = &layers[0].left;
+        let at = 2 * BEAT as usize;
+        same(&wet, &first[at + 480..at + BEAT as usize], 1e-6);
+    }
+}
+
+/// A host whose run frames jump far ahead and back again and again.
+#[test]
+fn run_frames_at_their_limit_do_not_overflow() {
+    let mut rig = Rig::new(hash);
+    rig.record(One, BEAT, 2);
+    rig.to(4 * BEAT);
+    let facts = rig.facts();
+    for i in 0..40_000u64 {
+        let run = [1 << 50, 0, (1 << 50) - 7, 5, u64::MAX, 1 << 62][i as usize % 6];
+        let press = [Press::Loop(One), Press::Loop(Two), Press::Stop][i as usize % 3];
+        if i % 5 == 0 {
+            rig.engine.press(TimedPress { press, run });
+        }
+        let (mut l, mut r) = ([0.1; 8], [0.1; 8]);
+        let facts = BlockFacts { run, ..facts };
+        rig.engine.process(&mut l, &mut r, &facts, &mut rig.host);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        rig.host.out.clear();
+    }
+}
+
+/// The blocks stay away while an overdub's round ends, and come back with a
+/// stop: what fades out then is all written.
+#[test]
+fn a_stop_right_after_a_long_gap_has_no_step() {
+    // Loudest at each beat, and 0 where the blocks stop.
+    let tone = sine(BEAT as f64, 50.0);
+    let mut rig = Rig::new(move |run| tone(run + 120));
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(One), 5 * BEAT);
+    rig.to(7 * BEAT - 600);
+    // Just before the start of a later round.
+    rig.run = 9 * BEAT - 120;
+    rig.press(Press::Stop, rig.run);
+    let wet = rig.to(9 * BEAT + 480);
+    let most = 2.0 * 1.5 * 0.25 * std::f64::consts::TAU / 480.0;
+    for (i, w) in wet.windows(2).enumerate() {
+        let step = f64::from((w[1] - w[0]).abs());
+        assert!(step <= most, "{step} at {i}");
+    }
+}
+
+/// The press was made before the blocks stayed away and comes after: the
+/// recording ends at the gap, as if it had come on time.
+#[test]
+fn a_press_from_before_a_long_gap_keeps_what_was_played() {
+    for late in [0, 2_000] {
+        let mut rig = Rig::new(hash);
+        rig.press_late(Press::Loop(One), BEAT + 700, late);
+        rig.to(BEAT + 1_440);
+        rig.run += 90_000;
+        rig.settle();
+        assert_eq!(rig.state(One), LoopState::Playing, "{late}");
+        let left = &rig.layers()[0].left;
+        assert_eq!(left.len() as u64, BEAT, "{late}");
+        assert_eq!(left[..1_440], input(BEAT, 1_440)[..], "{late}");
+    }
 }

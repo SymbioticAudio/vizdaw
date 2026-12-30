@@ -12,7 +12,7 @@
 
 use super::memory::{CHUNK_FRAMES, Holding, LayerAudio, SharedChunk};
 use super::outbox::Sending;
-use super::place::{FAR, Round, Rounds, fall, rise};
+use super::place::{FAR, LONG_AGO, Round, Rounds, fall, rise};
 use super::playback::{Enter, PIECE, ReadScratch, Scratch, Which};
 use super::port::{LoadedLayer, Port};
 use super::tape::{Made, Meta, Tape, Work, give_up};
@@ -111,10 +111,10 @@ impl Before {
         Before {
             left: vec![0.0; fade].into_boxed_slice(),
             right: vec![0.0; fade].into_boxed_slice(),
-            round: i64::MIN,
+            round: LONG_AGO,
             stretch: 0,
             peak: 0.0,
-            played: i64::MIN,
+            played: LONG_AGO,
         }
     }
 
@@ -123,7 +123,7 @@ impl Before {
         self.round = round;
         self.stretch = stretch.number;
         self.peak = 0.0;
-        self.played = i64::MIN;
+        self.played = LONG_AGO;
         let sides = self.left.iter_mut().zip(self.right.iter_mut());
         for (i, (l, r)) in sides.enumerate() {
             (*l, *r) = stretch.input(round - fade + i as i64, fade, holding);

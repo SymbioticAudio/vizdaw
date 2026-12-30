@@ -5,7 +5,7 @@ use super::capture::{Capture, Fresh};
 use super::clock::LengthSpec;
 use super::memory::{Holding, LayerAudio};
 use super::outbox::{Finished, News, Outbox, Sending};
-use super::place::{FAR, Rounds};
+use super::place::{FAR, LONG_AGO, Rounds};
 use super::playback::{Ending, Enter, Level, PIECE, Scratch, Tail, Voice, Which};
 use super::port::{LayerFacts, LoadedLayer, LoadedLoop, MAX_LAYERS, Port};
 use super::rules::LoopId;
@@ -87,7 +87,7 @@ impl Meta {
     /// The layer was faded out at run frame `now`, or not there, and comes
     /// back. // RT
     pub fn come_back(&mut self, now: i64, fade: i64) {
-        if self.from - now < fade {
+        if self.from < now + fade {
             self.from = self.from.max(now);
             self.enter = Enter::Soft;
         }
@@ -141,7 +141,7 @@ impl Tape {
             round: 0,
             round_end: 0,
             frames: 0,
-            from: i64::MIN,
+            from: LONG_AGO,
             enter: Enter::Soft,
             lead: None,
             loud: None,
@@ -166,7 +166,7 @@ impl Tape {
             shown: 0,
             voice: None,
             began: 0,
-            first_end: i64::MIN,
+            first_end: LONG_AGO,
             later: None,
             level: Level::ONE,
             tail: Tail::new(size),
@@ -469,7 +469,7 @@ impl Tape {
         }
         for meta in &mut self.metas {
             meta.announced = true;
-            meta.from = i64::MIN;
+            meta.from = LONG_AGO;
             meta.enter = Enter::Soft;
             meta.lead = None;
         }

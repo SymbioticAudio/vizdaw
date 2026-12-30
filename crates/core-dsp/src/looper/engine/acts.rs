@@ -268,8 +268,13 @@ impl LoopEngine {
         if self.tape(id).capture.writes_closed() {
             // Its button was pressed before; only the end of its input is
             // still coming in.
+            let first = self.tape(id).capture.first().copied();
+            if first.is_some_and(|first| close <= first.open) {
+                self.no_loop(id);
+                return;
+            }
             let (tape, mut w) = self.parts(id);
-            if tape.capture.first().is_some() {
+            if first.is_some() {
                 tape.cut_first(close);
             } else {
                 tape.cut_short(close, &mut w);
@@ -286,11 +291,7 @@ impl LoopEngine {
         };
         let written = close - first.open;
         if written <= 0 {
-            // Not a frame: there is no loop.
-            self.rules.loaded(id, false, false);
-            *of(&mut self.takes, id) = None;
-            let (tape, mut w) = self.parts(id);
-            tape.erase(&mut w);
+            self.no_loop(id);
             return;
         }
         if first_length(self.tape(id)).is_some_and(|frames| written >= frames) {
@@ -312,6 +313,15 @@ impl LoopEngine {
         }
         let fade = self.fade;
         self.parts(id).0.cut_first((close - fade).max(first.open));
+    }
+
+    /// Not a frame of the first layer could be written: the loop is
+    /// empty. // RT
+    fn no_loop(&mut self, id: LoopId) {
+        self.rules.loaded(id, false, false);
+        *of(&mut self.takes, id) = None;
+        let (tape, mut w) = self.parts(id);
+        tape.erase(&mut w);
     }
 }
 

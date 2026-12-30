@@ -10,6 +10,9 @@ use super::clock::round_start;
 /// The largest run frame or length used, so that sums cannot overflow and
 /// stay exact in an `f64`.
 pub(super) const FAR: i64 = 1 << 50;
+/// A run frame before all others: for what has always been so. Unlike the
+/// smallest `i64`, it can be counted with.
+pub(super) const LONG_AGO: i64 = -FAR;
 
 /// When a loop's rounds begin.
 ///

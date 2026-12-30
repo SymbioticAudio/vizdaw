@@ -384,7 +384,8 @@ impl LoopEngine {
     /// Takes in what the host says about the block. // RT
     fn begin_block(&mut self, facts: &BlockFacts, port: &mut dyn Port) {
         let mut run = self.own_run(facts.run);
-        if facts.run > FAR.unsigned_abs() {
+        if facts.run > FAR.unsigned_abs() || run > FAR {
+            // Too far to be true, or to be counted.
             run = self.now;
         }
         if !self.seen {
@@ -395,11 +396,16 @@ impl LoopEngine {
         } else if run > self.now {
             let gap = run - self.now;
             if gap > self.long_gap {
+                self.late_presses(port);
                 self.break_off(port);
             }
             self.one.tail.skip(gap);
             self.two.tail.skip(gap);
             self.now = run;
+            // What plays next may be what the gap left unwritten.
+            for id in BOTH {
+                self.record(id, run, port);
+            }
         }
         self.seen = true;
         self.shift = facts.shift.clamp(0, self.most_shift);
@@ -436,8 +442,8 @@ impl LoopEngine {
         *last = Some((done, self.now));
     }
 
-    /// The song jumped at run frame `at`: moves what counts by its beats onto the beat, by
-    /// less than a beat. // RT
+    /// The song jumped at run frame `at`: moves what counts by its
+    /// beats onto the beat, by less than a beat. // RT
     fn find_the_beat(&mut self, at: i64) {
         let here = self.clock.now();
         self.origin += here.off_the_beat(self.origin, here.beat(), self.now);
@@ -488,15 +494,21 @@ impl LoopEngine {
         }
     }
 
+    /// Carries out the presses made before the next frame. // RT
+    fn late_presses(&mut self, port: &mut dyn Port) {
+        while let Some((press, run)) = self.next_press(self.now - 1) {
+            self.arrive_all(run, port);
+            let places = BOTH.map(|id| self.stopped_place(id));
+            self.carry_out_press(press, run, port);
+            self.song_again(run, places, port);
+        }
+        self.arrive_all(self.now, port);
+    }
+
     /// Does all that is due at the next frame. // RT
     fn events(&mut self, port: &mut dyn Port) {
         // Those that come late were pressed before the song's own.
-        while let Some((press, run)) = self.next_press(self.now - 1) {
-            self.arrive_all(run, port);
-            self.carry_out_press(press, run, port);
-            self.song_again(run, port);
-        }
-        self.arrive_all(self.now, port);
+        self.late_presses(port);
         for i in 0..self.song.len() {
             if let Some(press) = self.song.get_mut(i).and_then(Option::take) {
                 self.carry_out_press(press, self.now, port);
@@ -513,8 +525,10 @@ impl LoopEngine {
     }
 
     /// A press made at run frame `run` came in late: the song's Stop, Play
-    /// or jump that came after it now meets what it did. // RT
-    fn song_again(&mut self, run: i64, port: &mut dyn Port) {
+    /// or jump that came after it now meets what it did. A loop that was
+    /// stopped, which this started and the song's Stop stops at once, keeps
+    /// its distance in `places`. // RT
+    fn song_again(&mut self, run: i64, places: [Option<f64>; 2], port: &mut dyn Port) {
         for i in 0..self.song_done.len() {
             let done = self.song_done.get(i).copied().flatten();
             let Some((done, at)) = done.filter(|(_, at)| *at > run) else {
@@ -526,8 +540,28 @@ impl LoopEngine {
             };
             self.arrive_all(at, port);
             match done {
-                Done::Press(song) => self.carry_out_press(song, at, port),
+                Done::Press(song) => {
+                    self.carry_out_press(song, at, port);
+                    if song == Press::SongStop {
+                        self.put_back(places);
+                    }
+                }
                 Done::Jump => self.find_the_beat(at),
+            }
+        }
+    }
+
+    /// The distance of a loop that is stopped. // RT
+    fn stopped_place(&self, id: LoopId) -> Option<f64> {
+        let stopped = self.rules.state(id) == LoopState::Stopped;
+        stopped.then_some(self.tape(id).made.offset_beats)
+    }
+
+    /// Gives the loops that are stopped again their distances. // RT
+    fn put_back(&mut self, places: [Option<f64>; 2]) {
+        for (id, place) in BOTH.into_iter().zip(places) {
+            if let Some(place) = place.filter(|_| self.stopped_place(id).is_some()) {
+                self.parts(id).0.made.offset_beats = place;
             }
         }
     }
