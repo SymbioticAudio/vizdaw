@@ -1,12 +1,13 @@
 //! When a key that plays in time was pressed: a looper's, or Tap Tempo's. A
 //! press counts from the moment of its key event, not from when the app
-//! gets to it, and a held key presses once.
+//! gets to it, and a held key presses once. Tap's button is timed so too
+//! ([`clicked`]).
 //!
-//! macOS: AppKit's current event has the time of the key and says whether
-//! it repeats. Its age against `NSProcessInfo.systemUptime` is taken from
+//! macOS: AppKit's current event has the time of the press and says whether
+//! a key repeats. Its age against `NSProcessInfo.systemUptime` is taken from
 //! the host clock.
 //!
-//! Linux gap: GPUI drops the time of a key event and, on X11, does not say
+//! Linux gap: GPUI drops the time of an event and, on X11, does not say
 //! that it repeats. A press there counts from when GPUI hands it over, and
 //! a key counts as held until it is up, or until no repeat came for
 //! [`REPEATS_WITHIN`] (its release was lost).
@@ -21,10 +22,11 @@ use vizdaw_app::looper;
 /// A held key repeats sooner than this, its first repeat too.
 const REPEATS_WITHIN: Duration = Duration::from_millis(1_500);
 
-/// What the platform says about the key event being handled.
+/// What the platform says about the key event being handled (in tests, the
+/// mouse press too).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyFacts {
-    /// How long ago the key went down.
+    /// How long ago it went down.
     pub age: Duration,
     /// Whether it is a held key's repeat; none: it does not say.
     pub repeat: Option<bool>,
@@ -88,27 +90,57 @@ pub(crate) fn down(cx: &mut App) -> Option<u64> {
     if facts.repeat.unwrap_or(recent) {
         return None;
     }
-    let pressed = now.checked_sub(facts.age).unwrap_or(now);
-    Some(looper::host_ns(pressed))
+    Some(at(facts.age, now))
+}
+
+/// The host clock's time of the left mouse press being handled.
+pub(crate) fn clicked(cx: &App) -> u64 {
+    let age = match cx.try_global::<FactsSource>() {
+        Some(f) => (f.0)().age,
+        None => live_click(),
+    };
+    at(age, Instant::now())
+}
+
+/// The host clock's time `age` before `now`.
+fn at(age: Duration, now: Instant) -> u64 {
+    looper::host_ns(now.checked_sub(age).unwrap_or(now))
+}
+
+/// AppKit's current event, if it is a `kind`, and how long ago it was.
+#[cfg(target_os = "macos")]
+fn current(
+    kind: objc2_app_kit::NSEventType,
+) -> Option<(objc2::rc::Retained<objc2_app_kit::NSEvent>, Duration)> {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSProcessInfo;
+
+    let mtm = objc2::MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .filter(|e| e.r#type() == kind)?;
+    let age = NSProcessInfo::processInfo().systemUptime() - event.timestamp();
+    Some((event, Duration::try_from_secs_f64(age).unwrap_or_default()))
 }
 
 #[cfg(target_os = "macos")]
 fn live() -> KeyFacts {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEventType};
-    use objc2_foundation::NSProcessInfo;
+    current(objc2_app_kit::NSEventType::KeyDown).map_or_else(KeyFacts::default, |(e, age)| {
+        KeyFacts {
+            age,
+            repeat: Some(e.isARepeat()),
+        }
+    })
+}
 
-    let event = MainThreadMarker::new()
-        .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
-        .filter(|e| e.r#type() == NSEventType::KeyDown);
-    let Some(event) = event else {
-        return KeyFacts::default();
-    };
-    let age = NSProcessInfo::processInfo().systemUptime() - event.timestamp();
-    KeyFacts {
-        age: Duration::try_from_secs_f64(age).unwrap_or_default(),
-        repeat: Some(event.isARepeat()),
-    }
+#[cfg(target_os = "macos")]
+fn live_click() -> Duration {
+    current(objc2_app_kit::NSEventType::LeftMouseDown).map_or(Duration::ZERO, |(_, age)| age)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn live_click() -> Duration {
+    Duration::ZERO
 }
 
 #[cfg(not(target_os = "macos"))]

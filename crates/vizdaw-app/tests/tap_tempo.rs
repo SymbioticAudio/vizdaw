@@ -449,32 +449,126 @@ fn a_drag_or_recording_begun_mid_run_drops_it() {
     assert!(f.edits().is_empty());
 }
 
-/// On a real session, with its undo.
-#[test]
-fn an_undo_that_removes_the_tempo_change_drops_it() {
+/// The demo on a real session, at 92 BPM, then `tempo` set in a step of
+/// its own; the playhead is in bar 2.
+fn real(tempo: Vec<TempoPointRow>) -> DocumentModel {
     let session = vizdaw_ffi::Session::new_demo().unwrap();
     let mut m = DocumentModel::new(session).unwrap();
-    let seq = m.selected_seq().unwrap();
-    let map = |m: &DocumentModel| m.sequence_info(seq).unwrap().tempo.clone();
-    let set = |m: &mut DocumentModel, tempo: Vec<TempoPointRow>| {
-        let edit = SequenceEdit::SetTempo { seq, tempo };
-        assert!(m.edit(EditCommand::Sequence { edit }), "{:?}", m.status());
-    };
-    let two = vec![point(0, 92.), point(BAR, 100.)];
-    set(&mut m, vec![point(0, 92.)]);
-    set(&mut m, two.clone());
+    set_map(&mut m, vec![point(0, 92.)]);
+    set_map(&mut m, tempo);
     m.move_to(BAR + BEAT).unwrap();
+    m
+}
+
+fn set_map(m: &mut DocumentModel, tempo: Vec<TempoPointRow>) {
+    let seq = m.selected_seq().unwrap();
+    let edit = SequenceEdit::SetTempo { seq, tempo };
+    assert!(m.edit(EditCommand::Sequence { edit }), "{:?}", m.status());
+}
+
+fn map(m: &DocumentModel) -> Vec<TempoPointRow> {
+    let info = m.sequence_info(m.selected_seq().unwrap()).unwrap();
+    info.tempo.clone()
+}
+
+/// The user's Undo and Redo: a key, the menu or a learned button.
+fn press(m: &mut DocumentModel, id: &str) {
+    perform_from_menu(id, m).unwrap();
+}
+
+#[test]
+fn the_users_undo_drops_only_the_taps() {
+    let mut m = real(vec![point(0, 100.)]);
     tap(&mut m, &FOUR);
-    m.undo();
+    press(&mut m, "edit.undo");
+    assert!(!m.tapping());
+    assert_eq!(m.status(), None, "as Esc");
+    assert_eq!(map(&m), [point(0, 100.)], "the edit before stays");
     poll(&mut m, 4000);
+    assert_eq!(map(&m), [point(0, 100.)]);
+    press(&mut m, "edit.undo");
+    assert_eq!(map(&m), [point(0, 92.)]);
+    press(&mut m, "edit.redo");
+    assert_eq!(map(&m), [point(0, 100.)], "Redo still reaches it");
+}
+
+#[test]
+fn undo_drops_taps_with_nothing_else_to_undo() {
+    let (f, mut m) = song(two_tempos(), 0);
+    assert!(!enabled("edit.undo", &m));
+    tap(&mut m, &[0]);
+    assert!(enabled("edit.undo", &m));
+    press(&mut m, "edit.undo");
+    assert!(!m.tapping());
+    assert!(!f.calls().iter().any(|c| c == "undo"));
+    assert!(!enabled("edit.undo", &m));
+}
+
+#[test]
+fn redo_drops_the_taps_and_redoes() {
+    let mut m = real(vec![point(0, 100.)]);
+    press(&mut m, "edit.undo");
+    tap(&mut m, &FOUR);
+    press(&mut m, "edit.redo");
+    assert!(!m.tapping());
+    poll(&mut m, 4000);
+    assert_eq!(map(&m), [point(0, 100.)]);
+}
+
+/// Co-Producer's and the control channel's.
+#[test]
+fn a_programs_undo_drops_the_taps_and_undoes() {
+    let mut m = real(vec![point(0, 100.)]);
+    tap(&mut m, &FOUR);
+    run_command("edit.undo", &[], &mut m).unwrap();
+    assert!(!m.tapping());
+    poll(&mut m, 4000);
+    assert_eq!(map(&m), [point(0, 92.)]);
+    tap(&mut m, &FOUR.map(|t| t + 10_000));
+    run_command("edit.redo", &[], &mut m).unwrap();
+    assert!(!m.tapping());
+    poll(&mut m, 14_000);
+    assert_eq!(map(&m), [point(0, 100.)], "Redo still reaches it");
+}
+
+#[test]
+fn a_tempo_set_mid_run_stays() {
+    let mut m = real(vec![point(0, 100.)]);
+    tap(&mut m, &FOUR);
+    set_map(&mut m, vec![point(0, 130.)]);
+    poll(&mut m, 4000);
+    assert!(!m.tapping());
+    assert_eq!(map(&m), [point(0, 130.)]);
+    assert_eq!(
+        m.status(),
+        Some("The tempo changed while you tapped, so your taps were not used.")
+    );
+    // An edit elsewhere in the map does not matter; the taps are one step.
+    let two = |bpm| vec![point(0, bpm), point(8 * BAR, 80.)];
+    tap(&mut m, &FOUR.map(|t| t + 10_000));
+    set_map(&mut m, two(130.));
+    poll(&mut m, 14_000);
+    assert_eq!(map(&m), two(96.2));
+    press(&mut m, "edit.undo");
+    assert_eq!(map(&m), two(130.));
+}
+
+#[test]
+fn an_undo_that_removes_the_tempo_change_drops_it() {
+    let two = vec![point(0, 92.), point(BAR, 100.)];
+    let mut m = real(two.clone());
+    tap(&mut m, &FOUR);
+    run_command("edit.undo", &[], &mut m).unwrap();
+    poll(&mut m, 4000);
+    assert!(!m.tapping());
+    assert_eq!(map(&m), [point(0, 92.)]);
+    // So does an edit that removes it, at the end.
+    press(&mut m, "edit.redo");
+    assert_eq!(map(&m), two);
+    tap(&mut m, &FOUR.map(|t| t + 10_000));
+    set_map(&mut m, vec![point(0, 92.)]);
+    poll(&mut m, 14_000);
     assert!(!m.tapping());
     assert_eq!(m.status(), Some(READOUT_GONE));
     assert_eq!(map(&m), [point(0, 92.)]);
-    // With it there, the taps are one undo step.
-    m.redo();
-    tap(&mut m, &FOUR.map(|t| t + 10_000));
-    poll(&mut m, 14_000);
-    assert_eq!(map(&m), [point(0, 92.), point(BAR, 96.2)]);
-    m.undo();
-    assert_eq!(map(&m), two);
 }

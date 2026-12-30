@@ -125,6 +125,8 @@ pub(crate) struct Taps {
     run: TapRun,
     /// The tempo it changes, fixed at the first tap.
     entry: ReadoutEntry,
+    /// That tempo's BPM then: a run never writes over a later edit.
+    bpm: Option<f64>,
 }
 
 impl DocumentModel {
@@ -188,15 +190,22 @@ impl DocumentModel {
         let meter = self.sequence_info(entry.seq()).map(|i| i.meter.as_slice());
         let beat = beat_ticks(playhead, meter.unwrap_or_default());
         let quarters = beat as f64 / crate::arrangement::PPQ as f64;
+        let bpm = self.tapped_tempo(&entry).map(|(point, _)| point.bpm);
         self.taps = Some(Taps {
             run: TapRun::start(at_ns, quarters),
             entry,
+            bpm,
         });
     }
 
     /// Ends the run, if there is one, and sets its tempo in one undo step.
     fn end_taps(&mut self) {
-        let Some(Taps { run, entry }) = self.taps.take() else {
+        let Some(Taps {
+            run,
+            entry,
+            bpm: old,
+        }) = self.taps.take()
+        else {
             return;
         };
         let Some(bpm) = run.result() else {
@@ -206,6 +215,12 @@ impl DocumentModel {
             return;
         };
         let before = self.tapped_tempo(&entry);
+        if let Some((point, _)) = &before
+            && Some(point.bpm) != old
+        {
+            self.say("The tempo changed while you tapped, so your taps were not used.".into());
+            return;
+        }
         // Refused, or with the tempo gone, it has said why.
         if !commit_readout(self, TransportField::Tempo, &format!("{bpm:.1}"), &entry) {
             return;

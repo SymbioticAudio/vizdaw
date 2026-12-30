@@ -610,7 +610,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         return false;
     }
     match id {
-        "edit.undo" => doc.can_undo() && !doc.gesture_open(),
+        "edit.undo" => doc.tapping() || (doc.can_undo() && !doc.gesture_open()),
         "edit.redo" => doc.can_redo() && !doc.gesture_open(),
         // Midi-regions Task 12: any song with a shown sequence; a
         // playhead outside every region says so when it runs.
@@ -745,6 +745,11 @@ pub fn perform_from_menu_in(
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
+        // Taps go first, as with Esc: Undo means them and not the edit
+        // before them. Redo drops them and goes on.
+        if doc.cancel_taps() && undo {
+            return Ok(ran(doc));
+        }
         if !(if undo { doc.can_undo() } else { doc.can_redo() }) {
             return Err(refused(
                 doc,
@@ -1235,7 +1240,10 @@ fn select_new(doc: &mut DocumentModel, seq: u64, before: &[u64]) {
 }
 
 /// Undo or Redo over the channel: a busy core is the call's `busy` error.
+/// Taps are dropped, and the step is made all the same: a program means its
+/// step.
 fn run_step(undo: bool, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    doc.cancel_taps();
     let has = if undo { doc.can_undo() } else { doc.can_redo() };
     if !has {
         return Err(unavailable(if undo {

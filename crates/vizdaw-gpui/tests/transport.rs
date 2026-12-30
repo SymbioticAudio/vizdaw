@@ -2608,3 +2608,32 @@ fn a_custom_bar_still_has_tap(cx: &mut TestAppContext) {
     s.tap_ago(&[0]);
     assert!(s.has("button", "Tap"), "the popover stays");
 }
+
+/// A mouse tap counts from the press too, not from when the app gets to
+/// it: seen together, these two are half a second apart.
+#[gpui::test]
+fn a_mouse_tap_counts_from_its_press(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
+    let mut s = tap_setup(cx);
+    let age = Rc::new(Cell::new(Duration::from_millis(1000)));
+    let answer = age.clone();
+    s.cx.update(|_, cx| {
+        let facts = move || KeyFacts {
+            age: answer.get(),
+            repeat: None,
+        };
+        set_key_facts(facts, cx);
+    });
+    let at = s.center("button", "Tap");
+    s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    age.set(Duration::from_millis(500));
+    s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    s.cx.run_until_parked();
+    let text = s.value("textfield", READOUT);
+    let shown = text.as_str().unwrap();
+    let bpm: f64 = shown.trim_start_matches('\u{2248}').trim().parse().unwrap();
+    // The app's own time between the two only makes them slower.
+    assert!(bpm > 90. && bpm <= 120., "{text}");
+}

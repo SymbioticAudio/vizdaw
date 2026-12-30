@@ -39,10 +39,11 @@ Tempo can be from 5 to 999 BPM. Meters are typed as beats over note value, such 
 Press **Tap**, beside the transport bar's Tempo readout, in time with the music. [[cmd:transport.tap_tempo]] is the same tap from the Transport menu, a key or a MIDI button.
 - One tap is one click of the metronome: a quarter note in 4/4, an eighth note in 6/8.
 - From the second tap, the readout shows your speed. It is the average of the last eight taps, to 0.1 BPM.
-- Tap at least four times. Fewer change nothing. Escape cancels.
+- Tap at least four times. Fewer change nothing.
+- Escape cancels. So does Undo, which leaves your last edit alone; press it again to undo that. Redo drops the taps too, and then redoes.
 - When you stop, the song takes the tempo once, in one undo step. You have stopped when two beats pass without a tap, or two seconds at most.
 
-In a song with tempo changes, taps change the one in force where the playhead was at your first tap, as typing in the readout does. The others stay. On a curve, the curve's start changes. To add a tempo change, insert it first, then tap.
+In a song with tempo changes, taps change the one in force where the playhead was at your first tap, as typing in the readout does. The others stay. On a curve, the curve's start changes. To add a tempo change, insert it first, then tap. If that tempo is edited while you tap, your taps are not used, and the status line says so.
 Audio does not stretch to a new tempo. If the sequence has audio, the status line says that it no longer fits the bars.
 You cannot tap while recording, or while another sequence plays.
 

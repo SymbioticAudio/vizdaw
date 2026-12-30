@@ -1618,7 +1618,8 @@ fn tap_button(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                this.with_model(cx, |d| d.tap_tempo(None));
+                let pressed = crate::press_time::clicked(cx);
+                this.with_model(cx, |d| d.tap_tempo(Some(pressed)));
             }),
         );
     crate::sheet_host::with_help(button, TAP_HELP).into_any_element()
