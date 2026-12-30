@@ -1365,13 +1365,9 @@ fn waiting_presses_can_be_taken_out_in_order() {
     }
     let mut taken = Vec::new();
     while let Some(p) = rig.engine.take_press() {
-        taken.push((p.press, p.run));
+        taken.push(p);
     }
-    let want = [
-        (Press::Stop, BEAT + 3_000),
-        (Press::Loop(One), BEAT + 6_000),
-        (Press::Loop(Two), BEAT + 9_000),
-    ];
+    let want = [Press::Stop, Press::Loop(One), Press::Loop(Two)];
     assert_eq!(taken, want);
     rig.to(2 * BEAT);
     assert_eq!(rig.state(One), LoopState::Empty);

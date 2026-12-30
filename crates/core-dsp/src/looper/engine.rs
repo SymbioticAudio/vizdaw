@@ -207,11 +207,9 @@ impl LoopEngine {
         *of(&mut self.resume, id) = Some(ago);
     }
 
-    /// Takes out the earliest of the presses that wait for their time, with
-    /// that. // RT
-    pub fn take_press(&mut self) -> Option<TimedPress> {
-        let i = self.first_press(FAR)?.0;
-        self.presses.get_mut(i)?.take()
+    /// Takes out the earliest of the presses that wait for their time. // RT
+    pub fn take_press(&mut self) -> Option<Press> {
+        self.next_press(FAR).map(|(press, _)| press)
     }
 
     /// Takes new settings; they act from the next press. // RT
@@ -444,11 +442,20 @@ impl LoopEngine {
                 started.then_some(Press::SongPlay),
             ],
         };
+        let mut first = true;
         for id in BOTH {
             let ago = of(&mut self.resume, id).take();
             if let Some(ago) = ago.filter(|_| self.rules.resumed(id)) {
                 let ago = i64::try_from(ago).map_or(FAR, |ago| ago.min(FAR));
+                let distance = self.tape(id).made.offset_beats;
                 self.play_from_top(id, (self.now - ago).max(0));
+                // It keeps its distance: the origin is where that says.
+                let made = &mut self.parts(id).0.made;
+                let off = std::mem::replace(&mut made.offset_beats, distance) - distance;
+                if std::mem::take(&mut first) {
+                    let here = self.clock.now();
+                    self.origin = here.run_at(here.beats_at(self.origin) + off);
+                }
             }
         }
         if facts.jumped && facts.playing && !facts.song_started {
@@ -602,13 +609,6 @@ impl LoopEngine {
 
     /// Takes the earliest press at or before run frame `until`. // RT
     fn next_press(&mut self, until: i64) -> Option<(Press, i64)> {
-        let (i, run) = self.first_press(until)?;
-        let press = self.presses.get_mut(i)?.take()?;
-        Some((press.press, run))
-    }
-
-    /// The place and the run frame of that press. // RT
-    fn first_press(&self, until: i64) -> Option<(usize, i64)> {
         let mut first: Option<(usize, i64)> = None;
         for (i, press) in self.presses.iter().enumerate() {
             let Some(press) = press else {
@@ -619,7 +619,9 @@ impl LoopEngine {
                 first = Some((i, run));
             }
         }
-        first
+        let (i, run) = first?;
+        let press = self.presses.get_mut(i)?.take()?;
+        Some((press.press, run))
     }
 
     /// The run frame of a press; one that lies too far ahead to be true is

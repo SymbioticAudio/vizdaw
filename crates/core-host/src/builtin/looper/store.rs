@@ -726,6 +726,10 @@ impl LoopStore {
     /// already. Any thread but the audio thread: the first press of a loop
     /// brings the memory for its recording.
     ///
+    /// Once the effect has run, a press made before the first block after a
+    /// restart starts nothing: a Stop or a Clear is carried out in that
+    /// block, any other is dropped.
+    ///
     /// The song must hear of a Clear too: until [`LoopStore::show`] is given
     /// a set without the loop, the store may bring it back.
     pub fn press(&self, p: Press, host_time_ns: u64) -> bool {
@@ -876,8 +880,6 @@ impl LoopStore {
             return false;
         };
         shared.settle(deck, desk);
-        // Should the slot come back, nothing is to begin by itself.
-        deck.forget_presses();
         shared.idle();
         true
     }
@@ -908,8 +910,10 @@ impl LoopStore {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         let mut deck = lock(&shared.parked).take()?;
-        if deck.engine.is_none() || deck.rate != rate {
-            self.change_rate(&mut deck, desk, rate, max_frames);
+        // A take ends with a restart, and one that waits is given up: a new
+        // engine has neither.
+        if deck.engine.is_none() || deck.rate != rate || deck.records() {
+            self.renew(&mut deck, desk, rate, max_frames);
         }
         desk.rate = Some(rate);
         if shared.pressed.load(Ordering::Acquire) > 0 {
@@ -925,8 +929,8 @@ impl LoopStore {
         Some(deck)
     }
 
-    /// Gives `deck` an engine at `rate` that plays the same loops.
-    fn change_rate(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize) {
+    /// Gives `deck` a new engine at `rate` that plays the same loops.
+    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize) {
         let shared = &*self.shared;
         let from = deck.rate;
         let passed = shared.settle(deck, desk);

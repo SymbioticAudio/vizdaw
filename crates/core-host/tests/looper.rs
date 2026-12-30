@@ -45,6 +45,8 @@ struct Song {
     /// A loop's first layer takes the place of the loop the song has, as if
     /// that had been cleared; else it goes on top.
     replaces: bool,
+    /// An overdub may be a part of a round: chunks of it can be missing.
+    parts: bool,
 }
 
 impl Song {
@@ -61,6 +63,7 @@ impl Song {
             other: Vec::new(),
             done: Vec::new(),
             replaces: false,
+            parts: false,
         }
     }
 
@@ -100,9 +103,9 @@ impl Song {
                 right[at..at + m].copy_from_slice(&c.chunk.right[..m]);
                 false
             });
-            // No layer here has a gap of a whole chunk.
             let all: BTreeSet<u32> = (0..n.div_ceil(CHUNK_FRAMES) as u32).collect();
-            assert_eq!(seen, all, "the chunks of {token}");
+            assert!(seen.is_subset(&all), "the chunks of {token}");
+            assert!(self.parts || seen == all, "{seen:?} of {token}");
             let media = MediaId(u64::from(token));
             let pcm = LayerPcm { left, right, rate };
             assert!(self.media.insert(media, Arc::new(pcm)).is_none());
@@ -232,6 +235,27 @@ impl Rig {
         self.run = 0;
         self.rate = rate;
         self.start();
+    }
+
+    /// The device comes back at `rate` after `seconds` away.
+    fn come_back(&mut self, seconds: f64, rate: f64) {
+        self.since = self.now() + seconds;
+        self.run = 0;
+        self.rate = rate;
+        self.start();
+    }
+
+    /// The song starts or stops where it stands.
+    fn play(&mut self, on: bool) {
+        let by = self.now() * 2.0;
+        self.beats += if on { -by } else { by };
+        self.playing = on;
+    }
+
+    fn is_recording(&self, id: LoopId) -> bool {
+        use LoopState::{Finishing, Overdubbing, Recording, Waiting};
+        let state = self.state(id);
+        matches!(state, Waiting | Recording | Finishing | Overdubbing)
     }
 
     fn now(&self) -> f64 {
@@ -480,39 +504,28 @@ fn half_and_reversed_layers_survive_another_rate() {
 
 #[test]
 fn a_restart_while_recording_keeps_what_was_played() {
-    // At the same rate the recording goes on.
-    let mut rig = Rig::new(four_tones);
-    rig.press(Press::Loop(One), 0.0);
-    rig.wait_for_spares();
-    rig.to(1.2);
-    rig.stop();
-    rig.block = 256;
-    rig.start();
-    rig.to(2.0);
-    rig.press(Press::Loop(One), 2.0);
-    assert_loops(&rig.to(7.0)[4_800..], 2.1, SR, 1e-3);
-    assert_eq!(rig.song.done.len(), 1);
-
-    // At another rate it ends there, as if pressed, and plays.
-    let mut rig = Rig::new(sweep);
-    rig.song.set.loops[0].unit = LoopUnit::Free;
-    rig.song.show(&rig.store);
-    rig.press(Press::Loop(One), 0.0);
-    rig.wait_for_spares();
-    rig.to(1.2);
-    rig.restart_at(44_100.0);
-    rig.to(1.3);
-    rig.song.idle(&rig.store);
-    let (_, id, frames, rate, facts) = rig.song.done[0];
-    assert_eq!((id, frames, rate), (One, 57_600, SR));
-    assert!(facts.first);
-    let media = rig.song.set.loops[0].layers[0].media;
-    let pcm = &rig.song.media[&media];
-    for (i, x) in pcm.left.iter().enumerate().skip(6_000).take(45_000) {
-        assert!((x - sweep(i as f64 / SR)).abs() < 1e-3, "frame {i}");
+    // It ends there, as if pressed, and plays.
+    for new in [SR, 44_100.0] {
+        let mut rig = Rig::new(sweep);
+        rig.song.set.loops[0].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        rig.press(Press::Loop(One), 0.0);
+        rig.wait_for_spares();
+        rig.to(1.2);
+        rig.restart_at(new);
+        rig.to(1.3);
+        rig.song.idle(&rig.store);
+        let (_, id, frames, rate, facts) = rig.song.done[0];
+        assert_eq!((id, frames, rate), (One, 57_600, SR));
+        assert!(facts.first);
+        let media = rig.song.set.loops[0].layers[0].media;
+        let pcm = &rig.song.media[&media];
+        for (i, x) in pcm.left.iter().enumerate().skip(6_000).take(45_000) {
+            assert!((x - sweep(i as f64 / SR)).abs() < 1e-3, "frame {i}");
+        }
+        assert_eq!(rig.state(One), LoopState::Playing);
+        assert!(rig.to(3.0).iter().any(|x| x.abs() > 0.1));
     }
-    assert_eq!(rig.state(One), LoopState::Playing);
-    assert!(rig.to(3.0).iter().any(|x| x.abs() > 0.1));
 }
 
 #[test]
@@ -1262,45 +1275,16 @@ fn a_device_that_counts_from_0_again_changes_nothing() {
     rig.to(rig.now() + 0.1);
     assert_eq!(rig.store.view().loops[0].layers, 0);
 
-    // While it records: the take goes on, and what follows is not held up.
+    // While it records: what follows is not held up.
     let mut rig = Rig::new(four_tones);
     rig.wait_and_press();
     rig.to(1.2);
     rig.restart();
-    rig.to(2.0);
-    rig.press(Press::Loop(One), 2.0);
-    assert_loops(&rig.to(7.0)[4_800..], 2.1, SR, 1e-3);
+    rig.to(3.0);
     assert_eq!(rig.song.done.len(), 1);
     rig.clear();
-    rig.to(7.1);
+    rig.to(3.1);
     assert_eq!(rig.store.view().loops[0].layers, 0);
-}
-
-#[test]
-fn a_press_that_waits_over_a_restart_keeps_its_time() {
-    // Not yet taken, and taken but still to come.
-    for taken in [false, true] {
-        let mut rig = Rig::new(sweep);
-        rig.song.set.loops[0].unit = LoopUnit::Free;
-        rig.song.show(&rig.store);
-        rig.to(3.0);
-        if taken {
-            rig.press(Press::Loop(One), 3.3);
-            rig.to(3.1);
-        } else {
-            rig.press(Press::Loop(One), 2.95);
-        }
-        let start = if taken { 3.3 } else { 2.95 };
-        rig.restart();
-        rig.to(4.5);
-        rig.press(Press::Loop(One), 4.5);
-        rig.to(6.0);
-        let (_, _, frames, _, _) = rig.song.done[0];
-        assert_eq!(frames, ((4.5 - start) * SR).round() as u64, "{taken}");
-        let media = rig.song.set.loops[0].layers[0].media;
-        let x = rig.song.media[&media].left[20_000];
-        assert!((x - sweep(start + 20_000.0 / SR)).abs() < 1e-3, "{taken}");
-    }
 }
 
 #[test]
@@ -1381,104 +1365,269 @@ fn a_loop_that_the_song_emptied_does_not_record_after_a_restart() {
     }
 }
 
+/// The device's rate before a restart is [`SR`]; these come after it.
+const RATES: [f64; 2] = [SR, 44_100.0];
+
 #[test]
-fn a_press_still_to_come_waits_for_the_new_rate() {
-    // One that starts a take.
-    let mut rig = Rig::new(sweep);
-    rig.song.set.loops[1].unit = LoopUnit::Free;
-    rig.song.show(&rig.store);
-    rig.to(3.0);
-    rig.press(Press::Loop(Two), 3.2);
-    rig.to(3.1);
-    rig.restart_at(44_100.0);
-    assert!(rig.store.events().is_empty(), "nothing was recorded");
-    rig.to(4.5);
-    assert_eq!(rig.state(Two), LoopState::Recording);
-    rig.press(Press::Loop(Two), 4.5);
-    rig.to(6.0);
-    let (_, id, frames, rate, _) = rig.song.done[0];
-    assert_eq!((id, frames, rate), (Two, 57_330, 44_100.0));
-    let media = rig.song.set.loops[1].layers[0].media;
-    let x = rig.song.media[&media].left[20_000];
-    assert!((x - sweep(3.2 + 20_000.0 / 44_100.0)).abs() < 1e-3);
-
-    // One that ends a take: the restart ended it, and it is no overdub.
-    let mut rig = Rig::new(sweep);
-    rig.song.set.loops[0].unit = LoopUnit::Free;
-    rig.song.show(&rig.store);
-    rig.wait_and_press();
-    rig.to(2.0);
-    rig.press(Press::Loop(One), 2.2);
-    rig.to(2.1);
-    rig.restart_at(44_100.0);
-    rig.to(5.0);
-    assert_eq!(rig.state(One), LoopState::Playing);
-    assert_eq!(rig.song.done.len(), 1);
-    let frames = rig.song.done[0].2;
-    assert!((100_800..=101_280).contains(&frames), "{frames}");
-
-    // One that gives up a take still waiting for its beat: so did the
-    // restart, and no other begins.
-    let mut rig = Rig::new(sweep);
-    rig.to(2.8);
-    rig.press(Press::Loop(One), 2.8);
-    rig.to(2.85);
-    assert_eq!(rig.state(One), LoopState::Waiting);
-    rig.press(Press::Loop(One), 2.95);
-    rig.to(2.9);
-    rig.restart_at(44_100.0);
-    rig.to(4.0);
-    assert_eq!(rig.state(One), LoopState::Empty);
-
-    // One that starts an overdub: the loop is ready again by then. Over two
-    // restarts.
-    let mut rig = Rig::one_bar(sweep);
-    rig.press(Press::Loop(One), 4.5);
-    rig.to(4.1);
-    rig.restart_at(44_100.0);
-    rig.to(4.3);
-    rig.restart_at(96_000.0);
-    rig.to(4.45);
-    assert_eq!(rig.state(One), LoopState::Playing);
-    rig.to(4.55);
-    assert_eq!(rig.state(One), LoopState::Overdubbing);
-
-    // A Stop stops the loop at its time.
-    let mut rig = Rig::one_bar(four_tones);
-    rig.press(Press::Stop, 4.3);
-    rig.to(4.1);
-    rig.restart_at(44_100.0);
-    rig.to(4.25);
-    assert_eq!(rig.state(One), LoopState::Playing);
-    rig.to(4.35);
-    assert_eq!(rig.state(One), LoopState::Stopped);
+fn no_press_made_before_a_restart_starts_a_take() {
+    for rate in RATES {
+        // Two to come when the device goes, which comes back when the first
+        // is long over, and the second not.
+        for away in [0.0, 2.15, 2.7] {
+            let mut rig = Rig::new(sweep);
+            rig.to(3.0);
+            rig.press(Press::Loop(One), 3.2);
+            rig.press(Press::Loop(One), 4.9);
+            rig.to(3.1);
+            rig.stop();
+            rig.come_back(away, rate);
+            rig.to(rig.now() + 4.0);
+            assert_eq!(rig.state(One), LoopState::Empty, "{away}, {rate}");
+            assert!(rig.song.done.is_empty());
+            // One made after it works.
+            rig.press(Press::Loop(One), rig.now());
+            rig.to(rig.now() + 1.0);
+            assert_eq!(rig.state(One), LoopState::Recording);
+        }
+        // One a minute old.
+        let mut rig = Rig::new(sweep);
+        rig.to(3.0);
+        rig.stop();
+        rig.press(Press::Loop(One), 3.0);
+        rig.come_back(60.0, rate);
+        rig.to(rig.now() + 1.0);
+        assert_eq!(rig.state(One), LoopState::Empty, "{rate}");
+        // A take waits for its beat, and is given up while the device is
+        // away; or it is not.
+        for pressed in [true, false] {
+            let mut rig = Rig::new(sweep);
+            rig.to(2.8);
+            rig.press(Press::Loop(One), 2.8);
+            rig.to(2.85);
+            assert_eq!(rig.state(One), LoopState::Waiting);
+            rig.stop();
+            if pressed {
+                rig.press(Press::Loop(One), 2.9);
+            }
+            rig.come_back(0.05, rate);
+            rig.to(5.0);
+            assert_eq!(rig.state(One), LoopState::Empty, "{pressed}, {rate}");
+        }
+        // The effect was removed, and that is undone.
+        let mut rig = Rig::new(sweep);
+        rig.to(3.0);
+        rig.press(Press::Loop(One), 3.2);
+        rig.to(3.1);
+        rig.stop();
+        assert!(rig.store.finish());
+        rig.come_back(0.0, rate);
+        rig.to(4.0);
+        assert_eq!(rig.state(One), LoopState::Empty, "{rate}");
+        assert!(rig.song.done.is_empty());
+    }
 }
 
 #[test]
-fn a_press_whose_time_passed_long_ago_records_nothing() {
-    // The device was away for a minute.
-    let mut rig = Rig::new(sweep);
-    rig.to(3.0);
-    rig.press(Press::Loop(One), 3.2);
-    rig.to(3.1);
-    rig.stop();
-    rig.since = rig.now() + 60.0;
-    rig.run = 0;
-    rig.rate = 44_100.0;
-    rig.start();
-    rig.to(rig.now() + 1.0);
-    assert_eq!(rig.state(One), LoopState::Empty);
-    // The effect was removed, and that is undone.
-    let mut rig = Rig::new(sweep);
-    rig.to(3.0);
-    rig.press(Press::Loop(One), 3.2);
-    rig.to(3.1);
-    rig.stop();
-    assert!(rig.store.finish());
-    rig.start();
-    rig.to(4.0);
-    assert_eq!(rig.state(One), LoopState::Empty);
-    assert!(rig.song.done.is_empty());
+fn no_press_made_before_a_restart_starts_an_overdub() {
+    for rate in RATES {
+        // Its start is made while the loop is not ready, its end when it is.
+        let mut rig = Rig::one_bar(sweep);
+        rig.press(Press::Loop(One), 4.3);
+        rig.press(Press::Loop(One), 4.8);
+        rig.to(4.1);
+        rig.store.hold_conversion(true);
+        rig.restart_at(rate);
+        rig.to(4.5);
+        rig.store.hold_conversion(false);
+        rig.to(8.0);
+        assert_eq!(rig.state(One), LoopState::Playing, "{rate}");
+        assert_eq!(rig.song.done.len(), 1);
+        // The end of a take that the restart ended.
+        let mut rig = Rig::new(sweep);
+        rig.song.set.loops[0].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        rig.wait_and_press();
+        rig.to(2.0);
+        rig.press(Press::Loop(One), 2.2);
+        rig.to(2.1);
+        rig.restart_at(rate);
+        rig.to(5.0);
+        assert_eq!(rig.state(One), LoopState::Playing, "{rate}");
+        assert_eq!(rig.song.done.len(), 1);
+        assert_eq!(rig.song.done[0].2, 100_800);
+    }
+}
+
+#[test]
+fn a_stop_and_a_clear_made_before_a_restart_are_carried_out() {
+    for rate in RATES {
+        for to_come in [true, false] {
+            // Whether the engine has them, or they still wait for it.
+            let press = |rig: &mut Rig, presses: &[Press]| {
+                let at = if to_come { 4.5 } else { 4.0 };
+                if !to_come {
+                    rig.stop();
+                }
+                for p in presses {
+                    rig.press(*p, at);
+                }
+                if to_come {
+                    rig.to(4.1);
+                    rig.stop();
+                }
+                rig.come_back(0.1, rate);
+                // At once: not at their time.
+                rig.to(4.3);
+            };
+            let what = format!("{to_come}, {rate}");
+            let mut rig = Rig::one_bar(sweep);
+            press(&mut rig, &[Press::Stop]);
+            assert_eq!(rig.state(One), LoopState::Stopped, "{what}");
+            let mut rig = Rig::one_bar(sweep);
+            rig.song.set.loops[0] = LoopRow::default();
+            press(&mut rig, &[Press::Clear(One), Press::Loop(One)]);
+            rig.song.show(&rig.store);
+            rig.to(7.0);
+            assert_eq!(rig.state(One), LoopState::Empty, "{what}");
+            assert_eq!(rig.song.done.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_song_stopped_during_a_restart_keeps_the_loops_place() {
+    for rate in RATES {
+        for stopped_before in [false, true] {
+            // Loop 1 begins on the song's second beat, Loop 2 on its fourth.
+            let mut rig = Rig::new(sweep);
+            for (id, from) in [(One, 0.5), (Two, 3.5)] {
+                rig.to(from);
+                rig.press(Press::Loop(id), from);
+                rig.to(from + 2.0);
+                rig.press(Press::Loop(id), from + 2.0);
+            }
+            rig.to(8.0);
+            if stopped_before {
+                rig.song.set.with_song = false;
+                rig.song.show(&rig.store);
+                rig.to(8.1);
+                rig.play(false);
+                rig.to(8.2);
+            }
+            let before = rig.store.view().loops.map(|l| l.offset_beats);
+            rig.stop();
+            if !stopped_before {
+                rig.play(false);
+            }
+            rig.come_back(0.0, rate);
+            rig.to(rig.now() + 0.5);
+            let after = rig.store.view().loops.map(|l| l.offset_beats);
+            assert_eq!(after, before, "{stopped_before}, {rate}");
+            // And at the next Play it is on its beat of the bar.
+            rig.song.set.with_song = true;
+            rig.song.show(&rig.store);
+            rig.to(rig.now() + 0.2);
+            rig.beats = rig.beats.floor() - rig.beats.rem_euclid(4.0).floor();
+            rig.play(true);
+            rig.to(rig.now() + 1.0);
+            let at = rig.beats + rig.now() * 2.0;
+            for (l, distance) in rig.store.view().loops.iter().zip(before) {
+                let place = (at - distance).rem_euclid(4.0) / 4.0;
+                let off = (f64::from(l.position) - place + 0.5).rem_euclid(1.0) - 0.5;
+                assert!(off.abs() < 0.001, "{stopped_before}, {rate}: {off}");
+            }
+        }
+    }
+}
+
+#[test]
+fn restarts_at_random_start_nothing_and_lose_nothing() {
+    for seed in 1..=12u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // From 0 to 1.
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut rig = Rig::new(sweep);
+        rig.song.parts = true;
+        rig.song.set.loops[1].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        let press = |rig: &mut Rig, x: f64, ahead: f64| {
+            let p = match (x * 10.0) as u32 {
+                0..=3 => Press::Loop(One),
+                4..=6 => Press::Loop(Two),
+                7 | 8 => Press::Stop,
+                _ => Press::Clear(One),
+            };
+            if p != Press::Clear(One) {
+                rig.press(p, rig.now() + ahead);
+            } else {
+                // The song is cleared now, so the loop is too.
+                rig.press(p, rig.now());
+                rig.song.set.loops[0].layers.clear();
+                rig.song.set.loops[0].shown = 0;
+                rig.song.show(&rig.store);
+            }
+        };
+        // Since when each loop records, and whether one may.
+        let mut since = [None::<f64>; 2];
+        let mut may = true;
+        let look = |rig: &mut Rig, to: f64, since: &mut [Option<f64>; 2], may: bool| {
+            while rig.now() + 1e-3 < to {
+                rig.to((rig.now() + 0.05).min(to));
+                for (id, since) in [One, Two].into_iter().zip(since.iter_mut()) {
+                    let records = rig.is_recording(id);
+                    assert!(may || !records, "{seed}: {id:?} at {}", rig.now());
+                    let sounds = records && rig.state(id) != LoopState::Waiting;
+                    *since = sounds.then(|| since.unwrap_or(rig.now()));
+                }
+            }
+        };
+        for _ in 0..14 {
+            for _ in 0..(random() * 3.0) as u32 {
+                let ahead = if random() < 0.5 { 0.0 } else { random() * 5.0 };
+                press(&mut rig, random(), ahead);
+                may = true;
+            }
+            let to = rig.now() + 0.05 + random() * 1.5;
+            look(&mut rig, to, &mut since, may);
+            if random() < 0.5 {
+                continue;
+            }
+            let count = |rig: &Rig, id| rig.song.done.iter().filter(|d| d.1 == id).count();
+            let had = [One, Two].map(|id| count(&rig, id));
+            let took = since.map(|at| at.is_some_and(|at| rig.now() - at > 0.3));
+            rig.stop();
+            if random() < 0.5 {
+                press(&mut rig, random(), random() * 5.0 - 1.0);
+            }
+            let away = if random() < 0.5 { 0.0 } else { random() * 3.0 };
+            let rate = RATES[usize::from(random() < 0.5)];
+            rig.come_back(away, rate);
+            since = [None; 2];
+            may = false;
+            let to = rig.now() + 0.05 + random() * 2.0;
+            look(&mut rig, to, &mut since, may);
+            for ((id, had), took) in [One, Two].into_iter().zip(had).zip(took) {
+                let has = count(&rig, id);
+                assert!(!took || has > had, "{seed}: a take of {id:?} is lost");
+            }
+        }
+        // Presses still to come may begin something: stop that too.
+        for _ in 0..2 {
+            rig.press(Press::Stop, rig.now());
+            rig.to(rig.now() + 3.0);
+        }
+        let view = rig.store.view();
+        assert_eq!(view.loading, [false; 2], "{seed}");
+        for (row, l) in rig.song.set.loops.iter().zip(view.loops) {
+            let has = (usize::from(l.layers), l.shown);
+            assert_eq!(has, (row.layers.len(), row.shown), "{seed}");
+        }
+    }
 }
 
 #[test]
@@ -1531,8 +1680,10 @@ fn a_take_of_one_block_after_a_restart_is_kept() {
     rig.song.show(&rig.store);
     rig.to(1.0);
     rig.restart_at(44_100.0);
+    let block = 2_048.0 / 44_100.0;
+    rig.to(rig.now() + block);
     rig.press(Press::Loop(One), rig.now());
-    rig.to(rig.now() + 2_048.0 / 44_100.0);
+    rig.to(rig.now() + block);
     rig.restart();
     rig.restart_at(SR);
     rig.to(rig.now() + 1.0);
@@ -1643,38 +1794,28 @@ fn the_delay_of_the_input_moves_the_sound_and_not_the_press() {
 #[test]
 fn the_songs_play_and_stop_reach_the_loop_once_each() {
     let mut rig = Rig::one_bar(four_tones);
-    let play = |rig: &mut Rig, on: bool| {
-        // The song stands still, or goes on from where it stood.
-        let t = rig.now();
-        if on {
-            rig.beats -= t * 2.0;
-        } else {
-            rig.beats += t * 2.0;
-        }
-        rig.playing = on;
-    };
     // Stop, and nothing sounds; Play, and it is there.
-    play(&mut rig, false);
+    rig.play(false);
     rig.to(4.1);
     assert_eq!(rig.state(One), LoopState::Stopped);
     assert!(rig.to(5.0).iter().all(|x| x.abs() < 1e-6));
     assert!(rig.store.view().loops[0].on, "the song's Stop leaves it on");
-    play(&mut rig, true);
+    rig.play(true);
     rig.to(5.1);
     assert_eq!(rig.state(One), LoopState::Playing);
     // The Stop falls into a bypass, and into a restart.
-    play(&mut rig, false);
+    rig.play(false);
     rig.skip(0.5);
     rig.to(6.0);
     assert_eq!(rig.state(One), LoopState::Stopped);
-    play(&mut rig, true);
+    rig.play(true);
     rig.to(6.5);
-    play(&mut rig, false);
+    rig.play(false);
     rig.restart_at(44_100.0);
     rig.to(7.0);
     assert_eq!(rig.state(One), LoopState::Stopped);
     // So does the Play.
-    play(&mut rig, true);
+    rig.play(true);
     rig.restart_at(SR);
     rig.to(8.0);
     assert_eq!(rig.state(One), LoopState::Playing);
