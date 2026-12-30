@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::looper::LooperLive;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::{
@@ -20,6 +21,7 @@ use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
+use vizdaw_ffi::looper::LooperRow;
 use vizdaw_ffi::mixer::{
     DestRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow,
     SwatchRow,
@@ -554,6 +556,11 @@ pub trait DocSession: Send + Sync {
     /// Slot `slot`'s factory presets and the one it holds now (a running
     /// built-in; empty for any other).
     fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError>;
+    /// The looper in slot `slot`, as the song has it and as it sounds now;
+    /// none for any other plug-in.
+    fn looper(&self, _slot: u64) -> Option<(LooperRow, LooperLive)> {
+        None
+    }
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`

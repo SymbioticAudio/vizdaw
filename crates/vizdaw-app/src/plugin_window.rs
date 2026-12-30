@@ -15,15 +15,18 @@
 //! closed is dropped (host H0 carry 3, the app half).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::events::AutomationTargetRow;
+use vizdaw_ffi::looper::LooperRow;
 use vizdaw_ffi::snapshot::{ParamRow, SlotRow, SlotStatus};
 use vizdaw_ffi::{EditorResize, EditorSize};
 
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
+use crate::looper::{self, LooperLive, LooperPanel};
 use crate::mixer::MixerModel;
 use crate::plugin_panel::PanelKind;
 
@@ -159,6 +162,10 @@ pub struct PluginWindowModel {
     current_preset: Option<usize>,
     /// A built-in shows its panel (the app's `pluginPanels` preference).
     show_panel: bool,
+    /// The looper in the slot: what its panel was made from, and the panel.
+    looper: Option<((LooperRow, LooperLive), Arc<LooperPanel>)>,
+    /// What changed on the looper's panel last, for a screen reader.
+    looper_news: String,
 }
 
 impl PluginWindowModel {
@@ -183,6 +190,8 @@ impl PluginWindowModel {
             presets: vec![],
             current_preset: None,
             show_panel: true,
+            looper: None,
+            looper_news: String::new(),
         };
         w.refresh(doc);
         w
@@ -321,6 +330,38 @@ impl PluginWindowModel {
             self.read_presets(doc);
         }
         moved
+    }
+
+    /// The looper's panel, when the slot holds one.
+    pub fn looper_panel(&self) -> Option<&Arc<LooperPanel>> {
+        self.looper.as_ref().map(|(_, panel)| panel)
+    }
+
+    /// What changed on the looper's panel last, in words: "Loop 1
+    /// playing". Empty before any change.
+    pub fn looper_news(&self) -> &str {
+        &self.looper_news
+    }
+
+    /// Reads the slot's looper again (the window's tick); whether anything
+    /// it shows moved.
+    pub fn follow_looper(&mut self, doc: &DocumentModel) -> bool {
+        let holds = self.row.as_ref().is_some_and(looper::is_looper);
+        let now = holds.then(|| doc.session().looper(self.slot)).flatten();
+        if self.looper.as_ref().map(|(seen, _)| seen) == now.as_ref() {
+            return false;
+        }
+        let made = now.map(|now| {
+            let panel = Arc::new(LooperPanel::of(&now.0, &now.1));
+            (now, panel)
+        });
+        if let (Some((_, was)), Some((_, is))) = (&self.looper, &made)
+            && let Some(news) = is.news_since(was)
+        {
+            self.looper_news = news;
+        }
+        self.looper = made;
+        true
     }
 
     fn is_builtin(&self) -> bool {
@@ -488,6 +529,9 @@ impl PluginWindowModel {
         if let Some(s) = self.editor_size {
             return (f64::from(s.width), f64::from(s.height) + HEADER_HEIGHT);
         }
+        if self.looper.is_some() {
+            return looper::CONTENT;
+        }
         if let Some(panel) = self.panel() {
             return panel.content();
         }
@@ -553,6 +597,7 @@ impl PluginWindowModel {
             Err(_) => ok = false,
         }
         self.forget_gone(doc, slot_gone, present.as_ref());
+        self.follow_looper(doc);
         ok &= self.read_presets(doc);
         if ok {
             doc.plugin_news.params_changed.remove(&self.slot);

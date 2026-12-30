@@ -45,6 +45,7 @@ pub mod lane_inputs;
 pub mod learn;
 pub mod licences;
 pub mod list;
+pub mod looper;
 pub mod manual_view;
 pub mod marker_list;
 pub mod media_pool;

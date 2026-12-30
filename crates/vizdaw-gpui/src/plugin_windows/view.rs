@@ -21,6 +21,7 @@
 use crate::appearance::ThemedCorners as _;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -30,6 +31,7 @@ use gpui::{
     relative, rgb,
 };
 use vizdaw_app::builtin_synth_window::{CAPTION, SOUND, SOUNDS, sound_title};
+use vizdaw_app::looper::LooperPanel;
 use vizdaw_app::plugin_panel::{LIST, PANEL, PanelKind, VIEW};
 use vizdaw_app::plugin_window::{
     BYPASS, HEADER_HEIGHT, LEARN, LOAD_PRESET, PRESET, PluginWindowModel,
@@ -38,6 +40,7 @@ use vizdaw_app::{DocId, WindowToken};
 use vizdaw_ffi::BuiltinSound;
 use vizdaw_ffi::snapshot::ParamRow;
 
+use super::looper::{LooperDrag, LooperState};
 use super::panel::{PanelDrag, PanelState, segments};
 use super::{AppState, EditorHost, Model, Subject, close, later, user_resized};
 use crate::cascade_menu::{CascadeEntry, cascade};
@@ -134,6 +137,8 @@ pub(super) enum Menu {
     Preset,
     /// A choice parameter's pop-up of its value names.
     Choice(u64),
+    /// To Track on a loop's card, by the card's index.
+    LoopToTrack(usize),
 }
 
 /// A slider's drag under way: its parameter and its track as drawn.
@@ -150,6 +155,8 @@ pub(super) enum Drag {
     Slider(ParamDrag),
     /// A knob or a handle of a panel.
     Panel(PanelDrag),
+    /// Stop or a level of the looper's panel.
+    Looper(LooperDrag),
 }
 
 /// A plug-in or Built-in Synth window's view. Its model and editor host
@@ -164,6 +171,7 @@ pub struct PluginWindowView {
     /// The pop-up menu open, if any.
     pub(super) menu: Option<Menu>,
     pub(super) panel: PanelState,
+    pub(super) looper: LooperState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -246,6 +254,7 @@ impl PluginWindowView {
             drag: None,
             menu: None,
             panel: PanelState::default(),
+            looper: LooperState::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -265,6 +274,23 @@ impl PluginWindowView {
     /// The elements this window drew last.
     pub fn registry(&self) -> &SharedRegistry {
         &self.registry
+    }
+
+    /// The plug-in slot this window shows.
+    pub(super) fn slot(&self) -> Option<u64> {
+        match self.subject {
+            Subject::Plugin(slot) => Some(slot),
+            Subject::BuiltinSynth(_) => None,
+        }
+    }
+
+    /// The looper's panel as it was read last.
+    pub(super) fn looper_panel(&self, cx: &App) -> Option<Arc<LooperPanel>> {
+        let e = self.app.read(cx).plugin_windows.entry(self.token)?;
+        match &e.model {
+            Model::Plugin(m) => m.looper_panel().cloned(),
+            Model::Synth(_) => None,
+        }
     }
 
     /// Runs `f` with this window's plug-in model and its document; every
@@ -307,6 +333,7 @@ impl PluginWindowView {
         let drag = match drag {
             Drag::Slider(drag) => drag,
             Drag::Panel(drag) => return self.panel_moved(drag, e, cx),
+            Drag::Looper(drag) => return self.looper_moved(drag, e, cx),
         };
         let x = e.position.x;
         self.with_plugin(cx, |m, d| {
@@ -317,7 +344,7 @@ impl PluginWindowView {
     }
 
     /// Opens pop-up `menu`, or closes it when it is the one open.
-    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
         cx.notify();
     }
@@ -348,6 +375,7 @@ impl PluginWindowView {
         let drag = match drag {
             Drag::Slider(drag) => drag,
             Drag::Panel(drag) => return self.panel_up(drag, cx),
+            Drag::Looper(drag) => return self.looper_up(drag, cx),
         };
         self.with_plugin(cx, |m, d| m.commit_param(d, drag.id, Instant::now()));
     }
@@ -450,6 +478,8 @@ enum Body {
     },
     Params(Vec<Line>),
     Panel(PanelKind, Vec<ParamRow>),
+    /// The looper's panel, and what changed on it last.
+    Looper(Arc<LooperPanel>, String),
     Empty(String),
 }
 
@@ -535,6 +565,9 @@ impl Render for PluginWindowView {
                             .and_then(EditorHost::native_view)
                             .map(|v| v.clone().into_any_element()),
                     },
+                    None if let Some(panel) = m.looper_panel() => {
+                        Body::Looper(panel.clone(), m.looper_news().to_owned())
+                    }
                     None if let Some(kind) = m.panel() => Body::Panel(kind, m.params().to_vec()),
                     None => {
                         let menu = self.menu;
@@ -564,6 +597,9 @@ impl Render for PluginWindowView {
                 .into_any_element()
             }
             Body::Panel(kind, params) => self.panel_view(kind, params, &mut scope, window, cx),
+            Body::Looper(panel, news) => {
+                self.looper_view((*panel).clone(), &news, &mut scope, window, cx)
+            }
             Body::Params(lines) => params_view(&weak, lines, &mut scope),
             Body::Empty(text) => div()
                 .flex_1()
@@ -747,7 +783,7 @@ fn popup_face(
 
 /// The pop-up's list, under its face: `entries`, closing on a pick or a
 /// click outside.
-fn popup_menu(
+pub(super) fn popup_menu(
     view: &WeakEntity<PluginWindowView>,
     id: &'static str,
     entries: Vec<CascadeEntry>,

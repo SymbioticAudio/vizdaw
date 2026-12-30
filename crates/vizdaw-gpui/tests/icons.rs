@@ -1812,7 +1812,7 @@ fn no_source_file_draws_a_stand_in_glyph() {
 /// `of_wave`, `of_record_mode` and `of_monitor` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 24] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 23] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
@@ -1832,7 +1832,6 @@ const DRAWN_THROUGH: [(AppIcon, &str); 24] = [
     (AppIcon::WaveSquare, "AppIcon::of_wave"),
     (AppIcon::WaveTriangle, "AppIcon::of_wave"),
     (AppIcon::WaveSaw, "AppIcon::of_wave"),
-    (AppIcon::RecordOverdub, "AppIcon::of_record_mode"),
     (AppIcon::RecordReplace, "AppIcon::of_record_mode"),
     (AppIcon::MonitorAuto, "AppIcon::of_monitor"),
     (AppIcon::MonitorInput, "AppIcon::of_monitor"),

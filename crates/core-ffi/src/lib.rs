@@ -53,6 +53,7 @@ pub mod interchange;
 pub mod jobs;
 pub mod keys;
 pub mod live;
+pub mod looper;
 pub mod media;
 pub mod metrics;
 pub mod mixer;
