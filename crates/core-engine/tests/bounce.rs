@@ -1076,6 +1076,52 @@ fn a_pre_stem_starts_where_the_post_stem_does() {
     same(&got[1], &post, "the heard stem stays after the fader");
 }
 
+/// A sidechain's key that arrives late holds the strip back though its own
+/// inserts add nothing: both taps allow for that too.
+#[test]
+fn a_pre_stem_behind_a_late_key_starts_where_the_post_stem_does() {
+    let (d, seq) = doc(0, None);
+    let path = path_and_bus(&d).0;
+    let mut b = Builder::from_doc(d);
+    let (key, _) = b
+        .plugin_dest("Key", TestInstrument::plugin("synth"))
+        .unwrap();
+    let keys = b.lane(seq, "Key", Some(key)).unwrap();
+    b.notes(seq, keys, &[(4 * Q, 60, 0xFFFF, Q)]).unwrap();
+    let source = b.strip_of(StripKind::Instrument(key)).unwrap();
+    b.insert(source, TestInserts::plugin("latency=512"))
+        .unwrap();
+    let duck = b.insert(path, TestInserts::plugin("duck")).unwrap();
+    b.mixer(MixerCmd::SetSidechain {
+        slot: duck,
+        source: Some(source),
+    })
+    .unwrap();
+    let d = b.finish();
+    let pre = stem_at(&d, seq, path, StemPoint::Pre, 8).0;
+    let post = stem_at(&d, seq, path, StemPoint::Post, 8).0;
+    // The edge fade's first frame is 0.
+    assert_eq!(first_sound(&pre), Some(QF as usize + 1));
+    assert_eq!(first_sound(&post), first_sound(&pre));
+    // The key ducks the strip on its beat, in the block that holds it (the
+    // test ducker takes a peak a block), not 512 frames later.
+    let plain = {
+        let mut b = Builder::from_doc(d);
+        b.mixer(MixerCmd::SetSidechain {
+            slot: duck,
+            source: None,
+        })
+        .unwrap();
+        stem_at(&b.finish(), seq, path, StemPoint::Pre, 8).0
+    };
+    let beat = 4 * QF as usize;
+    let ducked = pre.iter().zip(&plain).position(|(a, b)| a != b).unwrap();
+    assert!(
+        (beat - BLOCK as usize + 1..beat + 2).contains(&ducked),
+        "{ducked}"
+    );
+}
+
 #[test]
 fn the_mix_is_the_same_with_a_pre_stem_beside_it() {
     let (d, seq) = doc_with(Opts {
@@ -1147,7 +1193,7 @@ fn the_window_stops_at_the_song_end() {
 }
 
 /// The window never ends before the part, and the song's rest plus the
-/// tail is never under the limit however the tick is rounded.
+/// tail is exactly the limit however the tick is rounded.
 #[test]
 fn the_window_holds_the_part_and_the_whole_limit() {
     let t = table();
@@ -1173,8 +1219,47 @@ fn the_window_holds_the_part_and_the_whole_limit() {
             assert!(w.play_end >= Tick(last), "cap {cap}");
             let end = t.tick_to_frame(w.play_end) + w.tail_cap;
             let want = t.tick_to_frame(Tick(last)) + cap;
-            assert!((want..=want + 1).contains(&end), "cap {cap}: {end} {want}");
+            assert_eq!(end, want, "cap {cap}, last {last}");
         }
+    }
+}
+
+/// The limit is in frames, whatever the tempo does on the way to it: 120
+/// BPM, 60 from beat 5, then a ramp from beat 6 to 180 at beat 8.
+#[test]
+fn the_window_follows_the_tempo() {
+    let mut b = Builder::new();
+    let (seq, _) = b.sequence("Song", "One", None).unwrap();
+    b.tempo(
+        seq,
+        &[
+            (0, 120, false),
+            (5 * Q, 60, false),
+            (6 * Q, 60, true),
+            (8 * Q, 180, false),
+        ],
+    )
+    .unwrap();
+    let tempo = &b.doc().sequence(seq).unwrap().tempo;
+    let t = TempoTable::build(tempo, Tick::ZERO, 48_000.0);
+    let (last, song) = (Tick(4 * Q), Tick(64 * Q));
+    // Half a beat at the new tempo; then the whole beat, to the ramp.
+    for (cap, end) in [(2 * QF, 11 * Q / 2), (3 * QF, 6 * Q)] {
+        let want = Window {
+            play_end: Tick(end),
+            tail_cap: 0,
+        };
+        assert_eq!(window(&t, last, song, cap), want, "cap {cap}");
+    }
+    let ramp = t.tick_to_frame(Tick(6 * Q))..t.tick_to_frame(Tick(8 * Q));
+    let limits = ramp.start + 1..ramp.end + 2 * QF;
+    for limit in limits.step_by(997) {
+        let w = window(&t, last, song, limit - t.tick_to_frame(last));
+        let end = t.tick_to_frame(w.play_end);
+        assert_eq!(end + w.tail_cap, limit);
+        // The last tick that is not past the limit.
+        assert!(t.tick_to_frame(w.play_end + Tick(1)) >= limit, "{limit}");
+        assert_eq!(ramp.contains(&limit), w.play_end < Tick(8 * Q), "{limit}");
     }
 }
 

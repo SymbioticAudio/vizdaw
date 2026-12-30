@@ -117,15 +117,21 @@ pub struct Window {
 /// The window for a part that ends at `last_end` in a song that ends at
 /// `song_end`, with a tail of at most `cap` frames: the song runs on under
 /// the tail, so a key still ducks it, and only what is left of `cap` past
-/// the song's end rings with the transport stopped. `play_end` is a whole
-/// tick, so frames that miss it stay in `tail_cap`.
+/// the song's end rings with the transport stopped. `play_end` is the last
+/// whole tick within the limit; the frames left to it stay in `tail_cap`.
 pub fn window(tempo: &TempoTable, last_end: Tick, song_end: Tick, cap: u64) -> Window {
     let limit = tempo.tick_to_frame(last_end).saturating_add(cap);
     let song_end = song_end.max(last_end);
     let play_end = if tempo.tick_to_frame(song_end) <= limit {
         song_end
     } else {
-        tempo.frame_to_tick(limit).clamp(last_end, song_end)
+        // The nearest tick, so at most half a tick past the limit.
+        let near = tempo.frame_to_tick(limit).clamp(last_end, song_end);
+        if near > last_end && tempo.tick_to_frame(near) > limit {
+            near - Tick(1)
+        } else {
+            near
+        }
     };
     Window {
         play_end,
