@@ -285,7 +285,9 @@ fn a_held_join_never_allocates() {
     );
     // Steady noise: a held sound. The loop is 100 blocks long, and an
     // overdub follows whose end is taken back after it was joined.
-    let src = noise(1, BLOCK);
+    // What comes before the loop is another noise: the same would be joined
+    // to itself.
+    let (src, before_it) = (noise(1, BLOCK), noise(2, BLOCK));
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let presses = [(100, 100), (200, 200), (300, 300), (402, 399)];
 
@@ -298,8 +300,9 @@ fn a_held_join_never_allocates() {
                 run: at * BLOCK as u64,
             });
         }
-        l.copy_from_slice(&src);
-        r.copy_from_slice(&src);
+        let sound = if b < 100 { &before_it } else { &src };
+        l.copy_from_slice(sound);
+        r.copy_from_slice(sound);
         let facts = BlockFacts {
             run: b * BLOCK as u64,
             playing: false,

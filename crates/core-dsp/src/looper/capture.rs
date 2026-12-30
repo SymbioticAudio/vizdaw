@@ -10,7 +10,6 @@
 //! turned round. Each round of it makes one layer. The layers are written
 //! one after the other, since the input comes in one after the other.
 
-use super::held::{JOIN, START};
 use super::memory::{CHUNK_FRAMES, Holding, LayerAudio, SharedChunk};
 use super::outbox::Sending;
 use super::place::{FAR, LONG_AGO, Round, Rounds, fall, rise};
@@ -145,22 +144,17 @@ impl Before {
     }
 
     /// Finds out whether a sound is held over the round's start, once
-    /// enough is in at run frame `until`. // RT
-    fn judge(&mut self, stretch: &Stretch, until: i64, holding: &Holding) {
+    /// enough is in. // RT
+    fn judge(&mut self, stretch: &Stretch, holding: &Holding) {
         if self.held.is_some() {
             return;
         }
-        let ms = holding.levels.frames();
         let start = self.round + stretch.shift;
-        let [from, to] = [-(JOIN as i64), START as i64].map(|n| (start + n * ms).div_euclid(ms));
-        // The one that `start` is in counts to both sides.
-        let to = to + 1;
-        if to * ms > until {
+        let Some(held) = holding.levels.held(start, true) else {
             return;
-        }
+        };
         // An overdub that opens within the round has silence before it.
-        let held = stretch.open <= self.round
-            && holding.levels.held((from, start.div_euclid(ms), to), None);
+        let held = held && stretch.open <= self.round;
         self.held = Some(held);
         let first = u64::try_from(start - self.long_left.len() as i64);
         if let (true, Ok(first)) = (held, first) {
@@ -201,8 +195,9 @@ pub(super) struct Capture {
     spare: [Option<SharedChunk>; 2],
     /// The next stretch's number.
     number: u32,
-    /// The way a long join fades in.
+    /// The gains of a long join: into the start, and out of the end.
     rises: Box<[f32]>,
+    falls: Box<[f32]>,
     /// The run frame at which the last layer was whole: only then does the
     /// next one begin to be written.
     whole: i64,
@@ -232,6 +227,7 @@ impl Capture {
             spare: [None, None],
             number: 0,
             rises: (0..long as i64).map(|i| rise(i, long as i64)).collect(),
+            falls: (0..long as i64).map(|i| fall(i, long as i64)).collect(),
             whole: 0,
         }
     }
@@ -778,7 +774,7 @@ impl Tape {
             return Written::UpToDate;
         };
         let [before, ..] = &mut capture.before;
-        before.judge(&stretch, until, w.holding);
+        before.judge(&stretch, w.holding);
         let may_hold = may_hold(&stretch, &fresh.meta, before, fade, long);
         let audio = &mut fresh.layer.audio;
         let frames = fresh.meta.frames;
@@ -807,13 +803,10 @@ impl Tape {
             }
             if fresh.at >= frames {
                 if fresh.raw {
-                    let run = fresh.meta.round + stretch.shift;
-                    let ms = w.holding.levels.frames();
-                    let to = (run + frames).div_euclid(ms);
-                    let from = (run + frames - long).div_euclid(ms);
-                    let levels = &w.holding.levels;
-                    if levels.held((from, to, to), Some((audio, run))) {
-                        join_long(audio, before, &capture.rises, frames, w.scratch);
+                    let end = fresh.meta.round + stretch.shift + frames;
+                    if w.holding.levels.held(end, false) == Some(true) {
+                        let gains = (&*capture.rises, &*capture.falls);
+                        join_long(audio, before, gains, frames, w.scratch);
                         fresh.meta.long = true;
                     } else {
                         join_short(audio, before, (tail, frames), w.scratch);
@@ -962,7 +955,7 @@ impl Tape {
 /// end. // RT
 fn may_hold(stretch: &Stretch, meta: &Meta, before: &Before, fade: i64, long: i64) -> bool {
     let known = !stretch.first || stretch.frames.is_some();
-    if !known || before.held != Some(true) || meta.frames < 4 * long {
+    if !known || before.held != Some(true) || meta.frames < 6 * long {
         return false;
     }
     let end = meta.round_end.min(meta.round + meta.frames);
@@ -1000,16 +993,22 @@ fn join_short(
 }
 
 /// Blends the last 100 ms of a layer of `frames` frames into its start: they
-/// fade out while what came in before the round fades in. // RT
+/// fade out while what came in before the round fades in.
+///
+/// Fades of equal power keep the level of two sounds that have nothing in
+/// common. Held sounds are partly alike, and what is alike adds up to more,
+/// so the gains are lowered by as much as the two match. // RT
 fn join_long(
     audio: &mut LayerAudio,
     before: &Before,
-    rises: &[f32],
+    (rises, falls): (&[f32], &[f32]),
     frames: i64,
     scratch: &mut Scratch,
 ) {
-    let mut at = (frames - rises.len() as i64).unsigned_abs();
-    let falls = rises.rchunks(PIECE);
+    let first = (frames - rises.len() as i64).unsigned_abs();
+    let alike = alike(audio, before, first, scratch);
+    let mut at = first;
+    let falls = falls.chunks(PIECE);
     let sides = before.long_left.chunks(PIECE);
     let sides = sides.zip(before.long_right.chunks(PIECE));
     for ((into, out), (l, r)) in rises.chunks(PIECE).zip(falls).zip(sides) {
@@ -1017,13 +1016,54 @@ fn join_long(
         let right = scratch.right.get_mut(..into.len()).unwrap_or_default();
         audio.read_run(at, left, right);
         for (side, from) in [(&mut *left, l), (&mut *right, r)] {
-            let gains = into.iter().zip(out.iter().rev());
+            let gains = into.iter().zip(out);
             for ((s, from), (into, out)) in side.iter_mut().zip(from).zip(gains) {
-                *s = *s * out + from * into;
+                let level = (1.0 + alike * 2.0 * into * out).sqrt();
+                *s = (*s * out + from * into) / level;
             }
         }
         audio.write_run(at, left, right);
         at += into.len() as u64;
+    }
+}
+
+/// The sum of the products of each two samples. // RT
+fn product(a: &[f32], b: &[f32]) -> f64 {
+    // Eight sums side by side, which is much faster than one.
+    let mut sums = [0.0f32; 8];
+    let (eights, others) = (a.chunks_exact(8), b.chunks_exact(8));
+    let left = eights.remainder().iter().zip(others.remainder());
+    let left: f32 = left.map(|(a, b)| a * b).sum();
+    for (a, b) in eights.zip(others) {
+        for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
+            *sum += a * b;
+        }
+    }
+    f64::from(sums.iter().sum::<f32>() + left)
+}
+
+/// How much the end of a layer, from frame `at` on, is like what came in
+/// before the round: from 0, not at all, to 1, the same but for its
+/// level. // RT
+fn alike(audio: &LayerAudio, before: &Before, mut at: u64, scratch: &mut Scratch) -> f32 {
+    let (mut both, mut end, mut start) = (0.0f64, 0.0f64, 0.0f64);
+    let sides = before.long_left.chunks(PIECE);
+    for (l, r) in sides.zip(before.long_right.chunks(PIECE)) {
+        let left = scratch.left.get_mut(..l.len()).unwrap_or_default();
+        let right = scratch.right.get_mut(..l.len()).unwrap_or_default();
+        audio.read_run(at, left, right);
+        for (side, from) in [(&*left, l), (&*right, r)] {
+            both += product(side, from);
+            end += product(side, side);
+            start += product(from, from);
+        }
+        at += l.len() as u64;
+    }
+    let most = (end * start).sqrt();
+    if most > 0.0 {
+        (both / most).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
     }
 }
 

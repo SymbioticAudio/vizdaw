@@ -1,38 +1,48 @@
 //! Which sounds are held across the loop's joint, and so get a long join.
 //!
-//! The level of the input is kept for each millisecond as it comes in, so a
-//! layer is judged from a few hundred numbers. Milliseconds are counted from
-//! run frame 0: they are the same at every block size and for a press that
-//! comes late.
+//! As the input comes in, each millisecond of it is marked if it is silent
+//! or an attack, so a layer is judged by looking up marks. Milliseconds are
+//! counted from run frame 0: they are the same at every block size and for a
+//! press that comes late.
+//!
+//! The rule errs toward the short join. A held chord with a short join has a
+//! small bump, but a riff with a long one loses its last note or gets a wrong
+//! one.
 
-use super::memory::LayerAudio;
+use super::memory::ring;
 
 /// The milliseconds in a window, whose loudest frame is its level.
 const WINDOW: usize = 5;
-/// The windows before one that it is held against.
-const EARLIER: usize = 4;
-/// The milliseconds a judged piece is preceded by.
-pub(super) const LEAD: usize = WINDOW * EARLIER;
-/// The milliseconds of a long join.
-pub(super) const JOIN: usize = 100;
+/// The milliseconds before a window that it is held against: a whole wave of
+/// the lowest note of a bass guitar, 41 Hz.
+const EARLIER: usize = 25;
+/// The milliseconds of a long join: in them, both sides must sound.
+const JOIN: i64 = 100;
+/// The milliseconds before the loop's start and before its end that must have
+/// no attack.
+const CALM: i64 = 500;
 /// The milliseconds after a loop's start that must have no attack.
-pub(super) const START: usize = 20;
-/// The most milliseconds judged at once, with room for those cut by the
-/// ends.
-const MOST: usize = LEAD + JOIN + START + 4;
+const START: i64 = 20;
+/// The marks kept, a minute's worth: a loop that is rounded down to whole bars
+/// ends up to half a bar before the press.
+const MARKS: usize = 1 << 16;
 
 /// A window under -50 dBFS is silence.
 const SOUND: f32 = 0.003_162_28;
-/// An attack is a window more than 8 dB above the loudest of the four before
-/// it. A held low note swings by up to 7.6 dB from window to window.
-const LOUDER: f32 = 2.511_886_4;
-/// It is one too if its edge is more than 10 dB above the mean of theirs.
-/// That finds a hit on a loud chord, which hardly raises the level.
-const SHARPER: f32 = 3.162_277_7;
+/// An attack is a window more than 6 dB above what came before it.
+const LOUDER: f32 = 1.995_262_3;
+/// It is one too if its edge is more than 5 dB above. That finds a hit on a
+/// loud chord, which hardly raises the level.
+const SHARPER: f32 = 1.778_279_4;
+
+/// Marks a millisecond at which a silent window ends.
+const SILENT: u8 = 1;
+/// Marks a millisecond at which an attack's window ends.
+const ATTACK: u8 = 2;
 
 /// The input in one millisecond.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Level {
+struct Level {
     /// Its loudest frame.
     peak: f32,
     /// The largest second difference between its frames: how sharply it
@@ -40,185 +50,145 @@ pub(super) struct Level {
     edge: f32,
 }
 
-/// Measures frames that follow each other.
-#[derive(Debug, Clone, Copy, Default)]
-struct Meter {
-    /// The last two frames, newest first.
-    left: [f32; 2],
-    right: [f32; 2],
-}
-
-impl Meter {
-    /// Raises `level` by these frames. // RT
-    fn measure(&mut self, l: &[f32], r: &[f32], level: &mut Level) {
-        for (l, r) in l.iter().zip(r) {
-            let bend = |x: f32, [a, b]: [f32; 2]| (x - 2.0 * a + b).abs();
-            let edge = bend(*l, self.left).max(bend(*r, self.right));
-            level.peak = level.peak.max(l.abs()).max(r.abs());
-            level.edge = level.edge.max(edge);
-            self.left = [*l, self.left[0]];
-            self.right = [*r, self.right[0]];
-        }
-    }
-}
-
-/// The levels of the last 2 seconds of input.
+/// The marks of the last minute of input.
 pub(super) struct Levels {
     /// The frames in a millisecond.
     frames: u64,
-    /// A ring: each millisecond's number, and its level.
-    places: Box<[(u64, Level)]>,
-    meter: Meter,
-    /// One past the newest run frame.
-    end: u64,
+    /// A ring, by the millisecond's number.
+    marks: Box<[u8]>,
+    /// The last milliseconds that are all in, oldest first.
+    recent: [Level; EARLIER + WINDOW],
+    /// The one that is coming in.
+    now: Level,
+    /// The last two frames, newest first.
+    left: [f32; 2],
+    right: [f32; 2],
+    /// The first millisecond since the input last started afresh.
+    first: u64,
+    /// One past the newest run frame; None before the first.
+    end: Option<u64>,
 }
 
 impl Levels {
-    /// None yet, for input kept for `len` frames. Allocates.
-    pub fn new(sample_rate: f64, len: usize) -> Levels {
+    /// None yet. Allocates.
+    pub fn new(sample_rate: f64) -> Levels {
         let frames = if sample_rate.is_finite() {
-            (sample_rate / 1_000.0).round().clamp(1.0, 1e6) as usize
+            (sample_rate / 1_000.0).round().clamp(1.0, 1e6) as u64
         } else {
             1
         };
-        let none = (u64::MAX, Level::default());
         Levels {
-            frames: frames as u64,
-            places: vec![none; len / frames + 2].into_boxed_slice(),
-            meter: Meter::default(),
-            end: 0,
+            frames,
+            marks: vec![0; MARKS].into_boxed_slice(),
+            recent: [Level::default(); EARLIER + WINDOW],
+            now: Level::default(),
+            left: [0.0; 2],
+            right: [0.0; 2],
+            first: 0,
+            end: None,
         }
     }
 
-    /// Takes input whose first frame is at run frame `run`. // RT
+    /// Takes input whose first frame is at run frame `run`. What was skipped
+    /// is silence; a `run` before the end starts afresh. // RT
     pub fn add(&mut self, run: u64, l: &[f32], r: &[f32]) {
-        if run > self.end && self.end > 0 {
-            // What was skipped is silence; the sound breaks off there.
-            let gap = usize::try_from(run - self.end).map_or(2, |gap| gap.min(2));
-            let silence = [0.0; 2];
-            let silence = silence.get(..gap).unwrap_or_default();
-            self.measure(self.end, silence, silence);
-        } else if run != self.end {
-            self.meter = Meter::default();
+        match self.end {
+            Some(end) if run >= end => self.skip(end, run),
+            _ => {
+                self.recent = [Level::default(); EARLIER + WINDOW];
+                self.now = Level::default();
+                (self.left, self.right) = ([0.0; 2], [0.0; 2]);
+                self.first = run.div_ceil(self.frames);
+            }
         }
         self.measure(run, l, r);
     }
 
-    /// Measures frames that follow the last ones. // RT
-    fn measure(&mut self, run: u64, l: &[f32], r: &[f32]) {
-        let size = self.places.len() as u64;
-        let n = l.len().min(r.len());
-        let mut done = 0;
-        while done < n {
-            let at = run.saturating_add(done as u64);
-            let number = at / self.frames;
-            let left = self.frames - at % self.frames;
-            let len = usize::try_from(left).map_or(n - done, |left| left.min(n - done));
-            let place = usize::try_from(number % size).ok();
-            let Some(place) = place.and_then(|p| self.places.get_mut(p)) else {
-                return;
-            };
-            if place.0 != number || at < self.end {
-                *place = (number, Level::default());
-            }
-            let l = l.get(done..done + len).unwrap_or_default();
-            let r = r.get(done..done + len).unwrap_or_default();
-            self.meter.measure(l, r, &mut place.1);
-            done += len;
-        }
-        self.end = run.saturating_add(n as u64);
-    }
-
-    /// The frames in a millisecond. // RT
-    pub fn frames(&self) -> i64 {
-        self.frames as i64
-    }
-
-    /// The level of millisecond `number`; None if it is too long ago or not
-    /// all in. // RT
-    fn get(&self, number: u64) -> Option<Level> {
-        let size = self.places.len() as u64;
-        let newest = self.end.checked_sub(1)? / self.frames;
-        if (number + 1) * self.frames > self.end || number + size <= newest {
-            return None;
-        }
-        let place = self.places.get(usize::try_from(number % size).ok()?)?;
-        // One that is not there was skipped.
-        Some(if place.0 == number {
-            place.1
-        } else {
-            Level::default()
-        })
-    }
-
-    /// Whether a sound is held from millisecond `from` to before `to`: no
-    /// silence before `sound_to`, and no attack at all. What is no longer
-    /// here is read from `layer`, whose frame 0 came in at the run frame
-    /// given with it. // RT
-    pub fn held(
-        &self,
-        (from, sound_to, to): (i64, i64, i64),
-        layer: Option<(&LayerAudio, i64)>,
-    ) -> bool {
-        let mut levels = [Level::default(); MOST];
-        let first = from - LEAD as i64;
-        let len = usize::try_from(to - first).unwrap_or(0);
-        let Some(levels) = levels.get_mut(..len) else {
-            return false;
-        };
-        for (i, level) in levels.iter_mut().enumerate() {
-            let Ok(number) = u64::try_from(first + i as i64) else {
-                return false;
-            };
-            let old = || layer.and_then(|(audio, run)| self.read(audio, run, number));
-            let Some(found) = self.get(number).or_else(old) else {
-                return false;
-            };
-            *level = found;
-        }
-        let sounding = usize::try_from(sound_to - first).unwrap_or(0);
-        let mut windows = levels.windows(LEAD + WINDOW).enumerate();
-        windows.all(|(i, levels)| {
-            let (earlier, now) = levels.split_at(LEAD);
-            let now = loudest(now);
-            if i + LEAD + WINDOW <= sounding && now.peak < SOUND {
-                return false;
-            }
-            let (mut peak, mut edge) = (0.0f32, 0.0);
-            for level in earlier.chunks(WINDOW).map(loudest) {
-                peak = peak.max(level.peak);
-                edge += level.edge;
-            }
-            now.peak <= LOUDER * peak && now.edge <= SHARPER * edge / EARLIER as f32
-        })
-    }
-
-    /// The level of a millisecond as `audio` has it. // RT
-    fn read(&self, audio: &LayerAudio, run: i64, number: u64) -> Option<Level> {
-        let first = i64::try_from(number * self.frames).ok()? - run;
-        let mut at = u64::try_from(first - 2).ok()?;
-        let end = at + 2 + self.frames;
-        if end > audio.frames() {
-            return None;
-        }
-        let mut meter = Meter::default();
-        let mut level = Level::default();
-        let (mut l, mut r) = ([0.0; 64], [0.0; 64]);
-        // The two frames before it only lead in.
-        let mut n = 2;
-        while at < end {
-            let (Some(l), Some(r)) = (l.get_mut(..n), r.get_mut(..n)) else {
-                return None;
-            };
-            audio.read_run(at, l, r);
-            meter.measure(l, r, &mut level);
-            if n == 2 && at + 2 + self.frames == end {
-                level = Level::default();
-            }
+    /// Takes silence from run frame `from` to before `to`. // RT
+    fn skip(&mut self, from: u64, to: u64) {
+        const SILENCE: [f32; 64] = [0.0; 64];
+        // After this much nothing before it counts.
+        let near = to.min(from.saturating_add((EARLIER + WINDOW + 2) as u64 * self.frames));
+        let mut at = from;
+        while at < near {
+            let n = usize::try_from(near - at).map_or(64, |n| n.min(64));
+            let silence = SILENCE.get(..n).unwrap_or_default();
+            self.measure(at, silence, silence);
             at += n as u64;
-            n = usize::try_from(end - at).map_or(64, |left| left.min(64));
         }
-        Some(level)
+        let (at, to) = (at / self.frames, to / self.frames);
+        let n = (to - at).min(MARKS as u64);
+        let marks = ring(&mut self.marks, to - n).take(n as usize);
+        marks.for_each(|mark| *mark = SILENT);
+    }
+
+    /// Takes frames that follow the last ones. // RT
+    fn measure(&mut self, run: u64, l: &[f32], r: &[f32]) {
+        let mut at = run;
+        for (l, r) in l.iter().zip(r) {
+            let bend = |x: f32, [a, b]: [f32; 2]| (x - 2.0 * a + b).abs();
+            let edge = bend(*l, self.left).max(bend(*r, self.right));
+            self.now.peak = self.now.peak.max(l.abs()).max(r.abs());
+            self.now.edge = self.now.edge.max(edge);
+            self.left = [*l, self.left[0]];
+            self.right = [*r, self.right[0]];
+            at = at.saturating_add(1);
+            if at % self.frames == 0 {
+                self.mark(at / self.frames - 1);
+            }
+        }
+        self.end = Some(at);
+    }
+
+    /// Marks millisecond `number`, which is all in. // RT
+    fn mark(&mut self, number: u64) {
+        self.recent.rotate_left(1);
+        if let Some(last) = self.recent.last_mut() {
+            *last = std::mem::take(&mut self.now);
+        }
+        let (earlier, now) = self.recent.split_at(EARLIER);
+        let (earlier, now) = (loudest(earlier), loudest(now));
+        let mut mark = 0;
+        if now.peak < SOUND {
+            mark |= SILENT;
+        }
+        if now.peak > LOUDER * earlier.peak || now.edge > SHARPER * earlier.edge {
+            mark |= ATTACK;
+        }
+        if let Some(place) = ring(&mut self.marks, number).next() {
+            *place = mark;
+        }
+    }
+
+    /// Whether a sound is held up to run frame `at`, where a loop starts or
+    /// ends, and, for a `start`, a little after it. None if that is not all
+    /// in yet. // RT
+    pub fn held(&self, at: i64, start: bool) -> Option<bool> {
+        let ms = self.frames as i64;
+        // The one that a start is in counts to both sides.
+        let to = if start {
+            (at + START * ms).div_euclid(ms) + 1
+        } else {
+            at.div_euclid(ms)
+        };
+        let end = self.end.and_then(|end| i64::try_from(end).ok())?;
+        if to * ms > end {
+            return None;
+        }
+        let from = (at - CALM * ms).div_euclid(ms);
+        let oldest = (end / ms - MARKS as i64).max(self.first as i64);
+        if from < oldest {
+            return Some(false);
+        }
+        // Whole windows between these two are in the join.
+        let sounds = (at - JOIN * ms).div_euclid(ms) + WINDOW as i64 - 1;
+        let sounds = sounds..at.div_euclid(ms);
+        let marked = |number: i64, mark: u8| {
+            let place = usize::try_from(number).unwrap_or(0) % MARKS;
+            self.marks.get(place).is_none_or(|m| m & mark != 0)
+        };
+        let attack = (from..to).any(|number| marked(number, ATTACK));
+        Some(!attack && !sounds.into_iter().any(|number| marked(number, SILENT)))
     }
 }
 
