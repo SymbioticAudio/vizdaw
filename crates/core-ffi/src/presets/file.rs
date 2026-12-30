@@ -19,6 +19,9 @@ const MAGIC: &[u8; 8] = b"VIZPRST1";
 const VERSION: u64 = 1;
 /// The longest header, in bytes.
 const MAX_HEADER_BYTES: u64 = 1024 * 1024;
+/// The longest name, vendor and version of a plug-in, in bytes: a list
+/// keeps them for every file.
+const MAX_PLUGIN_TEXT: usize = 1024;
 /// The magic and the header's length.
 const START_BYTES: u64 = 12;
 const SUM_BYTES: u64 = 32;
@@ -43,12 +46,14 @@ pub struct PresetHeader {
     pub name: PresetName,
     /// The plug-in it belongs to.
     pub plugin: PluginRef,
-    /// Which contents these are.
+    /// Which contents these say they are: the file's last 32 bytes, not
+    /// compared with the rest, so it is the same when the state is damaged.
     pub mark: FileMark,
 }
 
-/// The checksum that ends the file: it tells whether a preset is still the
-/// one that was seen.
+/// The checksum that ends the file: another mark means another preset than
+/// the one that was seen. The same mark means the same contents only from
+/// [`read`], which checks it; [`read_header`] takes the file's word for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMark([u8; 32]);
 
@@ -59,12 +64,15 @@ pub enum FileError {
     NotAPreset,
     /// A newer VizDAW wrote it.
     Newer,
-    /// Its parts do not fit together, or a value is not a finite number.
+    /// Its parts do not fit together, a value is not a finite number, or
+    /// the plug-in's name, vendor or version is over 1 KiB.
     Damaged,
     /// It belongs to another plug-in, or to another format of this one.
     OtherPlugin,
     /// The state is over 64 MiB, or the header over 1 MiB.
     TooLarge,
+    /// There is no such file.
+    Missing,
     /// The system's answer. A link, a folder or a pipe is not opened.
     Io(String),
 }
@@ -87,7 +95,7 @@ struct Header {
 
 /// The bytes of `p`'s file.
 pub fn encode(p: &PresetFile) -> Result<Vec<u8>, FileError> {
-    if p.params.values().any(|v| !v.is_finite()) {
+    if p.params.values().any(|v| !v.is_finite()) || !texts_fit(&p.plugin) {
         return Err(FileError::Damaged);
     }
     let state_len = p.state.len() as u64;
@@ -141,8 +149,10 @@ pub fn read(path: &Path, slot: &PluginRef) -> Result<(PresetFile, FileMark), Fil
 /// without reading the state, so a wrong checksum is not noticed.
 pub fn read_header(path: &Path, slot: &PluginRef) -> Result<PresetHeader, FileError> {
     let mut opened = open(path, slot)?;
-    let sum_at = SeekFrom::End(-(SUM_BYTES as i64));
-    opened.file.seek(sum_at).map_err(io)?;
+    // From here and not from the end, which may have moved since the
+    // lengths were checked.
+    let state_len = i64::try_from(opened.state_len).map_err(|_| FileError::TooLarge)?;
+    opened.file.seek(SeekFrom::Current(state_len)).map_err(io)?;
     Ok(PresetHeader {
         name: opened.name,
         plugin: opened.plugin,
@@ -198,7 +208,7 @@ fn open(path: &Path, slot: &PluginRef) -> Result<Opened, FileError> {
     if header.state_len > MAX_STATE_BYTES {
         return Err(FileError::TooLarge);
     }
-    if header.params.values().any(|v| !v.is_finite()) {
+    if header.params.values().any(|v| !v.is_finite()) || !texts_fit(&header.plugin) {
         return Err(FileError::Damaged);
     }
     let name = PresetName::new(&header.name).map_err(|_| FileError::Damaged)?;
@@ -213,6 +223,13 @@ fn open(path: &Path, slot: &PluginRef) -> Result<Opened, FileError> {
         params: header.params,
         state_len: header.state_len,
     })
+}
+
+/// Whether `plugin`'s texts are within [`MAX_PLUGIN_TEXT`].
+fn texts_fit(plugin: &PluginRef) -> bool {
+    [&plugin.name, &plugin.vendor, &plugin.version]
+        .iter()
+        .all(|t| t.len() <= MAX_PLUGIN_TEXT)
 }
 
 fn parse<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, FileError> {
@@ -238,6 +255,7 @@ fn read_mark(file: &mut File) -> Result<FileMark, FileError> {
 fn io(e: std::io::Error) -> FileError {
     match e.kind() {
         ErrorKind::UnexpectedEof => FileError::Damaged,
+        ErrorKind::NotFound => FileError::Missing,
         _ => FileError::Io(e.to_string()),
     }
 }

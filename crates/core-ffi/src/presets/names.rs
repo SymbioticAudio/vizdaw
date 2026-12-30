@@ -9,7 +9,8 @@ const MAX_NAME: usize = 100;
 /// a number, the plug-in's digits and an ending in the usual 255.
 const MAX_STEM_BYTES: usize = 200;
 
-/// A preset's name: trimmed, 1 to 100 characters, none of them invisible.
+/// A preset's name: trimmed, 1 to 100 characters, none of them one that
+/// hides (a control, a zero-width character, a blank that is no space).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetName(String);
 
@@ -20,7 +21,7 @@ pub enum NameError {
     Empty,
     /// Over 100 characters.
     TooLong,
-    /// A control, zero-width, bidi or line separator character.
+    /// A control, zero-width, blank, bidi or line separator character.
     BadCharacter,
 }
 
@@ -52,18 +53,22 @@ impl PresetName {
 }
 
 /// Characters that could hide, or make two names look the same: controls,
-/// zero-width characters, bidi controls and marks, and line and paragraph
-/// separators.
+/// zero-width characters, blanks that are no spaces, bidi controls and
+/// marks, line and paragraph separators, and tags.
 fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061C}'
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 

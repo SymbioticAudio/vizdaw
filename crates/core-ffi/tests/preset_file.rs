@@ -135,7 +135,22 @@ fn names() {
     assert_eq!(PresetName::new("  "), Err(NameError::Empty));
     assert_eq!(name(&"é".repeat(100)).as_str().chars().count(), 100);
     assert_eq!(PresetName::new(&"é".repeat(101)), Err(NameError::TooLong));
-    for bad in ["a\u{7}b", "a\nb", "a\u{202E}b", "a\u{200B}b", "\u{200B}"] {
+    for bad in [
+        "a\u{7}b",
+        "a\nb",
+        "a\u{202E}b",
+        "a\u{200B}b",
+        "\u{200B}",
+        // They show as nothing, or as a blank.
+        "\u{3164}",
+        "\u{2800}",
+        "Ba\u{AD}ss",
+        "Ba\u{180E}ss",
+        "Ba\u{2063}ss",
+        "Ba\u{206F}ss",
+        "Bass\u{E0041}",
+        "Bass\u{E007F}",
+    ] {
         assert_eq!(
             PresetName::new(bad),
             Err(NameError::BadCharacter),
@@ -310,6 +325,48 @@ fn too_much_is_not_written() {
     let mut p = preset(clap());
     p.params = (0..200_000).map(|i| (ParamId(i), 0.5)).collect();
     assert_eq!(encode(&p), Err(FileError::TooLarge));
+}
+
+/// The plug-in's name, maker and version are kept for each file of a list.
+#[test]
+fn long_plugin_texts_are_refused_both_ways() {
+    let dir = Dir::new();
+    let set: [fn(&mut PluginRef, String); 3] =
+        [|p, t| p.name = t, |p, t| p.vendor = t, |p, t| p.version = t];
+    for (set, field) in set.into_iter().zip(["Test Gain", "Tests", "1.0"]) {
+        let mut p = preset(clap());
+        set(&mut p.plugin, "x".repeat(1024));
+        let path = dir.file(&encode(&p).unwrap());
+        assert_eq!(read(&path, &clap()).unwrap().0, p);
+        set(&mut p.plugin, "x".repeat(1025));
+        assert_eq!(encode(&p), Err(FileError::Damaged), "{field}");
+
+        let quoted = |t: &str| format!("\"{t}\"");
+        let long = header(1, "{}", 0).replace(&quoted(field), &quoted(&"x".repeat(1025)));
+        let path = dir.file(&raw(&long, &[]));
+        assert_eq!(refused(&path), both(FileError::Damaged), "{field}");
+    }
+}
+
+#[test]
+fn a_file_that_is_not_there_is_missing() {
+    let dir = Dir::new();
+    assert_eq!(refused(&dir.path()), both(FileError::Missing));
+    let in_no_folder = dir.0.path().join("none").join("p.vizpreset");
+    assert_eq!(refused(&in_no_folder), both(FileError::Missing));
+}
+
+/// The store lists, replaces and deletes a preset whose state is damaged.
+#[test]
+fn a_damaged_state_shows_only_when_all_is_read() {
+    let dir = Dir::new();
+    let mut bytes = encode(&preset(clap())).unwrap();
+    let mark = read(&dir.file(&bytes), &clap()).unwrap().1;
+    let in_state = bytes.len() - 33;
+    bytes[in_state] ^= 1;
+    let path = dir.file(&bytes);
+    assert_eq!(read(&path, &clap()).unwrap_err(), FileError::Damaged);
+    assert_eq!(read_header(&path, &clap()).unwrap().mark, mark);
 }
 
 #[test]
