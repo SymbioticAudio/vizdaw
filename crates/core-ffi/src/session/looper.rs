@@ -1372,6 +1372,9 @@ impl Session {
         slot: PluginInstanceId,
         id: LoopId,
     ) -> Result<std::sync::MutexGuard<'a, Inner>, VizError> {
+        // A restart may still be to come, after which the effect that runs
+        // now takes no press.
+        self.pump_before_press(&mut inner);
         let start = Instant::now();
         loop {
             let open = |i: &Item| match i {
@@ -1401,12 +1404,19 @@ impl Session {
             }
             if begins {
                 // After a change of rate the effect starts with this.
-                self.pump(&mut inner);
+                self.pump_before_press(&mut inner);
             }
             drop(inner);
             std::thread::sleep(LOOK);
             inner = self.lock_inner();
             inner.poll_loops(self.id, true);
+        }
+    }
+
+    /// [`Session::pump`], outside of `idle`, which tells the change later.
+    fn pump_before_press(&self, inner: &mut Inner) {
+        if self.pump(inner) {
+            inner.news.doc_changed = true;
         }
     }
 

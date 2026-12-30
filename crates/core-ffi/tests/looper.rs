@@ -149,6 +149,14 @@ impl Song {
         }
     }
 
+    /// The nearest an offline device comes to it: the output is opened again,
+    /// with the song still loaded. Nothing idles.
+    fn open_device_again(&self) {
+        let event = core_engine::backend::BackendEvent::DefaultDeviceChanged;
+        vizdaw_ffi::host::simulate_event(event);
+        let _ = self.s.transport().unwrap();
+    }
+
     /// Idles for `ms`.
     fn run(&self, ms: u64) {
         let over = Instant::now() + Duration::from_millis(ms);
@@ -611,6 +619,17 @@ fn a_song_without_a_looper_is_as_before() {
 /// start: a tone may meet itself upside down there, and be all but silent.
 const JOIN: usize = 4_800;
 
+/// Fails if a part of a tone is missing from `both`, one channel after the
+/// other. Where the tone meets itself it is quiet, but not exactly 0.
+fn assert_whole(both: &[f32]) {
+    let (mut run, mut longest) = (0, 0);
+    for v in &both[..both.len() / 2] {
+        run = if *v == 0.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    assert!(longest < 48, "{longest} frames of nothing");
+}
+
 /// The samples of every loop file the song names.
 fn sounds(x: &Song, package: &Path) -> Vec<Vec<f32>> {
     let read = |(path, _): (String, String)| {
@@ -915,6 +934,7 @@ fn save_as_while_a_loop_records_loses_nothing() {
     let row = x.set().loops[1].clone();
     assert_eq!(all[1].len() as f64, 2.0 * row.frames_exact.round());
     // It heard the tone from the start: no hole where the folder changed.
+    assert_whole(&all[1]);
     let left = &all[1][..all[1].len() / 2 - JOIN];
     for (i, part) in left.chunks(2_000).enumerate() {
         assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
@@ -1778,6 +1798,32 @@ fn the_first_press_counts_after_the_engine_was_let_go() {
     }
 }
 
+/// The effect in the opened engine starts with the next `idle`, or with the
+/// press.
+#[test]
+fn a_press_right_after_the_device_was_opened_again_counts() {
+    let _g = serial();
+    for (id, ms) in [(One, 0), (Two, 0), (One, 20), (Two, 20)] {
+        let x = song();
+        x.record(One, 300);
+        x.wait_layers(One, 1);
+        x.open_device_again();
+        std::thread::sleep(Duration::from_millis(ms));
+        x.press(Press::Loop(id));
+        let start = Instant::now();
+        x.until("the press", |x| {
+            assert!(start.elapsed().as_secs() < 5, "{id:?}, {ms} ms: dropped");
+            x.state(id)
+                == match id {
+                    One => LoopState::Overdubbing,
+                    Two => LoopState::Recording,
+                }
+        });
+        x.s.close().unwrap();
+        reset_host();
+    }
+}
+
 /// Both loops play, `unit` long, when another song takes the engine.
 fn both_stopped_by_another_song(unit: LoopUnit, how: LetGo) -> (Song, Song) {
     let (x, y) = (song(), song());
@@ -1908,13 +1954,8 @@ fn let_go(x: &Song, y: &Song, how: LetGo) {
                 x.s.project_info().unwrap().format == format
             });
         }
-        // The nearest an offline device comes to it: the output is opened
-        // again, with the song still loaded.
         LetGo::DeviceChanged => {
-            vizdaw_ffi::host::simulate_event(
-                core_engine::backend::BackendEvent::DefaultDeviceChanged,
-            );
-            let _ = x.s.transport().unwrap();
+            x.open_device_again();
         }
     }
     x.run(50);
@@ -2047,6 +2088,7 @@ fn the_row_says_what_the_panel_shows() {
     let whole = 72 * (frames - JOIN) / frames;
     let all_round = peaks[0][0].iter().take(whole).all(|p| *p > 0.1);
     assert!(all_round, "sound all round");
+    assert_whole(&sounds(&x, &x.root())[0]);
     // The overdub ended in the first half of the round: its file is shorter
     // than the loop, and the rest of the ring is silent.
     assert!(peaks[0][1].iter().any(|p| *p > 0.1));
@@ -2404,6 +2446,7 @@ fn a_take_that_ended_just_before_a_bypass_is_saved_whole() {
         assert!(long > ms as f64 * 0.9, "{long} of {ms} ms");
         let sound = &sounds(&y, &pkg)[0];
         assert_eq!(sound.len() as f64, 2.0 * row.frames_exact.round());
+        assert_whole(sound);
         let left = &sound[..sound.len() / 2 - JOIN];
         for (i, part) in left.chunks(4_000).filter(|p| p.len() == 4_000).enumerate() {
             assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
