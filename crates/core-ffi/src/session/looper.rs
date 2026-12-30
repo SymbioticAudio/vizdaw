@@ -52,9 +52,13 @@ const SETTLES: Duration = Duration::from_millis(400);
 const COUNTED: Duration = Duration::from_millis(1_100);
 /// ...and by this time it is announced.
 const ANNOUNCED: Duration = Duration::from_millis(1_700);
-/// By this time a press shows in what the looper says of itself, and what
-/// the engine had to hand out has come.
+/// By this time a press shows in what the looper says of itself.
 const TAKEN: Duration = Duration::from_millis(100);
+/// How long after a Clear empties the engine the layers come that ended
+/// before it.
+const HANDED: Duration = Duration::from_millis(400);
+/// After this long without news from its engine a looper is bypassed.
+const STILL: Duration = Duration::from_millis(500);
 /// How long after a writer could not start the next try is.
 const AGAIN: Duration = Duration::from_secs(1);
 /// The longest a looper records, over all its layers, in seconds.
@@ -152,6 +156,8 @@ pub(super) struct Loops {
     /// What the song has yet to take, in order.
     queue: Vec<Item>,
     reader: Reader,
+    /// The song closed: nothing is looked for any more.
+    closed: bool,
     /// Save again once the loops that record now are in the song.
     pub save_after: bool,
     /// Test hook: no chunk goes to the writer.
@@ -177,6 +183,8 @@ struct Slot {
     /// When a layer of each last came.
     came: [Option<Instant>; 2],
     pressed: Option<Instant>,
+    /// What it did when last looked, and since when.
+    view: Option<(LooperView, Instant)>,
     /// The song has yet to hear which loops are on.
     moved: bool,
     full: [bool; 2],
@@ -264,6 +272,7 @@ impl Slot {
             ended: [None; 2],
             came: [None; 2],
             pressed: None,
+            view: None,
             moved: false,
             full: [false; 2],
         }
@@ -280,6 +289,9 @@ impl Slot {
                 put(&mut self.ended, id, Some(now));
             }
             put(&mut self.records, id, records);
+        }
+        if self.view.as_ref().is_none_or(|(old, _)| *old != view) {
+            self.view = Some((view, now));
         }
         view
     }
@@ -450,6 +462,12 @@ pub(super) fn files_in(package: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether a song's media path is a loop file's.
+pub(super) fn is_loop_file(rel: &str) -> bool {
+    rel.strip_prefix(LOOPS_DIR)
+        .is_some_and(|r| r.starts_with('/'))
+}
+
 /// `path` as the song names it.
 fn relative(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
@@ -485,6 +503,9 @@ impl Inner {
 
     /// Finds the song's loopers, when its plug-in slots changed.
     fn find_loopers(&mut self, id: u64) {
+        if self.loops.closed {
+            return;
+        }
         let doc = self.history.doc();
         let strips = doc.mixer().strips();
         if (self.loops.seen.as_ref()).is_some_and(|d| d.mixer().strips().ptr_eq(strips)) {
@@ -604,13 +625,16 @@ impl Inner {
             if c.slot != slot {
                 continue;
             }
-            let late = now - c.since >= WAIT || !s.used;
+            // A bypassed looper takes the Clear, and then hands out what it
+            // recorded, only when it runs again.
+            let runs = (s.view.as_ref()).is_some_and(|(_, since)| now - *since < STILL);
+            let late = (now - c.since >= WAIT && runs) || !s.used;
             let sides = c.open.iter_mut().zip(&mut c.emptied);
             for ((open, emptied), v) in sides.zip(&view.loops) {
-                if v.layers == 0 && is_empty(v.state) {
-                    let since = *emptied.get_or_insert(now);
-                    *open &= now - since < TAKEN;
+                if v.layers == 0 && v.state == LoopState::Empty {
+                    emptied.get_or_insert(now);
                 }
+                *open &= emptied.is_none_or(|at| now - at < HANDED);
                 *open &= !late;
             }
         }
@@ -664,6 +688,12 @@ impl Inner {
     pub(super) fn move_loops(&mut self, id: u64) {
         self.loops.failed_at = None;
         self.write_loops(id, Instant::now());
+    }
+
+    /// The writer gets what the loopers have handed out, finishes, and goes.
+    pub(super) fn end_writer(&mut self, id: u64) {
+        self.poll_loops(id);
+        self.loops.writer = None;
     }
 
     /// Every looper is shown its loops, if they changed. `playing` is the
@@ -839,14 +869,6 @@ impl Loops {
         }
         self.failed_at = None;
     }
-}
-
-/// Whether a loop in this state holds none of the audio it had.
-fn is_empty(state: LoopState) -> bool {
-    matches!(
-        state,
-        LoopState::Empty | LoopState::Waiting | LoopState::Recording
-    )
 }
 
 /// Where a layer belongs in the line: before a Clear that it ended before.
@@ -1296,6 +1318,57 @@ impl Session {
     /// it had been pressed, and what it recorded goes into the song first, so
     /// that an Undo of the removal brings the looper back with it.
     pub(super) fn finish_loops(&self, next: &Document) -> Result<(), VizError> {
+        self.end_loops(&loopers(next))
+    }
+
+    /// The song closes: what its loopers recorded goes into it, as far as
+    /// [`WAIT`] allows, and the save that is owed is made. What is not saved
+    /// is kept for the next open's recovery offer, as a recording is.
+    pub(super) fn close_loops(&self) {
+        let named = |inner: &Inner| -> BTreeSet<String> {
+            let paths = inner.doc().media().values().map(|m| m.path.clone());
+            paths.filter(|p| is_loop_file(p)).collect()
+        };
+        let before = {
+            let mut inner = self.lock_inner();
+            if inner.loops.slots.is_empty() && !inner.loops.is_owed() {
+                return;
+            }
+            inner.loops.retry();
+            named(&inner)
+        };
+        let ended = self.end_loops(&[]).and_then(|()| self.settle_loops());
+        let mut inner = self.lock_inner();
+        inner.end_writer(self.id);
+        if inner.loops.save_after && !inner.loops.is_owed() {
+            self.save_after_loops(&mut inner);
+        }
+        // Those that came now, when no save took them.
+        if inner.path.is_none() || inner.unsaved() {
+            let late: Vec<String> = named(&inner).difference(&before).cloned().collect();
+            inner.keep_recordings.extend(late);
+        }
+        let files: Vec<String> = inner.loops.files().cloned().collect();
+        inner.keep_recordings.extend(files);
+        if !inner.loops.open.is_empty() {
+            // Which files are theirs only the writer knew.
+            let known = inner.history.referenced_media_anywhere();
+            let mut rest = files_in(&inner.root(self.id));
+            rest.retain(|p| !known.contains_key(p));
+            inner.keep_recordings.extend(rest);
+        }
+        if let Err(e) = ended {
+            inner.news.problems.push(e.to_string());
+        }
+        inner.loops = Loops {
+            closed: true,
+            ..Loops::default()
+        };
+    }
+
+    /// Ends what the loopers other than `there` record, and puts it into the
+    /// song. Their engine lets go of them.
+    fn end_loops(&self, there: &[PluginInstanceId]) -> Result<(), VizError> {
         let gone: Vec<PluginInstanceId> = {
             let mut inner = self.lock_inner();
             if inner.loops.slots.is_empty() {
@@ -1303,7 +1376,6 @@ impl Session {
             }
             inner.poll_loops(self.id);
             let now = Instant::now();
-            let there = loopers(next);
             let slots = inner.loops.slots.iter().filter(|(_, s)| s.present);
             let gone = slots.filter(|(id, _)| !there.contains(id));
             let owes = |(id, s): &(&PluginInstanceId, &Slot)| {

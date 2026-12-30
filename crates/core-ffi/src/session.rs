@@ -555,12 +555,21 @@ impl Inner {
     /// `jobs_done` (the jobs were shut down and their files removed).
     /// Failures become problems for the next `idle`; at `close` no `idle`
     /// follows, so `close` also writes them to stderr (preflight M5).
+    ///
+    /// At `close` (`jobs_done`) the history ends, and with it the loops that
+    /// only it names, cleared or undone: left there, the next open would
+    /// offer them as lost.
     fn tidy(&mut self, package: &Path, jobs_done: bool) {
         if !jobs_done && (self.jobs.busy() || self.edits_writing > 0) {
             return;
         }
         let dir = crate::retention::trash_dir(self.trash_dir.as_deref());
         let mut refs = self.history.referenced_media_anywhere();
+        if jobs_done {
+            let now: std::collections::BTreeSet<&String> =
+                self.doc().media().values().map(|m| &m.path).collect();
+            refs.retain(|p, _| !looper::is_loop_file(p) || now.contains(p));
+        }
         for p in self.recorded_keep() {
             refs.entry(p).or_insert(None);
         }
@@ -4480,6 +4489,8 @@ impl Session {
                 if self.lock_inner().recording.is_some() {
                     self.finish_recording(None)?;
                 }
+                // So does a loop, while the looper still runs.
+                self.close_loops();
                 // Another thread may have started finishing meanwhile
                 // (review minor a): checked again under the lock kept.
                 let inner = self.lock_inner();
@@ -4565,6 +4576,7 @@ impl Session {
                 let none = |_: &str| false;
                 for (d, skip) in [
                     (crate::record::RECORDED_DIR, &none as &dyn Fn(&str) -> bool),
+                    (core_media::loops::LOOPS_DIR, &none),
                     (crate::external::EDITS_DIR, &crate::external::partial),
                 ] {
                     left += crate::external::trash_files_in(&scratch.join(d), dir.as_deref(), skip);
@@ -6508,6 +6520,9 @@ impl Drop for Session {
             }
             // A held merge's media goes with it (plan 6e Task 8).
             drop_held_merge(&mut inner, self.id);
+            // What the loopers handed out is written; the next open offers
+            // it.
+            inner.end_writer(self.id);
         }
         release_packages(self.id);
         // An untitled package left here (no `close`) keeps its owner file:
@@ -7610,7 +7625,17 @@ fn apply_relink(
                     core_model::ModelError::OutOfRange {
                         field: "relink.length_frames",
                         ..
+                    } if core_model::looper::looped_media(inner.doc()).contains(&m) => {
+                        "the file is shorter than the loop using this item".to_string()
+                    }
+                    core_model::ModelError::OutOfRange {
+                        field: "relink.length_frames",
+                        ..
                     } => "the file is shorter than the regions using this item".to_string(),
+                    core_model::ModelError::OutOfRange {
+                        field: "relink.channels",
+                        ..
+                    } => "a loop needs a file with one or two channels".to_string(),
                     other => other.to_string(),
                 };
                 problems.push(format!("{name}: {why}"));
@@ -8458,7 +8483,11 @@ fn recover_into_lanes(
                     length_frames: info.frames,
                     content_hash: Some(hash.clone()),
                     name: Some(stem.clone()),
-                    origin: Some(MediaOrigin::Recorded { pass }),
+                    origin: Some(if looper::is_loop_file(rel) {
+                        MediaOrigin::Looped
+                    } else {
+                        MediaOrigin::Recorded { pass }
+                    }),
                 }),
                 &filter,
             )?;
@@ -13605,7 +13634,9 @@ impl Session {
             inner.media_jobs_idle()?;
             // A relinked file is imported into the root.
             let root = inner.made_root(self.id)?;
-            let format = inner.doc().settings().format;
+            inner.refresh_media(self.id, false);
+            let project = inner.doc().settings().format;
+            let format = crate::relink::format_for(&item, project, &inner.only_loops);
             let named = inner.named_media();
             let unapplied = inner.jobs.unapplied();
             let id = core_model::ids::MediaId(media);
@@ -13649,6 +13680,7 @@ impl Session {
             inner.media_jobs_idle()?;
             inner.refresh_media(self.id, false);
             let root = inner.root(self.id);
+            let format = inner.doc().settings().format;
             let lost: Vec<crate::relink::Lost> = inner
                 .doc()
                 .media()
@@ -13671,6 +13703,7 @@ impl Session {
                     seconds: m.length_frames as f64 / f64::from(m.sample_rate.max(1)),
                     file: root.join(&m.path),
                     changed: matches!(inner.offline.get(&m.id), Some(OfflineReasonRow::Changed)),
+                    format: crate::relink::format_for(m, format, &inner.only_loops),
                 })
                 .collect();
             if lost.is_empty() {
@@ -13678,7 +13711,6 @@ impl Session {
             }
             // What is found is imported into the root.
             let root = inner.made_root(self.id)?;
-            let format = inner.doc().settings().format;
             let named = inner.named_media();
             let unapplied = inner.jobs.unapplied();
             inner.spawn_job(crate::jobs::JobKindRow::Relink, move |progress, cancel| {
@@ -13688,7 +13720,6 @@ impl Session {
                     &root,
                     &dir,
                     lost,
-                    format,
                     &named,
                     &unapplied,
                     progress,

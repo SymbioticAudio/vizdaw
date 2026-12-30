@@ -59,10 +59,25 @@ pub enum VizError {
     },
 }
 
+/// What the user is told of a refusal that the model has for the loopers'
+/// sake.
+fn plain(reason: &str) -> Option<&'static str> {
+    match reason {
+        "a song with loops keeps at least one sequence" => {
+            Some("A song with loops keeps at least one sequence.")
+        }
+        "used by a looper" => Some("A looper uses this item. Clear its loop first."),
+        _ => None,
+    }
+}
+
 impl From<ModelError> for VizError {
     fn from(e: ModelError) -> Self {
         match e {
             ModelError::Io(message) => VizError::Io { message },
+            ModelError::Invalid { reason } if plain(&reason).is_some() => VizError::Model {
+                message: plain(&reason).unwrap_or_default().into(),
+            },
             other => VizError::Model {
                 message: other.to_string(),
             },

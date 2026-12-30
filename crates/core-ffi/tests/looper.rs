@@ -13,9 +13,11 @@ use core_dsp::looper::{LoopId, LoopState, Press};
 use core_engine::fixtures::Builder;
 use core_engine::offline::FakeInput;
 use core_host::builtin::looper::looper_ref;
+use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, LaneCmd, RoutingCmd};
+use core_model::format::BitDepth;
 use core_model::ids::{AnyId, PluginInstanceId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopSet, LoopUnit};
@@ -23,7 +25,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
-use vizdaw_ffi::{EditCommand, LaneEdit, Session, VizError};
+use vizdaw_ffi::media::{MediaOriginRow, OfflineReasonRow};
+use vizdaw_ffi::recovery::set_autosave_interval_ms;
+use vizdaw_ffi::rescue::rescue_untitled;
+use vizdaw_ffi::session::simulate_crash;
+use vizdaw_ffi::{EditCommand, LaneEdit, SequenceEdit, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -176,7 +182,10 @@ impl Song {
 
     /// Has a loop play, whether or not it does.
     fn play(&self, id: LoopId) {
-        self.until("the loop", |x| x.heard(id).0 > 0);
+        self.until("the loop", |x| {
+            let view = x.s.looper_now(x.slot).unwrap().view;
+            x.heard(id).0 > 0 && !view.loading[at(id)]
+        });
         if self.state(id) == LoopState::Stopped {
             self.press(Press::Loop(id));
             self.wait_state(id, LoopState::Playing);
@@ -266,8 +275,7 @@ fn a_loop_is_one_undo_step_and_redo_plays_it() {
     assert_eq!(x.layers(One), (1, 1));
     // It comes back stopped, and its button plays it.
     x.until("the loop", |x| x.heard(One) == (1, 1));
-    x.press(Press::Loop(One));
-    x.wait_state(One, LoopState::Playing);
+    x.play(One);
     assert_eq!(x.s.looper_now(x.slot).unwrap().missing, [false; 2]);
     x.s.close().unwrap();
 }
@@ -748,5 +756,448 @@ fn a_folder_that_is_gone_is_told_once_and_the_loop_stays() {
     x.wait_layers(One, 1);
     assert_eq!(x.s.looper_now(x.slot).unwrap().file_error[0], None);
     assert_eq!(on_disk(&pkg), ["Loop 1.caf"]);
+    x.s.close().unwrap();
+}
+
+// ---- Files: retention, the pool, recovery ----
+
+/// What is in the test's Trash.
+fn trashed(x: &Song) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(x.dir.path().join("Trash")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = dir
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The project as it is on the disk.
+fn json(package: &Path) -> String {
+    std::fs::read_to_string(package.join("project.json")).unwrap()
+}
+
+#[test]
+fn retention_keeps_loop_files_and_trashes_cleared_ones_after_history_ends() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.record(Two, 300);
+    x.wait_layers(Two, 1);
+    x.s.save().unwrap();
+    x.press(Press::Clear(One));
+    x.until("the clear", |x| x.layers(One) == (0, 0));
+    x.s.save().unwrap();
+    assert!(!json(&pkg).contains("Loop 1.caf"), "out of the pool");
+    assert_eq!(on_disk(&pkg), ["Loop 1.caf", "Loop 2.caf"], "for Undo");
+    assert_eq!(trashed(&x), [""; 0]);
+    x.s.close().unwrap();
+    assert_eq!(on_disk(&pkg), ["Loop 2.caf"]);
+    assert_eq!(trashed(&x), ["Loop 1.caf"]);
+    let y = open(&pkg, x.slot);
+    assert_eq!(y.s.recovered_files().unwrap(), []);
+    y.s.close().unwrap();
+}
+
+#[test]
+fn the_pool_shows_a_looper_as_a_use() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    let row = x.s.media().unwrap().remove(0);
+    assert_eq!(row.origin, MediaOriginRow::Looped);
+    assert_eq!((row.uses, row.used_percent), (1, 100.0));
+    assert_eq!(row.offline, None, "a loop keeps its own format");
+    assert_eq!(x.s.project_info().unwrap().mismatched, 0);
+    let refused = |r: Result<_, VizError>| match r {
+        Err(VizError::Model { message }) => message,
+        r => panic!("{:?}", r.is_ok()),
+    };
+    let gone = x.s.remove_media(row.id).map(|_| ());
+    assert_eq!(
+        refused(gone),
+        "A looper uses this item. Clear its loop first."
+    );
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    let gone = x.s.edit(
+        EditCommand::Sequence {
+            edit: SequenceEdit::Delete {
+                seq,
+                delete_references: true,
+            },
+        },
+        None,
+    );
+    assert_eq!(
+        refused(gone.map(|_| ())),
+        "A song with loops keeps at least one sequence."
+    );
+    x.s.close().unwrap();
+}
+
+#[test]
+fn remove_unused_leaves_loops() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.overdub(One, 200);
+    x.wait_layers(One, 2);
+    // An undone layer is used too: Redo on the card brings it back.
+    x.edit(LooperCmd::ShowLayers {
+        slot: PluginInstanceId(x.slot),
+        loop_: 0,
+        shown: 1,
+    });
+    let _ = x.s.compact_media();
+    assert_eq!(x.s.media().unwrap().len(), 2);
+    assert_eq!(x.layers(One), (2, 1));
+    x.s.close().unwrap();
+}
+
+#[test]
+fn another_project_format_leaves_the_loops() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    let before = x.files();
+    let mut format = x.s.project_info().unwrap().format;
+    format.sample_rate = 44_100;
+    let job = x.s.set_project_format(format).unwrap();
+    x.until("the new format", |x| {
+        x.s.project_info().unwrap().format == format
+    });
+    let _ = job;
+    assert_eq!(x.files(), before);
+    assert_eq!(x.s.media().unwrap()[0].offline, None);
+    x.until("the loop", |x| {
+        x.s.looper_now(x.slot).unwrap().missing == [false; 2]
+    });
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_missing_file_leaves_the_other_layers() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.overdub(One, 200);
+    x.wait_layers(One, 2);
+    let pkg = x.save_as("P");
+    x.s.close().unwrap();
+    let away = x.dir.path().join("Elsewhere.caf");
+    std::fs::rename(pkg.join("Media/Loops/Loop 1 2.caf"), &away).unwrap();
+    let y = open(&pkg, x.slot);
+    let lost = |y: &Song| {
+        let media = y.s.media().unwrap();
+        let mut lost = media.into_iter().filter(|m| m.offline.is_some());
+        lost.next().map(|m| (m.id, m.offline))
+    };
+    let (id, why) = lost(&y).unwrap();
+    assert_eq!(why, Some(OfflineReasonRow::Missing));
+    assert_eq!(y.layers(One), (2, 2), "the song still has it");
+    y.until("missing", |y| {
+        y.s.looper_now(y.slot).unwrap().missing == [true, false]
+    });
+    y.press(Press::Loop(One));
+    set_fake_input(None);
+    y.until("the first layer", |y| y.state(One) == LoopState::Playing);
+    y.run(100);
+    assert_heard(&y, true);
+    // A file that is too short is refused in words.
+    let short = x.dir.path().join("Short.caf");
+    let spec = (48_000, 1, BitDepth::Float32);
+    let mut w = CafWriter::create(&short, spec.0, spec.1, spec.2, WriteMode::Normal).unwrap();
+    w.write(&[0.1; 100]).unwrap();
+    w.finish().unwrap();
+    let job = y.s.relink_media(id, short.display().to_string()).unwrap();
+    let mut told = Vec::new();
+    y.until("the refusal", |y| {
+        told = y.s.job(job).unwrap().problems;
+        !told.is_empty()
+    });
+    assert!(
+        told[0].contains("the file is shorter than the loop using this item"),
+        "{told:?}"
+    );
+    // Found again, with every sample as it was.
+    y.s.relink_media(id, away.display().to_string()).unwrap();
+    y.until("the file", |y| lost(y).is_none());
+    y.until("both", |y| {
+        y.s.looper_now(y.slot).unwrap().missing == [false; 2]
+    });
+    let found = y.files().remove(1).0;
+    let old = read_layer(&away).unwrap();
+    let new = read_layer(&pkg.join(found)).unwrap();
+    assert_eq!((old.left, old.rate), (new.left, new.rate));
+    y.s.close().unwrap();
+}
+
+/// Where untitled songs go, for one test.
+struct Untitled(tempfile::TempDir);
+
+impl Untitled {
+    fn new() -> Untitled {
+        let dir = tempfile::tempdir().unwrap();
+        vizdaw_ffi::media::set_scratch_dir(Some(dir.path().to_path_buf()));
+        Untitled(dir)
+    }
+
+    /// The song folder in it, whose VizDAW is gone.
+    fn crashed(&self, x: Song) -> PathBuf {
+        let root = x.root();
+        simulate_crash(x.s);
+        reset_host();
+        let mut c = common::quick_exit().spawn().unwrap();
+        c.wait().unwrap();
+        let prefix = vizdaw_ffi::media::OWNER_PREFIX;
+        let owner = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with(prefix))
+            .unwrap();
+        let place = vizdaw_ffi::media::this_machine();
+        let dead = format!("{prefix}{}-1@{place}", c.id());
+        std::fs::rename(root.join(owner), root.join(dead)).unwrap();
+        root
+    }
+}
+
+impl Drop for Untitled {
+    fn drop(&mut self) {
+        vizdaw_ffi::media::set_scratch_dir(None);
+        set_autosave_interval_ms(120_000);
+    }
+}
+
+#[test]
+fn a_never_saved_song_recovers_its_loops() {
+    let _g = serial();
+    let place = Untitled::new();
+    set_autosave_interval_ms(10);
+    let x = song();
+    let slot = x.slot;
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    let auto = x.root().join("Autosave");
+    let named = |auto: &Path| {
+        let files = std::fs::read_dir(auto).into_iter().flatten().flatten();
+        let mut texts = files.map(|e| std::fs::read_to_string(e.path()).unwrap_or_default());
+        texts.any(|t| t.contains("Media/Loops/Loop 1.caf"))
+    };
+    x.until("an autosave with it", |_| named(&auto));
+    // One is still being recorded when it crashes.
+    x.press(Press::Loop(Two));
+    x.wait_state(Two, LoopState::Recording);
+    let root = x.root();
+    x.until("a file", |_| on_disk(&root).len() == 2);
+    x.run(300);
+    place.crashed(x);
+    let into = place.0.path().join("Recovered");
+    let row = rescue_untitled(place.0.path(), &into).unwrap();
+    assert_eq!(row.songs.len(), 1, "{}", row.line);
+    let y = open(Path::new(&row.songs[0]), slot);
+    assert_eq!(y.layers(One), (1, 1));
+    y.until("the loop", |y| {
+        y.heard(One) == (1, 1) || y.s.looper_now(slot).unwrap().missing == [false; 2]
+    });
+    let left = y.s.recovered_files().unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].path, "Media/Loops/Loop 2.caf");
+    assert!(left[0].readable && !left[0].size_known && left[0].frames > 0);
+    // It comes back as a region that plays.
+    y.s.recover_recordings(true).unwrap();
+    let rows = y.s.media().unwrap();
+    let back = rows.iter().find(|m| m.path == left[0].path).unwrap();
+    assert_eq!((back.offline, back.uses), (None, 1));
+    y.s.close().unwrap();
+}
+
+#[test]
+fn rescue_moves_media_loops() {
+    let _g = serial();
+    let place = Untitled::new();
+    set_autosave_interval_ms(3_600_000);
+    let x = song();
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    let root = place.crashed(x);
+    let into = place.0.path().join("Recovered");
+    let row = rescue_untitled(place.0.path(), &into).unwrap();
+    assert_eq!(row.songs, [""; 0], "it had no autosave");
+    let to = PathBuf::from(row.folder.unwrap());
+    let moved = CafReader::open(&to.join("Loop 1.caf")).unwrap();
+    assert!(moved.info().frames > 0);
+    assert!(!root.exists());
+}
+
+#[test]
+fn a_crash_before_the_next_save_leaves_the_loop_to_recovery() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    simulate_crash(x.s);
+    reset_host();
+    assert!(!json(&pkg).contains("Media/Loops"));
+    let y = open(&pkg, x.slot);
+    let left = y.s.recovered_files().unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].size_known);
+    y.s.save().unwrap();
+    assert_eq!(on_disk(&pkg), ["Loop 1.caf"], "a save does not trash it");
+    y.s.close().unwrap();
+}
+
+// ---- Closing, removing, other songs, bypass ----
+
+#[test]
+fn removing_the_looper_while_recording_keeps_a_layer() {
+    let _g = serial();
+    let x = song();
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Recording);
+    x.run(400);
+    x.s.remove_insert(x.slot).unwrap();
+    assert!(x.s.looper_now(x.slot).is_none());
+    x.run(100);
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (1, 1), "the looper is back with it");
+    x.until("the loop", |x| x.heard(One) == (1, 1));
+    assert_eq!(x.s.looper_now(x.slot).unwrap().missing, [false; 2]);
+    // Not once more.
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (0, 0));
+    x.s.close().unwrap();
+}
+
+#[test]
+fn closing_while_recording_keeps_a_layer() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.s.save().unwrap();
+    x.press(Press::Loop(Two));
+    x.wait_state(Two, LoopState::Recording);
+    x.run(400);
+    assert!(x.s.has_unsaved_changes().unwrap());
+    // Without a save: the next open offers it.
+    x.s.close().unwrap();
+    assert_eq!(on_disk(&pkg), ["Loop 1.caf", "Loop 2.caf"]);
+    let y = open(&pkg, x.slot);
+    assert_eq!((y.layers(One), y.layers(Two)), ((1, 1), (0, 0)));
+    let left = y.s.recovered_files().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].path, "Media/Loops/Loop 2.caf");
+    assert!(left[0].size_known && left[0].frames > 10_000);
+    // With one: it is in the song.
+    y.press(Press::Loop(Two));
+    y.wait_state(Two, LoopState::Recording);
+    y.run(400);
+    y.s.save().unwrap();
+    y.s.close().unwrap();
+    let z = open(&pkg, x.slot);
+    assert_eq!(z.layers(Two), (1, 1));
+    z.s.close().unwrap();
+}
+
+#[test]
+fn closing_a_song_that_was_never_saved_puts_its_loops_in_the_trash() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    let root = x.root();
+    x.press(Press::Loop(Two));
+    x.wait_state(Two, LoopState::Recording);
+    x.run(300);
+    x.s.close().unwrap();
+    assert_eq!(trashed(&x), ["Loop 1.caf", "Loop 2.caf"]);
+    assert!(!root.exists());
+}
+
+#[test]
+fn two_songs_open_do_not_share_loops() {
+    let _g = serial();
+    let (x, y) = (song(), song());
+    let (a, b) = (x.save_as("P"), y.save_as("Q"));
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.s.looper_press(x.slot, Press::Stop, 0).unwrap();
+    x.wait_state(One, LoopState::Stopped);
+    // The same slot number, in the other song.
+    assert_eq!(x.slot, y.slot);
+    let seq = y.s.snapshot().unwrap().sequences[0].id;
+    y.s.play(seq).unwrap();
+    y.run(100);
+    y.record(Two, 300);
+    y.wait_layers(Two, 1);
+    x.run(100);
+    assert_eq!((x.layers(One), x.layers(Two)), ((1, 1), (0, 0)));
+    assert_eq!((y.layers(One), y.layers(Two)), ((0, 0), (1, 1)));
+    assert_eq!(on_disk(&a), ["Loop 1.caf"]);
+    assert_eq!(on_disk(&b), ["Loop 2.caf"]);
+    x.s.close().unwrap();
+    y.s.close().unwrap();
+}
+
+#[test]
+fn another_song_taking_the_engine_and_back_keeps_them() {
+    let _g = serial();
+    let (x, y) = (song(), song());
+    let seq = |x: &Song| x.s.snapshot().unwrap().sequences[0].id;
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.press(Press::Loop(Two));
+    x.wait_state(Two, LoopState::Recording);
+    x.run(400);
+    y.s.play(seq(&y)).unwrap();
+    y.run(50);
+    x.wait_layers(Two, 1);
+    assert_eq!(x.layers(One), (1, 1));
+    y.s.stop().unwrap();
+    y.run(100);
+    x.s.play(seq(&x)).unwrap();
+    x.until("both", |x| (x.heard(One), x.heard(Two)) == ((1, 1), (1, 1)));
+    assert_eq!(x.s.looper_now(x.slot).unwrap().missing, [false; 2]);
+    // The song's step order is the order they were played in.
+    x.s.undo().unwrap();
+    assert_eq!((x.layers(One), x.layers(Two)), ((1, 1), (0, 0)));
+    x.s.close().unwrap();
+    y.s.close().unwrap();
+}
+
+#[test]
+fn a_clear_in_a_long_bypass_comes_after_the_take_it_ends() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 500);
+    x.wait_layers(One, 1);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Overdubbing);
+    x.run(300);
+    x.s.set_bypass(x.slot, true).unwrap();
+    x.run(1_500);
+    x.press(Press::Clear(One));
+    // Longer than anything waits for a file.
+    x.run(2_500);
+    x.s.set_bypass(x.slot, false).unwrap();
+    x.wait_state(One, LoopState::Empty);
+    x.until("the clear", |x| x.layers(One) == (0, 0));
+    x.run(2_000);
+    assert_eq!(x.layers(One), (0, 0), "the take does not come back alone");
+    assert_eq!(x.heard(One), (0, 0));
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (2, 2), "one Undo brings back everything");
+    x.until("the loop", |x| x.heard(One) == (2, 2));
     x.s.close().unwrap();
 }
