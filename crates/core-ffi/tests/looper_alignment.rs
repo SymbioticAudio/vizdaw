@@ -47,6 +47,7 @@ use vizdaw_ffi::host::{
     debug_fake_device, debug_hold_offline, debug_offline_tone, force_offline, reset_host,
     set_fake_input,
 };
+use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
 use vizdaw_ffi::record::set_record_latency_trim;
 use vizdaw_ffi::{EditCommand, LaneEdit, Session};
 
@@ -1127,7 +1128,27 @@ fn a_press_records_what_its_strip_has_at_that_moment() {
     let acts_on = FxActsOnRow::Playback;
     let edit = LaneEdit::SetFxActsOn { seq, lane, acts_on };
     x.s.edit(EditCommand::Lane { edit }, None).unwrap();
-    assert_eq!(source(2), LoopSource::Playback);
+    // It does so only with an effect that is on.
+    let effects = |bypassed: &[bool]| {
+        let effect = |bypass: &bool| InputFxRow {
+            kind: InputFxKindRow::Velocity {
+                scale: 100,
+                offset: 0,
+                min: 1,
+                max: 127,
+                fixed: None,
+            },
+            bypass: *bypass,
+        };
+        let chain = bypassed.iter().map(effect).collect();
+        let edit = LaneEdit::SetInputFx { seq, lane, chain };
+        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+        source(2)
+    };
+    assert_eq!(effects(&[true, false]), LoopSource::Playback);
+    assert_eq!(effects(&[true]), LoopSource::LiveInstrument, "bypassed");
+    assert_eq!(effects(&[]), LoopSource::LiveInstrument, "none");
+    assert_eq!(effects(&[false]), LoopSource::Playback);
     x.s.set_lane_mute(seq, lane, false).unwrap();
     assert_eq!(source(2), LoopSource::LiveInstrument);
     x.s.close().unwrap();
@@ -1365,7 +1386,7 @@ fn a_key_in_a_session_lands_where_the_song_was_heard() {
         off
     };
     // The place is told in ticks, of 1.6 frames.
-    assert!(off.abs() <= 3, "{off}");
+    assert!(off.abs() <= 2, "{off}");
     x.s.close().unwrap();
 }
 

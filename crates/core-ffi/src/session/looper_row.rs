@@ -225,12 +225,14 @@ fn is_heard(l: &Lane, playing: bool, recording: bool) -> bool {
 
 /// Whether a track's instrument is played live, as [`host::input_spec`] has
 /// it. `silent`: the track itself is muted, or another is soloed. That
-/// silences what is played only where it goes through the track's playback.
+/// silences what is played only where it goes through the track's playback:
+/// with an effect that is on and acts on that.
 fn is_played(l: &Lane, silent: bool) -> bool {
+    let in_playback = !l.acts_on.is_input() && l.input_fx.iter().any(|f| !f.bypass);
     matches!(l.input, Some(LaneInput::Midi { .. }))
         && l.monitor != MonitorMode::Off
         && (l.arm || l.monitor == MonitorMode::Input)
-        && (l.acts_on.is_input() || !silent)
+        && !(silent && in_playback)
 }
 
 /// What a looper has to record.
