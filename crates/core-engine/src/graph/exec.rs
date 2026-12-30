@@ -137,6 +137,8 @@ struct Input {
 
 struct InsertDef {
     bypass: bool,
+    /// `BlockInfo::arrival`.
+    arrival: u64,
     sidechain: Option<Input>,
 }
 
@@ -171,6 +173,9 @@ struct NodeState {
     sc: StereoBuf,
     delays: Box<[DelayLine]>,
     sc_delays: Box<[DelayLine]>,
+    /// The first node in the graph's order with device input that is heard
+    /// here, and its lead. Written in every run.
+    live: Option<(usize, u64)>,
 }
 
 impl NodeState {
@@ -183,6 +188,7 @@ impl NodeState {
             sc: StereoBuf::new(0),
             delays: Box::new([]),
             sc_delays: Box::new([]),
+            live: None,
         }
     }
 
@@ -195,6 +201,7 @@ impl NodeState {
             sc: StereoBuf::new(0),
             delays: Box::new([]),
             sc_delays: Box::new([]),
+            live: None,
         }
     }
 
@@ -213,6 +220,7 @@ impl NodeState {
             sc: StereoBuf::new(if has_sc { max } else { 0 }),
             delays: delays.into_boxed_slice(),
             sc_delays: sc_delays.into_boxed_slice(),
+            live: None,
         }
     }
 
@@ -431,6 +439,7 @@ impl Graph {
                     let ins_start = insert_defs.len();
                     let mut sc_delays = Vec::new();
                     let mut has_sc = false;
+                    let mut arrival = plan.t_in.get(i).copied().unwrap_or(0);
                     for (k, ins) in s.inserts.iter().enumerate() {
                         let sidechain =
                             ins.sidechain
@@ -448,8 +457,10 @@ impl Graph {
                         sc_delays.push(DelayLine::new(delay_at(&plan.sidechain_delays, i, k)));
                         insert_defs.push(InsertDef {
                             bypass: ins.bypass,
+                            arrival,
                             sidechain,
                         });
+                        arrival = arrival.saturating_add(u64::from(ins.latency));
                         let idx = inserts.len();
                         if let Some(id) = ins.instance {
                             insert_ids.push((id, idx));
@@ -1143,6 +1154,7 @@ unsafe fn render_node(
             }
         }
         NodeDef::Regions { path, lead } => {
+            st.live = regions.is_live(*path, *lead).then_some((i, *lead));
             let NodeState { outs, scratch, .. } = st;
             if let Some(out) = outs.first_mut() {
                 regions.render(*path, *lead, frames, out, scratch);
@@ -1159,6 +1171,8 @@ unsafe fn render_node(
             meter,
         } => {
             st.pre.clear(frames);
+            st.live = None;
+            let mut own = false;
             for (k, inp) in g
                 .inputs
                 .get(inputs.clone())
@@ -1175,6 +1189,16 @@ unsafe fn render_node(
                 let Some(src) = g.nodes.get(inp.from).map(|c| unsafe { &*c.get() }) else {
                     continue;
                 };
+                if let Some(live) = src.live.filter(|_| inp.start != 0.0 || inp.gain != 0.0) {
+                    // This strip's own input before one that comes from
+                    // another strip.
+                    let is_own = matches!(g.defs.get(inp.from), Some(NodeDef::Regions { .. }));
+                    let first = st.live.is_none_or(|(node, _)| live.0 < node);
+                    if (is_own && !own) || (is_own == own && first) {
+                        st.live = Some(live);
+                    }
+                    own |= is_own;
+                }
                 let buf = tap_buf(g, inp.from, src, inp.tap);
                 match st.delays.get_mut(k) {
                     Some(d) if d.delay() > 0 => {
@@ -1185,6 +1209,7 @@ unsafe fn render_node(
                     _ => dsp::mix_into_ramp(&mut st.pre, buf, inp.start, inp.gain, frames),
                 }
             }
+            let live_lead = st.live.map_or(0, |(_, lead)| lead);
             for (k, idx) in inserts.clone().enumerate() {
                 let (Some(idef), Some(icell)) = (g.insert_defs.get(idx), g.inserts.get(idx)) else {
                     continue;
@@ -1211,6 +1236,11 @@ unsafe fn render_node(
                         Some(&st.sc)
                     }
                     None => None,
+                };
+                let info = &BlockInfo {
+                    arrival: idef.arrival,
+                    live_lead,
+                    ..*info
                 };
                 run_insert(ins, idef.bypass, frames, &mut st.pre, sc, shared, info);
             }

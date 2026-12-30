@@ -462,8 +462,10 @@ impl Open {
             out.block(block);
         }
         engine.play().unwrap();
+        // A bounce begins with what is heard first.
+        let late = engine.latency_frames() as usize;
         let mut heard = Vec::new();
-        while heard.len() < frames {
+        while heard.len() < late + frames {
             engine.streamer().service();
             out.block(block);
             if !heard.is_empty() || engine.state() != PlayState::Stopped {
@@ -472,6 +474,7 @@ impl Open {
             }
             assert!(Instant::now() < until, "it does not play");
         }
+        heard.drain(..late);
         heard.truncate(frames);
         heard
     }
@@ -558,6 +561,66 @@ fn a_bounce_plays_a_looper_on_a_bus() {
     let slot = a.looper(bus);
     a.plain(slot, 0, Made::beats(3, 0.0));
     equals_play(a, "on a bus");
+}
+
+/// A plug-in that delays: on the looper's strip before it, on another, and
+/// on both sides of a bus.
+#[test]
+fn a_bounce_has_the_loops_on_the_beat_behind_a_plug_in_that_delays() {
+    let _g = serial();
+    let limiter = || core_host::builtin::builtin_ref("limiter").unwrap();
+    for (before, elsewhere, on_bus) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let mut a = Song::new();
+        let strip = a.strip;
+        if before {
+            a.b.insert(strip, limiter()).unwrap();
+        }
+        let bus = a.b.bus("Drums").unwrap();
+        if elsewhere {
+            a.b.insert(bus, limiter()).unwrap();
+        }
+        let mut place = strip;
+        if on_bus {
+            let output = Output::Bus(bus);
+            a.b.mixer(MixerCmd::SetOutput { strip, output }).unwrap();
+            place = bus;
+        }
+        let slot = a.looper(place);
+        a.plain(slot, 0, Made::bars(1));
+        a.plain(slot, 1, Made::free(31_234.0, 0.731));
+        equals_play(a, &format!("{before} {elsewhere} {on_bus}"));
+    }
+}
+
+/// The loop is where the song's own file is, frame for frame, though a
+/// plug-in before the looper delays both.
+#[test]
+fn a_loop_behind_a_plug_in_that_delays_starts_with_the_song() {
+    let _g = serial();
+    let first = |delays: bool| {
+        let mut a = Song::new();
+        if delays {
+            let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+            a.b.insert(a.strip, limiter).unwrap();
+        }
+        let slot = a.looper(a.strip);
+        a.plain(slot, 0, Made::bars(1));
+        let x = a.open();
+        let got = x.mix_down();
+        let dry = x.without_loops(got.len());
+        let off = got.iter().zip(&dry);
+        let loops: Vec<f32> = off.map(|(a, b)| a[0] - b[0]).collect();
+        x.s.close().unwrap();
+        loops
+    };
+    let (want, got) = (first(false), first(true));
+    for (i, (g, w)) in got[..SONG].iter().zip(&want).enumerate() {
+        assert!((g - w).abs() < 1e-5, "{i}: {g}, not {w}");
+    }
 }
 
 #[test]

@@ -28,10 +28,45 @@ pub struct BlockFacts {
     pub song_started: bool,
     /// The song stopped with this block.
     pub song_stopped: bool,
-    /// How many frames later than the player heard it the input arrives.
-    /// Taken when a recording or an overdub starts, and kept within 0 and
-    /// 1 second.
-    pub shift: i64,
+    /// How much later the input is read, for what was played live. Taken when
+    /// a recording or an overdub starts, and kept within 0 and 1 second.
+    pub shift: Shifts,
+    /// How many frames after `run` the sound of this place in the song comes
+    /// by here. The loops are timed by that. If it changes while the song
+    /// plays, they move with it.
+    pub arrival: u64,
+}
+
+/// Where the sound comes from that a loop records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopSource {
+    /// Tracks the song plays.
+    Playback,
+    /// An audio input that is heard.
+    LiveAudio,
+    /// An instrument that is played.
+    LiveInstrument,
+}
+
+/// How many frames after its place in the loop each kind of live sound comes
+/// in. What the song plays comes in on its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shifts {
+    /// For [`LoopSource::LiveAudio`].
+    pub audio: i64,
+    /// For [`LoopSource::LiveInstrument`].
+    pub instrument: i64,
+}
+
+impl Shifts {
+    /// The one for `source`. // RT
+    pub fn of(&self, source: LoopSource) -> i64 {
+        match source {
+            LoopSource::Playback => 0,
+            LoopSource::LiveAudio => self.audio,
+            LoopSource::LiveInstrument => self.instrument,
+        }
+    }
 }
 
 /// A press and the run frame at which it happened.
@@ -41,6 +76,8 @@ pub struct TimedPress {
     pub press: Press,
     /// When, in run frames; it may be in the past.
     pub run: u64,
+    /// What there is to record, should it start a recording.
+    pub source: LoopSource,
 }
 
 /// How a layer was made.

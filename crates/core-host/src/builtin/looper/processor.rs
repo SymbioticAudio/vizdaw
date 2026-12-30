@@ -6,8 +6,9 @@ use super::store::Shared;
 use crate::instance::AudioProcessor;
 use crate::process::ProcessCtx;
 use core_dsp::looper::{
-    BlockFacts, Grid, LayerAudio, LengthSpec, LoadedLoop, LoopEngine, LoopId, LoopState, LoopView,
-    Options, Out, Port, Press, SharedChunk, TimedPress, Unit, meet_beats,
+    BlockFacts, Grid, LayerAudio, LengthSpec, LoadedLoop, LoopEngine, LoopId, LoopSource,
+    LoopState, LoopView, Options, Out, Port, Press, SharedChunk, Shifts, TimedPress, Unit,
+    meet_beats,
 };
 use core_engine::backend::BlockInfo;
 use core_engine::graph::ProcessStatus;
@@ -102,10 +103,18 @@ pub(super) enum Back {
     On([bool; 2]),
 }
 
+/// A press on its way.
+#[derive(Clone, Copy)]
+pub(super) struct Pressed {
+    pub press: Press,
+    /// The host time at which it was made, 0 for now.
+    pub at: u64,
+    pub source: LoopSource,
+}
+
 /// The audio thread's ends of the queues.
 pub(super) struct Ends {
-    /// Each with the host time at which it was made, 0 for now.
-    pub presses: Consumer<(Press, u64)>,
+    pub presses: Consumer<Pressed>,
     pub msgs: Consumer<Msg>,
     pub chunks: Consumer<SharedChunk>,
     pub layers: Consumer<LayerAudio>,
@@ -196,11 +205,22 @@ pub(super) struct Deck {
     pub paused: Option<u64>,
 }
 
-/// How many frames later than the player heard it the input arrives. The one
-/// place where this is worked out. // RT
-fn shift(info: &BlockInfo) -> i64 {
-    let graph = i64::try_from(info.graph_latency).unwrap_or(i64::MAX);
-    info.input_delay.saturating_add(graph)
+/// How much later than the song's own sound of that place what is played to
+/// it gets here. The one place where this is worked out.
+///
+/// What the player hears has been through the whole graph. An input comes in
+/// as late as the device has it, but behind the lead with which its strip
+/// reads the song. A key is played as late as the device plays. // RT
+fn shifts(info: &BlockInfo) -> Shifts {
+    let frames = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let graph = frames(info.graph_latency);
+    Shifts {
+        audio: info
+            .input_delay
+            .saturating_add(graph)
+            .saturating_sub(frames(info.live_lead)),
+        instrument: graph.saturating_add(i64::from(info.output_delay)),
+    }
 }
 
 /// The place in the song that `info` says, at the engine's run frame `run`,
@@ -220,7 +240,8 @@ fn place(info: &BlockInfo, run: u64, rate: f64) -> BlockFacts {
         jumped: false,
         song_started: false,
         song_stopped: false,
-        shift: 0,
+        shift: Shifts::default(),
+        arrival: info.arrival,
     }
 }
 
@@ -322,8 +343,8 @@ impl Deck {
     /// took. Not for the audio thread.
     pub fn carry_out(&mut self, shared: &Shared, serve: &mut dyn FnMut()) -> u64 {
         let mut presses = 0;
-        while let Ok((press, _)) = self.ends.presses.pop() {
-            keep(&mut self.kept, press);
+        while let Ok(p) = self.ends.presses.pop() {
+            keep(&mut self.kept, p.press);
             presses += 1;
         }
         let mut took = 0;
@@ -336,7 +357,12 @@ impl Deck {
                     }
                 }
                 for press in self.kept.iter_mut().filter_map(Option::take) {
-                    engine.press(TimedPress { press, run });
+                    engine.press(TimedPress {
+                        press,
+                        run,
+                        // It records nothing.
+                        source: LoopSource::Playback,
+                    });
                 }
                 (facts.jumped, facts.song_started, facts.song_stopped) = (false, false, false);
                 let quarter = facts.grid.frames_per_beat() / facts.grid.quarters_per_beat;
@@ -516,7 +542,7 @@ impl Deck {
             jumped: info.jumped || !follows,
             song_started: info.playing && !played,
             song_stopped: !info.playing && played,
-            shift: shift(info),
+            shift: shifts(info),
             ..place(info, run, self.rate)
         };
         if self.engine.as_ref().is_some_and(|e| e.ends_takes(run)) {
@@ -532,7 +558,10 @@ impl Deck {
             let ahead = from.frame.saturating_sub(info.frame);
             let past = info.frame.saturating_sub(from.frame);
             let run = run.saturating_add(ahead).saturating_sub(past);
-            engine.start_from(&place(from, run, self.rate));
+            engine.start_from(&BlockFacts {
+                arrival: info.arrival,
+                ..place(from, run, self.rate)
+            });
         }
         for (id, resume) in BOTH.into_iter().zip(&mut self.resume) {
             if let Some(ago) = resume.take() {
@@ -545,24 +574,34 @@ impl Deck {
         if std::mem::take(&mut self.restarted) {
             pressed = self.ends.presses.slots();
             for _ in 0..pressed {
-                if let Ok((press, _)) = self.ends.presses.pop() {
-                    keep(&mut self.kept, press);
+                if let Ok(p) = self.ends.presses.pop() {
+                    keep(&mut self.kept, p.press);
                 }
             }
             for press in self.kept.iter_mut().filter_map(Option::take) {
-                engine.press(TimedPress { press, run });
+                engine.press(TimedPress {
+                    press,
+                    run,
+                    // It records nothing.
+                    source: LoopSource::Playback,
+                });
             }
         }
         for _ in 0..PRESSES_A_BLOCK {
-            let Ok((press, at)) = self.ends.presses.pop() else {
+            let Ok(Pressed { press, at, source }) = self.ends.presses.pop() else {
                 break;
             };
             pressed += 1;
             if is_dead(press, engine, shared) {
                 continue;
             }
-            let run = press_run(run, at, info.host_time_ns, self.rate);
-            engine.press(TimedPress { press, run });
+            if matches!(press, Press::Loop(_)) && facts.shift.of(source) as f64 > self.rate {
+                shared.limited.store(true, Ordering::Relaxed);
+            }
+            // What was heard then had come by here before.
+            let since = info.graph_latency.saturating_sub(info.arrival);
+            let run = press_run(run, at, info.host_time_ns, self.rate, since);
+            engine.press(TimedPress { press, run, source });
         }
         let mut rings = Rings {
             chunks: &mut self.ends.chunks,
@@ -744,9 +783,9 @@ fn show(engine: &mut LoopEngine, id: LoopId, switches: &[Switches; 2], shown: u1
 }
 
 /// The run frame of a press made at host time `at`, in a block whose first
-/// frame is run frame `run` and is heard at `heard`. One without a time is
-/// made now. // RT
-fn press_run(run: u64, at: u64, heard: u64, rate: f64) -> u64 {
+/// frame is run frame `run` and is heard at `heard`, `since` frames after it
+/// came by here. One without a time is made now. // RT
+fn press_run(run: u64, at: u64, heard: u64, rate: f64, since: u64) -> u64 {
     if at == 0 || heard == 0 {
         return run;
     }
@@ -756,7 +795,9 @@ fn press_run(run: u64, at: u64, heard: u64, rate: f64) -> u64 {
         -((heard - at) as f64)
     };
     let most = HELD_SECONDS * rate;
-    let frames = (later * 1e-9 * rate).round().clamp(-most, most);
+    let frames = (later * 1e-9 * rate - since as f64)
+        .round()
+        .clamp(-most, most);
     run.saturating_add_signed(frames as i64)
 }
 
@@ -859,7 +900,7 @@ mod tests {
 
     #[test]
     fn a_press_is_placed_by_its_host_time() {
-        let at = |ns| press_run(1_000_000, ns, 5_000_000_000, 48_000.0);
+        let at = |ns| press_run(1_000_000, ns, 5_000_000_000, 48_000.0, 0);
         assert_eq!(at(5_000_000_000), 1_000_000);
         assert_eq!(at(4_990_000_000), 1_000_000 - 480);
         assert_eq!(at(5_010_000_000), 1_000_000 + 480);
@@ -868,6 +909,9 @@ mod tests {
         assert_eq!(at(u64::MAX), 1_000_000 + 96_000);
         // Without a time it is made now.
         assert_eq!(at(0), 1_000_000);
-        assert_eq!(press_run(7, 3, 0, 48_000.0), 7);
+        assert_eq!(press_run(7, 3, 0, 48_000.0, 0), 7);
+        // What is heard came by here 512 frames before.
+        let heard = 5_000_000_000;
+        assert_eq!(press_run(1_000, heard, heard, 48_000.0, 512), 488);
     }
 }

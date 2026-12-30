@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use core_dsp::looper::{
     BlockFacts, CHUNK_FRAMES, Chunk, Grid, Holding, LayerAudio, LengthSpec, LoadedLayer,
-    LoadedLoop, LoopEngine, LoopId, LoopState, MAX_LAYERS, Out, Port, Press, SharedChunk,
-    TimedPress, Unit,
+    LoadedLoop, LoopEngine, LoopId, LoopSource, LoopState, MAX_LAYERS, Out, Port, Press,
+    SharedChunk, Shifts, TimedPress, Unit,
 };
 use core_dsp::testing::{noise, prepared};
 use core_dsp::{Transport, registry};
@@ -222,7 +222,11 @@ fn the_loop_engine_never_allocates() {
         for (_, press) in presses.iter().filter(|(at, _)| *at == b) {
             // Some come late.
             let run = b * BLOCK as u64 - if b % 20 == 0 { 700 } else { 0 };
-            engine.press(TimedPress { press: *press, run });
+            engine.press(TimedPress {
+                press: *press,
+                run,
+                source: LoopSource::LiveAudio,
+            });
         }
         most = most.max(engine.view(LoopId::One).layers);
         match b {
@@ -254,7 +258,12 @@ fn the_loop_engine_never_allocates() {
             jumped: b == 230,
             song_started: b == 600,
             song_stopped: b == 550,
-            shift: 300,
+            shift: Shifts {
+                audio: 300,
+                instrument: 0,
+            },
+            // It moves the loops, and what the song does comes later.
+            arrival: if b < 300 { 0 } else { 512 },
         };
         engine.process(&mut l, &mut r, &facts, &mut host);
     }
@@ -302,6 +311,7 @@ fn a_held_join_never_allocates() {
             engine.press(TimedPress {
                 press: Press::Loop(LoopId::One),
                 run: at * BLOCK as u64,
+                source: LoopSource::LiveAudio,
             });
         }
         let sound = if b < 100 { &before_it } else { &src };
@@ -321,7 +331,11 @@ fn a_held_join_never_allocates() {
             jumped: false,
             song_started: false,
             song_stopped: false,
-            shift: 0,
+            shift: Shifts {
+                audio: 0,
+                instrument: 0,
+            },
+            arrival: 0,
         };
         engine.process(&mut l, &mut r, &facts, &mut host);
     }

@@ -4,12 +4,13 @@
 use super::looper::{BOTH, index, of, set_of};
 use super::{Inner, Session, host};
 use crate::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
-use core_dsp::looper::{CHUNK_FRAMES, LoopId, SharedChunk};
+use core_dsp::looper::{CHUNK_FRAMES, LoopId, LoopSource, SharedChunk};
 use core_engine::input::MonitorRoute;
 use core_model::document::Document;
-use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
-use core_model::lane::{Lane, LaneInput};
+use core_model::ids::{MediaId, OutputPathId, PluginInstanceId, SeqId, StripId};
+use core_model::lane::{Lane, LaneInput, MonitorMode};
 use core_model::looper::LoopSet;
+use core_model::marks::lane_strip;
 use core_model::mixer::{Output, StripKind};
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,8 +163,95 @@ fn feeding(doc: &Document, strip: StripId) -> BTreeSet<StripId> {
 }
 
 /// Whether a track listens to an audio input.
-fn is_live(l: &Lane) -> bool {
+fn has_input(l: &Lane) -> bool {
     matches!(l.input, Some(LaneInput::Audio { .. }))
+}
+
+/// Whether a track's audio input is heard now.
+fn is_heard(l: &Lane, playing: bool, recording: bool) -> bool {
+    let route = MonitorRoute {
+        lane: l.id,
+        path: l.audio_out.unwrap_or(OutputPathId(0)),
+        left: 0,
+        right: 0,
+        mode: l.monitor,
+        armed: l.arm,
+    };
+    has_input(l) && crate::audio::software_monitoring() && route.heard(playing, recording)
+}
+
+/// Whether a track's instrument is played live, as [`host::input_spec`] has
+/// it.
+fn is_played(l: &Lane) -> bool {
+    matches!(l.input, Some(LaneInput::Midi { .. }))
+        && l.monitor != MonitorMode::Off
+        && (l.arm || l.monitor == MonitorMode::Input)
+}
+
+/// What a looper has to record.
+struct Heard<'a> {
+    /// The tracks whose sound comes through its strip.
+    lanes: Vec<&'a Lane>,
+    /// What a recording that starts now is placed for: an audio input before
+    /// an instrument, and either before what the song plays.
+    source: LoopSource,
+    /// Whether other sound is mixed in, which then lies beside the beat.
+    mixed: bool,
+}
+
+/// What comes through strip `strip` in `seq`.
+fn heard_on<'a>(
+    doc: &'a Document,
+    strip: StripId,
+    seq: SeqId,
+    (playing, recording): (bool, bool),
+) -> Option<Heard<'a>> {
+    let s = doc.sequence(seq).ok()?;
+    let mixer = doc.mixer();
+    let strips = feeding(doc, strip);
+    let kinds = || {
+        strips
+            .iter()
+            .filter_map(|x| Some(mixer.strip(*x).ok()?.kind))
+    };
+    // An input without an output is heard on the first one.
+    let first = doc.outputs().keys().next().copied();
+    let feeds = |l: &&Lane| {
+        let path = l.audio_out.or(first.filter(|_| has_input(l)));
+        kinds().any(|k| match k {
+            StripKind::AudioPath(p) => path == Some(p),
+            StripKind::InstrumentOutput(d, _) => l.midi_dest == Some(d),
+            _ => false,
+        }) || lane_strip(doc, l.id).is_some_and(|s| strips.contains(&s))
+    };
+    let lanes: Vec<&Lane> = s.lanes.iter().filter(feeds).collect();
+    let of = |l: &Lane| {
+        if is_heard(l, playing, recording) {
+            LoopSource::LiveAudio
+        } else if is_played(l) {
+            LoopSource::LiveInstrument
+        } else {
+            LoopSource::Playback
+        }
+    };
+    let has = |source| lanes.iter().any(|l| of(l) == source);
+    let source = [LoopSource::LiveAudio, LoopSource::LiveInstrument]
+        .into_iter()
+        .find(|s| has(*s))
+        .unwrap_or(LoopSource::Playback);
+    // Tracks that play the same instrument have no strips of their own.
+    let together = |l: &Lane| {
+        let strip = lane_strip(doc, l.id);
+        let same = |x: &&Lane| of(x) == source && lane_strip(doc, x.id) == strip;
+        source == LoopSource::LiveInstrument && lanes.iter().any(same)
+    };
+    let mixed =
+        source != LoopSource::Playback && lanes.iter().any(|l| of(l) != source && !together(l));
+    Some(Heard {
+        lanes,
+        source,
+        mixed,
+    })
 }
 
 impl Inner {
@@ -185,39 +273,16 @@ impl Inner {
         seq: SeqId,
     ) -> (Option<LooperInputRow>, bool, bool) {
         let doc = self.doc();
-        let Ok(s) = doc.sequence(seq) else {
+        let now = (host::transport_playing(id), self.recording.is_some());
+        let Some(heard) = heard_on(doc, strip, seq, now) else {
             return (None, false, false);
         };
-        let kinds: Vec<StripKind> = feeding(doc, strip)
-            .iter()
-            .filter_map(|x| doc.mixer().strip(*x).ok())
-            .map(|x| x.kind)
-            .collect();
-        let feeds = |l: &&Lane| {
-            let path = l.audio_out.map(StripKind::AudioPath);
-            let dest = l.midi_dest.map(StripKind::Instrument);
-            path.into_iter().chain(dest).any(|k| kinds.contains(&k))
-        };
-        let lanes: Vec<&Lane> = s.lanes.iter().filter(feeds).collect();
-        let own_strip = lanes.iter().any(|l| is_live(l)) && lanes.iter().any(|l| !is_live(l));
         let own = doc.mixer().strip(strip).map(|x| x.kind);
-        let Ok(StripKind::AudioPath(path)) = own else {
-            return (None, false, own_strip);
-        };
-        let playing = host::transport_playing(id);
-        let recording = self.recording.is_some();
-        let hears = |l: &Lane| {
-            let route = MonitorRoute {
-                lane: l.id,
-                path,
-                left: 0,
-                right: 0,
-                mode: l.monitor,
-                armed: l.arm,
-            };
-            route.heard(playing, recording)
-        };
-        let live = lanes.iter().filter(|l| is_live(l));
+        if !matches!(own, Ok(StripKind::AudioPath(_))) {
+            return (None, false, heard.mixed);
+        }
+        let hears = |l: &Lane| is_heard(l, now.0, now.1);
+        let live = heard.lanes.iter().filter(|l| has_input(l));
         // One that is heard, if any is.
         let input = live.clone().find(|l| hears(l)).or(live.clone().next());
         let row = input.map(|l| LooperInputRow {
@@ -226,7 +291,19 @@ impl Inner {
             monitoring: l.monitor.into(),
         });
         let deaf = input.is_some_and(|l| !hears(l));
-        (row, deaf, own_strip)
+        (row, deaf, heard.mixed)
+    }
+
+    /// What a recording that a press starts now on looper `slot` is placed
+    /// for.
+    pub(super) fn loop_source(&self, id: u64, slot: PluginInstanceId) -> LoopSource {
+        let doc = self.doc();
+        let strip = doc.mixer().slots().find(|(_, p)| p.id == slot);
+        let now = (host::transport_playing(id), self.recording.is_some());
+        strip
+            .zip(self.song_place(id))
+            .and_then(|((strip, _), (seq, _))| heard_on(doc, strip, seq, now))
+            .map_or(LoopSource::Playback, |heard| heard.source)
     }
 }
 

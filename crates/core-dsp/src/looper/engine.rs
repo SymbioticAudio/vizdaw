@@ -19,7 +19,7 @@ use super::memory::Holding;
 use super::outbox::Outbox;
 use super::place::{FAR, Rounds};
 use super::playback::{Ending, PIECE, Scratch};
-use super::port::{BlockFacts, LoadedLoop, LoopView, Out, Port, TimedPress};
+use super::port::{BlockFacts, LoadedLoop, LoopSource, LoopView, Out, Port, Shifts, TimedPress};
 use super::rules::{LoopId, LoopState, Options, Press, Rules, StopAt};
 use super::song::{Section, SongClock};
 use super::tape::{Tape, Work};
@@ -68,6 +68,9 @@ struct Take {
     offset_beats: f64,
     /// The song jumped meanwhile: find the beat again before it plays.
     jumped: bool,
+    /// How much later the song has come by since it started: its loop plays
+    /// so much later. What is recorded stays as it is.
+    late: i64,
 }
 
 /// What the song did.
@@ -99,23 +102,27 @@ pub struct LoopEngine {
     presses: [Option<TimedPress>; PRESSES],
     /// Loops to play on in the next block: how long ago their round began.
     resume: [Option<u64>; 2],
-    /// The song's own Stop and Play, for the next frame.
-    song: [Option<Press>; 2],
+    /// The song's own Stops and Plays that have not come by yet, in order,
+    /// each with its run frame.
+    song: [Option<(Press, i64)>; 4],
     /// The last of them that were carried out, and of the song's jumps,
     /// oldest first, for a press made before them that is still to come in.
     song_done: [Option<(Done, i64)>; 4],
     /// The place the next Play counts as started from, and its run frame.
     from: Option<(i64, Section)>,
-    /// The run frame at which a Play that came before that place starts the
-    /// loops.
-    play_at: Option<i64>,
+    /// Whether that is where the song did start, and not one it was given.
+    from_song: bool,
     /// Whether a block has come.
     seen: bool,
     /// The run frame that sounds next.
     now: i64,
     /// What is added to the host's run frames, should they ever go back.
     skew: i64,
+    shifts: Shifts,
+    /// The one for the press that is carried out.
     shift: i64,
+    /// How many frames later the song comes by here.
+    arrival: i64,
     /// The run frame of the bar line that both loops' distances are from.
     origin: f64,
     full: [bool; 2],
@@ -184,14 +191,16 @@ impl LoopEngine {
             specs: [auto_bars; 2],
             presses: [None; PRESSES],
             resume: [None; 2],
-            song: [None; 2],
+            song: [None; 4],
             song_done: [None; 4],
             from: None,
-            play_at: None,
+            from_song: false,
             seen: false,
             now: 0,
             skew: 0,
+            shifts: Shifts::default(),
             shift: 0,
+            arrival: 0,
             origin: 0.0,
             full: [false; 2],
             told: [None; 2],
@@ -221,13 +230,14 @@ impl LoopEngine {
     /// silent until then. // RT
     pub fn start_from(&mut self, from: &BlockFacts) {
         // As in the first block, should it not have come yet.
-        let run = self.own_run(from.run);
+        let run = self.own_run(from.run) + arrival(from);
         self.from = Some((run, Section::from_facts(from, run)));
+        self.from_song = false;
     }
 
     /// Takes out the earliest of the presses that wait for their time. // RT
     pub fn take_press(&mut self) -> Option<Press> {
-        self.next_press(FAR).map(|(press, _)| press)
+        self.next_press(FAR).map(|(press, _, _)| press)
     }
 
     /// Whether a block at `run` comes so long after the last one that
@@ -438,7 +448,8 @@ impl LoopEngine {
             // Too far to be true, or to be counted.
             run = self.now;
         }
-        if !self.seen {
+        let seen = std::mem::replace(&mut self.seen, true);
+        if !seen {
             self.now = run;
         } else if run < self.now {
             // The device counts from the start again. The loops go on.
@@ -457,16 +468,27 @@ impl LoopEngine {
                 self.record(id, run, port);
             }
         }
-        self.seen = true;
-        self.shift = facts.shift.clamp(0, self.most_shift);
-        self.clock.follow(facts, self.now);
-        self.song = match (facts.song_stopped, facts.song_started) {
+        self.shifts = facts.shift;
+        let was = std::mem::replace(&mut self.arrival, arrival(facts));
+        self.clock.follow(facts, self.now, self.arrival);
+        if seen && facts.playing && !facts.song_started && was != self.arrival {
+            self.put_off(self.arrival - was);
+        }
+        let song = match (facts.song_stopped, facts.song_started) {
             (true, true) if !facts.playing => [Some(Press::SongPlay), Some(Press::SongStop)],
             (stopped, started) => [
                 stopped.then_some(Press::SongStop),
                 started.then_some(Press::SongPlay),
             ],
         };
+        for press in song.into_iter().flatten() {
+            self.song_did(press, facts);
+        }
+        let plays = |s: &Option<(Press, i64)>| s.is_some_and(|(p, _)| p == Press::SongPlay);
+        if facts.jumped && self.from_song && self.song.iter().any(plays) {
+            // It jumped before the loops began: they begin there.
+            self.starts_here(facts);
+        }
         let mut first = true;
         for id in BOTH {
             let ago = of(&mut self.resume, id).take();
@@ -486,6 +508,84 @@ impl LoopEngine {
         if facts.jumped && facts.playing && !facts.song_started {
             self.find_the_beat(self.now);
             self.note_song(Done::Jump);
+        }
+    }
+
+    /// The song's own `press` comes by here as late as its sound. // RT
+    fn song_did(&mut self, press: Press, facts: &BlockFacts) {
+        let mut at = self.now + self.arrival;
+        if press == Press::SongPlay {
+            if std::mem::take(&mut self.from_song) {
+                self.from = None;
+            }
+            if let Some((from, _)) = self.from {
+                at = at.max(from);
+            } else if self.arrival > 0 {
+                self.starts_here(facts);
+            }
+        } else {
+            // One that is still to come does not come any more.
+            for s in &mut self.song {
+                *s = s.filter(|(press, when)| *press != Press::SongPlay || *when <= at);
+            }
+        }
+        // The empty places to the end. Should none be left, the oldest goes.
+        self.song.sort_by_key(Option::is_none);
+        if self.song.iter().all(Option::is_some) {
+            self.song.rotate_left(1);
+            self.song[3] = None;
+        }
+        if let Some(place) = self.song.iter_mut().find(|s| s.is_none()) {
+            *place = Some((press, at));
+        }
+    }
+
+    /// The loops start as the song does at the place in `facts`. // RT
+    fn starts_here(&mut self, facts: &BlockFacts) {
+        let at = self.now + self.arrival;
+        self.from = Some((at, Section::from_facts(facts, at)));
+        self.from_song = true;
+    }
+
+    /// The song's own press that comes by at or before the next frame. // RT
+    fn next_song_press(&mut self) -> Option<Press> {
+        let next = self.song.iter_mut().find(|s| s.is_some())?;
+        let (press, _) = next.take_if(|(_, at)| *at <= self.now)?;
+        Some(press)
+    }
+
+    /// The song comes by `by` frames later from now on, and so do the loops
+    /// that go with it. // RT
+    fn put_off(&mut self, by: i64) {
+        self.origin += by as f64;
+        for (_, at) in self.song.iter_mut().flatten() {
+            *at += by;
+        }
+        if let Some((at, from)) = &mut self.from {
+            *at += by;
+            from.put_off(by);
+        }
+        for id in BOTH {
+            let Some(mut take) = *of(&mut self.takes, id) else {
+                let (tape, mut w) = self.parts(id);
+                if let Some(voice) = tape.voice {
+                    let by = by + tape.later.map_or(0, |(_, by)| by);
+                    move_rounds(tape, by, &mut w);
+                    if voice.from > w.now {
+                        tape.start((voice.from + by).max(w.now), &mut w);
+                    }
+                }
+                continue;
+            };
+            if take.start > self.now {
+                self.parts(id).0.move_first(by);
+                take.start += by;
+                take.set_end = take.set_end.map(|end| end + by);
+            } else {
+                take.late += by;
+                self.hold_back(id);
+            }
+            *of(&mut self.takes, id) = Some(take);
         }
     }
 
@@ -562,7 +662,8 @@ impl LoopEngine {
 
     /// Carries out the presses made before the next frame. // RT
     fn late_presses(&mut self, port: &mut dyn Port) {
-        while let Some((press, run)) = self.next_press(self.now - 1) {
+        while let Some((press, run, source)) = self.next_press(self.now - 1) {
+            self.records_from(source);
             self.arrive_all(run, port);
             let places = BOTH.map(|id| self.stopped_place(id));
             self.carry_out_press(press, run, port);
@@ -575,28 +676,23 @@ impl LoopEngine {
     fn events(&mut self, port: &mut dyn Port) {
         // Those that come late were pressed before the song's own.
         self.late_presses(port);
-        for i in 0..self.song.len() {
-            if let Some(press) = self.song.get_mut(i).and_then(Option::take) {
-                let ahead = self.from.filter(|(at, _)| *at > self.now);
-                self.play_at = ahead.filter(|_| press == Press::SongPlay).map(|(at, _)| at);
-                if self.play_at.is_none() {
-                    self.carry_out_press(press, self.now, port);
-                    self.note_song(Done::Press(press));
-                }
-            }
+        while let Some(press) = self.next_song_press() {
+            self.carry_out_press(press, self.now, port);
+            self.note_song(Done::Press(press));
         }
-        if self.play_at.is_some_and(|at| at <= self.now) {
-            self.play_at = None;
-            self.carry_out_press(Press::SongPlay, self.now, port);
-            self.note_song(Done::Press(Press::SongPlay));
-        }
-        while let Some((press, run)) = self.next_press(self.now) {
+        while let Some((press, run, source)) = self.next_press(self.now) {
+            self.records_from(source);
             self.carry_out_press(press, run, port);
             // One that comes in later must not undo this.
             self.song_done = [None; 4];
             self.arrive_all(self.now, port);
         }
         self.arrive_all(self.now, port);
+    }
+
+    /// The next press records what comes from `source`. // RT
+    fn records_from(&mut self, source: LoopSource) {
+        self.shift = self.shifts.of(source).clamp(0, self.most_shift);
     }
 
     /// A press made at run frame `run` came in late: the song's Stop, Play
@@ -642,7 +738,7 @@ impl LoopEngine {
     }
 
     /// Takes the earliest press at or before run frame `until`. // RT
-    fn next_press(&mut self, until: i64) -> Option<(Press, i64)> {
+    fn next_press(&mut self, until: i64) -> Option<(Press, i64, LoopSource)> {
         let mut first: Option<(usize, i64)> = None;
         for (i, press) in self.presses.iter().enumerate() {
             let Some(press) = press else {
@@ -655,7 +751,7 @@ impl LoopEngine {
         }
         let (i, run) = first?;
         let press = self.presses.get_mut(i)?.take()?;
-        Some((press.press, run))
+        Some((press.press, run, press.source))
     }
 
     /// The run frame of a press; one that lies too far ahead to be true is
@@ -688,7 +784,8 @@ impl LoopEngine {
             [ending, tape.later.map(|(at, _)| at)]
         });
         let all = takes.chain(loops).flatten().chain(presses);
-        all.chain(self.play_at).filter(|at| *at > self.now).min()
+        let song = self.song.iter().flatten().map(|(_, at)| *at);
+        all.chain(song).filter(|at| *at > self.now).min()
     }
 
     /// [`LoopEngine::arrive`] for both loops. // RT
@@ -715,7 +812,8 @@ impl LoopEngine {
         // Read again: it may have ended just now.
         if let Some((take, end)) = of(&mut self.takes, id).and_then(|t| Some((t, t.end?))) {
             let (tape, mut w) = self.parts(id);
-            let waits = take.then_play && !take.jumped && tape.voice.is_none();
+            let moves = take.jumped || take.late != 0;
+            let waits = take.then_play && !moves && tape.voice.is_none();
             if waits && end > w.now && end - tape.fade <= w.now {
                 tape.start(end, &mut w);
             }
@@ -725,6 +823,9 @@ impl LoopEngine {
                 if take.then_play {
                     let here = self.clock.now();
                     let (tape, mut w) = self.parts(id);
+                    if take.late != 0 {
+                        move_rounds(tape, take.late, &mut w);
+                    }
                     if take.jumped {
                         let by = beat_offset(tape, &here, w.now).round() as i64;
                         if by != 0 {
@@ -876,6 +977,11 @@ impl LoopEngine {
             self.told = views;
         }
     }
+}
+
+/// How many frames later the song comes by. // RT
+fn arrival(facts: &BlockFacts) -> i64 {
+    i64::try_from(facts.arrival).map_or(FAR, |a| a.min(FAR))
 }
 
 /// A distance in quarter notes, put on a beat if it should be on one: a

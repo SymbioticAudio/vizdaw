@@ -80,6 +80,25 @@ impl Section {
         }
     }
 
+    /// Has it all come by `by` frames later. // RT
+    pub fn put_off(&mut self, by: i64) {
+        self.run += by;
+    }
+
+    /// The same run frame, if the song comes by `frames` later. Its bar line
+    /// may then lie some bars before. // RT
+    pub fn delayed(&self, frames: i64) -> Section {
+        if frames == 0 {
+            return *self;
+        }
+        let beats = self.beats - self.quarters(frames as f64);
+        Section {
+            beats,
+            bar: self.bar_before(beats),
+            ..*self
+        }
+    }
+
     /// The frames in one beat of the meter; 0 without a tempo. // RT
     pub fn beat(&self) -> f64 {
         if self.quarter > 0.0 {
@@ -216,10 +235,11 @@ impl SongClock {
         }
     }
 
-    /// Takes a block's facts at run frame `run`. While the song is stopped
-    /// the beats run on from where they were. // RT
-    pub fn follow(&mut self, facts: &BlockFacts, run: i64) {
-        let mut next = Section::from_facts(facts, run);
+    /// Takes a block's facts at run frame `run`, for a song that comes by
+    /// `arrival` frames later. While it is stopped the beats run on from where
+    /// they were. // RT
+    pub fn follow(&mut self, facts: &BlockFacts, run: i64, arrival: i64) {
+        let mut next = Section::from_facts(facts, run).delayed(arrival);
         let last = self.now();
         if !next.playing && self.count > 0 {
             next.beats = last.beats_at(run as f64);

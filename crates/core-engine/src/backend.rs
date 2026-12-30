@@ -185,6 +185,16 @@ pub struct BlockInfo {
     pub input_delay: i64,
     /// Latency of the whole graph in frames.
     pub graph_latency: u64,
+    /// How many frames after `run` the sound of this place in the song gets
+    /// to the insert that is told this. 0 for instruments.
+    pub arrival: u64,
+    /// How far ahead of what is heard the strip reads its regions on which
+    /// the live audio in this insert's input comes in. 0 without any.
+    pub live_lead: u64,
+    /// How many frames after a key is played on the beat that is heard the
+    /// block is rendered that plays it: the device's buffer and its output
+    /// latency.
+    pub output_delay: u32,
 }
 
 impl Default for BlockInfo {
@@ -203,6 +213,9 @@ impl Default for BlockInfo {
             wrapped: false,
             input_delay: 0,
             graph_latency: 0,
+            arrival: 0,
+            live_lead: 0,
+            output_delay: 0,
         }
     }
 }

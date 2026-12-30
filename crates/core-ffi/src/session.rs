@@ -4839,6 +4839,13 @@ impl Session {
         self.lock_inner().loops.engine(PluginInstanceId(slot))
     }
 
+    /// What a recording that a press starts now on looper `slot` is placed
+    /// for (test hook).
+    pub fn debug_loop_source(&self, slot: u64) -> core_dsp::looper::LoopSource {
+        let slot = PluginInstanceId(slot);
+        self.lock_inner().loop_source(self.id, slot)
+    }
+
     /// How many chunks of audio looper `slot` holds for the song (test hook).
     pub fn debug_looper_chunks(&self, slot: u64) -> Option<usize> {
         self.lock_inner().loops.chunks(PluginInstanceId(slot))

@@ -6,13 +6,15 @@ use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::{Builder, Q};
 use core_engine::graph::{EffectNode, InsertFactory, ProcessStatus, TestInserts};
+use core_engine::input::{InputSpec, MonitorRoute};
 use core_engine::offline::{FakeInput, OfflineBackend, OfflineSinks};
 use core_engine::transport::PlayEnd;
-use core_model::command::{Command, SequenceCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, RoutingCmd, SequenceCmd};
 use core_model::document::Document;
-use core_model::ids::SeqId;
+use core_model::ids::{AnyId, SeqId, StripId};
+use core_model::lane::MonitorMode;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
-use core_model::mixer::PluginSlot;
+use core_model::mixer::{Output, PluginSlot, StripKind};
 use core_model::sequence::SeqLength;
 use core_model::time::Tick;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -631,4 +633,127 @@ fn a_count_in_moves_run_but_not_the_song() {
         assert!(!i.jumped && !i.wrapped, "block {k}");
     }
     assert_eq!(parts[4].1.beats, 4.0);
+}
+
+/// What the listener on each of `strips` is told of its own place.
+fn places(b: &mut Builder, seq: SeqId, strips: &[StripId], spec: InputSpec) -> Vec<(u64, u64)> {
+    for (i, s) in strips.iter().enumerate() {
+        let plugin = TestInserts::plugin(&format!("listener{i}"));
+        b.insert(*s, plugin).unwrap();
+    }
+    let all: Vec<Seen> = strips.iter().map(|_| Seen::default()).collect();
+    const LISTENER: &str = "vizdaw.test:listener";
+    struct Each(Vec<Seen>, TestInserts);
+    impl InsertFactory for Each {
+        fn make(&mut self, s: &PluginSlot, r: f64, n: u32) -> Result<Box<dyn EffectNode>, String> {
+            let Some(i) = s.plugin.id.strip_prefix(LISTENER) else {
+                return self.1.make(s, r, n);
+            };
+            Ok(Box::new(Listener {
+                seen: Arc::clone(&self.0[i.parse::<usize>().unwrap()]),
+                exact: false,
+                latency: 0,
+                stall_at: Arc::new(AtomicU64::new(NEVER)),
+                go: Arc::default(),
+            }))
+        }
+    }
+    let sinks = Box::new(OfflineSinks::new(64));
+    let (mut engine, renderer) = Engine::new(EngineConfig::new(RATE), sinks).unwrap();
+    engine.set_insert_factory(Box::new(Each(all.clone(), TestInserts::new())));
+    engine.set_inputs(spec);
+    engine.load(b.doc(), seq).unwrap();
+    let mut out = OfflineBackend::new(RATE, BLOCK);
+    out.start(renderer).unwrap();
+    out.run_blocks([64, 64]);
+    all.iter()
+        .map(|seen| {
+            let i = seen.lock().unwrap().last().unwrap().1;
+            (i.arrival, i.live_lead)
+        })
+        .collect()
+}
+
+#[test]
+fn an_insert_is_told_where_it_is_and_how_far_its_live_input_reads_ahead() {
+    // Three tracks: 100 frames of latency on the first, 40 on the second. All
+    // go to a bus with 7 more, but the third.
+    let make = || {
+        let mut b = Builder::new();
+        let (seq, one) = b.sequence("Song", "One", None).unwrap();
+        let lanes = [
+            one,
+            b.lane(seq, "Two", None).unwrap(),
+            b.lane(seq, "Three", None).unwrap(),
+        ];
+        let mut paths = Vec::new();
+        for (i, lane) in lanes.into_iter().enumerate() {
+            let add = RoutingCmd::AddOutput {
+                name: format!("Out {i}"),
+                reference: "audio:1-2".into(),
+            };
+            let made = b.run(Command::Routing(add)).unwrap();
+            let path = made.created.iter().find_map(|id| match id {
+                AnyId::Output(o) => Some(*o),
+                _ => None,
+            });
+            paths.push(path.unwrap());
+            let output = path;
+            b.run(Command::Lane(LaneCmd::SetOutput { seq, lane, output }))
+                .unwrap();
+        }
+        let strips: Vec<StripId> = paths
+            .iter()
+            .map(|p| b.strip_of(StripKind::AudioPath(*p)).unwrap())
+            .collect();
+        let bus = b.bus("Bus").unwrap();
+        for (strip, latency) in [(strips[0], 100), (strips[1], 40), (bus, 7)] {
+            let plugin = TestInserts::plugin(&format!("gain=1,latency={latency}"));
+            b.insert(strip, plugin).unwrap();
+        }
+        for strip in &strips[..2] {
+            let output = Output::Bus(bus);
+            b.mixer(MixerCmd::SetOutput {
+                strip: *strip,
+                output,
+            })
+            .unwrap();
+        }
+        let master = b.doc().mixer().master();
+        let all = vec![strips[0], strips[1], strips[2], bus, master];
+        (b, seq, all, lanes, paths)
+    };
+    let told = |live: &[usize]| {
+        let (mut b, seq, strips, lanes, paths) = make();
+        let monitor = live.iter().map(|i| MonitorRoute {
+            lane: lanes[*i],
+            path: paths[*i],
+            left: 0,
+            right: 0,
+            mode: MonitorMode::Input,
+            armed: false,
+        });
+        let spec = InputSpec {
+            monitor: monitor.collect(),
+            ..InputSpec::default()
+        };
+        places(&mut b, seq, &strips, spec)
+    };
+    // The song comes to a strip's last insert as late as the slowest way
+    // there, so that all of it comes together.
+    let arrive = [100, 100, 107, 107, 107];
+    let leads = |live: &[usize]| {
+        let told = told(live);
+        let (at, leads): (Vec<u64>, Vec<u64>) = told.into_iter().unzip();
+        assert_eq!(at, arrive, "{live:?}");
+        leads
+    };
+    assert_eq!(leads(&[]), [0, 0, 0, 0, 0]);
+    // The first strip needs all of the time.
+    assert_eq!(leads(&[0]), [0, 0, 0, 0, 0]);
+    assert_eq!(leads(&[1]), [0, 60, 0, 60, 60]);
+    assert_eq!(leads(&[2]), [0, 0, 107, 0, 107]);
+    // Its own first, then the first in the graph.
+    assert_eq!(leads(&[2, 1]), [0, 60, 107, 60, 60]);
+    assert_eq!(leads(&[0, 1, 2]), [0, 60, 107, 0, 0]);
 }

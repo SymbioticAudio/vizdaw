@@ -17,8 +17,8 @@ use std::fs;
 use std::path::Path;
 
 use core_dsp::looper::{
-    BlockFacts, Chunk, Grid, LayerAudio, LengthSpec, LoopEngine, LoopId, Out, Port, Press,
-    SharedChunk, TimedPress, Unit,
+    BlockFacts, Chunk, Grid, LayerAudio, LengthSpec, LoopEngine, LoopId, LoopSource, Out, Port,
+    Press, SharedChunk, Shifts, TimedPress, Unit,
 };
 
 const RATE: u32 = 48_000;
@@ -139,7 +139,11 @@ fn render(sound: Sound, off: i64) -> [Vec<f32>; 2] {
         let end = run + BLOCK as u64;
         for at in presses.into_iter().filter(|at| (run..end).contains(at)) {
             let press = Press::Loop(LoopId::One);
-            engine.press(TimedPress { press, run: at });
+            engine.press(TimedPress {
+                press,
+                run: at,
+                source: LoopSource::LiveAudio,
+            });
         }
         let played: Vec<[f64; 2]> = (run..end)
             .map(|at| sound((at as f64 - START as f64) / f64::from(RATE)))
@@ -160,7 +164,11 @@ fn render(sound: Sound, off: i64) -> [Vec<f32>; 2] {
             jumped: false,
             song_started: false,
             song_stopped: false,
-            shift: 0,
+            shift: Shifts {
+                audio: 0,
+                instrument: 0,
+            },
+            arrival: 0,
         };
         engine.process(&mut l, &mut r, &facts, &mut Host);
         for (out, heard) in out.iter_mut().zip([l, r]) {

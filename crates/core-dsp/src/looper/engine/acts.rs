@@ -126,6 +126,7 @@ impl LoopEngine {
             unit,
             offset_beats,
             jumped: false,
+            late: 0,
         });
         let shift = self.shift;
         let (tape, _) = self.parts(id);

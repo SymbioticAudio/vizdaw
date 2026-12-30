@@ -32,7 +32,9 @@ use super::{
 };
 use crate::media::OfflineReasonRow;
 use crate::snapshot::DocSnapshot;
-use core_dsp::looper::{Chunk, LayerFacts, LoopId, LoopState, LoopView, Press, SharedChunk, Unit};
+use core_dsp::looper::{
+    Chunk, LayerFacts, LoopId, LoopSource, LoopState, LoopView, Press, SharedChunk, Unit,
+};
 use core_host::builtin::looper::{LayerSound, LoopStore, LooperView, StoreEvent};
 use core_media::MediaError;
 use core_media::loops::{LOOPS_DIR, LoopWriter, LoopWritten, read_layer};
@@ -684,6 +686,11 @@ impl Inner {
             if still || loaded.is_none() || !s.present {
                 s.store.finish();
             }
+        }
+        if s.store.was_limited() {
+            core_fsafe::app_log::write_always(format_args!(
+                "looper: the input comes in over 1 second late; the loop is placed for 1 second"
+            ));
         }
         let events = s.store.events();
         for c in s.store.chunks() {
@@ -1418,8 +1425,12 @@ impl Session {
         press: Press,
         host_time_ns: u64,
     ) -> Result<(), VizError> {
+        let source = match press {
+            Press::Loop(_) => inner.loop_source(self.id, slot),
+            _ => LoopSource::Playback,
+        };
         let s = inner.loops.slots.get_mut(&slot).ok_or_else(not_ready)?;
-        if !s.store.press(press, host_time_ns) {
+        if !s.store.press_for(press, host_time_ns, source) {
             return Err(VizError::Busy {
                 message: "The looper is not running.".into(),
             });

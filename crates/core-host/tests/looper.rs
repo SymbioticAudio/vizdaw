@@ -5,7 +5,9 @@
 //! The song plays at 120 BPM in 4/4 unless a test says otherwise, so two
 //! seconds are a bar.
 
-use core_dsp::looper::{CHUNK_FRAMES, LayerFacts, LayerPcm, LoopId, LoopState, MAX_LAYERS, Press};
+use core_dsp::looper::{
+    CHUNK_FRAMES, LayerFacts, LayerPcm, LoopId, LoopSource, LoopState, MAX_LAYERS, Press,
+};
 use core_engine::backend::{AudioBackend, BlockInfo};
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
@@ -174,7 +176,8 @@ struct Rig {
     idles: bool,
     /// As the device and the graph say.
     input_delay: i64,
-    graph_latency: u64,
+    /// What a block says of the device and the graph besides.
+    delays: Box<dyn Fn(&mut BlockInfo)>,
 }
 
 /// A tone for each beat of the first bar, then silence.
@@ -219,7 +222,7 @@ impl Rig {
             song,
             idles: true,
             input_delay: 0,
-            graph_latency: 0,
+            delays: Box::new(|_| ()),
         };
         rig.start();
         rig
@@ -277,7 +280,7 @@ impl Rig {
         } else {
             self.beats
         };
-        BlockInfo {
+        let mut info = BlockInfo {
             playing: self.playing,
             beats,
             bar_start_beats: (beats / 4.0 + 1e-9).floor() * 4.0,
@@ -286,9 +289,10 @@ impl Rig {
             run: self.run,
             host_time_ns: self.ns(self.now()),
             input_delay: self.input_delay,
-            graph_latency: self.graph_latency,
             ..BlockInfo::default()
-        }
+        };
+        (self.delays)(&mut info);
+        info
     }
 
     fn ns(&self, t: f64) -> u64 {
@@ -2012,31 +2016,91 @@ fn a_slow_main_thread_and_a_full_queue_lose_nothing() {
     assert_eq!((view.layers, view.shown), (1, 1));
 }
 
+/// What Loop 1 recorded, pressed at 1 s and at 2.5 s, for a device and a
+/// graph as `set` says: its frames and its sound.
+fn recorded_with(source: LoopSource, set: impl Fn(&mut BlockInfo) + 'static) -> (u64, Vec<f32>) {
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.delays = Box::new(set);
+    rig.to(1.05);
+    let press = |rig: &Rig, t| assert!(rig.store.press_for(Press::Loop(One), rig.ns(t), source));
+    press(&rig, 1.0);
+    rig.to(2.55);
+    press(&rig, 2.5);
+    rig.to(7.0);
+    let (_, _, frames, _, _) = rig.song.done[0];
+    let media = rig.song.set.loops[0].layers[0].media;
+    (frames, rig.song.media[&media].left.clone())
+}
+
+/// Whether `left` is the input from `late` frames after 1 s on.
+#[track_caller]
+fn begins(left: &[f32], late: i64, what: &str) {
+    for k in [6_000, 30_000, 60_000] {
+        let want = sweep(1.0 + (k as i64 + late) as f64 / SR);
+        assert!((left[k] - want).abs() < 1e-3, "{what}: {k}");
+    }
+}
+
 #[test]
 fn the_delay_of_the_input_moves_the_sound_and_not_the_press() {
-    let record = |input_delay: i64, graph_latency: u64| {
-        let mut rig = Rig::new(sweep);
-        rig.song.set.loops[0].unit = LoopUnit::Free;
-        rig.song.show(&rig.store);
-        (rig.input_delay, rig.graph_latency) = (input_delay, graph_latency);
-        rig.to(1.05);
-        rig.press(Press::Loop(One), 1.0);
-        rig.to(2.55);
-        rig.press(Press::Loop(One), 2.5);
-        rig.to(5.0);
-        let (_, _, frames, _, _) = rig.song.done[0];
-        let media = rig.song.set.loops[0].layers[0].media;
-        (frames, rig.song.media[&media].left.clone())
-    };
     for (delay, latency) in [(0, 0), (480, 0), (0, 1_024), (700, 2_048), (-100, 300)] {
-        let (frames, left) = record(delay, latency);
-        assert_eq!(frames, 72_000, "the presses");
-        let shift = (delay + latency as i64) as f64 / SR;
-        for k in [6_000, 30_000, 60_000] {
-            let want = sweep(1.0 + k as f64 / SR + shift);
-            assert!((left[k] - want).abs() < 1e-3, "{delay}, {latency}: {k}");
+        let (frames, left) = recorded_with(LoopSource::LiveAudio, move |i| {
+            (i.input_delay, i.graph_latency) = (delay, latency);
+        });
+        let what = format!("{delay}, {latency}");
+        assert_eq!(frames, 72_000, "{what}: the presses");
+        // What was heard at the press had come by here `latency` before, and
+        // what was sung to it comes `latency` after that, and the delay.
+        begins(&left, delay, &what);
+    }
+}
+
+#[test]
+fn what_is_live_is_read_as_late_as_it_comes() {
+    // The graph's latency, the looper's arrival, the lead of the live strip.
+    for (latency, arrival, lead) in [(512, 0, 0), (512, 512, 512), (900, 500, 200)] {
+        let facts = move |i: &mut BlockInfo| {
+            (i.input_delay, i.output_delay) = (700, 300);
+            (i.graph_latency, i.arrival, i.live_lead) = (latency, arrival, lead);
+        };
+        let (arrival, lead) = (arrival as i64, lead as i64);
+        for (source, late) in [
+            (LoopSource::LiveAudio, arrival + 700 - lead),
+            (LoopSource::LiveInstrument, arrival + 300),
+            (LoopSource::Playback, arrival - latency as i64),
+        ] {
+            let (frames, left) = recorded_with(source, facts);
+            let what = format!("{source:?}, {latency} {arrival} {lead}");
+            assert_eq!(frames, 72_000, "{what}");
+            begins(&left, late, &what);
         }
     }
+}
+
+#[test]
+fn a_shift_over_a_second_is_cut_to_that_and_told() {
+    let mut rig = Rig::new(sweep);
+    rig.input_delay = 48_000;
+    rig.to(1.0);
+    rig.press(Press::Loop(One), 1.0);
+    rig.to(2.0);
+    assert!(!rig.store.was_limited(), "just a second");
+    rig.press(Press::Stop, 2.0);
+    rig.press(Press::ClearAll, 2.0);
+    rig.to(3.0);
+    rig.input_delay = 90_000;
+    rig.to(3.5);
+    rig.press(Press::Stop, 3.5);
+    rig.to(4.0);
+    assert!(!rig.store.was_limited(), "a Stop records nothing");
+    rig.press(Press::Loop(One), 4.0);
+    rig.to(4.5);
+    assert!(rig.store.was_limited());
+    assert!(!rig.store.was_limited(), "once");
+    let (_, left) = recorded_with(LoopSource::LiveAudio, |i| i.input_delay = 90_000);
+    begins(&left, 48_000, "cut");
 }
 
 #[test]

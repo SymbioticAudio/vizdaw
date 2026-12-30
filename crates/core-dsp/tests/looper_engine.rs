@@ -6,8 +6,8 @@
 
 use core_dsp::looper::{
     BlockFacts, CHUNK_FRAMES, Chunk, Grid, LayerAudio, LayerFacts, LengthSpec, LoadedLayer,
-    LoadedLoop, LoopEngine, LoopId, LoopState, MAX_LAYERS, Options, Out, Port, Press, SharedChunk,
-    StopAt, TimedPress, Unit,
+    LoadedLoop, LoopEngine, LoopId, LoopSource, LoopState, MAX_LAYERS, Options, Out, Port, Press,
+    SharedChunk, Shifts, StopAt, TimedPress, Unit,
 };
 use core_dsp::testing::noise;
 
@@ -35,6 +35,14 @@ fn options() -> Options {
         take_turns: false,
         stop_at: StopAt::Now,
         with_song: true,
+    }
+}
+
+/// The same shift for whatever is live.
+fn both(shift: i64) -> Shifts {
+    Shifts {
+        audio: shift,
+        instrument: shift,
     }
 }
 
@@ -98,6 +106,7 @@ struct Rig {
     run: u64,
     block: usize,
     shift: i64,
+    arrival: u64,
     song: Song,
     input: Box<dyn Fn(u64) -> f32>,
     /// Presses with the run at which each is delivered.
@@ -132,6 +141,7 @@ impl Rig {
             run: 0,
             block: 480,
             shift: 0,
+            arrival: 0,
             song: Song {
                 playing: true,
                 run: 0,
@@ -164,7 +174,14 @@ impl Rig {
     }
 
     fn press_late(&mut self, press: Press, run: u64, late: u64) {
-        self.due.push((run + late, TimedPress { press, run }));
+        self.due.push((
+            run + late,
+            TimedPress {
+                press,
+                run,
+                source: LoopSource::LiveAudio,
+            },
+        ));
     }
 
     fn facts(&mut self) -> BlockFacts {
@@ -195,7 +212,8 @@ impl Rig {
             jumped: std::mem::take(&mut self.jumped),
             song_started: std::mem::take(&mut self.started),
             song_stopped: std::mem::take(&mut self.stopped),
-            shift: self.shift,
+            shift: both(self.shift),
+            arrival: self.arrival,
         }
     }
 
@@ -1435,7 +1453,11 @@ fn waiting_presses_can_be_taken_out_in_order() {
         (Press::Stop, BEAT + 3_000),
         (Press::Loop(One), BEAT + 6_000),
     ] {
-        rig.engine.press(TimedPress { press, run });
+        rig.engine.press(TimedPress {
+            press,
+            run,
+            source: LoopSource::LiveAudio,
+        });
     }
     let mut taken = Vec::new();
     while let Some(p) = rig.engine.take_press() {
@@ -1499,7 +1521,11 @@ fn hostile_facts_give_finite_output() {
                 Press::ClearAll,
             ][i / 11 % 7];
             let at = [run, 0, u64::MAX, run.wrapping_add(100)][i % 4];
-            engine.press(TimedPress { press, run: at });
+            engine.press(TimedPress {
+                press,
+                run: at,
+                source: LoopSource::LiveAudio,
+            });
             let level = [1.0, f32::NAN, f32::MAX, -1.0][i % 4];
             engine.set(id, i % 5 == 0, i % 7 == 0, level, i as u16);
             let mut l = vec![[0.5, f32::NAN, f32::MAX, f32::INFINITY][i % 4]; 300];
@@ -1518,7 +1544,8 @@ fn hostile_facts_give_finite_output() {
                 jumped: i % 4 == 0,
                 song_started: i % 13 == 0,
                 song_stopped: i % 17 == 0,
-                shift: [0, i64::MAX, i64::MIN, 700][i / 3 % 4],
+                shift: both([0, i64::MAX, i64::MIN, 700][i / 3 % 4]),
+                arrival: [0, 0, 512, u64::MAX][i / 7 % 4],
             };
             engine.process(&mut l, &mut r, &facts, &mut host);
             assert!(l.iter().take(299).chain(&r).all(|s| s.is_finite()), "{i}");
@@ -2334,7 +2361,11 @@ fn run_frames_at_their_limit_do_not_overflow() {
         let run = [1 << 50, 0, (1 << 50) - 7, 5, u64::MAX, 1 << 62][i as usize % 6];
         let press = [Press::Loop(One), Press::Loop(Two), Press::Stop][i as usize % 3];
         if i % 5 == 0 {
-            rig.engine.press(TimedPress { press, run });
+            rig.engine.press(TimedPress {
+                press,
+                run,
+                source: LoopSource::LiveAudio,
+            });
         }
         let (mut l, mut r) = ([0.1; 8], [0.1; 8]);
         let facts = BlockFacts { run, ..facts };
@@ -2974,4 +3005,197 @@ fn the_long_join_of_a_pad_does_not_swell() {
     let over = |all: &[f64]| all.iter().filter(|swell| **swell > 1.0).count();
     assert!(over(&most) <= 3 && over(&most) < over(&plain), "{most:.2?}");
     assert!(most.iter().all(|swell| *swell <= 2.0), "{most:.2?}");
+}
+
+// Sound that comes by late (looper plan Task 12).
+
+/// What a rig with everything in it gives when the song comes by `late`
+/// frames after its place, from there on.
+fn all_of_it(late: u64, block: usize) -> (Vec<f32>, Vec<Got>) {
+    let mut rig = Rig::stopped(move |run| if run < late { 0.0 } else { hash(run - late) });
+    rig.block = block;
+    rig.arrival = late;
+    let loaded = loaded(&noise(9, 3 * BEAT as usize), 3);
+    assert!(rig.engine.load(Two, loaded).is_ok());
+    // From a bar line: the place the first block has lies before it.
+    rig.song_play(8.0);
+    rig.song.run = 0;
+    let at = |beat: u64| late + beat * BEAT;
+    // The second press is late, the overdub goes over the loop's end.
+    for run in [at(1), at(3) + 700, at(4), at(6)] {
+        rig.press(Press::Loop(One), run);
+    }
+    let mut wet = rig.to(8 * BEAT + 1_111);
+    rig.song_stop();
+    wet.extend(rig.to(9 * BEAT));
+    rig.song_play(2.5);
+    wet.extend(rig.to(14 * BEAT));
+    (wet, rig.layers())
+}
+
+#[test]
+fn the_loops_come_by_with_the_song() {
+    let (want, layers) = all_of_it(0, 480);
+    assert!(layers.len() > 2, "{}", layers.len());
+    for (late, block) in [(512, 480), (512, 64), (1, 480), (4_800, 1_024)] {
+        let (wet, got) = all_of_it(late, block);
+        let what = format!("{late} late, blocks of {block}");
+        same_layers(&got, &layers, &what);
+        let late = late as usize;
+        assert!(wet[..late].iter().all(|s| *s == 0.0), "{what}");
+        same(&wet[late..], &want[..want.len() - late], 1e-6);
+    }
+}
+
+#[test]
+fn a_song_that_stops_and_starts_at_once_is_followed_in_order() {
+    let mut rig = Rig::stopped(|_| 0.0);
+    let new = noise(9, 2 * BEAT as usize);
+    let loop_ = LoadedLoop {
+        offset_beats: 0.0,
+        ..loaded(&new, 2)
+    };
+    assert!(rig.engine.load(One, loop_).is_ok());
+    rig.arrival = 4_800;
+    rig.block = 64;
+    for _ in 0..5 {
+        rig.song_play(0.0);
+        rig.to(rig.run + 640);
+        rig.song_stop();
+        rig.to(rig.run + 640);
+    }
+    rig.to(rig.run + 9_600);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    rig.song_play(0.0);
+    let from = rig.run;
+    rig.to(from + 640);
+    // It jumps before the loop has begun: it begins where the song is.
+    rig.locate(1.25);
+    let wet = rig.to(from + 640 + BEAT);
+    let at = 30_000 - 4_800;
+    let sounds = 4_800 + 640 + FADE;
+    same(&wet[sounds..18_000], &new[at + sounds..at + 18_000], 1e-6);
+}
+
+#[test]
+fn a_loop_that_plays_moves_with_the_song() {
+    // More than half a beat too, and back.
+    for (was, by) in [(0, 512), (512, 512), (0, 15_000), (15_000, -15_000)] {
+        for len_beats in [Some(2), None] {
+            let new = noise(9, 2 * BEAT as usize);
+            let mut rig = Rig::stopped(|_| 0.0);
+            rig.arrival = was;
+            let loop_ = LoadedLoop {
+                len_beats,
+                offset_beats: 0.0,
+                ..loaded(&new, 2)
+            };
+            assert!(rig.engine.load(One, loop_).is_ok());
+            rig.song_play(0.0);
+            rig.to(5 * BEAT);
+            rig.arrival = was.wrapping_add_signed(by);
+            let wet = rig.to(9 * BEAT);
+            for (i, got) in wet.iter().enumerate().skip(FADE) {
+                let at = 5 * BEAT + i as u64 - rig.arrival;
+                let want = new[(at % (2 * BEAT)) as usize];
+                assert!((got - want).abs() < 1e-6, "{was} {by} {len_beats:?}: {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_play_that_has_not_come_by_yet_moves_too() {
+    for (was, now) in [(4_800u64, 9_600u64), (9_600, 4_800)] {
+        let new = noise(9, 2 * BEAT as usize);
+        let mut rig = Rig::stopped(|_| 0.0);
+        rig.arrival = was;
+        let loop_ = LoadedLoop {
+            offset_beats: 0.0,
+            ..loaded(&new, 2)
+        };
+        assert!(rig.engine.load(One, loop_).is_ok());
+        rig.song_play(0.0);
+        rig.to(960);
+        rig.arrival = now;
+        let wet = rig.to(3 * BEAT);
+        let begins = now as usize - 960;
+        assert!(wet[..begins].iter().all(|s| *s == 0.0), "{was} {now}");
+        for (i, got) in wet[begins..].iter().enumerate().skip(FADE) {
+            let want = new[i % new.len()];
+            assert!((got - want).abs() < 1e-6, "{was} {now}: {i}");
+        }
+    }
+}
+
+#[test]
+fn a_take_goes_on_when_the_song_comes_by_later() {
+    for (unit, by) in [(AUTO_BEATS, 512), (FREE, 512), (AUTO_BEATS, 15_000)] {
+        let mut rig = Rig::new(hash);
+        rig.engine.set_length(One, unit);
+        rig.shift = 700;
+        rig.press(Press::Loop(One), BEAT);
+        rig.press(Press::Loop(One), 3 * BEAT);
+        rig.to(2 * BEAT);
+        // What it reads now would be another.
+        (rig.arrival, rig.shift) = (by, 900);
+        rig.to(4 * BEAT);
+        let wet = rig.to(6 * BEAT);
+        rig.settle();
+        let layers = rig.layers();
+        assert_eq!(layers.len(), 1);
+        let left = &layers[0].left;
+        assert_eq!(left.len() as u64, 2 * BEAT);
+        let n = left.len() - LONG;
+        assert_eq!(left[LONG..n], input(BEAT + 700, 2 * BEAT)[LONG..n]);
+        for (i, got) in wet.iter().enumerate() {
+            let at = (3 * BEAT + i as u64 - by) % (2 * BEAT);
+            assert!((got - left[at as usize]).abs() < 1e-6, "{by}: {i}");
+        }
+    }
+}
+
+#[test]
+fn each_press_has_its_own_source() {
+    let shifts = Shifts {
+        audio: 700,
+        instrument: 300,
+    };
+    let (audio, keys, song) = (
+        (LoopSource::LiveAudio, 700),
+        (LoopSource::LiveInstrument, 300),
+        (LoopSource::Playback, 0),
+    );
+    // The recording's, the overdub's, and that of the presses that end them.
+    for (first, over, ends) in [
+        (audio, keys, song),
+        (song, audio, keys),
+        (keys, song, audio),
+    ] {
+        let mut rig = Rig::new(hash);
+        rig.engine.set_length(One, FREE);
+        for block in 0..30 {
+            // All in one block, and late.
+            let due = [(100, first), (6_000, ends), (8_000, over), (11_500, ends)];
+            for (run, source) in due.into_iter().filter(|_| block == 3) {
+                rig.engine.press(TimedPress {
+                    press: Press::Loop(One),
+                    run,
+                    source: source.0,
+                });
+            }
+            let facts = BlockFacts {
+                shift: shifts,
+                ..rig.facts()
+            };
+            let mut l = input(rig.run, 4_096);
+            let mut r = l.clone();
+            rig.engine.process(&mut l, &mut r, &facts, &mut rig.host);
+            rig.run += 4_096;
+        }
+        let layers = rig.layers();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].left[900], hash(100 + 900 + first.1));
+        assert_eq!(layers[1].left[3_500], hash(6_000 + 3_500 + over.1));
+    }
 }

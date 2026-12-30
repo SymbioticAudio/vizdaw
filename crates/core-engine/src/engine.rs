@@ -1528,6 +1528,12 @@ impl Engine {
         self.shared.set_input_trim(frames);
     }
 
+    /// The device's `BlockInfo::output_delay`, in frames. Not to be changed
+    /// while the device stays as it is.
+    pub fn set_output_delay(&self, frames: u32) {
+        self.shared.set_output_delay(frames);
+    }
+
     /// Current counters.
     pub fn counters(&self) -> Counters {
         self.shared.counters()

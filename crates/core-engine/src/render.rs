@@ -177,6 +177,8 @@ pub struct Shared {
     regions_muted: AtomicBool,
     /// The user's trim of the input delay, frames.
     input_trim: AtomicI64,
+    /// `BlockInfo::output_delay`.
+    output_delay: AtomicU32,
     /// A count-in is playing (plan 5d-1 Ruling 7).
     counting: AtomicBool,
     /// Its clicks started so far, those before a rebuild included (plan
@@ -229,6 +231,7 @@ impl Default for Shared {
         Shared {
             regions_muted: AtomicBool::new(false),
             input_trim: AtomicI64::new(0),
+            output_delay: AtomicU32::new(0),
             counting: AtomicBool::new(false),
             count_in_clicks: AtomicU32::new(0),
             position: AtomicU64::new(0),
@@ -275,6 +278,11 @@ impl Shared {
     /// Sets the user's trim of the input delay, in frames.
     pub fn set_input_trim(&self, frames: i64) {
         self.input_trim.store(frames, Ordering::Relaxed);
+    }
+
+    /// Sets how long after a key the block comes that plays it, in frames.
+    pub fn set_output_delay(&self, frames: u32) {
+        self.output_delay.store(frames, Ordering::Relaxed);
     }
 
     /// Sets fault bits. // RT
@@ -2824,6 +2832,7 @@ impl Renderer {
             wrapped: self.jump == Jump::Wrap,
             input_delay: self.input_delay,
             graph_latency: self.latency,
+            output_delay: self.shared.output_delay.load(Ordering::Relaxed),
             ..info
         }
     }

@@ -11,12 +11,12 @@
 //! long as it is, but silent, so that it keeps its place.
 
 use super::board::{Board, LooperView};
-use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
+use super::processor::{BOTH, Back, Deck, Ends, Msg, Pressed, Settings, Switches, Taken};
 use super::resample::layer_frames;
 use super::sounds::{Held, Job, Known, LayerSound, Name, Side, Sound};
 use core_dsp::looper::{
-    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LengthSpec, LoadedLoop, LoopId, Options, Out,
-    Press, SharedChunk, StopAt, Unit,
+    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LengthSpec, LoadedLoop, LoopId, LoopSource,
+    Options, Out, Press, SharedChunk, StopAt, Unit,
 };
 use core_engine::backend::BlockInfo;
 use core_model::ids::MediaId;
@@ -145,6 +145,8 @@ pub(super) struct Shared {
     held: AtomicI64,
     /// Whether an effect runs with the engine.
     running: AtomicBool,
+    /// A recording was to read the input later than the engine can.
+    pub limited: AtomicBool,
     /// The place Play counts as started from, for a bounce.
     pub from: OnceLock<BlockInfo>,
     /// Tells the thread to end.
@@ -162,7 +164,7 @@ pub(super) struct Shared {
 
 /// The way in for presses.
 struct Presses {
-    queue: Producer<(Press, u64)>,
+    queue: Producer<Pressed>,
     /// When the last one was made.
     last: Option<Instant>,
 }
@@ -735,6 +737,7 @@ impl LoopStore {
                 pressed: AtomicU32::new(0),
                 held: AtomicI64::new(0),
                 running: AtomicBool::new(false),
+                limited: AtomicBool::new(false),
                 from: OnceLock::new(),
                 over: AtomicBool::new(false),
                 presses: Mutex::new(Presses {
@@ -785,16 +788,30 @@ impl LoopStore {
     ///
     /// The song must hear of a Clear too: until [`LoopStore::show`] is given
     /// a set without the loop, the store may bring it back.
+    ///
+    /// It records an audio input: see [`LoopStore::press_for`].
     pub fn press(&self, p: Press, host_time_ns: u64) -> bool {
+        self.press_for(p, host_time_ns, LoopSource::LiveAudio)
+    }
+
+    /// [`LoopStore::press`], where what there is to record comes from
+    /// `source`: should the press start a recording, that says how late it
+    /// comes in.
+    pub fn press_for(&self, press: Press, host_time_ns: u64, source: LoopSource) -> bool {
         if self.shared.from.get().is_some() {
             return false;
         }
-        if matches!(p, Press::Loop(_)) {
+        if matches!(press, Press::Loop(_)) {
             self.shared.top_up();
         }
         {
             let mut presses = lock(&self.shared.presses);
-            if presses.queue.push((p, host_time_ns)).is_err() {
+            let pressed = Pressed {
+                press,
+                at: host_time_ns,
+                source,
+            };
+            if presses.queue.push(pressed).is_err() {
                 return false;
             }
             presses.last = Some(Instant::now());
@@ -802,6 +819,13 @@ impl LoopStore {
         }
         self.wake();
         true
+    }
+
+    /// Whether, since the last call, a recording was started for a sound that
+    /// comes in more than 1 second late: it is read 1 second late, and the
+    /// loop lies late by the rest.
+    pub fn was_limited(&self) -> bool {
+        self.shared.limited.swap(false, Ordering::Relaxed)
     }
 
     /// Has the thread look at once; starts it the first time. False if it
