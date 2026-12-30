@@ -6,6 +6,7 @@ use super::event::{ensure_drum_row, insert_specs};
 use super::region::{UNLOOP_TO_SPLIT, split_midi_at};
 use super::sequence::clone_sequence;
 use super::{Context, Report};
+use crate::diff::region_name;
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
@@ -49,7 +50,8 @@ pub enum ReferenceCmd {
     /// A pattern is split at the range's edges and the part inside moves;
     /// a looped one the range would cut refuses with [`UNLOOP_TO_SPLIT`],
     /// as does a move of the point where an "Until next region" loop
-    /// stops, when the loop or what stops it is a pattern.
+    /// stops, when the loop or what stops it is a pattern (that refusal
+    /// names the loop).
     FromSelection {
         /// The sequence the selection is in.
         seq: SeqId,
@@ -529,10 +531,10 @@ fn loop_stop(d: &Document, id: EventId) -> Result<(Tick, Option<EventId>)> {
     })
 }
 
-/// Refuses a Make Reference on `seq` from `was` to `d` that moved the point
-/// where an "Until next region" loop on an active take stops, when the loop
-/// or the region that stopped it is a pattern, or a piece cut off a pattern
-/// stops it now. Loops of notes among notes are left as they come out.
+/// Refuses, by the loop's name, a Make Reference on `seq` from `was` to `d`
+/// that moved the point where an "Until next region" loop on an active take
+/// stops, when the loop or the region that stopped it is a pattern, or a
+/// piece cut off a pattern stops it now. Loops of notes among notes are left as they come out.
 /// `moved` gives the regions of the new sequences by their sources, and `a`
 /// is where those sequences start.
 fn check_loop_stops(
@@ -567,7 +569,10 @@ fn check_loop_stops(
             };
             let piece = by.is_some_and(|id| was.event(id).is_err() && has_pattern(d, id));
             if (ours || piece) && now + start != stop {
-                return Err(ModelError::invalid(UNLOOP_TO_SPLIT));
+                return Err(ModelError::invalid(format!(
+                    "Unloop \"{}\" first. This edit would change how long it plays.",
+                    region_name(was, e)
+                )));
             }
         }
     }

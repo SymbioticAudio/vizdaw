@@ -395,7 +395,7 @@ fn make_reference_refuses_a_looped_pattern_it_would_cut() {
     let fill = region(0, BAR, LoopCount::Fill, three());
     let d = insert(&song(), vec![fill, region(2 * BAR, BAR, ONCE, three())]);
     let why = refusal(&d, make_reference(0, BAR));
-    assert!(why.contains(UNLOOP_TO_SPLIT), "{why}");
+    assert!(why.contains(r#"Unloop "Beat" first."#), "{why}");
     let whole = undoable(&d, make_reference(0, 2 * BAR));
     assert_eq!(patterns(&whole).len(), 1);
     assert_eq!(starts(&whole), starts(&d));
@@ -771,11 +771,26 @@ fn loop_notes(d: &Document, tick: i64) -> Document {
     )
 }
 
+/// What Make Reference says when it would move the stop of "Loop".
+const MOVED_STOP: &str = r#"Unloop "Loop" first. This edit would change how long it plays."#;
+
 #[test]
 fn make_reference_never_moves_the_stop_of_a_loop() {
+    // The refusal names the loop, which may lie outside the range.
     let refused = |d: &Document, from: i64, to: i64| {
-        let why = refusal(d, make_reference(from * BAR, to * BAR));
-        assert!(why.contains(UNLOOP_TO_SPLIT), "{from}..{to}: {why}");
+        let looped = events(d).into_iter().find(|e| {
+            let EventBody::MidiRegion { loop_count, .. } = e.body else {
+                return false;
+            };
+            loop_count == LoopCount::Fill
+        });
+        let rename = RegionCmd::SetName {
+            region: looped.unwrap().id,
+            name: Some("Loop".into()),
+        };
+        let d = run(d, Command::Region(rename));
+        let why = refusal(&d, make_reference(from * BAR, to * BAR));
+        assert!(why.contains(MOVED_STOP), "{from}..{to}: {why}");
     };
     let kept = |d: &Document, from: i64, to: i64| {
         let out = undoable(d, make_reference(from * BAR, to * BAR));
@@ -896,7 +911,10 @@ proptest! {
         };
         match apply(&d, &make_reference(a * Q, (a + more) * Q)) {
             Ok(out) => prop_assert_eq!(played(&out.doc), played(&d)),
-            Err(why) => prop_assert!(why.to_string().contains(UNLOOP_TO_SPLIT)),
+            Err(why) => {
+                let why = why.to_string();
+                prop_assert!(why.contains(UNLOOP_TO_SPLIT) || why.contains("Unloop \""), "{}", why);
+            }
         }
     }
 }
