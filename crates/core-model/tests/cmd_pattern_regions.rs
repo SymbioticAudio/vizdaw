@@ -14,8 +14,10 @@ use core_model::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
 use core_model::file::{from_json, to_json};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, DrumRowId, EventId, LaneId, SeqId, StepRowId};
+use core_model::modify::{Modify, ValueOp};
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::query::flatten;
+use core_model::rule::SelectMode;
 use core_model::rules::validate;
 use core_model::selection::{Selection, ViewFilter};
 use core_model::time::Tick;
@@ -655,6 +657,10 @@ fn note_edits_leave_patterns_and_say_so() {
                 events: events.clone(),
                 velocity: 9,
             },
+            EventCmd::SetDuration {
+                events: events.clone(),
+                duration: Tick(100),
+            },
             EventCmd::Resize {
                 events,
                 delta: Tick(100),
@@ -674,6 +680,64 @@ fn note_edits_leave_patterns_and_say_so() {
     for c in edits(vec![n]) {
         assert_eq!(apply(&d, &c).unwrap().report.warnings, Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_modify_leaves_patterns_and_says_so_when_it_would_change_them() {
+    let (d, id) = beat(ONCE);
+    let d = insert(&d, vec![note(4 * BAR, 60)]);
+    let n = events(&d)
+        .iter()
+        .find(|e| matches!(e.body, EventBody::Note { .. }))
+        .unwrap()
+        .id;
+    let modify = |chosen: &[EventId], m: Modify| {
+        let selection = Selection {
+            events: chosen.iter().copied().collect(),
+            ..Selection::default()
+        };
+        let c = Command::SelectAndModify {
+            rule: None,
+            mode: SelectMode::Select,
+            modify: Some(m),
+            to_copy: false,
+        };
+        let ctx = Context {
+            selection: &selection,
+            filter: &ViewFilter::default(),
+        };
+        apply_in(&d, ctx, &c)
+    };
+    let map = |from| Modify::NoteMap {
+        map: vec![(from, 50), (60, 62)],
+    };
+    // Row 36 plays notes these would change.
+    let shift = Modify::Move { delta: Tick(100) };
+    for m in [shift, map(36), Modify::Velocity(ValueOp::Set(9))] {
+        let out = modify(&[id, n], m.clone()).unwrap();
+        assert_eq!(out.report.warnings, [PATTERNS_LEFT], "{m:?}");
+        assert_eq!(patterns(&out.doc), patterns(&d));
+        assert_ne!(events(&out.doc), events(&d), "the note changed");
+        let why = modify(&[id], m).unwrap_err().to_string();
+        assert!(why.contains(PATTERNS_LEFT));
+    }
+    // These would not.
+    for m in [map(37), Modify::ControllerValue(ValueOp::Set(9))] {
+        assert_eq!(
+            modify(&[id, n], m.clone()).unwrap().report.warnings,
+            [""; 0]
+        );
+        assert_eq!(modify(&[id], m).unwrap().doc, d);
+    }
+    // A change no note takes is refused as itself.
+    let (num, den, anchor) = (1, 0, Tick(0));
+    let bad = Modify::ScaleTime { num, den, anchor };
+    let why = modify(&[id], bad).unwrap_err().to_string();
+    assert!(why.contains("scale_time"), "{why}");
+    // Delete takes the region, as before.
+    let gone = modify(&[id], Modify::Delete).unwrap();
+    assert!(gone.report.warnings.is_empty());
+    assert_eq!(patterns(&gone.doc), []);
 }
 
 /// `d` with a second track that plays one short note at `tick`.

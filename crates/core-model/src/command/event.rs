@@ -51,8 +51,9 @@ pub enum EventCmd {
         /// Destination lane.
         to_lane: Option<(SeqId, LaneId)>,
     },
-    /// Set note / poly-pressure pitch. This, `SetVelocity`, `Resize` and
-    /// `TransposeInScale` leave patterns alone ([`PATTERNS_LEFT`]).
+    /// Set note / poly-pressure pitch. This, `SetVelocity`,
+    /// `SetDuration`, `Resize` and `TransposeInScale` leave patterns alone
+    /// ([`PATTERNS_LEFT`]).
     SetPitch {
         /// The events.
         events: Vec<EventId>,
@@ -667,6 +668,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             })?
         }
         EventCmd::SetDuration { events, duration } => {
+            leave_patterns(d, events, r)?;
             edit_events(d, expanded.unwrap_or(events), r, |e| {
                 if let EventBody::Note { duration: v, .. } = &mut e.body {
                     *v = *duration;

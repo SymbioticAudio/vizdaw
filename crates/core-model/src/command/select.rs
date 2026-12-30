@@ -1,15 +1,16 @@
 //! Select-and-modify.
 
-use super::event::{rehome_changed, spans};
+use super::event::{PATTERNS_LEFT, rehome_changed, spans};
 use super::{Context, Report};
 use crate::document::Document;
-use crate::error::Result;
-use crate::event::EventBody;
+use crate::error::{ModelError, Result};
+use crate::event::{EventBody, EventSpec};
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
 use crate::midi_region::{expand_regions, rehome, window};
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
+use crate::strip::LineTarget;
 use crate::time::Tick;
 use im::OrdSet;
 use std::collections::BTreeSet;
@@ -61,7 +62,7 @@ pub(crate) fn apply(
         .collect();
     if let Some(m) = modify {
         if to_copy && matches!(m, Modify::Line(_)) {
-            return Err(crate::error::ModelError::invalid(
+            return Err(ModelError::invalid(
                 "a Strip Chart line cannot change copies",
             ));
         }
@@ -77,6 +78,18 @@ pub(crate) fn apply(
         // all with it, hidden ones too; every other modify changes its
         // audible ones and leaves the region itself alone.
         let delete = matches!(m, Modify::Delete);
+        if !delete {
+            let is_pattern = |id: &EventId| d.event(*id).is_ok_and(|(e, _)| e.pattern().is_some());
+            let only = targets.iter().all(is_pattern);
+            match would_change_patterns(d, &base, &targets, m) {
+                Ok(false) => {}
+                Ok(true) if only => return Err(ModelError::invalid(PATTERNS_LEFT)),
+                // Not a change their notes could take: nothing else is
+                // chosen, so its own refusal is the answer.
+                Err(e) if only => return Err(e),
+                _ => r.warnings.push(PATTERNS_LEFT.to_string()),
+            }
+        }
         targets = expand_regions(d, &targets, !delete);
         if !delete {
             targets.retain(|id| !regions.contains(id));
@@ -99,17 +112,7 @@ pub(crate) fn apply(
         }
         let before = spans(d, &targets)?;
         let made = r.created.len();
-        targets = match m {
-            // A tempo line changes no event: the selection stays what it
-            // was, not every event under the line (final review Minor 2).
-            Modify::Line(c) if c.target == crate::strip::LineTarget::Tempo => {
-                crate::strip::apply_line(d, &base.lanes, &targets, c, r)?;
-                base.events.iter().copied().collect()
-            }
-            // A line draws into the selection's lanes (Plan 4d Ruling 16).
-            Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, &targets, c, r)?,
-            _ => apply_modify(d, &targets, m, r)?,
-        };
+        targets = run_modify(d, &base, &targets, m, r)?;
         // The ownership rule: moved or lengthened events, and events the
         // modify made, find their region.
         rehome_changed(d, &before, r)?;
@@ -142,6 +145,75 @@ pub(crate) fn apply(
     })
 }
 
+/// Runs `m` on `targets` and gives the events selected after it.
+fn run_modify(
+    d: &mut Document,
+    base: &Selection,
+    targets: &[EventId],
+    m: &Modify,
+    r: &mut Report,
+) -> Result<Vec<EventId>> {
+    match m {
+        // A tempo line changes no event: the selection stays what it
+        // was, not every event under the line (final review Minor 2).
+        Modify::Line(c) if c.target == LineTarget::Tempo => {
+            crate::strip::apply_line(d, &base.lanes, targets, c, r)?;
+            Ok(base.events.iter().copied().collect())
+        }
+        // A line draws into the selection's lanes (Plan 4d Ruling 16).
+        Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, targets, c, r),
+        _ => apply_modify(d, targets, m, r),
+    }
+}
+
+/// Whether `m` on `chosen` would change the notes of a pattern among them,
+/// were they stored: tried on a copy where they are.
+fn would_change_patterns(
+    d: &Document,
+    base: &Selection,
+    chosen: &[EventId],
+    m: &Modify,
+) -> Result<bool> {
+    // The other lines change a tempo or controllers, never a note.
+    if matches!(m, Modify::Line(c) if !matches!(c.target, LineTarget::Value(_))) {
+        return Ok(false);
+    }
+    let mut trial = d.clone();
+    let mut notes = Vec::new();
+    for id in chosen {
+        let (e, loc) = d.event(*id)?;
+        let (Some(p), Some((start, end))) = (e.pattern(), window(e)) else {
+            continue;
+        };
+        let mut region = e.clone();
+        if let EventBody::MidiRegion { pattern, .. } = &mut region.body {
+            *pattern = None;
+        }
+        trial.replace_event(region)?;
+        for h in p.hits(end - start) {
+            let Some(row) = p.rows.get(h.row) else {
+                continue;
+            };
+            let body = EventBody::note(row.note, h.velocity, h.length);
+            let mut spec = EventSpec::new(start + h.at, body);
+            spec.dest = row.dest;
+            let mut note = spec.with_id(trial.counters_mut().alloc_event());
+            note.region = Some(*id);
+            notes.push(note.clone());
+            trial.insert_event(loc.seq, loc.lane, Some(loc.take), note)?;
+        }
+    }
+    if notes.is_empty() {
+        return Ok(false);
+    }
+    let mut targets = expand_regions(&trial, chosen, true);
+    targets.retain(|id| trial.event(*id).is_ok_and(|(e, _)| window(e).is_none()));
+    run_modify(&mut trial, base, &targets, m, &mut Report::default())?;
+    Ok(notes
+        .iter()
+        .any(|n| !trial.event(n.id).is_ok_and(|(e, _)| e == n)))
+}
+
 /// A selection of the notes of `lanes`' active takes in `seq` that start
 /// in `range` (`[start, end)`; `None`: all of them), for a `ModifyNotes`
 /// (plan 8c Ruling 2). `Invalid` "Track <id> has no notes there." for
@@ -169,7 +241,7 @@ pub(crate) fn notes_of(
             })
             .unwrap_or_default();
         if notes.is_empty() {
-            return Err(crate::error::ModelError::invalid(format!(
+            return Err(ModelError::invalid(format!(
                 "Track {} has no notes there.",
                 lane.0
             )));
