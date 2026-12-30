@@ -21,6 +21,7 @@ impl LoopEngine {
                 Act::PlayFromTop(id) => self.play_from_top(id, run),
                 Act::OpenOverdub(id) => {
                     let shift = self.shift;
+                    self.limited |= self.cut;
                     let (tape, _) = self.parts(id);
                     tape.open_overdub(run.max(tape.began), shift);
                 }
@@ -129,6 +130,7 @@ impl LoopEngine {
             late: 0,
         });
         let shift = self.shift;
+        self.limited |= self.cut;
         let (tape, _) = self.parts(id);
         tape.unit = f64::from(unit) * beat;
         tape.record_first(start, shift, audio);

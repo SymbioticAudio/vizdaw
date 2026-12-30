@@ -602,9 +602,6 @@ impl Deck {
             if is_dead(press, engine, shared) {
                 continue;
             }
-            if matches!(press, Press::Loop(_)) && facts.shift.of(source) as f64 > self.rate {
-                shared.limited.store(true, Ordering::Relaxed);
-            }
             // What was heard then had come by here before.
             let since = info.graph_latency.saturating_sub(info.arrival);
             let run = press_run(run, at, info.host_time_ns, self.rate, since);
@@ -618,6 +615,9 @@ impl Deck {
             refused: false,
         };
         engine.process(l, r, &facts, &mut rings);
+        if engine.take_limited() {
+            shared.limited.store(true, Ordering::Relaxed);
+        }
         let refused = rings.refused;
         let views = BOTH.map(|id| engine.view(id));
         let due = BOTH.map(|id| {
@@ -794,12 +794,11 @@ fn show(engine: &mut LoopEngine, id: LoopId, switches: &[Switches; 2], shown: u1
 
 /// The run frame of a press made at host time `at`, in a block whose first
 /// frame is run frame `run` and is heard at `heard`, `since` frames after it
-/// came by here. One without a time is made now. // RT
+/// came by here. One without a time answers what is heard now. // RT
 fn press_run(run: u64, at: u64, heard: u64, rate: f64, since: u64) -> u64 {
-    if at == 0 || heard == 0 {
-        return run;
-    }
-    let later = if at >= heard {
+    let later = if at == 0 || heard == 0 {
+        0.0
+    } else if at >= heard {
         (at - heard) as f64
     } else {
         -((heard - at) as f64)
@@ -920,6 +919,7 @@ mod tests {
         // Without a time it is made now.
         assert_eq!(at(0), 1_000_000);
         assert_eq!(press_run(7, 3, 0, 48_000.0, 0), 7);
+        assert_eq!(press_run(1_000, 0, 5_000_000_000, 48_000.0, 512), 488);
         // What is heard came by here 512 frames before.
         let heard = 5_000_000_000;
         assert_eq!(press_run(1_000, heard, heard, 48_000.0, 512), 488);

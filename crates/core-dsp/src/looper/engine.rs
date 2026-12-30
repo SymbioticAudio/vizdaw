@@ -121,6 +121,10 @@ pub struct LoopEngine {
     shifts: Shifts,
     /// The one for the press that is carried out.
     shift: i64,
+    /// Whether that is less than it should be, and whether one was so when a
+    /// recording or an overdub started.
+    cut: bool,
+    limited: bool,
     /// How many frames later the song comes by here.
     arrival: i64,
     /// The run frame of the bar line that both loops' distances are from.
@@ -200,6 +204,8 @@ impl LoopEngine {
             skew: 0,
             shifts: Shifts::default(),
             shift: 0,
+            cut: false,
+            limited: false,
             arrival: 0,
             origin: 0.0,
             full: [false; 2],
@@ -233,6 +239,12 @@ impl LoopEngine {
         let run = self.own_run(from.run) + arrival(from);
         self.from = Some((run, Section::from_facts(from, run)));
         self.from_song = false;
+    }
+
+    /// Whether, since the last call, a recording or an overdub started for a
+    /// sound that comes in later than the engine can place. // RT
+    pub fn take_limited(&mut self) -> bool {
+        std::mem::take(&mut self.limited)
     }
 
     /// Takes out the earliest of the presses that wait for their time. // RT
@@ -692,7 +704,9 @@ impl LoopEngine {
 
     /// The next press records what comes from `source`. // RT
     fn records_from(&mut self, source: LoopSource) {
-        self.shift = self.shifts.of(source).clamp(0, self.most_shift);
+        let shift = self.shifts.of(source);
+        self.shift = shift.clamp(0, self.most_shift);
+        self.cut = shift > self.most_shift;
     }
 
     /// A press made at run frame `run` came in late: the song's Stop, Play

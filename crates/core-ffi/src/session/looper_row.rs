@@ -5,13 +5,18 @@ use super::looper::{BOTH, index, of, set_of};
 use super::{Inner, Session, host};
 use crate::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
 use core_dsp::looper::{CHUNK_FRAMES, LoopId, LoopSource, SharedChunk};
+use core_engine::graph::OverrideSnapshot;
 use core_engine::input::MonitorRoute;
+use core_engine::schedule::{AutoDest, StripParam};
+use core_model::automation::{fader_db, switch_on};
 use core_model::document::Document;
+use core_model::groups;
 use core_model::ids::{MediaId, OutputPathId, PluginInstanceId, SeqId, StripId};
 use core_model::lane::{Lane, LaneInput, MonitorMode};
 use core_model::looper::LoopSet;
 use core_model::marks::lane_strip;
-use core_model::mixer::{Output, StripKind};
+use core_model::mixer::{GAIN_FLOOR_DB, Output, Strip, StripKind};
+use core_model::mixer_rules::solo_reach;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -140,20 +145,58 @@ pub(super) fn of_file(left: &[f32], right: &[f32], whole: u64) -> LayerPeaks {
     Arc::new(out)
 }
 
-/// The strips whose sound comes through `strip`, itself included.
-fn feeding(doc: &Document, strip: StripId) -> BTreeSet<StripId> {
+/// The strips whose sound comes through `strip`, itself included: its
+/// inserts come before its own mute and fader. What another sends on is let
+/// through as in the engine's graph (`Controls::commit`), with `auto`'s
+/// values where automation holds a control.
+fn feeding(doc: &Document, strip: StripId, auto: Option<&OverrideSnapshot>) -> BTreeSet<StripId> {
     let mixer = doc.mixer();
+    let held = |dest| auto.and_then(|a| a.value(dest));
+    let switch = |s: &Strip, p, own: bool| held(AutoDest::Strip(s.id, p)).map_or(own, switch_on);
+    let level = |dest, own: f64| held(dest).map_or(own, fader_db);
+    let soloed =
+        |s: &&Strip| switch(s, StripParam::Solo, s.solo) || groups::vca_soloed(mixer, s.id);
+    let solos: Vec<StripId> = (mixer.strips().values().filter(soloed))
+        .map(|s| s.id)
+        .collect();
+    let reach = if solos.is_empty() {
+        BTreeMap::new()
+    } else {
+        solo_reach(mixer)
+    };
+    let kept = |id: &StripId| {
+        let mut reached = solos.iter().filter_map(|s| reach.get(s));
+        solos.is_empty() || reached.any(|r| r.contains(id))
+    };
+    // Where what comes through a strip goes on to.
+    let goes_to = |s: &Strip| -> Vec<StripId> {
+        let muted = switch(s, StripParam::Mute, s.mute) || groups::vca_muted(mixer, s.id);
+        if muted || !kept(&s.id) {
+            return Vec::new();
+        }
+        let vcas = groups::vcas_of(mixer, s.id).map(|v| level(AutoDest::Vca(v.id), v.gain_db));
+        let own = level(AutoDest::Strip(s.id, StripParam::Fader), s.gain_db);
+        let open = groups::heard_db(own, groups::vca_sum(vcas)) > GAIN_FLOOR_DB;
+        let sends = s.sends.iter().enumerate().filter(|(i, x)| {
+            let dest = AutoDest::Send(s.id, u16::try_from(*i).unwrap_or(u16::MAX));
+            x.enabled && (x.pre_fader || open) && level(dest, x.level_db) > GAIN_FLOOR_DB
+        });
+        let to = match s.output {
+            Output::Master => mixer.master(),
+            Output::Bus(b) => b,
+        };
+        let output = open.then_some(to);
+        sends.map(|(_, x)| x.target).chain(output).collect()
+    };
+    let to: Vec<(StripId, Vec<StripId>)> = (mixer.strips().values())
+        .map(|s| (s.id, goes_to(s)))
+        .collect();
     let mut out = BTreeSet::from([strip]);
     loop {
         let before = out.len();
-        for s in mixer.strips().values() {
-            let to = match s.output {
-                Output::Master => mixer.master(),
-                Output::Bus(b) => b,
-            };
-            let mut targets = s.sends.iter().map(|x| x.target).chain([to]);
-            if targets.any(|t| out.contains(&t)) {
-                out.insert(s.id);
+        for (id, to) in &to {
+            if to.iter().any(|t| out.contains(t)) {
+                out.insert(*id);
             }
         }
         if out.len() == before {
@@ -181,11 +224,15 @@ fn is_heard(l: &Lane, playing: bool, recording: bool) -> bool {
 }
 
 /// Whether a track's instrument is played live, as [`host::input_spec`] has
-/// it.
-fn is_played(l: &Lane) -> bool {
+/// it. `silent`: the track itself is muted, or another is soloed. That
+/// silences what is played only where it goes through the track's playback:
+/// with an effect that is on and acts on that.
+fn is_played(l: &Lane, silent: bool) -> bool {
+    let in_playback = !l.acts_on.is_input() && l.input_fx.iter().any(|f| !f.bypass);
     matches!(l.input, Some(LaneInput::Midi { .. }))
         && l.monitor != MonitorMode::Off
         && (l.arm || l.monitor == MonitorMode::Input)
+        && !(silent && in_playback)
 }
 
 /// What a looper has to record.
@@ -199,16 +246,18 @@ struct Heard<'a> {
     mixed: bool,
 }
 
-/// What comes through strip `strip` in `seq`.
+/// What comes through strip `strip` in `seq`, with what automation holds the
+/// mixer at.
 fn heard_on<'a>(
     doc: &'a Document,
     strip: StripId,
     seq: SeqId,
     (playing, recording): (bool, bool),
+    auto: Option<&OverrideSnapshot>,
 ) -> Option<Heard<'a>> {
     let s = doc.sequence(seq).ok()?;
     let mixer = doc.mixer();
-    let strips = feeding(doc, strip);
+    let strips = feeding(doc, strip, auto);
     let kinds = || {
         strips
             .iter()
@@ -225,10 +274,12 @@ fn heard_on<'a>(
         }) || lane_strip(doc, l.id).is_some_and(|s| strips.contains(&s))
     };
     let lanes: Vec<&Lane> = s.lanes.iter().filter(feeds).collect();
+    let any_solo = s.lanes.iter().any(|l| l.solo);
+    let silent = |l: &Lane| l.mute || (any_solo && !l.solo);
     let of = |l: &Lane| {
         if is_heard(l, playing, recording) {
             LoopSource::LiveAudio
-        } else if is_played(l) {
+        } else if is_played(l, silent(l)) {
             LoopSource::LiveInstrument
         } else {
             LoopSource::Playback
@@ -274,7 +325,8 @@ impl Inner {
     ) -> (Option<LooperInputRow>, bool, bool) {
         let doc = self.doc();
         let now = (host::transport_playing(id), self.recording.is_some());
-        let Some(heard) = heard_on(doc, strip, seq, now) else {
+        let auto = host::overrides(id);
+        let Some(heard) = heard_on(doc, strip, seq, now, auto.as_deref()) else {
             return (None, false, false);
         };
         let own = doc.mixer().strip(strip).map(|x| x.kind);
@@ -300,9 +352,10 @@ impl Inner {
         let doc = self.doc();
         let strip = doc.mixer().slots().find(|(_, p)| p.id == slot);
         let now = (host::transport_playing(id), self.recording.is_some());
+        let auto = host::overrides(id);
         strip
             .zip(self.song_place(id))
-            .and_then(|((strip, _), (seq, _))| heard_on(doc, strip, seq, now))
+            .and_then(|((strip, _), (seq, _))| heard_on(doc, strip, seq, now, auto.as_deref()))
             .map_or(LoopSource::Playback, |heard| heard.source)
     }
 }

@@ -27,21 +27,27 @@ use core_host::shelf::ShelfFactory;
 use core_media::caf::{CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_media::stream::{DiskMode, MediaFile};
+use core_model::automation::AutomationTarget;
+use core_model::command::groups::GroupCmd;
 use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, LaneCmd, MixerCmd, RoutingCmd, SettingsCmd};
 use core_model::document::Document;
-use core_model::event::Fade;
+use core_model::event::{EventBody, Fade};
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{AnyId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId};
 use core_model::lane::{FxActsOn, InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopSet, LoopUnit};
-use core_model::mixer::{Output, PluginSlot, StripKind};
+use core_model::mixer::{AuxSend, GAIN_FLOOR_DB, Output, PluginSlot, StripKind, Swatch};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::audio::set_software_monitoring;
-use vizdaw_ffi::edit::MonitorModeRow;
-use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
+use vizdaw_ffi::edit::{FxActsOnRow, MonitorModeRow};
+use vizdaw_ffi::host::{
+    debug_fake_device, debug_hold_offline, debug_offline_tone, force_offline, reset_host,
+    set_fake_input,
+};
+use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
 use vizdaw_ffi::record::set_record_latency_trim;
 use vizdaw_ffi::{EditCommand, LaneEdit, Session};
 
@@ -744,8 +750,8 @@ fn an_input_over_a_second_late_is_placed_for_a_second() {
     assert!(rig.store.was_limited(), "for the log");
 }
 
-/// `c`'s song, and the same with 512 frames more latency.
-fn slower(c: Case) -> (Song, PluginInstanceId, Document) {
+/// `c`'s song, and the same with another latency of its plug-in.
+fn changed(c: Case, latency: u32) -> (Song, PluginInstanceId, Document) {
     let (mut song, slot) = Song::of(c);
     let was = song.b.doc().clone();
     let [track, mic, keys, _] = song.strips;
@@ -760,7 +766,7 @@ fn slower(c: Case) -> (Song, PluginInstanceId, Document) {
     song.b
         .mixer(MixerCmd::RemoveInsert { slot: slot_was })
         .unwrap();
-    let plugin = TestInserts::plugin("gain=1,latency=1024");
+    let plugin = TestInserts::plugin(&format!("gain=1,latency={latency}"));
     let cmd = MixerCmd::AddInsert {
         strip,
         index: Some(0),
@@ -775,8 +781,17 @@ fn slower(c: Case) -> (Song, PluginInstanceId, Document) {
 
 #[test]
 fn a_loop_that_plays_stays_on_the_beat_when_the_latency_changes() {
+    stays_on_the_beat(512, 1_024);
+}
+
+#[test]
+fn a_loop_that_plays_stays_on_the_beat_when_the_latency_falls() {
+    stays_on_the_beat(1_024, 512);
+}
+
+fn stays_on_the_beat(was: u32, is: u32) {
     for src in [Track, Mic, Keys] {
-        for (before, elsewhere) in [(512, 0), (0, 512)] {
+        for (before, elsewhere) in [(was, 0), (0, was)] {
             for unit in [LoopUnit::Bars, LoopUnit::Free] {
                 let c = Case {
                     before,
@@ -786,18 +801,23 @@ fn a_loop_that_plays_stays_on_the_beat_when_the_latency_changes() {
                 };
                 let heard = Rig::heard(c);
                 let zero = heard[0];
-                let (song, slot, slow) = slower(c);
+                let (song, slot, other) = changed(c, is);
                 let mut rig = Rig::new(song, slot, c);
                 rig.play(src, &heard);
                 rig.press(src.source(), zero);
                 rig.press(src.source(), zero + BAR);
                 rig.to(zero + BAR + 2 * BEAT + BEAT / 2);
-                rig.load(&slow);
+                rig.load(&other);
                 let from = rig.run;
                 rig.to(from + BAR);
-                // The song is heard 512 frames later, and the loop with it.
+                // The song is heard so much later or earlier, and the loop with it.
                 let again = onsets(&rig.out, from + 2_000);
-                on_the_beat(&again, zero + 512, 4, &format!("{c:?}"));
+                on_the_beat(
+                    &again,
+                    zero + is as usize - was as usize,
+                    4,
+                    &format!("{c:?}"),
+                );
             }
         }
     }
@@ -815,7 +835,7 @@ fn a_take_goes_on_when_the_latency_changes() {
             let what = format!("{c:?}");
             let heard = Rig::heard(c);
             let zero = heard[0];
-            let (song, slot, slow) = slower(c);
+            let (song, slot, slow) = changed(c, 1_024);
             let mut rig = Rig::new(song, slot, c);
             // Before the change, and to the beats as they are heard after it.
             rig.play(src, &[zero, heard[1], heard[2] + 512, heard[3] + 512]);
@@ -854,6 +874,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 fn serial(late: u32) -> MutexGuard<'static, ()> {
     let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     force_offline();
+    debug_fake_device(None);
+    debug_offline_tone(false);
     set_fake_input(Some(FakeInput::Loopback(late)));
     reset_host();
     g
@@ -868,6 +890,8 @@ struct App {
     seq: u64,
     /// The track, the input and the synth's track.
     lanes: [u64; 3],
+    /// The input's strip.
+    mic: u64,
     dir: tempfile::TempDir,
 }
 
@@ -881,6 +905,11 @@ enum On {
 
 impl App {
     fn new(on: &[On], limiter: bool) -> App {
+        App::with(on, limiter, |_| {})
+    }
+
+    /// `set` changes the song last.
+    fn with(on: &[On], limiter: bool, set_up: impl FnOnce(&mut Song)) -> App {
         let mut song = Song::new(1..24);
         let seq = song.seq;
         let lanes: Vec<LaneId> = {
@@ -933,6 +962,7 @@ impl App {
             };
             slots.push(song.b.insert(strip, looper_ref()).unwrap().0);
         }
+        set_up(&mut song);
         let doc = song.doc();
         let pkg = song.dir.path().join("P.vizdaw");
         core_model::file::save(&doc, &pkg).unwrap();
@@ -947,8 +977,22 @@ impl App {
             slots,
             seq: seq.0,
             lanes: [lanes[0].0, mic.0, keys.0],
+            mic: strips[1].0,
             dir: song.dir,
         }
+    }
+
+    /// The monitoring of the track, the input or the synth's track.
+    fn monitor(&self, i: usize, monitor: MonitorModeRow) {
+        let (seq, lane) = (self.seq, self.lanes[i]);
+        let edit = LaneEdit::SetMonitor { seq, lane, monitor };
+        self.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    }
+
+    /// What a press on the first looper records, and what its row says.
+    fn row(&self) -> (LoopSource, bool) {
+        let own_strip = self.s.looper(self.slots[0]).unwrap().0.own_strip;
+        (self.s.debug_loop_source(self.slots[0]), own_strip)
     }
 
     fn until(&self, what: &str, mut ok: impl FnMut(&App) -> bool) {
@@ -973,21 +1017,7 @@ impl App {
             let press = Press::Loop(LoopId::One);
             self.s.looper_press(self.slots[i], press, 0).unwrap();
         };
-        let bar = LooperCmd::Set {
-            slot: PluginInstanceId(0),
-            loop_: 0,
-            change: LoopChange::Length {
-                unit: LoopUnit::Bars,
-                count: 1,
-            },
-        };
-        for slot in &self.slots {
-            let mut bar = bar.clone();
-            if let LooperCmd::Set { slot: s, .. } = &mut bar {
-                *s = PluginInstanceId(*slot);
-            }
-            self.s.looper_edit(bar).unwrap();
-        }
+        self.one_bar();
         self.s.play(self.seq).unwrap();
         let start = Instant::now();
         self.until("the clicks", |_| start.elapsed().as_millis() > 1_000);
@@ -1000,17 +1030,38 @@ impl App {
         self.until("the layers", |x| (0..n).all(|i| layers(x, i).is_some()));
         self.s.stop().unwrap();
         self.s.save().unwrap();
-        let media = self.s.media().unwrap();
         let offs = (0..n).map(|i| {
-            let id = layers(self, i).unwrap().0;
-            let path = &media.iter().find(|m| m.id == id).unwrap().path;
-            let path = self.dir.path().join("P.vizdaw").join(path);
-            let sound = read_layer(&path).unwrap();
-            let off = off(&onsets(&sound.left, 0), 0);
-            assert_eq!(off.len(), 4, "looper {i}: {off:?} {media:?}");
+            let off = off(&onsets(&self.layer(i), 0), 0);
+            assert_eq!(off.len(), 4, "looper {i}: {off:?}");
             off
         });
         offs.collect()
+    }
+
+    /// The first layer of looper `i`'s Loop 1, once the song is saved.
+    fn layer(&self, i: usize) -> Vec<f32> {
+        let set = self.s.looper_now(self.slots[i]).unwrap().set;
+        let id = set.loops[0].layers[0].media.0;
+        let media = self.s.media().unwrap();
+        let path = &media.iter().find(|m| m.id == id).unwrap().path;
+        read_layer(&self.dir.path().join("P.vizdaw").join(path))
+            .unwrap()
+            .left
+    }
+
+    /// Each looper's Loop 1 is to be one bar long.
+    fn one_bar(&self) {
+        for slot in &self.slots {
+            let bar = LooperCmd::Set {
+                slot: PluginInstanceId(*slot),
+                loop_: 0,
+                change: LoopChange::Length {
+                    unit: LoopUnit::Bars,
+                    count: 1,
+                },
+            };
+            self.s.looper_edit(bar).unwrap();
+        }
     }
 }
 
@@ -1053,48 +1104,290 @@ fn a_press_records_what_its_strip_has_at_that_moment() {
     let all = [On::Strip(0), On::Strip(1), On::Strip(2)];
     let x = App::new(&all, false);
     let source = |i: usize| x.s.debug_loop_source(x.slots[i]);
-    let monitor = |i: usize, monitor| {
-        let (seq, lane) = (x.seq, x.lanes[i]);
-        let edit = LaneEdit::SetMonitor { seq, lane, monitor };
-        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
-    };
     assert_eq!(source(0), LoopSource::Playback);
     assert_eq!(source(1), LoopSource::LiveAudio);
     // One that is not heard is not there.
-    monitor(1, MonitorModeRow::Off);
+    x.monitor(1, MonitorModeRow::Off);
     assert_eq!(source(1), LoopSource::Playback);
-    monitor(1, MonitorModeRow::Input);
+    x.monitor(1, MonitorModeRow::Input);
     set_software_monitoring(false);
     let off = source(1);
     set_software_monitoring(true);
     assert_eq!(off, LoopSource::Playback);
     assert_eq!(source(1), LoopSource::LiveAudio);
     // A synth that nobody plays, and one that somebody does.
-    monitor(2, MonitorModeRow::Off);
+    x.monitor(2, MonitorModeRow::Off);
     assert_eq!(source(2), LoopSource::Playback);
-    monitor(2, MonitorModeRow::Input);
+    x.monitor(2, MonitorModeRow::Input);
+    assert_eq!(source(2), LoopSource::LiveInstrument);
+    // Its track's mute silences what is played only where that goes through
+    // what plays the track.
+    let (seq, lane) = (x.seq, x.lanes[2]);
+    x.s.set_lane_mute(seq, lane, true).unwrap();
+    assert_eq!(source(2), LoopSource::LiveInstrument);
+    let acts_on = FxActsOnRow::Playback;
+    let edit = LaneEdit::SetFxActsOn { seq, lane, acts_on };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    // It does so only with an effect that is on.
+    let effects = |bypassed: &[bool]| {
+        let effect = |bypass: &bool| InputFxRow {
+            kind: InputFxKindRow::Velocity {
+                scale: 100,
+                offset: 0,
+                min: 1,
+                max: 127,
+                fixed: None,
+            },
+            bypass: *bypass,
+        };
+        let chain = bypassed.iter().map(effect).collect();
+        let edit = LaneEdit::SetInputFx { seq, lane, chain };
+        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+        source(2)
+    };
+    assert_eq!(effects(&[true, false]), LoopSource::Playback);
+    assert_eq!(effects(&[true]), LoopSource::LiveInstrument, "bypassed");
+    assert_eq!(effects(&[]), LoopSource::LiveInstrument, "none");
+    assert_eq!(effects(&[false]), LoopSource::Playback);
+    x.s.set_lane_mute(seq, lane, false).unwrap();
     assert_eq!(source(2), LoopSource::LiveInstrument);
     x.s.close().unwrap();
 
     reset_host();
     let x = App::new(&[On::Bus], false);
-    let row = || (x.s.debug_loop_source(x.slots[0]), own_strip(&x));
-    let monitor = |i: usize, monitor| {
-        let (seq, lane) = (x.seq, x.lanes[i]);
-        let edit = LaneEdit::SetMonitor { seq, lane, monitor };
-        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
-    };
-    monitor(2, MonitorModeRow::Input);
-    assert_eq!(row(), (LoopSource::LiveAudio, true));
-    monitor(1, MonitorModeRow::Off);
-    assert_eq!(row(), (LoopSource::LiveInstrument, true));
-    monitor(2, MonitorModeRow::Off);
-    assert_eq!(row(), (LoopSource::Playback, false));
+    x.monitor(2, MonitorModeRow::Input);
+    // The input is muted, and does not come to the bus.
+    assert_eq!(x.row(), (LoopSource::LiveInstrument, true));
+    x.s.set_strip_mute(x.mic, false).unwrap();
+    assert_eq!(x.row(), (LoopSource::LiveAudio, true));
+    x.monitor(1, MonitorModeRow::Off);
+    assert_eq!(x.row(), (LoopSource::LiveInstrument, true));
+    x.monitor(2, MonitorModeRow::Off);
+    assert_eq!(x.row(), (LoopSource::Playback, false));
     x.s.close().unwrap();
 }
 
-fn own_strip(x: &App) -> bool {
-    x.s.looper(x.slots[0]).unwrap().0.own_strip
+/// How sound that is live does not come to the bus with the looper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unheard {
+    Muted,
+    /// The track is soloed.
+    NotSoloed,
+    VcaMuted,
+    /// Its fader is all the way down, or that of its VCA.
+    FadedOut,
+    VcaFadedOut,
+    /// It goes there through a send alone, that is at -inf, or off.
+    SendAtZero,
+    SendOff,
+    /// It goes there through another bus, that is muted.
+    BusMuted,
+    /// By the song's automation.
+    MutedByAutomation,
+}
+
+use Unheard::*;
+
+impl Unheard {
+    const ALL: [Unheard; 9] = [
+        Muted,
+        NotSoloed,
+        VcaMuted,
+        FadedOut,
+        VcaFadedOut,
+        SendAtZero,
+        SendOff,
+        BusMuted,
+        MutedByAutomation,
+    ];
+
+    /// Has it hold for `strip` alone. The song's last bus has the looper.
+    fn set(self, song: &mut Song, strip: StripId) {
+        let bus = match song.b.doc().mixer().strip(strip).unwrap().output {
+            Output::Bus(bus) => bus,
+            Output::Master => panic!("not on the bus"),
+        };
+        let b = &mut song.b;
+        let vca = |b: &mut Builder| {
+            let new = GroupCmd::NewVca {
+                name: "VCA".into(),
+                colour: Swatch::Red,
+                members: vec![strip],
+            };
+            b.run(Command::Groups(new)).unwrap();
+            *b.doc().mixer().vcas().keys().next().unwrap()
+        };
+        let mut mute = false;
+        match self {
+            Muted => mute = true,
+            NotSoloed => {
+                let strip = song.strips[0];
+                b.mixer(MixerCmd::SetSolo { strip, solo: true }).unwrap();
+            }
+            VcaMuted => {
+                let vca = vca(b);
+                let cmd = GroupCmd::SetVcaMute { vca, mute: true };
+                b.run(Command::Groups(cmd)).unwrap();
+            }
+            FadedOut => {
+                let gain_db = GAIN_FLOOR_DB;
+                b.mixer(MixerCmd::SetGain { strip, gain_db }).unwrap();
+            }
+            VcaFadedOut => {
+                let vca = vca(b);
+                let gain_db = GAIN_FLOOR_DB;
+                let cmd = GroupCmd::SetVcaLevel { vca, gain_db };
+                b.run(Command::Groups(cmd)).unwrap();
+            }
+            SendAtZero | SendOff => {
+                // Else it goes to a bus that nobody hears.
+                let quiet = b.bus("Quiet").unwrap();
+                let output = Output::Bus(quiet);
+                b.mixer(MixerCmd::SetOutput { strip, output }).unwrap();
+                let cmd = MixerCmd::SetMute {
+                    strip: quiet,
+                    mute: true,
+                };
+                b.mixer(cmd).unwrap();
+                let mut send = AuxSend::new(bus);
+                match self {
+                    SendOff => send.enabled = false,
+                    _ => send.level_db = GAIN_FLOOR_DB,
+                }
+                b.mixer(MixerCmd::AddSend { strip, send }).unwrap();
+            }
+            BusMuted => {
+                let between = b.bus("Between").unwrap();
+                let output = Output::Bus(between);
+                b.mixer(MixerCmd::SetOutput { strip, output }).unwrap();
+                let output = Output::Bus(bus);
+                let strip = between;
+                b.mixer(MixerCmd::SetOutput { strip, output }).unwrap();
+                b.mixer(MixerCmd::SetMute { strip, mute: true }).unwrap();
+            }
+            MutedByAutomation => {
+                let auto = b.lane(song.seq, "Auto", None).unwrap();
+                let mute = EventBody::automation(AutomationTarget::StripMute(strip), 1.0);
+                b.event(song.seq, auto, 0, mute).unwrap();
+            }
+        }
+        b.mixer(MixerCmd::SetMute { strip, mute }).unwrap();
+    }
+}
+
+/// Live sound that does not come to the looper leaves the song's own sound
+/// in its place.
+fn only_the_track_comes(live: usize) {
+    for how in Unheard::ALL {
+        let _g = serial(700);
+        let x = App::with(&[On::Bus], false, |song| how.set(song, song.strips[live]));
+        for i in [1, 2] {
+            let is = i == live;
+            let mode = if is {
+                MonitorModeRow::Input
+            } else {
+                MonitorModeRow::Off
+            };
+            x.monitor(i, mode);
+        }
+        let off = x.record().remove(0);
+        assert!(off.iter().all(|o| o.abs() <= 1), "{how:?}: {off:?}");
+        if how != MutedByAutomation {
+            assert_eq!(x.row(), (LoopSource::Playback, false), "{how:?}");
+        }
+        x.s.close().unwrap();
+    }
+}
+
+#[test]
+fn an_input_that_does_not_come_to_the_looper_does_not_move_the_track() {
+    only_the_track_comes(1);
+}
+
+#[test]
+fn a_synth_that_does_not_come_to_the_looper_does_not_move_the_track() {
+    only_the_track_comes(2);
+}
+
+/// A send before the fader does not mind that one, and a send that is up
+/// carries the input.
+#[test]
+fn an_input_that_comes_through_a_send_is_live() {
+    for pre_fader in [false, true] {
+        let _g = serial(700);
+        let x = App::with(&[On::Bus], false, |song| {
+            let strip = song.strips[1];
+            SendAtZero.set(song, strip);
+            let was = song.b.doc().mixer().strip(strip).unwrap().sends[0];
+            let send = AuxSend {
+                level_db: -6.0,
+                pre_fader,
+                ..was
+            };
+            let index = 0;
+            let cmd = MixerCmd::EditSend { strip, index, send };
+            song.b.mixer(cmd).unwrap();
+            if pre_fader {
+                let gain_db = GAIN_FLOOR_DB;
+                song.b.mixer(MixerCmd::SetGain { strip, gain_db }).unwrap();
+            }
+        });
+        assert_eq!(x.row(), (LoopSource::LiveAudio, true), "{pre_fader}");
+        x.s.close().unwrap();
+    }
+}
+
+/// The device plays what is rendered `BUFFER + LATENCY` frames later: a key
+/// that sounds from the next block on answers what is heard so long before.
+#[test]
+fn a_key_in_a_session_lands_where_the_song_was_heard() {
+    const BUFFER: u32 = 2_048;
+    const LATENCY: u32 = 7_200;
+    let _g = serial(700);
+    set_fake_input(None);
+    debug_fake_device(Some((BUFFER, LATENCY)));
+    debug_offline_tone(true);
+    struct Plain;
+    impl Drop for Plain {
+        fn drop(&mut self) {
+            debug_hold_offline(false);
+            debug_offline_tone(false);
+            debug_fake_device(None);
+        }
+    }
+    let _plain = Plain;
+    let x = App::new(&[On::Strip(2)], false);
+    x.monitor(2, MonitorModeRow::Input);
+    x.one_bar();
+    x.s.play(x.seq).unwrap();
+    let press = Press::Loop(LoopId::One);
+    x.s.looper_press(x.slots[0], press, 0).unwrap();
+    x.wait(0, LoopState::Recording);
+    let start = Instant::now();
+    x.until("the middle", |_| start.elapsed().as_millis() > 700);
+    // Nothing is rendered while this looks where the song is.
+    debug_hold_offline(true);
+    std::thread::sleep(Duration::from_millis(100));
+    let tick = x.s.transport().unwrap().tick;
+    assert!(x.s.inject_midi("K".into(), vec![0x90, 60, 100]).unwrap());
+    debug_hold_offline(false);
+    x.wait(0, LoopState::Playing);
+    let layers = |x: &App| x.s.looper_now(x.slots[0]).unwrap().set;
+    x.until("the layer", |x| !layers(x).loops[0].layers.is_empty());
+    x.s.stop().unwrap();
+    x.s.save().unwrap();
+    let at = onsets(&x.layer(0), 0)[0];
+    let next = tick * BEAT as i64 / 15_360;
+    let heard = next - i64::from(BUFFER + LATENCY);
+    let off = (at as i64 - heard).rem_euclid(BAR as i64);
+    let off = if off > BAR as i64 / 2 {
+        off - BAR as i64
+    } else {
+        off
+    };
+    // The place is told in ticks, of 1.6 frames.
+    assert!(off.abs() <= 2, "{off}");
+    x.s.close().unwrap();
 }
 
 #[test]

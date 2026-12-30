@@ -1702,6 +1702,16 @@ pub fn debug_hold_offline(on: bool) {
     OFFLINE_HOLD.store(on, Ordering::Relaxed);
 }
 
+/// Whether the built-in synth sounds in the next offline engine.
+static OFFLINE_TONE: AtomicBool = AtomicBool::new(false);
+
+/// Has the built-in synth play a test tone from the next offline engine on,
+/// or not (test hook); it is silent offline.
+#[cfg(feature = "test-hooks")]
+pub fn debug_offline_tone(on: bool) {
+    OFFLINE_TONE.store(on, Ordering::Relaxed);
+}
+
 /// A live-like device the offline backend plays (test hook, plan 5e-1
 /// Task 12 review I1): its I/O buffer and output latency in frames. The
 /// driver then renders a buffer ahead of real time, blocks are heard the
@@ -2253,6 +2263,9 @@ impl Host {
             let (input, delay) = offline_choice();
             let synth = delay.map(FakeSynth::new);
             let mut sinks = OfflineSinks::new(1 << 16);
+            if OFFLINE_TONE.load(Ordering::Relaxed) {
+                sinks = sinks.with_tone();
+            }
             if let Some(s) = &synth {
                 sinks = sinks.with_fake_synth(s);
             }
@@ -3442,6 +3455,10 @@ fn claim_host(
         reap_retired();
     }
     let project = project_rate(doc);
+    if lock_host().is_none() {
+        // The loops stopped with the last engine, and nobody goes on with it.
+        LAST_OWNER.store(0, Ordering::Relaxed);
+    }
     let mut slot = loop {
         let mut slot = lock_host();
         if let Some(h) = slot.as_mut() {
@@ -4642,6 +4659,16 @@ pub fn heard(owner: u64, t: core_model::automation::AutomationTarget) -> Option<
         .engine
         .overrides()?
         .value(dest)
+}
+
+/// What automation holds the controls of `owner`'s engine at, when `owner`
+/// holds it.
+pub fn overrides(owner: u64) -> Option<Arc<core_engine::graph::OverrideSnapshot>> {
+    lock_host()
+        .as_ref()
+        .filter(|h| h.owner == owner)?
+        .engine
+        .overrides()
 }
 
 /// The gestures `owner`'s engine dropped so far (pre-flight M10), when it

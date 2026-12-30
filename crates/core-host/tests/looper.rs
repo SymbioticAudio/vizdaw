@@ -2113,6 +2113,31 @@ fn what_is_live_is_read_as_late_as_it_comes() {
 }
 
 #[test]
+fn a_press_without_a_time_is_made_with_what_is_heard_now() {
+    // The graph's latency, and the looper's arrival.
+    for (latency, arrival) in [(0, 0), (1_024, 0), (1_024, 1_024), (900, 500)] {
+        let sound = |timed: bool| {
+            let mut rig = Rig::new(sweep);
+            rig.song.set.loops[0].unit = LoopUnit::Free;
+            rig.song.show(&rig.store);
+            rig.delays = Box::new(move |i| (i.graph_latency, i.arrival) = (latency, arrival));
+            for t in [1.0, 2.5] {
+                rig.to(t);
+                // The next block is heard from now on.
+                let at = if timed { rig.ns(t) } else { 0 };
+                assert!(rig.store.press(Press::Loop(One), at));
+            }
+            rig.to(7.0);
+            let media = rig.song.set.loops[0].layers[0].media;
+            rig.song.media[&media].left.clone()
+        };
+        let (timed, now) = (sound(true), sound(false));
+        assert_eq!(timed.len(), now.len(), "{latency}, {arrival}");
+        assert!(timed == now, "{latency}, {arrival}");
+    }
+}
+
+#[test]
 fn a_shift_over_a_second_is_cut_to_that_and_told() {
     let mut rig = Rig::new(sweep);
     rig.input_delay = 48_000;
@@ -2132,6 +2157,24 @@ fn a_shift_over_a_second_is_cut_to_that_and_told() {
     rig.to(4.5);
     assert!(rig.store.was_limited());
     assert!(!rig.store.was_limited(), "once");
+    // Only where a recording or an overdub starts.
+    rig.to(6.0);
+    rig.press(Press::Loop(One), 6.0);
+    rig.to(9.0);
+    let state = |rig: &Rig| rig.store.view().loops[0].state;
+    assert_eq!(state(&rig), LoopState::Playing);
+    assert!(!rig.store.was_limited(), "this ended it");
+    rig.press(Press::Stop, 9.0);
+    rig.to(12.0);
+    assert_eq!(state(&rig), LoopState::Stopped);
+    rig.press(Press::Loop(One), 12.0);
+    rig.to(12.5);
+    assert_eq!(state(&rig), LoopState::Playing);
+    assert!(!rig.store.was_limited(), "this played it");
+    rig.press(Press::Loop(One), 12.5);
+    rig.to(13.0);
+    assert_eq!(state(&rig), LoopState::Overdubbing);
+    assert!(rig.store.was_limited(), "an overdub");
     let (_, left) = recorded_with(LoopSource::LiveAudio, |i| i.input_delay = 90_000);
     begins(&left, 48_000, "cut");
 }
