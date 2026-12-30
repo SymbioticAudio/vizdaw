@@ -18,9 +18,10 @@ use core_media::loops::read_layer;
 use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, LaneCmd, RoutingCmd};
 use core_model::format::BitDepth;
-use core_model::ids::{AnyId, PluginInstanceId};
+use core_model::ids::{AnyId, MediaId, PluginInstanceId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopSet, LoopUnit};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -1203,8 +1204,11 @@ fn a_clear_in_a_long_bypass_comes_after_the_take_it_ends() {
     x.run(2_000);
     assert_eq!(x.layers(One), (0, 0), "the take does not come back alone");
     assert_eq!(x.heard(One), (0, 0));
+    // The bypass that ended is the step after it.
+    x.s.undo().unwrap();
     x.s.undo().unwrap();
     assert_eq!(x.layers(One), (2, 2), "one Undo brings back everything");
+    x.s.set_bypass(x.slot, false).unwrap();
     x.until("the loop", |x| x.heard(One) == (2, 2));
     x.s.close().unwrap();
 }
@@ -1366,4 +1370,502 @@ fn stop_held_while_recording_lands_the_take_and_one_undo_brings_all_back() {
     x.s.undo().unwrap();
     assert_eq!((x.layers(One), x.layers(Two)), ((1, 1), (0, 0)));
     x.s.close().unwrap();
+}
+
+// ---- Blocks that stand still: a bypass, a stalled device ----
+
+/// Presses the button that ends a take and bypasses the looper at once.
+fn end_and_bypass(x: &Song, id: LoopId) {
+    x.press(Press::Loop(id));
+    x.s.set_bypass(x.slot, true).unwrap();
+}
+
+/// A loop, and an overdub that ended just before a bypass.
+fn overdub_into_a_bypass() -> Song {
+    let x = song();
+    x.record(One, 500);
+    x.wait_layers(One, 1);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Overdubbing);
+    x.run(200);
+    end_and_bypass(&x, One);
+    x
+}
+
+#[test]
+fn a_take_that_ended_just_before_a_bypass_lands_during_it() {
+    let _g = serial();
+    let x = overdub_into_a_bypass();
+    x.run(2_500);
+    assert_eq!(x.layers(One), (2, 2), "it does not wait for the bypass");
+    // Both steps, and no other.
+    x.s.undo().unwrap();
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (1, 1), "the first layer stays");
+    assert_eq!(x.undo_label().as_deref(), Some("Record Loop"));
+    // The looper runs again and plays what the song says.
+    x.until("the loop", |x| x.heard(One).1 == 1);
+    x.s.redo().unwrap();
+    x.s.redo().unwrap();
+    assert_eq!(x.layers(One), (2, 2));
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_clear_in_a_bypass_reaches_the_song_during_it() {
+    let _g = serial();
+    let x = overdub_into_a_bypass();
+    x.run(400);
+    x.press(Press::Clear(One));
+    x.run(300);
+    assert_eq!(x.layers(One), (0, 0), "the song has it at once");
+    x.run(1_800);
+    x.s.set_bypass(x.slot, false).unwrap();
+    x.run(1_000);
+    assert_eq!(x.layers(One), (0, 0), "the loop does not come back");
+    assert_eq!(x.heard(One), (0, 0));
+    x.s.undo().unwrap();
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (2, 2), "one Undo brings back all of it");
+    x.s.close().unwrap();
+}
+
+#[test]
+fn an_unrelated_undo_does_not_wait_for_a_clear_in_a_bypass() {
+    let _g = serial();
+    let x = overdub_into_a_bypass();
+    x.run(300);
+    x.press(Press::Clear(One));
+    x.run(200);
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    let lane = x.s.lanes(seq).unwrap()[0].id;
+    let edit = LaneEdit::Rename {
+        seq,
+        lane,
+        name: "New".into(),
+    };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    let label = x.undo_label();
+    let start = Instant::now();
+    x.s.undo().unwrap();
+    assert!(start.elapsed() < Duration::from_millis(1_000));
+    assert_ne!(x.undo_label(), label);
+    assert_eq!(x.s.lanes(seq).unwrap()[0].name, "Mic");
+    assert_eq!(x.layers(One), (0, 0));
+    x.s.close().unwrap();
+}
+
+#[test]
+fn an_overdub_held_in_a_bypass_does_not_stop_an_undo() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 500);
+    x.wait_layers(One, 1);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Overdubbing);
+    x.run(200);
+    x.s.set_bypass(x.slot, true).unwrap();
+    x.run(400);
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (1, 1), "it ended, landed and was undone");
+    assert_eq!(
+        x.s.snapshot().unwrap().redo_label.as_deref(),
+        Some("Overdub Loop")
+    );
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_take_that_ended_just_before_a_bypass_is_saved_whole() {
+    let _g = serial();
+    for ms in [250, 1_500] {
+        let x = song();
+        let pkg = x.save_as("P");
+        x.press(Press::Loop(One));
+        x.wait_state(One, LoopState::Recording);
+        x.run(ms);
+        end_and_bypass(&x, One);
+        assert!(x.s.has_unsaved_changes().unwrap());
+        x.s.save().unwrap();
+        x.s.close().unwrap();
+        let y = open(&pkg, x.slot);
+        assert_eq!(y.layers(One), (1, 1), "a take of {ms} ms");
+        let row = y.set().loops[0].clone();
+        let long = row.frames_exact / row.rate * 1_000.0;
+        assert!(long > ms as f64 * 0.9, "{long} of {ms} ms");
+        let sound = &sounds(&y, &pkg)[0];
+        assert_eq!(sound.len() as f64, 2.0 * row.frames_exact.round());
+        let left = &sound[..sound.len() / 2];
+        for (i, part) in left.chunks(4_000).filter(|p| p.len() == 4_000).enumerate() {
+            assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
+        }
+        y.s.close().unwrap();
+        reset_host();
+    }
+}
+
+#[test]
+fn removing_a_looper_that_was_just_bypassed_keeps_the_take() {
+    let _g = serial();
+    let x = song();
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Recording);
+    x.run(300);
+    // The press is carried out, and the layer not handed out yet.
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Playing);
+    x.s.set_bypass(x.slot, true).unwrap();
+    x.run(1_800);
+    x.s.remove_insert(x.slot).unwrap();
+    assert!(x.s.looper_now(x.slot).is_none());
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (1, 1), "the looper is back with it");
+    x.s.close().unwrap();
+}
+
+/// Lets the offline device go again, whatever happens.
+struct Stalled;
+
+impl Stalled {
+    fn new() -> Stalled {
+        vizdaw_ffi::host::debug_hold_offline(true);
+        Stalled
+    }
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        vizdaw_ffi::host::debug_hold_offline(false);
+    }
+}
+
+#[test]
+fn a_take_lands_while_the_device_stands_still() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 400);
+    let stalled = Stalled::new();
+    x.until("the take", |x| x.layers(One) == (1, 1));
+    // Removing it needs no block either.
+    x.s.remove_insert(x.slot).unwrap();
+    x.s.undo().unwrap();
+    assert_eq!(x.layers(One), (1, 1));
+    drop(stalled);
+    x.until("the loop", |x| x.heard(One) == (1, 1));
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_take_that_another_song_cut_off_lands() {
+    let _g = serial();
+    let (x, y) = (song(), song());
+    let seq = |x: &Song| x.s.snapshot().unwrap().sequences[0].id;
+    x.record(One, 300);
+    // At once there and back, before anything of the take was handed out.
+    y.s.play(seq(&y)).unwrap();
+    x.s.play(seq(&x)).unwrap();
+    x.wait_layers(One, 1);
+    x.until("the loop", |x| x.heard(One) == (1, 1));
+    x.s.close().unwrap();
+    y.s.close().unwrap();
+}
+
+// ---- Many things at once ----
+
+/// Random numbers (xorshift): the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn new(seed: u64) -> Dice {
+        Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) % n
+    }
+}
+
+/// What keeps the blocks from a looper, or moves its song, while it plays.
+struct Trouble {
+    x: Song,
+    y: Song,
+    dice: Dice,
+    log: Vec<String>,
+    stalled: Option<Stalled>,
+    bypassed: bool,
+    away: bool,
+    saved_as: usize,
+    /// The names of all loop files the song ever had a layer of.
+    seen: BTreeSet<String>,
+    /// The same layers; another song folder may use a name again.
+    takes: BTreeSet<(MediaId, u64)>,
+}
+
+impl Trouble {
+    fn new(seed: u64) -> Trouble {
+        Trouble {
+            x: song(),
+            y: song(),
+            dice: Dice::new(seed),
+            log: vec![format!("seed {seed}")],
+            stalled: None,
+            bypassed: false,
+            away: false,
+            saved_as: 0,
+            seen: BTreeSet::new(),
+            takes: BTreeSet::new(),
+        }
+    }
+
+    fn say(&mut self, what: impl Into<String>) {
+        self.log.push(what.into());
+    }
+
+    fn look(&mut self) {
+        let names = self.x.files().into_iter();
+        let names = names.map(|(p, _)| p.rsplit('/').next().unwrap().to_string());
+        self.seen.extend(names);
+        for row in self.x.set().loops {
+            let long = row.frames_exact.to_bits();
+            self.takes
+                .extend(row.layers.iter().map(|l| (l.media, long)));
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        self.x.run(ms);
+        self.look();
+    }
+
+    fn seq(x: &Song) -> u64 {
+        x.s.snapshot().unwrap().sequences[0].id
+    }
+
+    /// One thing that comes in the way, or none.
+    fn trouble(&mut self) {
+        match self.dice.below(8) {
+            0 | 1 if !self.bypassed => {
+                self.say("bypass");
+                self.x.s.set_bypass(self.x.slot, true).unwrap();
+                self.bypassed = true;
+            }
+            2 | 3 if self.stalled.is_none() => {
+                self.say("stall");
+                self.stalled = Some(Stalled::new());
+            }
+            4 | 5 if !self.away => {
+                self.say("another song plays");
+                self.y.s.play(Self::seq(&self.y)).unwrap();
+                self.away = true;
+            }
+            6 => {
+                self.say("save as");
+                self.saved_as += 1;
+                self.x.save_as(&format!("P{}", self.saved_as));
+            }
+            _ => {}
+        }
+        if self.dice.below(2) == 0 {
+            let ms = [30, 300, 700, 1_400][self.dice.below(4) as usize];
+            self.say(format!("{ms} ms"));
+            self.run(ms);
+        }
+    }
+
+    fn restore(&mut self) {
+        self.say("all well again");
+        self.stalled = None;
+        if std::mem::take(&mut self.away) {
+            self.x.s.play(Self::seq(&self.x)).unwrap();
+        }
+        if std::mem::take(&mut self.bypassed) {
+            self.x.s.set_bypass(self.x.slot, false).unwrap();
+        }
+    }
+
+    /// Until the song has all there is, and the engine what the song says.
+    fn quiet(&mut self) {
+        let agree = |x: &Song| {
+            let now = x.s.looper_now(x.slot).unwrap();
+            [One, Two].into_iter().all(|id| {
+                let row = &now.set.loops[at(id)];
+                let (has, shown) = x.heard(id);
+                // The engine may keep a layer that the song took back.
+                shown == row.shown && (has == 0) == row.layers.is_empty() && has >= row.layers.len()
+            }) && now.view.loading == [false; 2]
+        };
+        let start = Instant::now();
+        while !agree(&self.x) || start.elapsed() < Duration::from_millis(700) {
+            self.x.s.idle().unwrap();
+            assert!(
+                start.elapsed() < common::wait_limit(),
+                "song and engine differ: {:?} {:?} / {:?}\n{:#?}",
+                self.x.s.looper_now(self.x.slot),
+                self.x.layers(One),
+                self.x.layers(Two),
+                self.log
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.look();
+    }
+
+    /// A take, with trouble while it is recorded, just after its end, or
+    /// just after a Clear.
+    fn round(&mut self) {
+        let id = if self.dice.below(3) == 0 { Two } else { One };
+        // No press is a bounce of the last one.
+        self.run(60);
+        let on = self.x.layers(id).0;
+        let before = self.takes.len();
+        self.say(format!("press {id:?} on {on} layers"));
+        self.x.press(Press::Loop(id));
+        let start = Instant::now();
+        let records = loop {
+            self.x.s.idle().unwrap();
+            match self.x.state(id) {
+                LoopState::Recording | LoopState::Overdubbing => break true,
+                _ if start.elapsed() > Duration::from_millis(400) => break false,
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        self.say(format!("it is {:?}", self.x.state(id)));
+        if !records {
+            // It played a stopped loop.
+            return;
+        }
+        let ms = 250 + self.dice.below(400);
+        self.run(ms);
+        if self.dice.below(3) == 0 {
+            self.trouble();
+        }
+        let mut dropped = false;
+        match self.dice.below(8) {
+            0 => {
+                self.say("stop");
+                // It drops the round that an overdub is in.
+                dropped = self.x.state(id) == LoopState::Overdubbing;
+                self.x.press(Press::Stop);
+            }
+            1 => {
+                self.say("clear while it records");
+                self.x.press(Press::Clear(id));
+                dropped = true;
+            }
+            _ => {
+                self.say("the closing press");
+                // Not taken when another song has the engine.
+                let r = self.x.s.looper_press(self.x.slot, Press::Loop(id), 0);
+                if let Err(e) = r {
+                    self.say(e.to_string());
+                }
+            }
+        }
+        self.trouble();
+        match self.dice.below(5) {
+            0 => {
+                self.say("clear");
+                // It clears a take that goes on for the looper: the closing
+                // press comes to it in the same block.
+                dropped |= self.x.state(id) == LoopState::Overdubbing;
+                self.x.press(Press::Clear(id));
+            }
+            1 | 2 => {
+                self.say("undo, redo, undo");
+                for undo in [true, false, true] {
+                    let r = if undo {
+                        self.x.s.undo()
+                    } else {
+                        self.x.s.redo()
+                    };
+                    if let Err(e) = r {
+                        // What it would change records still.
+                        self.say(e.to_string());
+                        break;
+                    }
+                    self.look();
+                }
+            }
+            _ => {}
+        }
+        self.trouble();
+        self.restore();
+        self.quiet();
+        // A press that was dropped may have left it recording.
+        if matches!(
+            self.x.state(id),
+            LoopState::Recording | LoopState::Overdubbing
+        ) {
+            self.say("it still records");
+            self.x.press(Press::Loop(id));
+            self.quiet();
+        }
+        if self.takes.len() == before {
+            // It landed and was cleared between two looks.
+            let mut steps = 0;
+            while self.takes.len() == before && steps < 4 && self.x.s.undo().is_ok() {
+                steps += 1;
+                self.look();
+            }
+            for _ in 0..steps {
+                self.x.s.redo().unwrap();
+            }
+            self.quiet();
+        }
+        let came = self.takes.len() > before;
+        assert!(came || dropped, "a take is lost: {:#?}", self.log);
+    }
+
+    fn end(mut self) {
+        // No file is there that the song never had.
+        let root = self.x.root();
+        let mut disk = on_disk(&root);
+        disk.retain(|name| !self.seen.contains(name));
+        assert!(disk.is_empty(), "{disk:?} {:#?}", self.log);
+        // Back to the start and forth again, and the engine follows.
+        let last = self.x.set();
+        let mut steps = 0;
+        while self.x.s.snapshot().unwrap().undo_label.is_some() {
+            self.x.s.undo().unwrap();
+            steps += 1;
+        }
+        assert!(self.x.set().is_empty());
+        for _ in 0..steps {
+            self.x.s.redo().unwrap();
+        }
+        let layers = |s: &LoopSet| s.loops.clone().map(|r| (r.layers, r.shown));
+        assert_eq!(layers(&self.x.set()), layers(&last), "{:#?}", self.log);
+        self.quiet();
+        let pkg = self.x.save_as("End");
+        let sounds_now = sounds(&self.x, &pkg);
+        self.x.s.close().unwrap();
+        self.y.s.close().unwrap();
+        let z = open(&pkg, self.x.slot);
+        assert_eq!(layers(&z.set()), layers(&last), "{:#?}", self.log);
+        assert_eq!(sounds(&z, &pkg), sounds_now);
+        z.s.close().unwrap();
+    }
+}
+
+/// More seeds, and more takes for each: `VIZDAW_LOOPER_SEEDS=from..to`,
+/// `VIZDAW_LOOPER_ROUNDS=n`.
+#[test]
+fn whatever_comes_in_the_way_no_take_is_lost() {
+    let _g = serial();
+    let seeds = std::env::var("VIZDAW_LOOPER_SEEDS").ok();
+    let range = seeds.as_deref().and_then(|s| s.split_once(".."));
+    let range = range.map_or(3..4, |(a, b)| a.parse().unwrap()..b.parse().unwrap());
+    let rounds = std::env::var("VIZDAW_LOOPER_ROUNDS").ok();
+    let rounds = rounds.map_or(3, |n| n.parse().unwrap());
+    for seed in range {
+        let mut t = Trouble::new(seed);
+        for _ in 0..rounds {
+            t.round();
+        }
+        t.end();
+        reset_host();
+    }
 }

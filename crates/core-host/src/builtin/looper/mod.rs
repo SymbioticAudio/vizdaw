@@ -85,17 +85,17 @@ impl PluginInstance for LooperInstance {
         if self.active {
             return Err(HostError::ActivateFailed("already active".into()));
         }
-        let deck = self.store.start(sample_rate, max_frames.max(1) as usize);
+        let plays = self.store.start(sample_rate, max_frames.max(1) as usize);
         self.active = true;
-        self.without = deck.is_none();
+        self.without = !plays;
         Ok(Box::new(LooperProcessor {
             shared: self.store.shared(),
-            deck,
+            plays,
         }))
     }
 
     fn deactivate(&mut self, processor: Box<dyn AudioProcessor>) {
-        // It gives the engine back to the store.
+        // It lets go of the engine.
         drop(processor);
         self.active = false;
         self.without = false;

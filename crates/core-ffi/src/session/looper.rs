@@ -14,6 +14,11 @@
 //! layers: those that ended before it go in first, so that one Undo brings
 //! back all of the loop.
 //!
+//! **Without blocks** (a bypass, a device that stands still, another song's
+//! engine) a looper hands out nothing. [`Inner::poll_loops`] then has the
+//! store end what was recorded; nothing else does. Whether a layer may still
+//! come only the store knows ([`LoopStore::may_come`]): time says nothing.
+//!
 //! **The document is the truth.** After every step, undo and redo
 //! ([`Inner::reload_host`]) each looper is shown its slot's loops. Their
 //! files are read one at a time on a thread.
@@ -31,7 +36,7 @@ use core_host::builtin::looper::{LoopStore, LooperView, StoreEvent};
 use core_media::MediaError;
 use core_media::loops::{LOOPS_DIR, LoopWriter, read_layer};
 use core_model::command::looper::{LooperCmd, NewLoop};
-use core_model::command::{Command, MixerCmd, NewMedia};
+use core_model::command::{Command, NewMedia};
 use core_model::document::Document;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
 use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
@@ -47,19 +52,12 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = crate::record::FINISH_WAIT;
 /// How often it looks meanwhile.
 const LOOK: Duration = Duration::from_millis(5);
-/// A finished layer is announced no sooner than this after its end...
-const SETTLES: Duration = Duration::from_millis(400);
-/// ...the engine counts it by this time at the latest...
-const COUNTED: Duration = Duration::from_millis(1_100);
-/// ...and by this time it is announced.
-const ANNOUNCED: Duration = Duration::from_millis(1_700);
-/// By this time a press shows in what the looper says of itself.
-const TAKEN: Duration = Duration::from_millis(100);
-/// How long after a Clear empties the engine the layers come that ended
-/// before it.
-const HANDED: Duration = Duration::from_millis(400);
-/// After this long without news from its engine a looper is bypassed.
-const STILL: Duration = Duration::from_millis(500);
+/// No block came for this long: the device stands still, and what has to wait
+/// for a layer no longer waits for blocks. For a bypassed looper it does not
+/// even begin to.
+const STILL: Duration = Duration::from_millis(250);
+/// After such a gap a looper's engine ends its recordings by itself.
+const GAP: Duration = Duration::from_millis(1_100);
 /// How long after a writer could not start the next try is.
 const AGAIN: Duration = Duration::from_secs(1);
 /// The longest a looper records, over all its layers, in seconds.
@@ -172,21 +170,10 @@ struct Slot {
     store: Arc<LoopStore>,
     /// Whether the song has it now.
     present: bool,
-    /// Whether it may have recorded since [`LoopStore::finish`].
-    used: bool,
     /// What it was last shown.
     shown: Option<Shown>,
     /// The layers whose audio it asked for and did not get.
     wants: BTreeSet<MediaId>,
-    /// Whether each loop recorded when last looked.
-    records: [bool; 2],
-    /// When each was last seen to end that.
-    ended: [Option<Instant>; 2],
-    /// When a layer of each last came.
-    came: [Option<Instant>; 2],
-    pressed: Option<Instant>,
-    /// What it did when last looked, and since when.
-    view: Option<(LooperView, Instant)>,
     /// The song has yet to hear which loops are on.
     moved: bool,
     full: [bool; 2],
@@ -241,11 +228,8 @@ struct Layer {
 struct Clear {
     slot: PluginInstanceId,
     loops: [bool; 2],
-    since: Instant,
     /// Whether layers that ended before it may still come.
     open: [bool; 2],
-    /// Since when the engine has none of each loop.
-    emptied: [Option<Instant>; 2],
 }
 
 /// A file that was read: its audio and its shape.
@@ -270,64 +254,26 @@ impl Slot {
         Slot {
             store,
             present: true,
-            used: false,
             shown: None,
             wants: BTreeSet::new(),
-            records: [false; 2],
-            ended: [None; 2],
-            came: [None; 2],
-            pressed: None,
-            view: None,
             moved: false,
             full: [false; 2],
         }
     }
 
-    /// Looks at what the loops do, before the store's news are taken.
-    fn look(&mut self, now: Instant) -> LooperView {
-        let view = self.store.view();
-        for (id, v) in BOTH.into_iter().zip(&view.loops) {
-            let records = self.used && does_record(v.state);
-            if records {
-                put(&mut self.ended, id, None);
-            } else if of(&self.records, id) {
-                put(&mut self.ended, id, Some(now));
-            }
-            put(&mut self.records, id, records);
-        }
-        if self.view.as_ref().is_none_or(|(old, _)| *old != view) {
-            self.view = Some((view, now));
-        }
-        view
+    /// Whether loop `id` recorded in the last block.
+    fn records(&self, id: LoopId) -> bool {
+        let state = of(&self.store.view().loops, id).state;
+        matches!(
+            state,
+            LoopState::Recording | LoopState::Finishing | LoopState::Overdubbing
+        )
     }
 
-    /// Whether a layer of `id` that has ended may still come. `known` is how
-    /// many layers of it came so far, those in the song included.
-    fn is_coming(&self, id: LoopId, known: usize, now: Instant) -> bool {
-        if self.pressed.is_some_and(|at| now - at < TAKEN) {
-            return true;
-        }
-        let Some(end) = of(&self.ended, id) else {
-            return false;
-        };
-        let past = now - end;
-        if past < SETTLES {
-            return true;
-        }
-        if of(&self.came, id).is_some_and(|at| at >= end + SETTLES) {
-            return false;
-        }
-        let counted = of(&self.store.view().loops, id).layers;
-        past < COUNTED || (usize::from(counted) > known && past < ANNOUNCED)
+    /// Whether anything it recorded or records is still to come.
+    fn owes(&self) -> bool {
+        BOTH.into_iter().any(|id| self.store.may_come(id))
     }
-}
-
-/// Whether a loop in this state records.
-fn does_record(state: LoopState) -> bool {
-    matches!(
-        state,
-        LoopState::Recording | LoopState::Finishing | LoopState::Overdubbing
-    )
 }
 
 impl Loops {
@@ -347,9 +293,7 @@ impl Loops {
 
     /// Whether anything recorded is not in the song yet, or still records.
     pub fn is_owed(&self) -> bool {
-        !self.queue.is_empty()
-            || !self.open.is_empty()
-            || self.slots.values().any(|s| s.records.contains(&true))
+        !self.queue.is_empty() || !self.open.is_empty() || self.slots.values().any(Slot::owes)
     }
 
     /// The finished files that no version of the song names yet.
@@ -540,42 +484,36 @@ impl Inner {
         self.loops.seen = Some(doc.clone());
     }
 
-    /// Whether a layer of loop `id` that has ended may still come.
-    fn is_coming(&self, slot: PluginInstanceId, id: LoopId, now: Instant) -> bool {
-        let Some(s) = self.loops.slots.get(&slot) else {
-            return false;
-        };
-        let song = row_of(self.doc(), slot, id).map_or(0, |r| r.layers.len());
-        let known = song + self.loops.in_line(slot, id).count();
-        s.is_coming(id, known, now)
-    }
-
     /// Takes what the loopers and the writer have to say, and gives the
-    /// writer its work.
-    fn poll_loops(&mut self, id: u64) {
-        let now = Instant::now();
-        let used = self.loops.slots.values().any(|s| s.used);
-        let loaded = used.then(|| host::position(id)).flatten().map(|p| p.0);
+    /// writer its work. Where blocks stand still, what was recorded ends: at
+    /// once if it is `asked` for, else after [`GAP`].
+    fn poll_loops(&mut self, id: u64, asked: bool) {
+        let owes = self.loops.slots.values().any(Slot::owes);
+        let loaded = owes.then(|| host::position(id)).flatten().map(|p| p.0);
         for slot in self.loops.slots.keys().copied().collect::<Vec<_>>() {
-            self.poll_looper(slot, loaded, now);
+            self.poll_looper(slot, loaded, asked);
         }
-        self.write_loops(id, now);
+        self.write_loops(id, Instant::now());
     }
 
-    fn poll_looper(&mut self, slot: PluginInstanceId, loaded: Option<SeqId>, now: Instant) {
-        let song: [usize; 2] =
-            BOTH.map(|id| row_of(self.history.doc(), slot, id).map_or(0, |r| r.layers.len()));
+    fn poll_looper(&mut self, slot: PluginInstanceId, loaded: Option<SeqId>, asked: bool) {
+        let bypassed = (self.history.doc().plugin_slot(slot)).is_some_and(|p| p.bypass);
+        let gap = match (asked, bypassed) {
+            (true, true) => Duration::ZERO,
+            (true, false) => STILL,
+            _ => GAP,
+        };
         let loops = &mut self.loops;
         let Some(s) = loops.slots.get_mut(&slot) else {
             return;
         };
-        let view = s.look(now);
-        if s.used && (loaded.is_none() || !s.present) && s.store.finish() {
-            // Its engine is gone, or another song's: what recorded has ended.
-            s.used = false;
-            s.records = [false; 2];
-            s.ended = [None; 2];
-            s.moved = false;
+        if s.owes() {
+            // Asked each time: it is measured from one to the next.
+            let still = s.store.still_for() >= gap;
+            // Its engine is gone, or another song's.
+            if still || loaded.is_none() || !s.present {
+                s.store.finish();
+            }
         }
         let events = s.store.events();
         for c in s.store.chunks() {
@@ -592,7 +530,6 @@ impl Inner {
                     rate,
                     facts,
                 } => {
-                    put(&mut s.came, id, Some(now));
                     let open = loops.open.entry(token);
                     let open = open.or_insert_with(|| Open::new(slot, id, rate));
                     open.frames = Some(frames);
@@ -612,7 +549,7 @@ impl Inner {
                         seq: loaded,
                         file: None,
                     };
-                    let place = place(&loops.queue, &layer, of(&song, id));
+                    let place = place(&loops.queue, &layer);
                     loops.queue.insert(place, Item::Layer(layer));
                 }
                 StoreEvent::LayerDropped { token } => {
@@ -625,24 +562,13 @@ impl Inner {
                 StoreEvent::OnChanged(_) => s.moved = true,
             }
         }
-        // What the engine still had of a loop comes a few blocks after it
-        // is empty.
         for i in &mut loops.queue {
-            let Item::Clear(c) = i else { continue };
-            if c.slot != slot {
-                continue;
-            }
-            // A bypassed looper takes the Clear, and then hands out what it
-            // recorded, only when it runs again.
-            let runs = (s.view.as_ref()).is_some_and(|(_, since)| now - *since < STILL);
-            let late = (now - c.since >= WAIT && runs) || !s.used;
-            let sides = c.open.iter_mut().zip(&mut c.emptied);
-            for ((open, emptied), v) in sides.zip(&view.loops) {
-                if v.layers == 0 && v.state == LoopState::Empty {
-                    emptied.get_or_insert(now);
+            if let Item::Clear(c) = i
+                && c.slot == slot
+            {
+                for (open, id) in c.open.iter_mut().zip(BOTH) {
+                    *open &= s.store.is_due(id);
                 }
-                *open &= emptied.is_none_or(|at| now - at < HANDED);
-                *open &= !late;
             }
         }
     }
@@ -699,7 +625,7 @@ impl Inner {
 
     /// The writer gets what the loopers have handed out, finishes, and goes.
     pub(super) fn end_writer(&mut self, id: u64) {
-        self.poll_loops(id);
+        self.poll_loops(id, true);
         self.loops.writer = None;
     }
 
@@ -897,23 +823,13 @@ impl Loops {
 }
 
 /// Where a layer belongs in the line: before a Clear that it ended before.
-/// `song` is how many layers of its loop the song has.
-fn place(queue: &[Item], new: &Layer, song: usize) -> usize {
-    let mut had = song > 0;
-    for (i, item) in queue.iter().enumerate() {
-        match item {
-            Item::Layer(l) => had |= l.slot == new.slot && l.id == new.id,
-            // The first layer of a loop that had one is of the next loop.
-            Item::Clear(c) if c.slot == new.slot && of(&c.loops, new.id) => {
-                if of(&c.open, new.id) && !(new.facts.first && had) {
-                    return i;
-                }
-                had = false;
-            }
-            Item::Clear(_) => {}
-        }
-    }
-    queue.len()
+/// Nothing is recorded anew while that is open ([`Session::looper_press`]).
+fn place(queue: &[Item], new: &Layer) -> usize {
+    let after = |i: &Item| match i {
+        Item::Clear(c) => c.slot == new.slot && of(&c.open, new.id),
+        Item::Layer(_) => false,
+    };
+    queue.iter().position(after).unwrap_or(queue.len())
 }
 
 impl Session {
@@ -921,20 +837,25 @@ impl Session {
     /// steps, and every looper plays what the song says.
     pub fn looper_idle(&self) {
         let mut inner = self.lock_inner();
-        self.tick_loops(&mut inner);
+        self.tick_loops(&mut inner, false);
         if inner.loops.save_after && !inner.loops.is_owed() {
             self.save_after_loops(&mut inner);
         }
     }
 
-    /// [`Session::looper_idle`] without the save that is owed. True when a
-    /// step was made.
-    pub(super) fn tick_loops(&self, inner: &mut Inner) -> bool {
+    /// The loopers' step before something that must have all they recorded.
+    pub(super) fn land_owed_loops(&self, inner: &mut Inner) -> bool {
+        self.tick_loops(inner, true)
+    }
+
+    /// [`Session::looper_idle`] without the save that is owed; `asked`: see
+    /// [`Inner::poll_loops`]. True when a step was made.
+    pub(super) fn tick_loops(&self, inner: &mut Inner, asked: bool) -> bool {
         inner.find_loopers(self.id);
         if inner.loops.slots.is_empty() && !inner.loops.is_owed() {
             return false;
         }
-        inner.poll_loops(self.id);
+        inner.poll_loops(self.id, asked);
         let landed = self.land_loops(inner);
         self.keep_places(inner);
         inner.show_loops(self.id, None);
@@ -946,7 +867,7 @@ impl Session {
         inner
             .loops
             .slots
-            .retain(|id, s| s.present || s.used || owed.contains(id) || open.contains(id));
+            .retain(|id, s| s.present || s.owes() || owed.contains(id) || open.contains(id));
         landed
     }
 
@@ -1049,7 +970,7 @@ impl Session {
         inner.loops.peaks.landed(l.token, media);
         if let Some(s) = inner.loops.slots.get_mut(&l.slot) {
             s.store.landed(l.token, media);
-            s.moved = s.used;
+            s.moved = true;
             // Not what it was shown, if the song did not take the layer.
             s.shown = None;
         }
@@ -1107,8 +1028,7 @@ impl Session {
     /// Before an undo, a redo or an edit of a loop: waits for layers that
     /// ended a moment ago, so that they are undone, not what was before
     /// them. Holds no lock while it waits.
-    pub(super) fn settle_loops(&self) -> Result<(), VizError> {
-        let start = Instant::now();
+    pub(super) fn settle_loops(&self, until: Instant) -> Result<(), VizError> {
         loop {
             {
                 let mut inner = self.lock_inner();
@@ -1120,7 +1040,7 @@ impl Session {
                 if acting {
                     inner.set_acting(false);
                 }
-                self.tick_loops(&mut inner);
+                self.land_owed_loops(&mut inner);
                 let waits = inner.waits_for_loops();
                 let grouped = inner.history.in_group();
                 if acting {
@@ -1133,7 +1053,7 @@ impl Session {
                     return Err(recording_busy());
                 }
             }
-            if start.elapsed() >= WAIT {
+            if Instant::now() >= until {
                 return Err(still_saving());
             }
             std::thread::sleep(LOOK);
@@ -1149,7 +1069,7 @@ impl Session {
                     .loops
                     .in_line(*slot, id)
                     .any(|l| inner.loops.is_bad(l));
-                let records = of(&s.records, id);
+                let records = s.records(id);
                 if !bad && !records {
                     continue;
                 }
@@ -1179,6 +1099,9 @@ impl Session {
             }
             if set_of(inner.doc(), slot).is_none() {
                 return Err(not_a_looper());
+            }
+            if let Press::Loop(id) = press {
+                inner = self.after_clears(inner, slot, id)?;
             }
             inner.show_loops(self.id, None);
             let clears = match press {
@@ -1221,6 +1144,34 @@ impl Session {
         })
     }
 
+    /// A loop that was just cleared: waits the few blocks until its engine
+    /// has given all it had of it, so that what is recorded now is known
+    /// from that.
+    fn after_clears<'a>(
+        &'a self,
+        mut inner: std::sync::MutexGuard<'a, Inner>,
+        slot: PluginInstanceId,
+        id: LoopId,
+    ) -> Result<std::sync::MutexGuard<'a, Inner>, VizError> {
+        let start = Instant::now();
+        loop {
+            let open = |i: &Item| match i {
+                Item::Clear(c) => c.slot == slot && of(&c.open, id),
+                Item::Layer(_) => false,
+            };
+            if !inner.loops.queue.iter().any(open) {
+                return Ok(inner);
+            }
+            if start.elapsed() >= 2 * STILL {
+                return Err(still_saving());
+            }
+            drop(inner);
+            std::thread::sleep(LOOK);
+            inner = self.lock_inner();
+            inner.poll_loops(self.id, true);
+        }
+    }
+
     /// Hands a press to the looper's engine.
     fn press_now(
         &self,
@@ -1229,7 +1180,6 @@ impl Session {
         press: Press,
         host_time_ns: u64,
     ) -> Result<(), VizError> {
-        let now = Instant::now();
         let s = inner
             .loops
             .slots
@@ -1237,15 +1187,11 @@ impl Session {
             .ok_or_else(|| VizError::Busy {
                 message: "The looper is not ready yet.".into(),
             })?;
-        // What records ends now, or in a moment.
-        s.look(now);
         if !s.store.press(press, host_time_ns) {
             return Err(VizError::Busy {
                 message: "The looper is not running.".into(),
             });
         }
-        s.used = true;
-        s.pressed = Some(now);
         Ok(())
     }
 
@@ -1259,26 +1205,21 @@ impl Session {
         loops: [bool; 2],
         host_time_ns: u64,
     ) -> Result<(), VizError> {
-        inner.poll_loops(self.id);
-        let now = Instant::now();
-        let held = host::position(self.id).is_some();
-        let records = |inner: &Inner, id| {
+        inner.poll_loops(self.id, true);
+        let owes = |id| {
             let s = inner.loops.slots.get(&slot);
-            s.is_some_and(|s| of(&s.records, id))
+            of(&loops, id) && s.is_some_and(|s| s.store.may_come(id))
         };
-        let open = BOTH.map(|id| {
-            held && of(&loops, id) && (records(inner, id) || inner.is_coming(slot, id, now))
-        });
-        if held {
+        let open = BOTH.map(owes);
+        if host::position(self.id).is_some() {
             self.press_now(inner, slot, press, host_time_ns)?;
         }
-        inner.loops.queue.push(Item::Clear(Clear {
-            slot,
-            loops,
-            since: now,
-            open,
-            emptied: [None; 2],
-        }));
+        inner
+            .loops
+            .queue
+            .push(Item::Clear(Clear { slot, loops, open }));
+        // Where no block comes it is carried out here.
+        inner.poll_loops(self.id, true);
         self.land_loops(inner);
         inner.show_loops(self.id, None);
         Ok(())
@@ -1301,7 +1242,7 @@ impl Session {
                     return self.lock_inner().snapshot();
                 }
                 LooperCmd::ShowLayers { .. } => {
-                    self.settle_loops()?;
+                    self.settle_loops(Instant::now() + WAIT)?;
                     let inner = self.lock_inner();
                     let next =
                         core_model::command::apply(inner.doc(), &Command::Looper(cmd.clone()))?;
@@ -1318,7 +1259,7 @@ impl Session {
     pub fn looper_retry(&self) -> bool {
         let mut inner = self.lock_inner();
         let any = inner.loops.retry();
-        inner.poll_loops(self.id);
+        inner.poll_loops(self.id, false);
         any
     }
 
@@ -1363,8 +1304,8 @@ impl Session {
     /// Before slots are removed: a looper among them that records ends as if
     /// it had been pressed, and what it recorded goes into the song first, so
     /// that an Undo of the removal brings the looper back with it.
-    pub(super) fn finish_loops(&self, next: &Document) -> Result<(), VizError> {
-        self.end_loops(&loopers(next))
+    pub(super) fn finish_loops(&self, next: &Document, until: Instant) -> Result<(), VizError> {
+        self.end_loops(&loopers(next), until)
     }
 
     /// The song closes: what its loopers recorded goes into it, as far as
@@ -1383,7 +1324,9 @@ impl Session {
             inner.loops.retry();
             named(&inner)
         };
-        let ended = self.end_loops(&[]).and_then(|()| self.settle_loops());
+        let until = Instant::now() + WAIT;
+        let ended = self.end_loops(&[], until);
+        let ended = ended.and_then(|()| self.settle_loops(until));
         let mut inner = self.lock_inner();
         inner.end_writer(self.id);
         if inner.loops.save_after && !inner.loops.is_owed() {
@@ -1413,32 +1356,23 @@ impl Session {
     }
 
     /// Ends what the loopers other than `there` record, and puts it into the
-    /// song. Their engine lets go of them.
-    fn end_loops(&self, there: &[PluginInstanceId]) -> Result<(), VizError> {
-        let gone: Vec<PluginInstanceId> = {
-            let mut inner = self.lock_inner();
-            if inner.loops.slots.is_empty() {
-                return Ok(());
-            }
-            inner.poll_loops(self.id);
-            let now = Instant::now();
-            let slots = inner.loops.slots.iter().filter(|(_, s)| s.present);
-            let gone = slots.filter(|(id, _)| !there.contains(id));
-            let owes = |(id, s): &(&PluginInstanceId, &Slot)| {
-                let queued = inner.loops.queue.iter().any(|i| i.slot() == **id);
-                let mut both = BOTH.into_iter();
-                queued || both.any(|l| of(&s.records, l) || inner.is_coming(**id, l, now))
-            };
-            gone.filter(owes).map(|(id, _)| *id).collect()
-        };
-        if gone.is_empty() {
-            return Ok(());
-        }
-        let start = Instant::now();
-        let mut without = None;
+    /// song, by `until`.
+    fn end_loops(&self, there: &[PluginInstanceId], until: Instant) -> Result<(), VizError> {
+        let mut gone: Option<Vec<PluginInstanceId>> = None;
         loop {
             {
                 let mut inner = self.lock_inner();
+                let gone = gone.get_or_insert_with(|| {
+                    let slots = inner.loops.slots.iter().filter(|(_, s)| s.present);
+                    let gone = slots.filter(|(id, _)| !there.contains(id));
+                    let owes = |(id, s): &(&PluginInstanceId, &Slot)| {
+                        s.owes() || inner.loops.queue.iter().any(|i| i.slot() == **id)
+                    };
+                    gone.filter(owes).map(|(id, _)| *id).collect()
+                });
+                if gone.is_empty() {
+                    return Ok(());
+                }
                 if inner.history.in_transaction() {
                     return Err(edit_open_busy());
                 }
@@ -1448,59 +1382,27 @@ impl Session {
                 if inner.history.acting() {
                     return Err(loop_records());
                 }
-                // The engine lets go of an effect that the song does not
-                // have.
-                let doc = without.get_or_insert_with(|| {
-                    let mut doc = inner.doc().clone();
-                    for slot in &gone {
-                        let slot = *slot;
-                        let cmd = Command::Mixer(MixerCmd::RemoveInsert { slot });
-                        if let Ok(r) = core_model::command::apply(&doc, &cmd) {
-                            doc = r.doc;
-                        }
-                    }
-                    let looped = inner.looped;
-                    let _ = plugins::with(self.id, |p| host::reload(self.id, &doc, looped, p));
-                    doc
-                });
-                let _ = plugins::with(self.id, |p| {
-                    p.map(|p| {
-                        host::service(self.id, doc, p);
-                    })
-                });
-                host::reap_retired();
-                for slot in &gone {
-                    if let Some(s) = inner.loops.slots.get_mut(slot) {
-                        s.used = true;
-                        s.present = false;
+                for slot in gone.iter() {
+                    if let Some(s) = inner.loops.slots.get(slot) {
+                        s.store.finish();
                     }
                 }
-                inner.poll_loops(self.id);
-                let used = |slot| inner.loops.slots.get(slot).is_some_and(|s| s.used);
-                let over = !gone.iter().any(used);
-                for slot in &gone {
-                    if let Some(s) = inner.loops.slots.get_mut(slot) {
-                        s.present = true;
-                    }
-                }
+                inner.poll_loops(self.id, true);
                 let bad = inner.loops.queue.iter().find_map(|i| match i {
                     Item::Layer(l) if gone.contains(&l.slot) && inner.loops.is_bad(l) => Some(l.id),
                     _ => None,
                 });
-                // The song has its looper back, whatever becomes of the
-                // removal.
-                inner.reload_owed = true;
                 if let Some(id) = bad {
                     return Err(not_saved(id));
                 }
-                if over {
-                    self.land_loops(&mut inner);
-                    if !inner.loops.queue.iter().any(|i| gone.contains(&i.slot())) {
-                        return Ok(());
-                    }
+                self.land_loops(&mut inner);
+                let mut slots = inner.loops.slots.iter();
+                let owes = slots.any(|(id, s)| gone.contains(id) && s.owes());
+                if !owes && !inner.loops.queue.iter().any(|i| gone.contains(&i.slot())) {
+                    return Ok(());
                 }
             }
-            if start.elapsed() >= WAIT {
+            if Instant::now() >= until {
                 return Err(still_saving());
             }
             std::thread::sleep(LOOK);
@@ -1532,7 +1434,6 @@ impl Inner {
     /// Whether a layer that ended has yet to become a step, other than one
     /// that could not be written and what waits for that.
     fn waits_for_loops(&self) -> bool {
-        let now = Instant::now();
         let mut bad = BTreeSet::new();
         for i in &self.loops.queue {
             let is_bad = match i {
@@ -1545,9 +1446,8 @@ impl Inner {
             }
             return true;
         }
-        let slots = self.loops.slots.iter().filter(|(_, s)| s.used);
-        let mut loops = slots.flat_map(|(slot, s)| BOTH.map(|id| (*slot, s, id)));
-        loops.any(|(slot, s, id)| !of(&s.records, id) && self.is_coming(slot, id, now))
+        let mut slots = self.loops.slots.values();
+        slots.any(|s| BOTH.into_iter().any(|id| s.store.is_due(id)))
     }
 
     /// Refused when what looper `slot` holds beside its engine, because it
@@ -1612,7 +1512,7 @@ fn add_layer(
         return Err(crate::events::bad("the loop it was played on is gone"));
     }
     let slot = inner.loops.slots.get(&l.slot);
-    let on = slot.is_none_or(|s| !s.used || of(&s.store.view().loops, l.id).on);
+    let on = slot.is_none_or(|s| of(&s.store.view().loops, l.id).on);
     let seq = l.seq.filter(|s| doc.sequence(*s).is_ok());
     let seq = seq
         .or_else(|| inner.selected_seq())

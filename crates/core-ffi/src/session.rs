@@ -1562,7 +1562,7 @@ impl Session {
         // Loops whose file is whole are saved too; what could not be written
         // is tried again. One that is still written waits for the next save.
         inner.loops.retry();
-        self.tick_loops(inner);
+        self.land_owed_loops(inner);
         let captured = self.capture_all(inner)?;
         // After the capture: a `Busy` capture leaves the document as it was.
         let stamp = (inner.doc().settings().project_id.is_none()
@@ -1903,7 +1903,12 @@ impl Session {
     /// plugin call is on the stack: the removal is refused rather than
     /// losing the state.
     fn capture_removed(&self, next: &Document) -> Result<(), VizError> {
-        self.finish_loops(next)?;
+        self.capture_removed_by(next, Instant::now() + crate::record::FINISH_WAIT)
+    }
+
+    /// The same; what loopers recorded is waited for until `until`.
+    fn capture_removed_by(&self, next: &Document, until: Instant) -> Result<(), VizError> {
+        self.finish_loops(next, until)?;
         let (mut scratch, gone, riding) = {
             let inner = self.lock_inner();
             let before = mixer::slot_ids(inner.doc());
@@ -2018,7 +2023,8 @@ impl Session {
             (inner.version, inner.history.present_serial())
         };
         // So is a loop's layer that ended just now, once its file is there.
-        self.settle_loops()?;
+        let until = Instant::now() + crate::record::FINISH_WAIT;
+        self.settle_loops(until)?;
         let next = {
             let mut inner = self.lock_inner();
             // A gesture the plugin finished since the last timer tick is
@@ -2057,7 +2063,7 @@ impl Session {
             next
         };
         if let Some(next) = next {
-            self.capture_removed(&next)?;
+            self.capture_removed_by(&next, until)?;
         }
         let mut inner = self.lock_inner();
         let before = inner.doc().clone();
@@ -3454,7 +3460,7 @@ impl Session {
             self.commit_held(&mut inner);
             self.apply_pending_automation(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
-            self.tick_loops(&mut inner);
+            self.tick_loops(&mut inner, false);
             let notes = note_lines(std::mem::take(&mut inner.last_warnings));
             inner.snapshot_with(notes)
         })
@@ -5247,7 +5253,7 @@ impl Session {
             inner.last_warnings.clear();
             self.commit_held(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
-            self.tick_loops(&mut inner);
+            self.tick_loops(&mut inner, false);
             inner.snapshot()
         })
     }
@@ -5299,7 +5305,7 @@ impl Session {
         self.apply_pending_automation(inner);
         self.apply_mpe_reports(inner);
         self.pump(inner);
-        self.tick_loops(inner);
+        self.land_owed_loops(inner);
     }
 
     /// After a Co-Producer call (plan 8b Ruling 5): what it changed since

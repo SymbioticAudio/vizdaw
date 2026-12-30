@@ -22,6 +22,8 @@ const LEAD: u64 = 1 << 40;
 const PRESSES_A_BLOCK: usize = 16;
 /// The engine's holding buffer: a press cannot reach back further.
 const HELD_SECONDS: f64 = 2.0;
+/// The length of the blocks of silence.
+const BLOCK: usize = 4_096;
 /// Both loops.
 pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 
@@ -157,8 +159,7 @@ impl Port for Rings<'_> {
     }
 }
 
-/// The engine and all that goes with it. It outlives the effect: the store
-/// holds it while there is none.
+/// The engine and all that goes with it. It outlives the effect.
 pub(super) struct Deck {
     pub ends: Ends,
     /// None until the effect first runs.
@@ -189,6 +190,10 @@ pub(super) struct Deck {
     emptied: [bool; 2],
     /// What the store was last told is on, and where.
     on: [(bool, f64); 2],
+    /// The store ended the takes while no block came, and none has since:
+    /// the device's run frame after the last one. The loops of `resume` have
+    /// gone on from there.
+    pub paused: Option<u64>,
 }
 
 /// How many frames later than the player heard it the input arrives. The one
@@ -245,12 +250,13 @@ impl Deck {
             layers: [0; 2],
             emptied: [false; 2],
             on: [(false, 0.0); 2],
+            paused: None,
         }
     }
 
     /// The effect has stopped, or no block came for long. Presses that waited
     /// for their time go, but for a Stop or a Clear. // RT
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         while let Some(press) = self.engine.as_mut().and_then(LoopEngine::take_press) {
             keep(&mut self.kept, press);
         }
@@ -263,12 +269,100 @@ impl Deck {
         engine.is_some_and(|e| BOTH.iter().any(|id| records(e.view(*id).state)))
     }
 
+    /// The device's run frame after the last block.
+    pub fn stopped_at(&self) -> Option<u64> {
+        if self.apart {
+            return self.paused;
+        }
+        let (_, next) = self.last?;
+        next.checked_sub(self.lead)
+    }
+
+    /// Runs the engine on with a block of silence. Whether something could
+    /// not be sent.
+    fn silence(&mut self, facts: &BlockFacts) -> bool {
+        let Some(engine) = &mut self.engine else {
+            return false;
+        };
+        let mut rings = Rings {
+            chunks: &mut self.ends.chunks,
+            layers: &mut self.ends.layers,
+            back: &mut self.ends.back,
+            told: &mut self.told,
+            refused: false,
+        };
+        engine.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], facts, &mut rings);
+        rings.refused
+    }
+
+    /// Carries out the presses that wait, as the first block after a restart
+    /// would: a Stop or a Clear, and no other. To be called when all
+    /// recordings are over ([`Deck::settle`]). Returns how many frames that
+    /// took. Not for the audio thread.
+    pub fn carry_out(&mut self, shared: &Shared, serve: &mut dyn FnMut()) -> u64 {
+        let mut presses = 0;
+        while let Ok((press, _)) = self.ends.presses.pop() {
+            keep(&mut self.kept, press);
+            presses += 1;
+        }
+        let mut took = 0;
+        let some = self.kept.iter().any(Option::is_some);
+        match (&mut self.engine, self.last) {
+            (Some(engine), Some((mut facts, mut run))) if some => {
+                for (id, resume) in BOTH.into_iter().zip(&mut self.resume) {
+                    if let Some(ago) = resume.take() {
+                        engine.resume(id, ago);
+                    }
+                }
+                for press in self.kept.iter_mut().filter_map(Option::take) {
+                    engine.press(TimedPress { press, run });
+                }
+                (facts.jumped, facts.song_started, facts.song_stopped) = (false, false, false);
+                let quarter = facts.grid.frames_per_beat() / facts.grid.quarters_per_beat;
+                // Once, or as often as the queue is full.
+                for _ in 0..1_000 {
+                    if quarter > 0.0 && facts.playing {
+                        facts.beats += run.saturating_sub(facts.run) as f64 / quarter;
+                    }
+                    facts.run = run;
+                    let refused = self.silence(&facts);
+                    run += BLOCK as u64;
+                    took += BLOCK as u64;
+                    if let Some(views) = self.views() {
+                        self.tell(&views, refused);
+                    }
+                    serve();
+                    if !refused {
+                        break;
+                    }
+                }
+                self.last = Some((facts, run));
+            }
+            // They are for the first block that ever comes.
+            (_, None) => self.restarted |= some,
+            _ => {}
+        }
+        shared.taken.fetch_add(presses, Ordering::Release);
+        took
+    }
+
+    fn views(&self) -> Option<[LoopView; 2]> {
+        let engine = self.engine.as_ref()?;
+        Some(BOTH.map(|id| engine.view(id)))
+    }
+
+    /// Writes what the loops do to the board, while no block does it.
+    pub fn show_on(&self, shared: &Shared) {
+        if let (Some(views), Some((facts, _))) = (self.views(), &self.last) {
+            shared.board.write(&look(views, facts.grid.bpm));
+        }
+    }
+
     /// Runs the engine on with silence until all recordings are over and all
     /// layers handed out. `serve` is called again and again to empty the
     /// queue. Returns how many frames that took. Not for the audio thread.
     pub fn settle(&mut self, serve: &mut dyn FnMut()) -> u64 {
-        const BLOCK: usize = 4_096;
-        let (Some(engine), Some((mut facts, next))) = (&mut self.engine, self.last) else {
+        let Some((mut facts, next)) = self.last.filter(|_| self.engine.is_some()) else {
             return 0;
         };
         if self.apart {
@@ -290,15 +384,9 @@ impl Deck {
             if quarter > 0.0 && facts.playing {
                 facts.beats = start + (run - from) as f64 / quarter;
             }
-            let mut rings = Rings {
-                chunks: &mut self.ends.chunks,
-                layers: &mut self.ends.layers,
-                back: &mut self.ends.back,
-                told: &mut self.told,
-                refused: false,
-            };
-            engine.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &facts, &mut rings);
-            goes_on = rings.refused || BOTH.iter().any(|id| is_busy(engine, *id));
+            let refused = self.silence(&facts);
+            let busy = |e: &LoopEngine| BOTH.iter().any(|id| is_busy(e, *id));
+            goes_on = refused || self.engine.as_ref().is_some_and(busy);
             run += BLOCK as u64;
             serve();
         }
@@ -379,6 +467,7 @@ impl Deck {
         self.lead = LEAD;
         self.last = self.last.map(|(facts, _)| (facts, 0));
         self.apart = true;
+        self.paused = None;
         let views = BOTH.map(|id| engine.view(id));
         self.layers = views.map(|v| v.layers);
         self.on = views.map(|v| (v.on, v.offset_beats));
@@ -390,6 +479,8 @@ impl Deck {
         let (played, next) = self.last.map_or((false, 0), |(f, next)| (f.playing, next));
         let mut run = info.run.saturating_add(self.lead);
         let apart = std::mem::take(&mut self.apart);
+        let paused = self.paused.take();
+        let missed = paused.map_or(0, |at| info.run.saturating_sub(at));
         let mut follows = run == next && !apart;
         if run < next {
             // The device counts from the start again: this comes next.
@@ -429,7 +520,7 @@ impl Deck {
             if let Some(ago) = resume.take() {
                 // Not by its button: the song may have emptied it since, and
                 // that would record.
-                engine.resume(id, ago);
+                engine.resume(id, ago.saturating_add(missed));
             }
         }
         let mut pressed = 0;
@@ -465,12 +556,17 @@ impl Deck {
         engine.process(l, r, &facts, &mut rings);
         let refused = rings.refused;
         let views = BOTH.map(|id| engine.view(id));
+        let due = BOTH.map(|id| {
+            // An overdub that goes on makes a layer of each round.
+            refused || (engine.unannounced(id) && !records(engine.view(id).state))
+        });
         let busy = BOTH.map(|id| refused || is_busy(engine, id));
         self.tell(&views, refused);
         let view = look(views, info.tempo_bpm);
         shared.board.write(&view);
-        for (to, busy) in shared.busy.iter().zip(busy) {
-            to.store(busy, Ordering::Relaxed);
+        let flags = shared.busy.iter().chain(&shared.due);
+        for (to, busy) in flags.zip(busy.into_iter().chain(due)) {
+            to.store(busy, Ordering::Release);
         }
         shared.blocks.fetch_add(1, Ordering::Relaxed);
         // After `busy`: once a press counts as taken, what it does shows.
@@ -686,13 +782,13 @@ impl Settings {
     };
 }
 
-/// The running looper. When it is dropped, always off the audio thread, the
-/// engine goes back to the store with its loops.
+/// The running looper. It takes the engine out of its place for each block;
+/// while the store has it out, the sound passes as it is.
 pub(super) struct LooperProcessor {
     pub shared: Arc<Shared>,
-    /// None while another processor of the store still has it: the sound then
-    /// passes as it is.
-    pub deck: Option<Box<Deck>>,
+    /// Whether the engine is this processor's: not while another one of the
+    /// store still has it.
+    pub plays: bool,
 }
 
 impl AudioProcessor for LooperProcessor {
@@ -707,9 +803,16 @@ impl AudioProcessor for LooperProcessor {
                 _ => {}
             }
         }
-        if let (Some(deck), [l, r, ..]) = (&mut self.deck, &mut *ctx.outputs) {
+        if let (true, [l, r, ..]) = (self.plays, &mut *ctx.outputs) {
             if let (Some(l), Some(r)) = (l.get_mut(..n), r.get_mut(..n)) {
-                deck.play(l, r, ctx.transport, &self.shared);
+                if let Some(mut deck) = self.shared.deck.pop() {
+                    deck.play(l, r, ctx.transport, &self.shared);
+                    if let Err(deck) = self.shared.deck.push(deck) {
+                        // Not reached: there is one engine, and its place is
+                        // free. Never freed here.
+                        std::mem::forget(deck);
+                    }
+                }
             }
         }
         ProcessStatus::Ok
@@ -725,9 +828,8 @@ impl AudioProcessor for LooperProcessor {
 
 impl Drop for LooperProcessor {
     fn drop(&mut self) {
-        if let Some(mut deck) = self.deck.take() {
-            deck.stop();
-            self.shared.park(deck);
+        if self.plays {
+            self.shared.park();
         }
     }
 }
