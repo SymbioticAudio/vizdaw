@@ -2,12 +2,12 @@
 //! sound through, who else sounds there, and the time they cover.
 
 use super::flatten::ResolvedEvent;
-use super::length::{Lengths, audio_end, fill_stop};
+use super::length::{Lengths, audio_end, fill_stop, seq_length};
 use super::routing::strip_for;
 use crate::document::Document;
 use crate::event::{EventBody, LoopCount};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId};
-use crate::input_fx::InputFx;
+use crate::input_fx::{EuclidSource, InputFx, InputFxKind};
 use crate::lane::Lane;
 use crate::mixer::StripKind;
 use crate::sequence::Sequence;
@@ -43,8 +43,9 @@ pub struct Taken {
     pub channels: Vec<Channel>,
     /// The external destinations the parts play notes on.
     pub external: BTreeSet<DestId>,
-    /// First sounding tick and last end, over the chosen parts. None:
-    /// nothing to play.
+    /// First sounding tick and last end, over the chosen parts; the song's
+    /// end for a track whose MIDI effects play on ([`plays_on_between_regions`]).
+    /// None: nothing to play.
     pub span: Option<(Tick, Tick)>,
 }
 
@@ -117,6 +118,27 @@ pub fn with_overlaps(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEv
 fn playback_effects(lane: &Lane) -> impl Iterator<Item = &InputFx> {
     let on = !lane.acts_on.is_input();
     lane.input_fx.iter().filter(move |f| on && !f.bypass)
+}
+
+/// Whether `lane`'s MIDI effects play on where it has no region: a pattern
+/// with a note of its own, or an effect that latches the last notes. Single
+/// regions of such a track cannot be bounced, only all of it.
+pub fn plays_on_between_regions(lane: &Lane) -> bool {
+    lane.midi_dest.is_some() && playback_effects(lane).any(|f| own_pattern(f) || latches(f))
+}
+
+/// A pattern with a note of its own, which needs no event to sound.
+fn own_pattern(f: &InputFx) -> bool {
+    matches!(&f.kind, InputFxKind::Euclidean(e) if matches!(e.source, EuclidSource::Own { .. }))
+}
+
+/// An effect that keeps the held notes after the keys are released.
+fn latches(f: &InputFx) -> bool {
+    match &f.kind {
+        InputFxKind::Arpeggiator(a) => a.latch,
+        InputFxKind::Euclidean(e) => matches!(e.source, EuclidSource::Held { latch: true, .. }),
+        _ => false,
+    }
 }
 
 /// Where a region plays: its start, its end and its id.
@@ -208,8 +230,9 @@ struct Users {
     others: BTreeSet<LaneId>,
 }
 
-/// What a bounce of `part` takes. Only notes and audio sound; controllers
-/// and automation take no channel and no time.
+/// What a bounce of `part` takes. Only notes and audio sound, and the notes
+/// that playback MIDI effects make; controllers and automation take no
+/// channel and no time.
 ///
 /// `flat` is the flattening of `audible_copy(doc, seq, parts)`, with
 /// `part` one of `parts`: the part plays though its track is muted, and
@@ -254,6 +277,40 @@ pub fn taken(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) ->
         external.extend(outside);
         if strip.is_some() || outside.is_some() {
             span = Some(span.map_or((ev.tick, end), |(a, b)| (a.min(ev.tick), b.max(end))));
+        }
+    }
+    if let Ok(s) = doc.sequence(seq) {
+        // Such effects leave no event in `flat`. The copy plays the part's
+        // own track though it is muted.
+        let playing = s.lanes.iter().filter(|l| !l.mute || l.id == part.lane);
+        for l in playing.filter(|l| plays_on_between_regions(l)) {
+            let ours = l.id == part.lane;
+            let strip = strip_for(doc, l.midi_dest, None);
+            if let Some(strip) = strip {
+                let u = users.entry(strip).or_default();
+                if ours {
+                    u.part = true;
+                } else {
+                    u.others.insert(l.id);
+                }
+            }
+            if !ours {
+                continue;
+            }
+            let outside = l.midi_dest.filter(|d| {
+                doc.instruments()
+                    .get(d)
+                    .is_some_and(|d| d.kind.is_external())
+            });
+            // The pattern runs from the song's start; a latched effect waits
+            // for its first note.
+            if playback_effects(l).any(own_pattern) && (strip.is_some() || outside.is_some()) {
+                external.extend(outside);
+                let start = -s.start_offset;
+                span = Some(span.map_or((start, start), |(a, b)| (a.min(start), b)));
+            }
+            let end = seq_length(doc, seq).unwrap_or(Tick::ZERO);
+            span = span.map(|(a, b)| (a, b.max(end)));
         }
     }
     Taken {

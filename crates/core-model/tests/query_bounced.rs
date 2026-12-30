@@ -8,11 +8,12 @@ use core_model::command::{
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
 use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId, VcaId};
-use core_model::input_fx::{Arp, InputFx, InputFxKind};
+use core_model::input_fx::{Arp, Euclid, EuclidOrder, EuclidSource, InputFx, InputFxKind};
 use core_model::lane::FxActsOn;
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
 use core_model::query::bounced::{
-    Part, Taken, audible_copy, in_part, strip_of_event, taken, with_overlaps,
+    Part, Taken, audible_copy, in_part, plays_on_between_regions, strip_of_event, taken,
+    with_overlaps,
 };
 use core_model::query::{ResolvedEvent, flatten};
 use core_model::selection::ViewFilter;
@@ -883,4 +884,139 @@ fn midi_regions_go_together_only_under_playback_effects() {
     assert_together(&d, track, &[a, b]);
     assert_together(&d, track, &[touching]);
     assert_together(&d, track, &[looped, under]);
+}
+
+fn own_pattern() -> Vec<InputFx> {
+    vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        source: EuclidSource::Own { pitch: 36 },
+        ..Euclid::default()
+    }))]
+}
+
+fn latched_arp() -> Vec<InputFx> {
+    vec![InputFx::new(InputFxKind::Arpeggiator(Arp {
+        latch: true,
+        ..Arp::default()
+    }))]
+}
+
+fn latched_pattern() -> Vec<InputFx> {
+    vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        source: EuclidSource::Held {
+            order: EuclidOrder::Up,
+            latch: true,
+        },
+        ..Euclid::default()
+    }))]
+}
+
+/// The song is 16 beats long: another track ends it.
+fn effect_song() -> (Document, LaneId, DestId, LaneId) {
+    let (mut d, track, keys) = song();
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    let two = lane(&mut d, SONG, Some(bass));
+    insert(&mut d, SONG, two, vec![note(15, 1)]);
+    (d, track, keys, two)
+}
+
+#[test]
+fn a_pattern_of_its_own_is_something_to_play() {
+    let (mut d, track, keys, _) = effect_song();
+    effects(&mut d, track, own_pattern(), FxActsOn::Playback);
+    let t = take(&d, &whole(track));
+    assert_eq!(strips(&t), vec![strip(&d, StripKind::Instrument(keys))]);
+    assert_eq!(t.span, beats(0, 16));
+    // One note does not end it.
+    insert(&mut d, SONG, track, vec![note(4, 1)]);
+    assert_eq!(take(&d, &whole(track)).span, beats(0, 16));
+    // On live input or bypassed it is silent.
+    let mut off = own_pattern();
+    off[0].bypass = true;
+    for (chain, on) in [(own_pattern(), FxActsOn::Input), (off, FxActsOn::Playback)] {
+        effects(&mut d, track, chain, on);
+        assert_eq!(take(&d, &whole(track)).span, beats(4, 5));
+    }
+    // An external instrument is named, so it can be refused.
+    let ext = dest(&mut d, "Ext", endpoint("port:1"));
+    let loose = lane(&mut d, SONG, Some(ext));
+    effects(&mut d, loose, own_pattern(), FxActsOn::Playback);
+    let t = take(&d, &whole(loose));
+    assert!(t.channels.is_empty());
+    assert_eq!(t.external, BTreeSet::from([ext]));
+    assert_eq!(t.span, beats(0, 16));
+}
+
+#[test]
+fn a_latched_effect_plays_from_its_first_note_to_the_songs_end() {
+    let (mut d, track, _, _) = effect_song();
+    for chain in [latched_arp(), latched_pattern()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert_eq!(take(&d, &whole(track)).span, None, "no note to hold");
+    }
+    insert(&mut d, SONG, track, vec![note(4, 1)]);
+    for chain in [latched_arp(), latched_pattern()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert_eq!(take(&d, &whole(track)).span, beats(4, 16));
+    }
+    let arp = vec![InputFx::new(InputFxKind::Arpeggiator(Arp::default()))];
+    effects(&mut d, track, arp, FxActsOn::Playback);
+    assert_eq!(take(&d, &whole(track)).span, beats(4, 5));
+}
+
+#[test]
+fn a_track_that_only_effects_play_is_another_user() {
+    let (mut d, track, keys, two) = effect_song();
+    insert(&mut d, SONG, track, vec![note(4, 1)]);
+    let three = lane(&mut d, SONG, Some(keys));
+    for chain in [own_pattern(), latched_arp()] {
+        effects(&mut d, three, chain, FxActsOn::Playback);
+        let t = take(&d, &whole(track));
+        assert_eq!(t.channels[0].others, BTreeSet::from([three]));
+        assert_eq!(t.span, beats(4, 5), "it adds no time");
+        assert!(take(&d, &whole(two)).channels[0].others.is_empty());
+    }
+    let flags = |lane| {
+        Command::Lane(LaneCmd::SetFlags {
+            seq: SONG,
+            lane,
+            mute: Some(true),
+            solo: None,
+            arm: None,
+        })
+    };
+    // Muted, it is silent; a muted part plays all the same.
+    make(&mut d, flags(three));
+    assert!(take(&d, &whole(track)).channels[0].others.is_empty());
+    effects(&mut d, three, own_pattern(), FxActsOn::Playback);
+    let part = whole(three);
+    let copy = audible_copy(&d, SONG, std::slice::from_ref(&part));
+    for doc in [&d, &copy] {
+        assert_eq!(taken(doc, SONG, &part, &flat(&copy)).span, beats(0, 16));
+    }
+}
+
+#[test]
+fn which_tracks_play_on_between_regions() {
+    let (mut d, track, _, _) = effect_song();
+    let plays_on = |d: &Document| plays_on_between_regions(d.lane(SONG, track).unwrap());
+    assert!(!plays_on(&d));
+    for chain in [own_pattern(), latched_arp(), latched_pattern()] {
+        effects(&mut d, track, chain.clone(), FxActsOn::Playback);
+        assert!(plays_on(&d), "{chain:?}");
+        effects(&mut d, track, chain.clone(), FxActsOn::Input);
+        assert!(!plays_on(&d), "on live input");
+        let off = chain.into_iter().map(|f| InputFx { bypass: true, ..f });
+        effects(&mut d, track, off.collect(), FxActsOn::Playback);
+        assert!(!plays_on(&d), "bypassed");
+    }
+    let arp = InputFx::new(InputFxKind::Arpeggiator(Arp::default()));
+    let held = InputFx::new(InputFxKind::Euclidean(Euclid {
+        source: EuclidSource::Held {
+            order: EuclidOrder::Up,
+            latch: false,
+        },
+        ..Euclid::default()
+    }));
+    effects(&mut d, track, vec![arp, held], FxActsOn::Playback);
+    assert!(!plays_on(&d));
 }
