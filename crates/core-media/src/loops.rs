@@ -19,7 +19,7 @@
 //! **When a file fails** (a full disk, a folder that is gone) its layer
 //! stays in memory, and the other layers go on. The error comes once, as the
 //! layer's result, maybe before the layer has ended. [`LoopWriter::retry`]
-//! then writes all of it into a new file. Until that is whole, the longest
+//! then writes all of it into a new file. Until that is whole, the fullest
 //! part that reached the disk is kept, for a crash: a retry needs room for
 //! the whole layer beside that part.
 
@@ -387,24 +387,24 @@ struct Open {
 #[derive(Default)]
 struct Slot {
     open: Option<Open>,
-    /// The longest file that failed but holds a part of the layer, and its
-    /// frames.
-    part: Option<(Made, u64)>,
+    /// The fullest file that failed but holds a part of the layer, and how
+    /// many chunks were written into it (holes are none).
+    part: Option<(Made, usize)>,
 }
 
 impl Slot {
     /// Keeps a file that failed if it holds more of the layer than the one
     /// kept so far. The other goes: it would take the room the next try
     /// needs.
-    fn keep(&mut self, made: Made, frames: u64) {
-        if frames == 0 || made.check().is_err() {
+    fn keep(&mut self, made: Made, chunks: usize) {
+        if chunks == 0 || made.check().is_err() {
             made.remove();
             return;
         }
         match &self.part {
-            Some((old, most)) if *most >= frames && old.check().is_ok() => made.remove(),
+            Some((old, most)) if *most >= chunks && old.check().is_ok() => made.remove(),
             _ => {
-                if let Some((old, _)) = self.part.replace((made, frames)) {
+                if let Some((old, _)) = self.part.replace((made, chunks)) {
                     old.remove();
                 }
             }
@@ -444,6 +444,12 @@ impl Files {
             }
         }
         self.sync();
+        // What is open still holds all that came of its layer.
+        for slot in self.open.values_mut().filter(|s| s.open.is_some()) {
+            if let Some((part, _)) = slot.part.take() {
+                part.remove();
+            }
+        }
     }
 
     /// Waits for the next job. `Some(None)`: a sync is due. `None`: the
@@ -549,7 +555,7 @@ impl Files {
         let Some(open) = slot.open.take() else {
             return Ok(None);
         };
-        let here = open.writer.frames();
+        let here = open.chunks();
         let written = open.writer.finish();
         let checked = written.and_then(|w| open.made.check().map(|()| w));
         let written = match checked {
@@ -567,12 +573,12 @@ impl Files {
         Ok(Some((file, open.made)))
     }
 
-    /// Gives up a layer's file. The longest part on the disk stays until the
+    /// Gives up a layer's file. The fullest part on the disk stays until the
     /// layer is written or dropped.
     fn fail(&mut self, layer: u64, e: MediaError) {
         let slot = self.open.entry(layer).or_default();
         if let Some(open) = slot.open.take() {
-            let here = open.writer.frames();
+            let here = open.chunks();
             // If the size cannot be written, the file reads as a crash
             // leaves it.
             let _ = guarded(|| open.writer.finish_partial());
@@ -584,6 +590,11 @@ impl Files {
 }
 
 impl Open {
+    /// How many chunks were written into it.
+    fn chunks(&self) -> usize {
+        self.from.iter().flatten().count()
+    }
+
     /// Writes what differs from the first `frames` frames of `chunks`.
     fn bring_up(
         &mut self,
@@ -770,7 +781,8 @@ fn room(frames: u64) -> Result<Vec<f32>, MediaError> {
 ///
 /// At the file's own rate it is bit for bit what was written, and as long,
 /// whatever `want` says. At another it is converted as [`resample_layer`]
-/// does, with the same `want`.
+/// does, with the same `want`. That takes long: 5 to 20 seconds for a layer
+/// of 10 minutes, so call this off the main thread.
 pub fn read_layer(path: &Path, to_rate: f64, want: Option<u64>) -> Result<LayerPcm, MediaError> {
     let to = whole_rate(to_rate)?;
     let reader = CafReader::open(path)?;
@@ -830,7 +842,10 @@ pub fn resample_layer(
         (of(&pcm.left), of(&pcm.right))
     } else {
         let want = wanted(had as u64, from, to, want)?;
-        if want as usize == had {
+        if want == 0 {
+            // Shorter than half a frame at the new rate.
+            (Vec::new(), Vec::new())
+        } else if want as usize == had {
             (of(&pcm.left), of(&pcm.right))
         } else if had == 0 {
             (vec![0.0; want as usize], vec![0.0; want as usize])
@@ -989,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_retries_leave_only_the_longest_part() {
+    fn failed_retries_leave_only_the_fullest_part() {
         let dir = tempfile::tempdir().unwrap();
         let w = full(dir.path());
         w.drop_layer(2);
@@ -1017,6 +1032,49 @@ mod tests {
         drop(w);
         assert_eq!(files(dir.path()), 1);
         assert!(part.exists());
+    }
+
+    #[test]
+    fn the_part_with_the_most_audio_is_kept_not_the_longest() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = LoopWriter::start(dir.path()).unwrap();
+        // A file ten chunks long, with one in it.
+        w.shared.room.store(1, Ordering::Relaxed);
+        send(&w, 1, 9);
+        let part = |name: &str| dir.path().join(LOOPS_DIR).join(name);
+        let start = Instant::now();
+        while read_layer(&part("Loop 1.caf"), 48_000.0, None).map_or(0, |p| p.left.len())
+            < 10 * CHUNK_FRAMES
+        {
+            assert!(start.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        send(&w, 1, 0);
+        assert!(w.wait(1, LONG).unwrap().result.is_err());
+        assert!(part("Loop 1.caf").exists());
+        // Then one of three chunks, all of them audio.
+        (1..9).for_each(|i| send(&w, 1, i));
+        w.shared.room.store(3, Ordering::Relaxed);
+        assert!(w.retry(1));
+        assert!(w.wait(1, LONG).unwrap().result.is_err());
+        assert_eq!(files(dir.path()), 1);
+        let back = read_layer(&part("Loop 1 2.caf"), 48_000.0, None).unwrap();
+        is_layer(&back, 1, 3 * CHUNK_FRAMES);
+    }
+
+    #[test]
+    fn a_layer_not_ended_leaves_one_file_when_the_last_try_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = full(dir.path());
+        send(&w, 1, 1);
+        assert!(w.wait(1, LONG).unwrap().result.is_err());
+        w.shared.room.store(usize::MAX, Ordering::Relaxed);
+        drop(w);
+        let part = |name: &str| dir.path().join(LOOPS_DIR).join(name);
+        assert!(!part("Loop 1.caf").exists(), "all of it is in the new file");
+        let back = read_layer(&part("Loop 1 3.caf"), 48_000.0, None).unwrap();
+        is_layer(&back, 1, 2 * CHUNK_FRAMES);
+        assert_eq!(files(dir.path()), 2);
     }
 
     #[test]

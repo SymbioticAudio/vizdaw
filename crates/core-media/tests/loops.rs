@@ -480,6 +480,26 @@ fn another_rate_gives_the_wanted_count_and_keeps_the_join() {
 }
 
 #[test]
+fn a_layer_too_short_for_a_frame_becomes_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, to, had) in [(96_000u32, 44_100.0, 1usize), (768_000, 8_000.0, 47)] {
+        let path = dir.path().join(format!("{from}.caf"));
+        float_file(&path, from, 2, &vec![0.25; 2 * had]);
+        let layer = read_layer(&path, f64::from(from), None).unwrap();
+        assert_eq!(layer.left.len(), had);
+        for want in [None, Some(0)] {
+            for back in [
+                read_layer(&path, to, want).unwrap(),
+                resample_layer(&layer, to, want).unwrap(),
+            ] {
+                assert!(back.left.is_empty() && back.right.is_empty());
+                assert_eq!(back.rate, to);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_wanted_count_must_fit_and_changes_nothing_at_the_same_rate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.caf");
