@@ -1328,11 +1328,11 @@ impl Holds for Leaves<'_, '_> {
 }
 
 /// How many of a strip's devices are its own (EQ slot and inserts, after
-/// its track's instrument), in `doc`.
+/// its track's instrument, without built-in effects), in `doc`.
 fn own_devices(doc: &Document, ids: &StripIds) -> usize {
     ids.strip
         .and_then(|s| doc.mixer().strip(StripId(s)).ok())
-        .map_or(0, |s| s.eq.iter().count() + s.inserts.len())
+        .map_or(0, |s| target::own_slots(s).count())
 }
 
 /// A send's level, pre-fader and enabled.

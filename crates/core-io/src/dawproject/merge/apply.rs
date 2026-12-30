@@ -33,7 +33,8 @@
 //! the same keeps its event, so a use it plays through stays a use and
 //! the next file's tags still name it. A crossfaded pair is replaced
 //! together. **Devices:** a strip's bypass and state units after a device
-//! list change name the slots the change left.
+//! list change name the slots the change left. A built-in effect, which no
+//! file holds, stays on its strip through one ([`devices`]).
 //!
 //! **MIDI regions ([`homes`]).** Theirs' notes and MIDI events go in owned
 //! by a region with the window of the clip theirs plays them in, so they
@@ -56,7 +57,7 @@ use super::target::{self, Landing, PluginAt};
 use super::text;
 use super::theirs::Theirs;
 use crate::dawproject::import::{
-    UNPLACED, add_buses_with_mix, apply_tracks, arrange_tracks, bus_of_strip,
+    Origins, UNPLACED, add_buses_with_mix, apply_tracks, arrange_tracks, bus_of_strip,
 };
 use crate::dawproject::record::{
     EventAt, Identity, PStrip, Projection, TrackIds, projection_with_identity,
@@ -74,7 +75,7 @@ use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
-use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
+use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot, Strip};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -1931,15 +1932,11 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
                 let before = h.doc().mixer().strip(strip)?.clone();
                 devices(h, cx, strip, t)?;
                 let after = h.doc().mixer().strip(strip)?;
-                let own = |s: &core_model::mixer::Strip| -> Vec<u64> {
-                    s.eq.iter()
-                        .chain(s.inserts.iter())
-                        .map(|x| x.id.0)
-                        .collect()
-                };
+                let own =
+                    |s: &Strip| -> Vec<u64> { target::own_slots(s).map(|x| x.id.0).collect() };
                 let old_own = own(&before);
                 // The instrument (not the strip's own) stays; then the new
-                // EQ slot and inserts.
+                // EQ slot and inserts, as the projection lists them.
                 let mut now: Vec<u64> = cx
                     .ids
                     .strips
@@ -2103,6 +2100,11 @@ fn same_plugin(a: &PluginRef, b: &PluginRef) -> bool {
 /// inserts from the first that differs, each new slot with theirs' bypass
 /// and state (`SetPluginState`). A track's instrument belongs to its
 /// destination and is not changed here.
+///
+/// **Built-in effects** are in no file, so theirs' list says nothing about
+/// them: each keeps its slot, right after the plug-in it followed
+/// ([`builtin_places`]). One in the EQ slot stays there; theirs' EQ is then
+/// the first plug-in of the inserts.
 fn devices(h: &mut History, cx: &Cx<'_>, strip: StripId, t: usize) -> Result<(), ModelError> {
     let Some(from) = cx.th.identity.strips.get(t).and_then(|s| s.strip) else {
         return Ok(());
@@ -2143,12 +2145,13 @@ fn devices(h: &mut History, cx: &Cx<'_>, strip: StripId, t: usize) -> Result<(),
         Ok(())
     };
     let ours = h.doc().mixer().strip(strip)?.clone();
+    let eq_stays = ours.eq.as_ref().is_some_and(target::is_builtin);
     let eq_same = match (&ours.eq, &ts.eq) {
         (Some(a), Some(b)) => same_plugin(&a.plugin, &b.plugin),
         (None, None) => true,
         _ => false,
     };
-    if !eq_same {
+    if !eq_same && !eq_stays {
         let r = run(
             h,
             Command::Mixer(MixerCmd::SetEq {
@@ -2160,27 +2163,144 @@ fn devices(h: &mut History, cx: &Cx<'_>, strip: StripId, t: usize) -> Result<(),
             settle(h, &r, e.id)?;
         }
     }
-    let common = ours
+    // Theirs' inserts as they land, and ours' that a file holds.
+    let moved_eq = ts.eq.as_ref().filter(|_| eq_stays);
+    let list: Vec<&PluginSlot> = moved_eq.into_iter().chain(ts.inserts.iter()).collect();
+    let plugins: Vec<&PluginSlot> = ours
         .inserts
         .iter()
-        .zip(ts.inserts.iter())
-        .take_while(|(a, b)| same_plugin(&a.plugin, &b.plugin))
-        .count();
-    for s in ours.inserts.iter().skip(common) {
-        run(h, Command::Mixer(MixerCmd::RemoveInsert { slot: s.id }))?;
+        .filter(|s| !target::is_builtin(s))
+        .collect();
+    let common_after = |skip: usize| {
+        plugins
+            .iter()
+            .zip(list.iter().skip(skip))
+            .take_while(|(a, b)| same_plugin(&a.plugin, &b.plugin))
+            .count()
+    };
+    // An EQ that lands before the inserts, and not yet there, is no
+    // difference in them.
+    let skip = usize::from(moved_eq.is_some() && common_after(1) > common_after(0));
+    // Ours' slots that stay, by their place in `list`.
+    let kept: BTreeMap<usize, PluginInstanceId> = (skip..)
+        .zip(plugins.iter().take(common_after(skip)))
+        .map(|(i, s)| (i, s.id))
+        .collect();
+    let eq = ts.eq.as_ref().filter(|_| !eq_stays);
+    let mut builtins = builtin_places(&ours, eq, &list, &kept, &cx.th.origins);
+    for s in &plugins {
+        if !kept.values().any(|id| *id == s.id) {
+            run(h, Command::Mixer(MixerCmd::RemoveInsert { slot: s.id }))?;
+        }
     }
-    for s in ts.inserts.iter().skip(common) {
-        let r = run(
-            h,
-            Command::Mixer(MixerCmd::AddInsert {
-                strip,
-                index: None,
-                plugin: s.plugin.clone(),
-            }),
-        )?;
-        settle(h, &r, s.id)?;
+    let mut at = 0usize;
+    let stay = |h: &mut History, slot: PluginInstanceId, at: usize| {
+        let there = h.doc().mixer().strip(strip)?.inserts.get(at).map(|s| s.id);
+        if there != Some(slot) {
+            run(
+                h,
+                Command::Mixer(MixerCmd::MoveInsert {
+                    slot,
+                    strip,
+                    index: at,
+                }),
+            )?;
+        }
+        Ok::<(), ModelError>(())
+    };
+    for slot in builtins.remove(&None).unwrap_or_default() {
+        stay(h, slot, at)?;
+        at += 1;
+    }
+    for (i, s) in list.iter().enumerate() {
+        match kept.get(&i) {
+            Some(slot) => stay(h, *slot, at)?,
+            None => {
+                let r = run(
+                    h,
+                    Command::Mixer(MixerCmd::AddInsert {
+                        strip,
+                        index: Some(at),
+                        plugin: s.plugin.clone(),
+                    }),
+                )?;
+                settle(h, &r, s.id)?;
+            }
+        }
+        at += 1;
+        for slot in builtins.remove(&Some(i)).unwrap_or_default() {
+            stay(h, slot, at)?;
+            at += 1;
+        }
     }
     Ok(())
+}
+
+/// How [`builtin_places`] knows a plug-in of ours among theirs' slots, the
+/// surest first.
+#[derive(Clone, Copy)]
+enum Still {
+    /// The file's tag names its slot.
+    Tagged,
+    /// Its slot stays.
+    Kept,
+    /// It is the same plug-in.
+    Same,
+}
+
+/// Where each built-in insert of `ours` goes once theirs' plug-ins land:
+/// right after the plug-in it followed, or the nearest earlier one that is
+/// still there, by its place in `list` (theirs' inserts); `None` for before
+/// them all. A plug-in in the EQ slot (`eq`: theirs', when it goes there)
+/// comes before every insert.
+///
+/// A plug-in of ours is still there when one of theirs' slots is it
+/// ([`Still`]); `kept` is ours' slots that stay, by place in `list`.
+fn builtin_places(
+    ours: &Strip,
+    eq: Option<&PluginSlot>,
+    list: &[&PluginSlot],
+    kept: &BTreeMap<usize, PluginInstanceId>,
+    origins: &Origins,
+) -> BTreeMap<Option<usize>, Vec<PluginInstanceId>> {
+    // Theirs' slots not yet taken for one of ours.
+    let mut free: Vec<(Option<usize>, &PluginSlot)> = eq
+        .map(|s| (None, s))
+        .into_iter()
+        .chain(list.iter().enumerate().map(|(i, s)| (Some(i), *s)))
+        .collect();
+    let mut landed: BTreeMap<PluginInstanceId, Option<usize>> = BTreeMap::new();
+    for way in [Still::Tagged, Still::Kept, Still::Same] {
+        for o in target::own_slots(ours) {
+            if landed.contains_key(&o.id) {
+                continue;
+            }
+            let is = |at: Option<usize>, t: &PluginSlot| match way {
+                Still::Tagged => origins.slots.get(&t.id) == Some(&o.id.0),
+                Still::Kept => at.and_then(|i| kept.get(&i)) == Some(&o.id),
+                Still::Same => true,
+            };
+            if let Some(k) = free
+                .iter()
+                .position(|(at, t)| same_plugin(&t.plugin, &o.plugin) && is(*at, t))
+            {
+                landed.insert(o.id, free.remove(k).0);
+            }
+        }
+    }
+    let mut out: BTreeMap<Option<usize>, Vec<PluginInstanceId>> = BTreeMap::new();
+    let mut after = ours
+        .eq
+        .as_ref()
+        .and_then(|e| landed.get(&e.id).copied().flatten());
+    for s in &ours.inserts {
+        if target::is_builtin(s) {
+            out.entry(after).or_default().push(s.id);
+        } else if let Some(at) = landed.get(&s.id) {
+            after = *at;
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- markers and maps

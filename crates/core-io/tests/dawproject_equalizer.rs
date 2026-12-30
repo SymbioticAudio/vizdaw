@@ -823,6 +823,67 @@ fn merge_onto_a_matched_strip_keeps_the_curve() {
     assert_eq!(overlay(eq), as_map(&want.params), "{report:#?}");
 }
 
+/// An `Equalizer` the other DAW added to a strip whose EQ slot holds a
+/// built-in EQ (which the file could not hold): ours stays in the slot, and
+/// the mapped one is the first insert, with its values and bypass.
+#[test]
+fn merge_beside_a_builtin_eq_adds_the_equalizer_as_an_insert() {
+    let (doc, seq) = fixture();
+    let bass = StripId(
+        trip(&doc, seq)
+            .snapshot
+            .identity
+            .as_ref()
+            .expect("format 2")
+            .strips[0]
+            .strip
+            .expect("a strip"),
+    );
+    let mut h = History::new(doc);
+    h.execute(
+        &Command::Mixer(MixerCmd::SetEq {
+            strip: bass,
+            plugin: Some(PluginRef {
+                format: PluginFormat::Builtin,
+                id: "channel-eq".into(),
+                name: "Channel EQ".into(),
+                vendor: "VizDAW".into(),
+                version: "1".into(),
+            }),
+        }),
+        &ViewFilter::default(),
+    )
+    .unwrap();
+    let t = trip(h.doc(), seq);
+    let before = t.base_doc.mixer().strip(bass).unwrap().clone();
+    let mut x = t.export.clone();
+    let at = x.project_xml.find("</Devices>").expect("Bass's devices");
+    x.project_xml.insert_str(at, EQ_ONE);
+    let path = t.dir.path().join("Theirs EQ.dawproject");
+    std::fs::write(&path, stripped_package(&x, Stripped::Nothing)).unwrap();
+    let p = plan(
+        t.snapshot.clone(),
+        theirs_of_with(&t, &path, Some(&mq())),
+        &t.base_doc,
+        false,
+        &AtomicBool::new(false),
+    )
+    .expect("plans");
+    let mut h = History::new(t.base_doc.clone());
+    h.begin(LABEL).unwrap();
+    apply_merge(&mut h, &p, "2026-11-13", &mut Report::default()).expect("applies");
+    h.commit().unwrap();
+
+    let s = h.doc().mixer().strip(bass).unwrap();
+    assert_eq!(s.eq, before.eq, "the built-in EQ is as it was");
+    assert_eq!(s.inserts.len(), before.inserts.len() + 1);
+    let eq = s.inserts.front().unwrap();
+    assert_eq!(eq.plugin, mq());
+    assert!(eq.bypass, "the device's Enabled is false");
+    assert!(!overlay(eq).is_empty());
+    assert_eq!(s.inserts.back(), before.inserts.back(), "Comp's slot stays");
+}
+
 /// Fix round 1 (I3): a `Gain` or `Q` whose unit cannot be read leaves the
 /// band out with a line; it is not imported at its default.
 #[test]

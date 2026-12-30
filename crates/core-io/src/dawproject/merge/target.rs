@@ -29,6 +29,7 @@
 use crate::dawproject::import::Origins;
 use crate::dawproject::record::{PStrip, StripIds};
 use core_model::ids::PluginInstanceId;
+use core_model::mixer::{PluginFormat, PluginSlot, Strip};
 
 /// A projection's device: format, plug-in ID, bypass, state hash.
 pub(crate) type Device = (String, String, bool, Option<u64>);
@@ -131,6 +132,20 @@ pub(crate) fn landed(ours: &[Device], keep: usize, theirs: &[Device], skip: usiz
         .chain(theirs.iter().skip(skip))
         .cloned()
         .collect()
+}
+
+/// A strip's own slots that a projection lists: the EQ slot, then the
+/// inserts, without VizDAW's built-in effects, which no file holds
+/// (`Chan::slots`).
+pub(crate) fn own_slots(s: &Strip) -> impl Iterator<Item = &PluginSlot> {
+    s.eq.iter()
+        .chain(s.inserts.iter())
+        .filter(|x| !is_builtin(x))
+}
+
+/// Whether `slot` holds one of VizDAW's built-in effects.
+pub(crate) fn is_builtin(slot: &PluginSlot) -> bool {
+    slot.plugin.format == PluginFormat::Builtin
 }
 
 /// [`key`]'s mark for a strip on theirs' side only (`decide`'s
