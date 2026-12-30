@@ -40,7 +40,7 @@ Each sequence has its own loop range. With Loop on while recording, each pass be
 The bar across the top of the song window holds, from left to right by default:
 - **The cluster:** Return to Start, Rewind, Fast Forward, Play/Stop and Record.
 - **Loop**, and the **Click** button with its Level and Mode menu.
-- **Readouts:** Bar, Time, Tempo and Sig (the meter). Double-click Tempo or Sig to type a new tempo or meter at the playhead.
+- **Readouts:** Bar, Time, Tempo and Sig (the meter). Double-click Tempo or Sig to type a new tempo or meter at the playhead. **Tap**, beside Tempo, sets the tempo from your taps; see [Markers and Tempo](markers-and-tempo.md).
 - **Fields:** Position, Edit In and Out, Loop Start and End, and Punch In and Out.
 - **Record items:** Replace/Overdub, Count-in, the Record Options chevron, and the Step Entry summary.
 - **DSP Load**, **Audio Device**, and **Faults**, which appears when there are problems or messages to read.

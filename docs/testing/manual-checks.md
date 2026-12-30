@@ -114,6 +114,7 @@ its slice.
 | M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
+| M92 | Tap Tempo: a song at 90 BPM, then one at 170 BPM, with the click on and playing. Tap at least eight times along to the click with the **Tap** button, then with a key given to Tap Tempo in Settings › Keys, then with a MIDI pad learned there. Undo between runs. Then hold the key down | Each run sets a tempo within 1 BPM of the song's, once, about two beats after the last tap. One Undo puts the old one back. A held key is one tap. | open |
 
 ## Linux (your desktop)
 
@@ -193,6 +194,7 @@ its slice.
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
+| L76 | As M92 | Linux (XWayland). As written there; above all, holding the key stays one tap. | open |
 
 ## Windows (lab PC)
 

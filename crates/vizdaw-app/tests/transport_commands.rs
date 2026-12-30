@@ -478,8 +478,8 @@ fn the_text_editing_owners_gate_the_keys() {
 fn every_transport_command_is_in_the_registry() {
     assert_eq!(
         TRANSPORT_COMMANDS.len(),
-        65,
-        "slice s88 adds the three loop range commands, and Task 10b the two inserts; gap slice Task 17 adds transport.set_overdub, transport.set_punch, locator.set and locator.clear"
+        66,
+        "slice s88 adds the three loop range commands, and Task 10b the two inserts; gap slice Task 17 adds transport.set_overdub, transport.set_punch, locator.set and locator.clear; Tap Tempo adds transport.tap_tempo"
     );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");

@@ -111,12 +111,11 @@ pub fn cancel(doc: Option<DocId>, cx: &mut App) {
     });
 }
 
-/// Whether Esc in `window` cancels a waiting learn
-/// (`S/KeyMonitor.swift:155-164`): a bare Esc in a document, mixer,
-/// plug-in or Settings window with no sheet or file panel up, no text
-/// field typed in and the Keys recorder not recording, while a learn
-/// waits.
-fn esc_cancels(key: &gpui::Keystroke, window: &Window, cx: &App) -> bool {
+/// Whether Esc in `window` can cancel a waiting learn
+/// (`S/KeyMonitor.swift:155-164`), or taps: a bare Esc in a document,
+/// mixer, plug-in or Settings window with no sheet or file panel up, no
+/// text field typed in and the Keys recorder not recording.
+fn esc_is_free(key: &gpui::Keystroke, window: &Window, cx: &App) -> bool {
     if key.key != "escape" || key.modifiers.modified() || crate::file_panels::is_up(cx) {
         return false;
     }
@@ -125,7 +124,7 @@ fn esc_cancels(key: &gpui::Keystroke, window: &Window, cx: &App) -> bool {
     if window.has_active_prompt() || crate::alerts::showing(cx).iter().any(|(w, _)| *w == handle) {
         return false;
     }
-    let free = if let Some(Some(root)) = window.root::<DocumentWindow>() {
+    if let Some(Some(root)) = window.root::<DocumentWindow>() {
         let v = root.read(cx);
         let doc = v.doc();
         v.sheet_label().is_none()
@@ -140,12 +139,14 @@ fn esc_cancels(key: &gpui::Keystroke, window: &Window, cx: &App) -> bool {
         v.sheet_label().is_none() && !v.is_recording()
     } else {
         matches!(window.root::<PluginWindowView>(), Some(Some(_)))
-    };
-    free && AppState::global(cx)
-        .read(cx)
-        .store
-        .learning_document()
-        .is_some()
+    }
+}
+
+/// Whether Esc in `window` cancels a waiting learn: a free one
+/// ([`esc_is_free`]), while a learn waits.
+fn esc_cancels(key: &gpui::Keystroke, window: &Window, cx: &App) -> bool {
+    let store = &AppState::global(cx).read(cx).store;
+    store.learning_document().is_some() && esc_is_free(key, window, cx)
 }
 
 /// Esc cancels a waiting learn ([`esc_cancels`]), before any binding or
@@ -165,6 +166,27 @@ pub fn install(cx: &mut App) {
             return;
         }
         cancel(None, cx);
+    })
+    .detach();
+}
+
+/// A free Esc ([`esc_is_free`]) drops the taps of Tap Tempo, before a pane
+/// that has a use for Esc sees it.
+pub(crate) fn install_taps(cx: &mut App) {
+    cx.intercept_keystrokes(|e, window, cx| {
+        if !esc_is_free(&e.keystroke, window, cx) {
+            return;
+        }
+        let dropped = AppState::global(cx).update(cx, |s, cx| {
+            let dropped = s.store.cancel_taps();
+            if dropped {
+                cx.notify();
+            }
+            dropped
+        });
+        if dropped {
+            cx.stop_propagation();
+        }
     })
     .detach();
 }

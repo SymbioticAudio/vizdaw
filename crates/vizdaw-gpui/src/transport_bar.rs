@@ -41,6 +41,8 @@ use crate::transport_fields::TransportFields;
 /// What the bar draws.
 pub struct BarState {
     pub readout: TransportReadout,
+    /// Taps are counted: the Tempo readout is their speed.
+    pub tapping: bool,
     pub can_play: bool,
     /// A sequence is shown (Return to Start, Rewind and Fast Forward need
     /// one).
@@ -172,6 +174,9 @@ impl BarState {
     }
 
     fn field_text(&self, f: TransportField) -> &str {
+        if self.tapping && f == TransportField::Tempo {
+            return &self.readout.texts.tempo;
+        }
         self.field_texts
             .iter()
             .find(|(g, _)| *g == f)
@@ -338,6 +343,13 @@ pub const HEIGHT: f32 = 36.;
 /// A readout's padding each side (Swift: 12; kept at 8 so the bar folds
 /// no sooner than it must).
 const READOUT_PADDING: f32 = 8.;
+/// Tap's width, and its gap to the Tempo readout beside it: narrow, so
+/// that the bar folds no sooner than it must.
+const TAP: f32 = 40.;
+const TAP_GAP: f32 = CLUSTER_GAP;
+/// How far the speed of the taps starts in the readout's left padding: with
+/// its sign it is wider than any tempo.
+pub const TAPS_OUTDENT: f32 = 6.;
 /// A readout label's line, at the caption size.
 pub const READOUT_LABEL_LINE: f32 = 12.;
 /// A Main View segment's width.
@@ -698,7 +710,7 @@ impl Piece {
             // Return to Start, Rewind, Fast Forward, Play/Stop and Record.
             Piece::Cluster => 5. * CLUSTER_BUTTON + 4. * CLUSTER_GAP,
             Piece::Loop => LOOP,
-            Piece::Readout(b) => readout_width(b),
+            Piece::Readout(b) => readout_width(b) + self.tap_width(),
             Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => {
                 let fields = self.fields();
                 let lead = if self == Piece::LoopFields {
@@ -727,6 +739,14 @@ impl Piece {
             Piece::DspLoad => DSP_WIDTH,
             Piece::Device => DEVICE_WIDTH,
             Piece::Command(_) => COMMAND_WIDTH,
+        }
+    }
+
+    /// What Tap takes beside the Tempo readout, its gap included.
+    fn tap_width(self) -> f32 {
+        match self {
+            Piece::Readout(ReadoutBox::Tempo) => TAP_GAP + TAP,
+            _ => 0.,
         }
     }
 
@@ -873,7 +893,7 @@ impl Plan {
                     Piece::Readout(b) => {
                         let size = readout_size(item);
                         readouts[*b as usize] = (shows.readout(*b, size), size);
-                        readouts[*b as usize].0
+                        readouts[*b as usize].0 + p.tap_width()
                     }
                     _ => p.width_in(&shows),
                 };
@@ -1573,6 +1593,37 @@ fn loop_button(
     crate::sheet_host::with_help(button, "Loop").into_any_element()
 }
 
+/// Tap's name and help.
+const TAP_TITLE: &str = "Tap";
+pub const TAP_HELP: &str = "Tap in time to set the tempo at the playhead";
+
+/// Tap, lit while taps are counted. A tap is the press of the mouse, not
+/// its release.
+fn tap_button(
+    tapping: bool,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> AnyElement {
+    let value = if tapping { "on" } else { "off" };
+    let button = face("tap-tempo", TAP_TITLE, true, colors::button())
+        .when(tapping, chosen)
+        .w(px(TAP))
+        .child(scope.control_valued_doing(
+            "button",
+            TAP_TITLE,
+            true,
+            Some(value),
+            crate::registry::Does::Command(vizdaw_app::commands::TAP_TEMPO),
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.with_model(cx, |d| d.tap_tempo(None));
+            }),
+        );
+    crate::sheet_host::with_help(button, TAP_HELP).into_any_element()
+}
+
 /// The Tempo and Sig readouts' help.
 pub const TEMPO_HELP: &str = "Double-click to change the tempo at the playhead";
 pub const SIGNATURE_HELP: &str = "Double-click to change the time signature at the playhead";
@@ -1674,6 +1725,10 @@ fn readout_face(which: ReadoutBox, text: &str, width: f32, size: Size) -> Div {
         div()
             .type_size(readout_value_type(t, size))
             .digits()
+            .when(
+                which == ReadoutBox::Tempo && text.starts_with('\u{2248}'),
+                |d| d.ml(px(-TAPS_OUTDENT)),
+            )
             .line_height(px(readout_value_line(t, size)))
             .text_color(rgb(look.value))
             .child(text.to_owned()),
@@ -1783,6 +1838,9 @@ fn field_group(
     }
     for f in piece.fields() {
         group = group.child(field(*f, state, fields, labels, scope, window, cx));
+    }
+    if piece == Piece::Readout(ReadoutBox::Tempo) {
+        group = group.child(tap_button(state.tapping, scope, cx));
     }
     group.into_any_element()
 }
@@ -2236,7 +2294,22 @@ pub fn render(
         let child = match piece {
             Piece::Cluster => cluster(state, fields, scope, cx),
             Piece::Loop => loop_button(state.looping, scope, cx),
-            Piece::Readout(b) => readout(b, plan.readout(b), state, fields, scope, window, cx),
+            Piece::Readout(b) => {
+                let face = readout(b, plan.readout(b), state, fields, scope, window, cx);
+                if b != ReadoutBox::Tempo {
+                    face
+                } else {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(TAP_GAP))
+                        .child(face)
+                        .child(tap_button(state.tapping, scope, cx))
+                        .into_any_element()
+                }
+            }
             Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => {
                 field_group(piece, state, fields, &plan.labels, scope, window, cx)
             }

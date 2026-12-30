@@ -226,6 +226,17 @@ pub struct ReadoutEntry {
     text: String,
 }
 
+impl ReadoutEntry {
+    /// Where the entry starts.
+    pub fn tick(&self) -> i64 {
+        self.tick
+    }
+
+    pub(crate) fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
 /// The ticks of the entries `f` can edit, in order.
 fn entry_ticks(info: &SequenceInfo, f: TransportField) -> Vec<i64> {
     if f == TransportField::Signature {

@@ -2186,12 +2186,6 @@ fn the_widest_readout_fits_in_every_theme(cx: &mut TestAppContext) {
     use vizdaw_app::transport::{ReadoutBox, ReadoutLook, TransportReadouts};
     use vizdaw_app::transport_bar::Size;
     use vizdaw_gpui::transport_bar::{HEIGHT, READOUT_LABEL_LINE, readout_value_line};
-    let weight = |w| match w {
-        vizdaw_app::theme::TypeWeight::Light => gpui::FontWeight::LIGHT,
-        vizdaw_app::theme::TypeWeight::Regular => gpui::FontWeight::NORMAL,
-        vizdaw_app::theme::TypeWeight::Semibold => gpui::FontWeight::SEMIBOLD,
-        other => panic!("no readout is {other:?}"),
-    };
     let mut s = setup(cx, with_maps());
     for t in vizdaw_app::theme::themes() {
         s.use_theme(&t.id);
@@ -2384,4 +2378,233 @@ fn a_loop_field_left_open_changes_no_other_sequence(cx: &mut TestAppContext) {
         assert!(s.keys_enabled());
         assert_eq!(s.status().as_deref(), Some(GONE), "{label}");
     }
+}
+
+/// A readout's weight in the window's font.
+fn weight(w: vizdaw_app::theme::TypeWeight) -> gpui::FontWeight {
+    use vizdaw_app::theme::TypeWeight;
+    match w {
+        TypeWeight::Light => gpui::FontWeight::LIGHT,
+        TypeWeight::Regular => gpui::FontWeight::NORMAL,
+        TypeWeight::Semibold => gpui::FontWeight::SEMIBOLD,
+        other => panic!("no readout is {other:?}"),
+    }
+}
+
+// Tap Tempo.
+
+const TAP: &str = "transport.tap_tempo";
+const READOUT: &str = "Tempo Readout";
+
+/// The demo with its Song at 120 BPM, its default bar shown whole.
+fn tap_setup(cx: &mut TestAppContext) -> Setup {
+    let mut s = setup(cx, with_maps());
+    s.resize(WIDE);
+    s
+}
+
+/// `ms` milliseconds ago on the clock taps are timed on.
+fn ago(ms: u64) -> u64 {
+    vizdaw_ffi::clock::now_ns() - ms * 1_000_000
+}
+
+impl Setup {
+    /// Taps at these milliseconds ago.
+    fn tap_ago(&mut self, ms: &[u64]) {
+        let times: Vec<u64> = ms.iter().map(|ms| ago(*ms)).collect();
+        for at in times {
+            self.update_model(|d| d.tap_tempo(Some(at)));
+        }
+    }
+
+    fn tapping(&mut self) -> bool {
+        self.with_doc(vizdaw_app::DocumentModel::tapping)
+    }
+
+    /// Lets the window poll once.
+    fn wait_poll(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(300));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_tap_button_counts_on_mouse_down(cx: &mut TestAppContext) {
+    let mut s = tap_setup(cx);
+    assert_eq!(s.value("button", "Tap"), "off");
+    let at = s.center("button", "Tap");
+    s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    s.cx.run_until_parked();
+    let first = "Tap 1 of at least 4. Esc cancels.";
+    assert_eq!(s.status().as_deref(), Some(first));
+    assert_eq!(s.value("button", "Tap"), "on");
+    assert_eq!(s.value("textfield", READOUT), "120.00", "one tap: no speed");
+    s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(s.status().as_deref(), Some(first), "the release is no tap");
+}
+
+#[gpui::test]
+fn the_readout_shows_the_taps(cx: &mut TestAppContext) {
+    let mut s = tap_setup(cx);
+    // The last is long enough ago that the next poll ends the run.
+    s.tap_ago(&[5867, 5244, 4622, 4000]);
+    assert_eq!(s.value("textfield", READOUT), "\u{2248} 96.4");
+    assert_eq!(s.value("button", "Tap"), "on");
+    assert!(s.maps().is_empty(), "the song waits for the end");
+    s.wait_poll();
+    assert_eq!(s.maps(), ["96.4"]);
+    assert_eq!(s.value("textfield", READOUT), "96.40");
+    assert_eq!(s.value("button", "Tap"), "off");
+    assert_eq!(
+        s.status().as_deref(),
+        Some("Tempo set to 96.4 BPM. Undo puts 120 back.")
+    );
+}
+
+/// The taps' text is not cut off: it fits the readout's box, whose sides
+/// are 8 points of padding.
+#[gpui::test]
+fn the_speed_of_the_taps_fits_the_readout(cx: &mut TestAppContext) {
+    use vizdaw_gpui::transport_bar::TAPS_OUTDENT;
+    let mut s = tap_setup(cx);
+    for t in vizdaw_app::theme::themes() {
+        s.use_theme(&t.id);
+        for value in [t.type_scale.body, t.type_scale.title] {
+            let w = weight(value.weight);
+            let taps = s.text_width("\u{2248} 188.8", value.size, w, true);
+            let widest = s.text_width("999.99", value.size, w, true);
+            // It may use the padding right of the box's widest text too.
+            let room = widest + TAPS_OUTDENT + 8.;
+            assert!(taps <= room, "{}: {taps} over {room}", t.id);
+        }
+    }
+}
+
+#[gpui::test]
+fn esc_cancels_taps(cx: &mut TestAppContext) {
+    let mut s = tap_setup(cx);
+    s.fake.set_idle_problems(vec![PROBLEM.into()]);
+    s.poll_until("Faults", |s| s.has("button", "Faults"));
+    s.click("button", "Faults");
+    assert!(s.faults_open());
+    s.tap_ago(&[600, 0]);
+    s.keys("escape");
+    assert!(!s.tapping());
+    assert_eq!(s.status(), None);
+    assert_eq!(s.value("textfield", READOUT), "120.00");
+    assert!(s.faults_open(), "that Esc was the taps'");
+    s.keys("escape");
+    assert!(!s.faults_open());
+    s.wait_poll();
+    assert!(s.maps().is_empty());
+}
+
+/// A held key is one tap, and a key counts from when it went down.
+#[gpui::test]
+fn a_held_key_is_one_tap(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
+    let mut s = tap_setup(cx);
+    let facts = Rc::new(Cell::new(KeyFacts::default()));
+    let answer = facts.clone();
+    let app = s.app.clone();
+    s.cx.update(|_, cx| {
+        set_key_facts(move || answer.get(), cx);
+        app.update(cx, |a, _| {
+            let a = &mut *a;
+            a.keys.record(TAP, "X", &mut a.prefs);
+        });
+        vizdaw_gpui::menus::rebind(cx);
+    });
+    // The app was busy for 600 ms before it saw the first press.
+    facts.set(KeyFacts {
+        age: Duration::from_millis(600),
+        repeat: None,
+    });
+    s.keys("x");
+    facts.set(KeyFacts::default());
+    s.keys("x");
+    s.keys("x");
+    assert_eq!(
+        s.status().as_deref(),
+        Some("Tap 1 of at least 4. Esc cancels."),
+        "held"
+    );
+    let keystroke = gpui::Keystroke::parse("x").unwrap();
+    s.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    s.keys("x");
+    assert_eq!(
+        s.status().as_deref(),
+        Some("Tap 2 of at least 4. Esc cancels.")
+    );
+}
+
+#[gpui::test]
+fn a_learned_midi_message_counts_from_its_own_time(cx: &mut TestAppContext) {
+    use vizdaw_ffi::surfaces::SurfaceEventRow;
+    let mut s = tap_setup(cx);
+    let came = ago(500);
+    let tap = |at| SurfaceEventRow::Command {
+        id: TAP.into(),
+        programmatic: false,
+        host_time_ns: Some(at),
+    };
+    s.fake
+        .push_surface_events(vec![tap(came), tap(came + 500_000_000)]);
+    // The session is asked at most every 50 ms.
+    std::thread::sleep(Duration::from_millis(60));
+    s.wait_poll();
+    assert_eq!(s.value("textfield", READOUT), "\u{2248} 120.0");
+}
+
+/// A run whose last taps come with the poll that would end it: they count.
+#[gpui::test]
+fn waiting_messages_are_taps_before_the_run_ends(cx: &mut TestAppContext) {
+    use vizdaw_ffi::surfaces::SurfaceEventRow;
+    let mut s = tap_setup(cx);
+    s.tap_ago(&[6000, 5500]);
+    let command = |id: &str, ms| SurfaceEventRow::Command {
+        id: id.into(),
+        programmatic: false,
+        host_time_ns: Some(ago(ms)),
+    };
+    // A command between them makes the rest wait a turn.
+    s.fake.push_surface_events(vec![
+        command(TAP, 5000),
+        command("editors.snap", 4900),
+        command(TAP, 4500),
+    ]);
+    std::thread::sleep(Duration::from_millis(60));
+    s.wait_poll();
+    s.wait_poll();
+    assert!(!s.tapping());
+    assert_eq!(s.maps().len(), 1, "{:?}", s.status());
+}
+
+/// Tap is part of the Tempo item: a bar saved before there was one shows
+/// it, and it folds with the readout.
+#[gpui::test]
+fn a_custom_bar_still_has_tap(cx: &mut TestAppContext) {
+    let mut s = tap_setup(cx);
+    s.set_bar("cluster,tempo:small,signature");
+    let [x, y, w, h] = s.frame("textfield", READOUT);
+    let tap = s.frame("button", "Tap");
+    assert!(tap[0] > x + w && tap[0] < x + w + 12., "beside it");
+    assert!(tap[1] >= y - 1. && tap[1] + tap[3] <= y + h + 1.);
+    assert!(s.frame("textfield", "Signature Readout")[0] >= tap[0] + tap[2]);
+    s.set_bar("cluster,signature");
+    assert!(!s.has("button", "Tap"));
+    // Folded, its popover has it.
+    s.set_bar("cluster,position_field,edit_fields,punch_fields,tempo:small,signature");
+    s.resize(700.);
+    assert!(!s.has("textfield", READOUT), "folded");
+    assert!(!s.has("button", "Tap"));
+    s.click("button", "More Transport Items");
+    s.click("menuitem", "Tempo");
+    s.click("button", "Tap");
+    assert!(s.tapping());
+    s.tap_ago(&[0]);
+    assert!(s.has("button", "Tap"), "the popover stays");
 }
