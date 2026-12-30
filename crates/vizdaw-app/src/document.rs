@@ -232,6 +232,8 @@ pub struct DocumentModel {
     /// Whether the saved project has Co-Producer copies, and when that
     /// was read.
     pub(crate) copies_read: Mutex<Option<(std::time::Instant, bool)>>,
+    /// The active looper, and a loop's level that is dragged.
+    pub(crate) loopers: crate::looper::Loopers,
     /// The jog detents waiting to be located by (slice 9d).
     pub(crate) surface_relay: crate::surface_relay::SurfaceRelay,
     /// What the surfaces asked for, for the window to apply in order.
@@ -338,7 +340,7 @@ pub(crate) enum RegionWindow {
 }
 
 /// Rows and the snapshot version they were read at.
-type Versioned<T> = (u64, Arc<[T]>);
+pub(crate) type Versioned<T> = (u64, Arc<[T]>);
 
 /// A read and whether it is `version`'s answer (`false`: a busy core's
 /// older rows, to be read again).
@@ -351,7 +353,7 @@ pub(crate) struct Read<T> {
 /// with the older rows (or none), not fresh, read again next time;
 /// another refusal is none for the rest of the version (Swift
 /// `laneRowFailures`), so a failing read costs one call per version.
-fn read_at<K: std::hash::Hash + Eq, T>(
+pub(crate) fn read_at<K: std::hash::Hash + Eq, T>(
     cache: &mut HashMap<K, Versioned<T>>,
     key: K,
     version: u64,
@@ -463,6 +465,7 @@ impl DocumentModel {
             merge: crate::merge::Merge::default(),
             media_rows: Mutex::new(None),
             copies_read: Mutex::new(None),
+            loopers: Default::default(),
             surface_relay: crate::surface_relay::SurfaceRelay::default(),
             surface_steps: vec![],
             step_watch: StepWatch::default(),
@@ -1494,7 +1497,7 @@ impl DocumentModel {
         title: &str,
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
-        if self.editor.gesture_open() {
+        if self.gesture_open() {
             self.say(GESTURE_OPEN.into());
             return;
         }

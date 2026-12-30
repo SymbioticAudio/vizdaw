@@ -66,6 +66,8 @@ pub struct ShortcutsWindow {
     filter: String,
     /// The keymap the groups were made with.
     keymap: Keymap,
+    /// Whether an open song has a looper, whose commands then show.
+    beside_looper: bool,
     /// The commands shown, by menu.
     groups: Vec<ShortcutGroup>,
     /// The selected line's command.
@@ -89,9 +91,11 @@ impl ShortcutsWindow {
         let subscriptions = vec![
             // A key changed in Settings › Keys or a keys file: rebuild.
             cx.observe(&app, |this: &mut Self, app, cx| {
-                let keys = app.read(cx).keys.keymap();
-                if *keys != this.keymap {
+                let app = app.read(cx);
+                let (keys, beside_looper) = (app.keys.keymap(), app.store.has_looper());
+                if *keys != this.keymap || beside_looper != this.beside_looper {
                     this.keymap = keys.clone();
+                    this.beside_looper = beside_looper;
                     this.rebuild();
                     cx.notify();
                 }
@@ -107,12 +111,14 @@ impl ShortcutsWindow {
             }),
         ];
         let keymap = app.read(cx).keys.keymap().clone();
+        let beside_looper = app.read(cx).store.has_looper();
         let mut view = ShortcutsWindow {
             search,
             registry: SharedRegistry::default(),
             focus,
             filter: String::new(),
             keymap,
+            beside_looper,
             groups: vec![],
             selected: None,
             status: None,
@@ -150,6 +156,7 @@ impl ShortcutsWindow {
             keymap.table(),
             |id| menus::key_text(id, keymap, mac),
             &self.filter,
+            self.beside_looper,
         );
     }
 
@@ -501,7 +508,9 @@ pub fn file_url(path: &Path) -> String {
 pub fn print_shortcuts(cx: &mut App) -> Result<(), ControlError> {
     let keymap = AppState::global(cx).read(cx).keys.keymap().clone();
     let mac = cfg!(target_os = "macos");
-    let groups = shortcuts::groups(keymap.table(), |id| menus::key_text(id, &keymap, mac), "");
+    let beside_looper = AppState::global(cx).read(cx).store.has_looper();
+    let keys = |id: &str| menus::key_text(id, &keymap, mac);
+    let groups = shortcuts::groups(keymap.table(), keys, "", beside_looper);
     let html = shortcuts::cheat_sheet_html(&groups, env!("CARGO_PKG_VERSION"));
     let dir = cx
         .try_global::<PrintDir>()

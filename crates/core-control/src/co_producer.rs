@@ -188,6 +188,13 @@ pub const TRANSLATED: &[&str] = &[
     "mixer.replace_insert",
     "automation.set_mode",
     "mixer.load_preset",
+    "looper.undo_layer",
+    "looper.redo_layer",
+    "looper.reverse",
+    "looper.half",
+    "looper.set_length",
+    "looper.set_level",
+    "looper.set_option",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -214,6 +221,13 @@ pub const OWN_BRANCHES: &[&str] = &[
     "transport.set_punch",
     "locator.set",
     "locator.clear",
+    // A press acts on the running looper; a clear lands when the layers
+    // it clears have.
+    "looper.loop_1",
+    "looper.loop_2",
+    "looper.stop",
+    "looper.clear",
+    "looper.clear_all",
 ];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
@@ -403,6 +417,10 @@ const LATER_REGION_MESSAGE: &str = "name the later region's `seq`, `lane` and `e
 const CROSSFADE: &[&str] = &["seq", "lane", "event", "length_ms"];
 const CROSSFADE_MESSAGE: &str =
     "name the later region's `seq`, `lane` and `event`, and the crossfade's `length_ms`";
+const LOOPER: &[&str] = &["slot"];
+const LOOPER_MESSAGE: &str = "name the looper's `slot`";
+const LOOP: &[&str] = &["slot", "loop"];
+const LOOP_MESSAGE: &str = "name the looper's `slot` and the `loop`";
 const REFERENCE: &[&str] = &["event"];
 const REFERENCE_MESSAGE: &str = "name the reference's `event`";
 
@@ -767,6 +785,66 @@ pub const TARGETS: &[Target] = &[
         params: &["events", "peak_db"],
         message: "name the regions' `events` and the `peak_db`",
     },
+    Target {
+        id: "looper.clear",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.undo_layer",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.redo_layer",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.reverse",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.half",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.set_length",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.set_level",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.loop_1",
+        params: LOOPER,
+        message: LOOPER_MESSAGE,
+    },
+    Target {
+        id: "looper.loop_2",
+        params: LOOPER,
+        message: LOOPER_MESSAGE,
+    },
+    Target {
+        id: "looper.stop",
+        params: LOOPER,
+        message: LOOPER_MESSAGE,
+    },
+    Target {
+        id: "looper.clear_all",
+        params: LOOPER,
+        message: LOOPER_MESSAGE,
+    },
+    Target {
+        id: "looper.set_option",
+        params: LOOPER,
+        message: LOOPER_MESSAGE,
+    },
 ];
 
 /// "0,20,-20": whole numbers, comma-separated, spaces around each allowed;
@@ -881,7 +959,8 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// project are adds, and the surface edits are changes (only
 /// `surface.inject` stays refused). An audio import with a `lane`, whose
 /// region would play over what is on that track, stays refused; without
-/// one it goes on new tracks. The registry class never changes.
+/// one it goes on new tracks. A looper's press, an outward command that
+/// writes no file, asks as a change does. The registry class never changes.
 pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class {
     match spec.id {
         // Taking the file's tempo and meter into the open song changes its
@@ -921,6 +1000,8 @@ pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class
         }
         "file.import_stems" | "file.import_dawproject" | "file.import_aaf" => Class::Add,
         "surface.add" | "surface.remove" | "surface.unlearn" | "surface.learn" => Class::Change,
+        // A press records, plays or stops while the composer listens.
+        "looper.loop_1" | "looper.loop_2" | "looper.stop" => Class::Change,
         "mixer.new_bus" if arg(args, "strip").is_some() => Class::Change,
         "mixer.new_group" | "mixer.new_vca" if arg(args, "strips").is_some() => Class::Change,
         "media.import" if arg(args, "lane").is_some() => Class::Refused,
@@ -1235,8 +1316,15 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
 /// its `class` and whether 8a can preview it. A command [`effective_class`]
 /// refuses with no args is not listed.
 pub fn list_json() -> Value {
+    list_json_with(&[])
+}
+
+/// [`list_json`] beside a song with these `loopers`, which it then shows:
+/// each with its slot and what its loops do.
+pub fn list_json_with(loopers: &[Value]) -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
+        .filter(|c| !crate::looper::is_hidden(c.id, !loopers.is_empty()))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);
@@ -1247,7 +1335,10 @@ pub fn list_json() -> Value {
             v
         })
         .collect();
-    json!({ "commands": commands })
+    if loopers.is_empty() {
+        return json!({ "commands": commands });
+    }
+    json!({ "commands": commands, "loopers": loopers })
 }
 
 fn arg_json(v: &ArgValue) -> Value {

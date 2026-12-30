@@ -162,6 +162,8 @@ pub enum SurfaceEventRow {
         id: String,
         /// Caused by the control channel: never opens a dialog.
         programmatic: bool,
+        /// The host time of the message that asked for it, if it is known.
+        host_time_ns: Option<u64>,
     },
     /// Select this strip.
     Select {
@@ -1709,6 +1711,7 @@ impl Registry {
     /// handed to the session.
     fn decide(&mut self, id: u64, now: Instant) -> Option<Learnt> {
         let l = self.learn.as_mut().filter(|l| l.session == id)?;
+        let held = l.learner.is_high();
         let (source, mode) = l.learner.decide(now)?;
         let l = self.learn.take()?;
         let source = self.saved_source(id, source);
@@ -1726,11 +1729,14 @@ impl Registry {
             LearnFor::Command(command) => {
                 self.commands.retain(|c| c.source != source);
                 self.commands.push(CommandEntry {
-                    source,
+                    source: source.clone(),
                     mode,
                     command,
                 });
                 self.reset_mapper_commands();
+                if held {
+                    self.mapper.hold(&source);
+                }
                 self.save();
                 None
             }
@@ -3037,6 +3043,13 @@ pub fn debug_input(port: &str, bytes: &[u8]) -> bool {
 #[cfg(feature = "test-hooks")]
 pub fn debug_advance(ms: u64) {
     ADVANCED_MS.fetch_add(ms, Ordering::Relaxed);
+}
+
+/// `bytes` from source `port` as the system hands them over, played at host
+/// time `host_ns`. True when a surface or a learned map listens.
+#[cfg(feature = "test-hooks")]
+pub fn debug_input_at(port: &str, bytes: &[u8], host_ns: u64) -> bool {
+    input(port, None, bytes, host_ns)
 }
 
 /// Stops (`true`) or restarts the real-time part of the surfaces clock, so

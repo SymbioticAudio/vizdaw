@@ -137,6 +137,18 @@ fn part(kind: LearnKind, m: Msg) -> Option<Part> {
     }
 }
 
+/// Whether `m` puts the control that `msgs` began with (or `m`, if it is
+/// the first) above the middle; `None` for another control, and for a note.
+fn part_of_first(msgs: &[Msg], m: Msg) -> Option<bool> {
+    match (*msgs.first().unwrap_or(&m), m) {
+        (Msg::Cc { ch: a, cc: x, .. }, Msg::Cc { ch: b, cc: y, v }) if (a, x) == (b, y) => {
+            Some(v >= 64)
+        }
+        (Msg::Bend { ch: a, .. }, Msg::Bend { ch: b, v }) if a == b => Some(v >= BEND_FIRE),
+        _ => None,
+    }
+}
+
 /// A 14-bit value, normalised.
 fn norm14(v: u16) -> f64 {
     f64::from(v) / MAX14
@@ -159,13 +171,15 @@ pub struct Learner {
     first: Option<Instant>,
     /// The collected CCs, bends and note-ons, at most eight.
     msgs: Vec<Msg>,
+    /// Whether the control's last value was above the middle.
+    last_high: Option<bool>,
 }
 
 impl Learner {
     /// One message from `port` (channel messages only; others ignored).
     pub fn feed(&mut self, port: &str, msg: &[u8], now: Instant) {
         for m in messages(msg) {
-            if matches!(m, Msg::Off { .. }) || self.msgs.len() >= LEARN_MESSAGES {
+            if matches!(m, Msg::Off { .. }) {
                 continue;
             }
             match &self.port {
@@ -176,8 +190,17 @@ impl Learner {
                 Some(p) if p != port => continue,
                 Some(_) => {}
             }
-            self.msgs.push(m);
+            self.last_high = part_of_first(&self.msgs, m).or(self.last_high);
+            if self.msgs.len() < LEARN_MESSAGES {
+                self.msgs.push(m);
+            }
         }
+    }
+
+    /// Whether the control is down now, as a learned command sees it: a
+    /// pedal still held.
+    pub fn is_high(&self) -> bool {
+        self.last_high.unwrap_or(false)
     }
 
     /// The decision once LEARN_WINDOW passed since the first message or 8 arrived (Ruling 7).
@@ -316,6 +339,14 @@ impl Mapper {
             .collect();
         self.maps = maps;
         self.commands = commands;
+    }
+
+    /// The control `source` is down already: its command runs at the next
+    /// push, not on the way up from this one.
+    pub fn hold(&mut self, source: &LearnSource) {
+        for (c, high) in self.commands.iter().zip(self.high.iter_mut()) {
+            *high |= c.source == *source;
+        }
     }
 
     /// Whether a map or a command map listens to `port`.

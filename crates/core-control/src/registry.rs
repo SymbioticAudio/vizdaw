@@ -6,6 +6,7 @@
 
 use crate::error::{ControlError, ErrorCode};
 use crate::keys::{KeyStroke, Modifiers, named_key};
+use crate::looper;
 use crate::params::{MAX_PATH, MAX_STRING, Params};
 use serde_json::{Map, Value, json};
 
@@ -514,7 +515,7 @@ pub const MIXER_IDS: &[&str] = &[
 ];
 
 /// A fader or send level's range in dB (plan 8d Ruling 1; −144 is −∞).
-const LEVEL_DB: (f64, f64) = (-144.0, 12.0);
+pub(crate) const LEVEL_DB: (f64, f64) = (-144.0, 12.0);
 
 /// `mixer.set_param`'s `value` range in the registry: everything
 /// [`decimal`]'s shape can spell. The plug-in's own range is the app's
@@ -6602,6 +6603,111 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
     )),
+    // The looper (looper design, "Commands").
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Loop 1's button: records it, ends the recording, adds a layer or plays it.",
+        ..key_only(cmd("looper.loop_1", "Looper", "Loop 1", None, true))
+    },
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Loop 2's button, as Loop 1's.",
+        ..key_only(cmd("looper.loop_2", "Looper", "Loop 2", None, true))
+    },
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Stops both loops.",
+        ..key_only(cmd("looper.stop", "Looper", "Stop Loops", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: looper::ONE_LOOP,
+        ..key_only(cmd("looper.clear", "Looper", "Clear Loop", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: looper::PRESS,
+        ..key_only(cmd(
+            "looper.clear_all",
+            "Looper",
+            "Clear Both Loops",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Takes back the loop's newest layer.",
+        ..key_only(cmd("looper.undo_layer", "Looper", "Undo Layer", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Brings back the layer that was undone last.",
+        ..key_only(cmd("looper.redo_layer", "Looper", "Redo Layer", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Turns Reverse on or off.",
+        ..key_only(cmd("looper.reverse", "Looper", "Reverse Loop", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Turns half speed on or off.",
+        ..key_only(cmd("looper.half", "Looper", "Half Speed", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: looper::TO_TRACK,
+        help: "Puts the loop on a new track.",
+        ..key_only(cmd(
+            "looper.to_track",
+            "Looper",
+            "Loop to Track",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_LENGTH,
+        help: "The length of a loop that is empty.",
+        ..key_only(cmd(
+            "looper.set_length",
+            "Looper",
+            "Set Loop Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_LEVEL,
+        ..key_only(cmd(
+            "looper.set_level",
+            "Looper",
+            "Set Loop Level",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_OPTION,
+        ..key_only(cmd(
+            "looper.set_option",
+            "Looper",
+            "Set Looper Option",
+            None,
+            true,
+        ))
+    },
 ];
 
 /// The command with `id`.
@@ -6730,6 +6836,9 @@ pub fn validate_args(
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
+    if let Some(m) = looper::problem(spec.id, &out) {
+        return Err(p.error(m));
+    }
     for d in spec.dialogs.iter().filter(|d| d.always) {
         if !d.answered_by.iter().any(|a| p.has(a)) {
             return Err(ControlError::dialog(d.name, d.answered_by));

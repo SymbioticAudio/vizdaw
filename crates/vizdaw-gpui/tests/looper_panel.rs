@@ -4,7 +4,6 @@
 
 mod mixer_support;
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,10 +22,9 @@ use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
 use vizdaw_ffi::snapshot::PluginFormatTag;
-use vizdaw_gpui::plugin_windows::{self, PluginWindowView, set_looper_sender};
+use vizdaw_gpui::plugin_windows::{self, PluginWindowView};
 use vizdaw_gpui::registry::Element;
 
-use core_control::registry::ArgValue;
 use core_model::looper::{LoopStopAt, LoopUnit};
 
 const RATE: f64 = 48_000.;
@@ -547,29 +545,21 @@ struct Win {
     s: Setup,
     handle: AnyWindowHandle,
     cx: VisualTestContext,
-    sent: Rc<RefCell<Vec<LooperCommand>>>,
 }
 
 fn open(cx: &mut TestAppContext, row: LooperRow, live: LooperLive) -> Win {
     let mut s = setup(cx, fake(row, live));
     let doc = s.doc();
-    let sent: Rc<RefCell<Vec<LooperCommand>>> = Rc::default();
-    let log = sent.clone();
-    let handle = s.cx.update(|_, cx| {
-        set_looper_sender(cx, move |c, _| log.borrow_mut().push(c.clone()));
-        plugin_windows::show_plugin_window(doc, 10, cx).expect("a window")
-    });
+    let handle =
+        s.cx.update(|_, cx| plugin_windows::show_plugin_window(doc, 10, cx).expect("a window"));
     s.cx.run_until_parked();
     let cx = VisualTestContext::from_window(handle, &s.cx.cx);
     // The test platform leaves a window at the size it was opened with.
     let (w, h) = vizdaw_app::looper::CONTENT;
     cx.simulate_resize(gpui::size(px(w as f32), px(h as f32)));
-    Win {
-        s,
-        handle,
-        cx,
-        sent,
-    }
+    let mut w = Win { s, handle, cx };
+    w.sent();
+    w
 }
 
 impl Win {
@@ -605,19 +595,23 @@ impl Win {
         self.tick();
     }
 
-    /// The commands sent since the last look, as "id name=value …".
+    /// What the core was asked since the last look: "id name=value …" for
+    /// a looper command, and the calls of an edit.
     fn sent(&mut self) -> Vec<String> {
-        let all = std::mem::take(&mut *self.sent.borrow_mut());
-        all.iter()
-            .map(|c| {
-                let args = c.args.iter().map(|(name, v)| match v {
-                    ArgValue::Text(t) => format!(" {name}={t}"),
-                    ArgValue::Flag(f) => format!(" {name}={f}"),
-                    ArgValue::Int(i) => format!(" {name}={i}"),
-                });
-                format!("{}{}", c.id, args.collect::<String>())
-            })
-            .collect()
+        let calls = self.s.fake.calls();
+        self.s.fake.clear_calls();
+        let ours = ["looper.", "begin_edit", "end_edit"];
+        let ours = |c: &String| ours.iter().any(|start| c.starts_with(start));
+        calls.into_iter().filter(ours).collect()
+    }
+
+    /// The words of the alert that shows, which is then closed.
+    fn alert(&mut self) -> Option<String> {
+        self.cx.run_until_parked();
+        let (_, words) = self.cx.pending_prompt()?;
+        self.cx.simulate_prompt_answer("OK");
+        self.cx.run_until_parked();
+        Some(words)
     }
 
     /// A click on the control sends just `want`.
@@ -692,7 +686,12 @@ fn every_control_runs_its_command(cx: &mut TestAppContext) {
     for (label, want) in options {
         w.sends("radio", label, &format!("looper.set_option slot=10 {want}"));
     }
-    row(&mut w, "Listen", "lane.set_monitor seq=1 lane=5 mode=input");
+    w.click("button", "Listen");
+    assert_eq!(w.alert(), None);
+    let heard = "run_translated(lane.set_monitor)".to_owned();
+    let calls = w.s.fake.calls();
+    assert!(calls.contains(&heard), "{calls:?}");
+    w.s.fake.clear_calls();
     // The chosen one of a choice and what is off send nothing.
     for (role, label) in [
         ("radio", "Together"),
@@ -714,24 +713,16 @@ fn to_track_asks_how_when_there_are_layers(cx: &mut TestAppContext) {
     let (r, mut l) = busy();
     l.view.loops[1] = made(LoopState::Playing, 6, 1);
     let mut w = open(cx, r, l);
-    w.sends(
-        "button",
-        "To Track: Loop 2",
-        "looper.to_track slot=10 loop=2 split=false",
-    );
-    w.click("button", "To Track: Loop 1");
-    assert_eq!(w.sent(), Vec::<String>::new());
-    w.sends(
-        "menuitem",
-        "Mixed",
-        "looper.to_track slot=10 loop=1 split=false",
-    );
-    w.click("button", "To Track: Loop 1");
-    w.sends(
-        "menuitem",
-        "One Track per Layer",
-        "looper.to_track slot=10 loop=1 split=true",
-    );
+    // The command itself comes with a later task: it says so.
+    let not_yet = Some("Not built yet.".to_owned());
+    w.click("button", "To Track: Loop 2");
+    assert_eq!(w.alert(), not_yet);
+    for choice in ["Mixed", "One Track per Layer"] {
+        w.click("button", "To Track: Loop 1");
+        assert_eq!(w.alert(), None, "it asks first");
+        w.click("menuitem", choice);
+        assert_eq!(w.alert(), not_yet, "{choice}");
+    }
 }
 
 #[gpui::test]
@@ -993,12 +984,12 @@ fn a_level_drags_resets_and_steps(cx: &mut TestAppContext) {
     let shown = w.element("slider", "Loop 1 Level").value;
     assert_eq!(shown.as_deref(), Some("+12.0 dB"));
     w.cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::none());
-    let more: Vec<bool> = w.sent.borrow().iter().map(|c| c.more).collect();
-    assert_eq!(more, vec![true, true, false], "one step ends the drag");
     let level = "looper.set_level slot=10 loop=1 db=";
     let sent = w.sent();
-    assert_eq!(sent[0], format!("{level}-144.0"));
-    assert_eq!(sent[1..], [format!("{level}12.0"), format!("{level}12.0")]);
+    let top = format!("{level}12.0");
+    let first = ["begin_edit(Change Looper)", &format!("{level}-144.0")];
+    assert_eq!(sent[..2], first);
+    assert_eq!(sent[2..], [&top, &top, "end_edit"], "one step");
     // It has the keyboard now: 0.01 of its way up from 0 dB.
     w.cx.simulate_keystrokes("right");
     assert_eq!(w.sent(), vec![format!("{level}0.7")]);
@@ -1087,7 +1078,7 @@ fn the_panel_fits_in_every_theme(cx: &mut TestAppContext) {
     }
 }
 
-/// Without the recorder a refused command is the document's alert.
+/// A refused command is the document's alert.
 #[gpui::test]
 fn a_refused_command_is_an_alert(cx: &mut TestAppContext) {
     let (r, l) = busy();

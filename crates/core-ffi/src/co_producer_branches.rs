@@ -144,8 +144,44 @@ pub fn branch_items(
             )]
         }
         "locator.clear" => vec![row(SONG, format!("locator {} cleared", locator(id, args)?))],
+        "looper.loop_1" | "looper.loop_2" | "looper.stop" | "looper.clear" | "looper.clear_all" => {
+            vec![looper_press(doc, id, args)?]
+        }
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
+}
+
+/// A press or a clear on a looper. What the press does depends on the loop
+/// when it comes, so the row says what it may do.
+fn looper_press(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<ChangeItemRow, VizError> {
+    let (slot, set) = crate::translate::looper::looper_of(doc, id, args)?;
+    let mut slots = doc.mixer().slots();
+    let strip = slots.find(|(_, p)| p.id == slot).map(|(strip, _)| strip);
+    let strip = strip.and_then(|s| doc.mixer().strip(s).ok());
+    let [one, two] = &set.loops;
+    let pressed = |name: &str, l: &core_model::looper::LoopRow| {
+        if l.layers.is_empty() {
+            format!("insert Looper {name} pressed: it records")
+        } else {
+            format!("insert Looper {name} pressed: it plays, stops or records a layer")
+        }
+    };
+    let what = match id {
+        "looper.loop_1" => pressed("Loop 1", one),
+        "looper.loop_2" => pressed("Loop 2", two),
+        "looper.stop" => "insert Looper stops both loops".to_string(),
+        "looper.clear" => {
+            let n = crate::translate::looper::loop_of(id, args)? + 1;
+            format!("insert Looper Loop {n} cleared")
+        }
+        _ => "insert Looper both loops cleared".to_string(),
+    };
+    let name = strip.map(|s| shown_name(&s.name)).unwrap_or_default();
+    Ok(row(format!("Strip {name}"), what))
 }
 
 /// `Media "<name>"` for media item `media` of `doc`.

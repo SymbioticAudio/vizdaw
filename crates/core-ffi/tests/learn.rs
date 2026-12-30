@@ -5,8 +5,8 @@ mod common;
 
 use std::sync::{Mutex, MutexGuard};
 use vizdaw_ffi::surfaces::{
-    LearnModeRow as Mode, cancel_learn, command_maps, debug_advance, debug_reset, learn_command,
-    learn_state, remove_command_map,
+    LearnModeRow as Mode, cancel_learn, command_maps, debug_advance, debug_input_at, debug_reset,
+    learn_command, learn_state, remove_command_map,
 };
 use vizdaw_ffi::{AutomationTargetRow as Target, Session};
 
@@ -120,7 +120,8 @@ fn a_command_map_is_learnt_into_the_app_preferences() {
         s.take_surface_events().unwrap(),
         vec![E::Command {
             id: "transport.play_stop".into(),
-            programmatic: true
+            programmatic: true,
+            host_time_ns: None
         }]
     );
     remove_command_map("transport.play_stop".into()).unwrap();
@@ -840,4 +841,87 @@ fn a_note_on_a_learned_map_takes_never_reaches_an_input_chain() {
         "the map drove its target"
     );
     assert_60_never_reached_the_chain();
+}
+
+/// Learns `bytes` from "Pedal" to command `id`.
+fn learn(s: &Session, id: &str, bytes: &[u8]) {
+    learn_command(id.into()).unwrap();
+    s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    debug_advance(301);
+    s.idle().unwrap();
+}
+
+/// The commands that asked since the last call, each with its time.
+fn asked(s: &Session) -> Vec<(String, Option<u64>)> {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    s.idle().unwrap();
+    let events = s.take_surface_events().unwrap().into_iter();
+    events
+        .filter_map(|e| match e {
+            E::Command {
+                id, host_time_ns, ..
+            } => Some((id, host_time_ns)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Looper plan Task 10: a pedal or a pad presses once, when it goes down.
+#[test]
+fn a_learned_note_and_a_learned_cc_press_once() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn(&s, "looper.loop_1", &[0x99, 36, 100]);
+    learn(&s, "looper.stop", &[0xB0, 64, 127]);
+    learn(&s, "looper.loop_2", &[0xB1, 64, 127]);
+    // The pedal the learn heard is still down, and comes up.
+    s.inject_midi("Pedal".into(), vec![0xB0, 64, 90]).unwrap();
+    assert_eq!(asked(&s), [], "the learn's own press goes on");
+    for bytes in [[0x89, 36, 0], [0xB0, 64, 0], [0xB1, 64, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    asked(&s);
+    let presses = |bytes: &[u8]| -> Vec<String> {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+        asked(&s).into_iter().map(|(id, _)| id).collect()
+    };
+    let none: [&str; 0] = [];
+    for _ in 0..2 {
+        assert_eq!(presses(&[0x99, 36, 100]), ["looper.loop_1"]);
+        assert_eq!(presses(&[0x89, 36, 64]), none, "a note off");
+        assert_eq!(presses(&[0x99, 36, 1]), ["looper.loop_1"]);
+        assert_eq!(presses(&[0x99, 36, 0]), none, "a note on of velocity 0");
+        assert_eq!(presses(&[0x99, 37, 100]), none, "another note");
+    }
+    for _ in 0..2 {
+        assert_eq!(presses(&[0xB0, 64, 40]), none, "on its way down");
+        assert_eq!(presses(&[0xB0, 64, 64]), ["looper.stop"]);
+        assert_eq!(presses(&[0xB0, 64, 127]), none, "still down");
+        assert_eq!(presses(&[0xB0, 64, 90]), none, "on its way up");
+        // The same controller on another channel is another pedal.
+        assert_eq!(presses(&[0xB1, 64, 127]), ["looper.loop_2"]);
+        assert_eq!(presses(&[0xB2, 64, 127]), none, "not learned");
+        assert_eq!(presses(&[0xB0, 65, 127]), none, "another controller");
+        assert_eq!(presses(&[0xB0, 64, 63]), none, "a release");
+        assert_eq!(presses(&[0xB0, 64, 0]), none);
+        assert_eq!(presses(&[0xB1, 64, 0]), none);
+    }
+}
+
+/// Looper plan Task 10: the message's own time, however late it is handled.
+#[test]
+fn a_learned_command_says_when_its_message_came() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn(&s, "looper.loop_1", &[0x99, 36, 100]);
+    asked(&s);
+    let came = vizdaw_ffi::clock::now_ns();
+    assert!(debug_input_at("Pedal", &[0x99, 36, 100], came));
+    assert!(debug_input_at("Pedal", &[0x89, 36, 0], came + 1));
+    assert!(debug_input_at("Pedal", &[0x99, 36, 100], came + 2));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let id = || "looper.loop_1".to_owned();
+    assert_eq!(asked(&s), [(id(), Some(came)), (id(), Some(came + 2))]);
 }

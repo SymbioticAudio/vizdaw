@@ -17,13 +17,15 @@ use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
 use vizdaw_ffi::snapshot::{PluginFormatTag, SlotRow};
 
-use crate::alerts::AlertItem;
 use crate::app_icon::AppIcon;
-use crate::document::DocumentModel;
 use crate::mixer::{MixerMath, StripEntry};
 use crate::plugin_window::HEADER_HEIGHT;
 
-pub use core_dsp::looper::{LoopId, LoopState, LoopView};
+mod commands;
+
+pub use commands::{ActiveLooper, CHOOSE_FIRST, LooperPlace, host_ns, is_command, run, run_key};
+pub(crate) use commands::{Loopers, run_command};
+pub use core_dsp::looper::{LoopId, LoopState, LoopView, Press};
 
 /// The panel's size in points, under the window's header.
 pub const BODY: (f64, f64) = (760., 440.);
@@ -155,6 +157,24 @@ fn number(id: LoopId) -> u8 {
     }
 }
 
+/// How commands write a length's unit.
+fn unit_name(unit: LoopUnit) -> &'static str {
+    match unit {
+        LoopUnit::Bars => "bars",
+        LoopUnit::Beats => "beats",
+        LoopUnit::Free => "free",
+    }
+}
+
+/// How commands write Stop At.
+fn stop_name(at: LoopStopAt) -> &'static str {
+    match at {
+        LoopStopAt::Now => "now",
+        LoopStopAt::LoopEnd => "loop_end",
+        LoopStopAt::Fade => "fade",
+    }
+}
+
 /// The command `action` runs on the looper in slot `slot`, pressed `at`.
 pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
     let int = |name: &str, v: i64| (name.to_owned(), ArgValue::Int(v));
@@ -183,13 +203,8 @@ pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
             ("looper.to_track", args)
         }
         Action::SetLength { loop_, unit, count } => {
-            let unit = match unit {
-                LoopUnit::Bars => "bars",
-                LoopUnit::Beats => "beats",
-                LoopUnit::Free => "free",
-            };
             let mut args = of(loop_);
-            args.extend([text("unit", unit), int("count", count.into())]);
+            args.extend([text("unit", unit_name(unit)), int("count", count.into())]);
             ("looper.set_length", args)
         }
         Action::SetLevel { loop_, db } => {
@@ -198,14 +213,7 @@ pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
             ("looper.set_level", args)
         }
         Action::TakeTurns(on) => option("take_turns", on_off(on)),
-        Action::StopAt(at) => option(
-            "stop_at",
-            match at {
-                LoopStopAt::Now => "now",
-                LoopStopAt::LoopEnd => "loop_end",
-                LoopStopAt::Fade => "fade",
-            },
-        ),
+        Action::StopAt(at) => option("stop_at", stop_name(at)),
         Action::WithSong(on) => option("with_song", on_off(on)),
         Action::Listen(input) => (
             "lane.set_monitor",
@@ -224,13 +232,6 @@ pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
         args,
         at,
         more: false,
-    }
-}
-
-/// Runs `command` on `doc`; a refusal is an alert.
-pub fn run(command: &LooperCommand, doc: &mut DocumentModel) {
-    if let Err(e) = crate::commands::run(command.id, &command.args, doc) {
-        doc.alert = Some(AlertItem::new(LOOPER_FAILED, e.message));
     }
 }
 

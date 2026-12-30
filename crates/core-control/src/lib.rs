@@ -28,6 +28,7 @@ pub mod co_producer;
 pub mod element;
 pub mod error;
 pub mod keys;
+pub mod looper;
 pub mod manual;
 pub mod params;
 pub mod protocol;

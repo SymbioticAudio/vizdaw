@@ -546,6 +546,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if mode_of(id).is_some() {
         return !doc.selected_strips().is_empty();
     }
+    if crate::looper::is_command(id) {
+        return doc.has_looper();
+    }
     if id == SUSPEND
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
@@ -647,6 +650,9 @@ pub fn perform_from_menu_in(
     if id == SUSPEND {
         suspend(&[]).map_err(|e| refused(doc, e))?;
         return Ok(ran(doc));
+    }
+    if crate::looper::is_command(id) {
+        return crate::looper::run_key(id, None, doc);
     }
     // The selection's group and VCA commands: the channel name menu's
     // implementation, or the VCA picker (mixer channel menu slice).
@@ -905,6 +911,9 @@ fn run_quietly(
     // The gap slice's new commands run through the translator table.
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);
+    }
+    if crate::looper::is_command(id) {
+        return crate::looper::run_command(id, args, doc);
     }
     if crate::sequences::SEQUENCE_ADDS.contains(&id) {
         return crate::sequences::run_add(id, args, doc);

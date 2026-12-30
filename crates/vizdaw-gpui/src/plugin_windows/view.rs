@@ -44,7 +44,7 @@ use super::looper::{LooperDrag, LooperState};
 use super::panel::{PanelDrag, PanelState, segments};
 use super::{AppState, EditorHost, Model, Subject, close, later, user_resized};
 use crate::cascade_menu::{CascadeEntry, cascade};
-use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT};
+use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT, RunCommand};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
 
 /// The name column's width (Swift `ParameterList`).
@@ -208,6 +208,7 @@ impl PluginWindowView {
             }),
             cx.observe_window_activation(window, |v, window, cx| {
                 if !window.is_window_active() {
+                    crate::looper_keys::all_up(cx);
                     v.end_hold(cx);
                 }
             }),
@@ -532,6 +533,17 @@ impl Render for PluginWindowView {
             .track_focus(&self.focus)
             .key_context(PLUGIN_WINDOW_CONTEXT)
             .on_action(move |_: &CloseWindow, _, cx| later(cx, move |cx| close(token, "cmd-w", cx)))
+            // The looper's keys: the only commands bound here.
+            .on_action(cx.listener(|this, a: &RunCommand, _, cx| {
+                let entry = this.app.read(cx).plugin_windows.entry(this.token);
+                match entry.map(|e| e.doc) {
+                    Some(doc) if vizdaw_app::looper::is_command(&a.id) => {
+                        crate::looper_keys::down(&a.id, doc, cx);
+                    }
+                    _ => cx.propagate(),
+                }
+            }))
+            .on_key_up(|e, _, cx| crate::looper_keys::up(e, cx))
             .size_full()
             .flex()
             .flex_col()

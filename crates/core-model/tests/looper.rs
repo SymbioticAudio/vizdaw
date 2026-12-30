@@ -951,3 +951,76 @@ fn a_loop_file_is_relinked_to_at_most_two_channels() {
     ));
     s.run(relink(1));
 }
+
+/// What Co-Producer's sheet says of each change to a looper.
+#[test]
+fn a_change_to_a_looper_is_put_in_words() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    s.add(0, 0);
+    let slot = s.slot;
+    let set = |loop_, change| LooperCmd::Set {
+        slot,
+        loop_,
+        change,
+    };
+    let show = |shown| LooperCmd::ShowLayers {
+        slot,
+        loop_: 0,
+        shown,
+    };
+    let options = |take_turns, stop_at, with_song| LooperCmd::SetOptions {
+        slot,
+        take_turns,
+        stop_at,
+        with_song,
+    };
+    let beats = LoopChange::Length {
+        unit: LoopUnit::Beats,
+        count: 6,
+    };
+    let free = LoopChange::Length {
+        unit: LoopUnit::Free,
+        count: 0,
+    };
+    for (cmd, words) in [
+        (show(1), "insert Looper Loop 1 layers 2 → 1"),
+        (show(2), "insert Looper Loop 1 layers 1 → 2"),
+        (
+            set(1, beats),
+            "insert Looper Loop 2 length Auto (bars) → 6 beats",
+        ),
+        (set(1, free), "insert Looper Loop 2 length 6 beats → Free"),
+        (
+            set(0, LoopChange::Level(-3.5)),
+            "insert Looper Loop 1 level 0.0 dB → −3.5 dB",
+        ),
+        (
+            set(0, LoopChange::Reverse(true)),
+            "insert Looper Loop 1 plays backward",
+        ),
+        (
+            set(0, LoopChange::Half(true)),
+            "insert Looper Loop 1 plays at half speed",
+        ),
+        (
+            options(true, LoopStopAt::Fade, false),
+            "insert Looper Take Turns on, insert Looper Stop At Now → Fade, insert Looper With Song off",
+        ),
+        (
+            LooperCmd::Clear {
+                slot,
+                loops: [true, false],
+            },
+            // Its two layers leave the song's media, each an item.
+            "insert Looper Loop 1 cleared; removed; removed",
+        ),
+    ] {
+        let before = s.h.doc().clone();
+        s.run(Command::Looper(cmd));
+        let items = core_model::diff::describe(&before, s.h.doc());
+        let said: Vec<_> = items.iter().map(|i| i.change.as_str()).collect();
+        assert_eq!(said.join("; "), words);
+        assert_eq!(items[0].thing, "Strip Bus");
+    }
+}

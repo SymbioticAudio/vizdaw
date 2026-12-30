@@ -1,0 +1,376 @@
+//! The looper's commands in the app (looper plan Task 10): the active
+//! looper and its loop pressed last, which a key or a pedal acts on; the
+//! time a press counts from; a level's drag as one undo step.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use core_control::registry::ArgValue;
+use core_dsp::looper::{LoopId, Press};
+use core_model::ids::PluginInstanceId;
+use support::{FakeSession, mixer_fake, slot_row};
+use vizdaw_app::looper::{self, Action, ActiveLooper, LOOPER_FAILED, LooperCommand};
+use vizdaw_app::surface_relay::{RelayStep, SurfaceCommand};
+use vizdaw_app::{DocumentModel, commands};
+use vizdaw_ffi::VizError;
+use vizdaw_ffi::snapshot::PluginFormatTag;
+use vizdaw_ffi::surfaces::SurfaceEventRow;
+
+/// A song whose first strips have the loopers `slots`, one on each.
+fn song(slots: &[u64]) -> (Arc<FakeSession>, DocumentModel) {
+    let f = mixer_fake();
+    put(&f, slots);
+    let f = Arc::new(f);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+fn put(f: &FakeSession, slots: &[u64]) {
+    f.edit_mixer(|m| {
+        for (i, strip) in m.strips.iter_mut().enumerate() {
+            strip.inserts = slots
+                .get(i)
+                .map(|id| {
+                    let mut slot = slot_row(*id, "Looper");
+                    slot.plugin.format = PluginFormatTag::Builtin;
+                    slot.plugin.id = "looper".into();
+                    slot
+                })
+                .into_iter()
+                .collect();
+        }
+    });
+}
+
+/// A key's command: what it did in the core, and what the status line says
+/// if it was refused.
+fn key(id: &str, f: &FakeSession, m: &mut DocumentModel) -> Result<Vec<String>, String> {
+    f.clear_calls();
+    m.set_status(None);
+    match commands::perform_from_menu_in(id, m, None) {
+        Ok(_) => Ok(looped(f)),
+        Err(e) => {
+            assert_eq!(m.status(), Some(e.message.as_str()), "{id}");
+            assert!(m.alert.is_none(), "{id}");
+            Err(e.message)
+        }
+    }
+}
+
+/// What the looper was asked, and the edits opened and closed for it.
+fn looped(f: &FakeSession) -> Vec<String> {
+    let ours = |c: &String| c.starts_with("looper.") || c.contains("_edit");
+    f.calls().into_iter().filter(ours).collect()
+}
+
+fn panel(slot: u64, action: Action, m: &mut DocumentModel) {
+    looper::run(&looper::command(slot, action, Instant::now()), m);
+}
+
+#[test]
+fn the_active_looper_is_the_last_touched_or_the_only_one() {
+    let [a, b] = [PluginInstanceId(10), PluginInstanceId(20)];
+    let mut active = ActiveLooper::default();
+    assert_eq!(active.resolve(&[]), None);
+    assert_eq!(active.resolve(&[a]), Some(a), "the only one");
+    assert_eq!(active.resolve(&[a, b]), None, "two, none touched");
+    active.touch(b);
+    assert_eq!(active.resolve(&[a, b]), Some(b));
+    assert_eq!(active.resolve(&[a]), Some(a), "the touched one is gone");
+
+    let (f, mut m) = song(&[10, 20]);
+    let choose = Err("Choose a looper first".to_owned());
+    assert_eq!(key("looper.loop_1", &f, &mut m), choose);
+    assert!(looped(&f).is_empty());
+    // A control of its panel makes a looper the active one.
+    panel(20, Action::TakeTurns(true), &mut m);
+    let got = key("looper.loop_1", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.loop_1 slot=20".to_owned()]));
+    panel(10, Action::Loop(LoopId::Two), &mut m);
+    let got = key("looper.stop", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.stop slot=10".to_owned()]));
+    // Only that one shows the frame.
+    assert_eq!(m.armed_loop(10), Some(LoopId::Two));
+    assert_eq!(m.armed_loop(20), None);
+
+    let (f, mut m) = song(&[]);
+    assert_eq!(key("looper.stop", &f, &mut m), choose);
+}
+
+#[test]
+fn a_looper_added_or_removed_is_seen() {
+    let (f, mut m) = song(&[10, 20]);
+    panel(20, Action::Stop, &mut m);
+    put(&f, &[10, 30]);
+    m.undo();
+    let choose = Err("Choose a looper first".to_owned());
+    assert_eq!(key("looper.stop", &f, &mut m), choose);
+    put(&f, &[30]);
+    m.undo();
+    let got = key("looper.stop", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.stop slot=30".to_owned()]));
+}
+
+#[test]
+fn layer_commands_use_the_last_pressed_loop() {
+    let (f, mut m) = song(&[10, 20]);
+    let one = |id: &str| vec![format!("{id} slot=10 loop=1")];
+    let two = |id: &str| vec![format!("{id} slot=10 loop=2")];
+    const LAYER: [&str; 5] = [
+        "looper.undo_layer",
+        "looper.redo_layer",
+        "looper.reverse",
+        "looper.half",
+        "looper.clear",
+    ];
+    // Until a loop is pressed it is Loop 1, which the frame shows.
+    panel(10, Action::Stop, &mut m);
+    assert_eq!(m.armed_loop(10), Some(LoopId::One));
+    for id in LAYER {
+        assert_eq!(key(id, &f, &mut m), Ok(one(id)));
+    }
+    key("looper.loop_2", &f, &mut m).unwrap();
+    for id in LAYER {
+        assert_eq!(key(id, &f, &mut m), Ok(two(id)));
+    }
+    // Another control of the first loop is no press of it.
+    panel(10, Action::Reverse(LoopId::One), &mut m);
+    assert_eq!(key("looper.half", &f, &mut m), Ok(two("looper.half")));
+    // Each looper has its own.
+    panel(20, Action::Loop(LoopId::One), &mut m);
+    let got = key("looper.half", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.half slot=20 loop=1".to_owned()]));
+    panel(10, Action::Stop, &mut m);
+    assert_eq!(key("looper.half", &f, &mut m), Ok(two("looper.half")));
+    // Both loops: no loop is named.
+    let got = key("looper.clear_all", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.clear_all slot=10".to_owned()]));
+}
+
+#[test]
+fn a_press_refused_is_not_the_last_press() {
+    let (f, mut m) = song(&[10]);
+    key("looper.loop_1", &f, &mut m).unwrap();
+    f.fail_next(
+        "looper_press",
+        VizError::Busy {
+            message: "The loop is still loading.".into(),
+        },
+    );
+    let got = key("looper.loop_2", &f, &mut m);
+    assert_eq!(got, Err("The loop is still loading.".into()));
+    assert_eq!(m.armed_loop(10), Some(LoopId::One));
+}
+
+/// The steps the window gets for a learned command whose message came at
+/// `host`, as the window's surface tick makes them.
+fn learned(id: &str, host: Option<u64>, f: &FakeSession, m: &mut DocumentModel) -> SurfaceCommand {
+    f.push_surface_events(vec![SurfaceEventRow::Command {
+        id: id.into(),
+        programmatic: false,
+        host_time_ns: host,
+    }]);
+    assert!(m.surface_tick(Instant::now()));
+    let steps = m.take_surface_steps();
+    assert_eq!(
+        steps,
+        [RelayStep::Command {
+            id: id.into(),
+            programmatic: false,
+            host_time_ns: host
+        }]
+    );
+    let step = steps.into_iter().next().unwrap();
+    m.apply_surface_step(step).expect("a command")
+}
+
+#[test]
+fn a_press_carries_the_midi_time_not_the_tick() {
+    let (f, mut m) = song(&[10]);
+    // The message came a quarter of a second before the app got to it.
+    let came = vizdaw_ffi::clock::now_ns() - 250_000_000;
+    let c = learned("looper.loop_1", Some(came), &f, &mut m);
+    std::thread::sleep(Duration::from_millis(5));
+    looper::run_key(&c.id, c.host_time_ns, &mut m).unwrap();
+    assert_eq!(
+        f.looper_presses(),
+        [(10, Press::Loop(LoopId::One), came)],
+        "the message's time, to the nanosecond"
+    );
+    // One that has no time of its own counts from now, which is 0.
+    let c = learned("looper.stop", None, &f, &mut m);
+    looper::run_key(&c.id, c.host_time_ns, &mut m).unwrap();
+    assert_eq!(f.looper_presses()[1..], [(10, Press::Stop, 0)]);
+}
+
+#[test]
+fn a_panels_press_counts_from_the_mouse_down() {
+    let (f, mut m) = song(&[10]);
+    let down = Instant::now();
+    let clock = vizdaw_ffi::clock::now_ns();
+    std::thread::sleep(Duration::from_millis(60));
+    looper::run(
+        &looper::command(10, Action::Loop(LoopId::Two), down),
+        &mut m,
+    );
+    let (_, press, at) = f.looper_presses()[0];
+    assert_eq!(press, Press::Loop(LoopId::Two));
+    let off = at.abs_diff(clock);
+    assert!(off < 20_000_000, "{off} ns from the mouse-down");
+}
+
+#[test]
+fn every_panel_command_reaches_the_core() {
+    use Action::*;
+    use core_model::looper::{LoopStopAt, LoopUnit};
+    let (one, two) = (LoopId::One, LoopId::Two);
+    let (f, mut m) = song(&[10]);
+    let length = SetLength {
+        loop_: two,
+        unit: LoopUnit::Bars,
+        count: 4,
+    };
+    for (action, want) in [
+        (Loop(one), "looper.loop_1 slot=10"),
+        (Stop, "looper.stop slot=10"),
+        (Clear(two), "looper.clear slot=10 loop=2"),
+        (ClearAll, "looper.clear_all slot=10"),
+        (UndoLayer(one), "looper.undo_layer slot=10 loop=1"),
+        (length, "looper.set_length slot=10 loop=2 unit=bars count=4"),
+        (
+            StopAt(LoopStopAt::LoopEnd),
+            "looper.set_option slot=10 option=stop_at value=loop_end",
+        ),
+    ] {
+        f.clear_calls();
+        panel(10, action, &mut m);
+        assert_eq!(looped(&f), [want]);
+        assert!(m.alert.is_none(), "{want}");
+    }
+    // Loop to Track comes with a later task.
+    f.clear_calls();
+    let track = ToTrack {
+        loop_: one,
+        split: false,
+    };
+    panel(10, track, &mut m);
+    assert!(looped(&f).is_empty());
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert_eq!(alert.message, "Not built yet.");
+    assert_eq!(
+        key("looper.to_track", &f, &mut m),
+        Err("Not built yet.".into())
+    );
+}
+
+#[test]
+fn a_refused_panel_command_is_an_alert_in_the_cores_words() {
+    let (f, mut m) = song(&[10]);
+    let message = "Loop 1 has no layer to undo.";
+    f.fail_next(
+        "looper_change",
+        VizError::Model {
+            message: message.into(),
+        },
+    );
+    panel(10, Action::UndoLayer(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(
+        (alert.title.as_str(), alert.message.as_str()),
+        (LOOPER_FAILED, message)
+    );
+}
+
+fn level(db: f64, more: bool) -> LooperCommand {
+    let action = Action::SetLevel {
+        loop_: LoopId::One,
+        db,
+    };
+    LooperCommand {
+        more,
+        ..looper::command(10, action, Instant::now())
+    }
+}
+
+#[test]
+fn a_level_drag_is_one_undo_step() {
+    let (f, mut m) = song(&[10]);
+    let set = |db: &str| format!("looper.set_level slot=10 loop=1 db={db}");
+    let begin = "begin_edit(Change Looper)".to_owned();
+    let end = || "end_edit".to_owned();
+    looper::run(&level(-1., true), &mut m);
+    looper::run(&level(-2., true), &mut m);
+    assert!(m.gesture_open(), "undo and other edits wait");
+    looper::run(&level(-3., false), &mut m);
+    assert!(!m.gesture_open());
+    assert_eq!(
+        looped(&f),
+        [begin.clone(), set("-1.0"), set("-2.0"), set("-3.0"), end()]
+    );
+    // One value is a step of its own.
+    f.clear_calls();
+    looper::run(&level(0., false), &mut m);
+    assert_eq!(looped(&f), [set("0.0")]);
+    // Any other looper command ends the drag first: a pedal pressed.
+    f.clear_calls();
+    looper::run(&level(-1., true), &mut m);
+    looper::run_key("looper.stop", None, &mut m).unwrap();
+    assert!(!m.gesture_open());
+    let stop = "looper.stop slot=10".to_owned();
+    assert_eq!(looped(&f), [begin, set("-1.0"), end(), stop]);
+}
+
+#[test]
+fn a_level_drag_that_is_lost_or_met_busy_still_ends() {
+    let (f, mut m) = song(&[10]);
+    looper::run(&level(-1., true), &mut m);
+    // The panel went away under it.
+    m.end_looper_drag();
+    assert!(!m.gesture_open());
+    assert_eq!(f.count("end_edit"), 1);
+    // The core was busy at the mouse-up: the next tick closes it.
+    looper::run(&level(-1., true), &mut m);
+    let busy = || VizError::Busy {
+        message: "busy".into(),
+    };
+    f.fail_next("end_edit", busy());
+    looper::run(&level(-2., false), &mut m);
+    assert!(m.gesture_open());
+    m.tick();
+    assert!(!m.gesture_open());
+    // A move that met it is dropped, with no alert: the next one comes.
+    f.fail_next("looper_change", busy());
+    looper::run(&level(-1., true), &mut m);
+    assert!(m.alert.is_none());
+    looper::run(&level(-2., false), &mut m);
+    assert!(!m.gesture_open());
+}
+
+#[test]
+fn the_channels_command_leaves_the_active_looper() {
+    // Co-Producer's change to another looper does not move the pedal.
+    let (f, mut m) = song(&[10, 20]);
+    panel(10, Action::Loop(LoopId::Two), &mut m);
+    let args = vec![
+        ("slot".to_owned(), ArgValue::Int(20)),
+        ("loop".to_owned(), ArgValue::Int(1)),
+    ];
+    commands::run("looper.reverse", &args, &mut m).unwrap();
+    commands::run("looper.loop_1", &args[..1], &mut m).unwrap();
+    let got = key("looper.reverse", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.reverse slot=10 loop=2".to_owned()]));
+    // Without a slot it means the active one too.
+    f.clear_calls();
+    commands::run("looper.stop", &[], &mut m).unwrap();
+    assert_eq!(looped(&f), ["looper.stop slot=10"]);
+    let bad = vec![("loop".to_owned(), ArgValue::Int(1))];
+    assert!(commands::run("looper.stop", &bad, &mut m).is_err());
+    // A slot that is no looper is refused before the core hears of it.
+    f.clear_calls();
+    let other = vec![("slot".to_owned(), ArgValue::Int(99))];
+    assert!(commands::run("looper.stop", &other, &mut m).is_err());
+    assert!(looped(&f).is_empty());
+}

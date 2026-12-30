@@ -434,7 +434,7 @@ impl DocumentModel {
             self.say(NOTHING_ON.into());
             return false;
         };
-        if self.editor.gesture_open() {
+        if self.gesture_open() {
             self.say(GESTURE_OPEN.into());
             return false;
         }

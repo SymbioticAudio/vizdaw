@@ -269,6 +269,7 @@ pub fn routed(id: &str) -> bool {
         || MEDIA_POOL_COMMANDS.contains(&id)
         || vizdaw_app::view::SHOW_COMMANDS.contains(&id)
         || is_region(id)
+        || vizdaw_app::looper::is_command(id)
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.
@@ -624,6 +625,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(SEQUENCE_COMMANDS.iter())
         .chain(REGION_COMMANDS)
         .chain(std::iter::once(&"automation.suspend"))
+        .chain(core_control::looper::IDS)
         .chain(transport)
         .copied()
         .collect()
@@ -1375,6 +1377,10 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             };
             if modified {
                 keys.push(bind(interned(k.clone()), MODIFY_PANEL_CONTEXT));
+            }
+            // A looper is played beside its own panel.
+            if vizdaw_app::looper::is_command(id) {
+                keys.push(bind(interned(k.clone()), PLUGIN_WINDOW_CONTEXT));
             }
             if let Some(alias) = delivered(&k, &chord) {
                 let us = format!("{context} && {US_LAYOUT_CONTEXT}");

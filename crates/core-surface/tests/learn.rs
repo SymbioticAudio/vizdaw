@@ -672,3 +672,38 @@ fn a_queued_release_comes_before_a_new_touch() {
     );
     assert!(m.tick(t1).is_empty());
 }
+
+/// A pedal is still down when its learn ends: the way up is no press, the
+/// next way down is one (looper plan Task 10).
+#[test]
+fn a_pedal_learned_while_down_presses_at_the_next_push() {
+    let now = Instant::now();
+    let cc = |v: u8| [0xB0, 64, v];
+    for (heard, held) in [
+        (vec![127], true),
+        (vec![127, 0], false),
+        // More than a learn collects.
+        ((1..=127).step_by(9).collect(), true),
+        ((1..=127).rev().step_by(9).collect(), false),
+    ] {
+        let mut l = Learner::default();
+        for v in &heard {
+            l.feed("Pedal", &cc(*v), now);
+        }
+        assert_eq!(l.is_high(), held, "{heard:?}");
+        let (source, _) = l.decide(now + LEARN_WINDOW).unwrap();
+        let mut m = Mapper::default();
+        let map = CommandMap {
+            source: source.clone(),
+            command: "looper.stop".into(),
+        };
+        m.set(vec![], vec![map]);
+        if held {
+            m.hold(&source);
+        }
+        let mut fires = |v| m.input("Pedal", &cc(v), now, &|_| None).len();
+        assert_eq!(fires(100), usize::from(!held), "{heard:?}");
+        assert_eq!(fires(0), 0);
+        assert_eq!(fires(100), 1);
+    }
+}

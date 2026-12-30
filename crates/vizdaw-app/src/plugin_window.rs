@@ -348,6 +348,10 @@ impl PluginWindowModel {
     pub fn follow_looper(&mut self, doc: &DocumentModel) -> bool {
         let holds = self.row.as_ref().is_some_and(looper::is_looper);
         let now = holds.then(|| doc.session().looper(self.slot)).flatten();
+        let now = now.map(|(row, live)| {
+            let armed = doc.armed_loop(self.slot);
+            (row, LooperLive { armed, ..live })
+        });
         if self.looper.as_ref().map(|(seen, _)| seen) == now.as_ref() {
             return false;
         }
@@ -674,6 +678,9 @@ impl PluginWindowModel {
     /// [`PluginWindowModel::retry_close`] returns true.
     pub fn closed(&mut self, doc: &mut DocumentModel, now: Instant) -> bool {
         self.end_open_drags(doc, now);
+        if self.looper.is_some() {
+            doc.end_looper_drag();
+        }
         let _ = doc.session().set_window_open(self.slot, false);
         self.open_owed = false;
         doc.plugin_news.window_closed(self.slot);

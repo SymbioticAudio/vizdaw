@@ -135,6 +135,8 @@ struct Shared {
     last_shot: Mutex<Option<Instant>>,
     connections: AtomicUsize,
     stopping: AtomicBool,
+    /// The front song's loopers, as the app told them last.
+    loopers: Mutex<Vec<Value>>,
     /// Tests: how long a connection waits before writing a reply once
     /// stopping (a slow thread at quit).
     #[cfg(test)]
@@ -505,6 +507,7 @@ impl Server {
             last_shot: Mutex::new(None),
             connections: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
+            loopers: Mutex::default(),
             #[cfg(test)]
             stop_reply_delay_ms: AtomicU64::new(0),
         });
@@ -558,6 +561,12 @@ impl Server {
         }
         lock(&self.shared.extended).insert(token, Instant::now() + by);
         true
+    }
+
+    /// The front song's loopers, which the Co-Producer's command list
+    /// tells of ([`co_producer::list_json_with`]).
+    pub fn set_loopers(&self, loopers: Vec<Value>) {
+        *lock(&self.shared.loopers) = loopers;
     }
 
     /// Whether a client still waits for call `token`.
@@ -838,7 +847,7 @@ fn handle(
         Command::CommandsList => {
             let list = match s.config.role {
                 Role::Developer => registry::list_json(),
-                Role::CoProducer => co_producer::list_json(),
+                Role::CoProducer => co_producer::list_json_with(&lock(&s.loopers)),
             };
             return (id, Ok(list));
         }

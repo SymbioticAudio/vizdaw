@@ -126,6 +126,10 @@ impl CallSource for CoProducerCalls {
     fn epoch(&self) -> u64 {
         self.1
     }
+
+    fn set_loopers(&self, loopers: Vec<Value>) {
+        self.0.set_loopers(loopers);
+    }
 }
 
 type Shared = Rc<RefCell<CoProducerCalls>>;
@@ -374,6 +378,9 @@ impl Global for Ticks {}
 /// channel on. Call it from a top-level update.
 pub fn pump(calls: &impl CallSource, cx: &mut App) -> Tick {
     let mut tick = Tick::default();
+    let store = &AppState::global(cx).read(cx).store;
+    let front = store.front().and_then(|d| store.document(d));
+    calls.set_loopers(front.map(|d| d.loopers_json()).unwrap_or_default());
     while tick.handled < MAX_CALLS_PER_TICK && switch_on(cx) {
         let Some(call) = calls.next_call() else { break };
         tick.handled += 1;
@@ -1231,7 +1238,12 @@ fn take_and_run(
             },
         };
         match outcome {
-            Ok(()) => results.push(format!("{}: done", p.id)),
+            Ok(()) => {
+                let app = AppState::global(cx).read(cx);
+                let looper = app.store.document(doc).zip(args_of(p).ok());
+                let asked = looper.and_then(|(d, args)| d.looper_asked(&p.id, &args));
+                results.push(format!("{}: {}", p.id, asked.unwrap_or("done")));
+            }
             Err(m) => {
                 failed = true;
                 results.push(format!("{}: {m}", p.id));

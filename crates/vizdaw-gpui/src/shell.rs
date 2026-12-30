@@ -399,6 +399,7 @@ impl DocumentWindow {
                     this.end_shuttle(cx);
                     // A step key let go elsewhere still counts as up.
                     this.step_key_down = None;
+                    crate::looper_keys::all_up(cx);
                     this.cancel_ruler_drag(cx);
                     this.cancel_pane_drag(cx);
                     this.end_lane_resize();
@@ -711,6 +712,11 @@ impl DocumentWindow {
                     .flatten()
             });
             let Some(c) = command else { continue };
+            // A looper's press opens nothing, and counts from its message.
+            if vizdaw_app::looper::is_command(&c.id) {
+                crate::looper_keys::run(&c.id, doc, c.host_time_ns, cx);
+                continue;
+            }
             let rest: Vec<RelayStep> = steps.collect();
             if c.programmatic {
                 // Outside this window's update, as the channel runs it
@@ -939,6 +945,10 @@ impl DocumentWindow {
         // Close Window does (owner ruling 2026-12-01).
         if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {
             self.close_by_hand(window, cx);
+            return;
+        }
+        if vizdaw_app::looper::is_command(&action.id) {
+            crate::looper_keys::down(&action.id, self.doc, cx);
             return;
         }
         // A Region command asks as its menu item does.
@@ -1989,8 +1999,9 @@ impl DocumentWindow {
     }
 
     /// The held key is up: one landing if it stepped.
-    fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.step_key_down = None;
+        crate::looper_keys::up(e, cx);
         // Any key up ends a hold (a landing only if a key step happened):
         // the held keys are whatever the keymap says.
         self.with_shuttle(cx, |sh, d| sh.key_up(d));

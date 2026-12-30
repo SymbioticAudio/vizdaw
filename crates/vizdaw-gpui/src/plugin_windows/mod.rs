@@ -83,8 +83,6 @@ use other as platform;
 #[cfg(windows)]
 use windows as platform;
 
-#[cfg(feature = "test-support")]
-pub use looper::set_looper_sender;
 pub use platform::{EditorHost, Parked};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 

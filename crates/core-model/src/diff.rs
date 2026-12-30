@@ -11,6 +11,7 @@ use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
+use crate::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
@@ -2392,7 +2393,7 @@ fn sends(before: &Document, after: &Document, old: &Strip, new: &Strip, parts: &
     }
 }
 
-/// Bypass and sidechain parts of a slot present before and after.
+/// Bypass, sidechain and looper parts of a slot present before and after.
 fn slot_parts(
     before: &Document,
     after: &Document,
@@ -2415,6 +2416,79 @@ fn slot_parts(
             sidechain_name(before, a.sidechain),
             sidechain_name(after, b.sidechain)
         ));
+    }
+    loop_parts(label, a, b, parts);
+}
+
+/// What changed in a looper: its loops, then its options.
+fn loop_parts(label: &str, a: &PluginSlot, b: &PluginSlot, parts: &mut Vec<String>) {
+    if a.looper == b.looper {
+        return;
+    }
+    // Without loops it is as a new looper.
+    let new = LoopSet::new(SeqId(0));
+    let (old, set) = (
+        a.looper.as_deref().unwrap_or(&new),
+        b.looper.as_deref().unwrap_or(&new),
+    );
+    let mut say = |what: String| parts.push(format!("{label} {what}"));
+    for (i, (o, n)) in old.loops.iter().zip(&set.loops).enumerate() {
+        let name = format!("Loop {}", i + 1);
+        if n.layers.is_empty() && !o.layers.is_empty() {
+            say(format!("{name} cleared"));
+        } else if o.shown != n.shown {
+            say(format!("{name} layers {} → {}", o.shown, n.shown));
+        } else if o.layers != n.layers {
+            say(format!("{name} recorded again"));
+        }
+        if (o.unit, o.count) != (n.unit, n.count) {
+            say(format!("{name} length {} → {}", length(o), length(n)));
+        }
+        if o.level_db != n.level_db {
+            let (from, to) = (db(o.level_db.into()), db(n.level_db.into()));
+            say(format!("{name} level {from} → {to}"));
+        }
+        // A cleared loop has neither.
+        if n.layers.is_empty() && !o.layers.is_empty() {
+            continue;
+        }
+        if o.reverse != n.reverse {
+            let how = if n.reverse { "backward" } else { "forward" };
+            say(format!("{name} plays {how}"));
+        }
+        if o.half != n.half {
+            let speed = if n.half { "half" } else { "full" };
+            say(format!("{name} plays at {speed} speed"));
+        }
+    }
+    let on = |on: bool| if on { "on" } else { "off" };
+    if old.take_turns != set.take_turns {
+        say(format!("Take Turns {}", on(set.take_turns)));
+    }
+    if old.stop_at != set.stop_at {
+        let at = |at| match at {
+            LoopStopAt::Now => "Now",
+            LoopStopAt::LoopEnd => "Loop End",
+            LoopStopAt::Fade => "Fade",
+        };
+        say(format!("Stop At {} → {}", at(old.stop_at), at(set.stop_at)));
+    }
+    if old.with_song != set.with_song {
+        say(format!("With Song {}", on(set.with_song)));
+    }
+}
+
+/// A loop's length setting: "Auto", "1 bar", "6 beats" or "Free".
+fn length(l: &LoopRow) -> String {
+    let unit = match l.unit {
+        LoopUnit::Free => return "Free".into(),
+        LoopUnit::Bars => "bar",
+        LoopUnit::Beats => "beat",
+    };
+    match l.count {
+        0 => format!("Auto ({unit}s)"),
+        1 => format!("1 {unit}"),
+        n => format!("{n} {unit}s"),
     }
 }
 

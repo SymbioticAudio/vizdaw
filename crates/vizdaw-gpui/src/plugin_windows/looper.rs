@@ -55,22 +55,6 @@ const PAD: f32 = 12.;
 /// A button's corners.
 const CORNER: f32 = 3.;
 
-/// Takes a panel's commands in place of the app.
-#[cfg(feature = "test-support")]
-type Sender = dyn Fn(&LooperCommand, &mut App);
-
-#[cfg(feature = "test-support")]
-struct SendHook(Rc<Sender>);
-
-#[cfg(feature = "test-support")]
-impl gpui::Global for SendHook {}
-
-/// Sends every looper panel's commands to `send` (tests).
-#[cfg(feature = "test-support")]
-pub fn set_looper_sender(cx: &mut App, send: impl Fn(&LooperCommand, &mut App) + 'static) {
-    cx.set_global(SendHook(Rc::new(send)));
-}
-
 /// What the panel keeps between draws.
 #[derive(Default)]
 pub(super) struct LooperState {
@@ -115,11 +99,6 @@ impl PluginWindowView {
             more,
             ..model::command(slot, action, at)
         };
-        #[cfg(feature = "test-support")]
-        if let Some(hook) = cx.try_global::<SendHook>().map(|h| h.0.clone()) {
-            hook(&command, cx);
-            return;
-        }
         self.with_plugin(cx, |_, d| model::run(&command, d));
     }
 

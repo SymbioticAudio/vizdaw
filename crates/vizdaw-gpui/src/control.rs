@@ -167,6 +167,8 @@ pub trait CallSource {
     fn epoch(&self) -> u64 {
         0
     }
+    /// The front song's loopers, for the channel's command list.
+    fn set_loopers(&self, _loopers: Vec<Value>) {}
 }
 
 /// The channel a call came on (Swift `Deferred.server`).

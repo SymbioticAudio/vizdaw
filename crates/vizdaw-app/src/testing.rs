@@ -9,6 +9,8 @@ use crate::DocSession;
 use crate::looper::LooperLive;
 use crate::session::CoreCalls;
 use crate::session::IdleNews;
+use core_control::registry::ArgValue;
+use core_dsp::looper::{LoopId, Press};
 use std::sync::Arc;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
@@ -303,6 +305,8 @@ struct Windows {
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
     /// The loopers.
     loopers: HashMap<u64, (LooperRow, LooperLive)>,
+    /// Every `looper_press`, in order.
+    looper_presses: Vec<(u64, Press, u64)>,
     /// The slots with an editor, and the size it opens at.
     editors: HashMap<u64, EditorSize>,
     /// Every `open_editor(slot, parent, scale)` that opened.
@@ -1781,6 +1785,12 @@ impl FakeSession {
         self.st().windows.loopers.insert(slot, (row, live));
     }
 
+    /// Every press on a looper that was taken: its slot, the press, and
+    /// its time on the host clock (0: now).
+    pub fn looper_presses(&self) -> Vec<(u64, Press, u64)> {
+        self.st().windows.looper_presses.clone()
+    }
+
     /// Slot `slot` holds no looper any more.
     pub fn forget_looper(&self, slot: u64) {
         self.st().windows.loopers.remove(&slot);
@@ -2593,6 +2603,39 @@ impl DocSession for FakeSession {
     }
     fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
         self.st().windows.loopers.get(&slot).cloned()
+    }
+    /// Logged as the command that makes it.
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "looper_press")?;
+        s.calls.push(match press {
+            Press::Loop(LoopId::One) => format!("looper.loop_1 slot={slot}"),
+            Press::Loop(LoopId::Two) => format!("looper.loop_2 slot={slot}"),
+            Press::Stop => format!("looper.stop slot={slot}"),
+            Press::Clear(LoopId::One) => format!("looper.clear slot={slot} loop=1"),
+            Press::Clear(LoopId::Two) => format!("looper.clear slot={slot} loop=2"),
+            Press::ClearAll => format!("looper.clear_all slot={slot}"),
+            Press::SongPlay | Press::SongStop => format!("song press slot={slot}"),
+        });
+        s.windows.looper_presses.push((slot, press, host_time_ns));
+        Ok(())
+    }
+    /// Logged as "id name=value …".
+    fn looper_change(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "looper_change")?;
+        let args = args.iter().map(|(name, v)| match v {
+            ArgValue::Text(t) => format!(" {name}={t}"),
+            ArgValue::Flag(f) => format!(" {name}={f}"),
+            ArgValue::Int(i) => format!(" {name}={i}"),
+        });
+        let line = format!("{id}{}", args.collect::<String>());
+        s.calls.push(line);
+        Ok(Self::command_result(&mut s))
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         let mut s = self.st();

@@ -34,6 +34,7 @@ fn command(id: &str, programmatic: bool) -> SurfaceEventRow {
     SurfaceEventRow::Command {
         id: id.into(),
         programmatic,
+        host_time_ns: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn step(id: &str, programmatic: bool) -> RelayStep {
     RelayStep::Command {
         id: id.into(),
         programmatic,
+        host_time_ns: None,
     }
 }
 
@@ -84,6 +86,7 @@ fn events_select_jog_and_run_commands() {
             id: "transport.stop".into(),
             programmatic: false,
             bypass: true,
+            host_time_ns: None,
         }]
     );
     assert_eq!(m.selected_strips(), &BTreeSet::from([2]));
@@ -183,11 +186,13 @@ fn dialog_commands_do_not_bypass() {
                 id: "file.save".into(),
                 programmatic: false,
                 bypass: false,
+                host_time_ns: None,
             },
             SurfaceCommand {
                 id: "transport.stop".into(),
                 programmatic: false,
                 bypass: true,
+                host_time_ns: None,
             },
         ]
     );
@@ -396,11 +401,13 @@ fn an_injected_save_opens_no_dialog() {
                 id: "file.save".into(),
                 programmatic: true,
                 bypass: false,
+                host_time_ns: None,
             },
             SurfaceCommand {
                 id: "edit.undo".into(),
                 programmatic: false,
                 bypass: true,
+                host_time_ns: None,
             },
         ]
     );

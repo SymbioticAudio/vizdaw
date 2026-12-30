@@ -12,6 +12,7 @@ pub(crate) mod args;
 pub(crate) mod basic;
 pub(crate) mod content;
 pub(crate) mod lanes;
+pub(crate) mod looper;
 pub(crate) mod midi;
 pub(crate) mod references;
 pub(crate) mod regions;
@@ -204,6 +205,13 @@ pub const TABLE: &[Entry] = &[
     mixer("mixer.replace_insert"),
     mixer("automation.set_mode"),
     mixer("mixer.load_preset"),
+    entry_of("looper.undo_layer", looper::change),
+    entry_of("looper.redo_layer", looper::change),
+    entry_of("looper.reverse", looper::change),
+    entry_of("looper.half", looper::change),
+    entry_of("looper.set_length", looper::change),
+    entry_of("looper.set_level", looper::change),
+    entry_of("looper.set_option", looper::change),
 ];
 
 /// The table's row for `id`.

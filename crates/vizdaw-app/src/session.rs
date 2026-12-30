@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::looper::LooperLive;
+use core_control::registry::ArgValue;
+use core_dsp::looper::Press;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::{
@@ -561,6 +563,13 @@ pub trait DocSession: Send + Sync {
     fn looper(&self, _slot: u64) -> Option<(LooperRow, LooperLive)> {
         None
     }
+    /// A press on looper `slot`, made at `host_time_ns` on the host clock
+    /// (0: now).
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError>;
+    /// Runs looper command `id`, a change to the song, with every argument
+    /// given: one undo step, or part of the open edit.
+    fn looper_change(&self, id: &str, args: &[(String, ArgValue)])
+    -> Result<DocSnapshot, VizError>;
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`
@@ -777,6 +786,16 @@ impl DocSession for Session {
             ..view.into()
         };
         Some((row, live))
+    }
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError> {
+        Session::looper_press(self, slot, press, host_time_ns)
+    }
+    fn looper_change(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<DocSnapshot, VizError> {
+        Session::looper_change(self, id, args)
     }
     fn path(&self) -> Result<Option<String>, VizError> {
         Session::path(self)

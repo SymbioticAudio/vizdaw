@@ -465,6 +465,7 @@ fn kontrol_buttons_become_events_for_the_app() {
     let c = |id: &str| E::Command {
         id: id.into(),
         programmatic: true,
+        host_time_ns: None,
     };
     assert_eq!(
         s.take_surface_events().unwrap(),
@@ -916,6 +917,7 @@ fn count_in_and_automation_reach_the_app_and_light_with_its_state() {
             E::Command {
                 id: "automation.suspend".into(),
                 programmatic: true,
+                host_time_ns: None
             },
         ]
     );
@@ -1362,7 +1364,8 @@ fn a_command_learned_on_the_main_port_runs_beside_a_keyboard_not_driven() {
         s.take_surface_events().unwrap(),
         vec![E::Command {
             id: "transport.play_stop".into(),
-            programmatic: true
+            programmatic: true,
+            host_time_ns: None
         }]
     );
     assert_eq!(row(1).ignored, 0, "the keyboard heard nothing");

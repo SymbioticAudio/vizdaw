@@ -80,6 +80,15 @@ impl Session {
                     .ok_or_else(|| bad(format!("{id} is not a mixer command.")))?;
                 return self.run_mixer_edit(entry.id, title, &args);
             }
+            // The looper's changes wait for a layer that ended just now.
+            if core_control::looper::IDS.contains(&entry.id) {
+                let inner = self.lock_inner();
+                if inner.edit_label.is_some() || inner.history.in_transaction() {
+                    return Err(edit_open_busy());
+                }
+                drop(inner);
+                return self.looper_change(entry.id, &args);
+            }
             let host = LiveLookup(self.id);
             // Running plug-ins the edit removes are captured first, so
             // Undo restores their state.

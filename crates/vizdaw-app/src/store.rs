@@ -320,6 +320,11 @@ impl DocumentStore {
         self.core.clone()
     }
 
+    /// Whether an open song has a looper: its commands show in the lists.
+    pub fn has_looper(&self) -> bool {
+        self.documents.values().any(DocumentModel::has_looper)
+    }
+
     pub fn document(&self, id: DocId) -> Option<&DocumentModel> {
         self.documents.get(&id)
     }

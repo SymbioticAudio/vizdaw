@@ -54,6 +54,7 @@ pub mod co_producer_mixer;
 mod fixes;
 mod groups;
 pub mod looper;
+mod looper_commands;
 pub mod looper_row;
 mod translated;
 
@@ -14214,7 +14215,15 @@ impl Session {
                 }
                 A::Command(id) => {
                     let programmatic = a.programmatic;
-                    self.surface_event(inner, SurfaceEventRow::Command { id, programmatic });
+                    let host_time_ns = a.host_ns;
+                    self.surface_event(
+                        inner,
+                        SurfaceEventRow::Command {
+                            id,
+                            programmatic,
+                            host_time_ns,
+                        },
+                    );
                     true
                 }
                 // The registry moved the bank already.

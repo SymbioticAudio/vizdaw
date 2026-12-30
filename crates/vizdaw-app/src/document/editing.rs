@@ -52,7 +52,7 @@ impl DocumentModel {
 
     /// A drag holds an open edit: edits, undo and redo wait.
     pub fn gesture_open(&self) -> bool {
-        self.editor.gesture_open()
+        self.editor.gesture_open() || self.looper_drag_open()
     }
 
     /// A failure of a user action, in the status line.
@@ -90,7 +90,7 @@ impl DocumentModel {
         &mut self,
         body: impl FnOnce(&dyn crate::DocSession) -> Result<DocSnapshot, VizError>,
     ) -> bool {
-        if self.editor.gesture_open() {
+        if self.gesture_open() {
             self.say(GESTURE_OPEN.into());
             return false;
         }

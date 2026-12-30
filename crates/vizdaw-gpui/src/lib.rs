@@ -37,6 +37,7 @@ pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
 pub mod log_file;
+pub mod looper_keys;
 pub mod manual_window;
 pub mod measure;
 pub mod media_pool;
@@ -107,6 +108,8 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     learn_banner::install(cx);
     // A window's keys stay in its sheet while one is up.
     sheet_host::install(cx);
+    // A looper's key presses once, from the moment it went down.
+    looper_keys::install(cx);
     // Alerts and questions show as prompts when the state changes.
     alerts::install(&state, cx);
     // Any quit closes every plug-in editor before a session drops.

@@ -78,6 +78,8 @@ struct FakeCalls {
     replies: RefCell<Vec<(u64, Result<Value, ControlError>)>>,
     next: RefCell<u64>,
     left: RefCell<Vec<u64>>,
+    /// The loopers the pump told it of last.
+    loopers: RefCell<Vec<Value>>,
     extended: RefCell<Vec<(u64, Duration)>>,
     /// The audit token every call carries (a peer the server read).
     peer: RefCell<Option<[u32; 8]>>,
@@ -93,6 +95,7 @@ impl FakeCalls {
             replies: RefCell::default(),
             next: RefCell::new(first),
             left: RefCell::default(),
+            loopers: RefCell::default(),
             extended: RefCell::default(),
             peer: RefCell::default(),
             epoch: 1,
@@ -175,6 +178,10 @@ impl CallSource for FakeCalls {
 
     fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    fn set_loopers(&self, loopers: Vec<Value>) {
+        *self.loopers.borrow_mut() = loopers;
     }
 }
 
@@ -2322,4 +2329,118 @@ fn insert_tempo_shape_is_applied(cx: &mut TestAppContext) {
     assert_eq!(ran[0].0, "transport.insert_tempo");
     assert!(ran[0].1.iter().any(|a| a.name == "shape"
         && matches!(&a.value, ControlValue::Text { value } if value == "s_curve")));
+}
+
+/// Slot 10 on strip 1 is a looper: Loop 1 has two layers of which one
+/// sounds, and plays.
+fn put_looper(r: &Rig, cx: &mut TestAppContext) {
+    use vizdaw_app::looper::{LoopState, LoopView};
+    use vizdaw_ffi::looper::{LooperLoopRow, LooperRow, LooperView};
+    let mut strip = strip_row(1, "Guitar", vizdaw_ffi::mixer::StripKindRow::Bus);
+    let mut slot = vizdaw_app::testing::slot_row(10, "Looper");
+    slot.plugin.format = vizdaw_ffi::snapshot::PluginFormatTag::Builtin;
+    slot.plugin.id = "looper".into();
+    strip.inserts = vec![slot];
+    r.f.edit_mixer(|m| m.strips = vec![strip]);
+    let one = LooperLoopRow {
+        layers: 2,
+        shown: 1,
+        beats: Some(8),
+        level_db: -3.5,
+        ..LooperLoopRow::default()
+    };
+    let row = LooperRow {
+        loops: [one, LooperLoopRow::default()],
+        take_turns: true,
+        stop_at: Default::default(),
+        with_song: true,
+        bpm: 120.0,
+        sample_rate: 48_000.0,
+        input: None,
+        not_hearing: false,
+        own_strip: false,
+    };
+    let still = LoopView {
+        state: LoopState::Empty,
+        on: false,
+        position: 0.0,
+        layers: 0,
+        shown: 0,
+        len_beats: None,
+        frames: 0,
+        bpm: 120.0,
+        offset_beats: 0.0,
+    };
+    let playing = LoopView {
+        state: LoopState::Playing,
+        ..still
+    };
+    let view = LooperView {
+        loops: [playing, still],
+        loading: [false; 2],
+        out_of_tempo: [false; 2],
+        meet_beats: None,
+    };
+    r.f.set_looper(10, row, view.into());
+    // The song moved: its mixer is read again.
+    r.on_doc(cx, |d| d.undo());
+    r.f.clear_calls();
+}
+
+/// The command list tells of the front song's loopers, so that Co-Producer
+/// can name one.
+#[gpui::test]
+fn the_pump_tells_of_the_songs_loopers(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    cx.update(|cx| co_producer::pump(&r.co, cx));
+    assert!(r.co.loopers.borrow().is_empty());
+    put_looper(&r, cx);
+    cx.update(|cx| co_producer::pump(&r.co, cx));
+    let told = r.co.loopers.borrow().clone();
+    assert_eq!(told.len(), 1);
+    let l = &told[0];
+    assert_eq!((&l["slot"], &l["strip"]), (&json!(10), &json!("Guitar")));
+    assert_eq!(l["take_turns"], json!(true));
+    assert_eq!(l["stop_at"], json!("now"));
+    let one = &l["loops"][0];
+    assert_eq!(
+        (&one["loop"], &one["state"]),
+        (&json!(1), &json!("playing"))
+    );
+    assert_eq!(
+        (&one["layers"], &one["undone_layers"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(one["level_db"], json!("-3.5"));
+    assert_eq!(l["loops"][1]["state"], json!("empty"));
+}
+
+/// A press and a clear are answered with what was asked for; a setting is
+/// done at once.
+#[gpui::test]
+fn a_loopers_answer_says_what_was_asked_for(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    put_looper(&r, cx);
+    let plan = json!([
+        { "id": "looper.loop_1", "params": { "slot": 10 } },
+        { "id": "looper.clear", "params": { "slot": 10, "loop": 1 } },
+        { "id": "looper.clear", "params": { "slot": 10, "loop": 2 } },
+        { "id": "looper.reverse", "params": { "slot": 10, "loop": 1 } }
+    ]);
+    let v = ok(r.apply_allowed(cx, plan));
+    assert_eq!(
+        v["results"],
+        json!([
+            "looper.loop_1: pressed; it acts when its beat or its Stop At comes",
+            "looper.clear: asked for; it is silent now and leaves the song shortly",
+            // Nothing is left of it in the song.
+            "looper.clear: done",
+            "looper.reverse: done"
+        ])
+    );
+    // Without a yes nothing is pressed.
+    r.f.clear_calls();
+    let e = err(r.run(cx, "looper.loop_1", json!({ "slot": 10 })));
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert!(r.f.calls().is_empty(), "{:?}", r.f.calls());
 }

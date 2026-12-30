@@ -1,0 +1,233 @@
+//! The looper's commands in the core (looper plan Task 10): the changes to
+//! the song by their registry names, and what Co-Producer's sheet says.
+//! Offline, on the fixture song, whose looper has a loop of three layers.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use vizdaw_ffi::co_producer::PlannedRow;
+use vizdaw_ffi::co_producer_fixture::{self, Fixture, int, text};
+use vizdaw_ffi::control::ControlArg;
+use vizdaw_ffi::looper::LooperRow;
+use vizdaw_ffi::{Session, VizError};
+
+use core_control::registry::ArgValue;
+use core_model::looper::{LoopStopAt, LoopUnit};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    vizdaw_ffi::host::force_offline();
+    vizdaw_ffi::host::set_offline_rate(48_000.0);
+    vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
+    g
+}
+
+fn fixture() -> (Arc<Session>, Fixture) {
+    co_producer_fixture::build().expect("the fixture song")
+}
+
+type Args = Vec<(String, ArgValue)>;
+
+fn args(slot: u64, more: &[(&str, ArgValue)]) -> Args {
+    let slot = ("slot".to_owned(), ArgValue::Int(slot as i64));
+    let more = more.iter().map(|(n, v)| ((*n).to_owned(), v.clone()));
+    std::iter::once(slot).chain(more).collect()
+}
+
+fn words(v: &str) -> ArgValue {
+    ArgValue::Text(v.into())
+}
+
+fn row(s: &Session, slot: u64) -> LooperRow {
+    s.looper(slot).expect("a looper").0
+}
+
+fn message(e: VizError) -> String {
+    match e {
+        VizError::Model { message } | VizError::Busy { message } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_looper_change_is_one_undo_step() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let one = &[("loop", ArgValue::Int(1))];
+    let two = ("loop", ArgValue::Int(2));
+    let run = |id: &str, more: &[(&str, ArgValue)]| {
+        s.looper_change(id, &args(slot, more))
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"))
+            .undo_label
+    };
+    let old = row(&s, slot);
+    assert_eq!((old.loops[0].layers, old.loops[0].shown), (3, 2));
+    run("looper.redo_layer", one);
+    assert_eq!(row(&s, slot).loops[0].shown, 3);
+    let undo = run("looper.undo_layer", one);
+    assert_eq!(undo.as_deref(), Some("Undo Layer"));
+    assert_eq!(row(&s, slot).loops[0].shown, 2);
+    for on in [true, false] {
+        run("looper.reverse", one);
+        run("looper.half", one);
+        let now = row(&s, slot);
+        assert_eq!((now.loops[0].reverse, now.loops[0].half), (on, on));
+        assert!(!now.loops[1].reverse, "the other loop stays");
+    }
+    let six = [
+        two.clone(),
+        ("unit", words("beats")),
+        ("count", ArgValue::Int(6)),
+    ];
+    run("looper.set_length", &six);
+    let now = row(&s, slot);
+    assert_eq!(
+        (now.loops[1].unit, now.loops[1].count),
+        (LoopUnit::Beats, 6)
+    );
+    run("looper.set_level", &[one[0].clone(), ("db", words("-3.5"))]);
+    assert_eq!(row(&s, slot).loops[0].level_db, -3.5);
+    for (option, value) in [
+        ("take_turns", "on"),
+        ("with_song", "off"),
+        ("stop_at", "loop_end"),
+    ] {
+        let set = [("option", words(option)), ("value", words(value))];
+        run("looper.set_option", &set);
+    }
+    let now = row(&s, slot);
+    assert_eq!(
+        (now.take_turns, now.with_song, now.stop_at),
+        (true, false, LoopStopAt::LoopEnd)
+    );
+    s.undo().unwrap();
+    assert_eq!(row(&s, slot).stop_at, LoopStopAt::Now, "one step each");
+    assert!(row(&s, slot).take_turns);
+    // As it is already: no step.
+    run("looper.set_level", &[one[0].clone(), ("db", words("-3.5"))]);
+    s.undo().unwrap();
+    assert!(row(&s, slot).with_song, "the step before is undone");
+}
+
+#[test]
+fn a_looper_change_that_cannot_be_says_why() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let says = |id: &str, slot: u64, loop_: i64, more: &[(&str, ArgValue)]| {
+        let mut all = vec![("loop", ArgValue::Int(loop_))];
+        all.extend_from_slice(more);
+        message(s.looper_change(id, &args(slot, &all)).unwrap_err())
+    };
+    let before = s.debug_document_json();
+    assert_eq!(
+        says("looper.undo_layer", slot, 2, &[]),
+        "Loop 2 has no layer to undo."
+    );
+    assert_eq!(
+        says("looper.redo_layer", slot, 2, &[]),
+        "Loop 2 has no layer to redo."
+    );
+    let bars = [("unit", words("bars")), ("count", ArgValue::Int(4))];
+    assert!(says("looper.set_length", slot, 1, &bars).contains("clear the loop"));
+    assert!(says("looper.reverse", slot, 3, &[]).contains("`loop`"));
+    assert!(says("looper.reverse", fx.own_builtin, 1, &[]).contains("no looper"));
+    assert!(says("looper.reverse", u64::MAX / 2, 1, &[]).contains("no looper"));
+    assert!(says("looper.set_level", slot, 1, &[("db", words("13"))]).contains("`db`"));
+    assert_eq!(s.debug_document_json(), before, "nothing changed");
+}
+
+#[test]
+fn the_sheet_says_what_a_looper_does() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = || int("slot", fx.own_looper);
+    let first = || int("loop", 1);
+    let cases: Vec<(&str, Vec<ControlArg>, &str, bool)> = vec![
+        (
+            "looper.loop_1",
+            vec![slot()],
+            "insert Looper Loop 1 pressed: it plays, stops or records a layer",
+            true,
+        ),
+        (
+            "looper.loop_2",
+            vec![slot()],
+            "insert Looper Loop 2 pressed: it records",
+            true,
+        ),
+        (
+            "looper.stop",
+            vec![slot()],
+            "insert Looper stops both loops",
+            true,
+        ),
+        (
+            "looper.clear",
+            vec![slot(), first()],
+            "insert Looper Loop 1 cleared",
+            true,
+        ),
+        (
+            "looper.clear_all",
+            vec![slot()],
+            "insert Looper both loops cleared",
+            true,
+        ),
+        // Its own looper: a setting needs no yes.
+        (
+            "looper.set_level",
+            vec![slot(), first(), text("db", "-3.5")],
+            "insert Looper Loop 1 level 0.0 dB → −3.5 dB",
+            false,
+        ),
+    ];
+    let before = s.debug_document_json();
+    for (id, args, change, asks) in cases {
+        let plan = vec![PlannedRow {
+            id: id.into(),
+            args,
+        }];
+        let p = s
+            .co_producer_preview(plan)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let said: Vec<_> = p.items.iter().map(|i| i.change.as_str()).collect();
+        assert_eq!(said, [change], "{id}");
+        assert_eq!(p.items[0].thing, "Strip Fixture Loops (Co-Producer)");
+        assert_eq!(p.items[0].composers_work, asks, "{id}");
+        s.co_producer_forget(p.token);
+    }
+    assert_eq!(s.debug_document_json(), before, "a preview runs nothing");
+    let plan = vec![PlannedRow {
+        id: "looper.stop".into(),
+        args: vec![int("slot", fx.own_builtin)],
+    }];
+    let e = message(s.co_producer_preview(plan).unwrap_err());
+    assert!(e.contains("names no looper"), "{e}");
+}
+
+/// The app opens an edit for a level that is dragged.
+#[test]
+fn a_dragged_level_is_one_undo_step() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let to = |db: &str| {
+        let all = args(slot, &[("loop", ArgValue::Int(1)), ("db", words(db))]);
+        s.looper_change("looper.set_level", &all).unwrap();
+    };
+    s.begin_edit("Change Looper".into()).unwrap();
+    for db in ["-1.0", "-2.0", "-3.0", "-3.0"] {
+        to(db);
+    }
+    let undo = s.end_edit().unwrap().undo_label;
+    assert_eq!(undo.as_deref(), Some("Change Looper"));
+    assert_eq!(row(&s, slot).loops[0].level_db, -3.0);
+    // One that ends where it began is no step.
+    s.begin_edit("Change Looper".into()).unwrap();
+    to("-3.0");
+    s.end_edit().unwrap();
+    s.undo().unwrap();
+    assert_eq!(row(&s, slot).loops[0].level_db, 0.0);
+}
