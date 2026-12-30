@@ -22,7 +22,7 @@ use core_model::command::{Command, LaneCmd, RoutingCmd};
 use core_model::format::BitDepth;
 use core_model::ids::{AnyId, PluginInstanceId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
-use core_model::looper::{LoopSet, LoopUnit};
+use core_model::looper::{LoopSet, LoopStopAt, LoopUnit};
 use left::{Left, autosave_ten_times, autosaved, leave};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -1695,20 +1695,134 @@ fn the_first_press_counts_after_the_engine_was_let_go() {
                 assert_eq!(x.state(One), LoopState::Stopped, "{how:?}: nothing sounds");
             }
             x.press(Press::Loop(id));
-            // Loop 1 goes on where it was, so this is an overdub.
+            // Another song stopped Loop 1. Without one it goes on.
+            let stopped = matches!(how, LetGo::SongPlayed | LetGo::LooperUsed);
             let start = Instant::now();
             x.until("the press", |x| {
                 assert!(start.elapsed().as_secs() < 5, "{how:?} {id:?}: dropped");
                 x.state(id)
                     == match id {
+                        One if stopped => LoopState::Playing,
                         One => LoopState::Overdubbing,
                         Two => LoopState::Recording,
                     }
             });
+            if stopped && id == One {
+                x.run(100);
+                assert_eq!(x.state(One), LoopState::Playing, "{how:?}: no overdub");
+            }
             x.s.close().unwrap();
             y.s.close().unwrap();
             reset_host();
         }
+    }
+}
+
+/// Both loops play, `unit` long, when another song takes the engine.
+fn both_stopped_by_another_song(unit: LoopUnit, how: LetGo) -> (Song, Song) {
+    let (x, y) = (song(), song());
+    for id in [One, Two] {
+        if unit == LoopUnit::Bars {
+            x.edit(LooperCmd::Set {
+                slot: PluginInstanceId(x.slot),
+                loop_: at(id) as u8,
+                change: LoopChange::Length { unit, count: 1 },
+            });
+            // It ends by itself.
+            x.press(Press::Loop(id));
+            x.wait_state(id, LoopState::Playing);
+        } else {
+            x.record(id, 1_000);
+        }
+        x.wait_layers(id, 1);
+    }
+    x.until("the middle", |x| (0.4..0.6).contains(&x.position(One)));
+    let_go(&x, &y, how);
+    for id in [One, Two] {
+        assert_eq!(x.state(id), LoopState::Stopped);
+    }
+    (x, y)
+}
+
+#[test]
+fn a_loop_that_another_song_stopped_plays_from_the_top() {
+    let _g = serial();
+    for (unit, id, how) in [
+        (LoopUnit::Free, One, LetGo::SongPlayed),
+        (LoopUnit::Free, Two, LetGo::LooperUsed),
+        (LoopUnit::Bars, One, LetGo::LooperUsed),
+        (LoopUnit::Bars, Two, LetGo::SongPlayed),
+    ] {
+        let what = format!("{unit:?} {id:?}");
+        let (x, y) = both_stopped_by_another_song(unit, how);
+        let other = if id == One { Two } else { One };
+        let view = |x: &Song, id| x.s.looper_now(x.slot).unwrap().view.loops[at(id)];
+        x.press(Press::Loop(id));
+        x.until("the press", |x| {
+            let now = view(x, id);
+            assert_ne!(now.state, LoopState::Overdubbing, "{what}");
+            assert_eq!(view(x, other).state, LoopState::Stopped, "{what}");
+            now.state == LoopState::Playing
+        });
+        let now = view(&x, id);
+        assert!(now.position < 0.3, "{what}: {now:?}");
+        if unit == LoopUnit::Bars {
+            let beats = now.offset_beats;
+            assert!((beats - beats.round()).abs() < 0.01, "{what}: {now:?}");
+        }
+        x.run(400);
+        assert_eq!(view(&x, id).state, LoopState::Playing, "{what}");
+        assert_eq!(view(&x, other).state, LoopState::Stopped, "{what}");
+        assert!(view(&x, other).on, "{what}: the song's Play starts it");
+        // The next press is an overdub.
+        x.press(Press::Loop(id));
+        x.wait_state(id, LoopState::Overdubbing);
+        x.run(200);
+        x.press(Press::Loop(id));
+        x.wait_state(id, LoopState::Playing);
+        x.s.play(x.s.snapshot().unwrap().sequences[0].id).unwrap();
+        x.wait_state(other, LoopState::Playing);
+        assert_eq!(x.state(id), LoopState::Playing, "{what}");
+        x.s.close().unwrap();
+        y.s.close().unwrap();
+        reset_host();
+    }
+}
+
+/// With Song decides, whether or not the song played when it was cut off.
+#[test]
+fn play_starts_the_loops_that_another_song_stopped() {
+    let _g = serial();
+    for (played, with_song) in [(false, true), (true, true), (true, false)] {
+        let (x, y) = (song(), song());
+        let seq = x.s.snapshot().unwrap().sequences[0].id;
+        x.record(One, 400);
+        x.wait_layers(One, 1);
+        x.edit(LooperCmd::SetOptions {
+            slot: PluginInstanceId(x.slot),
+            take_turns: false,
+            stop_at: LoopStopAt::Now,
+            with_song,
+        });
+        if played {
+            x.s.play(seq).unwrap();
+            x.run(200);
+            assert_eq!(x.state(One), LoopState::Playing);
+        }
+        let_go(&x, &y, LetGo::SongPlayed);
+        assert_eq!(x.state(One), LoopState::Stopped);
+        x.s.play(seq).unwrap();
+        let want = if with_song {
+            LoopState::Playing
+        } else {
+            LoopState::Stopped
+        };
+        x.run(300);
+        assert_eq!(x.state(One), want, "played {played}, with song {with_song}");
+        assert!(x.s.looper_now(x.slot).unwrap().view.loops[0].on);
+        x.s.close().unwrap();
+        y.s.close().unwrap();
+        reset_host();
     }
 }
 

@@ -1532,7 +1532,8 @@ impl Session {
                 };
                 put(&mut view.loops, id, v);
             } else if !plays && v.state != LoopState::Empty {
-                (v.state, v.on) = (LoopState::Stopped, false);
+                // Whether it is on does not change.
+                v.state = LoopState::Stopped;
                 put(&mut view.loops, id, v);
             }
             if has && v.state == LoopState::Empty {

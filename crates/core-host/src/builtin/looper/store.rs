@@ -1012,11 +1012,36 @@ impl LoopStore {
             deck.show_on(shared);
             if deck.engine.is_some() {
                 let rate = deck.rate;
-                self.renew(&mut deck, desk, rate, 0, passed);
+                self.renew(&mut deck, desk, rate, 0, Some(passed));
                 deck.paused = paused;
                 shared.fresh.store(true, Ordering::Release);
             }
             shared.idle();
+        }
+        shared.put_deck(deck);
+        if shared.running.load(Ordering::Acquire) {
+            desk.ask(shared);
+        }
+        true
+    }
+
+    /// Another song had the audio engine: the loops are stopped, and do not go
+    /// on in their time as after [`LoopStore::finish`]. Those that were on
+    /// stay on, for the song's Play. To be called before this song's blocks
+    /// come again. Main thread. False if the engine could not be had.
+    pub fn rest(&self) -> bool {
+        let shared = &*self.shared;
+        let desk = &mut *lock(&shared.desk);
+        let Some(mut deck) = shared.take_deck(Duration::from_millis(100)) else {
+            return false;
+        };
+        if deck.engine.is_some() {
+            deck.stop();
+            let rate = deck.rate;
+            self.renew(&mut deck, desk, rate, 0, None);
+            deck.song_stopped();
+            deck.show_on(shared);
+            shared.fresh.store(true, Ordering::Release);
         }
         shared.put_deck(deck);
         if shared.running.load(Ordering::Acquire) {
@@ -1067,7 +1092,7 @@ impl LoopStore {
         // A take ends with a restart, and one that waits is given up: a new
         // engine has neither.
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
-            self.renew(&mut deck, desk, rate, max_frames, 0);
+            self.renew(&mut deck, desk, rate, max_frames, Some(0));
         }
         shared.fresh.store(true, Ordering::Release);
         shared.put_deck(deck);
@@ -1086,19 +1111,30 @@ impl LoopStore {
         true
     }
 
-    /// Gives `deck` a new engine at `rate` that plays the same loops. It has
-    /// run on for `passed` frames after the last block.
-    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize, passed: u64) {
+    /// Gives `deck` a new engine at `rate` with the same loops. They play on:
+    /// it has run for `passed` frames after the last block. None: they are
+    /// stopped.
+    fn renew(
+        &self,
+        deck: &mut Deck,
+        desk: &mut Desk,
+        rate: f64,
+        max_frames: usize,
+        passed: Option<u64>,
+    ) {
         let shared = &*self.shared;
         let from = deck.rate;
-        let passed = passed + shared.settle(deck, desk);
+        let settled = shared.settle(deck, desk);
         // What was still asked of the old engine is asked again of the new.
         while let Ok(msg) = deck.ends.msgs.pop() {
             if let Msg::Load { loop_, .. } = msg {
                 shared.held.fetch_sub(count_all(&loop_), Ordering::AcqRel);
             }
         }
-        let mut taken = deck.take_loops(passed);
+        let mut taken = deck.take_loops(passed.unwrap_or(0) + settled);
+        if passed.is_none() {
+            (taken.iter_mut().flatten()).for_each(|t| t.playing = None);
+        }
         desk.collect(&shared.held);
         let had: i64 = taken.iter().flatten().map(|t| count_all(&t.loop_)).sum();
         desk.convert(&mut taken, from, rate);

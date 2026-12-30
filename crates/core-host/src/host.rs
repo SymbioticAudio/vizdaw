@@ -592,6 +592,14 @@ impl PluginHost {
         self.loopers.get(&id).cloned()
     }
 
+    /// Another song had the audio engine: the loops are stopped now that this
+    /// one gets it back ([`LoopStore::rest`]).
+    pub fn rest_loopers(&self) {
+        for store in self.loopers.values() {
+            store.rest();
+        }
+    }
+
     /// Instance `id`, if loaded (for its editor and parameter list).
     pub fn instance(&mut self, id: PluginInstanceId) -> Option<&mut dyn PluginInstance> {
         match self.slots.get_mut(&id).map(|s| &mut s.state) {

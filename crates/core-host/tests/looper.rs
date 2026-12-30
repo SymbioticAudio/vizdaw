@@ -456,6 +456,39 @@ fn loops_survive_a_restart() {
 }
 
 #[test]
+fn loops_that_rest_wait_for_a_press_or_the_songs_play() {
+    // The effect may go on with the processor it had, or start again.
+    for starts_again in [false, true] {
+        // Whether the song plays when the blocks come again.
+        for plays in [false, true] {
+            let mut rig = Rig::one_bar(four_tones);
+            rig.to(4.7);
+            assert!(rig.store.rest());
+            let view = rig.store.view().loops[0];
+            assert_eq!((view.state, view.on), (LoopState::Stopped, true));
+            if starts_again {
+                rig.restart();
+            }
+            if !plays {
+                rig.play(false);
+            }
+            let wet = rig.to(6.0);
+            if plays {
+                // As the song's Play does.
+                assert_eq!(rig.state(One), LoopState::Playing);
+                continue;
+            }
+            assert!(wet.iter().all(|w| *w == 0.0), "it is silent");
+            assert_eq!(rig.state(One), LoopState::Stopped);
+            rig.press(Press::Loop(One), 6.0);
+            rig.to(6.6);
+            assert_eq!(rig.state(One), LoopState::Playing);
+            assert_eq!(rig.song.done.len(), 1, "no layer came twice");
+        }
+    }
+}
+
+#[test]
 fn a_loop_of_another_length_than_the_bar_comes_back_on_its_beat() {
     // Three beats, restarted in the second round.
     let mut rig = Rig::new(four_tones);
