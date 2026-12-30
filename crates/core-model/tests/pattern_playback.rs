@@ -5,7 +5,7 @@ use core_model::command::{
     Command, DrumCmd, EventCmd, LaneCmd, PasteEvent, PasteTrack, ReferenceCmd, RoutingCmd,
     SequenceCmd, apply,
 };
-use core_model::document::{DestKind, Document, DocumentRepr};
+use core_model::document::{DestKind, Document};
 use core_model::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
 use core_model::ids::{DestId, EventId, LaneId, SeqId, StepRowId};
 use core_model::lane::QuantizeSpec;
@@ -13,6 +13,7 @@ use core_model::midi_region::{NOT_A_HOME, owner_at};
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::query::usage::unresolved_events;
 use core_model::query::{ResolvedEvent, flatten, seq_length};
+use core_model::rules::validate;
 use core_model::selection::ViewFilter;
 use core_model::sequence::SeqLength;
 use core_model::time::Tick;
@@ -428,8 +429,5 @@ fn copies_may_share_row_ids() {
     };
     let d = run(&d, Command::Event(duplicate));
     assert_eq!(starts(&d), [0, BAR]);
-    let mut repr = DocumentRepr::from(d);
-    repr.counters.step_row = 37;
-    let d = Document::from_parts(repr).unwrap();
-    assert_eq!(core_model::rules::validate(&d), Vec::<String>::new());
+    assert_eq!(validate(&d), Vec::<String>::new());
 }

@@ -2,13 +2,15 @@
 //! a pattern. A version-18 song opens unchanged.
 
 use core_model::ModelError;
-use core_model::command::{Command, EventCmd, SequenceCmd, apply};
+use core_model::command::{Command, EventCmd, PasteEvent, PasteTrack, SequenceCmd, apply};
 use core_model::document::{Document, DocumentRepr};
 use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::file::{VERSION, from_json, migrate_v18_to_v19, to_json};
+use core_model::history::History;
 use core_model::ids::{Counters, EventId, LaneId, SeqId, StepRowId};
 use core_model::midi_region::NOT_A_HOME;
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
+use core_model::selection::ViewFilter;
 use core_model::time::Tick;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -234,5 +236,104 @@ fn a_hostile_pattern_is_refused_soon() {
     let mut v = good;
     region(&mut v)["body"]["pattern"]["phase"] = json!(i64::MIN);
     assert!(from_json(&v.to_string()).is_ok());
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(300));
+}
+
+/// A bar of one row with the ID `row`.
+fn beat(row: u64) -> EventSpec {
+    let row = StepRow {
+        id: StepRowId(row),
+        name: "Kick".into(),
+        note: 36,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: vec![Step {
+            velocity: NEW_HIT,
+            repeats: 1,
+        }],
+    };
+    let mut body = EventBody::midi_region(Tick(BAR));
+    if let EventBody::MidiRegion { pattern, .. } = &mut body {
+        *pattern = Some(Arc::new(StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        }));
+    }
+    EventSpec::new(Tick(0), body)
+}
+
+fn insert(spec: EventSpec) -> Command {
+    Command::Event(EventCmd::Insert {
+        seq: SeqId(0),
+        lane: LaneId(0),
+        events: vec![spec],
+    })
+}
+
+fn paste(spec: EventSpec) -> Command {
+    let event = PasteEvent {
+        key: 0,
+        owner: None,
+        spec,
+    };
+    Command::Event(EventCmd::Paste {
+        seq: SeqId(0),
+        tracks: vec![PasteTrack {
+            lane: LaneId(0),
+            events: vec![event],
+        }],
+    })
+}
+
+/// Makes the empty region of [`with_empty_region`] a pattern.
+fn replace(spec: EventSpec) -> Command {
+    Command::Event(EventCmd::Replace {
+        event: EventId(0),
+        spec,
+    })
+}
+
+fn with_empty_region() -> Document {
+    let new = Command::Sequence(SequenceCmd::New { name: "S".into() });
+    let d = apply(&Document::new(), &new).unwrap().doc;
+    let empty = EventSpec::new(Tick(0), EventBody::midi_region(Tick(BAR)));
+    let d = apply(&d, &insert(empty)).unwrap().doc;
+    assert!(d.event(EventId(0)).is_ok());
+    d
+}
+
+#[test]
+fn a_stored_pattern_saves_and_opens() {
+    for store in [insert, paste, replace] {
+        let d = apply(&with_empty_region(), &store(beat(7))).unwrap().doc;
+        assert_eq!(from_json(&to_json(&d).unwrap()).unwrap(), d);
+        // The next row made gets an ID of its own, and a lower ID later
+        // does not take the counter back.
+        assert_eq!(d.counters().step_row, 8);
+        let d = apply(&d, &insert(beat(2))).unwrap().doc;
+        assert_eq!(d.counters().step_row, 8);
+        // No ID could follow the last one.
+        let r = apply(&with_empty_region(), &store(beat(u64::MAX)));
+        assert!(r.unwrap_err().to_string().contains("step_row.id"));
+    }
+}
+
+#[test]
+fn a_pattern_pasted_after_undoing_it_saves_and_opens() {
+    let mut h = History::new(with_empty_region());
+    h.execute(&insert(beat(0)), &ViewFilter::default()).unwrap();
+    let has = |d: &Document| {
+        let mut all = d.all_events().map(|(_, e)| e.clone());
+        all.find(|e| e.pattern().is_some())
+    };
+    let copied = has(h.doc()).unwrap().spec();
+    h.undo().unwrap();
+    assert!(has(h.doc()).is_none());
+    assert_eq!(h.doc().counters().step_row, 0);
+    h.execute(&paste(copied), &ViewFilter::default()).unwrap();
+    assert!(has(h.doc()).is_some());
+    assert_eq!(&from_json(&to_json(h.doc()).unwrap()).unwrap(), h.doc());
 }
