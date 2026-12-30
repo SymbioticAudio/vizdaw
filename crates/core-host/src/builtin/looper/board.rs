@@ -2,6 +2,7 @@
 //! read by any other, without a lock.
 
 use core_dsp::looper::{LoopState, LoopView};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 /// The words one loop takes, and all of them.
@@ -44,6 +45,8 @@ pub(super) const NOTHING: LooperView = LooperView {
 pub(super) struct Board {
     count: AtomicU32,
     words: [AtomicU64; ALL],
+    /// What a reader last got: the audio thread does not touch it.
+    good: Mutex<LooperView>,
 }
 
 const STATES: [LoopState; 8] = [
@@ -109,6 +112,7 @@ impl Board {
         let board = Board {
             count: AtomicU32::new(0),
             words: [const { AtomicU64::new(0) }; ALL],
+            good: Mutex::new(NOTHING),
         };
         board.write(&NOTHING);
         board
@@ -129,28 +133,42 @@ impl Board {
         self.count.store(count.wrapping_add(2), Ordering::Release);
     }
 
-    /// The last view, whole.
+    /// The last view, whole; an earlier one if the audio thread does not get
+    /// done with writing it. Not for the audio thread.
     pub fn read(&self) -> LooperView {
+        let mut good = self.good.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(view) = self.try_read() {
+            *good = view;
+        }
+        *good
+    }
+
+    /// The last view, if it can be had whole.
+    fn try_read(&self) -> Option<LooperView> {
         let mut words = [0; ALL];
-        for _ in 0..TRIES {
+        let whole = (0..TRIES).any(|_| {
             let before = self.count.load(Ordering::Acquire);
             for (to, from) in words.iter_mut().zip(&self.words) {
                 *to = from.load(Ordering::Relaxed);
             }
             fence(Ordering::Acquire);
-            if before % 2 == 0 && self.count.load(Ordering::Relaxed) == before {
-                break;
+            let whole = before % 2 == 0 && self.count.load(Ordering::Relaxed) == before;
+            if !whole {
+                std::hint::spin_loop();
             }
-            std::hint::spin_loop();
+            whole
+        });
+        if !whole {
+            return None;
         }
         let [a, b, c, d, e, f, g, h, i, j, k, l, meet] = words;
         let (one, late_one) = unpack([a, b, c, d, e, f]);
         let (two, late_two) = unpack([g, h, i, j, k, l]);
-        LooperView {
+        Some(LooperView {
             loops: [one, two],
             meet_beats: word_beats(meet),
             out_of_tempo: [late_one, late_two],
-        }
+        })
     }
 }
 
@@ -182,5 +200,64 @@ mod tests {
             board.write(&view);
             assert_eq!(board.read(), view);
         }
+    }
+
+    /// A view whose every number is `n`.
+    fn all(n: u16) -> LooperView {
+        let one = LoopView {
+            state: STATES[usize::from(n) % STATES.len()],
+            on: n % 2 == 1,
+            position: f32::from(n),
+            layers: n,
+            shown: n,
+            len_beats: Some(u32::from(n) + 1),
+            frames: u64::from(n),
+            bpm: f64::from(n),
+            offset_beats: f64::from(n),
+        };
+        LooperView {
+            loops: [one; 2],
+            meet_beats: Some(u32::from(n) + 1),
+            out_of_tempo: [n % 2 == 1; 2],
+        }
+    }
+
+    #[test]
+    fn a_reader_never_sees_half_a_view() {
+        let board = Board::new();
+        board.write(&all(0));
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut n = 0u16;
+                while !over.load(Ordering::Relaxed) {
+                    n = n.wrapping_add(1);
+                    board.write(&all(n));
+                }
+            });
+            let mut seen = std::collections::BTreeSet::new();
+            let mut torn = None;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while seen.len() < 1_000 && torn.is_none() && std::time::Instant::now() < until {
+                let view = board.read();
+                let n = view.loops[0].layers;
+                seen.insert(n);
+                torn = (view != all(n)).then_some(view);
+            }
+            over.store(true, Ordering::Relaxed);
+            assert_eq!(torn, None);
+            assert!(seen.len() > 10, "the writer ran: {}", seen.len());
+        });
+    }
+
+    #[test]
+    fn a_view_that_is_never_done_leaves_the_last_good_one() {
+        let board = Board::new();
+        board.write(&all(7));
+        assert_eq!(board.read(), all(7));
+        // The audio thread was stopped half way through the next.
+        board.count.fetch_add(1, Ordering::Relaxed);
+        board.words[3].store(99, Ordering::Relaxed);
+        assert_eq!(board.read(), all(7));
     }
 }

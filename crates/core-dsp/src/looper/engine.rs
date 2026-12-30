@@ -246,22 +246,29 @@ impl LoopEngine {
     /// recording in progress is dropped. Layers of the old loop that the
     /// host has not been told of come through [`Port::send`] instead.
     ///
-    /// A loop that cannot be played comes straight back: one with more
-    /// than [`super::MAX_LAYERS`] places, or without a usable length. // RT
-    pub fn load(&mut self, id: LoopId, loop_: LoadedLoop) -> Option<LoadedLoop> {
+    /// A loop that cannot be played comes straight back in `Err`: one with
+    /// more than [`super::MAX_LAYERS`] places, or without a usable
+    /// length. // RT
+    pub fn load(&mut self, id: LoopId, loop_: LoadedLoop) -> Result<LoadedLoop, LoadedLoop> {
         let on = loop_.on;
         let was_on = self.rules.is_on(id);
         self.hold_back(id);
         let (tape, mut w) = self.parts(id);
-        match tape.load(loop_, &mut w) {
-            Err(back) => Some(back),
-            Ok(old) => {
-                let full = tape.count > 0;
-                self.rules.loaded(id, full, on);
-                *of(&mut self.takes, id) = None;
-                Some(LoadedLoop { on: was_on, ..old })
-            }
-        }
+        let old = tape.load(loop_, &mut w)?;
+        let full = tape.count > 0;
+        self.rules.loaded(id, full, on);
+        *of(&mut self.takes, id) = None;
+        Ok(LoadedLoop { on: was_on, ..old })
+    }
+
+    /// Whether the loop has a finished layer that the host has not been
+    /// told of with [`Out::LayerDone`], one whose last input is still to come
+    /// in included. Until it has, neither the loop nor how many of its layers
+    /// sound should be changed by the song: the host does not know yet what
+    /// the loop is. // RT
+    pub fn unannounced(&self, id: LoopId) -> bool {
+        let ended = self.takes.get(index(id)).copied().flatten().is_none();
+        self.tape(id).unannounced(ended) || self.out.unannounced(id)
     }
 
     /// The loop as its card shows it. // RT

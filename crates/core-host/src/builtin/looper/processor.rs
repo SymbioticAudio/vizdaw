@@ -15,19 +15,13 @@ use rtrb::{Consumer, Producer, PushError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Added to the device's run frames for the engine, so that a loop may have
-/// begun long before the device did.
+/// The engine's run frame at the device's 0, to begin with, so that a loop
+/// may have begun long before the device did.
 const LEAD: u64 = 1 << 40;
 /// The most presses given to the engine in one block. It holds 32.
 const PRESSES_A_BLOCK: usize = 16;
 /// The engine's holding buffer: a press cannot reach back further.
 const HELD_SECONDS: f64 = 2.0;
-/// The engine hands a layer out this long after it is whole, and at most two
-/// of its pieces of 256 frames later.
-const SETTLE_SECONDS: f64 = 0.5;
-const PIECES: f64 = 512.0;
-/// The most the engine lets the input come late.
-const MOST_SHIFT_SECONDS: f64 = 1.0;
 /// Both loops.
 pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 
@@ -66,8 +60,8 @@ pub(super) enum Msg {
     Shown {
         id: LoopId,
         shown: u16,
-        /// What the store takes the loop to be: if it is not, nothing is
-        /// done.
+        /// What the store takes the loop to be. If it is not, or has a layer
+        /// the store was not told of, nothing is done.
         layers: u16,
         told: u32,
     },
@@ -86,7 +80,15 @@ pub(super) enum Back {
     /// The loop's [`Msg::Shown`] or [`Msg::Load`] was carried out.
     Applied(LoopId),
     /// It was not: the loop has changed, or records.
-    Refused(LoopId),
+    Refused {
+        id: LoopId,
+        /// How many layers the loop has and shows, if the store has been told
+        /// of them all.
+        has: Option<(u16, u16)>,
+    },
+    /// The engine cannot play the loop of a [`Msg::Load`]; it went on with
+    /// what it had.
+    Rejected(LoopId),
     /// A loop let go of, to be freed.
     Old(LoadedLoop),
     /// A press emptied the loop.
@@ -162,15 +164,16 @@ pub(super) struct Deck {
     switches: [Switches; 2],
     /// How many finished layers of each loop the store was told of.
     told: [u32; 2],
-    /// The facts of the last block, and the run frame after it: 0 if what
-    /// comes next does not follow on from it.
+    /// Added to the device's run frames, so that the engine's never go back:
+    /// a device that stops and starts counts from 0 again.
+    lead: u64,
+    /// The facts of the last block, and the engine's run frame after it.
     last: Option<(BlockFacts, u64)>,
+    /// The engine ran on alone since then, or is a new one.
+    apart: bool,
     /// Loops to start in the first block: how many frames ago their round
     /// began.
     resume: [Option<u64>; 2],
-    /// The run frame up to which a loop may have layers that the store does
-    /// not know of.
-    busy_until: [u64; 2],
     /// Each loop's number of layers after the last block.
     layers: [u16; 2],
     /// Loops emptied by a press that the store must hear of.
@@ -224,9 +227,10 @@ impl Deck {
             rate: 0.0,
             switches: [Switches::NEW; 2],
             told: [0; 2],
+            lead: LEAD,
             last: None,
+            apart: true,
             resume: [None; 2],
-            busy_until: [0; 2],
             layers: [0; 2],
             emptied: [false; 2],
             on: [(false, 0.0); 2],
@@ -241,7 +245,7 @@ impl Deck {
         let (Some(engine), Some((mut facts, next))) = (&mut self.engine, self.last) else {
             return 0;
         };
-        if next == 0 {
+        if self.apart {
             // It has not run since it was settled, or made.
             return 0;
         }
@@ -249,14 +253,12 @@ impl Deck {
         let (from, start) = (facts.run, facts.beats);
         // A gap of more than a second ends what records.
         let mut run = next + (1.5 * self.rate) as u64;
-        let tail = (self.rate * (MOST_SHIFT_SECONDS + SETTLE_SECONDS) + PIECES) as u64;
         let most = run + (900.0 * self.rate) as u64;
-        let mut until = run + tail;
         facts.jumped = false;
         facts.song_started = false;
         facts.song_stopped = false;
-        let mut refused = false;
-        while (run < until || refused) && run < most {
+        let mut goes_on = true;
+        while goes_on && run < most {
             facts.run = run;
             if quarter > 0.0 && facts.playing {
                 facts.beats = start + (run - from) as f64 / quarter;
@@ -269,16 +271,12 @@ impl Deck {
                 refused: false,
             };
             engine.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &facts, &mut rings);
-            refused = rings.refused;
+            goes_on = rings.refused || BOTH.iter().any(|id| is_busy(engine, *id));
             run += BLOCK as u64;
-            if BOTH.iter().any(|id| records(engine.view(*id).state)) {
-                until = run + tail;
-            }
             serve();
         }
-        // Whatever comes next does not follow on from here.
-        self.busy_until = [0; 2];
-        self.last = Some((facts, 0));
+        self.apart = true;
+        self.last = Some((facts, run));
         run - next
     }
 
@@ -288,7 +286,7 @@ impl Deck {
         BOTH.map(|id| {
             let engine = self.engine.as_mut()?;
             let view = engine.view(id);
-            let loop_ = engine.load(id, no_loop())?;
+            let loop_ = engine.load(id, no_loop()).ok()?;
             let len = loop_.frames_exact * self.sounding(id);
             // One that the last change of rate left to be started has still
             // to be.
@@ -349,10 +347,11 @@ impl Deck {
         }
         self.rate = rate;
         self.told = [0; 2];
-        self.busy_until = [0; 2];
         self.emptied = [false; 2];
         // Only whether the song played still holds.
+        self.lead = LEAD;
         self.last = self.last.map(|(facts, _)| (facts, 0));
+        self.apart = true;
         let views = BOTH.map(|id| engine.view(id));
         self.layers = views.map(|v| v.layers);
         self.on = views.map(|v| (v.on, v.offset_beats));
@@ -361,12 +360,17 @@ impl Deck {
 
     /// Plays one block. // RT
     fn play(&mut self, l: &mut [f32], r: &mut [f32], info: &BlockInfo, shared: &Shared) {
-        let run = info.run.saturating_add(LEAD);
+        let (played, next) = self.last.map_or((false, 0), |(f, next)| (f.playing, next));
+        let mut run = info.run.saturating_add(self.lead);
+        let apart = std::mem::take(&mut self.apart);
+        let mut follows = run == next && !apart;
+        if run < next {
+            // The device counts from the start again: this comes next.
+            self.lead = self.lead.saturating_add(next - run);
+            run = next;
+            follows = false;
+        }
         let end = run.saturating_add(l.len().min(r.len()) as u64);
-        let (played, follows) = match self.last {
-            Some((facts, next)) => (facts.playing, next == run),
-            None => (false, false),
-        };
         let facts = BlockFacts {
             run,
             playing: info.playing,
@@ -386,7 +390,7 @@ impl Deck {
             shift: shift(info),
         };
         self.last = Some((facts, end));
-        self.take_messages(run);
+        self.take_messages();
         let Some(engine) = &mut self.engine else {
             return;
         };
@@ -419,23 +423,14 @@ impl Deck {
         engine.process(l, r, &facts, &mut rings);
         let refused = rings.refused;
         let views = BOTH.map(|id| engine.view(id));
-        let tail = (shift(info).max(0) as f64).min(MOST_SHIFT_SECONDS * self.rate)
-            + SETTLE_SECONDS * self.rate
-            + PIECES;
-        for (view, until) in views.iter().zip(&mut self.busy_until) {
-            if pressed > 0 || records(view.state) {
-                *until = end.saturating_add(tail as u64);
-            }
-            if refused {
-                *until = (*until).max(end.saturating_add(1));
-            }
-        }
+        let busy = BOTH.map(|id| refused || is_busy(engine, id));
         self.tell(&views, refused);
         let view = look(views, info.tempo_bpm);
         shared.board.write(&view);
-        for (busy, until) in shared.busy.iter().zip(self.busy_until) {
-            busy.store(end < until, Ordering::Relaxed);
+        for (to, busy) in shared.busy.iter().zip(busy) {
+            to.store(busy, Ordering::Relaxed);
         }
+        shared.blocks.fetch_add(1, Ordering::Relaxed);
         // After `busy`: once a press counts as taken, what it does shows.
         shared.taken.fetch_add(pressed as u32, Ordering::Release);
     }
@@ -444,7 +439,8 @@ impl Deck {
     fn tell(&mut self, views: &[LoopView; 2], refused: bool) {
         let before = self.layers.iter().zip(&mut self.emptied);
         for (view, (layers, emptied)) in views.iter().zip(before) {
-            *emptied |= *layers > 0 && view.layers == 0;
+            // With a new layer since, the store hears of that instead.
+            *emptied = view.layers == 0 && (*emptied || *layers > 0);
         }
         self.layers = views.each_ref().map(|v| v.layers);
         if refused {
@@ -462,8 +458,8 @@ impl Deck {
         }
     }
 
-    /// Does what the store asks, seen from run frame `run`. // RT
-    fn take_messages(&mut self, run: u64) {
+    /// Does what the store asks. // RT
+    fn take_messages(&mut self) {
         let Some(engine) = &mut self.engine else {
             return;
         };
@@ -472,7 +468,7 @@ impl Deck {
             let Ok(msg) = self.ends.msgs.pop() else {
                 break;
             };
-            let (id, done) = match msg {
+            let answer = match msg {
                 Msg::Options(o) => {
                     engine.set_options(o);
                     continue;
@@ -494,12 +490,13 @@ impl Deck {
                     layers,
                     told,
                 } => {
-                    let known = self.told.get(index(id)) == Some(&told);
-                    let known = known && engine.view(id).layers == layers;
-                    if known {
+                    let has = has(&self.told, engine, id, told);
+                    if has.is_some_and(|(has, _)| has == layers) {
                         show(engine, id, &self.switches, shown);
+                        Back::Applied(id)
+                    } else {
+                        Back::Refused { id, has }
                     }
-                    (id, known)
                 }
                 Msg::Load {
                     id,
@@ -507,11 +504,16 @@ impl Deck {
                     told,
                     loop_,
                 } => {
-                    let known = self.told.get(index(id)) == Some(&told);
-                    let busy = self.busy_until.get(index(id)).is_none_or(|b| run < *b);
-                    let free = known && !busy && !records(engine.view(id).state);
-                    let old = if free {
-                        let old = engine.load(id, loop_);
+                    let has = has(&self.told, engine, id, told);
+                    let (old, answer) = if has.is_none() || records(engine.view(id).state) {
+                        (loop_, Back::Refused { id, has: None })
+                    } else {
+                        match engine.load(id, loop_) {
+                            Ok(old) => (old, Back::Applied(id)),
+                            Err(same) => (same, Back::Rejected(id)),
+                        }
+                    };
+                    if let Back::Applied(_) = answer {
                         show(engine, id, &self.switches, shown);
                         let view = engine.view(id);
                         if let Some(layers) = self.layers.get_mut(index(id)) {
@@ -523,28 +525,31 @@ impl Deck {
                         if let Some(emptied) = self.emptied.get_mut(index(id)) {
                             *emptied = false;
                         }
-                        old
-                    } else {
-                        Some(loop_)
-                    };
-                    if let Some(Err(PushError::Full(old))) =
-                        old.map(|old| self.ends.back.push(Back::Old(old)))
-                    {
+                    }
+                    if let Err(PushError::Full(old)) = self.ends.back.push(Back::Old(old)) {
                         // Not reached: there was room for two.
                         std::mem::forget(old);
                     }
-                    (id, free)
+                    answer
                 }
-            };
-            let answer = if done {
-                Back::Applied(id)
-            } else {
-                Back::Refused(id)
             };
             // There was room, and this holds no memory.
             let _ = self.ends.back.push(answer);
         }
     }
+}
+
+/// How many layers the loop has and shows, if the store, having heard of
+/// `heard` layers, knows them all. // RT
+fn has(told: &[u32; 2], engine: &LoopEngine, id: LoopId, heard: u32) -> Option<(u16, u16)> {
+    let all = told.get(index(id)) == Some(&heard) && !engine.unannounced(id);
+    let view = engine.view(id);
+    all.then_some((view.layers, view.shown))
+}
+
+/// Whether the loop records, or has a layer the store has not heard of. // RT
+fn is_busy(engine: &LoopEngine, id: LoopId) -> bool {
+    records(engine.view(id).state) || engine.unannounced(id)
 }
 
 /// Has the first `shown` layers sound, and leaves the rest as it is. // RT

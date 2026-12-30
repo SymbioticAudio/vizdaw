@@ -19,9 +19,9 @@ use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx
 use core_model::command::MixerCmd;
 use core_model::document::Document;
 use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
-use core_model::looper::{LoopLayer, LoopSet, LoopUnit};
+use core_model::looper::{LoopLayer, LoopRow, LoopSet, LoopUnit};
 use core_model::mixer::StripKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,6 +42,9 @@ struct Song {
     other: Vec<StoreEvent>,
     /// Every finished layer: its token, loop, frames, rate and facts.
     done: Vec<(u32, LoopId, u64, f64, LayerFacts)>,
+    /// A loop's first layer takes the place of the loop the song has, as if
+    /// that had been cleared; else it goes on top.
+    replaces: bool,
 }
 
 impl Song {
@@ -57,6 +60,7 @@ impl Song {
             open: Vec::new(),
             other: Vec::new(),
             done: Vec::new(),
+            replaces: false,
         }
     }
 
@@ -83,23 +87,31 @@ impl Song {
             };
             let n = frames as usize;
             let (mut left, mut right) = (vec![0.0; n], vec![0.0; n]);
+            let mut seen = BTreeSet::new();
             self.open.retain(|c| {
                 if c.token != token {
                     return true;
                 }
                 assert_eq!((c.loop_, c.rate), (loop_, rate), "chunk of {token}");
+                assert!(seen.insert(c.index), "chunk {} of {token} twice", c.index);
                 let at = c.index as usize * CHUNK_FRAMES;
                 let m = CHUNK_FRAMES.min(n.saturating_sub(at));
                 left[at..at + m].copy_from_slice(&c.chunk.left[..m]);
                 right[at..at + m].copy_from_slice(&c.chunk.right[..m]);
                 false
             });
+            // No layer here has a gap of a whole chunk.
+            let all: BTreeSet<u32> = (0..n.div_ceil(CHUNK_FRAMES) as u32).collect();
+            assert_eq!(seen, all, "the chunks of {token}");
             let media = MediaId(u64::from(token));
             let pcm = LayerPcm { left, right, rate };
             assert!(self.media.insert(media, Arc::new(pcm)).is_none());
+            // As the song's own command does it.
             let row = &mut self.set.loops[usize::from(loop_ == Two)];
-            if facts.first {
+            if self.replaces && facts.first {
                 row.layers.clear();
+            }
+            if row.layers.is_empty() {
                 row.beats = facts.beats;
                 row.frames_exact = facts.frames_exact;
                 row.rate = rate;
@@ -151,6 +163,9 @@ struct Rig {
     song: Song,
     /// Whether the main thread idles after each block.
     idles: bool,
+    /// As the device and the graph say.
+    input_delay: i64,
+    graph_latency: u64,
 }
 
 /// A tone for each beat of the first bar, then silence.
@@ -171,7 +186,11 @@ fn sweep(t: f64) -> f32 {
 
 impl Rig {
     fn new(input: fn(f64) -> f32) -> Rig {
-        let store = Arc::new(LoopStore::new());
+        Rig::with(input, LoopStore::new())
+    }
+
+    fn with(input: fn(f64) -> f32, store: LoopStore) -> Rig {
+        let store = Arc::new(store);
         let song = Song::new();
         song.show(&store);
         let mut rig = Rig {
@@ -188,6 +207,8 @@ impl Rig {
             input,
             song,
             idles: true,
+            input_delay: 0,
+            graph_latency: 0,
         };
         rig.start();
         rig
@@ -229,6 +250,8 @@ impl Rig {
             tempo_bpm: self.bpm,
             run: self.run,
             host_time_ns: self.ns(self.now()),
+            input_delay: self.input_delay,
+            graph_latency: self.graph_latency,
             ..BlockInfo::default()
         }
     }
@@ -280,6 +303,53 @@ impl Rig {
         self.run += (seconds * self.rate).round() as u64;
     }
 
+    /// The device stops and starts at the same rate: its frames count from 0
+    /// again.
+    fn restart(&mut self) {
+        self.restart_at(self.rate);
+    }
+
+    /// The user undoes or redoes layers of Loop 1.
+    fn shown(&mut self, shown: u16) {
+        self.song.set.loops[0].shown = shown;
+        self.song.show(&self.store);
+    }
+
+    /// The user clears Loop 1.
+    fn clear(&mut self) {
+        self.press(Press::Clear(One), self.now());
+        self.song.set.loops[0] = LoopRow {
+            unit: LoopUnit::Beats,
+            ..LoopRow::default()
+        };
+        self.song.show(&self.store);
+    }
+
+    /// Records Loop 1, or an overdub on it, from beat to beat.
+    fn take(&mut self, from: f64, to: f64) {
+        self.to(from);
+        self.press(Press::Loop(One), from);
+        self.to(to);
+        self.press(Press::Loop(One), to);
+    }
+
+    /// After a while the engine has just the layers the song has, and plays
+    /// those of them that it shows: `level` in all.
+    fn assert_as_the_song(&mut self, level: f32, what: &str) {
+        let end = (self.now() / 2.0).ceil() * 2.0 + 4.0;
+        self.to(end);
+        let row = self.song.set.loops[0].clone();
+        let view = self.store.view().loops[0];
+        assert_eq!(view.shown, row.shown, "{what}: shown");
+        assert!(usize::from(view.layers) >= row.layers.len(), "{what}");
+        let wet = self.to(end + 2.0);
+        let middle = wet[(0.9 * self.rate) as usize];
+        assert!(
+            (middle - level).abs() < 1e-3,
+            "{what}: {middle}, not {level}"
+        );
+    }
+
     fn state(&self, id: LoopId) -> LoopState {
         self.store.view().loops[usize::from(id == Two)].state
     }
@@ -295,6 +365,12 @@ impl Rig {
         assert_eq!(rig.state(One), LoopState::Playing);
         assert_eq!(rig.song.done.len(), 1);
         rig
+    }
+
+    /// Presses Loop 1 at 0 s and waits until the store is ready for it.
+    fn wait_and_press(&self) {
+        self.press(Press::Loop(One), 0.0);
+        self.wait_for_spares();
     }
 
     fn wait_for_spares(&self) {
@@ -791,6 +867,418 @@ fn state_says_which_unit_it_is_and_no_more() {
     assert!(inst.load_state(br#"{"unit":"delay"}"#).is_err());
     assert!(inst.info().params.is_empty());
     assert_eq!(inst.info().latency, 0);
+}
+
+/// The block sizes at which edits are tried.
+const BLOCKS: [usize; 4] = [64, 480, 1_024, 2_048];
+
+/// Another level in each bar, so that the sum tells which layers sound.
+fn levels(t: f64) -> f32 {
+    match (t / 2.0) as u32 {
+        0 => 0.01,
+        2 => 0.02,
+        4 => 0.04,
+        6 => 0.08,
+        _ => 0.0,
+    }
+}
+
+/// Three layers of 0.01, 0.02 and 0.04, the last undone; then an overdub of
+/// 0.08, which ended 0.1 s ago.
+fn just_overdubbed(block: usize) -> Rig {
+    let mut rig = Rig::new(levels);
+    rig.block = block;
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.take(4.0, 6.0);
+    rig.take(8.0, 10.0);
+    rig.to(11.0);
+    assert_eq!(rig.song.set.loops[0].layers.len(), 3);
+    rig.shown(2);
+    rig.take(12.0, 14.0);
+    rig.to(14.1);
+    assert_eq!(rig.song.set.loops[0].layers.len(), 3, "too early to land");
+    rig
+}
+
+#[test]
+fn an_undo_while_a_layer_settles_reaches_the_engine() {
+    for block in BLOCKS {
+        let mut rig = just_overdubbed(block);
+        rig.shown(1);
+        rig.assert_as_the_song(0.09, &format!("blocks of {block}"));
+    }
+}
+
+#[test]
+fn a_redo_while_a_layer_settles_reaches_the_engine() {
+    for block in BLOCKS {
+        let mut rig = just_overdubbed(block);
+        rig.shown(3);
+        rig.assert_as_the_song(0.15, &format!("blocks of {block}"));
+    }
+}
+
+/// A loop of 0.01, cleared; then a take of 0.04 from 8 s on, in which the
+/// Clear is undone.
+fn undone_in_a_take(block: usize, count: u16) -> Rig {
+    let mut rig = Rig::new(levels);
+    rig.block = block;
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.to(5.0);
+    let kept = rig.song.set.clone();
+    rig.clear();
+    rig.song.set.loops[0].count = count;
+    rig.song.show(&rig.store);
+    rig.to(8.0);
+    rig.press(Press::Loop(One), 8.0);
+    rig.to(9.0);
+    assert_eq!(rig.state(One), LoopState::Recording);
+    rig.song.set = kept;
+    rig.song.show(&rig.store);
+    rig
+}
+
+#[test]
+fn a_take_that_ends_by_itself_is_not_lost_to_an_undo() {
+    for block in BLOCKS {
+        for (replaces, level) in [(true, 0.04), (false, 0.05)] {
+            let mut rig = undone_in_a_take(block, 4);
+            rig.song.replaces = replaces;
+            rig.assert_as_the_song(level, &format!("blocks of {block}"));
+            assert_eq!(rig.song.done.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_take_that_a_gap_ends_is_not_lost_to_an_undo() {
+    for block in BLOCKS {
+        for (replaces, level) in [(true, 0.04), (false, 0.05)] {
+            let mut rig = undone_in_a_take(block, 0);
+            rig.song.replaces = replaces;
+            rig.to(9.9);
+            rig.skip(1.2);
+            rig.assert_as_the_song(level, &format!("blocks of {block}"));
+            assert_eq!(rig.song.done.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_dropped_overdub_does_not_take_undone_layers_from_the_song() {
+    // The engine let the undone layer go when the overdub's first round was
+    // whole; then the press comes in that drops that round.
+    let mut rig = Rig::new(levels);
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.take(4.0, 6.0);
+    rig.to(7.0);
+    rig.shown(1);
+    rig.to(8.0);
+    rig.press(Press::Loop(One), 8.0);
+    rig.to(10.1);
+    rig.press(Press::Stop, 9.98);
+    rig.to(11.0);
+    assert_eq!(rig.song.done.len(), 2, "the overdub is gone");
+    rig.press(Press::Loop(One), 12.0);
+    rig.to(13.0);
+    rig.shown(2);
+    rig.assert_as_the_song(0.03, "redone");
+}
+
+#[test]
+fn a_device_that_counts_from_0_again_changes_nothing() {
+    // While it plays: an edit is taken at once.
+    let mut rig = Rig::new(levels);
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.take(4.0, 6.0);
+    rig.to(6.9);
+    rig.restart();
+    rig.to(7.0);
+    rig.shown(1);
+    rig.to(7.1);
+    assert_eq!(rig.store.view().loops[0].shown, 1);
+    rig.assert_as_the_song(0.01, "played over it");
+    rig.restart();
+    rig.song.set.loops[0] = LoopRow::default();
+    rig.song.show(&rig.store);
+    rig.to(rig.now() + 0.1);
+    assert_eq!(rig.store.view().loops[0].layers, 0);
+
+    // While it records: the take goes on, and what follows is not held up.
+    let mut rig = Rig::new(four_tones);
+    rig.wait_and_press();
+    rig.to(1.2);
+    rig.restart();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    assert_loops(&rig.to(7.0)[4_800..], 2.1, SR, 1e-3);
+    assert_eq!(rig.song.done.len(), 1);
+    rig.clear();
+    rig.to(7.1);
+    assert_eq!(rig.store.view().loops[0].layers, 0);
+}
+
+#[test]
+fn a_press_that_waits_over_a_restart_keeps_its_time() {
+    // Not yet taken, and taken but still to come.
+    for taken in [false, true] {
+        let mut rig = Rig::new(sweep);
+        rig.song.set.loops[0].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        rig.to(3.0);
+        if taken {
+            rig.press(Press::Loop(One), 3.3);
+            rig.to(3.1);
+        } else {
+            rig.press(Press::Loop(One), 2.95);
+        }
+        let start = if taken { 3.3 } else { 2.95 };
+        rig.restart();
+        rig.to(4.5);
+        rig.press(Press::Loop(One), 4.5);
+        rig.to(6.0);
+        let (_, _, frames, _, _) = rig.song.done[0];
+        assert_eq!(frames, ((4.5 - start) * SR).round() as u64, "{taken}");
+        let media = rig.song.set.loops[0].layers[0].media;
+        let x = rig.song.media[&media].left[20_000];
+        assert!((x - sweep(start + 20_000.0 / SR)).abs() < 1e-3, "{taken}");
+    }
+}
+
+#[test]
+fn a_loop_the_engine_cannot_play_is_not_taken_for_the_songs() {
+    let old = Rig::one_bar(four_tones);
+    let mut rig = Rig::new(|_| 0.0);
+    rig.song.media = old.song.media.clone();
+    rig.song.set = old.song.set.clone();
+    rig.song.set.loops[0].frames_exact = 10.0;
+    rig.song.show(&rig.store);
+    rig.to(1.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    // The same layers, now with their length.
+    rig.song.set = old.song.set.clone();
+    rig.song.show(&rig.store);
+    rig.to(2.0);
+    assert_eq!(rig.store.view().loops[0].frames, 96_000);
+}
+
+#[test]
+fn an_edit_made_before_the_engine_said_no_still_counts() {
+    let old = Rig::one_bar(four_tones);
+    let mut rig = Rig::new(|_| 0.0);
+    rig.song.media = old.song.media.clone();
+    rig.song.set = old.song.set.clone();
+    rig.song.set.loops[0].frames_exact = 10.0;
+    rig.song.show(&rig.store);
+    // No block came yet: the bad loop is still on its way.
+    rig.song.set = old.song.set.clone();
+    rig.song.show(&rig.store);
+    rig.to(1.0);
+    assert_eq!(rig.store.view().loops[0].frames, 96_000);
+}
+
+#[test]
+fn a_take_of_one_block_after_a_restart_is_kept() {
+    let mut rig = Rig::new(sweep);
+    rig.block = 2_048;
+    rig.stop();
+    rig.start();
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.to(1.0);
+    rig.restart_at(44_100.0);
+    rig.press(Press::Loop(One), rig.now());
+    rig.to(rig.now() + 2_048.0 / 44_100.0);
+    rig.restart();
+    rig.restart_at(SR);
+    rig.to(rig.now() + 1.0);
+    assert_eq!(rig.song.done.len(), 1);
+}
+
+#[test]
+fn a_clear_while_a_layer_settles_leaves_engine_and_song_the_same() {
+    for block in BLOCKS {
+        let mut rig = just_overdubbed(block);
+        rig.clear();
+        // The layer was whole before the Clear, so it is not lost: the song
+        // gets it, and the engine plays what the song has.
+        rig.to(20.0);
+        let row = rig.song.set.loops[0].clone();
+        let view = rig.store.view().loops[0];
+        let has = (usize::from(view.layers), view.shown);
+        assert_eq!(has, (row.layers.len(), row.shown), "blocks of {block}");
+        assert_eq!(rig.song.done.len(), 4);
+    }
+}
+
+#[test]
+fn back_at_its_own_rate_a_loop_is_as_it_was_recorded() {
+    let mut rig = Rig::one_bar(sweep);
+    let before = rig.to(6.0);
+    for rate in [44_100.0, 96_000.0, SR] {
+        rig.restart_at(rate);
+        rig.to(rig.now() + 2.0);
+    }
+    let end = (rig.now() / 2.0).ceil() * 2.0 + 2.0;
+    rig.to(end);
+    let after = rig.to(end + 2.0);
+    let same = |k: usize| before.iter().any(|b| *b == after[k]);
+    let far = |by: usize| {
+        let pairs = before[10_000..90_000].iter().zip(&after[10_000 + by..]);
+        pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    };
+    // The place may be a frame off; the samples may not.
+    assert!(same(20_000) && (0..3).any(|by| far(by) < 1e-6));
+}
+
+#[test]
+fn a_slow_main_thread_and_a_full_queue_lose_nothing() {
+    // The queue back holds 4, and the main thread does not come for bars.
+    let mut rig = Rig::with(levels, LoopStore::with_return_queue(4));
+    rig.idles = false;
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.0);
+    rig.take(4.0, 6.0);
+    rig.take(8.0, 10.0);
+    rig.to(11.0);
+    rig.press(Press::Loop(Two), 12.0);
+    rig.to(14.0);
+    rig.press(Press::Loop(Two), 14.0);
+    rig.to(16.0);
+    assert!(rig.song.done.is_empty());
+    rig.idles = true;
+    rig.assert_as_the_song(0.07 + 0.08, "late");
+    let of = |id| rig.song.done.iter().filter(move |d| d.1 == id).count();
+    assert_eq!((of(One), of(Two)), (3, 1));
+    // An edit, a Clear and another take, all before the next idle.
+    rig.idles = false;
+    rig.shown(1);
+    rig.clear();
+    let t = (rig.now() / 2.0).ceil() * 2.0;
+    rig.to(t);
+    rig.press(Press::Loop(One), t);
+    rig.to(t + 2.0);
+    rig.press(Press::Loop(One), t + 2.0);
+    rig.to(t + 3.0);
+    rig.idles = true;
+    rig.to(t + 5.0);
+    let row = &rig.song.set.loops[0];
+    assert_eq!((row.layers.len(), row.shown), (1, 1));
+    let view = rig.store.view().loops[0];
+    assert_eq!((view.layers, view.shown), (1, 1));
+}
+
+#[test]
+fn the_delay_of_the_input_moves_the_sound_and_not_the_press() {
+    let record = |input_delay: i64, graph_latency: u64| {
+        let mut rig = Rig::new(sweep);
+        rig.song.set.loops[0].unit = LoopUnit::Free;
+        rig.song.show(&rig.store);
+        (rig.input_delay, rig.graph_latency) = (input_delay, graph_latency);
+        rig.to(1.05);
+        rig.press(Press::Loop(One), 1.0);
+        rig.to(2.55);
+        rig.press(Press::Loop(One), 2.5);
+        rig.to(5.0);
+        let (_, _, frames, _, _) = rig.song.done[0];
+        let media = rig.song.set.loops[0].layers[0].media;
+        (frames, rig.song.media[&media].left.clone())
+    };
+    for (delay, latency) in [(0, 0), (480, 0), (0, 1_024), (700, 2_048), (-100, 300)] {
+        let (frames, left) = record(delay, latency);
+        assert_eq!(frames, 72_000, "the presses");
+        let shift = (delay + latency as i64) as f64 / SR;
+        for k in [6_000, 30_000, 60_000] {
+            let want = sweep(1.0 + k as f64 / SR + shift);
+            assert!((left[k] - want).abs() < 1e-3, "{delay}, {latency}: {k}");
+        }
+    }
+}
+
+#[test]
+fn the_songs_play_and_stop_reach_the_loop_once_each() {
+    let mut rig = Rig::one_bar(four_tones);
+    let play = |rig: &mut Rig, on: bool| {
+        // The song stands still, or goes on from where it stood.
+        let t = rig.now();
+        if on {
+            rig.beats -= t * 2.0;
+        } else {
+            rig.beats += t * 2.0;
+        }
+        rig.playing = on;
+    };
+    // Stop, and nothing sounds; Play, and it is there.
+    play(&mut rig, false);
+    rig.to(4.1);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    assert!(rig.to(5.0).iter().all(|x| x.abs() < 1e-6));
+    assert!(rig.store.view().loops[0].on, "the song's Stop leaves it on");
+    play(&mut rig, true);
+    rig.to(5.1);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    // The Stop falls into a bypass, and into a restart.
+    play(&mut rig, false);
+    rig.skip(0.5);
+    rig.to(6.0);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    play(&mut rig, true);
+    rig.to(6.5);
+    play(&mut rig, false);
+    rig.restart_at(44_100.0);
+    rig.to(7.0);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    // So does the Play.
+    play(&mut rig, true);
+    rig.restart_at(SR);
+    rig.to(8.0);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    // Stopped by hand while the song plays: no restart is a Play.
+    rig.press(Press::Loop(Two), 8.0);
+    rig.to(10.0);
+    rig.press(Press::Loop(Two), 10.0);
+    rig.to(11.0);
+    let kept = rig.song.set.clone();
+    rig.clear();
+    rig.to(11.5);
+    rig.song.set = kept;
+    rig.song.show(&rig.store);
+    rig.to(12.0);
+    let view = rig.store.view().loops[0];
+    assert_eq!((view.state, view.on), (LoopState::Stopped, true));
+    rig.skip(2.0);
+    rig.to(15.0);
+    rig.restart();
+    rig.to(16.0);
+    rig.restart_at(44_100.0);
+    rig.to(17.0);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    assert_eq!(rig.state(Two), LoopState::Playing);
+}
+
+#[test]
+fn a_layer_that_is_given_up_is_reported() {
+    let mut rig = Rig::one_bar(sweep);
+    rig.to(5.0);
+    rig.press(Press::Loop(One), 6.0);
+    rig.to(7.8);
+    let open: BTreeSet<u32> = rig.song.open.iter().map(|c| c.token).collect();
+    assert_eq!(open.len(), 1, "chunks of the overdub came");
+    rig.press(Press::Stop, 7.8);
+    rig.to(9.0);
+    let token = open.first().copied().unwrap();
+    assert!(rig.song.other.contains(&StoreEvent::LayerDropped { token }));
+    assert_eq!(rig.song.done.len(), 1);
+    assert_eq!(rig.store.view().loops[0].layers, 1);
 }
 
 // In a host.

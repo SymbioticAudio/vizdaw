@@ -9,7 +9,7 @@
 //! two takes `desk` first.
 
 use super::board::{Board, LooperView};
-use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken, index};
+use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
 use super::resample::layer_at_rate;
 use core_dsp::looper::{
     CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLayer, LoadedLoop,
@@ -44,6 +44,9 @@ const OFTEN: Duration = Duration::from_millis(20);
 const SELDOM: Duration = Duration::from_millis(250);
 /// How long a press counts as just made.
 const JUST: Duration = Duration::from_secs(1);
+/// After this long without a block, the effect is bypassed or the device
+/// stands still.
+const STILL: Duration = Duration::from_millis(500);
 
 /// The next layer's token: no two of the app's loopers share one.
 static NEXT_TOKEN: AtomicU32 = AtomicU32::new(1);
@@ -116,6 +119,8 @@ pub(super) struct Shared {
     /// Whether each loop records, or has layers that the store has not heard
     /// of. Written by the audio thread.
     pub busy: [AtomicBool; 2],
+    /// How many blocks the engine played.
+    pub blocks: AtomicU32,
     /// How many presses the engine took.
     pub taken: AtomicU32,
     /// How many were made.
@@ -149,15 +154,72 @@ struct Supply {
     places: usize,
 }
 
-/// A layer's audio at the engine's rate, shared with the engine.
+/// A layer's audio in chunks, shared with the engine.
 #[derive(Clone, Default)]
 struct Held {
     chunks: Vec<Option<SharedChunk>>,
     frames: u64,
 }
 
+/// A layer's audio as it was captured or came with the song, and at the rate
+/// it was last played at. It is always converted from the first.
+struct Sound {
+    first: First,
+    /// The rate, and the audio.
+    now: Option<(f64, Held)>,
+}
+
+/// A layer's audio as it was first had.
+enum First {
+    /// In chunks, with its rate.
+    Chunks(Held, f64),
+    /// The song's.
+    File(Arc<LayerPcm>),
+}
+
+impl Sound {
+    /// A layer as the engine made it.
+    fn captured(audio: Held, rate: f64) -> Sound {
+        Sound {
+            first: First::Chunks(audio, rate),
+            now: None,
+        }
+    }
+
+    /// The audio at `rate`, of a layer made at `speed` in a loop of
+    /// `frames_exact` frames at `loop_rate`.
+    fn at(&mut self, rate: f64, frames_exact: f64, loop_rate: f64, speed: f32) -> Held {
+        if let First::Chunks(audio, own) = &self.first {
+            if *own == rate {
+                self.now = None;
+                return audio.clone();
+            }
+        }
+        if let Some((now, audio)) = &self.now {
+            if *now == rate {
+                return audio.clone();
+            }
+        }
+        let to_rate =
+            |pcm: &LayerPcm| Held::new(&layer_at_rate(pcm, frames_exact, loop_rate, speed, rate));
+        let audio = match &self.first {
+            First::Chunks(audio, own) => to_rate(&audio.pcm(*own)),
+            First::File(pcm) => to_rate(pcm),
+        };
+        match &self.first {
+            // The file is not needed any more.
+            First::File(pcm) if pcm.rate == rate => {
+                self.first = First::Chunks(audio.clone(), rate);
+                self.now = None;
+            }
+            _ => self.now = Some((rate, audio.clone())),
+        }
+        audio
+    }
+}
+
 /// What the song calls a layer of the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Name {
     /// Nothing yet: it is just finished.
     Unlanded(u32),
@@ -167,15 +229,14 @@ enum Name {
     Refused,
 }
 
-/// A layer the engine has.
-#[derive(Clone)]
+/// A layer the engine has. Its audio is in [`Side::sounds`].
+#[derive(Clone, Copy)]
 struct Known {
     name: Name,
     speed: f32,
     reversed: bool,
     /// Its audio could not be had: it is silent.
     missing: bool,
-    audio: Held,
 }
 
 /// What the store knows of one of the engine's loops.
@@ -185,12 +246,17 @@ struct Side {
     known: Vec<Known>,
     /// How many of them sound.
     shown: u16,
+    /// The audio of the layers that the engine or the song has. One that the
+    /// engine let go of stays until the song does too.
+    sounds: BTreeMap<Name, Sound>,
     /// How many finished layers came from the engine.
     told: u32,
     /// What the loop will be when the message on its way is carried out.
     coming: Option<(Vec<Known>, u16)>,
     /// The loop may not be as the song has it.
     unsettled: bool,
+    /// The song changed after that message was sent.
+    newer: bool,
 }
 
 /// Everything the main thread and the store's thread do.
@@ -200,9 +266,8 @@ struct Desk {
     /// The engine's rate, once there is one.
     rate: Option<f64>,
     sides: [Side; 2],
-    /// The song's loops, and audio for layers that the engine does not have.
+    /// The song's loops.
     song: Option<[LoopRow; 2]>,
-    audio: BTreeMap<MediaId, Arc<LayerPcm>>,
     /// The settings that the song wants, and those that were sent.
     wanted: Settings,
     sent: Settings,
@@ -368,13 +433,13 @@ impl Supply {
 
 impl Side {
     /// Whether the engine's layers are, from the front, those of `row`.
-    /// A silent one whose audio `audio` now has is not.
-    fn has(&self, row: &LoopRow, audio: &BTreeMap<MediaId, Arc<LayerPcm>>) -> bool {
+    /// A silent one whose audio is there now is not.
+    fn has(&self, row: &LoopRow) -> bool {
         let same = |(k, l): (&Known, &LoopLayer)| {
             k.name == Name::Media(l.media)
                 && k.speed == l.speed
                 && k.reversed == l.reversed
-                && !(k.missing && audio.contains_key(&l.media))
+                && !(k.missing && self.sounds.contains_key(&k.name))
         };
         row.layers.len() <= self.known.len() && self.known.iter().zip(&row.layers).all(same)
     }
@@ -396,7 +461,22 @@ impl Desk {
                         side.shown = shown;
                     }
                 }
-                Back::Refused(id) => self.side(id).coming = None,
+                Back::Refused { id, has } => {
+                    let side = self.side(id);
+                    side.coming = None;
+                    if let Some((layers, shown)) = has {
+                        // An overdub that came to nothing took the undone
+                        // layers with it.
+                        side.known.truncate(usize::from(layers));
+                        side.shown = shown;
+                    }
+                }
+                Back::Rejected(id) => {
+                    // It would be again: the song has to say something else.
+                    let side = self.side(id);
+                    side.coming = None;
+                    side.unsettled = side.newer;
+                }
                 Back::Emptied(id) => {
                     let side = self.side(id);
                     side.known.clear();
@@ -466,8 +546,9 @@ impl Desk {
                     speed: facts.speed,
                     reversed: facts.reversed,
                     missing: false,
-                    audio,
                 });
+                let sound = Sound::captured(audio, rate);
+                side.sounds.insert(Name::Unlanded(token), sound);
                 side.shown = side.known.len() as u16;
                 side.told = side.told.wrapping_add(1);
                 self.events.push_back(StoreEvent::LayerDone {
@@ -521,19 +602,12 @@ impl Desk {
             self.ask_loop(id, row, busy.load(Ordering::Relaxed), held);
         }
         self.song = Some(song);
-        if self.sides.iter().all(|s| !s.unsettled) {
-            self.audio.clear();
-        }
     }
 
     /// The same for the layers of one loop. What cannot be done now is tried
     /// again at the next idle.
     fn ask_loop(&mut self, id: LoopId, row: &LoopRow, busy: bool, held: &AtomicI64) {
-        let [one, two] = &mut self.sides;
-        let side = match id {
-            LoopId::One => one,
-            LoopId::Two => two,
-        };
+        let side = self.side(id);
         if !side.unsettled || side.coming.is_some() {
             return;
         }
@@ -546,7 +620,7 @@ impl Desk {
             return;
         }
         let empty = row.layers.is_empty();
-        if empty == side.known.is_empty() && side.has(row, &self.audio) {
+        if empty == side.known.is_empty() && side.has(row) {
             if empty || side.shown == row.shown {
                 side.unsettled = false;
                 return;
@@ -560,7 +634,9 @@ impl Desk {
                 told,
             };
             if self.msgs.push(msg).is_ok() {
-                self.side(id).coming = Some(coming);
+                let side = self.side(id);
+                side.coming = Some(coming);
+                side.newer = false;
             }
             return;
         }
@@ -570,18 +646,23 @@ impl Desk {
         let Some(rate) = self.rate else {
             return;
         };
-        let known: Vec<Known> = row
-            .layers
-            .iter()
-            .map(|l| self.known_layer(id, row, l, rate))
-            .collect();
+        let mut known = Vec::new();
         let mut layers: Box<[Option<LoadedLayer>]> =
             std::iter::repeat_with(|| None).take(MAX_LAYERS).collect();
-        for (place, k) in layers.iter_mut().zip(&known) {
+        for (place, l) in layers.iter_mut().zip(&row.layers) {
+            let name = Name::Media(l.media);
+            let sound = self.side(id).sounds.get_mut(&name);
+            let audio = sound.map(|s| s.at(rate, row.frames_exact, row.rate, l.speed));
+            known.push(Known {
+                name,
+                speed: l.speed,
+                reversed: l.reversed,
+                missing: audio.is_none(),
+            });
             *place = Some(LoadedLayer {
-                audio: k.audio.layer(),
-                speed: k.speed,
-                reversed: k.reversed,
+                audio: audio.unwrap_or_default().layer(),
+                speed: l.speed,
+                reversed: l.reversed,
             });
         }
         let loop_ = LoadedLoop {
@@ -611,27 +692,9 @@ impl Desk {
             held.fetch_sub(chunks, Ordering::AcqRel);
             return;
         }
-        self.side(id).coming = Some((known, shown));
-    }
-
-    /// Layer `l` of the song's loop `row`: the engine's own if it has it,
-    /// else from the audio that came with the song.
-    fn known_layer(&self, id: LoopId, row: &LoopRow, l: &LoopLayer, rate: f64) -> Known {
-        let side = self.sides.get(index(id));
-        let mut known = side.into_iter().flat_map(|s| &s.known);
-        let own = known.find(|k| k.name == Name::Media(l.media) && !k.missing);
-        let audio = own.map(|k| k.audio.clone()).or_else(|| {
-            let pcm = self.audio.get(&l.media)?;
-            let pcm = layer_at_rate(pcm, row.frames_exact, row.rate, l.speed, rate);
-            Some(Held::new(&pcm))
-        });
-        Known {
-            name: Name::Media(l.media),
-            speed: l.speed,
-            reversed: l.reversed,
-            missing: audio.is_none(),
-            audio: audio.unwrap_or_default(),
-        }
+        let side = self.side(id);
+        side.coming = Some((known, shown));
+        side.newer = false;
     }
 
     /// Takes the loops over into an engine at another rate.
@@ -643,6 +706,8 @@ impl Desk {
             let Some(taken) = taken else {
                 continue;
             };
+            let layers = taken.loop_.layers.iter().flatten().count();
+            side.known.truncate(layers);
             let exact = taken.loop_.frames_exact;
             let mut layers: Box<[Option<LoadedLayer>]> =
                 std::iter::repeat_with(|| None).take(MAX_LAYERS).collect();
@@ -651,19 +716,13 @@ impl Desk {
                 let Some(old) = old else {
                     continue;
                 };
-                let pcm = Held::of(&old.audio).pcm(from);
-                let audio = if pcm.left.is_empty() {
-                    // A missing one stays missing.
-                    LayerAudio::with_capacity(0)
-                } else {
-                    let pcm = layer_at_rate(&pcm, exact, from, old.speed, to);
-                    LayerAudio::from_samples(&pcm.left, &pcm.right)
-                };
-                if let Some(known) = side.known.get_mut(i) {
-                    known.audio = Held::of(&audio);
-                }
+                // A missing one stays silent, and one that the song did not
+                // take becomes so.
+                let name = side.known.get(i).map(|k| k.name);
+                let sound = name.and_then(|n| side.sounds.get_mut(&n));
+                let audio = sound.map(|s| s.at(to, exact, from, old.speed));
                 *place = Some(LoadedLayer {
-                    audio,
+                    audio: audio.unwrap_or_default().layer(),
                     speed: old.speed,
                     reversed: old.reversed,
                 });
@@ -687,15 +746,21 @@ impl Shared {
     }
 
     /// Whether the thread is needed, and how soon again.
-    fn next_look(&self) -> Option<Duration> {
+    /// `seen` is how many blocks there were, and since when.
+    fn next_look(&self, seen: &mut (u32, Instant)) -> Option<Duration> {
         if !self.running.load(Ordering::Acquire) {
             return None;
         }
         // In this order: see `Deck::play`.
         let taken = self.taken.load(Ordering::Acquire);
         let waits = taken != self.pressed.load(Ordering::Acquire);
+        let blocks = self.blocks.load(Ordering::Relaxed);
+        if blocks != seen.0 {
+            *seen = (blocks, Instant::now());
+        }
         if self.busy.iter().any(|b| b.load(Ordering::Relaxed)) {
-            return Some(OFTEN);
+            let still = seen.1.elapsed() >= STILL;
+            return Some(if still { SELDOM } else { OFTEN });
         }
         let just = lock(&self.presses)
             .last
@@ -709,13 +774,14 @@ impl Shared {
 
     /// The thread's work, until the store goes.
     fn serve(&self) {
+        let mut seen = (0, Instant::now());
         while !self.over.load(Ordering::Acquire) {
             self.top_up();
             // The main thread has it: then that does this.
             if let Ok(mut desk) = self.desk.try_lock() {
                 desk.collect(&self.held);
             }
-            match self.next_look() {
+            match self.next_look(&mut seen) {
                 Some(soon) => std::thread::park_timeout(soon),
                 None => std::thread::park(),
             }
@@ -742,11 +808,17 @@ impl LoopStore {
     /// Two empty loops. It starts no thread and holds no audio memory before
     /// the first press.
     pub fn new() -> LoopStore {
+        LoopStore::with_return_queue(BACK)
+    }
+
+    /// One whose queue from the audio thread has room for `back`. For tests.
+    #[doc(hidden)]
+    pub fn with_return_queue(back: usize) -> LoopStore {
         let (presses, presses_out) = RingBuffer::new(PRESSES);
         let (msgs, msgs_out) = RingBuffer::new(MSGS);
         let (chunks, chunks_out) = RingBuffer::new(SPARE_CHUNKS);
         let (layers, layers_out) = RingBuffer::new(SPARE_LAYERS);
-        let (back, back_out) = RingBuffer::new(BACK);
+        let (back, back_out) = RingBuffer::new(back);
         let deck = Deck::new(Ends {
             presses: presses_out,
             msgs: msgs_out,
@@ -758,6 +830,7 @@ impl LoopStore {
             shared: Arc::new(Shared {
                 board: Board::new(),
                 busy: [AtomicBool::new(false), AtomicBool::new(false)],
+                blocks: AtomicU32::new(0),
                 taken: AtomicU32::new(0),
                 pressed: AtomicU32::new(0),
                 held: AtomicI64::new(0),
@@ -778,7 +851,6 @@ impl LoopStore {
                     rate: None,
                     sides: [Side::default(), Side::default()],
                     song: None,
-                    audio: BTreeMap::new(),
                     wanted: Settings::NEW,
                     sent: Settings::NEW,
                     arriving: BTreeMap::new(),
@@ -850,24 +922,26 @@ impl LoopStore {
             lengths: set.loops.each_ref().map(length),
             switches: set.loops.each_ref().map(switches),
         };
-        let mut wanted = BTreeMap::new();
         for (side, row) in desk.sides.iter_mut().zip(&set.loops) {
             side.unsettled = true;
+            side.newer = true;
+            let known = &side.known;
+            side.sounds.retain(|name, _| {
+                matches!(name, Name::Unlanded(_))
+                    || known.iter().any(|k| k.name == *name)
+                    || row.layers.iter().any(|l| Name::Media(l.media) == *name)
+            });
             for l in &row.layers {
-                if side
-                    .known
-                    .iter()
-                    .any(|k| k.name == Name::Media(l.media) && !k.missing)
-                {
+                let name = Name::Media(l.media);
+                if side.sounds.contains_key(&name) {
                     continue;
                 }
-                let before = desk.audio.get(&l.media).map(Arc::clone);
-                if let Some(pcm) = before.or_else(|| audio(l.media)) {
-                    wanted.insert(l.media, pcm);
+                if let Some(pcm) = audio(l.media) {
+                    let first = First::File(pcm);
+                    side.sounds.insert(name, Sound { first, now: None });
                 }
             }
         }
-        desk.audio = wanted;
         desk.song = Some(set.loops.clone());
         desk.ask(&shared.busy, &shared.held);
     }
@@ -877,13 +951,16 @@ impl LoopStore {
     /// [`LoopStore::show`] that follows the edit. Main thread.
     pub fn landed(&self, token: u32, media: Option<MediaId>) {
         let desk = &mut *lock(&self.shared.desk);
+        let old = Name::Unlanded(token);
+        let name = media.map_or(Name::Refused, Name::Media);
         for side in &mut desk.sides {
-            for k in &mut side.known {
-                if k.name == Name::Unlanded(token) {
-                    k.name = media.map_or(Name::Refused, Name::Media);
-                    // One that the song did not take goes.
-                    side.unsettled |= media.is_none();
-                }
+            for k in side.known.iter_mut().filter(|k| k.name == old) {
+                k.name = name;
+                // One that the song did not take goes.
+                side.unsettled |= media.is_none();
+            }
+            if let (Some(sound), true) = (side.sounds.remove(&old), media.is_some()) {
+                side.sounds.insert(name, sound);
             }
         }
     }
@@ -1040,15 +1117,23 @@ mod tests {
     fn the_thread_sleeps_unless_a_loop_records_or_was_pressed() {
         let store = LoopStore::new();
         let shared = store.shared();
+        let mut seen = (0, Instant::now());
+        let mut next_look = || shared.next_look(&mut seen);
         assert!(store.press(Press::Stop, 0));
-        assert_eq!(shared.next_look(), None, "no effect runs");
+        assert_eq!(next_look(), None, "no effect runs");
         let deck = store.start(48_000.0, 512).unwrap();
-        assert_eq!(shared.next_look(), Some(OFTEN), "a press waits");
+        assert_eq!(next_look(), Some(OFTEN), "a press waits");
         shared.taken.fetch_add(1, Ordering::Release);
-        assert_eq!(shared.next_look(), None);
+        assert_eq!(next_look(), None);
+        shared.blocks.fetch_add(1, Ordering::Relaxed);
         shared.busy[1].store(true, Ordering::Relaxed);
-        assert_eq!(shared.next_look(), Some(OFTEN), "Loop 2 records");
+        assert_eq!(next_look(), Some(OFTEN), "Loop 2 records");
+        // Bypassed: no block comes any more.
+        std::thread::sleep(STILL);
+        assert_eq!(next_look(), Some(SELDOM));
+        shared.blocks.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(next_look(), Some(OFTEN), "and on again");
         shared.park(deck);
-        assert_eq!(shared.next_look(), None, "no effect runs");
+        assert_eq!(next_look(), None, "no effect runs");
     }
 }

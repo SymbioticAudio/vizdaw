@@ -132,6 +132,17 @@ impl Outbox {
         self.places.len() - self.len >= MOST_HELD
     }
 
+    /// Whether a finished layer of loop `id` that the host has not been told
+    /// of is here. // RT
+    pub fn unannounced(&self, id: LoopId) -> bool {
+        let size = self.places.len().max(1);
+        let mut held = (0..self.len).map(|i| self.places.get((self.first + i) % size));
+        held.any(|place| match place {
+            Some(Some((News::Finished(finished), _))) => finished.id == id,
+            _ => false,
+        })
+    }
+
     /// Lets go of a layer. // RT
     pub fn put(&mut self, news: News, audio: LayerAudio) {
         let place = (self.first + self.len) % self.places.len().max(1);

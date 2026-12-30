@@ -390,6 +390,13 @@ impl Tape {
         self.send_listed(|meta| meta.due <= now, port) && self.send_fresh(now - self.settle, port)
     }
 
+    /// Whether the host has still to hear of a finished layer in the list, or
+    /// of one that is still being written though it was `ended`. // RT
+    pub fn unannounced(&self, ended: bool) -> bool {
+        let mut listed = self.metas.iter().take(self.count);
+        listed.any(|meta| !meta.announced) || self.capture.writes_ended(ended)
+    }
+
     /// Sends the finished layers made before layer number `layer`, so that
     /// the host hears of them in order. False if it would not take all of
     /// them. // RT

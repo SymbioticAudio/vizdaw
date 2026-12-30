@@ -299,6 +299,14 @@ impl Capture {
         first.is_some_and(|s| s.close.is_some())
     }
 
+    /// Whether a stretch that has been played to its end still waits for its
+    /// input: an overdub that is closed, or, if the first layer's end is
+    /// reached (`ended`), that. // RT
+    pub fn writes_ended(&self, ended: bool) -> bool {
+        let mut stretches = self.stretches.iter().flatten();
+        stretches.any(|s| if s.first { ended } else { s.close.is_some() })
+    }
+
     /// Room for what came in before the next layer, now the first: the oldest
     /// that is played no more at run frame `now`. // RT
     fn next_before(&mut self, now: i64) -> &mut Before {
