@@ -89,11 +89,7 @@ impl Resampler {
     /// A bare converter that makes `to` frames of every `from`, whatever
     /// their rates, and half its filter's length. Nothing is skipped: output
     /// frame k is read at input frame (k + 1) · from / to − that half.
-    pub(crate) fn between(
-        from: u32,
-        to: u32,
-        channels: u16,
-    ) -> Result<(Resampler, u32), MediaError> {
+    fn between(from: u32, to: u32, channels: u16) -> Result<(Resampler, u32), MediaError> {
         let channels = usize::from(channels);
         let mut block = BLOCK;
         while block as u64 * u64::from(to) > MAX_BLOCK_OUT * u64::from(from) {

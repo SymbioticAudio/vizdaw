@@ -47,8 +47,8 @@ use std::time::{Duration, Instant};
 
 mod read;
 
+pub use read::read_layer;
 use read::{MOST_FRAMES, check_length, too_long, whole_rate};
-pub use read::{read_layer, resample_layer};
 
 /// The folder of the layers' files in a song package.
 pub const LOOPS_DIR: &str = "Media/Loops";
@@ -880,9 +880,10 @@ mod tests {
         }
         let first = |n| package.join(LOOPS_DIR).join(n);
         let start = Instant::now();
-        while ["Loop 1.caf", "Loop 1 2.caf"].iter().any(|n| {
-            read_layer(&first(n), 48_000.0, None).map_or(0, |p| p.left.len()) < CHUNK_FRAMES
-        }) {
+        while ["Loop 1.caf", "Loop 1 2.caf"]
+            .iter()
+            .any(|n| read_layer(&first(n)).map_or(0, |p| p.left.len()) < CHUNK_FRAMES)
+        {
             assert!(start.elapsed() < LONG);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -905,20 +906,16 @@ mod tests {
         is_layer(&w.audio(1).unwrap(), 1, frames);
         // What reached the disk stays there meanwhile.
         let part = dir.path().join(LOOPS_DIR).join("Loop 1.caf");
-        is_layer(&read_layer(&part, 48_000.0, None).unwrap(), 1, CHUNK_FRAMES);
+        is_layer(&read_layer(&part).unwrap(), 1, CHUNK_FRAMES);
         // There is room again: the other layer goes on in its file.
         w.shared.room.store(usize::MAX, Ordering::Relaxed);
         w.done(2, CHUNK_FRAMES as u64);
         let other = w.wait(2, LONG).unwrap().result.unwrap();
-        is_layer(
-            &read_layer(&other.path, 48_000.0, None).unwrap(),
-            2,
-            CHUNK_FRAMES,
-        );
+        is_layer(&read_layer(&other.path).unwrap(), 2, CHUNK_FRAMES);
         assert!(!w.retry(2));
         assert!(w.retry(1));
         let file = w.wait(1, LONG).unwrap().result.unwrap();
-        is_layer(&read_layer(&file.path, 48_000.0, None).unwrap(), 1, frames);
+        is_layer(&read_layer(&file.path).unwrap(), 1, frames);
         assert!(!part.exists(), "the part went when the whole was written");
         assert_eq!(files(dir.path()), 2);
     }
@@ -942,11 +939,7 @@ mod tests {
         }
         assert!(!there("Loop 1.caf"), "a longer one took its place");
         let part = dir.path().join(LOOPS_DIR).join("Loop 1 3.caf");
-        is_layer(
-            &read_layer(&part, 48_000.0, None).unwrap(),
-            1,
-            2 * CHUNK_FRAMES,
-        );
+        is_layer(&read_layer(&part).unwrap(), 1, 2 * CHUNK_FRAMES);
         // The last try, as the writer goes, fails too.
         w.shared.room.store(1, Ordering::Relaxed);
         drop(w);
@@ -964,7 +957,7 @@ mod tests {
         drop(w);
         let part = |name: &str| dir.path().join(LOOPS_DIR).join(name);
         assert!(!part("Loop 1.caf").exists(), "all of it is in the new file");
-        let back = read_layer(&part("Loop 1 3.caf"), 48_000.0, None).unwrap();
+        let back = read_layer(&part("Loop 1 3.caf")).unwrap();
         is_layer(&back, 1, 2 * CHUNK_FRAMES);
         assert_eq!(files(dir.path()), 2);
     }
@@ -985,7 +978,7 @@ mod tests {
 
     fn holds(package: &Path, name: &str, layer: u64, chunks: usize) {
         let path = package.join(LOOPS_DIR).join(name);
-        let back = read_layer(&path, 48_000.0, None).expect(name);
+        let back = read_layer(&path).expect(name);
         is_layer(&back, layer, chunks * CHUNK_FRAMES);
     }
 
@@ -1290,7 +1283,7 @@ mod tests {
         /// The most chunks with sound that one of these files holds.
         fn most_sound(&self, files: &[PathBuf]) -> usize {
             let sound = |path: &PathBuf| {
-                let pcm = read_layer(path, 48_000.0, None).unwrap();
+                let pcm = read_layer(path).unwrap();
                 assert!(self.begins(&pcm), "{}", path.display());
                 let firsts = pcm.left.iter().step_by(CHUNK_FRAMES);
                 firsts.filter(|s| **s != 0.0).count()
@@ -1316,7 +1309,7 @@ mod tests {
                 crate::caf::hash_file(&file.path).unwrap(),
                 "{what}"
             );
-            let pcm = read_layer(&file.path, 48_000.0, None).unwrap();
+            let pcm = read_layer(&file.path).unwrap();
             assert_eq!(Some(pcm.left.len()), self.frames, "{what}");
             assert_eq!(file.frames as usize, pcm.left.len(), "{what}");
             assert!(self.begins(&pcm), "{what}");
@@ -1419,10 +1412,7 @@ mod tests {
                 assert!(there.is_empty(), "{what}: dropped");
                 continue;
             }
-            let read: Vec<LayerPcm> = there
-                .iter()
-                .map(|path| read_layer(path, 48_000.0, None).unwrap())
-                .collect();
+            let read: Vec<LayerPcm> = there.iter().map(|path| read_layer(path).unwrap()).collect();
             assert!(read.iter().all(|pcm| p.begins(pcm)), "{what}");
             if let Some(sound) = sound {
                 assert!(p.most_sound(&there) >= sound[l], "{what}: sound is gone");
@@ -1466,10 +1456,6 @@ mod tests {
         drop(w);
         assert_eq!(files(dir.path()), 2);
         let path = dir.path().join(LOOPS_DIR).join("Loop 1 3.caf");
-        is_layer(
-            &read_layer(&path, 48_000.0, None).unwrap(),
-            1,
-            2 * CHUNK_FRAMES,
-        );
+        is_layer(&read_layer(&path).unwrap(), 1, 2 * CHUNK_FRAMES);
     }
 }

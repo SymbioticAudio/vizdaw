@@ -5,7 +5,7 @@
 use core_dsp::looper::{CHUNK_FRAMES, Chunk, LayerPcm, LoopId, SharedChunk};
 use core_media::MediaError;
 use core_media::caf::{CafReader, CafWriter, WriteMode, hash_file};
-use core_media::loops::{LOOPS_DIR, LoopFile, LoopWriter, read_layer, resample_layer};
+use core_media::loops::{LOOPS_DIR, LoopFile, LoopWriter, read_layer};
 use core_model::format::BitDepth;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,10 +108,7 @@ fn a_layer_reads_back_bit_for_bit() {
         ),
         (48_000, 2, BitDepth::Float32, true, true, frames as u64)
     );
-    same(
-        &read_layer(&file.path, RATE, None).unwrap(),
-        &played(4, frames),
-    );
+    same(&read_layer(&file.path).unwrap(), &played(4, frames));
     // What is written is let go of.
     assert!(w.audio(4).is_none());
 }
@@ -131,7 +128,7 @@ fn chunks_after_the_end_was_written_out_are_cut() {
     let file = written(&w, 0);
     assert_eq!(file.frames, frames as u64);
     assert_eq!(file.hash, hash_file(&path).unwrap());
-    same(&read_layer(&path, RATE, None).unwrap(), &played(0, frames));
+    same(&read_layer(&path).unwrap(), &played(0, frames));
     let info = CafReader::open(&path).unwrap().info().clone();
     let size = std::fs::metadata(&path).unwrap().len();
     assert_eq!(size, info.data_offset + frames as u64 * 8);
@@ -164,7 +161,7 @@ fn a_chunk_out_of_order_is_refused_and_the_audio_stays() {
         assert!(w.retry(1));
         let file = written(&w, 1);
         assert_eq!(file.hash, hash_file(&file.path).unwrap());
-        same(&read_layer(&file.path, RATE, None).unwrap(), &want);
+        same(&read_layer(&file.path).unwrap(), &want);
         assert_eq!(names(dir.path()).len(), 2);
     }
 }
@@ -181,10 +178,7 @@ fn a_chunk_that_never_comes_is_silent() {
         side[..CHUNK_FRAMES].fill(0.0);
         side[2 * CHUNK_FRAMES..].fill(0.0);
     }
-    same(
-        &read_layer(&written(&w, 0).path, RATE, None).unwrap(),
-        &want,
-    );
+    same(&read_layer(&written(&w, 0).path).unwrap(), &want);
 }
 
 #[test]
@@ -202,12 +196,12 @@ fn a_crash_mid_layer_leaves_a_readable_file() {
     std::fs::copy(&path, &left).unwrap();
     let info = CafReader::open(&left).unwrap().info().clone();
     assert!(info.recording && !info.size_known);
-    same(&read_layer(&left, RATE, None).unwrap(), &played(0, frames));
+    same(&read_layer(&left).unwrap(), &played(0, frames));
     // And a writer that goes without `done`.
     drop(w);
     let info = CafReader::open(&path).unwrap().info().clone();
     assert!(info.recording && !info.size_known);
-    same(&read_layer(&path, RATE, None).unwrap(), &played(0, frames));
+    same(&read_layer(&path).unwrap(), &played(0, frames));
 }
 
 #[test]
@@ -232,10 +226,7 @@ fn names_never_collide() {
     for layer in 0..4 {
         for (w, seed) in [(&a, 0), (&b, 100)] {
             let path = written(w, layer).path;
-            same(
-                &read_layer(&path, RATE, None).unwrap(),
-                &played(seed + layer, 100),
-            );
+            same(&read_layer(&path).unwrap(), &played(seed + layer, 100));
             paths.push(path);
         }
     }
@@ -277,10 +268,7 @@ fn a_folder_that_cannot_be_made_is_told_once_and_the_audio_stays() {
     std::fs::remove_file(dir.path().join("Media")).unwrap();
     assert!(w.retry(0));
     let file = written(&w, 0);
-    same(
-        &read_layer(&file.path, RATE, None).unwrap(),
-        &played(0, frames),
-    );
+    same(&read_layer(&file.path).unwrap(), &played(0, frames));
     assert!(w.audio(0).is_none());
     assert!(!w.retry(0), "it is written");
 }
@@ -304,7 +292,7 @@ fn a_folder_removed_while_recording_is_noticed() {
     send(&w, 0, LoopId::One, 1..2);
     w.done(0, 2 * CHUNK_FRAMES as u64);
     let file = written(&w, 0);
-    let back = read_layer(&file.path, RATE, None).unwrap();
+    let back = read_layer(&file.path).unwrap();
     same(&back, &played(0, 2 * CHUNK_FRAMES));
     // A song that is gone is not made again.
     let gone = dir.path().join("Gone");
@@ -429,117 +417,6 @@ fn float_file(path: &Path, rate: u32, channels: u16, samples: &[f32]) {
     w.finish().unwrap();
 }
 
-/// Frame by frame, a sine of level 0.5 in whole turns over `n` frames.
-fn turning(turns: f64, n: usize) -> impl Iterator<Item = [f64; 2]> {
-    let step = std::f64::consts::TAU * turns / n as f64;
-    (0..n).map(move |k| {
-        let (sin, cos) = (step * k as f64).sin_cos();
-        [0.5 * sin, 0.5 * cos]
-    })
-}
-
-/// Reads a loop of `had` frames at another rate. A loop goes on over its
-/// ends, so a sine stays one there too.
-fn converts(from: u32, to: u32, had: usize, want: Option<usize>, count: usize) {
-    let dir = tempfile::tempdir().unwrap();
-    let what = format!("{from} {had} to {to} {want:?}");
-    let turns = (had as f64 / 480.0).round().max(1.0);
-    let samples: Vec<f32> = turning(turns, had).flatten().map(|s| s as f32).collect();
-    let path = dir.path().join("a.caf");
-    float_file(&path, from, 2, &samples);
-    let want = want.map(|w| w as u64);
-    let back = read_layer(&path, f64::from(to), want).unwrap();
-    assert_eq!(back.rate, f64::from(to));
-    assert_eq!(
-        (back.left.len(), back.right.len()),
-        (count, count),
-        "{what}"
-    );
-    let mut worst = 0.0f64;
-    let got = back.left.iter().zip(&back.right);
-    for ((l, r), [want_l, want_r]) in got.zip(turning(turns, count)) {
-        worst = worst.max((f64::from(*l) - want_l).abs());
-        worst = worst.max((f64::from(*r) - want_r).abs());
-    }
-    // The library reads 1/256 of an input frame off its place; at the widest
-    // steps that and its shortened filter count for more.
-    let wide = from.max(to) / from.min(to) > 16;
-    let most = if wide { 1e-3 } else { 1e-4 };
-    assert!(worst < most, "{what}: off by {worst}");
-    // The same from memory; once is enough for the long ones.
-    if had < 100_000 {
-        let file = read_layer(&path, f64::from(from), None).unwrap();
-        same(&resample_layer(&file, f64::from(to), want).unwrap(), &back);
-    }
-}
-
-#[test]
-fn another_rate_gives_the_wanted_count_and_keeps_the_join() {
-    let cases: [(u32, u32, usize, Option<usize>, usize); 10] = [
-        (44_100, 48_000, 44_100, None, 48_000),
-        (48_000, 44_100, 480, Some(442), 442),
-        (48_000, 44_100, 480, None, 441),
-        (48_000, 44_100, 1_440_001, Some(1_323_003), 1_323_003),
-        (48_000, 96_000, 288_001, Some(576_005), 576_005),
-        (96_000, 44_100, 9_600, None, 4_410),
-        // Rates with no small step between them.
-        (44_100, 44_101, 3_087, None, 3_087),
-        (48_000, 47_999, 48_000, None, 47_999),
-        (768_000, 8_000, 9_600, None, 100),
-        (8_000, 768_000, 100, None, 9_600),
-    ];
-    for (from, to, had, want, count) in cases {
-        converts(from, to, had, want, count);
-    }
-}
-
-#[test]
-fn a_layer_too_short_for_a_frame_becomes_empty() {
-    let dir = tempfile::tempdir().unwrap();
-    for (from, to, had) in [(96_000u32, 44_100.0, 1usize), (768_000, 8_000.0, 47)] {
-        let path = dir.path().join(format!("{from}.caf"));
-        float_file(&path, from, 2, &vec![0.25; 2 * had]);
-        let layer = read_layer(&path, f64::from(from), None).unwrap();
-        assert_eq!(layer.left.len(), had);
-        for want in [None, Some(0)] {
-            for back in [
-                read_layer(&path, to, want).unwrap(),
-                resample_layer(&layer, to, want).unwrap(),
-            ] {
-                assert!(back.left.is_empty() && back.right.is_empty());
-                assert_eq!(back.rate, to);
-            }
-        }
-    }
-}
-
-#[test]
-fn a_wanted_count_must_fit_and_changes_nothing_at_the_same_rate() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.caf");
-    let layer = played(3, 1_000);
-    let samples: Vec<f32> = layer
-        .left
-        .iter()
-        .zip(&layer.right)
-        .flat_map(|(l, r)| [*l, *r])
-        .collect();
-    float_file(&path, 48_000, 2, &samples);
-    for want in [None, Some(1_000), Some(1_003), Some(5), Some(u64::MAX)] {
-        same(&read_layer(&path, RATE, want).unwrap(), &layer);
-        same(&resample_layer(&layer, RATE, want).unwrap(), &layer);
-    }
-    // 918.75 frames.
-    for want in [0, 1, 900, 930, 1_000, u64::MAX] {
-        assert!(read_layer(&path, 44_100.0, Some(want)).is_err(), "{want}");
-        assert!(resample_layer(&layer, 44_100.0, Some(want)).is_err());
-    }
-    for want in [917, 921] {
-        let back = read_layer(&path, 44_100.0, Some(want)).unwrap();
-        assert_eq!(back.left.len() as u64, want);
-    }
-}
-
 /// Silence that was never sent is not written out either.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
@@ -556,7 +433,7 @@ fn silent_chunks_take_no_room_on_the_disk() {
     // As a crash leaves it.
     assert!(!CafReader::open(&path).unwrap().info().size_known);
     let whole = |frames: usize| {
-        let back = read_layer(&path, RATE, None).unwrap();
+        let back = read_layer(&path).unwrap();
         assert_eq!(back.left.len(), frames);
         let (at, end) = (800 * CHUNK_FRAMES, 801 * CHUNK_FRAMES);
         assert!(back.left[..at].iter().all(|s| s.to_bits() == 0));
@@ -583,35 +460,24 @@ fn one_channel_reads_as_two_and_none_as_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mono.caf");
     float_file(&path, 48_000, 1, &[0.1, -0.2, 0.3]);
-    let back = read_layer(&path, RATE, None).unwrap();
+    let back = read_layer(&path).unwrap();
     assert_eq!(back.left, [0.1, -0.2, 0.3]);
     assert_eq!(back.right, back.left);
     let path = dir.path().join("empty.caf");
     float_file(&path, 48_000, 2, &[]);
-    for to in [48_000.0, 44_100.0] {
-        assert!(read_layer(&path, to, None).unwrap().left.is_empty());
-    }
+    assert!(read_layer(&path).unwrap().left.is_empty());
 }
 
 #[test]
 fn bad_files_and_rates_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.caf");
-    assert!(matches!(
-        read_layer(&path, RATE, None),
-        Err(MediaError::Io(_))
-    ));
-    assert!(read_layer(dir.path(), RATE, None).is_err());
+    assert!(matches!(read_layer(&path), Err(MediaError::Io(_))));
+    assert!(read_layer(dir.path()).is_err());
     std::fs::write(&path, b"").unwrap();
-    assert!(matches!(
-        read_layer(&path, RATE, None),
-        Err(MediaError::NotCaf(_))
-    ));
+    assert!(matches!(read_layer(&path), Err(MediaError::NotCaf(_))));
     let good = dir.path().join("good.caf");
     float_file(&good, 48_000, 2, &[0.25; 64]);
-    for rate in [f64::NAN, f64::INFINITY, 0.0, -1.0, 1e12] {
-        assert!(read_layer(&good, rate, None).is_err(), "{rate}");
-    }
     // Every single damaged byte of the header: an answer, never a panic.
     let bytes = std::fs::read(&good).unwrap();
     for at in 0..bytes.len() - 64 * 4 {
@@ -619,7 +485,7 @@ fn bad_files_and_rates_are_errors() {
             let mut bad = bytes.clone();
             bad[at] ^= flip;
             std::fs::write(&path, &bad).unwrap();
-            if let Ok(pcm) = read_layer(&path, RATE, None) {
+            if let Ok(pcm) = read_layer(&path) {
                 assert!(pcm.left.len() <= bytes.len(), "byte {at}");
             }
         }
@@ -634,8 +500,10 @@ fn bad_files_and_rates_are_errors() {
     ] {
         let path = dir.path().join(format!("{rate}.caf"));
         float_file(&path, rate, 2, &[0.25; 64]);
-        for to in [f64::from(rate), 192_000.0] {
-            assert_eq!(read_layer(&path, to, None).is_ok(), ok, "{rate} at {to}");
+        let back = read_layer(&path);
+        assert_eq!(back.is_ok(), ok, "{rate}");
+        if let Ok(pcm) = back {
+            assert_eq!(pcm.rate, f64::from(rate));
         }
     }
     // A length that takes no room on the disk, but would in memory.
@@ -644,9 +512,6 @@ fn bad_files_and_rates_are_errors() {
     drop(w.unwrap());
     let file = std::fs::OpenOptions::new().write(true).open(&long).unwrap();
     if file.set_len(1 << 40).is_ok() {
-        assert!(matches!(
-            read_layer(&long, RATE, None),
-            Err(MediaError::Unsupported(_))
-        ));
+        assert!(matches!(read_layer(&long), Err(MediaError::Unsupported(_))));
     }
 }
