@@ -425,7 +425,7 @@ fn make_reference(
     }
     let was = d.clone();
     let mut moved = BTreeMap::new();
-    let patterns = cut_patterns(d, seq, &lanes, (a, b), src, r)?;
+    let patterns = cut_patterns(d, &lanes, (a, b), src, r)?;
     // The tracks with the pieces the cuts made.
     let cut = d.sequence(seq)?;
     let lanes: Vec<Lane> = lanes
@@ -583,7 +583,6 @@ fn check_loop_stops(
 /// next region" loop.
 fn cut_patterns(
     d: &mut Document,
-    seq: SeqId,
     lanes: &[Lane],
     (a, b): (Tick, Tick),
     src: &Source<'_>,
