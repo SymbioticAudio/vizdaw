@@ -303,6 +303,26 @@ impl Vst3Instance {
     pub fn dropped_edits(&self) -> u64 {
         self.handler.dropped()
     }
+
+    /// The component and the controller took a state: drops what was on
+    /// its way to them (see `load_state`).
+    fn loaded(&mut self) {
+        self.pending.clear();
+        let unread = self.handler.take_edits();
+        self.kept_gestures.extend(
+            unread
+                .into_iter()
+                .filter(|e| !matches!(e, Edit::Perform(..))),
+        );
+        if let Some(a) = &mut self.active {
+            // The loaded state holds every value now.
+            a.first_ids.clear();
+            a.stale.store(true, Ordering::Release);
+            while a.edits.pop().is_some() {}
+            while a.returned.pop().is_some() {}
+            while a.echoes.pop().is_some() {}
+        }
+    }
 }
 
 impl PluginInstance for Vst3Instance {
@@ -439,21 +459,16 @@ impl PluginInstance for Vst3Instance {
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
         self.reclaim();
         state::load(&self.plugin, &self.class_id, data)?;
-        self.pending.clear();
-        let unread = self.handler.take_edits();
-        self.kept_gestures.extend(
-            unread
-                .into_iter()
-                .filter(|e| !matches!(e, Edit::Perform(..))),
-        );
-        if let Some(a) = &mut self.active {
-            // The loaded state holds every value now.
-            a.first_ids.clear();
-            a.stale.store(true, Ordering::Release);
-            while a.edits.pop().is_some() {}
-            while a.returned.pop().is_some() {}
-            while a.echoes.pop().is_some() {}
-        }
+        self.loaded();
+        Ok(())
+    }
+
+    /// As [`PluginInstance::load_state`], but a stream the plug-in refuses
+    /// puts nothing back.
+    fn load_state_over(&mut self, data: &[u8]) -> Result<(), HostError> {
+        self.reclaim();
+        state::load_over(&self.plugin, &self.class_id, data)?;
+        self.loaded();
         Ok(())
     }
 

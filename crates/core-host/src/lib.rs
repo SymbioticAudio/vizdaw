@@ -34,6 +34,7 @@ pub mod queue;
 pub mod run_loop;
 pub mod scan;
 pub mod shelf;
+pub mod sound;
 pub mod trace;
 pub mod vst3;
 
@@ -53,4 +54,5 @@ pub use process::{
 pub use run_loop::{FdFlags, run_loop_fds};
 pub use run_loop::{MAX_TIMERS, RunLoopCalls, run_loop_calls, run_loop_pump, run_loop_tick};
 pub use scan::default_plugin_folders;
+pub use sound::{Sound, SoundError};
 pub use vst3::vst3_arch_folder;
