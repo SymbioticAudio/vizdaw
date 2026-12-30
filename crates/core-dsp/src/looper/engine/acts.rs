@@ -183,7 +183,7 @@ impl LoopEngine {
     }
 
     /// Plays a stopped loop from its top. // RT
-    fn play_from_top(&mut self, id: LoopId, run: i64) {
+    pub(super) fn play_from_top(&mut self, id: LoopId, run: i64) {
         let synced = self.tape(id).made.beat > 0.0;
         let (start, offset_beats) = self.place_start(id, run, synced);
         let (tape, mut w) = self.parts(id);

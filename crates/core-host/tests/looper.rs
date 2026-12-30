@@ -1318,6 +1318,192 @@ fn a_loop_the_engine_cannot_play_is_not_taken_for_the_songs() {
     rig.song.show(&rig.store);
     rig.to(2.0);
     assert_eq!(rig.store.view().loops[0].frames, 96_000);
+    // All of its sound is there, not what was cut to the wrong length.
+    rig.press(Press::Loop(One), 2.0);
+    rig.to(3.0);
+    assert_loops(&rig.to(8.0), 3.0, SR, 1e-3);
+}
+
+#[test]
+fn a_loop_whose_length_is_corrected_has_all_its_sound() {
+    // Half its length is one that can be played; at the files' rate and at
+    // another.
+    for rate in [SR, 44_100.0] {
+        let old = Rig::one_bar(four_tones);
+        let mut rig = Rig::new(|_| 0.0);
+        rig.restart_at(rate);
+        rig.playing = false;
+        rig.song.media = old.song.media.clone();
+        rig.song.set = old.song.set.clone();
+        let row = &mut rig.song.set.loops[0];
+        (row.frames_exact, row.beats) = (48_000.0, Some(2));
+        rig.song.show(&rig.store);
+        rig.to(1.0);
+        assert_eq!(rig.store.view().loops[0].frames, rate as u64);
+        rig.song.set = old.song.set.clone();
+        rig.song.show(&rig.store);
+        rig.to(2.0);
+        let view = rig.store.view().loops[0];
+        assert_eq!((view.frames, view.len_beats), (2 * rate as u64, Some(4)));
+        rig.press(Press::Loop(One), 2.0);
+        rig.to(3.0);
+        assert_loops(&rig.to(8.0), 3.0, rate, 5e-3);
+    }
+}
+
+#[test]
+fn a_loop_that_the_song_emptied_does_not_record_after_a_restart() {
+    // The recording is undone while no effect runs, or before its first
+    // block.
+    for before in [true, false] {
+        let mut rig = Rig::one_bar(sweep);
+        rig.to(5.0);
+        rig.store.hold_conversion(true);
+        let undo = |rig: &mut Rig| {
+            rig.song.set.loops[0] = LoopRow::default();
+            rig.song.show(&rig.store);
+        };
+        rig.stop();
+        if before {
+            undo(&mut rig);
+        }
+        rig.since = rig.now();
+        rig.run = 0;
+        rig.rate = 44_100.0;
+        rig.start();
+        if !before {
+            undo(&mut rig);
+        }
+        rig.to(5.5);
+        assert_eq!(rig.state(One), LoopState::Empty, "{before}");
+        rig.to(8.0);
+        assert_eq!(rig.song.done.len(), 1);
+    }
+}
+
+#[test]
+fn a_press_still_to_come_waits_for_the_new_rate() {
+    // One that starts a take.
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[1].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.to(3.0);
+    rig.press(Press::Loop(Two), 3.2);
+    rig.to(3.1);
+    rig.restart_at(44_100.0);
+    assert!(rig.store.events().is_empty(), "nothing was recorded");
+    rig.to(4.5);
+    assert_eq!(rig.state(Two), LoopState::Recording);
+    rig.press(Press::Loop(Two), 4.5);
+    rig.to(6.0);
+    let (_, id, frames, rate, _) = rig.song.done[0];
+    assert_eq!((id, frames, rate), (Two, 57_330, 44_100.0));
+    let media = rig.song.set.loops[1].layers[0].media;
+    let x = rig.song.media[&media].left[20_000];
+    assert!((x - sweep(3.2 + 20_000.0 / 44_100.0)).abs() < 1e-3);
+
+    // One that ends a take: the restart ended it, and it is no overdub.
+    let mut rig = Rig::new(sweep);
+    rig.song.set.loops[0].unit = LoopUnit::Free;
+    rig.song.show(&rig.store);
+    rig.wait_and_press();
+    rig.to(2.0);
+    rig.press(Press::Loop(One), 2.2);
+    rig.to(2.1);
+    rig.restart_at(44_100.0);
+    rig.to(5.0);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert_eq!(rig.song.done.len(), 1);
+    let frames = rig.song.done[0].2;
+    assert!((100_800..=101_280).contains(&frames), "{frames}");
+
+    // One that gives up a take still waiting for its beat: so did the
+    // restart, and no other begins.
+    let mut rig = Rig::new(sweep);
+    rig.to(2.8);
+    rig.press(Press::Loop(One), 2.8);
+    rig.to(2.85);
+    assert_eq!(rig.state(One), LoopState::Waiting);
+    rig.press(Press::Loop(One), 2.95);
+    rig.to(2.9);
+    rig.restart_at(44_100.0);
+    rig.to(4.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+
+    // One that starts an overdub: the loop is ready again by then. Over two
+    // restarts.
+    let mut rig = Rig::one_bar(sweep);
+    rig.press(Press::Loop(One), 4.5);
+    rig.to(4.1);
+    rig.restart_at(44_100.0);
+    rig.to(4.3);
+    rig.restart_at(96_000.0);
+    rig.to(4.45);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.to(4.55);
+    assert_eq!(rig.state(One), LoopState::Overdubbing);
+
+    // A Stop stops the loop at its time.
+    let mut rig = Rig::one_bar(four_tones);
+    rig.press(Press::Stop, 4.3);
+    rig.to(4.1);
+    rig.restart_at(44_100.0);
+    rig.to(4.25);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.to(4.35);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+}
+
+#[test]
+fn a_press_whose_time_passed_long_ago_records_nothing() {
+    // The device was away for a minute.
+    let mut rig = Rig::new(sweep);
+    rig.to(3.0);
+    rig.press(Press::Loop(One), 3.2);
+    rig.to(3.1);
+    rig.stop();
+    rig.since = rig.now() + 60.0;
+    rig.run = 0;
+    rig.rate = 44_100.0;
+    rig.start();
+    rig.to(rig.now() + 1.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    // The effect was removed, and that is undone.
+    let mut rig = Rig::new(sweep);
+    rig.to(3.0);
+    rig.press(Press::Loop(One), 3.2);
+    rig.to(3.1);
+    rig.stop();
+    assert!(rig.store.finish());
+    rig.start();
+    rig.to(4.0);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    assert!(rig.song.done.is_empty());
+}
+
+#[test]
+fn a_cleared_loop_lets_go_of_its_audio() {
+    let mut rig = opened_at_another_rate(four_tones);
+    rig.to(0.5);
+    // How many others have the file: the first song is gone by now.
+    let held = |rig: &Rig| {
+        let mut files = rig.song.media.values();
+        files.next().map_or(0, |pcm| Arc::strong_count(pcm) - 1)
+    };
+    assert_eq!(held(&rig), 1);
+    rig.clear();
+    rig.to(0.6);
+    assert_eq!(rig.store.view().loops[0].layers, 0);
+    assert_eq!(held(&rig), 0);
+    // In the middle of the work.
+    let mut rig = opened_at_another_rate(four_tones);
+    rig.to(0.5);
+    rig.store.hold_conversion(false);
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(held(&rig), 2, "the work has it too");
+    rig.clear();
+    rig.to(0.6);
+    wait_for(|| held(&rig) == 0);
 }
 
 #[test]

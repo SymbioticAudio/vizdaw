@@ -1313,6 +1313,72 @@ fn a_layer_on_its_way_out_is_still_unannounced() {
 }
 
 #[test]
+fn resuming_plays_a_stopped_loop_and_never_records() {
+    // Empty: nothing.
+    let mut rig = Rig::new(hash);
+    rig.engine.resume(One, 100);
+    rig.to(BEAT);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    // Nor later, when it has a layer: that was for one block.
+    let new = noise(9, 2 * BEAT as usize);
+    assert!(rig.engine.load(One, loaded(&new, 2)).is_ok());
+    rig.to(BEAT + 480);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    // Emptied between the call and the block.
+    rig.engine.resume(One, 100);
+    let none = LoadedLoop {
+        layers: Box::default(),
+        len_beats: None,
+        frames_exact: 0.0,
+        bpm: 0.0,
+        offset_beats: 0.0,
+        on: false,
+    };
+    assert!(rig.engine.load(One, none).is_ok());
+    rig.to(2 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    // Stopped: it plays from where it was. Its round began on beat 1.
+    assert!(rig.engine.load(One, loaded(&new, 2)).is_ok());
+    rig.engine.resume(One, BEAT);
+    let wet = rig.to(5 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Playing);
+    assert!(rig.engine.view(One).on);
+    // As a loop that was pressed on beat 1 and never stopped.
+    let n = BEAT as usize;
+    same(&wet[n + 480..3 * n - 480], &new[480..2 * n - 480], 1e-6);
+    // Playing: no overdub.
+    rig.engine.resume(One, 100);
+    rig.to(6 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Playing);
+}
+
+#[test]
+fn waiting_presses_can_be_taken_out_in_order() {
+    let mut rig = Rig::new(hash);
+    rig.to(BEAT);
+    for (press, run) in [
+        (Press::Loop(Two), BEAT + 9_000),
+        (Press::Stop, BEAT + 3_000),
+        (Press::Loop(One), BEAT + 6_000),
+    ] {
+        rig.engine.press(TimedPress { press, run });
+    }
+    let mut taken = Vec::new();
+    while let Some(p) = rig.engine.take_press() {
+        taken.push((p.press, p.run));
+    }
+    let want = [
+        (Press::Stop, BEAT + 3_000),
+        (Press::Loop(One), BEAT + 6_000),
+        (Press::Loop(Two), BEAT + 9_000),
+    ];
+    assert_eq!(taken, want);
+    rig.to(2 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Empty);
+    assert_eq!(rig.state(Two), LoopState::Empty);
+}
+
+#[test]
 fn both_loops_full_of_layers() {
     let mut rig = Rig::at_rate(8_000.0, hash);
     rig.engine.set_length(One, FREE);

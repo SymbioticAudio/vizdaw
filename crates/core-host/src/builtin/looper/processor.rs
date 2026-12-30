@@ -12,6 +12,7 @@ use core_dsp::looper::{
 use core_engine::backend::BlockInfo;
 use core_engine::graph::ProcessStatus;
 use rtrb::{Consumer, Producer, PushError};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -174,6 +175,11 @@ pub(super) struct Deck {
     last: Option<(BlockFacts, u64)>,
     /// The engine ran on alone since then, or is a new one.
     apart: bool,
+    /// The host time of the last block.
+    heard: u64,
+    /// Presses that waited for their time in an engine that was settled, the
+    /// earliest first, with that as a host time.
+    waiting: VecDeque<(Press, u64)>,
     /// Loops to start in the first block: how many frames ago their round
     /// began.
     resume: [Option<u64>; 2],
@@ -233,6 +239,8 @@ impl Deck {
             lead: LEAD,
             last: None,
             apart: true,
+            heard: 0,
+            waiting: VecDeque::new(),
             resume: [None; 2],
             layers: [0; 2],
             emptied: [false; 2],
@@ -242,7 +250,9 @@ impl Deck {
 
     /// Runs the engine on with silence until all recordings are over and all
     /// layers handed out. `serve` is called again and again to empty the
-    /// queue. Returns how many frames that took. Not for the audio thread.
+    /// queue. Returns how many frames that took. Presses still to come are
+    /// not carried out, but kept for the next engine. Not for the audio
+    /// thread.
     pub fn settle(&mut self, serve: &mut dyn FnMut()) -> u64 {
         const BLOCK: usize = 4_096;
         let (Some(engine), Some((mut facts, next))) = (&mut self.engine, self.last) else {
@@ -252,11 +262,25 @@ impl Deck {
             // It has not run since it was settled, or made.
             return 0;
         }
+        while let Some(TimedPress { press, run }) = engine.take_press() {
+            let later = run.saturating_sub(facts.run) as f64 / self.rate * 1e9;
+            let at = self.heard.saturating_add(later.round() as u64);
+            self.waiting.push_back((press, at));
+        }
+        self.waiting.make_contiguous().sort_by_key(|(_, at)| *at);
+        // The press for the end of a take that ends here is not to begin
+        // another.
+        let mut ends = BOTH.map(|id| records(engine.view(id).state));
+        self.waiting.retain(|(press, _)| match press {
+            Press::Loop(id) => !ends.get_mut(index(*id)).is_some_and(std::mem::take),
+            _ => true,
+        });
         let quarter = facts.grid.frames_per_beat() / facts.grid.quarters_per_beat;
         let (from, start) = (facts.run, facts.beats);
-        // A gap of more than a second ends what records.
+        // A gap of more than a second ends what records. What came in before
+        // it is written and handed out within two.
         let mut run = next + (1.5 * self.rate) as u64;
-        let most = run + (900.0 * self.rate) as u64;
+        let most = run + (10.0 * self.rate) as u64;
         facts.jumped = false;
         facts.song_started = false;
         facts.song_stopped = false;
@@ -281,6 +305,12 @@ impl Deck {
         self.apart = true;
         self.last = Some((facts, run));
         run - next
+    }
+
+    /// Drops the presses that [`Deck::settle`] kept. Not for the audio
+    /// thread.
+    pub fn forget_presses(&mut self) {
+        self.waiting.clear();
     }
 
     /// Takes the loops out of the engine, `passed` frames after the effect
@@ -393,26 +423,40 @@ impl Deck {
             shift: shift(info),
         };
         self.last = Some((facts, end));
+        self.heard = info.host_time_ns;
         self.take_messages();
         let Some(engine) = &mut self.engine else {
             return;
         };
         for (id, resume) in BOTH.into_iter().zip(&mut self.resume) {
             if let Some(ago) = resume.take() {
-                // As if its button had been pressed at the start of the
-                // round it was in.
-                engine.press(TimedPress {
-                    press: Press::Loop(id),
-                    run: run.saturating_sub(ago),
-                });
+                // Not by its button: the song may have emptied it since, and
+                // that would record.
+                engine.resume(id, ago);
             }
         }
+        let length = (end - run) as f64 / self.rate * 1e9;
+        let heard_end = match info.host_time_ns {
+            // Without a clock they are due now, as all others.
+            0 => u64::MAX,
+            heard => heard.saturating_add(length as u64),
+        };
         let mut pressed = 0;
-        while pressed < PRESSES_A_BLOCK {
-            let Ok((press, at)) = self.ends.presses.pop() else {
+        for _ in 0..PRESSES_A_BLOCK {
+            // Not before its time: its loop may not be ready yet.
+            let due = self.waiting.front().is_some_and(|(_, at)| *at < heard_end);
+            let kept = if due { self.waiting.pop_front() } else { None };
+            let (press, at) = if let Some(kept) = kept {
+                if is_over(kept, info.host_time_ns) {
+                    continue;
+                }
+                kept
+            } else if let Ok(new) = self.ends.presses.pop() {
+                pressed += 1;
+                new
+            } else {
                 break;
             };
-            pressed += 1;
             if is_dead(press, engine, shared) {
                 continue;
             }
@@ -562,6 +606,13 @@ fn has(told: &[u32; 2], engine: &LoopEngine, id: LoopId, heard: u32) -> Option<(
 /// Whether the loop records, or has a layer the store has not heard of. // RT
 fn is_busy(engine: &LoopEngine, id: LoopId) -> bool {
     records(engine.view(id).state) || engine.unannounced(id)
+}
+
+/// Whether a kept press is a loop's button whose time passed long before the
+/// block heard at `heard`: a take is not to begin by itself. // RT
+fn is_over((press, at): (Press, u64), heard: u64) -> bool {
+    let most = (HELD_SECONDS * 1e9) as u64;
+    matches!(press, Press::Loop(_)) && heard.saturating_sub(at) > most
 }
 
 /// Whether `press` is a button of a loop that is not ready yet. One that

@@ -97,6 +97,8 @@ pub struct LoopEngine {
     specs: [LengthSpec; 2],
     /// The presses not yet carried out, in no order.
     presses: [Option<TimedPress>; PRESSES],
+    /// Loops to play on in the next block: how long ago their round began.
+    resume: [Option<u64>; 2],
     /// The song's own Stop and Play, for the next frame.
     song: [Option<Press>; 2],
     /// The last of them that were carried out, and of the song's jumps,
@@ -176,6 +178,7 @@ impl LoopEngine {
             takes: [None; 2],
             specs: [auto_bars; 2],
             presses: [None; PRESSES],
+            resume: [None; 2],
             song: [None; 2],
             song_done: [None; 4],
             seen: false,
@@ -195,6 +198,20 @@ impl LoopEngine {
         if let Some(place) = self.presses.iter_mut().find(|place| place.is_none()) {
             *place = Some(p);
         }
+    }
+
+    /// In the next block the loop plays on, as if its round had begun `ago`
+    /// frames before that. For one that is stopped and has layers: it does
+    /// nothing else, whatever the loop is by then, and never records. // RT
+    pub fn resume(&mut self, id: LoopId, ago: u64) {
+        *of(&mut self.resume, id) = Some(ago);
+    }
+
+    /// Takes out the earliest of the presses that wait for their time, with
+    /// that. // RT
+    pub fn take_press(&mut self) -> Option<TimedPress> {
+        let i = self.first_press(FAR)?.0;
+        self.presses.get_mut(i)?.take()
     }
 
     /// Takes new settings; they act from the next press. // RT
@@ -427,6 +444,13 @@ impl LoopEngine {
                 started.then_some(Press::SongPlay),
             ],
         };
+        for id in BOTH {
+            let ago = of(&mut self.resume, id).take();
+            if let Some(ago) = ago.filter(|_| self.rules.resumed(id)) {
+                let ago = i64::try_from(ago).map_or(FAR, |ago| ago.min(FAR));
+                self.play_from_top(id, (self.now - ago).max(0));
+            }
+        }
         if facts.jumped && facts.playing && !facts.song_started {
             self.find_the_beat(self.now);
             self.note_song(Done::Jump);
@@ -578,6 +602,13 @@ impl LoopEngine {
 
     /// Takes the earliest press at or before run frame `until`. // RT
     fn next_press(&mut self, until: i64) -> Option<(Press, i64)> {
+        let (i, run) = self.first_press(until)?;
+        let press = self.presses.get_mut(i)?.take()?;
+        Some((press.press, run))
+    }
+
+    /// The place and the run frame of that press. // RT
+    fn first_press(&self, until: i64) -> Option<(usize, i64)> {
         let mut first: Option<(usize, i64)> = None;
         for (i, press) in self.presses.iter().enumerate() {
             let Some(press) = press else {
@@ -588,9 +619,7 @@ impl LoopEngine {
                 first = Some((i, run));
             }
         }
-        let (i, run) = first?;
-        let press = self.presses.get_mut(i)?.take()?;
-        Some((press.press, run))
+        first
     }
 
     /// The run frame of a press; one that lies too far ahead to be true is

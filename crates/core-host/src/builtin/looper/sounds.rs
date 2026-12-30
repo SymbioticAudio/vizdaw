@@ -1,7 +1,7 @@
 //! The audio of a slot's layers at the rates it is played at, and what the
 //! store knows of the engine's loops.
 
-use super::resample::convert;
+use super::resample::{convert, layer_frames};
 use core_dsp::looper::{
     CHUNK_FRAMES, Chunk, LayerAudio, LayerPcm, LoadedLayer, LoopId, MAX_LAYERS, SharedChunk,
 };
@@ -24,24 +24,37 @@ pub(super) struct Held {
 /// it was last played at. It is always converted from the first.
 pub(super) struct Sound {
     first: First,
-    /// The rate, and the audio.
-    now: Option<(f64, Held)>,
+    now: Option<Cut>,
+}
+
+/// A layer's audio, ready to be played.
+#[derive(Clone)]
+struct Cut {
+    audio: Held,
+    rate: f64,
+    /// The frames that the engine reads of it, which come of its loop's
+    /// length and its speed. It may hold fewer.
+    frames: usize,
 }
 
 /// A layer's audio as it was first had.
 #[derive(Clone)]
 enum First {
-    /// In chunks, with its rate.
-    Chunks(Held, f64),
+    /// In chunks.
+    Chunks(Cut),
     /// The song's.
     File(Arc<LayerPcm>),
 }
 
 impl Sound {
-    /// A layer as the engine made it.
-    pub fn captured(audio: Held, rate: f64) -> Sound {
+    /// A layer as the engine made it, which reads `frames` of it.
+    pub fn captured(audio: Held, rate: f64, frames: usize) -> Sound {
         Sound {
-            first: First::Chunks(audio, rate),
+            first: First::Chunks(Cut {
+                audio,
+                rate,
+                frames,
+            }),
             now: None,
         }
     }
@@ -54,25 +67,41 @@ impl Sound {
         }
     }
 
-    /// The audio at `rate`, if it is there.
-    pub fn at(&self, rate: f64) -> Option<&Held> {
-        match (&self.first, &self.now) {
-            (First::Chunks(audio, own), _) if *own == rate => Some(audio),
-            (_, Some((now, audio))) if *now == rate => Some(audio),
-            _ => None,
-        }
+    /// The audio at `rate` for an engine that reads `frames` of it, if it is
+    /// there.
+    fn at(&self, rate: f64, frames: usize) -> Option<&Held> {
+        let first = match &self.first {
+            First::Chunks(cut) => Some(cut),
+            First::File(_) => None,
+        };
+        let mut cuts = first.into_iter().chain(&self.now);
+        let cut = cuts.find(|c| c.rate == rate && is_as_long(c.frames, frames));
+        cut.map(|c| &c.audio)
     }
 
-    /// Takes in the audio at `rate`.
-    fn put(&mut self, audio: Held, rate: f64) {
-        if matches!(&self.first, First::File(pcm) if pcm.rate == rate) {
+    /// Takes in what was made of it.
+    fn put(&mut self, cut: Cut) {
+        let whole = |pcm: &LayerPcm| {
+            pcm.rate == cut.rate && pcm.left.len().max(pcm.right.len()) <= cut.frames
+        };
+        if matches!(&self.first, First::File(pcm) if whole(pcm)) {
             // The file is not needed any more.
-            self.first = First::Chunks(audio, rate);
+            self.first = First::Chunks(cut);
             self.now = None;
         } else {
-            self.now = Some((rate, audio));
+            self.now = Some(cut);
         }
     }
+}
+
+/// Whether two lengths are the same but for rounding.
+fn is_as_long(a: usize, b: usize) -> bool {
+    a.abs_diff(b) <= 1
+}
+
+/// The frames that the engine reads of layer `l` of `row` at `rate`.
+fn frames_of(row: &LoopRow, l: &LoopLayer, rate: f64) -> usize {
+    layer_frames(row.frames_exact * (rate / row.rate), l.speed)
 }
 
 /// A layer to be made ready at another rate.
@@ -84,8 +113,9 @@ pub(super) struct Job {
     frames_exact: f64,
     loop_rate: f64,
     speed: f32,
-    /// The rate wanted.
+    /// The rate wanted, and the frames.
     pub rate: f64,
+    frames: usize,
 }
 
 impl Job {
@@ -99,8 +129,8 @@ impl Job {
     pub fn run(&self, go_on: &mut dyn FnMut() -> bool) -> Option<Held> {
         let from_chunks;
         let pcm = match &self.first {
-            First::Chunks(audio, own) => {
-                from_chunks = audio.pcm(*own);
+            First::Chunks(cut) => {
+                from_chunks = cut.audio.pcm(cut.rate);
                 &from_chunks
             }
             First::File(pcm) => &**pcm,
@@ -128,6 +158,8 @@ pub(super) struct Known {
     pub name: Name,
     pub speed: f32,
     pub reversed: bool,
+    /// How many frames the engine reads of it.
+    pub frames: usize,
     /// It is silent in the engine: its audio could not be had, or the loop
     /// is not ready yet.
     pub missing: bool,
@@ -225,14 +257,30 @@ impl Held {
 }
 
 impl Side {
-    /// Whether the engine's layers are, from the front, those of `row`.
-    pub fn is(&self, row: &LoopRow) -> bool {
+    /// Whether the engine's layers at `rate` are, from the front, those of
+    /// `row`, and as long.
+    pub fn is(&self, row: &LoopRow, rate: f64) -> bool {
         let same = |(k, l): (&Known, &LoopLayer)| {
-            k.name == Name::Media(l.media) && k.speed == l.speed && k.reversed == l.reversed
+            k.name == Name::Media(l.media)
+                && k.speed == l.speed
+                && k.reversed == l.reversed
+                && is_as_long(k.frames, frames_of(row, l, rate))
         };
         row.layers.is_empty() == self.known.is_empty()
             && row.layers.len() <= self.known.len()
             && self.known.iter().zip(&row.layers).all(same)
+    }
+
+    /// Lets go of the audio that neither the engine nor `row` has, and that
+    /// is not on its way to the one or the other.
+    pub fn prune(&mut self, row: &LoopRow) {
+        let coming = self.coming.iter().flat_map(|(known, _)| known);
+        let known: Vec<Name> = self.known.iter().chain(coming).map(|k| k.name).collect();
+        self.sounds.retain(|name, _| {
+            matches!(name, Name::Unlanded(_))
+                || known.contains(name)
+                || row.layers.iter().any(|l| Name::Media(l.media) == *name)
+        });
     }
 
     /// Whether a layer of the engine's is silent though its audio is there.
@@ -245,7 +293,8 @@ impl Side {
     fn unready<'a>(&'a self, row: &'a LoopRow, rate: f64) -> Option<(&'a LoopLayer, &'a Sound)> {
         row.layers.iter().find_map(|l| {
             let sound = self.sounds.get(&Name::Media(l.media))?;
-            sound.at(rate).is_none().then_some((l, sound))
+            let ready = sound.at(rate, frames_of(row, l, rate));
+            ready.is_none().then_some((l, sound))
         })
     }
 
@@ -274,19 +323,24 @@ impl Side {
             loop_rate: row.rate,
             speed: layer.speed,
             rate,
+            frames: frames_of(row, layer, rate),
         })
     }
 
     /// Whether `job`, one of this loop's, is still to be done.
     pub fn wants(&self, job: &Job) -> bool {
         let sound = self.sounds.get(&job.name);
-        sound.is_some_and(|s| s.at(job.rate).is_none())
+        sound.is_some_and(|s| s.at(job.rate, job.frames).is_none())
     }
 
     /// Takes in what came of `job`.
     pub fn done(&mut self, job: &Job, audio: Held) {
         if let Some(sound) = self.sounds.get_mut(&job.name) {
-            sound.put(audio, job.rate);
+            sound.put(Cut {
+                audio,
+                rate: job.rate,
+                frames: job.frames,
+            });
         }
     }
 
@@ -298,16 +352,23 @@ impl Side {
             name: Name::Media(l.media),
             speed: l.speed,
             reversed: l.reversed,
+            frames: frames_of(row, l, rate),
             missing: waits,
         });
         self.fill(named.collect(), rate)
     }
 
-    /// The same for the layers the engine has.
-    pub fn rebuild(&self, rate: f64) -> (Layers, Vec<Known>) {
-        let mut sounds = self.known.iter().filter_map(|k| self.sounds.get(&k.name));
-        let waits = sounds.any(|s| s.at(rate).is_none());
+    /// The same for the layers the engine has, in a loop of `frames_exact`
+    /// frames at `rate`.
+    pub fn rebuild(&self, rate: f64, frames_exact: f64) -> (Layers, Vec<Known>) {
         let mut known = self.known.clone();
+        for k in &mut known {
+            k.frames = layer_frames(frames_exact, k.speed);
+        }
+        let waits = known.iter().any(|k| {
+            let sound = self.sounds.get(&k.name);
+            sound.is_some_and(|s| s.at(rate, k.frames).is_none())
+        });
         known.iter_mut().for_each(|k| k.missing = waits);
         self.fill(known, rate)
     }
@@ -317,7 +378,7 @@ impl Side {
         let mut layers: Layers = std::iter::repeat_with(|| None).take(MAX_LAYERS).collect();
         for (place, k) in layers.iter_mut().zip(&mut known) {
             let sound = self.sounds.get(&k.name).filter(|_| !k.missing);
-            let audio = sound.and_then(|s| s.at(rate));
+            let audio = sound.and_then(|s| s.at(rate, k.frames));
             k.missing = audio.is_none();
             *place = Some(LoadedLayer {
                 audio: audio.map_or_else(|| LayerAudio::with_capacity(0), Held::layer),
