@@ -858,6 +858,7 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
             name: row.region_name.clone(),
             loop_count: loops(row.ref_loops),
             fill_cap: None,
+            pattern: None,
         },
     };
     Ok(EventSpec {

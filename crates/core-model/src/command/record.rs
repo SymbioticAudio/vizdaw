@@ -357,6 +357,7 @@ fn unroll_loop(
         name,
         loop_count,
         fill_cap,
+        ..
     } = &src.body
     else {
         return Ok(());
@@ -424,6 +425,7 @@ fn unroll_loop(
                 name: name.clone(),
                 loop_count: lc,
                 fill_cap: cap_at.map(|c| c - at),
+                pattern: None,
             },
         };
         check_event_fields(d, &e.spec())?;

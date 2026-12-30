@@ -10,6 +10,7 @@ use crate::ids::{
     StateBlobId, StripId, TakeId,
 };
 use crate::lane::{Lane, Take};
+use crate::midi_region::{NOT_A_HOME, check_home};
 use crate::mixer::{BUILTIN_SYNTH_REF, Mixer, PluginRef, PluginSlot, derive_mixer};
 use crate::modify::ModifyTemplate;
 use crate::sequence::Sequence;
@@ -871,6 +872,7 @@ impl Document {
     }
 
     /// Inserts an event into a take (the active take when `take` is None).
+    /// Refuses an event owned by a pattern, whichever comes first.
     pub(crate) fn insert_event(
         &mut self,
         seq: SeqId,
@@ -884,6 +886,7 @@ impl Document {
                 ev.id
             )));
         }
+        check_home(self, &ev)?;
         let l = self.lane_mut(seq, lane)?;
         let take_id = take.unwrap_or(l.active_take);
         let t = l
@@ -891,6 +894,9 @@ impl Document {
             .iter_mut()
             .find(|t| t.id == take_id)
             .ok_or(ModelError::UnknownId(AnyId::Take(take_id)))?;
+        if ev.pattern().is_some() && t.events.values().any(|e| e.region == Some(ev.id)) {
+            return Err(ModelError::invalid(NOT_A_HOME));
+        }
         let loc = EventLoc {
             seq,
             lane,

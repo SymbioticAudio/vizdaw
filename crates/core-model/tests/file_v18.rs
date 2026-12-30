@@ -102,15 +102,15 @@ fn json_of(d: &Document) -> Value {
 }
 
 #[test]
-fn this_build_writes_version_18() {
-    assert_eq!(VERSION, 18);
+fn this_build_writes_version_19() {
+    assert_eq!(VERSION, 19);
 }
 
 #[test]
 fn a_v17_song_opens_and_saves_with_only_the_version_changed() {
     let d = with_insert("looper");
     let now = to_json(&d).unwrap();
-    let old = now.replace("\"version\": 18", "\"version\": 17");
+    let old = now.replace("\"version\": 19", "\"version\": 17");
     assert_ne!(old, now);
     let v: Value = serde_json::from_str(&old).unwrap();
     assert_eq!(migrate_v17_to_v18(v.clone()).unwrap(), v);
@@ -264,11 +264,11 @@ fn an_empty_loop_opens_off_with_nothing_shown() {
 }
 
 #[test]
-fn a_v19_song_is_refused_as_newer() {
+fn a_v20_song_is_refused_as_newer() {
     let mut v = json_of(&looper_song());
-    v["version"] = json!(19);
+    v["version"] = json!(20);
     assert_eq!(
         from_json(&v.to_string()),
-        Err(ModelError::NewerFormat { found: 19 })
+        Err(ModelError::NewerFormat { found: 20 })
     );
 }

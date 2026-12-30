@@ -206,6 +206,7 @@ fn wrap_loose_skips_automation_and_owned_events() {
             name: Some("Bass".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         }
     );
     let r2 = by_id(102);
@@ -230,6 +231,7 @@ fn a_region_round_trips_through_json_and_owner_is_omitted_when_none() {
             name: Some("Verse".into()),
             loop_count: LoopCount::Fill,
             fill_cap: None,
+            pattern: None,
         },
         ..region(1, 480, 1)
     };
@@ -279,6 +281,7 @@ fn body(length: i64, name: Option<&str>, loop_count: LoopCount) -> EventSpec {
             name: name.map(str::to_string),
             loop_count,
             fill_cap: None,
+            pattern: None,
         },
     )
 }

@@ -161,8 +161,9 @@ pub struct Hit {
 }
 
 impl StepPattern {
-    /// Refuses values out of range, two rows with the same note and
-    /// destination, and more than [`MAX_HITS`] hits in a pass of `length`.
+    /// Refuses values out of range, two rows with the same ID or the same
+    /// note and destination, and more than [`MAX_HITS`] hits in a pass of
+    /// `length`.
     pub fn check(&self, length: Tick) -> Result<()> {
         if !(1..=MAX_ROWS).contains(&self.rows.len()) {
             return Err(ModelError::range("pattern.rows", self.rows.len()));
@@ -185,8 +186,14 @@ impl StepPattern {
                     return Err(ModelError::range("pattern.repeats", step.repeats));
                 }
             }
-            let mut before = self.rows.iter().take(i);
-            if before.any(|r| r.note == row.note && r.dest == row.dest) {
+            let before = || self.rows.iter().take(i);
+            if before().any(|r| r.id == row.id) {
+                return Err(ModelError::invalid(format!(
+                    "two rows of a pattern have the ID {}",
+                    row.id
+                )));
+            }
+            if before().any(|r| r.note == row.note && r.dest == row.dest) {
                 return Err(ModelError::invalid(
                     "a row for that note and destination exists",
                 ));

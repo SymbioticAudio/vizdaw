@@ -44,14 +44,18 @@ pub fn unused_sequences(doc: &Document) -> Vec<SeqId> {
         .collect()
 }
 
-/// MIDI events (in any take) with no resolvable destination.
+/// MIDI events (in any take) with no resolvable destination, and regions
+/// with a pattern row that has none.
 pub fn unresolved_events(doc: &Document) -> Vec<EventId> {
     let mut out = Vec::new();
     for s in doc.sequences().values() {
         for l in &s.lanes {
             for t in &l.takes {
                 for e in t.events.values() {
-                    if e.body.is_midi() && resolve(doc, l, e).dest.is_none() {
+                    let lost_row = l.midi_dest.is_none()
+                        && e.pattern()
+                            .is_some_and(|p| p.rows.iter().any(|r| r.dest.is_none()));
+                    if lost_row || (e.body.is_midi() && resolve(doc, l, e).dest.is_none()) {
                         out.push(e.id);
                     }
                 }

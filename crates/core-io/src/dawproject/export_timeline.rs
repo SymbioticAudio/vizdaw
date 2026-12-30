@@ -868,6 +868,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                         dest: None,
                         group_channel: resolve(l.doc, lane, h).group_channel,
                         audio_out: None,
+                        own_route: h.dest.is_some() || h.group_channel.is_some(),
                         body: h.body.clone(),
                         path: Vec::new(),
                     })
