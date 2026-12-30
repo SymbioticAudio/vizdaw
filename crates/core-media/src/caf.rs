@@ -157,7 +157,7 @@ pub struct CafWriter {
     frames: u64,
     clipped: u64,
     hasher: blake3::Hasher,
-    /// Frames were changed or cut after they were hashed.
+    /// Frames were cut after they were hashed.
     rehash: bool,
     /// A write failed: the file may hold bytes the counts leave out.
     poisoned: bool,
@@ -327,25 +327,6 @@ impl CafWriter {
         self.hasher.update(&self.bytes);
         self.frames += (interleaved.len() / ch) as u64;
         Ok(())
-    }
-
-    /// Writes interleaved frames over those from `at` on, which are all
-    /// there. [`CafWriter::finish`] then hashes the file anew.
-    pub(crate) fn rewrite(&mut self, at: u64, interleaved: &[f32]) -> Result<(), MediaError> {
-        let frames = self.frames;
-        let count = (interleaved.len() / usize::from(self.channels)) as u64;
-        if at.checked_add(count).is_none_or(|end| end > frames) {
-            return Err(MediaError::Unsupported(format!(
-                "frames from {at} on are not written yet"
-            )));
-        }
-        self.rehash = true;
-        self.seek_to(at)?;
-        let wrote = self.write(interleaved);
-        // It counted them as new ones.
-        self.frames = frames;
-        wrote?;
-        self.seek_to(frames)
     }
 
     /// Appends `frames` frames of silence without writing them: the file is
@@ -824,14 +805,12 @@ mod tests {
     }
 
     #[test]
-    fn frames_written_over_or_cut_are_hashed_as_they_are() {
+    fn frames_that_were_cut_are_not_hashed() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("over.caf");
+        let p = dir.path().join("cut.caf");
         let mut w =
             CafWriter::create(&p, 48_000, 2, BitDepth::Float32, WriteMode::Recording).unwrap();
         w.write(&sine(100, 2)).unwrap();
-        w.rewrite(10, &[0.5; 20]).unwrap();
-        assert!(w.rewrite(95, &[0.5; 20]).is_err(), "past the end");
         w.truncate(60).unwrap();
         w.truncate(80).unwrap();
         w.write(&[0.25; 8]).unwrap();
@@ -844,7 +823,6 @@ mod tests {
         assert_eq!((info.frames, written.frames), (5068, 5068));
         assert_eq!(written.content_hash, hash_file(&p).unwrap());
         let mut want = sine(60, 2);
-        want[20..40].fill(0.5);
         want.extend([0.25; 8]);
         want.extend([0.0; 10_000]);
         want.extend([0.75; 2]);

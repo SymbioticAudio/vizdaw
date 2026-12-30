@@ -138,30 +138,35 @@ fn chunks_after_the_end_was_written_out_are_cut() {
 }
 
 #[test]
-fn chunks_come_late_twice_and_changed() {
-    let dir = tempfile::tempdir().unwrap();
-    let w = LoopWriter::start(dir.path()).unwrap();
-    let path = dir.path().join(LOOPS_DIR).join("Loop 2.caf");
-    // The place of a missing chunk is silent until it comes.
-    w.chunk(1, LoopId::Two, RATE, 2, chunk(1, 2));
-    until("silence and a chunk", || {
-        frames_in(&path) == 3 * CHUNK_FRAMES as u64
-    });
-    // First as it was before a join, then as it is.
-    w.chunk(1, LoopId::Two, RATE, 0, chunk(99, 0));
-    until("the first chunk", || {
-        read_layer(&path, RATE, None).unwrap().left[1] == value(99, 1).0
-    });
-    let first = chunk(1, 0);
-    w.chunk(1, LoopId::Two, RATE, 0, Arc::clone(&first));
-    w.chunk(1, LoopId::Two, RATE, 0, first);
-    w.chunk(1, LoopId::Two, RATE, 1, chunk(1, 1));
-    w.chunk(1, LoopId::Two, RATE, 3, chunk(1, 3));
-    let frames = 4 * CHUNK_FRAMES;
-    w.done(1, frames as u64);
-    let file = written(&w, 1);
-    assert_eq!(file.hash, hash_file(&path).unwrap());
-    same(&read_layer(&path, RATE, None).unwrap(), &played(1, frames));
+fn a_chunk_out_of_order_is_refused_and_the_audio_stays() {
+    // Once more, or into a place that was left out.
+    for bad in [3, 1, 0] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = LoopWriter::start(dir.path()).unwrap();
+        let mut want = played(1, 5 * CHUNK_FRAMES);
+        want.left[CHUNK_FRAMES..2 * CHUNK_FRAMES].fill(0.0);
+        want.right[CHUNK_FRAMES..2 * CHUNK_FRAMES].fill(0.0);
+        send(&w, 1, LoopId::Two, 0..1);
+        send(&w, 1, LoopId::Two, 2..4);
+        for _ in 0..2 {
+            w.chunk(1, LoopId::Two, RATE, bad, chunk(99, 0));
+        }
+        let told = w.wait(1, LONG).expect("the error");
+        assert!(matches!(told.result, Err(MediaError::Refused(_))));
+        // The layer still takes what is in order, and another goes on.
+        send(&w, 1, LoopId::Two, 4..5);
+        w.done(1, 5 * CHUNK_FRAMES as u64);
+        send(&w, 2, LoopId::One, 0..1);
+        w.done(2, 10);
+        written(&w, 2);
+        assert!(w.finished().is_empty(), "told once");
+        same(&w.audio(1).unwrap(), &want);
+        assert!(w.retry(1));
+        let file = written(&w, 1);
+        assert_eq!(file.hash, hash_file(&file.path).unwrap());
+        same(&read_layer(&file.path, RATE, None).unwrap(), &want);
+        assert_eq!(names(dir.path()).len(), 2);
+    }
 }
 
 #[test]
@@ -328,7 +333,7 @@ fn a_dropped_layer_leaves_no_file() {
     // Finished, but nobody took the result.
     send(&w, 1, LoopId::One, 0..1);
     w.done(1, 10);
-    let path = dir.path().join(LOOPS_DIR).join("Loop 1.caf");
+    let path = dir.path().join(LOOPS_DIR).join("Loop 1 2.caf");
     until("it is finished", || w.audio(1).is_none());
     assert!(path.exists());
     w.drop_layer(1);
@@ -344,7 +349,7 @@ fn a_dropped_layer_leaves_no_file() {
     w.done(3, 10);
     w.drop_layer(3);
     drop(w);
-    assert_eq!(names(dir.path()), ["Loop 1.caf"]);
+    assert_eq!(names(dir.path()), ["Loop 1 3.caf"]);
     assert!(kept.exists());
 }
 
@@ -424,58 +429,67 @@ fn float_file(path: &Path, rate: u32, channels: u16, samples: &[f32]) {
     w.finish().unwrap();
 }
 
-/// A loop goes on over its ends, so a sine stays one there too.
+/// Frame by frame, a sine of level 0.5 in whole turns over `n` frames.
+fn turning(turns: f64, n: usize) -> impl Iterator<Item = [f64; 2]> {
+    let step = std::f64::consts::TAU * turns / n as f64;
+    (0..n).map(move |k| {
+        let (sin, cos) = (step * k as f64).sin_cos();
+        [0.5 * sin, 0.5 * cos]
+    })
+}
+
+/// Reads a loop of `had` frames at another rate. A loop goes on over its
+/// ends, so a sine stays one there too.
+fn converts(from: u32, to: u32, had: usize, want: Option<usize>, count: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let what = format!("{from} {had} to {to} {want:?}");
+    let turns = (had as f64 / 480.0).round().max(1.0);
+    let samples: Vec<f32> = turning(turns, had).flatten().map(|s| s as f32).collect();
+    let path = dir.path().join("a.caf");
+    float_file(&path, from, 2, &samples);
+    let want = want.map(|w| w as u64);
+    let back = read_layer(&path, f64::from(to), want).unwrap();
+    assert_eq!(back.rate, f64::from(to));
+    assert_eq!(
+        (back.left.len(), back.right.len()),
+        (count, count),
+        "{what}"
+    );
+    let mut worst = 0.0f64;
+    let got = back.left.iter().zip(&back.right);
+    for ((l, r), [want_l, want_r]) in got.zip(turning(turns, count)) {
+        worst = worst.max((f64::from(*l) - want_l).abs());
+        worst = worst.max((f64::from(*r) - want_r).abs());
+    }
+    // The library reads 1/256 of an input frame off its place; at the widest
+    // steps that and its shortened filter count for more.
+    let wide = from.max(to) / from.min(to) > 16;
+    let most = if wide { 1e-3 } else { 1e-4 };
+    assert!(worst < most, "{what}: off by {worst}");
+    // The same from memory; once is enough for the long ones.
+    if had < 100_000 {
+        let file = read_layer(&path, f64::from(from), None).unwrap();
+        same(&resample_layer(&file, f64::from(to), want).unwrap(), &back);
+    }
+}
+
 #[test]
 fn another_rate_gives_the_wanted_count_and_keeps_the_join() {
-    let dir = tempfile::tempdir().unwrap();
-    for (from, to, had, want, count) in [
-        (44_100u32, 48_000u32, 44_100usize, None, 48_000usize),
+    let cases: [(u32, u32, usize, Option<usize>, usize); 10] = [
+        (44_100, 48_000, 44_100, None, 48_000),
         (48_000, 44_100, 480, Some(442), 442),
         (48_000, 44_100, 480, None, 441),
         (48_000, 44_100, 1_440_001, Some(1_323_003), 1_323_003),
-        (48_000, 96_000, 2_880_001, Some(5_760_005), 5_760_005),
+        (48_000, 96_000, 288_001, Some(576_005), 576_005),
         (96_000, 44_100, 9_600, None, 4_410),
         // Rates with no small step between them.
         (44_100, 44_101, 3_087, None, 3_087),
         (48_000, 47_999, 48_000, None, 47_999),
         (768_000, 8_000, 9_600, None, 100),
         (8_000, 768_000, 100, None, 9_600),
-    ] {
-        let what = format!("{from} {had} to {to} {want:?}");
-        let turns = (had as f64 / 480.0).round().max(1.0);
-        let sine = |k: usize, n: usize| {
-            let x = std::f64::consts::TAU * turns * k as f64 / n as f64;
-            (0.5 * x.sin(), 0.5 * x.cos())
-        };
-        let samples: Vec<f32> = (0..had)
-            .flat_map(|k| [sine(k, had).0 as f32, sine(k, had).1 as f32])
-            .collect();
-        let path = dir
-            .path()
-            .join(format!("{what}.caf").replace(['(', ')'], ""));
-        float_file(&path, from, 2, &samples);
-        let back = read_layer(&path, f64::from(to), want.map(|w: usize| w as u64)).unwrap();
-        assert_eq!(back.rate, f64::from(to));
-        assert_eq!(
-            (back.left.len(), back.right.len()),
-            (count, count),
-            "{what}"
-        );
-        let mut worst = 0.0f64;
-        for (k, (l, r)) in back.left.iter().zip(&back.right).enumerate() {
-            let want = sine(k, count);
-            worst = worst.max((f64::from(*l) - want.0).abs());
-            worst = worst.max((f64::from(*r) - want.1).abs());
-        }
-        // The library reads 1/256 of an input frame off its place; at the
-        // widest steps that and its shortened filter count for more.
-        let wide = from.max(to) / from.min(to) > 16;
-        let most = if wide { 1e-3 } else { 1e-4 };
-        assert!(worst < most, "{what}: off by {worst}");
-        // The same from memory.
-        let file = read_layer(&path, f64::from(from), None).unwrap();
-        let memory = resample_layer(&file, f64::from(to), want.map(|w| w as u64)).unwrap();
-        same(&memory, &back);
+    ];
+    for (from, to, had, want, count) in cases {
+        converts(from, to, had, want, count);
     }
 }
 

@@ -9,12 +9,13 @@
 //!
 //! **The writer** ([`LoopWriter`]) has one thread for a song. The chunks are
 //! shared with the engine, which never changes one it has sent, and stay in
-//! memory until the layer's file is whole. The thread brings a file up to
-//! what is in memory, so a chunk may come late, twice or changed. A file is
-//! in recording mode (data size −1 until it is finished, so a crash leaves
-//! a readable file) and synced every [`SYNC_EVERY`]. Chunks that never came
-//! are silent; the file is extended over them, so they take no room where
-//! files can have holes (some file systems fill the shorter ones).
+//! memory until the layer's file is whole. A layer's chunks come once each
+//! and in ascending order, as the engine sends them, so a file is only ever
+//! added to. It is in recording mode (data size −1 until it is finished, so
+//! a crash leaves a readable file) and synced every [`SYNC_EVERY`]. A place
+//! that was left out is silent; the file is extended over it, which takes no
+//! room where files can have holes (some file systems fill the shorter
+//! ones).
 //!
 //! **When a file fails** (a full disk, a folder that is gone) its layer
 //! stays in memory, and the other layers go on. The error comes once, as the
@@ -25,10 +26,8 @@
 //! the place of a synced one.
 
 use crate::MediaError;
-use crate::caf::{CafReader, CafWriter, WriteMode, new_file};
-use crate::export::scale_frames;
+use crate::caf::{CafWriter, WriteMode, new_file};
 use crate::record::{SYNC_EVERY, guard};
-use crate::resample::{Resampler, gcd};
 use core_dsp::looper::{CHUNK_FRAMES, LayerPcm, LoopId, SharedChunk};
 use core_fsafe::FileId;
 use core_model::format::BitDepth;
@@ -41,18 +40,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod read;
+
+use read::{MOST_FRAMES, check_length, too_long, whole_rate};
+pub use read::{read_layer, resample_layer};
+
 /// The folder of the layers' files in a song package.
 pub const LOOPS_DIR: &str = "Media/Loops";
 
-/// The longest layer that is written or read. A looper's memory holds 10
-/// minutes; what is left out as silent, and Half, can make a layer longer.
-const MOST_SECONDS: u64 = 40 * 60;
-/// The most frames, whatever the rate: 3.7 GB in memory.
-const MOST_FRAMES: u64 = MOST_SECONDS * 192_000;
 /// How many numbered names are tried for a file.
-const MAX_NAMES: u32 = 100_000;
-/// How far the converter's filter reaches at most, in input frames.
-const REACH: u32 = 4096;
+const MAX_NAMES: usize = 100_000;
 const CHUNK: u64 = CHUNK_FRAMES as u64;
 
 /// A layer's finished file.
@@ -181,7 +178,7 @@ impl LoopWriter {
             package: package.to_path_buf(),
             shared: Arc::clone(&shared),
             open: BTreeMap::new(),
-            names: Names::default(),
+            names: Names { one: 1, two: 1 },
             synced: Instant::now(),
         };
         let thread = std::thread::Builder::new()
@@ -195,13 +192,14 @@ impl LoopWriter {
     }
 
     /// Takes the chunk at `index` of a layer of loop `id`, captured at
-    /// `rate`; the file is named after the loop. They may come in any order;
-    /// one that comes again takes the place of the one before, and one that
-    /// never comes is silent. A layer's first chunk settles its loop and
-    /// rate. Chunks of a layer that has ended or was dropped are ignored.
+    /// `rate`; the file is named after the loop. Each comes once, in
+    /// ascending order; places left out are silent. A layer's first chunk
+    /// settles its loop and rate. Chunks of a layer that has ended or was
+    /// dropped are ignored.
+    ///
+    /// A chunk at or before the last place, or too far on, is refused: it is
+    /// not taken, and the layer fails, with its audio kept.
     pub fn chunk(&self, layer: u64, id: LoopId, rate: f64, index: u32, chunk: SharedChunk) {
-        // Freed after the lock is.
-        let mut _old = None;
         let mut state = guard(&self.shared.state);
         if state.ended.contains(&layer) {
             return;
@@ -213,18 +211,22 @@ impl LoopWriter {
             frames: None,
             failed: false,
         });
-        if u64::from(index) >= MOST_FRAMES / CHUNK {
-            state.fail(layer, too_long());
+        let place = index as usize;
+        let wrong = if u64::from(index) >= MOST_FRAMES / CHUNK {
+            Some(too_long())
+        } else if place < to.chunks.len() {
+            let what = "a chunk of the layer came twice or out of order";
+            Some(MediaError::Refused(what.into()))
+        } else {
+            None
+        };
+        if let Some(e) = wrong {
+            state.fail(layer, e);
             self.shared.news.notify_all();
             return;
         }
-        let index = index as usize;
-        if to.chunks.len() <= index {
-            to.chunks.resize(index + 1, None);
-        }
-        if let Some(place) = to.chunks.get_mut(index) {
-            _old = place.replace(chunk);
-        }
+        to.chunks.resize(place, None);
+        to.chunks.push(Some(chunk));
         if !to.failed {
             state.write(layer);
             self.shared.work.notify_one();
@@ -295,8 +297,8 @@ impl LoopWriter {
         }
     }
 
-    /// Writes a layer whose file failed again, all of it into a new file;
-    /// another result follows. It needs room for the whole layer beside the
+    /// Writes a layer that failed again, all of it into a new file unless
+    /// nothing is wrong with the one it has; another result follows. It needs room for the whole layer beside the
     /// part that is on the disk. It may still be being recorded. False if the
     /// layer has not failed. An error nobody has taken is forgotten.
     pub fn retry(&self, layer: u64) -> bool {
@@ -367,8 +369,6 @@ impl Drop for LoopWriter {
 struct Made {
     path: PathBuf,
     id: FileId,
-    /// Its number among the files this writer made.
-    number: u64,
 }
 
 impl Made {
@@ -382,60 +382,42 @@ impl Made {
             Err(e) => Err(gone(e.to_string())),
         }
     }
-}
 
-/// The files this writer made: the newest number by path.
-///
-/// When a file is removed from outside, its name, and even its id, may come
-/// back with a new one. The old [`Made`] must then not stand for that.
-#[derive(Default)]
-struct Names {
-    newest: BTreeMap<PathBuf, u64>,
-    count: u64,
-}
-
-impl Names {
-    /// Notes a new file at `path`.
-    fn add(&mut self, path: PathBuf, id: FileId) -> Made {
-        self.count += 1;
-        let number = self.count;
-        self.newest.insert(path.clone(), number);
-        Made { path, id, number }
-    }
-
-    /// Whether the file is still there, and is that one.
-    fn has(&self, made: &Made) -> bool {
-        self.newest.get(&made.path) == Some(&made.number) && made.check().is_ok()
-    }
-
-    /// Removes the file, if it is still there.
-    fn remove(&self, made: &Made) {
-        if self.has(made) {
-            let _ = std::fs::remove_file(&made.path);
+    /// Removes it, if it is still there.
+    fn remove(&self) {
+        if self.check().is_ok() {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// The number the next file of each loop tries first. No name is used twice,
+/// also when its file is gone: so what is known of a file never stands for a
+/// newer one.
+struct Names {
+    one: u32,
+    two: u32,
 }
 
 /// A file that failed but holds a part of its layer.
 struct Part {
     made: Made,
-    /// Which chunks were written into it; holes were not.
-    chunks: Vec<bool>,
+    /// How many chunks were written into it; holes were not.
+    chunks: usize,
     /// No sync of it ever failed, and the last one came after all of it was
     /// written.
     synced: bool,
 }
 
 impl Part {
-    fn count(&self) -> usize {
-        self.chunks.iter().filter(|c| **c).count()
-    }
-
-    /// Whether nothing is lost when only this one stays.
-    fn replaces(&self, other: &Part) -> bool {
-        let here = |i: usize| self.chunks.get(i).copied().unwrap_or(false);
-        let mut chunks = other.chunks.iter().enumerate();
-        self.synced && chunks.all(|(i, there)| !there || here(i))
+    /// Whether it is to take the place of `old`. As a file is only added to,
+    /// the one with more chunks has all that is in the other.
+    fn beats(&self, old: &Part) -> bool {
+        match (self.synced, old.synced) {
+            (true, false) => self.chunks >= old.chunks,
+            (false, true) => false,
+            _ => self.chunks > old.chunks,
+        }
     }
 }
 
@@ -443,8 +425,10 @@ impl Part {
 struct Open {
     writer: CafWriter,
     made: Made,
-    /// What each whole chunk of the file was written from.
-    from: Vec<Option<SharedChunk>>,
+    /// How many chunks long it is, holes included.
+    places: usize,
+    /// How many chunks were written into it.
+    chunks: usize,
     /// Something was written since the last sync.
     dirty: bool,
     /// A sync failed.
@@ -464,35 +448,30 @@ struct Slot {
 impl Slot {
     /// Keeps a file that failed, or the part kept so far. The other goes: it
     /// would take the room the next try needs. While the writer lives, the
-    /// whole layer is in memory too. When it closes, that goes: then only a
-    /// file goes whose every chunk is in the other, synced one.
-    fn keep(&mut self, new: Part, closing: bool, names: &Names) {
-        if new.count() == 0 {
-            names.remove(&new.made);
+    /// whole layer is in memory too. When it closes, that goes: then a file
+    /// only goes when the other is synced and has as many chunks.
+    fn keep(&mut self, new: Part, closing: bool) {
+        if new.chunks == 0 {
+            new.made.remove();
             return;
         }
-        if !names.has(&new.made) {
+        if new.made.check().is_err() {
             return;
         }
-        let old = self.part.take().filter(|old| names.has(&old.made));
+        let old = self.part.take().filter(|old| old.made.check().is_ok());
         let Some(old) = old else {
             self.part = Some(new);
             return;
         };
-        let (new_stays, old_stays) = if closing {
-            let new_stays = !old.replaces(&new);
-            (new_stays, !(new_stays && new.replaces(&old)))
+        let (best, other) = if new.beats(&old) {
+            (new, old)
         } else {
-            let new_stays = new.count() > old.count() && (new.synced || !old.synced);
-            (new_stays, !new_stays)
+            (old, new)
         };
-        if !new_stays {
-            names.remove(&new.made);
+        if !closing || (best.synced && best.chunks >= other.chunks) {
+            other.made.remove();
         }
-        if !old_stays {
-            names.remove(&old.made);
-        }
-        self.part = Some(if old_stays { old } else { new });
+        self.part = Some(best);
     }
 }
 
@@ -518,7 +497,7 @@ impl Files {
                     let parts = parts.map(|part| part.made);
                     for made in open.into_iter().chain(parts).chain(made) {
                         let _ = guarded(|| {
-                            self.names.remove(&made);
+                            made.remove();
                             Ok(())
                         });
                     }
@@ -533,7 +512,7 @@ impl Files {
         // What is open now is synced and holds all that came of its layer.
         for slot in self.open.values_mut().filter(|s| s.open.is_some()) {
             if let Some(part) = slot.part.take() {
-                self.names.remove(&part.made);
+                part.made.remove();
             }
         }
     }
@@ -601,7 +580,7 @@ impl Files {
         let slot = self.open.remove(&layer).unwrap_or_default();
         if let Some(part) = slot.part {
             // The finished file is whole and synced.
-            self.names.remove(&part.made);
+            part.made.remove();
         }
         let mut state = guard(&self.shared.state);
         let audio = state.layers.remove(&layer);
@@ -645,7 +624,7 @@ impl Files {
         let Some(open) = slot.open.take() else {
             return Ok(None);
         };
-        let chunks = open.chunks();
+        let chunks = open.chunks;
         #[cfg(test)]
         self.shared.spoil_sync(layer, &open.writer);
         let written = open.writer.finish();
@@ -676,7 +655,7 @@ impl Files {
         let slot = self.open.entry(layer).or_default();
         let shut = slot.shut.take();
         let part = slot.open.take().map(|open| {
-            let chunks = open.chunks();
+            let chunks = open.chunks;
             // If the size cannot be written, the file reads as a crash
             // leaves it. A sync that works now proves nothing if one failed
             // before: a system may tell of lost data only once.
@@ -688,7 +667,7 @@ impl Files {
             }
         });
         if let Some(part) = part.or(shut) {
-            slot.keep(part, closing, &self.names);
+            slot.keep(part, closing);
         }
         let mut state = guard(&self.shared.state);
         if state.closing && !closing && state.layers.contains_key(&layer) {
@@ -703,12 +682,8 @@ impl Files {
 }
 
 impl Open {
-    /// Which chunks were written into it.
-    fn chunks(&self) -> Vec<bool> {
-        self.from.iter().map(Option::is_some).collect()
-    }
-
-    /// Writes what differs from the first `frames` frames of `chunks`.
+    /// Adds what is not in the file yet of the first `frames` frames of
+    /// `chunks`, and cuts what is too much.
     fn bring_up(
         &mut self,
         chunks: &[Option<SharedChunk>],
@@ -716,35 +691,22 @@ impl Open {
         _shared: &Shared,
     ) -> Result<(), MediaError> {
         let mut samples = Vec::with_capacity(2 * CHUNK_FRAMES);
-        for (i, (chunk, n)) in pieces(chunks, frames as usize).enumerate() {
-            let new = chunks.get(i).and_then(Option::as_ref);
-            let old = self.from.get(i);
-            if old.is_some_and(|old| same(old.as_ref(), new)) {
-                continue;
-            }
+        for (chunk, n) in pieces(chunks, frames as usize).skip(self.places) {
             self.dirty = true;
-            let Some(c) = chunk else {
-                // A chunk that has come is never taken back, so this place
-                // is not written yet.
-                self.writer.skip(n as u64)?;
-                self.from.push(None);
-                continue;
-            };
-            #[cfg(test)]
-            self.take_room(_shared);
-            samples.clear();
-            let both = c.left.iter().zip(&c.right).take(n);
-            samples.extend(both.flat_map(|(l, r)| [*l, *r]));
-            if let Some(old) = self.from.get_mut(i) {
-                // Neither the old one nor the new if that fails halfway.
-                *old = None;
-                self.writer.rewrite(i as u64 * CHUNK, &samples)?;
-                *old = new.cloned();
-            } else {
+            if let Some(c) = chunk {
+                #[cfg(test)]
+                self.take_room(_shared);
+                samples.clear();
+                let both = c.left.iter().zip(&c.right).take(n);
+                samples.extend(both.flat_map(|(l, r)| [*l, *r]));
                 self.writer.write(&samples)?;
-                self.from.push(new.cloned());
+                self.chunks += 1;
+            } else {
+                self.writer.skip(n as u64)?;
             }
+            self.places += 1;
         }
+        // The last chunk may have come before the layer's end was known.
         self.writer.truncate(frames)
     }
 
@@ -765,15 +727,6 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, MediaError>) -> Result<T, MediaError
         let what = "the loop writer stopped unexpectedly";
         Err(MediaError::Io(what.into()))
     })
-}
-
-/// Whether both are the same chunk. A chunk that is held is never changed.
-fn same(a: Option<&SharedChunk>, b: Option<&SharedChunk>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
-    }
 }
 
 /// The chunks of a layer of `frames` frames, and how many of each count.
@@ -803,11 +756,11 @@ fn create(package: &Path, id: LoopId, rate: u32, names: &mut Names) -> Result<Op
     let dir = package.join(LOOPS_DIR);
     check_package(package)?;
     std::fs::create_dir_all(&dir)?;
-    let name = match id {
-        LoopId::One => "Loop 1",
-        LoopId::Two => "Loop 2",
+    let (name, next) = match id {
+        LoopId::One => ("Loop 1", &mut names.one),
+        LoopId::Two => ("Loop 2", &mut names.two),
     };
-    for n in 1..=MAX_NAMES {
+    for n in (*next..).take(MAX_NAMES) {
         let path = dir.join(if n == 1 {
             format!("{name}.caf")
         } else {
@@ -818,6 +771,7 @@ fn create(package: &Path, id: LoopId, rate: u32, names: &mut Names) -> Result<Op
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
         };
+        *next = n.saturating_add(1);
         let begun = core_fsafe::file_id(&file)
             .map_err(MediaError::from)
             .and_then(|id| {
@@ -829,8 +783,9 @@ fn create(package: &Path, id: LoopId, rate: u32, names: &mut Names) -> Result<Op
         return match begun {
             Ok((writer, id)) => Ok(Open {
                 writer,
-                made: names.add(path, id),
-                from: Vec::new(),
+                made: Made { path, id },
+                places: 0,
+                chunks: 0,
                 dirty: false,
                 unsynced: false,
             }),
@@ -841,198 +796,6 @@ fn create(package: &Path, id: LoopId, rate: u32, names: &mut Names) -> Result<Op
         };
     }
     Err(MediaError::Io("no free name for a loop's file".into()))
-}
-
-fn too_long() -> MediaError {
-    MediaError::Unsupported("a loop's layer of this length".into())
-}
-
-fn check_length(frames: u64, rate: u32) -> Result<(), MediaError> {
-    if frames > MOST_FRAMES || frames > MOST_SECONDS * u64::from(rate) {
-        return Err(too_long());
-    }
-    Ok(())
-}
-
-/// A device's rate as a file holds it: a whole number of Hz. Below 8,000
-/// there is no device, but a damaged file that would grow without bounds.
-fn whole_rate(rate: f64) -> Result<u32, MediaError> {
-    let whole = rate.round();
-    if (8_000.0..=768_000.0).contains(&whole) {
-        Ok(whole as u32)
-    } else {
-        Err(MediaError::Unsupported(format!("a sample rate of {rate}")))
-    }
-}
-
-/// How many frames `had` frames at `from` Hz are to be at `to` Hz: `want`,
-/// if it can be meant.
-fn wanted(had: u64, from: u32, to: u32, want: Option<u64>) -> Result<u32, MediaError> {
-    check_length(had, from)?;
-    let plain = scale_frames(had, from, to);
-    let want = want.unwrap_or(plain);
-    // The layer's exact length was rounded at each rate; that rounding grows
-    // with the step up.
-    let slack = 4 + u64::from(to / from);
-    if want.abs_diff(plain) > slack || (want == 0 && plain > 0) {
-        return Err(MediaError::Unsupported(format!(
-            "{had} frames at {from} Hz can't become {want} at {to} Hz"
-        )));
-    }
-    check_length(want, to)?;
-    u32::try_from(want).map_err(|_| too_long())
-}
-
-/// Empty, with room for `frames` samples.
-fn room(frames: u64) -> Result<Vec<f32>, MediaError> {
-    let mut v = Vec::new();
-    let frames = usize::try_from(frames).map_err(|_| too_long())?;
-    v.try_reserve_exact(frames)
-        .map_err(|e| MediaError::Io(format!("no memory for a loop's layer: {e}")))?;
-    Ok(v)
-}
-
-/// Reads a layer's file, also one a crash left, for an engine at `to_rate`.
-/// A file of one channel gives it on both sides.
-///
-/// At the file's own rate it is bit for bit what was written, and as long,
-/// whatever `want` says. At another it is converted as [`resample_layer`]
-/// does, with the same `want`. That takes long: 5 to 20 seconds for a layer
-/// of 10 minutes, so call this off the main thread.
-pub fn read_layer(path: &Path, to_rate: f64, want: Option<u64>) -> Result<LayerPcm, MediaError> {
-    let to = whole_rate(to_rate)?;
-    let reader = CafReader::open(path)?;
-    let (from, frames) = (reader.info().sample_rate, reader.info().frames);
-    let channels = usize::from(reader.info().channels);
-    let from = whole_rate(f64::from(from))?;
-    if from == to {
-        check_length(frames, from)?;
-    } else {
-        // Before the memory is taken.
-        wanted(frames, from, to, want)?;
-    }
-    let (mut left, mut right) = (room(frames)?, room(frames)?);
-    let mut samples = vec![0.0; CHUNK_FRAMES * channels];
-    let mut scratch = Vec::new();
-    while (left.len() as u64) < frames {
-        let got = reader.read(left.len() as u64, &mut samples, &mut scratch)?;
-        if got == 0 {
-            let what = format!("{}: it became shorter while it was read", path.display());
-            return Err(MediaError::Io(what));
-        }
-        for frame in samples.chunks_exact(channels).take(got) {
-            let sound = |s: Option<&f32>| s.copied().filter(|s| s.is_finite()).unwrap_or(0.0);
-            left.push(sound(frame.first()));
-            right.push(sound(frame.last()));
-        }
-    }
-    let rate = f64::from(from);
-    let pcm = LayerPcm { left, right, rate };
-    if from == to {
-        let rate = to_rate;
-        return Ok(LayerPcm { rate, ..pcm });
-    }
-    resample_layer(&pcm, to_rate, want)
-}
-
-/// A layer for an engine at `to_rate`, exactly `want` frames long; without
-/// `want`, as long as it is at that rate, rounded to the nearest frame. At
-/// its own rate it is a copy, whatever `want` says. The layer's end is taken
-/// to go on into its start, as it is played.
-///
-/// The engine wants a layer of a loop to be its exact length × speed,
-/// rounded, which can be a few frames from what the layer's own rounded
-/// length gives: that is what `want` is for. Work it out from this layer's
-/// **own** recorded length, not from the loop's: a layer that ended early,
-/// or whose file a crash cut short, must not be stretched to the loop. A
-/// `want` more than a few frames off is refused.
-pub fn resample_layer(
-    pcm: &LayerPcm,
-    to_rate: f64,
-    want: Option<u64>,
-) -> Result<LayerPcm, MediaError> {
-    let (from, to) = (whole_rate(pcm.rate)?, whole_rate(to_rate)?);
-    let had = pcm.left.len().min(pcm.right.len());
-    let of = |side: &[f32]| side.iter().take(had).copied().collect::<Vec<f32>>();
-    let (left, right) = if from == to {
-        (of(&pcm.left), of(&pcm.right))
-    } else {
-        let want = wanted(had as u64, from, to, want)?;
-        if want == 0 {
-            // Shorter than half a frame at the new rate.
-            (Vec::new(), Vec::new())
-        } else if want as usize == had {
-            (of(&pcm.left), of(&pcm.right))
-        } else if had == 0 {
-            (vec![0.0; want as usize], vec![0.0; want as usize])
-        } else {
-            convert(&pcm.left, &pcm.right, had, want)?
-        }
-    };
-    Ok(LayerPcm {
-        left,
-        right,
-        rate: to_rate,
-    })
-}
-
-/// Converts the first `had` frames, 1 or more, to `want`. The filter finds
-/// the layer's other end beyond each end: silence there would click.
-fn convert(
-    left: &[f32],
-    right: &[f32],
-    had: usize,
-    want: u32,
-) -> Result<(Vec<f32>, Vec<f32>), MediaError> {
-    let from = u32::try_from(had).map_err(|_| too_long())?;
-    let (mut resampler, half) = Resampler::between(from, want, 2)?;
-    // With `lead` frames of the layer's end in front, output frame `k` is
-    // read at the layer's frame (k + 1) · had / want − half − lead. The lead
-    // that brings a whole `k` nearest to the layer's frame 0:
-    let (h, w) = (u64::from(from), u64::from(want));
-    let off = |lead: &u32| {
-        let past = u64::from(half + lead) * w % h;
-        past.min(h - past)
-    };
-    let mut lead = (REACH..2 * REACH).min_by_key(off).unwrap_or(REACH);
-    if off(&lead) > h / 1000 {
-        // Counts that are nearly the same: only some multiple of this step
-        // will do, up to the whole layer once more.
-        let step = from / gcd(from, want);
-        lead = (REACH + half).div_ceil(step) * step - half;
-    }
-    let first = (u64::from(half + lead) * w + h / 2) / h;
-    let mut skip = usize::try_from(first)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(1);
-    let (mut out_left, mut out_right) = (room(w)?, room(w)?);
-    let mut take = |ready: &[f32]| {
-        let now = skip.min(ready.len() / 2);
-        skip -= now;
-        let most = want as usize - out_left.len();
-        for frame in ready.chunks_exact(2).skip(now).take(most) {
-            if let [l, r] = frame {
-                out_left.push(*l);
-                out_right.push(*r);
-            }
-        }
-        Ok(())
-    };
-    let start = (had - lead as usize % had) % had;
-    let both = left.iter().zip(right).take(had).cycle().skip(start);
-    let mut rest = both.take(lead as usize + had + REACH as usize);
-    let mut block = Vec::with_capacity(2 * CHUNK_FRAMES);
-    loop {
-        block.clear();
-        let now = rest.by_ref().take(CHUNK_FRAMES);
-        block.extend(now.flat_map(|(l, r)| [*l, *r]));
-        if block.is_empty() {
-            break;
-        }
-        resampler.push(&block, &mut take)?;
-    }
-    resampler.finish(&mut take)?;
-    Ok((out_left, out_right))
 }
 
 #[cfg(test)]
@@ -1137,7 +900,7 @@ mod tests {
             assert_eq!(files(dir.path()), 1, "room for {room}");
         }
         assert!(!there("Loop 1.caf"), "a longer one took its place");
-        let part = dir.path().join(LOOPS_DIR).join("Loop 1 2.caf");
+        let part = dir.path().join(LOOPS_DIR).join("Loop 1 3.caf");
         is_layer(
             &read_layer(&part, 48_000.0, None).unwrap(),
             1,
@@ -1148,34 +911,6 @@ mod tests {
         drop(w);
         assert_eq!(files(dir.path()), 1);
         assert!(part.exists());
-    }
-
-    #[test]
-    fn the_part_with_the_most_audio_is_kept_not_the_longest() {
-        let dir = tempfile::tempdir().unwrap();
-        let w = LoopWriter::start(dir.path()).unwrap();
-        // A file ten chunks long, with one in it.
-        w.shared.room.store(1, Ordering::Relaxed);
-        send(&w, 1, 9);
-        let part = |name: &str| dir.path().join(LOOPS_DIR).join(name);
-        let start = Instant::now();
-        while read_layer(&part("Loop 1.caf"), 48_000.0, None).map_or(0, |p| p.left.len())
-            < 10 * CHUNK_FRAMES
-        {
-            assert!(start.elapsed() < LONG);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        send(&w, 1, 0);
-        assert!(w.wait(1, LONG).unwrap().result.is_err());
-        assert!(part("Loop 1.caf").exists());
-        // Then one of three chunks, all of them audio.
-        (1..9).for_each(|i| send(&w, 1, i));
-        w.shared.room.store(3, Ordering::Relaxed);
-        assert!(w.retry(1));
-        assert!(w.wait(1, LONG).unwrap().result.is_err());
-        assert_eq!(files(dir.path()), 1);
-        let back = read_layer(&part("Loop 1 2.caf"), 48_000.0, None).unwrap();
-        is_layer(&back, 1, 3 * CHUNK_FRAMES);
     }
 
     #[test]
@@ -1232,8 +967,8 @@ mod tests {
             assert!(w.retry(1));
             w.done(1, 2 * CHUNK_FRAMES as u64);
             let file = w.wait(1, LONG).unwrap().result.unwrap();
-            assert_eq!(file.path.file_name().unwrap(), "Loop 1 3.caf");
-            holds(dir.path(), "Loop 1 3.caf", 1, 2);
+            assert_eq!(file.path.file_name().unwrap(), "Loop 1 5.caf");
+            holds(dir.path(), "Loop 1 5.caf", 1, 2);
             assert_eq!(files(dir.path()), 2);
         }
     }
@@ -1281,89 +1016,64 @@ mod tests {
         }
     }
 
-    /// A part was removed from outside; its name came back with a new file,
-    /// and so did its id.
     #[test]
-    fn a_new_file_in_an_old_place_is_never_taken_for_the_old_one() {
+    fn a_name_is_never_used_twice() {
         let dir = tempfile::tempdir().unwrap();
-        let mut names = Names::default();
-        let new_one = |names: &mut Names| {
-            let mut open = create(dir.path(), LoopId::One, 48_000, names).unwrap();
-            open.writer.write(&[0.5; 2]).unwrap();
-            open.made
-        };
-        let old = new_one(&mut names);
+        let mut names = Names { one: 1, two: 1 };
+        let mut new_one = || create(dir.path(), LoopId::One, 48_000, &mut names).unwrap();
+        let old = new_one().made;
         std::fs::remove_file(&old.path).unwrap();
-        let new = new_one(&mut names);
-        assert_eq!(new.path, old.path);
-        let old = |chunks: usize| Part {
-            made: Made {
-                path: new.path.clone(),
-                id: new.id,
-                number: old.number,
-            },
-            chunks: vec![true; chunks],
-            synced: true,
-        };
-        names.remove(&old(1).made);
-        assert!(names.has(&new));
-        // Neither does it keep the new one from being the part.
-        for closing in [false, true] {
-            let mut slot = Slot {
-                part: Some(old(5)),
-                ..Slot::default()
-            };
-            let part = Part {
-                made: Made {
-                    path: new.path.clone(),
-                    ..new
-                },
-                chunks: vec![true],
-                synced: false,
-            };
-            slot.keep(part, closing, &names);
-            assert_eq!(slot.part.unwrap().made.number, new.number);
-            assert!(names.has(&new));
-        }
+        let new = new_one().made;
+        assert_ne!(new.path, old.path);
+        old.remove();
+        assert!(old.check().is_err() && new.check().is_ok());
+        // Another file in its place is not the writer's to remove.
+        std::fs::write(&new.path, b"").unwrap();
+        std::fs::rename(&new.path, dir.path().join("elsewhere")).unwrap();
+        std::fs::write(&new.path, b"not the writer's").unwrap();
+        new.remove();
+        assert!(new.path.exists());
     }
 
-    /// When the memory goes too, a part goes only for one that holds all of
-    /// it.
+    /// Of two parts, which stay while the audio is in memory, and which when
+    /// it goes too.
     #[test]
-    fn closing_removes_no_part_that_has_something_of_its_own() {
-        // Chunks of the old and the new part, whether each is synced, and
-        // which stay.
-        for (old, new, stay) in [
-            (
-                (vec![false, true], true),
-                (vec![true, false], true),
-                [true, true],
-            ),
-            ((vec![true], true), (vec![true, true], true), [false, true]),
-            ((vec![true, true], true), (vec![true], true), [true, false]),
-            ((vec![true, true], true), (vec![true], false), [true, false]),
-            ((vec![true], true), (vec![true, true], false), [true, true]),
-            ((vec![true], false), (vec![true, true], false), [true, true]),
-            ((vec![true], true), (vec![true], true), [true, false]),
+    fn the_better_part_stays_and_both_when_in_doubt() {
+        let (old_one, new_one, both) = ([true, false], [false, true], [true, true]);
+        // Chunks of the old and the new part, and whether each is synced.
+        for (old, new, alive, closing) in [
+            ((1, true), (2, true), new_one, new_one),
+            ((2, true), (1, true), old_one, old_one),
+            ((1, true), (1, true), old_one, old_one),
+            ((1, true), (2, false), old_one, both),
+            ((2, true), (1, false), old_one, old_one),
+            ((1, true), (1, false), old_one, old_one),
+            ((1, false), (2, true), new_one, new_one),
+            ((1, false), (1, true), new_one, new_one),
+            ((2, false), (1, true), old_one, both),
+            ((1, false), (2, false), new_one, both),
+            ((2, false), (1, false), old_one, both),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut names = Names::default();
-            let what = format!("{old:?} {new:?}");
-            let mut part = |(chunks, synced): (Vec<bool>, bool)| Part {
-                made: create(dir.path(), LoopId::One, 48_000, &mut names)
-                    .unwrap()
-                    .made,
-                chunks,
-                synced,
-            };
-            let (old, new) = (part(old), part(new));
-            let paths = [old.made.path.clone(), new.made.path.clone()];
-            let mut slot = Slot {
-                part: Some(old),
-                ..Slot::default()
-            };
-            slot.keep(new, true, &names);
-            assert_eq!(paths.map(|p| p.exists()), stay, "{what}");
+            for (closes, stay) in [(false, alive), (true, closing)] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut names = Names { one: 1, two: 1 };
+                let mut part = |(chunks, synced)| Part {
+                    made: create(dir.path(), LoopId::One, 48_000, &mut names)
+                        .unwrap()
+                        .made,
+                    chunks,
+                    synced,
+                };
+                let what = format!("{old:?} {new:?}, closing: {closes}");
+                let (old, new) = (part(old), part(new));
+                let paths = [old.made.path.clone(), new.made.path.clone()];
+                let mut slot = Slot {
+                    part: Some(old),
+                    ..Slot::default()
+                };
+                slot.keep(new, closes);
+                assert_eq!(paths.map(|p| p.exists()), stay, "{what}");
+            }
         }
     }
 
