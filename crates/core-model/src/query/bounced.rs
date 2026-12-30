@@ -2,7 +2,7 @@
 //! sound through, who else sounds there, and the time they cover.
 
 use super::flatten::ResolvedEvent;
-use super::length::{Lengths, audio_end, fill_stop, seq_length};
+use super::length::{Lengths, audio_end, event_end, fill_stop, seq_length};
 use super::routing::strip_for;
 use crate::document::Document;
 use crate::event::{EventBody, LoopCount};
@@ -80,8 +80,10 @@ pub fn in_part(doc: &Document, part: &Part, ev: &ResolvedEvent) -> bool {
 /// does in the song. Regions that only touch stay apart, and a reference
 /// neither covers a region nor is covered.
 ///
-/// MIDI regions never cover each other. They join only when the track's
-/// MIDI effects act on playback, which hear overlapping notes as one chord.
+/// MIDI regions never cover each other. They join only under an effect on
+/// playback that hears overlapping notes as one chord: an arpeggiator or a
+/// held pattern. A reference whose notes go through the effect joins too.
+/// Loose notes cannot be chosen: see [`loose_notes_overlap`].
 ///
 /// `flat` is the flattening of [`audible_copy`], so a muted region neither
 /// joins nor connects others. A whole track comes back unchanged.
@@ -91,9 +93,9 @@ pub fn with_overlaps(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEv
     };
     let mut groups = overlapping(audio_spans(doc, s, part.lane, flat));
     if let Some(lane) = s.lane(part.lane)
-        && playback_effects(lane).next().is_some()
+        && playback_effects(lane).any(mixes_notes)
     {
-        groups.extend(overlapping(midi_spans(doc, seq, lane)));
+        groups.extend(overlapping(midi_spans(doc, seq, lane, flat)));
     }
     let mut all = chosen.clone();
     // On a looped track one region can be in several groups.
@@ -114,10 +116,73 @@ pub fn with_overlaps(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEv
     }
 }
 
+/// Whether notes in no region play into the chosen regions or references
+/// of `part` under an effect that hears them as one chord. They cannot be
+/// chosen, so such a part does not sound alone as it does in the song: only
+/// the whole track can be bounced. `part` is one from [`with_overlaps`], and
+/// `flat` the flattening it got. Never for a whole track.
+pub fn loose_notes_overlap(
+    doc: &Document,
+    seq: SeqId,
+    part: &Part,
+    flat: &[ResolvedEvent],
+) -> bool {
+    let (Some(chosen), Ok(s)) = (&part.regions, doc.sequence(seq)) else {
+        return false;
+    };
+    let Some(lane) = s.lane(part.lane) else {
+        return false;
+    };
+    if !playback_effects(lane).any(mixes_notes) {
+        return false;
+    }
+    let mut spans = midi_spans(doc, seq, lane, flat);
+    spans.retain(|(_, _, id)| chosen.contains(id));
+    let mut loose = BTreeSet::new();
+    for ev in flat.iter().filter(|ev| through_effects(doc, lane, ev)) {
+        if let ([top], EventBody::Note { duration, .. }) = (ev.path.as_slice(), &ev.body)
+            && let Ok((e, _)) = doc.event(top.event)
+            && e.region.is_none()
+        {
+            loose.insert((e.tick.0, (e.tick + *duration).0));
+        }
+    }
+    spans.iter().any(|(start, end, _)| {
+        loose
+            .iter()
+            .any(|(from, to)| end.min(to).saturating_sub(*start.max(from)) > 1)
+    })
+}
+
 /// The effects of `lane`'s chain that act on what plays back.
 fn playback_effects(lane: &Lane) -> impl Iterator<Item = &InputFx> {
     let on = !lane.acts_on.is_input();
     lane.input_fx.iter().filter(move |f| on && !f.bypass)
+}
+
+/// Whether `f` hears the notes that sound together as one chord. The other
+/// effects treat each note alone, and an own pattern hears none.
+fn mixes_notes(f: &InputFx) -> bool {
+    match &f.kind {
+        InputFxKind::Arpeggiator(_) => true,
+        InputFxKind::Euclidean(e) => matches!(e.source, EuclidSource::Held { .. }),
+        _ => false,
+    }
+}
+
+/// Whether `ev` is a note that goes through `lane`'s playback effects: one
+/// of its own or of a reference on it, played on the track's instrument and
+/// with no routing of its own.
+fn through_effects(doc: &Document, lane: &Lane, ev: &ResolvedEvent) -> bool {
+    matches!(ev.body, EventBody::Note { .. })
+        && ev.path.first().is_some_and(|p| p.lane == lane.id)
+        && ev.dest.is_some()
+        && ev.dest == lane.midi_dest
+        && ev
+            .path
+            .last()
+            .and_then(|p| doc.event(p.event).ok())
+            .is_some_and(|(e, _)| e.dest.is_none() && e.group_channel.is_none())
 }
 
 /// Whether `lane`'s MIDI effects play on where it has no region: a pattern
@@ -127,9 +192,11 @@ pub fn plays_on_between_regions(lane: &Lane) -> bool {
     lane.midi_dest.is_some() && playback_effects(lane).any(|f| own_pattern(f) || latches(f))
 }
 
-/// A pattern with a note of its own, which needs no event to sound.
+/// A pattern with a note of its own, which needs no event to sound. One
+/// with no hits is silent.
 fn own_pattern(f: &InputFx) -> bool {
-    matches!(&f.kind, InputFxKind::Euclidean(e) if matches!(e.source, EuclidSource::Own { .. }))
+    matches!(&f.kind, InputFxKind::Euclidean(e)
+        if e.hits > 0 && matches!(e.source, EuclidSource::Own { .. }))
 }
 
 /// An effect that keeps the held notes after the keys are released.
@@ -169,26 +236,34 @@ fn audio_spans(doc: &Document, s: &Sequence, lane: LaneId, flat: &[ResolvedEvent
         .collect()
 }
 
-/// The MIDI regions that play on `lane`, with their loops, in ticks.
-fn midi_spans(doc: &Document, seq: SeqId, lane: &Lane) -> Vec<Span> {
+/// The MIDI regions that play on `lane`, with their loops, and the
+/// references on it with notes that go through its effects, in ticks.
+fn midi_spans(doc: &Document, seq: SeqId, lane: &Lane, flat: &[ResolvedEvent]) -> Vec<Span> {
     let Some(take) = lane.active() else {
         return Vec::new();
     };
+    let heard: BTreeSet<EventId> = flat
+        .iter()
+        .filter(|ev| ev.path.len() > 1 && through_effects(doc, lane, ev))
+        .filter_map(|ev| Some(ev.path.first()?.event))
+        .collect();
     let mut lengths = Lengths::default();
     let mut out = Vec::new();
     for e in take.events.values().filter(|e| !e.mute) {
-        let EventBody::MidiRegion {
-            length, loop_count, ..
-        } = e.body
-        else {
-            continue;
-        };
-        let one = e.tick + length;
-        let end = match loop_count {
-            LoopCount::Count(n) => e.tick + length.times(i64::from(n.max(1))),
-            LoopCount::Fill => {
+        let end = match e.body {
+            EventBody::MidiRegion {
+                length,
+                loop_count: LoopCount::Count(n),
+                ..
+            } => e.tick + length.times(i64::from(n.max(1))),
+            EventBody::MidiRegion { length, .. } => {
+                let one = e.tick + length;
                 fill_stop(&mut lengths, doc, seq, (lane, take), e).map_or(one, |f| f.max(one))
             }
+            EventBody::Reference { .. } if heard.contains(&e.id) => {
+                event_end(doc, seq, e).unwrap_or(e.tick)
+            }
+            _ => continue,
         };
         let end = lane.length.map_or(end, |l| end.min(l));
         out.push((e.tick.0, end.0, e.id));
@@ -285,8 +360,10 @@ pub fn taken(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) ->
         let playing = s.lanes.iter().filter(|l| !l.mute || l.id == part.lane);
         for l in playing.filter(|l| plays_on_between_regions(l)) {
             let ours = l.id == part.lane;
+            let own = playback_effects(l).any(own_pattern);
             let strip = strip_for(doc, l.midi_dest, None);
-            if let Some(strip) = strip {
+            // A latched effect sounds only after a note, which is in `flat`.
+            if let Some(strip) = strip.filter(|_| own) {
                 let u = users.entry(strip).or_default();
                 if ours {
                     u.part = true;
@@ -304,7 +381,7 @@ pub fn taken(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) ->
             });
             // The pattern runs from the song's start; a latched effect waits
             // for its first note.
-            if playback_effects(l).any(own_pattern) && (strip.is_some() || outside.is_some()) {
+            if own && (strip.is_some() || outside.is_some()) {
                 external.extend(outside);
                 let start = -s.start_offset;
                 span = Some(span.map_or((start, start), |(a, b)| (a.min(start), b)));

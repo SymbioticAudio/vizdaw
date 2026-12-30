@@ -5,18 +5,21 @@ use core_model::command::{
     AudioCmd, Command, CrossfadeLength, EventCmd, GroupCmd, LaneCmd, MediaCmd, MixerCmd, RegionCmd,
     RoutingCmd, SequenceCmd, apply,
 };
-use core_model::document::{DestKind, Document};
+use core_model::document::{DestKind, Document, DocumentRepr};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
 use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId, VcaId};
-use core_model::input_fx::{Arp, Euclid, EuclidOrder, EuclidSource, InputFx, InputFxKind};
+use core_model::input_fx::{
+    Arp, Euclid, EuclidOrder, EuclidSource, InputFx, InputFxKind, VelocityFx,
+};
 use core_model::lane::FxActsOn;
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
 use core_model::query::bounced::{
-    Part, Taken, audible_copy, in_part, plays_on_between_regions, strip_of_event, taken,
-    with_overlaps,
+    Part, Taken, audible_copy, in_part, loose_notes_overlap, plays_on_between_regions,
+    strip_of_event, taken, with_overlaps,
 };
 use core_model::query::{ResolvedEvent, flatten};
 use core_model::selection::ViewFilter;
+use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 use std::collections::BTreeSet;
 
@@ -893,6 +896,15 @@ fn own_pattern() -> Vec<InputFx> {
     }))]
 }
 
+/// A pattern of its own with no hits.
+fn silent_pattern() -> Vec<InputFx> {
+    vec![InputFx::new(InputFxKind::Euclidean(Euclid {
+        source: EuclidSource::Own { pitch: 36 },
+        hits: 0,
+        ..Euclid::default()
+    }))]
+}
+
 fn latched_arp() -> Vec<InputFx> {
     vec![InputFx::new(InputFxKind::Arpeggiator(Arp {
         latch: true,
@@ -968,13 +980,21 @@ fn a_track_that_only_effects_play_is_another_user() {
     let (mut d, track, keys, two) = effect_song();
     insert(&mut d, SONG, track, vec![note(4, 1)]);
     let three = lane(&mut d, SONG, Some(keys));
-    for chain in [own_pattern(), latched_arp()] {
-        effects(&mut d, three, chain, FxActsOn::Playback);
+    effects(&mut d, three, own_pattern(), FxActsOn::Playback);
+    let t = take(&d, &whole(track));
+    assert_eq!(t.channels[0].others, BTreeSet::from([three]));
+    assert_eq!(t.span, beats(4, 5), "it adds no time");
+    assert!(take(&d, &whole(two)).channels[0].others.is_empty());
+    // With no note to hold, or no hit to play, it is silent.
+    for chain in [latched_arp(), latched_pattern(), silent_pattern()] {
+        effects(&mut d, three, chain.clone(), FxActsOn::Playback);
         let t = take(&d, &whole(track));
-        assert_eq!(t.channels[0].others, BTreeSet::from([three]));
-        assert_eq!(t.span, beats(4, 5), "it adds no time");
-        assert!(take(&d, &whole(two)).channels[0].others.is_empty());
+        assert!(t.channels[0].others.is_empty(), "{chain:?}");
+        let t = take(&d, &whole(three));
+        assert!(t.channels.is_empty(), "{chain:?}");
+        assert_eq!(t.span, None, "{chain:?}");
     }
+    effects(&mut d, three, own_pattern(), FxActsOn::Playback);
     let flags = |lane| {
         Command::Lane(LaneCmd::SetFlags {
             seq: SONG,
@@ -1019,4 +1039,156 @@ fn which_tracks_play_on_between_regions() {
     }));
     effects(&mut d, track, vec![arp, held], FxActsOn::Playback);
     assert!(!plays_on(&d));
+    effects(&mut d, track, silent_pattern(), FxActsOn::Playback);
+    assert!(!plays_on(&d), "no hits");
+}
+
+/// An effect that hears overlapping notes as one chord.
+fn chord_effects() -> [Vec<InputFx>; 2] {
+    let held = Euclid::default();
+    [
+        vec![InputFx::new(InputFxKind::Arpeggiator(Arp::default()))],
+        vec![InputFx::new(InputFxKind::Euclidean(held))],
+    ]
+}
+
+/// Effects that treat each note alone.
+fn note_effects() -> Vec<InputFx> {
+    [
+        InputFxKind::Transpose { semitones: 12 },
+        InputFxKind::Velocity(VelocityFx::default()),
+        InputFxKind::Chord { intervals: vec![7] },
+    ]
+    .map(InputFx::new)
+    .into()
+}
+
+#[test]
+fn effects_on_single_notes_do_not_join_regions() {
+    let (mut d, track, _) = song();
+    let a = region(&mut d, track, 0, 4);
+    let b = region(&mut d, track, 2, 4);
+    for chain in [note_effects(), own_pattern()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert_together(&d, track, &[a]);
+        assert_together(&d, track, &[b]);
+    }
+    for chain in chord_effects() {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert_together(&d, track, &[a, b]);
+    }
+}
+
+/// The one reference on `lane` at `beat`.
+fn reference(d: &mut Document, lane: LaneId, beat: i64, seq: SeqId) -> EventId {
+    let before = ids(d, lane);
+    let spec = EventSpec::new(Tick(beat * Q), EventBody::reference(seq));
+    insert(d, SONG, lane, vec![spec]);
+    *ids(d, lane).difference(&before).next().unwrap()
+}
+
+#[test]
+fn a_reference_in_the_chord_goes_along() {
+    let (mut d, track, keys) = song();
+    // One bar long.
+    let (seq, inner) = sub(&mut d, keys);
+    insert(&mut d, seq, inner, vec![note(0, 4)]);
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    let (other, inner) = sub(&mut d, bass);
+    insert(&mut d, other, inner, vec![note(0, 4)]);
+    let a = region(&mut d, track, 0, 4);
+    let r = reference(&mut d, track, 2, seq);
+    let b = region(&mut d, track, 8, 4);
+    // It plays another instrument, past the effects.
+    let past = reference(&mut d, track, 9, other);
+    for id in [a, r, b, past] {
+        assert_together(&d, track, &[id]);
+    }
+    for chain in chord_effects() {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert_together(&d, track, &[a, r]);
+        assert_together(&d, track, &[b]);
+        assert_together(&d, track, &[past]);
+    }
+}
+
+/// Puts `spec` on `lane` in no region, as an old song has it.
+fn loose(d: &mut Document, lane: LaneId, spec: EventSpec) {
+    let mut repr = DocumentRepr::from(d.clone());
+    let e = spec.with_id(EventId(repr.counters.event));
+    repr.counters.event += 1;
+    let lanes = &mut repr.sequences[0].lanes;
+    let l = lanes.iter_mut().find(|l| l.id == lane).unwrap();
+    let active = l.active_take;
+    let take = l.takes.iter_mut().find(|t| t.id == active).unwrap();
+    take.events.insert(e.key(), e);
+    *d = Document::from_parts(repr).unwrap();
+}
+
+#[test]
+fn loose_notes_in_the_chord_are_told() {
+    let (mut d, track, _) = song();
+    let bass = dest(&mut d, "Bass", DestKind::plugin("Bass"));
+    let a = region(&mut d, track, 0, 4);
+    let b = region(&mut d, track, 8, 4);
+    let c = region(&mut d, track, 16, 4);
+    loose(&mut d, track, note(3, 2));
+    // It only touches B, and one in C plays another instrument.
+    loose(&mut d, track, note(7, 1));
+    let mut own = note(17, 1);
+    own.dest = Some(bass);
+    loose(&mut d, track, own);
+    let told = |d: &Document, regions: Option<EventId>| {
+        let part = Part {
+            lane: track,
+            regions: regions.map(|r| BTreeSet::from([r])),
+        };
+        loose_notes_overlap(d, SONG, &part, &flat(d))
+    };
+    for chain in [vec![], note_effects()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert!(!told(&d, Some(a)), "nothing mixes the notes");
+    }
+    for chain in chord_effects() {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert!(told(&d, Some(a)));
+        assert!(!told(&d, Some(b)));
+        assert!(!told(&d, Some(c)));
+        assert!(!told(&d, None), "the whole track has them");
+    }
+}
+
+#[test]
+fn audio_that_overlaps_only_on_a_later_faster_pass_goes_together() {
+    let (mut d, track) = audio_song();
+    let flags = Command::Lane(LaneCmd::SetLength {
+        seq: SONG,
+        lane: track,
+        length: Some(Tick(8 * Q)),
+        looped: true,
+        locked: false,
+    });
+    make(&mut d, flags);
+    // Two beats long at 120 BPM and four at 240: A reaches B, and B does
+    // not reach the third.
+    let a = clip(&mut d, track, 0, 48_000);
+    let b = clip(&mut d, track, 3 * Q, 24_000);
+    let far = clip(&mut d, track, 6 * Q, 6_000);
+    // Two passes.
+    let two = lane(&mut d, SONG, None);
+    insert(&mut d, SONG, two, vec![note(15, 1)]);
+    for id in [a, b, far] {
+        assert_together(&d, track, &[id]);
+    }
+    let points = [(0, 120), (8, 240)];
+    let points = points.map(|(beat, bpm)| TempoPoint::hold(Tick(beat * Q), Bpm::whole(bpm)));
+    make(
+        &mut d,
+        Command::Sequence(SequenceCmd::SetTempo {
+            seq: SONG,
+            tempo: TempoMap::new(points.into()).unwrap(),
+        }),
+    );
+    assert_together(&d, track, &[a, b]);
+    assert_together(&d, track, &[far]);
 }
