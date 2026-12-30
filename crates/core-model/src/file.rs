@@ -512,6 +512,7 @@ pub fn from_json_noted(text: &str) -> Result<(Document, Vec<String>)> {
             notes.push(line);
         }
     }
+    crate::looper::settle_empty(&mut file.document);
     let problems = validate(&file.document);
     if !problems.is_empty() {
         return Err(ModelError::Corrupt { problems });

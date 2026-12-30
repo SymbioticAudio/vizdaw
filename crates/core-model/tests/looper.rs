@@ -784,3 +784,170 @@ fn an_instruments_own_slot_has_no_loops() {
     slot.looper = Some(Arc::new(LoopSet::new(SeqId(0))));
     assert!(s.try_run(add(&slot)).is_err());
 }
+
+/// Whether the history still lists files 1 to `n`.
+fn all_kept(s: &Song, n: u32) {
+    let held = s.h.referenced_media_anywhere();
+    let lost: Vec<u32> = (1..=n).filter(|i| !held.contains_key(&path(*i))).collect();
+    assert_eq!(lost, Vec::<u32>::new(), "files lost");
+}
+
+/// Two layers, one undone, an overdub that drops it, then a clear: three
+/// files, none of them in the loop at the end.
+fn overdub_then_clear(s: &mut Song) {
+    s.add(0, 0);
+    s.add(0, 0);
+    s.show(1);
+    s.add(0, 0);
+    all_kept(s, 3);
+    s.clear([true, false]);
+}
+
+/// The one step made is undone and redone, with every file kept.
+fn one_step(s: &mut Song, before: &Document) {
+    let after = s.h.doc().clone();
+    all_kept(s, 3);
+    s.h.undo().unwrap();
+    assert_eq!(s.h.doc(), before);
+    all_kept(s, 3);
+    s.h.redo().unwrap();
+    assert_eq!(*s.h.doc(), after);
+    all_kept(s, 3);
+}
+
+#[test]
+fn takes_dropped_in_a_recording_group_are_kept() {
+    let mut s = Song::new();
+    let before = s.h.doc().clone();
+    s.h.begin_group().unwrap();
+    overdub_then_clear(&mut s);
+    // Inside it each step still undoes and redoes.
+    s.h.undo().unwrap();
+    assert_eq!(s.layers(0).len(), 2);
+    s.h.redo().unwrap();
+    s.h.end_group("Record").unwrap();
+    assert_eq!(s.label(), "Record");
+    one_step(&mut s, &before);
+    // Remove Unused collects them, and its Undo brings them back.
+    s.run(Command::Media(MediaCmd::Compact));
+    assert!(s.h.doc().media().is_empty());
+    all_kept(&s, 3);
+}
+
+#[test]
+fn takes_dropped_in_a_transaction_are_kept() {
+    let mut s = Song::new();
+    let before = s.h.doc().clone();
+    s.h.begin("Edit").unwrap();
+    overdub_then_clear(&mut s);
+    s.h.commit().unwrap();
+    one_step(&mut s, &before);
+}
+
+#[test]
+fn takes_dropped_in_a_transaction_in_a_group_are_kept() {
+    let mut s = Song::new();
+    let before = s.h.doc().clone();
+    s.h.begin_group().unwrap();
+    s.h.begin("Edit").unwrap();
+    overdub_then_clear(&mut s);
+    s.h.commit().unwrap();
+    s.h.end_group("Record").unwrap();
+    one_step(&mut s, &before);
+}
+
+#[test]
+fn an_aborted_transaction_keeps_the_takes_from_before_it() {
+    for group in [false, true] {
+        let mut s = Song::new();
+        if group {
+            s.h.begin_group().unwrap();
+        }
+        s.add(0, 0);
+        s.add(0, 0);
+        s.show(1);
+        let before = s.h.doc().clone();
+        s.h.begin("Edit").unwrap();
+        s.add(0, 0);
+        s.clear([true, false]);
+        s.h.abort().unwrap();
+        assert_eq!(*s.h.doc(), before);
+        all_kept(&s, 2);
+        s.clear([true, false]);
+        if group {
+            s.h.end_group("Record").unwrap();
+        }
+        all_kept(&s, 2);
+    }
+}
+
+#[test]
+fn takes_dropped_in_a_co_producer_request_are_kept() {
+    let mut s = Song::new();
+    let before = s.h.doc().clone();
+    s.h.begin_request("loops").unwrap();
+    s.h.set_acting(true).unwrap();
+    overdub_then_clear(&mut s);
+    s.h.set_acting(false).unwrap();
+    s.h.end_request().unwrap();
+    one_step(&mut s, &before);
+}
+
+#[test]
+fn the_first_step_of_a_request_keeps_the_takes_it_clears() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    s.h.begin_request("loops").unwrap();
+    s.h.set_acting(true).unwrap();
+    s.clear([true, false]);
+    assert_eq!(s.h.doc().media().len(), 1);
+}
+
+#[test]
+fn removing_a_looper_in_a_group_keeps_its_takes() {
+    let mut s = Song::new();
+    s.h.begin_group().unwrap();
+    s.add(0, 0);
+    let slot = s.slot;
+    s.run(Command::Mixer(MixerCmd::RemoveInsert { slot }));
+    s.h.end_group("Record").unwrap();
+    all_kept(&s, 1);
+}
+
+#[test]
+fn a_step_amended_into_another_keeps_its_takes() {
+    let mut s = Song::new();
+    s.add(0, 0);
+    let step = s.h.present_serial();
+    let clear = Command::Looper(LooperCmd::Clear {
+        slot: s.slot,
+        loops: [true, false],
+    });
+    let amended = s.h.amend(&clear, &ViewFilter::default(), step).unwrap();
+    assert!(amended.is_some());
+    all_kept(&s, 1);
+}
+
+#[test]
+fn a_loop_file_is_relinked_to_at_most_two_channels() {
+    let mut s = Song::new();
+    let media = s.add(0, 0);
+    let relink = |channels: u16| {
+        Command::Media(MediaCmd::Relink {
+            media,
+            path: "Media/Loops/found.caf".into(),
+            content_hash: None,
+            length_frames: 96_000,
+            channels,
+            sample_rate: 48_000,
+        })
+    };
+    assert!(matches!(
+        s.try_run(relink(3)),
+        Err(ModelError::OutOfRange {
+            field: "relink.channels",
+            ..
+        })
+    ));
+    s.run(relink(1));
+}

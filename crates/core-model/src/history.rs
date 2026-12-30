@@ -430,6 +430,14 @@ impl History {
             .is_some_and(|g| g.kind == GroupKind::Request)
     }
 
+    /// Whether the version before the next step may go when that step is
+    /// joined with others: a transaction or a group is open, or the step
+    /// opens a request's group. Loop files then stay in the pool, since no
+    /// version might list them afterwards; Remove Unused takes them out.
+    fn collapses_next_step(&self) -> bool {
+        self.txn.is_some() || self.group.is_some() || (self.acting && self.request.is_some())
+    }
+
     fn trim(&mut self) {
         if self.txn.is_some() || self.group.is_some() {
             return;
@@ -471,6 +479,8 @@ impl History {
     /// ([`History::set_new_strip_eq_note`]) is added to the warnings.
     /// Then Co-Producer's marks settle ([`crate::marks::settle`]): undo
     /// and redo restore whole versions, so they need nothing.
+    /// Loop files the step leaves unused go out of the pool with it, unless
+    /// a transaction or group is open.
     pub fn execute(&mut self, cmd: &Command, filter: &ViewFilter) -> Result<Report> {
         self.execute_copying(cmd, filter, &[])
     }
@@ -499,6 +509,11 @@ impl History {
             cmd,
         )?;
         applied.report.copied.extend_from_slice(copied);
+        if !self.collapses_next_step() {
+            let unused = crate::looper::drop_unused_media(&self.present.doc, &mut applied.doc);
+            let unused = unused.into_iter().map(AnyId::Media);
+            applied.report.removed.extend(unused);
+        }
         if let Some(p) = &self.new_strip_eq {
             let filled = fill_new_eqs(&mut applied.doc, &mut applied.report, p);
             if filled > 0
@@ -568,7 +583,8 @@ impl History {
     /// then reverts the step with everything amended into it. Clears the
     /// redo stack when it changes the document. Answers the command's
     /// report, or `None`, changing nothing, when it may not amend; on an
-    /// error nothing changes.
+    /// error nothing changes. Loop files it leaves unused stay in the pool:
+    /// the version it replaces may be the only other one that lists them.
     pub fn amend(
         &mut self,
         cmd: &Command,
