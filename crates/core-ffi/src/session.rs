@@ -2464,6 +2464,8 @@ impl Session {
                     (doc.clone(), doc, left_out)
                 }
             };
+            // Before the session leaves a marker of its own.
+            let crashed = recovery::is_crashed(&recovery::key(&p));
             let s = Session::with(doc, Some(p.clone()), options.plugins_off)?;
             // Only once the package is this session's (final review M1,
             // M2): a refused open leaves another session's imports alone,
@@ -2474,8 +2476,21 @@ impl Session {
             {
                 let mut inner = s.lock_inner();
                 // Plan 5c Task 10: kept takes, and what a crash left.
-                let (kept, unread) = crate::record::kept_at_open(&p, inner.doc());
-                let recovered = crate::record::offered(&p, inner.doc(), &kept);
+                let (mut kept, unread) = crate::record::kept_at_open(&p, inner.doc());
+                let mut recovered = crate::record::offered(&p, inner.doc(), &kept);
+                // One that only an autosave or a copy names was let go of by
+                // the user, unless VizDAW quit unexpectedly: then it is
+                // offered until that is answered.
+                let files: Vec<String> = recovered.iter().map(|r| r.path.clone()).collect();
+                if !files.is_empty()
+                    && let Ok(named) = crate::retention::named_on_disk(&p, &files)
+                {
+                    if crashed {
+                        kept.extend(named);
+                    } else {
+                        recovered.retain(|r| kept.contains(&r.path) || !named.contains(&r.path));
+                    }
+                }
                 inner.keep_recordings = kept;
                 inner.recovered = recovered;
                 inner.news.problems.extend(left_out);
@@ -4783,6 +4798,16 @@ impl Session {
     /// path)` of every file reloads play (test hook, preflight M2).
     pub fn debug_engine_media(&self) -> Vec<(u64, String)> {
         host::debug_media(self.id)
+    }
+
+    /// What the engine of looper `slot` itself has (test hook).
+    pub fn debug_looper_engine(&self, slot: u64) -> Option<crate::looper::LooperView> {
+        self.lock_inner().loops.engine(PluginInstanceId(slot))
+    }
+
+    /// How many chunks of audio looper `slot` holds for the song (test hook).
+    pub fn debug_looper_chunks(&self, slot: u64) -> Option<usize> {
+        self.lock_inner().loops.chunks(PluginInstanceId(slot))
     }
 
     /// How many loop passes of the pass being written have landed (plan
@@ -8399,7 +8424,20 @@ impl Session {
                 .collect();
             if !import {
                 let dir = crate::retention::trash_dir(inner.trash_dir.as_deref());
+                let named = match crate::retention::named_on_disk(&root, &files) {
+                    Ok(named) => named,
+                    Err(line) => {
+                        inner.news.problems.push(line);
+                        inner.keep_recordings.extend(files);
+                        return inner.snapshot();
+                    }
+                };
                 for rel in files {
+                    if named.contains(&rel) {
+                        // It goes when the autosave or the copy does.
+                        inner.keep_recordings.remove(&rel);
+                        continue;
+                    }
                     match crate::retention::trash(dir.as_deref(), &root.join(&rel)) {
                         Ok(()) => {
                             inner.keep_recordings.remove(&rel);

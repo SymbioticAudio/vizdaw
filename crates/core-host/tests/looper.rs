@@ -11,8 +11,8 @@ use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_host::builtin::looper::{
-    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LoopStore, LooperInstance, StoreEvent, layer_at_rate,
-    looper_ref,
+    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent,
+    layer_at_rate, looper_ref,
 };
 use core_host::catalog::builtin_rows;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
@@ -68,7 +68,9 @@ impl Song {
     }
 
     fn show(&self, store: &LoopStore) {
-        store.show(&self.set, &|id| self.media.get(&id).cloned());
+        store.show(&self.set, &|id| {
+            self.media.get(&id).map(|pcm| LayerSound::new(pcm))
+        });
     }
 
     /// What the app does on idle: takes finished layers into the song.
@@ -1877,25 +1879,20 @@ fn restarts_and_long_bypasses_at_random_start_nothing_and_lose_nothing() {
 fn a_cleared_loop_lets_go_of_its_audio() {
     let mut rig = opened_at_another_rate(four_tones);
     rig.to(0.5);
-    // How many others have the file: the first song is gone by now.
-    let held = |rig: &Rig| {
-        let mut files = rig.song.media.values();
-        files.next().map_or(0, |pcm| Arc::strong_count(pcm) - 1)
-    };
-    assert_eq!(held(&rig), 1);
+    assert!(rig.store.sound_chunks() > 0);
     rig.clear();
     rig.to(0.6);
     assert_eq!(rig.store.view().loops[0].layers, 0);
-    assert_eq!(held(&rig), 0);
+    assert_eq!(rig.store.sound_chunks(), 0);
     // In the middle of the work.
     let mut rig = opened_at_another_rate(four_tones);
     rig.to(0.5);
     rig.store.hold_conversion(false);
     std::thread::sleep(Duration::from_millis(5));
-    assert_eq!(held(&rig), 2, "the work has it too");
+    assert!(rig.store.is_converting());
     rig.clear();
     rig.to(0.6);
-    wait_for(|| held(&rig) == 0);
+    wait_for(|| !rig.store.is_converting() && rig.store.sound_chunks() == 0);
 }
 
 #[test]

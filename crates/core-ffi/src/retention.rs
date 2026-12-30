@@ -34,6 +34,28 @@ pub enum Unread {
     Copy,
 }
 
+impl Unread {
+    /// The line for the user when `what` was not done for it.
+    fn line(self, what: &str) -> String {
+        let file = match self {
+            Unread::Saved => "the saved project or one of its autosaves",
+            Unread::Copy => "a Co-Producer copy",
+        };
+        format!("{what}: {file} could not be read.")
+    }
+}
+
+/// Which of `files` the package's saved project, an autosave or a copy
+/// names: these never go to the Trash, whatever the user answers. `Err`, a
+/// line for the user: it is not known, so none may.
+pub fn named_on_disk(package: &Path, files: &[String]) -> Result<BTreeSet<String>, String> {
+    let (paths, _) =
+        on_disk(package).map_err(|why| why.line("No recording was moved to the Trash"))?;
+    let named: BTreeSet<String> = paths.iter().map(|p| p.to_lowercase()).collect();
+    let is_named = |f: &&String| named.contains(&f.to_lowercase());
+    Ok(files.iter().filter(is_named).cloned().collect())
+}
+
 /// The media paths and hashes the package's saved project, autosaves and
 /// Co-Producer copies name (copies stay complete, plan 8a Ruling 9); `Err`
 /// names the kind of file that could not be listed, read or parsed (then
@@ -112,13 +134,8 @@ pub fn run(
     let (disk_paths, disk_hashes) = match on_disk(package) {
         Ok(found) => found,
         Err(why) => {
-            out.problems.push(
-                match why {
-                    Unread::Saved => "Unused media files were not moved to the Trash: the saved project or one of its autosaves could not be read.",
-                    Unread::Copy => "Unused media files were not moved to the Trash: a Co-Producer copy could not be read.",
-                }
-                .into(),
-            );
+            let line = why.line("Unused media files were not moved to the Trash");
+            out.problems.push(line);
             return out;
         }
     };

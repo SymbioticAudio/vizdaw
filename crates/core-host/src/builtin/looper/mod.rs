@@ -15,6 +15,7 @@ mod store;
 
 pub use board::LooperView;
 pub use resample::layer_at_rate;
+pub use sounds::LayerSound;
 pub use store::{LayerChunk, LoopStore, StoreEvent};
 
 use super::state;

@@ -32,8 +32,8 @@ use super::{
 };
 use crate::media::OfflineReasonRow;
 use crate::snapshot::DocSnapshot;
-use core_dsp::looper::{Chunk, LayerFacts, LayerPcm, LoopId, LoopState, Press, SharedChunk, Unit};
-use core_host::builtin::looper::{LoopStore, LooperView, StoreEvent};
+use core_dsp::looper::{Chunk, LayerFacts, LoopId, LoopState, LoopView, Press, SharedChunk, Unit};
+use core_host::builtin::looper::{LayerSound, LoopStore, LooperView, StoreEvent};
 use core_media::MediaError;
 use core_media::loops::{LOOPS_DIR, LoopWriter, LoopWritten, read_layer};
 use core_model::command::looper::{LooperCmd, NewLoop};
@@ -258,7 +258,7 @@ struct Clear {
 }
 
 /// A file that was read: its audio and its shape.
-type ReadLayer = Result<(LayerPcm, LayerPeaks), MediaError>;
+type ReadLayer = Result<(LayerSound, LayerPeaks), MediaError>;
 
 /// Reads the layers' files, one at a time.
 #[derive(Default)]
@@ -337,6 +337,18 @@ impl Loops {
     /// Whether a layer in line could not be written.
     fn is_bad(&self, l: &Layer) -> bool {
         self.open.get(&l.token).is_some_and(|o| o.error.is_some())
+    }
+
+    /// How many chunks of audio a looper holds. For tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn chunks(&self, slot: PluginInstanceId) -> Option<usize> {
+        self.slots.get(&slot).map(|s| s.store.sound_chunks())
+    }
+
+    /// What the engine of a looper has. For tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn engine(&self, slot: PluginInstanceId) -> Option<LooperView> {
+        self.slots.get(&slot).map(|s| s.store.view())
     }
 
     /// Whether any layer could not be written.
@@ -742,12 +754,7 @@ impl Inner {
     }
 
     /// The same with the audio of a layer that was read.
-    fn show_with(
-        &mut self,
-        id: u64,
-        playing: Option<SeqId>,
-        read: Option<(MediaId, Arc<LayerPcm>)>,
-    ) {
+    fn show_with(&mut self, id: u64, playing: Option<SeqId>, read: Option<(MediaId, LayerSound)>) {
         let doc = self.history.doc();
         let loops = &mut self.loops;
         let mut loaded = playing;
@@ -780,7 +787,7 @@ impl Inner {
             }
             let wants = std::cell::RefCell::new(BTreeSet::new());
             let audio = |m: MediaId| match &read {
-                Some((here, pcm)) if *here == m => Some(Arc::clone(pcm)),
+                Some((here, sound)) if *here == m => Some(sound.clone()),
                 _ => {
                     wants.borrow_mut().insert(m);
                     None
@@ -844,9 +851,9 @@ impl Inner {
             };
             self.loops.reader.now = None;
             match got {
-                Ok((pcm, peaks)) => {
+                Ok((sound, peaks)) => {
                     self.loops.peaks.read(m, peaks);
-                    self.show_with(id, None, Some((m, Arc::new(pcm))));
+                    self.show_with(id, None, Some((m, sound)));
                 }
                 Err(why) => {
                     if let Some(i) = self.history.doc().media().get(&m) {
@@ -863,7 +870,8 @@ impl Inner {
         let Some(next) = wants.find(|m| self.is_readable(*m)) else {
             return;
         };
-        if slots.clone().any(|s| s.store.view().loading != [false; 2]) {
+        let converts = |s: &Slot| BOTH.iter().any(|id| s.store.converts(*id));
+        if slots.clone().any(converts) {
             return;
         }
         let Some(item) = self.doc().media().get(&next) else {
@@ -875,7 +883,7 @@ impl Inner {
         let read = move || {
             let read = read_layer(&path).map(|pcm| {
                 let peaks = of_file(&pcm.left, &pcm.right);
-                (pcm, peaks)
+                (LayerSound::new(&pcm), peaks)
             });
             let _ = to.send(read);
         };
@@ -1295,9 +1303,11 @@ impl Session {
             };
             let clears = inner.loops.queue.iter().any(open);
             let slots = &inner.loops.slots;
+            // Where no block comes, the press does nothing anyway.
             let behind = |s: &Slot| {
-                let loads = s.store.is_behind(id) || of(&s.store.view().loading, id);
-                loads && !s.records(id)
+                let takes = s.store.is_behind(id) || of(&s.store.view().loading, id);
+                let runs = s.store.still_for() < STILL;
+                (s.store.converts(id) || takes && runs) && !s.records(id)
             };
             if !clears && !slots.get(&slot).is_some_and(behind) {
                 return Ok(inner);
@@ -1420,18 +1430,29 @@ impl Session {
             wanted.any(|l| !inner.is_readable(l.media))
         });
         let mut view = s.store.view();
-        // The store knows of no audio that it was not given yet, and its
-        // engine has a loop only some blocks after it runs.
-        let held = host::position(self.id).is_some();
         let cleared = s.shown.as_ref().map_or([false; 2], |s| s.cleared);
-        for id in BOTH {
-            let row = set.loops.get(index(id));
-            let has = row.is_some_and(|r| !r.layers.is_empty()) && !of(&cleared, id);
-            let v = of(&view.loops, id);
-            let comes = held && v.layers == 0 && v.state == LoopState::Empty;
-            let late = has && (inner.is_reading(slot, id) || (comes && !of(&missing, id)));
-            let loading = of(&view.loading, id) || late;
+        for (id, row) in BOTH.into_iter().zip(&set.loops) {
+            let has = !row.layers.is_empty() && !of(&cleared, id);
+            // The store knows of no audio that it was not given yet.
+            let loading = s.store.converts(id) || (has && inner.is_reading(slot, id));
             put(&mut view.loading, id, loading);
+            let v = of(&view.loops, id);
+            if has && v.state == LoopState::Empty {
+                // Its engine takes a loop with the next block, which may be
+                // long in coming.
+                let stopped = LoopView {
+                    state: LoopState::Stopped,
+                    on: false,
+                    position: 0.0,
+                    layers: u16::try_from(row.layers.len()).unwrap_or(u16::MAX),
+                    shown: row.shown,
+                    len_beats: row.beats.map(|b| if row.half { 2 * b } else { b }),
+                    frames: v.frames,
+                    bpm: row.bpm,
+                    offset_beats: row.offset_beats,
+                };
+                put(&mut view.loops, id, stopped);
+            }
         }
         let file_error = BOTH.map(|id| {
             let mut open = inner.loops.open.values();

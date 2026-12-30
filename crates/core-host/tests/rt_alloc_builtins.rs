@@ -11,7 +11,7 @@ use core_engine::fixtures::{Builder, Q, demo_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::rt_check::{self, CountingAlloc};
 use core_host::builtin::builtin_ref;
-use core_host::builtin::looper::{LoopStore, LooperInstance, StoreEvent};
+use core_host::builtin::looper::{LayerSound, LoopStore, LooperInstance, StoreEvent};
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
 use core_model::automation::AutomationTarget;
 use core_model::command::MixerCmd;
@@ -220,7 +220,7 @@ type Media = BTreeMap<MediaId, Arc<LayerPcm>>;
 
 /// What the song says, with the audio of its layers.
 fn show(store: &LoopStore, set: &LoopSet, media: &Media) {
-    store.show(set, &|id| media.get(&id).cloned());
+    store.show(set, &|id| media.get(&id).map(|pcm| LayerSound::new(pcm)));
 }
 
 /// The song's answer to finished layers. Returns whether memory ran out.

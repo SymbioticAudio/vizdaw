@@ -13,10 +13,10 @@
 use super::board::{Board, LooperView};
 use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
 use super::resample::layer_frames;
-use super::sounds::{Held, Job, Known, Name, Side, Sound};
+use super::sounds::{Held, Job, Known, LayerSound, Name, Side, Sound};
 use core_dsp::looper::{
-    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLoop, LoopId, Options,
-    Out, Press, SharedChunk, StopAt, Unit,
+    CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LengthSpec, LoadedLoop, LoopId, Options, Out,
+    Press, SharedChunk, StopAt, Unit,
 };
 use core_model::ids::MediaId;
 use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
@@ -817,7 +817,7 @@ impl LoopStore {
     /// It returns at once. A loop whose audio must first be brought to the
     /// device's rate is silent until then, and [`LooperView::loading`] says
     /// so; an edit of a loop that sounds is heard when all of it is ready.
-    pub fn show(&self, set: &LoopSet, audio: &dyn Fn(MediaId) -> Option<Arc<LayerPcm>>) {
+    pub fn show(&self, set: &LoopSet, audio: &dyn Fn(MediaId) -> Option<LayerSound>) {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         desk.collect(&shared.held);
@@ -835,8 +835,8 @@ impl LoopStore {
                 if side.sounds.contains_key(&name) {
                     continue;
                 }
-                if let Some(pcm) = audio(l.media) {
-                    side.sounds.insert(name, Sound::file(pcm));
+                if let Some(file) = audio(l.media) {
+                    side.sounds.insert(name, Sound::file(file, row, l));
                 }
             }
         }
@@ -949,6 +949,18 @@ impl LoopStore {
         side.coming.is_some() && side.newer
     }
 
+    /// Whether audio of loop `id` is still being brought to the engine's rate:
+    /// unlike [`LooperView::loading`], not while the loop only waits for a
+    /// block to take it.
+    pub fn converts(&self, id: LoopId) -> bool {
+        let desk = &mut *lock(&self.shared.desk);
+        let (Some(rate), Some(song)) = (desk.rate, &desk.song) else {
+            return false;
+        };
+        let mut sides = BOTH.into_iter().zip(&desk.sides).zip(song);
+        sides.any(|((at, side), row)| at == id && side.waits(row, rate))
+    }
+
     /// For how long no block has come, as far as this was asked: the effect
     /// is bypassed or gone, or the device stands still.
     pub fn still_for(&self) -> Duration {
@@ -1007,6 +1019,14 @@ impl LoopStore {
     pub fn spare_chunks(&self) -> usize {
         let supply = lock(&self.shared.supply);
         SPARE_CHUNKS - supply.chunks.slots()
+    }
+
+    /// How many chunks of audio are held for the song's layers. For tests.
+    #[doc(hidden)]
+    pub fn sound_chunks(&self) -> usize {
+        let desk = lock(&self.shared.desk);
+        let sounds = desk.sides.iter().flat_map(|s| s.sounds.values());
+        sounds.map(Sound::chunks).sum()
     }
 
     /// Whether layers are being made ready. For tests.
