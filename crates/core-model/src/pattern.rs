@@ -202,8 +202,9 @@ impl StepPattern {
     }
 
     /// The hits of one pass of a region of `length`, muted rows too, `at`
-    /// from the region's start, by (at, row). Of a pass [`Self::check`]
-    /// refuses, only the first [`MAX_HITS`].
+    /// from the region's start, by (at, row). Call it only for a pattern and
+    /// length that passed [`Self::check`], which bounds the work: of a pass
+    /// it refuses, only the first [`MAX_HITS`] come, after a long wait.
     pub fn hits(&self, length: Tick) -> Vec<Hit> {
         let mut out = Vec::new();
         for row in 0..self.rows.len() {
@@ -246,9 +247,16 @@ impl StepPattern {
     }
 
     /// Ticks until all rows start together; None above `limit`, and for a
-    /// pattern without steps.
+    /// pattern without steps. Swing delays straight rows and not triplet
+    /// ones, so with both they meet on whole 1/8s only.
     pub fn meets_every(&self, limit: Tick) -> Option<Tick> {
-        let mut all = 1;
+        let triplets = self.rows.iter().filter(|r| r.size.is_triplet()).count();
+        let mixed = (1..self.rows.len()).contains(&triplets);
+        let mut all = if self.swing > STRAIGHT && mixed {
+            EIGHTH
+        } else {
+            1
+        };
         for row in &self.rows {
             all = lcm(all, row.ticks()?)?;
             if all > limit.0 {

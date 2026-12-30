@@ -379,6 +379,34 @@ fn check_refuses_two_rows_alike() {
     assert!(p.check(Tick(BAR)).is_ok());
 }
 
+/// Swing delays straight rows only, so beside a triplet row they start
+/// together on whole 1/8s alone.
+#[test]
+fn swing_moves_the_meeting_point_of_straight_and_triplet_rows() {
+    let straight = step_row(36, Sixteenth, "x");
+    let triplet = step_row(38, ThirtySecondT, "x..");
+    let mut both = pattern(vec![straight.clone(), triplet.clone()]);
+    assert_eq!(both.meets_every(Tick::MAX), Some(Tick(3_840)));
+    both.swing = 75;
+    let starts = |row| {
+        let hits = both.hits(Tick(16_000)).into_iter();
+        hits.filter(|h| h.row == row)
+            .map(|h| h.at.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts(0), [0, 5_760, 7_680, 13_440, 15_360]);
+    assert_eq!(starts(1), [0, 3_840, 7_680, 11_520, 15_360]);
+    assert_eq!(both.meets_every(Tick::MAX), Some(Tick(7_680)));
+    assert_eq!(both.meets_every(Tick(7_680)), Some(Tick(7_680)));
+    assert_eq!(both.meets_every(Tick(7_679)), None);
+    // Rows of one kind swing together, or not at all.
+    for row in [straight, triplet] {
+        let mut p = pattern(vec![row]);
+        p.swing = 75;
+        assert_eq!(p.meets_every(Tick::MAX), Some(Tick(3_840)));
+    }
+}
+
 /// Song files hold these numbers: none may overflow, and all return soon.
 #[test]
 fn extreme_values_return_soon() {
@@ -462,5 +490,32 @@ proptest! {
         prop_assert!(hits.len() as u64 <= MAX_HITS);
         prop_assert_eq!(p.hit_count(Tick(length)).min(MAX_HITS), hits.len() as u64);
         prop_assert!(hits.windows(2).all(|w| (w[0].at, w[0].row) < (w[1].at, w[1].row)));
+    }
+
+    /// A phase moved by whole turns of a row and its swing plays what the
+    /// row plays from its start, cut at the phase.
+    #[test]
+    fn a_far_phase_plays_as_a_near_one(
+        row in any_row(),
+        swing in 50u8..=75,
+        near in 0i64..1_000_000,
+        turns in prop_oneof![-3i64..=3, -1_000_000_000_000i64..=1_000_000_000_000],
+        length in 1i64..=2 * BAR,
+    ) {
+        let whole = row.size.ticks() * row.steps.len() as i64;
+        let mut turn = whole;
+        while turn % 7_680 != 0 {
+            turn += whole;
+        }
+        let near = near % turn;
+        let from_start = pattern(vec![row]);
+        let from_start = StepPattern { swing, ..from_start };
+        let mut want = from_start.hits(Tick(near + length));
+        want.retain(|h| h.at.0 >= near);
+        for h in &mut want {
+            h.at.0 -= near;
+        }
+        let p = StepPattern { phase: Tick(near + turns * turn), ..from_start };
+        prop_assert_eq!(p.hits(Tick(length)), want);
     }
 }
