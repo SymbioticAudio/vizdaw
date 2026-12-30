@@ -374,18 +374,17 @@ fn strips_heard(doc: &Document, flat: &[ResolvedEvent]) -> BTreeSet<StripId> {
     heard.filter_map(|ev| strip_of_event(doc, ev)).collect()
 }
 
-/// Every control in the song moves as before the bounce, and those of an
-/// old channel move the new one that plays instead. What differs has a
-/// sentence.
+/// Compares the controls that count in two forms of the song. Only the
+/// order of the moves on one tick may differ; tells whether that changes
+/// the value the control goes to or the one it goes on from.
 #[track_caller]
-fn check_moves(before: &Document, after: &Document, tracks: &[BouncedTrack], b: &Bounced) {
+fn swapped(before: &Document, after: &Document, tracks: &[BouncedTrack], b: &Bounced) -> bool {
     use AutomationTarget as T;
     let flat = plays(after);
     let (was, now) = (moves(&plays(before)), moves(&flat));
-    // The moves of all tracks that are not muted.
-    let unsoloed = moves(&plays(&audible_copy(before, SONG, &[])));
     let heard = strips_heard(after, &flat);
     let targets: BTreeSet<T> = was.keys().chain(now.keys()).copied().collect();
+    let mut swapped = false;
     for t in targets {
         let strip = match t {
             T::VelocityScale(d) => after.mixer().find_kind(StripKind::Instrument(d)),
@@ -397,10 +396,89 @@ fn check_moves(before: &Document, after: &Document, tracks: &[BouncedTrack], b: 
         // An old channel that nothing plays through any more only counts
         // for its solo: that one silences the others.
         let left = |s| tracks.iter().any(|t| t.from == s) && !heard.contains(&s);
-        if strip.is_none_or(|s| !left(s)) || matches!(t, T::StripSolo(_)) {
-            assert_eq!(now.get(&t), was.get(&t), "{t:?}");
+        if strip.is_some_and(left) && !matches!(t, T::StripSolo(_)) {
+            continue;
+        }
+        let (was, now) = (by_tick(was.get(&t)), by_tick(now.get(&t)));
+        assert!(was.keys().eq(now.keys()), "{t:?}: {was:?} became {now:?}");
+        for (was, now) in was.values().zip(now.values()) {
+            let sorted = |x: &[(f64, SegmentShape)]| {
+                let mut x: Vec<String> = x.iter().map(|p| format!("{p:?}")).collect();
+                x.sort();
+                x
+            };
+            assert_eq!(sorted(was), sorted(now), "{t:?}");
+            swapped |= was.last() != now.last() || (!t.is_stepped() && was[0].0 != now[0].0);
         }
     }
+    swapped
+}
+
+fn by_tick(
+    moves: Option<&Vec<(i64, f64, SegmentShape)>>,
+) -> BTreeMap<i64, Vec<(f64, SegmentShape)>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (tick, value, shape) in moves.into_iter().flatten() {
+        out.entry(*tick).or_default().push((*value, *shape));
+    }
+    out
+}
+
+/// `doc` without solos, and with `lanes` not muted.
+fn heard_with(doc: &Document, lanes: impl IntoIterator<Item = LaneId>) -> Document {
+    let whole = |lane| Part {
+        lane,
+        regions: None,
+    };
+    let parts: Vec<Part> = lanes.into_iter().map(whole).collect();
+    audible_copy(doc, SONG, &parts)
+}
+
+fn is_heard(doc: &Document, lane: LaneId) -> bool {
+    let lanes = &doc.sequence(SONG).unwrap().lanes;
+    let any_solo = lanes.iter().any(|l| l.solo);
+    let l = doc.lane(SONG, lane).unwrap();
+    !l.mute && (l.solo || !any_solo)
+}
+
+/// Every control in the song moves as before the bounce, and those of an
+/// old channel move the new one that plays instead: as the song is, and
+/// with no track muted or soloed. What differs has a sentence.
+#[track_caller]
+fn check_moves(before: &Document, after: &Document, tracks: &[BouncedTrack], b: &Bounced) {
+    use AutomationTarget as T;
+    let was = moves(&plays(before));
+    let now = moves(&plays(after));
+    // The moves of all tracks that are not muted.
+    let unsoloed = moves(&plays(&heard_with(before, [])));
+
+    let mut swap = swapped(before, after, tracks, b);
+    let all = |d: &Document| -> Vec<LaneId> {
+        let lanes = &d.sequence(SONG).unwrap().lanes;
+        lanes.iter().map(|l| l.id).collect()
+    };
+    let gone = |l: &LaneId| {
+        let mut parts = tracks.iter().map(|t| &t.part);
+        parts.any(|p| p.lane == *l && p.regions.is_none())
+    };
+    let mut left = all(after);
+    left.retain(|l| !gone(l));
+    let (old, new) = (heard_with(before, all(before)), heard_with(after, left));
+    swapped(&old, &new, tracks, b);
+    // A silent source counts as it will be heard.
+    for t in tracks {
+        let lane = t.part.lane;
+        if t.part.regions.is_some() && !is_heard(before, lane) {
+            let made = tracks.iter().zip(&b.lanes);
+            let ours = made.filter(|(t, _)| t.part.lane == lane).map(|(_, l)| *l);
+            let new = heard_with(after, ours.chain([lane]));
+            let old = heard_with(before, [lane]);
+            swap |= swapped(&old, &new, tracks, b);
+        }
+    }
+    let said = b.warnings.iter().any(|w| w.contains(" has two moves of "));
+    assert_eq!(said, swap, "{:?}", b.warnings);
+
     let lanes = &after.sequence(SONG).unwrap().lanes;
     let any_solo = lanes.iter().any(|l| l.solo);
     for ((t, lane), new) in tracks.iter().zip(&b.lanes).zip(&b.strips) {
@@ -412,7 +490,11 @@ fn check_moves(before: &Document, after: &Document, tracks: &[BouncedTrack], b: 
         };
         let silent = lane.mute || (any_solo && !lane.solo);
         let mut differs = false;
+        // What it plays once it is heard.
+        let old_moves = moves(&plays(&heard_with(before, [t.part.lane])));
+        let new_moves = moves(&plays(&heard_with(after, [lane.id])));
         for (old, new) in of(t.from).zip(of(*new)) {
+            assert_eq!(new_moves.get(&new), old_moves.get(&old), "{new:?}");
             let (was, now) = (was.get(&old), now.get(&new));
             if silent {
                 assert_eq!(now, None);
@@ -1496,14 +1578,7 @@ fn a_tail_that_is_cut_is_named() {
 
 #[test]
 fn a_start_before_bar_1_plays_once_in_a_repeated_use() {
-    let mut s = Song::new();
-    let (dest, strip) = s.inst("Pad");
-    let pad = s.track("Pad", dest);
-    s.run(Command::Sequence(SequenceCmd::SetStartOffset {
-        seq: SONG,
-        offset: Tick(Q),
-    }));
-    s.insert(pad, vec![note(-1, 1), note(1, 1)]);
+    let (mut s, pad, strip) = pickup_song();
     let (all, lane) = s.sequence("All");
     let mut twice = used(SONG, Tick(4 * Q), 0, None);
     if let EventBody::Reference { loop_count, .. } = &mut twice.body {
@@ -1677,6 +1752,7 @@ fn any_song(dice: &mut Dice) -> Song {
     let AnyId::Lane(second) = r.created[0] else {
         panic!("no track");
     };
+    let mut inner = Vec::new();
     for lane in [first, second] {
         let dest = Some(dice.pick(&insts).0);
         s.run(Command::Lane(LaneCmd::SetDest {
@@ -1684,7 +1760,12 @@ fn any_song(dice: &mut Dice) -> Song {
             lane,
             dest,
         }));
-        s.insert_in(riff, lane, events(dice));
+        let events = events(dice);
+        inner.extend(events.iter().filter_map(|e| match e.body {
+            EventBody::Automation { target, .. } => Some((e.tick, target)),
+            _ => None,
+        }));
+        s.insert_in(riff, lane, events);
         s.run(Command::Lane(LaneCmd::SetFlags {
             seq: riff,
             lane,
@@ -1697,10 +1778,15 @@ fn any_song(dice: &mut Dice) -> Song {
         let lane = s.track(&format!("Track {i}"), dice.pick(&insts).0);
         s.insert(lane, events(dice));
         for k in 0..dice.below(3) as i64 {
-            // Not on the beat: which of a track's own moves on one tick is
-            // last can change when only one of them is bounced.
-            let tick = Tick(dice.below(3) as i64 * 4 * Q + k + 1);
+            // On the beat its moves can meet the track's own.
+            let off = if dice.one_in(2) { 0 } else { k + 1 };
+            let tick = Tick(dice.below(3) as i64 * 4 * Q + off);
             s.insert(lane, vec![used(riff, tick, 0, None)]);
+            if off == 0 && !inner.is_empty() {
+                let (at, target) = dice.pick(&inner);
+                let body = EventBody::automation(target, dice.below(9) as f64 / 8.0);
+                s.insert(lane, vec![EventSpec::new(tick + at, body)]);
+            }
         }
         s.flags(lane, dice.one_in(4), dice.one_in(5));
     }
@@ -1741,7 +1827,7 @@ fn any_bounce(s: &mut Song, dice: &mut Dice) -> Vec<BouncedTrack> {
 #[test]
 fn whatever_moves_otherwise_has_a_sentence() {
     let mut dice = Dice(0x5EED_0B0E_C0DE_0004);
-    let (mut bounced, mut in_part, mut said) = (0, 0, 0);
+    let (mut bounced, mut in_part, mut said, mut swaps) = (0, 0, 0, 0);
     for _ in 0..400 {
         let mut s = any_song(&mut dice);
         for _ in 0..3 {
@@ -1756,12 +1842,176 @@ fn whatever_moves_otherwise_has_a_sentence() {
             let b = s.bounce(tracks);
             let follows = |w: &String| w.contains(" follows moves on ");
             said += usize::from(b.warnings.iter().any(follows));
+            let swap = |w: &String| w.contains(" has two moves of ");
+            swaps += usize::from(b.warnings.iter().any(swap));
             s.h.undo().unwrap();
             assert_eq!(*s.doc(), before);
         }
     }
+    let counts = [bounced, in_part, said, swaps];
+    let least = [800, 200, 50, 10];
     assert!(
-        bounced > 800 && in_part > 200 && said > 50,
-        "{bounced} {in_part} {said}"
+        counts.iter().zip(least).all(|(n, min)| *n > min),
+        "{counts:?}"
     );
+}
+
+#[test]
+fn two_moves_on_one_tick_are_named() {
+    let mut s = Song::new();
+    let (pad, strip) = s.own("Pad");
+    let master = AutomationTarget::StripFader(s.doc().mixer().master());
+    let dest = s.dest(strip);
+    // The reference plays 0.25 at 3.2.
+    let id = riff(&mut s, pad, dest, &[master]);
+    let bounce = |s: &mut Song| {
+        let t = s.piece(pad, Some(&[id]), strip, 1);
+        let b = s.bounce(vec![t]);
+        s.h.undo().unwrap();
+        b.warnings
+    };
+    s.insert(pad, vec![point(8, master, 0.75)]);
+    assert_eq!(bounce(&mut s), NONE, "another tick");
+    s.insert(pad, vec![point(9, master, 0.25)]);
+    assert_eq!(bounce(&mut s), NONE, "the same value");
+    s.h.undo().unwrap();
+    s.insert(pad, vec![point(9, master, 0.75)]);
+    let counts = "Pad has two moves of Master's fader at 3.2. The one in the reference now counts.";
+    assert_eq!(bounce(&mut s), [counts]);
+    // All of the track keeps the order.
+    let t = s.whole(pad, strip);
+    assert_eq!(s.bounce(vec![t]).warnings, NONE);
+    s.h.undo().unwrap();
+    // Another track decides the value on that tick, before and after.
+    let (last, _) = s.own("Last");
+    s.insert(last, vec![point(9, master, 0.5)]);
+    let goes =
+        "Pad has two moves of Master's fader at 3.2. The one in the reference now comes last.";
+    assert_eq!(bounce(&mut s), [goes], "the way there changes");
+}
+
+#[test]
+fn moves_on_one_tick_that_nobody_hears_are_not_named() {
+    let mut s = Song::new();
+    let (dest, strip) = s.inst("Pad");
+    let pad = s.track("Pad", dest);
+    let fader = AutomationTarget::StripFader(strip);
+    let id = riff(&mut s, pad, dest, &[fader]);
+    s.insert(pad, vec![point(9, fader, 0.75)]);
+    // Nothing is left on the old channel, and the new one keeps the order.
+    let t = s.piece(pad, Some(&[id]), strip, 1);
+    assert_eq!(s.bounce(vec![t]).warnings, NONE);
+}
+
+/// Song starts a beat before bar 1.
+fn pickup_song() -> (Song, LaneId, StripId) {
+    let mut s = Song::new();
+    let (dest, strip) = s.inst("Pad");
+    let pad = s.track("Pad", dest);
+    s.run(Command::Sequence(SequenceCmd::SetStartOffset {
+        seq: SONG,
+        offset: Tick(Q),
+    }));
+    s.insert(pad, vec![note(-1, 1), note(1, 1)]);
+    (s, pad, strip)
+}
+
+#[test]
+fn a_start_before_bar_1_counts_only_where_it_does_not_play() {
+    let twice = |seq, beat: i64| {
+        let mut e = used(seq, Tick(beat * Q), 0, None);
+        if let EventBody::Reference { loop_count, .. } = &mut e.body {
+            *loop_count = LoopCount::Count(2);
+        }
+        e
+    };
+    let bounce = |s: &mut Song, pad, strip| {
+        let mut t = s.piece(pad, None, strip, 3);
+        t.tick = Tick(-Q);
+        let b = s.bounce(vec![t]);
+        s.h.undo().unwrap();
+        b.warnings
+    };
+    // The use of the use repeats with the song at beat 4: it plays twice.
+    let (mut s, pad, strip) = pickup_song();
+    let up = uses(&mut s, "Up", SONG, 0, None);
+    let (album, lane) = s.sequence("Album");
+    s.insert_in(album, lane, vec![twice(up, 0)]);
+    assert_eq!(bounce(&mut s, pad, strip), NONE);
+
+    // At the start of Up it does not play there, and not again in Album.
+    let (mut s, pad, strip) = pickup_song();
+    let (up, lane) = s.sequence("Up");
+    s.insert_in(up, lane, vec![used(SONG, Tick(0), 0, None)]);
+    let never =
+        "Up plays Song from bar 1. Pad (bounced) starts before bar 1, so it does not play there.";
+    assert_eq!(bounce(&mut s, pad, strip), [never]);
+    let (album, lane) = s.sequence("Album");
+    s.insert_in(album, lane, vec![twice(up, 4)]);
+    // Up has no room before its own start, so Album never plays it either.
+    let album = never.replace("Up", "Album");
+    assert_eq!(bounce(&mut s, pad, strip), [never.to_string(), album]);
+
+    // Two uses, of which only the second has room for it.
+    let (mut s, pad, strip) = pickup_song();
+    let (all, lane) = s.sequence("All");
+    s.insert_in(
+        all,
+        lane,
+        vec![
+            used(SONG, Tick(0), 0, None),
+            used(SONG, Tick(8 * Q), 0, None),
+        ],
+    );
+    let some =
+        "All repeats Song. Pad (bounced) starts before bar 1, so it does not play every time.";
+    assert_eq!(bounce(&mut s, pad, strip), [some]);
+}
+
+#[test]
+fn effects_that_the_part_does_not_go_through_are_not_named() {
+    let mut s = Song::new();
+    let (pad, strip) = s.own("Pad");
+    let (dest, other) = s.inst("Other");
+    let id = riff(&mut s, pad, dest, &[]);
+    s.run(Command::Lane(LaneCmd::SetInputFx {
+        seq: SONG,
+        lane: pad,
+        chain: vec![InputFx::new(InputFxKind::Euclidean(Euclid::default()))],
+    }));
+    s.run(Command::Lane(LaneCmd::SetFxActsOn {
+        seq: SONG,
+        lane: pad,
+        acts_on: FxActsOn::Playback,
+    }));
+    uses(&mut s, "All", SONG, 0, None);
+    let t = s.piece(pad, Some(&[id]), other, 1);
+    assert_eq!(s.bounce(vec![t]).warnings, NONE);
+    s.h.undo().unwrap();
+    // Of the whole track, only the channel with the effects.
+    let tracks = vec![s.whole(pad, strip), s.whole(pad, other)];
+    let words = ["All plays Song without its MIDI effects. Pad (bounced) does not follow."];
+    assert_eq!(s.bounce(tracks).warnings, words);
+}
+
+#[test]
+fn controllers_after_the_last_note_are_not_missed() {
+    let mut s = Song::new();
+    let (synth, strip) = s.inst("Synth");
+    let (pad, lead) = (s.track("Pad", synth), s.track("Lead", synth));
+    s.insert(pad, vec![note(0, 2)]);
+    s.insert(pad, vec![note(8, 1), cc(8)]);
+    s.insert(lead, vec![note(4, 4)]);
+    let second = s.regions(pad)[1];
+    let bounce = |s: &mut Song| {
+        let t = s.piece(pad, Some(&[second]), strip, 1);
+        let b = s.bounce(vec![t]);
+        s.h.undo().unwrap();
+        b.warnings
+    };
+    assert_eq!(bounce(&mut s), NONE);
+    // A note that still sounds at the controller hears it.
+    s.insert(lead, vec![note(7, 2)]);
+    let words = ["Pad's controllers no longer reach Synth, which Lead also plays."];
+    assert_eq!(bounce(&mut s), words);
 }

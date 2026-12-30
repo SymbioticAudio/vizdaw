@@ -25,6 +25,7 @@ use crate::query::{ResolvedEvent, flatten, seq_length};
 use crate::rules::references_to;
 use crate::selection::ViewFilter;
 use crate::sequence::SeqLength;
+use crate::shape::SegmentShape;
 use crate::tempo::TempoMap;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -291,6 +292,7 @@ fn in_place(d: &mut Document, seq: SeqId, tracks: &[BouncedTrack], r: &mut Repor
     }
     copy_automation(d, &b, tracks, &made, &names, r)?;
     silence_sources(d, &b, tracks, &made)?;
+    name_swapped_moves(d, &b, tracks, &made, r)?;
     switch_sidechains(d, &b, tracks, &made, r)?;
     name_lost_controllers(&b, r);
     keep_song_end(d, &b, tracks, &made, &names, r)?;
@@ -507,6 +509,175 @@ fn silence_sources(
     Ok(())
 }
 
+/// The values that automation sets on one tick, in order.
+type Moves = BTreeMap<(AutomationTarget, Tick), Vec<(LaneId, f64, SegmentShape)>>;
+
+fn moves(flat: &[ResolvedEvent]) -> Moves {
+    let mut out = Moves::new();
+    for ev in flat {
+        if let (
+            EventBody::Automation {
+                target,
+                value,
+                shape,
+            },
+            Some(top),
+        ) = (&ev.body, ev.path.first())
+        {
+            let at = out.entry((*target, ev.tick)).or_default();
+            at.push((top.lane, *value, *shape));
+        }
+    }
+    out
+}
+
+/// Names the controls that go another way because a chosen reference and
+/// its track move them on one tick: the copy of the reference's move is on
+/// the track below, so it now comes last. A silent source is looked at as
+/// it will be heard.
+fn name_swapped_moves(
+    d: &Document,
+    b: &Before<'_>,
+    tracks: &[BouncedTrack],
+    made: &[Made],
+    r: &mut Report,
+) -> Result<()> {
+    let is_move = |ev: &ResolvedEvent| matches!(ev.body, EventBody::Automation { .. });
+    for p in b.parts.iter().filter(|p| p.regions.is_some()) {
+        if !b.flat.iter().any(|ev| is_move(ev) && in_part(b.doc, p, ev)) {
+            continue;
+        }
+        // The first new track has the copies.
+        let mut pairs = tracks.iter().zip(made);
+        let Some((_, new)) = pairs.find(|(t, _)| t.part.lane == p.lane) else {
+            continue;
+        };
+        let (old, now) = if b.is_heard(p.lane) {
+            (all_events(b.doc, b.seq)?, all_events(d, b.seq)?)
+        } else {
+            let whole = |lane| Part {
+                lane,
+                regions: None,
+            };
+            let ours = [whole(p.lane), whole(new.lane)];
+            (
+                all_events(&audible_copy(b.doc, b.seq, &ours[..1]), b.seq)?,
+                all_events(&audible_copy(d, b.seq, &ours), b.seq)?,
+            )
+        };
+        let (old, moves_now) = (moves(&old), moves(&now));
+        // By control: the first tick, how many, and whether the value that
+        // counts from there on is another one.
+        let mut found: BTreeMap<AutomationTarget, (Tick, usize, bool)> = BTreeMap::new();
+        for ((target, tick), now) in &moves_now {
+            let Some(was) = old.get(&(*target, *tick)) else {
+                continue;
+            };
+            let on = |lane| now.iter().any(|m| m.0 == lane);
+            if !on(p.lane) || !on(new.lane) {
+                continue;
+            }
+            let ends = |of: &[(LaneId, f64, SegmentShape)]| {
+                let first = of.first().map(|m| m.1).filter(|_| !target.is_stepped());
+                (first, of.last().map(|m| (m.1, m.2)))
+            };
+            let (was, now) = (ends(was), ends(now));
+            if was != now {
+                let at = found.entry(*target).or_insert((*tick, 0, false));
+                at.1 += 1;
+                at.2 |= was.1 != now.1;
+            }
+        }
+        let song = b.doc.sequence(b.seq)?;
+        for (target, (tick, times, counts)) in found {
+            if !counts_still(d, b, tracks, &now, target) {
+                continue;
+            }
+            let at = song.meter.tick_to_bbu(tick, 1);
+            let more = match times {
+                1 => String::new(),
+                2 => " and 1 other place".into(),
+                n => format!(" and {} other places", n - 1),
+            };
+            let how = if counts { "counts" } else { "comes last" };
+            r.warnings.push(format!(
+                "{} has two moves of {} at {}.{}{more}. The one in the reference now {how}.",
+                track_name(b.doc, b.seq, p.lane),
+                control_name(b.doc, target),
+                at.bar,
+                at.beat
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `target` does something after the bounce, when `now` plays: not
+/// if it is on an old channel that nothing sounds on any more, except for
+/// its solo.
+fn counts_still(
+    d: &Document,
+    b: &Before<'_>,
+    tracks: &[BouncedTrack],
+    now: &[ResolvedEvent],
+    target: AutomationTarget,
+) -> bool {
+    let strip = match target {
+        AutomationTarget::StripSolo(_) => return true,
+        AutomationTarget::VelocityScale(dest) => strip_for(d, Some(dest), None),
+        _ => strip_of(d, target),
+    };
+    let old = strip.filter(|s| tracks.iter().any(|t| t.from == *s));
+    old.is_none_or(|s| {
+        let main = Some(main_strip(d, s));
+        let sounds = |ev: &ResolvedEvent| {
+            matches!(
+                ev.body,
+                EventBody::Note { .. } | EventBody::AudioRegion { .. }
+            ) && strip_for(d, ev.dest, ev.audio_out) == main
+        };
+        let mut lanes = d.sequence(b.seq).into_iter().flat_map(|s| &s.lanes);
+        has_loops(d, s)
+            || now.iter().any(sounds)
+            || lanes
+                .any(|l| !l.mute && plays_by_itself(l) && strip_for(d, l.midi_dest, None) == main)
+    })
+}
+
+/// "Master's fader", "Pad's send to Reverb".
+fn control_name(doc: &Document, target: AutomationTarget) -> String {
+    use AutomationTarget as T;
+    let of = |s, what: &str| format!("{}'s {what}", strip_name(doc, s));
+    match target {
+        T::StripFader(s) => of(s, "fader"),
+        T::StripPan(s) => of(s, "pan"),
+        T::StripMute(s) => of(s, "mute"),
+        T::StripSolo(s) => of(s, "solo"),
+        T::SendLevel(s, i) => {
+            let send = doc.mixer().strip(s).ok();
+            match send.and_then(|x| x.sends.get(usize::from(i.0))) {
+                Some(send) => of(s, &format!("send to {}", strip_name(doc, send.target))),
+                None => of(s, "send"),
+            }
+        }
+        T::PluginParam(slot, _) => {
+            let name = doc.plugin_slot(slot).map_or("plug-in", |p| &p.plugin.name);
+            match strip_of(doc, target) {
+                Some(s) => of(s, name),
+                None => name.into(),
+            }
+        }
+        T::VelocityScale(dest) => {
+            let name = doc.instruments().get(&dest).map(|d| d.name.clone());
+            format!("{}'s velocity", name.unwrap_or("Instrument".into()))
+        }
+        T::VcaFader(v) => {
+            let name = doc.mixer().vca(v).map(|v| vca_label(&v.name));
+            format!("{}'s fader", name.unwrap_or("VCA".into()))
+        }
+    }
+}
+
 /// Lets the plug-ins that listen to an old channel listen to the new one,
 /// when it has all that sounded there; else names each plug-in.
 fn switch_sidechains(
@@ -592,11 +763,13 @@ fn main_strip(doc: &Document, strip: StripId) -> StripId {
 }
 
 /// Names the instruments that get a source's controllers no more, though
-/// something else plays them. A muted source had no controllers to lose.
+/// something else still sounds on them after the first one lost. A muted
+/// source had no controllers to lose.
 fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
-    // Who still plays each instrument, and what each source took from it.
-    let mut players: BTreeMap<DestId, BTreeSet<LaneId>> = BTreeMap::new();
-    let mut lost: BTreeMap<LaneId, BTreeSet<DestId>> = BTreeMap::new();
+    // Who still plays each instrument and until when, and the first thing
+    // that each source took from it.
+    let mut players: BTreeMap<DestId, BTreeMap<LaneId, Tick>> = BTreeMap::new();
+    let mut lost: BTreeMap<LaneId, BTreeMap<DestId, Tick>> = BTreeMap::new();
     let mut notes: BTreeSet<(LaneId, DestId)> = BTreeSet::new();
     for (lane, ev) in b.playing(None) {
         let Some(dest) = ev.dest else { continue };
@@ -605,8 +778,10 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
             EventBody::Note { .. } if bounced => {
                 notes.insert((lane, dest));
             }
-            EventBody::Note { .. } => {
-                players.entry(dest).or_default().insert(lane);
+            EventBody::Note { duration, .. } => {
+                let until = players.entry(dest).or_default().entry(lane);
+                let until = until.or_insert(Tick::MIN);
+                *until = (*until).max(ev.tick + duration);
             }
             EventBody::Cc { .. }
             | EventBody::PitchBend { .. }
@@ -615,23 +790,32 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
             | EventBody::SysEx { .. }
                 if bounced =>
             {
-                lost.entry(lane).or_default().insert(dest);
+                // They come in time order.
+                lost.entry(lane).or_default().entry(dest).or_insert(ev.tick);
             }
             _ => {}
         }
     }
     let lanes = b.doc.sequence(b.seq);
     for l in lanes.iter().flat_map(|s| &s.lanes) {
-        let plays = !l.mute && !b.is_whole(l.id) && plays_by_itself(l);
-        if let Some(dest) = l.midi_dest.filter(|_| plays) {
-            players.entry(dest).or_default().insert(l.id);
+        if l.mute || b.is_whole(l.id) || !plays_on_between_regions(l) {
+            continue;
+        }
+        // To the song's end, but a latched effect only after a note.
+        if let Some(dest) = l.midi_dest {
+            let on = players.entry(dest).or_default();
+            if plays_by_itself(l) || on.contains_key(&l.id) {
+                on.insert(l.id, Tick::MAX);
+            }
         }
     }
     for p in &b.parts {
         let track = track_name(b.doc, b.seq, p.lane);
         let mut rest = false;
-        for dest in lost.get(&p.lane).into_iter().flatten() {
-            let mut others = players.get(dest).cloned().unwrap_or_default();
+        for (dest, first) in lost.get(&p.lane).into_iter().flatten() {
+            let on = players.get(dest).into_iter().flatten();
+            let after = on.filter(|(_, until)| *until > first);
+            let mut others: BTreeSet<LaneId> = after.map(|(l, _)| *l).collect();
             rest |= others.remove(&p.lane);
             let Some(to) = b.doc.instruments().get(dest) else {
                 continue;
@@ -640,7 +824,7 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
                 // An effects unit needs no notes.
                 0 if to.kind.is_external()
                     && !notes.contains(&(p.lane, *dest))
-                    && !players.contains_key(dest) =>
+                    && players.get(dest).is_none_or(BTreeMap::is_empty) =>
                 {
                     String::new()
                 }
@@ -817,6 +1001,7 @@ fn name_other_uses(
             continue;
         };
         let from = main_strip(b.doc, t.from);
+        let lane = b.doc.lane(b.seq, t.part.lane)?;
         let ours = || {
             b.flat.iter().filter(|ev| {
                 in_part(b.doc, &t.part, ev) && strip_for(b.doc, ev.dest, ev.audio_out) == Some(from)
@@ -829,7 +1014,7 @@ fn name_other_uses(
         let stops = b.ends.get(&t.part.lane).copied().unwrap_or(e.tick);
         sources.push(Source {
             pitched: ours().any(|ev| is_transposed(b.doc, ev)),
-            effects: !is_audio && acts_on_playback(b.doc.lane(b.seq, t.part.lane)?),
+            effects: acts_on_playback(lane) && strip_for(b.doc, lane.midi_dest, None) == Some(from),
             starts: is_audio.then(|| starts.collect()),
             end: stops,
             name,
@@ -844,14 +1029,21 @@ fn name_other_uses(
             rings: !is_audio || audio_end(d, song, e.tick, media, length) > stops + Tick(1),
         });
     }
+    let at_bar_1 = starts_at_bar_1(d, b.seq, &sources, end)?;
     for user in users {
         let heard = all_heard(&all_heard(d, user)?, b.seq)?;
         let flat = all_events(&heard, user)?;
+        let every = match &at_bar_1 {
+            Some(d) => all_events(&all_heard(&all_heard(d, user)?, b.seq)?, user)?,
+            None => Vec::new(),
+        };
         let user = d.sequence(user)?;
         let mut how = [false; 4];
-        let (mut fixed, mut cut, mut once) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut fixed, mut cut) = (Vec::new(), Vec::new());
+        // Those that play never, once or not each time.
+        let mut missing: [Vec<String>; 3] = Default::default();
         for s in &sources {
-            let mut is = [false; 5];
+            let mut is = [false; 4];
             for ev in &flat {
                 let EventBody::AudioRegion { length, .. } = ev.body else {
                     continue;
@@ -864,22 +1056,8 @@ fn name_other_uses(
                 }
                 let mut transpose = 0;
                 for u in uses {
-                    if let EventBody::Reference {
-                        transpose: t,
-                        loop_count,
-                        length,
-                        seq,
-                    } = d.event(u.event)?.0.body
-                    {
+                    if let EventBody::Reference { transpose: t, .. } = d.event(u.event)?.0.body {
                         transpose += i32::from(t);
-                        is[4] |= s.tick < Tick::ZERO
-                            && match loop_count {
-                                LoopCount::Count(n) => n > 1,
-                                LoopCount::Fill => match length {
-                                    Some(l) => l > seq_length(d, seq)?,
-                                    None => false,
-                                },
-                            };
                     }
                 }
                 is[0] |= s.pitched && transpose != 0;
@@ -890,12 +1068,28 @@ fn name_other_uses(
             for (how, is) in how.iter_mut().zip(is) {
                 *how |= is;
             }
-            for (names, is) in [
-                (&mut fixed, is[0] || is[1] || is[2]),
-                (&mut cut, is[3]),
-                (&mut once, is[4]),
-            ] {
+            for (names, is) in [(&mut fixed, is[0] || is[1] || is[2]), (&mut cut, is[3])] {
                 if is {
+                    names.push(s.name.clone());
+                }
+            }
+            // Where each pass would play it, and where it does.
+            let starts = |flat: &[ResolvedEvent], from: Tick| -> Vec<Tick> {
+                let own = flat.iter().filter(|ev| {
+                    let last = ev.path.last();
+                    last.is_some_and(|p| p.event == s.region)
+                });
+                own.map(|ev| ev.tick - from).collect()
+            };
+            if s.tick < Tick::ZERO {
+                let (should, does) = (starts(&every, Tick::ZERO), starts(&flat, s.tick));
+                let how = match does.len() {
+                    n if n >= should.len() => continue,
+                    0 => 0,
+                    1 if does.first() == should.first() => 1,
+                    _ => 2,
+                };
+                if let Some(names) = missing.get_mut(how) {
                     names.push(s.name.clone());
                 }
             }
@@ -932,20 +1126,57 @@ fn name_other_uses(
         if !said.is_empty() {
             r.warnings.push(said.join(" "));
         }
-        if !once.is_empty() {
-            let (start, play) = match once.len() {
-                1 => ("starts", "it plays"),
-                _ => ("start", "they play"),
+        let [never, once, some] = &missing;
+        for (names, uses, how) in [
+            (never, "plays", "does not play there"),
+            (once, "repeats", "plays only the first time"),
+            (some, "repeats", "does not play every time"),
+        ] {
+            let (start, it, how) = match names.len() {
+                0 => continue,
+                1 => ("starts", "it", how.to_string()),
+                _ => (
+                    "start",
+                    "they",
+                    how.replace("does not", "do not").replace("plays", "play"),
+                ),
             };
+            let from = if uses == "plays" { " from bar 1" } else { "" };
             r.warnings.push(format!(
-                "{} repeats {}. {} {start} before bar 1, so {play} only the first time.",
+                "{} {uses} {}{from}. {} {start} before bar 1, so {it} {how}.",
                 user.name,
                 song.name,
-                listed(&once)
+                listed(names)
             ));
         }
     }
     Ok(())
+}
+
+/// `d` with the new regions that start before bar 1 of `seq` starting there,
+/// to count the passes that begin at bar 1; `None` if there are none. The
+/// length stays: `end`.
+fn starts_at_bar_1(
+    d: &Document,
+    seq: SeqId,
+    sources: &[Source<'_>],
+    end: Tick,
+) -> Result<Option<Document>> {
+    let early: Vec<_> = sources.iter().filter(|s| s.tick < Tick::ZERO).collect();
+    if early.is_empty() {
+        return Ok(None);
+    }
+    let mut d = d.clone();
+    d.seq_mut(seq)?.length = SeqLength::Locked(end);
+    for s in early {
+        let mut e = d.event(s.region)?.0.clone();
+        e.tick = Tick::ZERO;
+        if let EventBody::AudioRegion { length, .. } = &mut e.body {
+            *length = 1;
+        }
+        d.replace_event(e)?;
+    }
+    Ok(Some(d))
 }
 
 /// Whether a transposed use of its sequence moves `ev`: a note on a track
