@@ -127,6 +127,27 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], size: i64) {
     out.extend_from_slice(&size.to_be_bytes());
 }
 
+/// Creates `path`, never overwriting, for a [`CafWriter`].
+pub(crate) fn new_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn check_shape(rate: u32, channels: u16) -> Result<(), MediaError> {
+    if !(1..=MAX_CHANNELS).contains(&channels) {
+        return Err(MediaError::Unsupported(format!(
+            "{channels} channels (VizDAW CAF files hold 1 or 2)"
+        )));
+    }
+    if rate == 0 {
+        return Err(MediaError::Unsupported("a sample rate of 0".into()));
+    }
+    Ok(())
+}
+
 /// Writes a VizDAW CAF file.
 pub struct CafWriter {
     file: File,
@@ -136,6 +157,8 @@ pub struct CafWriter {
     frames: u64,
     clipped: u64,
     hasher: blake3::Hasher,
+    /// Frames were changed or cut after they were hashed.
+    rehash: bool,
     /// A write failed: the file may hold bytes the counts leave out.
     poisoned: bool,
     #[cfg(test)]
@@ -166,15 +189,19 @@ impl CafWriter {
         depth: BitDepth,
         mode: WriteMode,
     ) -> Result<CafWriter, MediaError> {
-        if !(1..=MAX_CHANNELS).contains(&channels) {
-            return Err(MediaError::Unsupported(format!(
-                "{channels} channels (VizDAW CAF files hold 1 or 2)"
-            )));
-        }
-        if rate == 0 {
-            return Err(MediaError::Unsupported("a sample rate of 0".into()));
-        }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        check_shape(rate, channels)?;
+        CafWriter::begin(new_file(path)?, rate, channels, depth, mode)
+    }
+
+    /// As [`CafWriter::create`], in the empty `file` ([`new_file`]).
+    pub(crate) fn begin(
+        mut file: File,
+        rate: u32,
+        channels: u16,
+        depth: BitDepth,
+        mode: WriteMode,
+    ) -> Result<CafWriter, MediaError> {
+        check_shape(rate, channels)?;
         let mut h: Vec<u8> = Vec::with_capacity(128);
         h.extend_from_slice(b"caff");
         h.extend_from_slice(&1u16.to_be_bytes());
@@ -220,6 +247,7 @@ impl CafWriter {
             frames: 0,
             clipped: 0,
             hasher: blake3::Hasher::new(),
+            rehash: false,
             poisoned: false,
             #[cfg(test)]
             fail_writes: false,
@@ -297,6 +325,54 @@ impl CafWriter {
         Ok(())
     }
 
+    /// Writes interleaved frames over those from `at` on, which are all
+    /// there. [`CafWriter::finish`] then hashes the file anew.
+    pub(crate) fn rewrite(&mut self, at: u64, interleaved: &[f32]) -> Result<(), MediaError> {
+        let frames = self.frames;
+        let count = (interleaved.len() / usize::from(self.channels)) as u64;
+        if at.checked_add(count).is_none_or(|end| end > frames) {
+            return Err(MediaError::Unsupported(format!(
+                "frames from {at} on are not written yet"
+            )));
+        }
+        self.rehash = true;
+        self.seek_to(at)?;
+        let wrote = self.write(interleaved);
+        // It counted them as new ones.
+        self.frames = frames;
+        wrote?;
+        self.seek_to(frames)
+    }
+
+    /// Cuts the file to its first `frames` frames, if it has more.
+    /// [`CafWriter::finish`] then hashes the file anew.
+    pub(crate) fn truncate(&mut self, frames: u64) -> Result<(), MediaError> {
+        if frames >= self.frames {
+            return Ok(());
+        }
+        self.rehash = true;
+        self.file.set_len(self.place(frames))?;
+        self.frames = frames;
+        self.seek_to(frames)
+    }
+
+    /// The file offset of frame `frame`.
+    fn place(&self, frame: u64) -> u64 {
+        let frame_bytes = self.depth.bytes() as u64 * u64::from(self.channels);
+        // After the chunk's size and its edit count.
+        self.size_at + 12 + frame * frame_bytes
+    }
+
+    fn seek_to(&mut self, frame: u64) -> Result<(), MediaError> {
+        let to = self.place(frame);
+        if let Err(e) = self.file.seek(SeekFrom::Start(to)) {
+            // The next write would land elsewhere.
+            self.poisoned = true;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
     /// Frames written so far.
     pub fn frames(&self) -> u64 {
         self.frames
@@ -353,10 +429,15 @@ impl CafWriter {
         // and the size covers whole writes only, so all three describe
         // exactly what is in the file.
         synced?;
+        let hash = if self.rehash {
+            hash_samples(&self.file, self.place(0), bytes)?
+        } else {
+            self.hasher.finalize()
+        };
         Ok((
             Written {
                 frames: self.frames,
-                content_hash: self.hasher.finalize().to_hex().to_string(),
+                content_hash: hash.to_hex().to_string(),
                 clipped: self.clipped,
             },
             self.poisoned,
@@ -551,20 +632,27 @@ impl CafReader {
 pub fn hash_file(path: &Path) -> Result<String, MediaError> {
     let r = CafReader::open(path)?;
     let total = r.info.frames * r.info.frame_bytes() as u64;
+    let hash = hash_samples(&r.file, r.info.data_offset, total)?;
+    Ok(hash.to_hex().to_string())
+}
+
+/// The hash of the `total` bytes from `offset` on, or of as many as there
+/// are.
+fn hash_samples(file: &File, offset: u64, total: u64) -> Result<blake3::Hash, MediaError> {
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut done = 0u64;
     while done < total {
         let n = (total - done).min(buf.len() as u64) as usize;
         let chunk = buf.get_mut(..n).unwrap_or(&mut []);
-        let got = read_full(&r.file, chunk, r.info.data_offset + done)?;
+        let got = read_full(file, chunk, offset + done)?;
         h.update(chunk.get(..got).unwrap_or(&[]));
         if got < n {
             break;
         }
         done += n as u64;
     }
-    Ok(h.finalize().to_hex().to_string())
+    Ok(h.finalize())
 }
 
 #[cfg(test)]
@@ -691,6 +779,29 @@ mod tests {
         let r = CafReader::open(&dir.path().join("t.caf")).unwrap();
         f.set_len(off + 100 * 4).unwrap();
         assert_eq!(r.read(0, &mut out, &mut Vec::new()).unwrap(), 100);
+    }
+
+    #[test]
+    fn frames_written_over_or_cut_are_hashed_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("over.caf");
+        let mut w =
+            CafWriter::create(&p, 48_000, 2, BitDepth::Float32, WriteMode::Recording).unwrap();
+        w.write(&sine(100, 2)).unwrap();
+        w.rewrite(10, &[0.5; 20]).unwrap();
+        assert!(w.rewrite(95, &[0.5; 20]).is_err(), "past the end");
+        w.truncate(60).unwrap();
+        w.truncate(80).unwrap();
+        w.write(&[0.25; 8]).unwrap();
+        assert_eq!(w.frames(), 64);
+        let written = w.finish().unwrap();
+        let (info, back) = read_all(&p);
+        assert_eq!((info.frames, written.frames), (64, 64));
+        assert_eq!(written.content_hash, hash_file(&p).unwrap());
+        let mut want = sine(60, 2);
+        want[20..40].fill(0.5);
+        want.extend([0.25; 8]);
+        assert_eq!(back, want);
     }
 
     #[test]

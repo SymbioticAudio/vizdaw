@@ -198,6 +198,6 @@ fn failed(e: impl std::fmt::Display) -> MediaError {
     MediaError::Unsupported(format!("sample-rate conversion failed: {e}"))
 }
 
-fn gcd(a: u32, b: u32) -> u32 {
+pub(crate) fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }

@@ -1451,6 +1451,7 @@ name = "core-media"
 version = "27.2.0"
 dependencies = [
  "blake3",
+ "core-dsp",
  "core-fsafe",
  "core-model",
  "ebur128",
