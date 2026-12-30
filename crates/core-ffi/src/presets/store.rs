@@ -2,9 +2,11 @@
 //!
 //! `<Presets>/<format>/<plug-in's name> <16 digits>/<name>.vizpreset`. A
 //! preset's name is in its file; what the file is called never decides
-//! whether a name is taken. Nothing here replaces a file: a new one is
-//! written under a dot-name, synced, and renamed to a free name, and an old
-//! one goes to the Trash.
+//! whether a name is taken. A new file is written under a dot-name, synced,
+//! and renamed to a free name, and an old one goes to the Trash: no preset
+//! is written over. Where a disk has no rename that refuses a taken name
+//! (some network disks), the name is looked at just before: a file that
+//! another program puts there in that moment would be lost.
 //!
 //! Changes hold a lock per plug-in, so two running copies cannot both give
 //! one name. Reading takes none. Everything here reads or writes files and
@@ -15,13 +17,13 @@ use super::file::{
 };
 use super::lock::Lock;
 use super::names::{PresetName, file_stem, folder_digits, folder_name};
-use crate::durable::{make_dir, rename_new, sync_dir, sync_file};
+use crate::durable::{DiskFault, make_dir, refuse, rename_new, sync_dir};
 use crate::retention;
 use core_model::mixer::{PluginFormat, PluginRef};
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ENDING: &str = "vizpreset";
 /// A list stops after this many files.
@@ -35,6 +37,11 @@ const MAX_VANISHED: u32 = 10;
 /// How long another running copy may keep the lock: it may be writing 64
 /// MiB to a slow disk.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// How long another program (a virus scanner) may hold a new file.
+const HELD_WAIT: Duration = Duration::from_secs(1);
+/// A `.part` this old is a crash's: a younger one may still be on its way
+/// from another computer.
+const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The user's presets on disk.
 #[derive(Debug, Clone)]
@@ -119,20 +126,42 @@ impl PresetStore {
         }
     }
 
-    /// The preset `name`, whole; the first in list order when two have it.
+    /// The preset `name`, whole. When two have the name, the one with
+    /// `mark`, or without a mark the first in list order. A preset that was
+    /// changed since `mark` was seen is loaded as it is now, if it is the
+    /// only one of its name; else it is `Changed`.
+    ///
+    /// Call it off the main thread: it reads the files, and before it says
+    /// `Gone` it waits, up to 10 s, for another copy that may be replacing
+    /// the preset right now.
     pub fn load(
         &self,
         plugin: &PluginRef,
         name: &PresetName,
+        mark: Option<FileMark>,
     ) -> Result<(PresetFile, FileMark), StoreError> {
+        // From the second look on. `Some(None)`: no lock is to be had.
+        let mut lock = None;
         for _ in 0..MAX_VANISHED {
             let found = self.named(plugin, name)?;
-            let first = found.first().ok_or(StoreError::Gone)?;
-            match read(&first.path, plugin) {
-                // Changed since it was listed: look again.
-                Ok((p, _)) if p.name.key() != name.key() => {}
-                Err(FileError::Missing) => {}
-                r => return Ok(r?),
+            let wanted = match mark {
+                Some(m) if found.len() > 1 => Some(pick(found, m)?),
+                _ => found.into_iter().next(),
+            };
+            match wanted.map(|f| (read(&f.path, plugin), f.header.mark)) {
+                Some((Ok((p, m)), seen)) if m == seen => return Ok((p, m)),
+                // Changed since it was listed.
+                Some((Ok(_) | Err(FileError::Missing), _)) => {}
+                Some((Err(e), _)) => return Err(e.into()),
+                None if lock.is_some() => return Err(StoreError::Gone),
+                None => {}
+            }
+            // Between the Trash and the new file of a replace there is none.
+            if lock.is_none() {
+                lock = match self.lock(plugin) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(e.into()),
+                    r => Some(r.ok()),
+                };
             }
         }
         Err(StoreError::Gone)
@@ -144,7 +173,7 @@ impl PresetStore {
     pub fn save(&self, p: &PresetFile, replace: Option<FileMark>) -> Result<FileMark, StoreError> {
         let bytes = encode(p)?;
         make_dir(&self.format_dir(&p.plugin))?;
-        let _lock = self.lock(&p.plugin)?;
+        let _lock = self.lock_to_change(&p.plugin)?;
         let found = self.named(&p.plugin, &p.name)?;
         let old = match (replace, found.first()) {
             (Some(mark), _) => Some(pick(found, mark)?),
@@ -154,14 +183,13 @@ impl PresetStore {
         let part = Part::write(self.folder(Some(&p.plugin))?, &bytes)?;
         let mark = read_header(&part.path, &p.plugin)?.mark;
         let Some(old) = old else {
-            part.place_synced(p, |_| true)?;
+            part.place_synced(p, &Placing::New)?;
             return Ok(mark);
         };
         // Before the old file goes, not after.
         sync_dir(&part.dir)?;
         self.discard(&p.plugin, &old)?;
-        // Another file may have this name too, and then stays.
-        let new = part.place(p, |_| false).map_err(|e| {
+        let new = part.place(p, &Placing::Replacement).map_err(|e| {
             StoreError::InTrash(match e {
                 StoreError::File(FileError::Io(why)) => why,
                 e => format!("{e:?}"),
@@ -201,7 +229,7 @@ impl PresetStore {
         preset.name = to.clone();
         let part = Part::write(self.folder(Some(plugin))?, &encode(&preset)?)?;
         // Where capitals make no new file name, the old file holds it.
-        let new = part.place_synced(&preset, |h| h.mark != mark)?;
+        let new = part.place_synced(&preset, &Placing::Renamed(mark))?;
         match self.discard(plugin, &old) {
             // Gone by another hand: the new file has the sound.
             Ok(()) | Err(StoreError::Gone) => Ok(()),
@@ -250,30 +278,73 @@ impl PresetStore {
         Lock::take(&self.format_dir(plugin).join(name), LOCK_WAIT)
     }
 
-    /// [`PresetStore::lock`] for what needs a preset: without the format's
-    /// folder there is none.
+    /// [`PresetStore::lock`], and what a crash left is tidied up.
+    fn lock_to_change(&self, plugin: &PluginRef) -> io::Result<Lock> {
+        let lock = self.lock(plugin)?;
+        if lock.is_held() {
+            self.tidy(plugin);
+        }
+        Ok(lock)
+    }
+
+    /// Removes old `.part` files. All are written under the lock, which the
+    /// caller holds, so none is being written on this computer. A whole one
+    /// may be the only copy of a preset, and goes to the Trash. Errors are
+    /// no matter: this must not stop a save.
+    fn tidy(&self, plugin: &PluginRef) {
+        let mut scan = Scan::default();
+        for dir in self.folders(plugin, &mut scan) {
+            for path in scan.entries(&dir) {
+                if !is_leftover(&path) {
+                    continue;
+                }
+                if read(&path, plugin).is_ok() {
+                    let _ = retention::trash(self.trash.as_deref(), &path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
+    /// [`PresetStore::lock_to_change`] for what needs a preset: without the
+    /// format's folder there is none.
     fn lock_existing(&self, plugin: &PluginRef) -> Result<Lock, StoreError> {
-        self.lock(plugin).map_err(|e| match e.kind() {
+        self.lock_to_change(plugin).map_err(|e| match e.kind() {
             ErrorKind::NotFound => StoreError::Gone,
             _ => e.into(),
         })
+    }
+
+    /// Every folder with `plugin`'s digits. One that cannot be looked into,
+    /// such as a link to a disk that is not there, is noted in `scan`.
+    fn folders(&self, plugin: &PluginRef, scan: &mut Scan) -> Vec<PathBuf> {
+        let digits = folder_digits(plugin);
+        let mut folders = scan.entries(&self.format_dir(plugin));
+        folders.retain(|dir| {
+            let ours = dir.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                !n.starts_with('.') && n.ends_with(&digits)
+            });
+            ours && match fs::metadata(dir) {
+                Ok(m) => m.is_dir(),
+                Err(e) => {
+                    let why = FileError::Io(e.to_string());
+                    scan.unreadable.push((dir.clone(), why));
+                    false
+                }
+            }
+        });
+        folders
     }
 
     /// Reads the headers in every folder with `plugin`'s digits, up to
     /// `files` files and until `bytes` of them are read.
     fn scan(&self, plugin: &PluginRef, files: usize, bytes: u64) -> Scan {
         let mut scan = Scan::default();
-        let digits = folder_digits(plugin);
-        let format_dir = self.format_dir(plugin);
         let mut paths = Vec::new();
-        for dir in scan.entries(&format_dir) {
-            let ours = dir.file_name().is_some_and(|n| {
-                let n = n.to_string_lossy();
-                !n.starts_with('.') && n.ends_with(&digits)
-            });
-            if ours && dir.is_dir() {
-                paths.extend(scan.entries(&dir).into_iter().filter(|p| is_preset(p)));
-            }
+        for dir in self.folders(plugin, &mut scan) {
+            paths.extend(scan.entries(&dir).into_iter().filter(|p| is_preset(p)));
         }
         // The same ones each time, when there are too many.
         paths.sort();
@@ -380,8 +451,56 @@ fn is_called(path: &Path, name: &PresetName) -> bool {
             .is_some_and(|n| n.parse::<u32>().is_ok())
 }
 
+/// Whether `path` is a [`Part`] that a crash left: `.`, 16 hexadecimal
+/// digits and `.part`, a regular file, and old.
+fn is_leftover(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix('.')?.strip_suffix(".part"))
+        .is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        && fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .and_then(|m| m.modified().ok()?.elapsed().ok())
+            .is_some_and(|age| age > LEFTOVER_AGE)
+}
+
+/// [`rename_new`], tried again for a second while Windows says that another
+/// program holds the file.
+fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let start = Instant::now();
+    loop {
+        match rename_new(from, to) {
+            Err(e)
+                if cfg!(windows)
+                    && matches!(
+                        e.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    )
+                    && start.elapsed() < HELD_WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 fn is_missing(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// What a new file is for: which file in its way is a reason to stop.
+enum Placing {
+    /// A new preset: one with its name, or one that cannot be read.
+    New,
+    /// A preset with this mark under a new name: as for a new one, but the
+    /// old file may have the name (in other capitals).
+    Renamed(FileMark),
+    /// The old file is in the Trash already: none, the next number is free.
+    Replacement,
 }
 
 /// A whole, synced preset under a dot-name no other copy uses. The name
@@ -409,18 +528,13 @@ impl Part {
         // From here on the file is ours to remove.
         let part = Part { dir, path };
         file.write_all(bytes)?;
-        drop(file);
-        sync_file(&part.path)?;
+        refuse(DiskFault::FileSync)?;
+        file.sync_all()?;
         Ok(part)
     }
 
     /// Renames it to the first free file name for `p`, never over anything.
-    /// A file there that holds `p`'s name and that `counts` is `Taken`.
-    fn place(
-        &self,
-        p: &PresetFile,
-        counts: impl Fn(&PresetHeader) -> bool,
-    ) -> Result<PathBuf, StoreError> {
+    fn place(&self, p: &PresetFile, placing: &Placing) -> Result<PathBuf, StoreError> {
         let stem = file_stem(&p.name);
         let key = p.name.key();
         let mut vanished = 0;
@@ -430,13 +544,21 @@ impl Part {
                 1 => format!("{stem}.{ENDING}"),
                 n => format!("{stem} {n}.{ENDING}"),
             });
-            match rename_new(&self.path, &to) {
+            match rename_patiently(&self.path, &to) {
                 Ok(()) => return Ok(to),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
+            let own = match placing {
+                Placing::New => None,
+                Placing::Renamed(mark) => Some(*mark),
+                Placing::Replacement => {
+                    number += 1;
+                    continue;
+                }
+            };
             match read_header(&to, &p.plugin) {
-                Ok(h) if h.name.key() == key && counts(&h) => {
+                Ok(h) if h.name.key() == key && Some(h.mark) != own => {
                     return Err(StoreError::Taken(h.mark));
                 }
                 // Free again: the same name once more.
@@ -455,16 +577,41 @@ impl Part {
 
     /// [`Part::place`], with the new name on disk; on an error there is no
     /// new file.
-    fn place_synced(
-        &self,
-        p: &PresetFile,
-        counts: impl Fn(&PresetHeader) -> bool,
-    ) -> Result<PathBuf, StoreError> {
-        let new = self.place(p, counts)?;
+    fn place_synced(&self, p: &PresetFile, placing: &Placing) -> Result<PathBuf, StoreError> {
+        let new = self.place(p, placing)?;
         if let Err(e) = sync_dir(&self.dir) {
             let _ = fs::remove_file(&new);
             return Err(e.into());
         }
         Ok(new)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// As a virus scanner holds a file that was just written.
+    #[test]
+    fn a_file_that_is_held_for_a_moment_is_renamed() {
+        const READ_AND_WRITE: u32 = 1 | 2;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, b"a").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(READ_AND_WRITE)
+            .open(&from)
+            .unwrap();
+        assert!(rename_new(&from, &to).is_err());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            rename_patiently(&from, &to).unwrap();
+        });
+        assert_eq!(fs::read(&to).unwrap(), b"a");
     }
 }

@@ -14,7 +14,7 @@ const EVERY: Duration = Duration::from_millis(5);
 #[derive(Debug)]
 pub struct Lock {
     /// `None` on a disk that has no locks.
-    _held: Option<File>,
+    held: Option<File>,
 }
 
 /// What one try gave.
@@ -33,8 +33,8 @@ impl Lock {
         let start = Instant::now();
         loop {
             match try_lock(path)? {
-                Try::Held(f) => return Ok(Lock { _held: Some(f) }),
-                Try::None => return Ok(Lock { _held: None }),
+                Try::Held(f) => return Ok(Lock { held: Some(f) }),
+                Try::None => return Ok(Lock { held: None }),
                 Try::Busy if start.elapsed() >= wait => {
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
@@ -44,6 +44,11 @@ impl Lock {
                 Try::Busy => std::thread::sleep(EVERY),
             }
         }
+    }
+
+    /// Whether other copies on this computer are really kept out.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
     }
 }
 

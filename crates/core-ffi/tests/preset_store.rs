@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Barrier, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use vizdaw_ffi::durable::{DiskFault, set_disk_faults};
 use vizdaw_ffi::presets::{
     FileError, FileMark, PresetFile, PresetName, PresetStore, StoreError, encode, folder_name,
@@ -111,7 +111,7 @@ impl Disk {
             .collect()
     }
     fn sound(&self, called: &str) -> u8 {
-        let (p, _) = self.store.load(&plugin(), &name(called)).unwrap();
+        let (p, _) = self.store.load(&plugin(), &name(called), None).unwrap();
         assert_eq!(p, preset(p.name.as_str(), p.state[0]));
         p.state[0]
     }
@@ -168,7 +168,7 @@ fn replace_puts_the_old_file_in_the_trash() {
     let old = d.save("Bass", 1);
     let new = d.store.save(&preset("Bass", 2), Some(old)).unwrap();
     assert_ne!(old, new);
-    assert_eq!(d.store.load(&plugin(), &name("bass")).unwrap().1, new);
+    assert_eq!(d.store.load(&plugin(), &name("bass"), None).unwrap().1, new);
     assert_eq!(
         files(&d.trash()),
         holds(&[("Bass.vizpreset", bytes("Bass", 1))])
@@ -204,7 +204,7 @@ fn what_is_not_there_is_gone() {
     let (p, bass, gone) = (plugin(), name("Bass"), StoreError::Gone);
     // Without any folder, then with one.
     for _ in 0..2 {
-        assert_eq!(d.store.load(&p, &bass).unwrap_err(), gone);
+        assert_eq!(d.store.load(&p, &bass, None).unwrap_err(), gone);
         let r = d.store.rename(&p, &bass, &name("Lead"), mark);
         assert_eq!(r, Err(gone.clone()));
         assert_eq!(d.store.delete(&p, &bass, mark), Err(gone.clone()));
@@ -239,10 +239,204 @@ fn two_stores_save_one_name_together() {
             (Err(StoreError::Taken(t)), Ok(m)) if m == t => (m, 2),
             other => panic!("round {round}: {other:?}"),
         };
-        let (kept, kept_mark) = d.store.load(&plugin(), &name(second)).unwrap();
+        let (kept, kept_mark) = d.store.load(&plugin(), &name(second), None).unwrap();
         assert_eq!((kept.state[0], kept_mark), (n, mark));
     }
     assert_eq!(files(&d.folder()).len(), 200);
+}
+
+/// Both at once, on a folder of their own each round: `first` and `second`
+/// get the one preset's mark. One is done, the other is told, and no sound
+/// is lost.
+fn race(
+    first: impl Fn(&PresetStore, FileMark) -> Result<(), StoreError> + Sync,
+    second: impl Fn(&PresetStore, FileMark) -> Result<(), StoreError> + Sync,
+    new_sounds: [Option<u8>; 2],
+) {
+    let start = Barrier::new(2);
+    for round in 0..100 {
+        let d = Disk::new();
+        let mark = d.save("Bass", 1);
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                start.wait();
+                first(&d.store, mark)
+            });
+            let b = s.spawn(|| {
+                start.wait();
+                second(&d.store, mark)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let won = match (&a, &b) {
+            (Ok(()), Err(StoreError::Changed | StoreError::Gone)) => 0,
+            (Err(StoreError::Changed | StoreError::Gone), Ok(())) => 1,
+            other => panic!("round {round}: {other:?}"),
+        };
+        let kept = files(&d.folder());
+        assert!(kept.len() <= 1, "round {round}: {:?}", kept.keys());
+        let trash = files(&d.trash());
+        assert_eq!(trash, holds(&[("Bass.vizpreset", bytes("Bass", 1))]));
+        if let Some(n) = new_sounds[won] {
+            let list = d.store.list(&plugin()).presets;
+            assert_eq!(d.sound(list[0].name.as_str()), n, "round {round}");
+        }
+    }
+}
+
+fn replace(n: u8) -> impl Fn(&PresetStore, FileMark) -> Result<(), StoreError> {
+    move |store, mark| store.save(&preset("Bass", n), Some(mark)).map(|_| ())
+}
+
+#[test]
+fn two_replaces_together() {
+    let _g = no_faults();
+    race(replace(2), replace(3), [Some(2), Some(3)]);
+}
+
+#[test]
+fn a_replace_and_a_rename_together() {
+    let _g = no_faults();
+    let rename =
+        |store: &PresetStore, mark| store.rename(&plugin(), &name("Bass"), &name("Lead"), mark);
+    race(replace(2), rename, [Some(2), Some(1)]);
+}
+
+#[test]
+fn a_replace_and_a_delete_together() {
+    let _g = no_faults();
+    let delete = |store: &PresetStore, mark| store.delete(&plugin(), &name("Bass"), mark);
+    race(replace(2), delete, [Some(2), None]);
+}
+
+/// Between the Trash and the new file there is no file.
+#[test]
+fn a_preset_that_is_being_replaced_is_not_gone() {
+    let _g = no_faults();
+    let d = Disk::new();
+    let mut mark = d.save("Bass", 1);
+    std::thread::scope(|s| {
+        let replacing = s.spawn(|| {
+            for n in 0..150 {
+                mark = d.store.save(&preset("Bass", n), Some(mark)).unwrap();
+            }
+        });
+        while !replacing.is_finished() {
+            let r = d.store.load(&plugin(), &name("Bass"), None);
+            assert!(r.is_ok(), "{r:?}");
+        }
+        replacing.join().unwrap();
+    });
+}
+
+/// The old one is in the Trash by then: the next number is free.
+#[test]
+fn a_replace_goes_past_a_file_that_cannot_be_read() {
+    let _g = no_faults();
+    let d = Disk::new();
+    d.put("mine.vizpreset", &bytes("Bass", 1));
+    fs::create_dir(d.folder().join("Bass.vizpreset")).unwrap();
+    let mark = d.store.list(&plugin()).presets[0].mark;
+    d.store.save(&preset("Bass", 2), Some(mark)).unwrap();
+    assert_eq!(d.sound("Bass"), 2);
+    let now = files(&d.folder());
+    assert_eq!(now.get("Bass 2.vizpreset"), Some(&bytes("Bass", 2)));
+    assert_eq!(now.len(), 2);
+    let old = holds(&[("mine.vizpreset", bytes("Bass", 1))]);
+    assert_eq!(files(&d.trash()), old);
+}
+
+#[test]
+fn load_takes_the_one_that_was_clicked() {
+    let _g = no_faults();
+    let d = Disk::new();
+    let (p, bass) = (plugin(), name("Bass"));
+    d.put("Bass.vizpreset", &bytes("Bass", 1));
+    d.put("other.vizpreset", &bytes("BASS", 2));
+    let marks: Vec<_> = d.store.list(&p).presets.iter().map(|h| h.mark).collect();
+    let load = |mark| d.store.load(&p, &bass, mark).map(|(p, m)| (p.state[0], m));
+    assert_eq!(load(None), Ok((1, marks[0])));
+    assert_eq!(load(Some(marks[0])), Ok((1, marks[0])));
+    assert_eq!(load(Some(marks[1])), Ok((2, marks[1])));
+
+    // Replaced since: with two of the name nobody knows which is meant.
+    let new = d.store.save(&preset("Bass", 3), Some(marks[0])).unwrap();
+    assert_eq!(load(Some(marks[0])), Err(StoreError::Changed));
+    // With one it is that one.
+    d.store.delete(&p, &bass, marks[1]).unwrap();
+    assert_eq!(load(Some(marks[0])), Ok((3, new)));
+    d.store.delete(&p, &bass, new).unwrap();
+    assert_eq!(load(Some(new)), Err(StoreError::Gone));
+}
+
+/// Makes the file at `path` `hours` old.
+fn age(path: &Path, hours: u64) {
+    let then = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(then).unwrap();
+}
+
+#[test]
+fn old_leftovers_are_tidied_up() {
+    const WHOLE: &str = ".0123456789abcdef.part";
+    const HALF: &str = ".fedcba9876543210.part";
+    /// Young, or not called as ours are.
+    const OTHERS: [&str; 5] = [
+        ".00000000000000aa.part",
+        ".0123456789abcde.part",
+        ".0123456789abcdeg.part",
+        "0123456789abcdef.part",
+        ".0123456789abcdef.tmp",
+    ];
+    let g = Alone::new();
+    let d = Disk::new();
+    let setup = |d: &Disk| {
+        age(&d.put(WHOLE, &bytes("Lost", 5)), 25);
+        age(&d.put(HALF, &bytes("Lost", 5)[..60]), 25);
+        for (n, other) in OTHERS.iter().enumerate() {
+            age(&d.put(other, b"x"), if n == 0 { 23 } else { 25 });
+        }
+        let folder = d.folder().join(".aaaaaaaaaaaaaaaa.part");
+        fs::create_dir_all(folder).unwrap();
+    };
+    setup(&d);
+    let all = files(&d.folder());
+
+    // Without a lock another copy may be at work; reading tidies nothing.
+    g.with(DiskFault::Lock, || d.save("Bass", 1));
+    assert_eq!(d.sound("Bass"), 1);
+    let mut with_bass = all.clone();
+    with_bass.insert("Bass.vizpreset".into(), bytes("Bass", 1));
+    assert_eq!(files(&d.folder()), with_bass);
+
+    let mark = d.save("Lead", 1);
+    let left = |d: &Disk| {
+        let now = files(&d.folder());
+        assert!(!now.contains_key(WHOLE) && !now.contains_key(HALF));
+        for other in OTHERS.iter().chain(&[".aaaaaaaaaaaaaaaa.part"]) {
+            assert!(now.contains_key(*other), "{other}");
+        }
+    };
+    left(&d);
+    assert_eq!(files(&d.trash()), holds(&[(WHOLE, bytes("Lost", 5))]));
+
+    // Rename and delete do it too, whatever comes of them.
+    let p = plugin();
+    setup(&d);
+    d.store
+        .rename(&p, &name("Lead"), &name("Pad"), mark)
+        .unwrap();
+    left(&d);
+    setup(&d);
+    let r = d.store.delete(&p, &name("None"), mark);
+    assert_eq!(r, Err(StoreError::Gone));
+    left(&d);
+
+    // A Trash that fails stops nothing, and the whole one stays.
+    setup(&d);
+    d.no_trash().save(&preset("Arp", 1), None).unwrap();
+    let now = files(&d.folder());
+    assert!(now.contains_key(WHOLE) && !now.contains_key(HALF));
 }
 
 #[test]
@@ -290,7 +484,7 @@ fn a_damaged_file_is_counted_and_kept() {
     let list = d.store.list(&plugin());
     assert_eq!((list.presets.len(), list.unreadable), (0, 1));
     assert_eq!(
-        d.store.load(&plugin(), &name("Bass")).unwrap_err(),
+        d.store.load(&plugin(), &name("Bass"), None).unwrap_err(),
         StoreError::Gone
     );
     d.save("Bass", 1);
@@ -317,7 +511,7 @@ fn a_damaged_sound_is_listed_and_can_go() {
         assert_eq!((list.presets.len(), list.unreadable), (1, 0));
         let mark = list.presets[0].mark;
         let is_damaged = StoreError::File(FileError::Damaged);
-        assert_eq!(d.store.load(&p, &bass).unwrap_err(), is_damaged);
+        assert_eq!(d.store.load(&p, &bass, None).unwrap_err(), is_damaged);
         let r = d.store.save(&preset("BASS", 2), None);
         assert_eq!(r, Err(StoreError::Taken(mark)));
         // A new file would give it a right checksum.
@@ -344,7 +538,7 @@ fn a_file_that_cannot_be_read_now_is_no_free_name() {
     // A folder is refused as a disk error is.
     fs::create_dir(d.folder().join("Bass.vizpreset")).unwrap();
     is_io(d.store.save(&preset("bass", 2), None));
-    is_io(d.store.load(&plugin(), &name("Bass")));
+    is_io(d.store.load(&plugin(), &name("Bass"), None));
     let r = d
         .store
         .rename(&plugin(), &name("Lead"), &name("Bass"), lead);
@@ -443,7 +637,7 @@ fn of_two_files_with_one_name_the_mark_names_one() {
         d.put("other.vizpreset", &bytes("BASS", 2));
         let marks: Vec<_> = d.store.list(&p).presets.iter().map(|h| h.mark).collect();
         assert_eq!(marks.len(), 2);
-        assert_eq!(d.store.load(&p, &bass).unwrap().1, marks[0]);
+        assert_eq!(d.store.load(&p, &bass, None).unwrap().1, marks[0]);
         assert_eq!(d.sound("bass"), 1);
         (d, marks[1])
     };
@@ -672,7 +866,7 @@ fn a_plugin_that_changed_its_name_keeps_its_presets() {
         ..plugin()
     };
     assert_eq!(d.store.list(&new).presets.len(), 1);
-    assert_eq!(d.store.load(&new, &name("Bass")).unwrap().1, mark);
+    assert_eq!(d.store.load(&new, &name("Bass"), None).unwrap().1, mark);
     let mut p = preset("BASS", 2);
     p.plugin = new.clone();
     assert_eq!(d.store.save(&p, None), Err(StoreError::Taken(mark)));
@@ -746,8 +940,15 @@ fn a_read_only_folder_is_an_error_not_a_panic() {
             // One that cannot be read is no empty one.
             mode(&d.folder(), 0o000);
             assert_eq!(d.store.list(&plugin()).unreadable, 1);
-            is_io(d.store.load(&plugin(), &name("Bass")));
+            is_io(d.store.load(&plugin(), &name("Bass"), None));
         }
         mode(&d.folder(), 0o755);
+
+        // A link to a disk that is not there now.
+        let d = Disk::new();
+        fs::create_dir_all(d.folder().parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("nowhere", d.folder()).unwrap();
+        assert_eq!(d.store.list(&plugin()).unreadable, 1);
+        is_io(d.store.load(&plugin(), &name("Bass"), None));
     }
 }

@@ -150,6 +150,10 @@ fn names() {
         "Ba\u{206F}ss",
         "Bass\u{E0041}",
         "Bass\u{E007F}",
+        "\u{115F}",
+        "\u{1160}",
+        "\u{FFA0}",
+        "Ba\u{034F}ss",
     ] {
         assert_eq!(
             PresetName::new(bad),
