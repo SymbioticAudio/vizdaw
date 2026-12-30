@@ -2,6 +2,7 @@
 //! `media`). Removing an item in use is refused unless a replacement is
 //! given.
 
+use super::event::check_rows;
 use super::{Report, strips};
 use crate::document::{
     DestKind, Destination, Document, MAX_RETURN_LATENCY_MS, MidiMix, OutputPath, Patch,
@@ -11,7 +12,7 @@ use crate::event::EventBody;
 use crate::ids::{AnyId, DestId, LaneId, OutputPathId, SeqId};
 use crate::lane::LaneInput;
 use crate::mixer::StripKind;
-use crate::rules::{check_event_fields, check_group_channel};
+use crate::rules::check_group_channel;
 use std::sync::Arc;
 
 /// Destination and output edits.
@@ -42,10 +43,9 @@ pub enum RoutingCmd {
         /// New default patch.
         default_patch: Option<Patch>,
     },
-    /// Remove a destination, re-pointing users to `replacement`. A
-    /// pattern's rows do not hold it: without a replacement they play on
-    /// their track's destination. Refused when that would give a pattern
-    /// two rows with one note and destination.
+    /// Remove a destination, re-pointing users (tracks, drum rows, events
+    /// and patterns' rows) to `replacement`. Refused when that would give a
+    /// pattern two rows with one note and destination.
     RemoveDestination {
         /// Target.
         dest: DestId,
@@ -237,7 +237,10 @@ fn remove_destination(
     }
     let events: Vec<_> = d
         .all_events()
-        .filter(|(_, e)| e.dest == Some(dest))
+        .filter(|(_, e)| {
+            let mut rows = e.pattern().into_iter().flat_map(|p| &p.rows);
+            e.dest == Some(dest) || rows.any(|row| row.dest == Some(dest))
+        })
         .map(|(_, e)| e.id)
         .collect();
     users.extend(events.iter().map(|e| AnyId::Event(*e)));
@@ -268,19 +271,9 @@ fn remove_destination(
     }
     for id in events {
         let mut ev = d.event(id)?.0.clone();
-        ev.dest = rep;
-        d.replace_event(ev)?;
-    }
-    let patterns: Vec<_> = d
-        .all_events()
-        .filter(|(_, e)| {
-            e.pattern()
-                .is_some_and(|p| p.rows.iter().any(|row| row.dest == Some(dest)))
-        })
-        .map(|(_, e)| e.id)
-        .collect();
-    for id in patterns {
-        let mut ev = d.event(id)?.0.clone();
+        if ev.dest == Some(dest) {
+            ev.dest = rep;
+        }
         if let EventBody::MidiRegion {
             pattern: Some(p), ..
         } = &mut ev.body
@@ -291,7 +284,7 @@ fn remove_destination(
                 }
             }
         }
-        check_event_fields(d, &ev.spec())?;
+        check_rows(d, id, &ev)?;
         d.replace_event(ev)?;
     }
     d.instruments_mut().remove(&dest);

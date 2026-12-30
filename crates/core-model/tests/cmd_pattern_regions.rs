@@ -2,6 +2,8 @@
 //! pattern plays stays in place when its region is trimmed, split, moved
 //! into a reference or flattened, and no edit loses or doubles it.
 
+use core_model::ModelError;
+use core_model::command::event::PATTERNS_LEFT;
 use core_model::command::region::{CONVERT_TO_JOIN, UNLOOP_TO_SPLIT};
 use core_model::command::{
     Applied, Command, Context, DrumCmd, EventCmd, LaneCmd, ReferenceCmd, RegionCmd, RoutingCmd,
@@ -11,7 +13,7 @@ use core_model::document::{DestKind, Document};
 use core_model::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
 use core_model::file::{from_json, to_json};
 use core_model::history::History;
-use core_model::ids::{DestId, DrumRowId, EventId, LaneId, SeqId, StepRowId};
+use core_model::ids::{AnyId, DestId, DrumRowId, EventId, LaneId, SeqId, StepRowId};
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::query::flatten;
 use core_model::rules::validate;
@@ -23,6 +25,8 @@ use std::sync::Arc;
 const Q: i64 = 15_360;
 const BAR: i64 = 4 * Q;
 const ONCE: LoopCount = LoopCount::Count(1);
+/// The refusal of an edit that would make two rows of a pattern equal.
+const EQUAL_ROWS: &str = "Two rows of \"Beat\" would play the same note. Nothing was changed.";
 /// What `x..` in sixteenths plays in one bar.
 const SIX: [i64; 6] = [0, 11_520, 23_040, 34_560, 46_080, 57_600];
 
@@ -484,23 +488,23 @@ fn routed(rows: &[(u8, Option<u64>)]) -> Document {
 }
 
 #[test]
-fn removing_a_destination_clears_the_rows_that_use_it() {
+fn a_destination_a_row_uses_needs_a_replacement() {
     let d = routed(&[(36, Some(0)), (38, None), (40, Some(1))]);
+    let mut h = History::new(d.clone());
+    let refused = h.execute(&remove_dest(0, None), &ViewFilter::default());
+    let users = vec![AnyId::Event(events(&d)[0].id)];
+    assert_eq!(refused, Err(ModelError::InUse { users }));
+    assert_eq!(h.doc(), &d);
     let b = Some(DestId(1));
-    let cleared = undoable(&d, remove_dest(0, None));
-    assert_eq!(row_dests(&cleared), [None, None, b]);
     let replaced = undoable(&d, remove_dest(0, Some(1)));
     assert_eq!(row_dests(&replaced), [b, None, b]);
     assert_eq!(starts(&replaced), starts(&d));
 }
 
 #[test]
-fn removing_a_destination_never_makes_two_equal_rows() {
+fn a_replacement_never_makes_two_equal_rows() {
     let d = routed(&[(36, Some(0)), (36, None), (36, Some(1))]);
-    for replacement in [None, Some(1)] {
-        let why = refusal(&d, remove_dest(0, replacement));
-        assert!(why.contains("a row for that note and destination exists"));
-    }
+    assert!(refusal(&d, remove_dest(0, Some(1))).contains(EQUAL_ROWS));
 }
 
 #[test]
@@ -561,6 +565,212 @@ fn moving_a_drum_row_does_not_copy_a_pattern() {
     }
 }
 
+fn rows_of(d: &Document, id: EventId) -> Vec<u8> {
+    let e = d.event(id).unwrap().0;
+    e.pattern().unwrap().rows.iter().map(|r| r.note).collect()
+}
+
+fn nudge(events: Vec<EventId>, semitones: i8) -> Command {
+    Command::Event(EventCmd::Nudge {
+        events,
+        ticks: Tick(0),
+        semitones,
+    })
+}
+
+fn duplicate(events: Vec<EventId>, semitones: i8) -> Command {
+    Command::Event(EventCmd::Duplicate {
+        events,
+        ticks: Tick(BAR),
+        semitones,
+    })
+}
+
+/// A pattern with rows on `notes`, the last one muted.
+fn rows_on(notes: &[u8]) -> (Document, EventId) {
+    let mut rows: Vec<StepRow> = notes
+        .iter()
+        .map(|n| row(*n, StepSize::Sixteenth, "x.."))
+        .collect();
+    rows.last_mut().unwrap().mute = true;
+    let d = insert(&song(), vec![region(0, BAR, ONCE, rows)]);
+    let id = events(&d)[0].id;
+    (d, id)
+}
+
+#[test]
+fn nudge_and_duplicate_move_the_notes_of_all_rows() {
+    let (d, id) = rows_on(&[36, 38]);
+    let up = undoable(&d, nudge(vec![id], 5));
+    assert_eq!(rows_of(&up, id), [41, 43]);
+    assert_eq!(run(&d, nudge(vec![id], 0)), d);
+    let two = undoable(&d, duplicate(vec![id], -12));
+    let copy = events(&two)[1].id;
+    assert_eq!(rows_of(&two, id), [36, 38]);
+    assert_eq!(rows_of(&two, copy), [24, 26]);
+    // Pitches stop at the ends.
+    let (d, id) = rows_on(&[126, 60]);
+    assert_eq!(rows_of(&undoable(&d, nudge(vec![id], 12)), id), [127, 72]);
+}
+
+#[test]
+fn two_rows_never_end_on_one_note() {
+    let (d, id) = rows_on(&[126, 127]);
+    let d = insert(&d, vec![note(4 * BAR, 60)]);
+    let other = events(&d).last().unwrap().id;
+    for c in [nudge(vec![other, id], 1), duplicate(vec![other, id], 1)] {
+        assert!(refusal(&d, c).contains(EQUAL_ROWS));
+    }
+    // One note on two destinations is two rows still.
+    let d = routed(&[(126, Some(0)), (126, Some(1))]);
+    let id = events(&d)[0].id;
+    assert_eq!(rows_of(&undoable(&d, nudge(vec![id], 5)), id), [127, 127]);
+}
+
+#[test]
+fn note_edits_leave_patterns_and_say_so() {
+    let says = "Patterns were left as they are. Convert them to notes to change them.";
+    assert_eq!(PATTERNS_LEFT, says);
+    let (d, id) = beat(ONCE);
+    let d = insert(&d, vec![region(BAR, BAR, ONCE, three()), note(4 * BAR, 60)]);
+    let second = events(&d)[1].id;
+    let n = events(&d)
+        .iter()
+        .find(|e| matches!(e.body, EventBody::Note { .. }))
+        .unwrap()
+        .id;
+    let edits = |events: Vec<EventId>| {
+        [
+            EventCmd::TransposeInScale {
+                events: events.clone(),
+                steps: 1,
+                root: 0,
+                mask: 0b1010_1011_0101,
+            },
+            EventCmd::SetPitch {
+                events: events.clone(),
+                pitch: 72,
+            },
+            EventCmd::SetVelocity {
+                events: events.clone(),
+                velocity: 9,
+            },
+            EventCmd::Resize {
+                events,
+                delta: Tick(100),
+            },
+        ]
+        .map(Command::Event)
+    };
+    for c in edits(vec![id, n, second]) {
+        let out = apply(&d, &c).unwrap();
+        assert_eq!(out.report.warnings, [PATTERNS_LEFT], "{c:?}");
+        assert_eq!(patterns(&out.doc), patterns(&d));
+        assert_ne!(events(&out.doc), events(&d), "the note changed");
+    }
+    for c in edits(vec![id, second]) {
+        assert!(refusal(&d, c).contains(PATTERNS_LEFT));
+    }
+    for c in edits(vec![n]) {
+        assert_eq!(apply(&d, &c).unwrap().report.warnings, Vec::<String>::new());
+    }
+}
+
+/// `d` with a second track that plays one short note at `tick`.
+fn with_second_track(d: &Document, tick: i64) -> Document {
+    let add = LaneCmd::Add {
+        seq: SeqId(0),
+        name: "Two".into(),
+        index: None,
+    };
+    let insert = EventCmd::Insert {
+        seq: SeqId(0),
+        lane: LaneId(1),
+        events: vec![note(tick, 72)],
+    };
+    run(&run(d, Command::Lane(add)), Command::Event(insert))
+}
+
+/// `d` with the region under the note at `tick` looping until the next one.
+fn loop_notes(d: &Document, tick: i64) -> Document {
+    let owner = events(d)
+        .iter()
+        .find(|e| e.tick == Tick(tick) && e.region.is_some())
+        .and_then(|e| e.region)
+        .unwrap();
+    run(
+        d,
+        Command::Region(RegionCmd::SetLoop {
+            regions: vec![owner],
+            loop_count: LoopCount::Fill,
+        }),
+    )
+}
+
+#[test]
+fn make_reference_never_moves_the_stop_of_a_loop() {
+    let refused = |d: &Document, from: i64, to: i64| {
+        let why = refusal(d, make_reference(from * BAR, to * BAR));
+        assert!(why.contains(UNLOOP_TO_SPLIT), "{from}..{to}: {why}");
+    };
+    let kept = |d: &Document, from: i64, to: i64| {
+        let out = undoable(d, make_reference(from * BAR, to * BAR));
+        assert!(has_reference(&out));
+        assert_eq!(played(&out), played(d), "{from}..{to}");
+    };
+    // Alone, it plays once; a longer range would repeat it.
+    let (alone, _) = beat(LoopCount::Fill);
+    refused(&alone, 0, 4);
+    kept(&alone, 0, 1);
+    // The song's end stops it.
+    let ends = with_second_track(&alone, BAR);
+    refused(&ends, 0, 4);
+    kept(&ends, 0, 2);
+    // The region that stops it would go into the reference.
+    let fill = region(0, BAR, LoopCount::Fill, three());
+    let d = insert(&song(), vec![fill, region(2 * BAR, 2 * BAR, ONCE, three())]);
+    refused(&d, 2, 3);
+    refused(&d, 2, 4);
+    kept(&d, 3, 4);
+    // So it is for a loop of notes that a pattern stops.
+    let next = region(2 * BAR, 2 * BAR, ONCE, three());
+    let d = loop_notes(&insert(&song(), vec![note(0, 60), next]), 0);
+    refused(&d, 2, 3);
+    refused(&d, 2, 4);
+    kept(&d, 3, 4);
+    // A piece of a cut pattern would stop the loop of notes it covers.
+    let over = insert(&song(), vec![note(BAR, 60)]);
+    let over = insert(&over, vec![region(0, 8 * BAR, ONCE, three())]);
+    refused(&loop_notes(&over, BAR), 4, 5);
+}
+
+#[test]
+fn make_reference_leaves_loops_of_notes_as_they_were() {
+    // Its next region goes into the reference, and it runs on.
+    let d = insert(&song(), vec![note(0, 60), note(8 * BAR, 62)]);
+    let d = loop_notes(&d, 0);
+    let out = undoable(&d, make_reference(8 * BAR, 9 * BAR));
+    assert!(has_reference(&out));
+}
+
+#[test]
+fn flattening_a_silent_pattern_says_so_too() {
+    let (d, _) = rows_on(&[36]);
+    assert_eq!(played(&d), []);
+    let d = run(&d, make_reference(0, BAR));
+    let event = events(&d)[0].id;
+    let flat = |d: &Document, event| {
+        let c = Command::Reference(ReferenceCmd::Flatten { event });
+        apply(d, &c).unwrap().report.warnings
+    };
+    assert!(flat(&d, event).contains(&"Patterns became notes".into()));
+    // One reference deeper as well.
+    let d = run(&d, make_reference(0, BAR));
+    let outer = events(&d)[0].id;
+    assert_ne!(outer, event);
+    assert!(flat(&d, outer).contains(&"Patterns became notes".into()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -597,6 +807,32 @@ proptest! {
             let out = run(&d, make_reference(lo, hi));
             prop_assert!(has_reference(&out));
             prop_assert_eq!(played(&out), played(&d));
+        }
+    }
+
+    /// Make Reference beside or over a loop plays the same or is refused.
+    #[test]
+    fn a_reference_plays_the_same_or_is_refused(
+        notes in any::<bool>(),
+        next in 4..16i64,
+        length in 1..9i64,
+        second in prop::option::of(0..32i64),
+        a in 0..24i64,
+        more in 1..24i64,
+    ) {
+        let next = region(next * Q, length * Q, ONCE, three());
+        let d = if notes {
+            loop_notes(&insert(&song(), vec![note(0, 60), next]), 0)
+        } else {
+            insert(&song(), vec![region(0, BAR, LoopCount::Fill, three()), next])
+        };
+        let d = match second {
+            Some(beat) => with_second_track(&d, beat * Q),
+            None => d,
+        };
+        match apply(&d, &make_reference(a * Q, (a + more) * Q)) {
+            Ok(out) => prop_assert_eq!(played(&out.doc), played(&d)),
+            Err(why) => prop_assert!(why.to_string().contains(UNLOOP_TO_SPLIT)),
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Reference commands: insert, make from selection, re-point, private copy,
 //! flatten and per-use parameters.
 
+use super::drum::next_region;
 use super::event::{ensure_drum_row, insert_specs};
 use super::region::{UNLOOP_TO_SPLIT, split_midi_at};
 use super::sequence::clone_sequence;
@@ -46,7 +47,9 @@ pub enum ReferenceCmd {
     /// New lanes keep the source lanes' routing, mute, solo, play quantize,
     /// play shift and drum layout; events the view filter hides stay put.
     /// A pattern is split at the range's edges and the part inside moves;
-    /// a looped one the range would cut refuses with [`UNLOOP_TO_SPLIT`].
+    /// a looped one the range would cut refuses with [`UNLOOP_TO_SPLIT`],
+    /// as does a move of the point where an "Until next region" loop
+    /// stops, when the loop or what stops it is a pattern.
     FromSelection {
         /// The sequence the selection is in.
         seq: SeqId,
@@ -141,6 +144,23 @@ fn set_target(d: &mut Document, event: EventId, target: SeqId) -> Result<()> {
     Ok(())
 }
 
+/// Whether an active take of `seq`, or of a sequence it refers to, has a
+/// pattern.
+fn holds_pattern(d: &Document, seq: SeqId, seen: &mut BTreeSet<SeqId>) -> bool {
+    let Ok(s) = d.sequence(seq) else {
+        return false;
+    };
+    seen.insert(seq)
+        && s.lanes
+            .iter()
+            .filter_map(|l| l.active())
+            .flat_map(|t| t.events.values())
+            .any(|e| match e.body {
+                EventBody::Reference { seq, .. } => holds_pattern(d, seq, seen),
+                _ => e.pattern().is_some(),
+            })
+}
+
 fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
     target_of(d, event)?;
     let (ev, loc) = d.event(event)?;
@@ -166,13 +186,11 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
         .map(|x| x.audio_out)
         .collect();
     let mut specs = Vec::with_capacity(resolved.len());
-    let mut had_pattern = false;
     for x in resolved {
         let source = x.path.last().and_then(|p| d.event(p.event).ok());
         // A pattern's hit leads to its region, whose channel it does not
         // play on.
         let is_hit = source.is_some_and(|(e, _)| e.pattern().is_some());
-        had_pattern |= is_hit;
         let source_gc = source
             .filter(|_| !is_hit)
             .and_then(|(e, _)| e.group_channel);
@@ -215,7 +233,8 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
             "{unresolved} flattened events had no destination and now follow this track's"
         ));
     }
-    if had_pattern {
+    // Silent ones too: they are left out.
+    if holds_pattern(d, target_of(d, event)?, &mut BTreeSet::new()) {
         r.warnings.push("Patterns became notes".to_string());
     }
     let old_len = seq_length(d, loc.seq)?;
@@ -404,6 +423,8 @@ fn make_reference(
             "no tracks of that sequence are selected",
         ));
     }
+    let was = d.clone();
+    let mut moved = BTreeMap::new();
     let patterns = cut_patterns(d, seq, &lanes, (a, b), src, r)?;
     // The tracks with the pieces the cuts made.
     let cut = d.sequence(seq)?;
@@ -461,7 +482,7 @@ fn make_reference(
         d.put_sequence(s);
         r.created.push(AnyId::Seq(new_seq));
         for (nl, plan) in moves {
-            move_lane(d, new_seq, nl, a, plan, r)?;
+            moved.extend(move_lane(d, new_seq, nl, a, plan, r)?);
         }
         // Host the reference on a lane that is audible in the parent, so
         // the new lanes' own mute/solo decide what plays; offset it by the
@@ -483,6 +504,73 @@ fn make_reference(
         );
         insert_specs(d, seq, host_id, &[spec], r)?;
     }
+    check_loop_stops(&was, d, seq, &moved, a)
+}
+
+/// Where the loop of region `id` stops, in its sequence's ticks, and the
+/// next region when that is what stops it.
+fn loop_stop(d: &Document, id: EventId) -> Result<(Tick, Option<EventId>)> {
+    let (e, loc) = d.event(id)?;
+    let EventBody::MidiRegion {
+        length, loop_count, ..
+    } = e.body
+    else {
+        return Ok((e.tick, None));
+    };
+    let end = e.tick + length;
+    let lane = d.lane(loc.seq, loc.lane)?;
+    Ok(match (loop_count, lane.take(loc.take)) {
+        (LoopCount::Fill, Some(take)) => {
+            let stop = fill_stop(&mut Lengths::default(), d, loc.seq, (lane, take), e);
+            (stop.map_or(end, |s| s.max(end)), next_region(take, e))
+        }
+        (LoopCount::Count(n), _) => (e.tick + length.times(i64::from(n)), None),
+        (LoopCount::Fill, None) => (end, None),
+    })
+}
+
+/// Refuses a Make Reference on `seq` from `was` to `d` that moved the point
+/// where an "Until next region" loop on an active take stops, when the loop
+/// or the region that stopped it is a pattern, or a piece cut off a pattern
+/// stops it now. Loops of notes among notes are left as they come out.
+/// `moved` gives the regions of the new sequences by their sources, and `a`
+/// is where those sequences start.
+fn check_loop_stops(
+    was: &Document,
+    d: &Document,
+    seq: SeqId,
+    moved: &BTreeMap<EventId, EventId>,
+    a: Tick,
+) -> Result<()> {
+    let has_pattern =
+        |d: &Document, id: EventId| d.event(id).is_ok_and(|(e, _)| e.pattern().is_some());
+    let takes = was.sequence(seq)?.lanes.iter().filter_map(|l| l.active());
+    for e in takes.flat_map(|t| t.events.values()) {
+        if !matches!(
+            e.body,
+            EventBody::MidiRegion {
+                loop_count: LoopCount::Fill,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let (stop, by) = loop_stop(was, e.id)?;
+        let ours = e.pattern().is_some() || by.is_some_and(|id| has_pattern(was, id));
+        let copy = moved.get(&e.id).filter(|id| **id != e.id);
+        for id in std::iter::once(&e.id).chain(copy) {
+            let (now, by) = loop_stop(d, *id)?;
+            let start = if d.locate(*id)?.seq == seq {
+                Tick::ZERO
+            } else {
+                a
+            };
+            let piece = by.is_some_and(|id| was.event(id).is_err() && has_pattern(d, id));
+            if (ours || piece) && now + start != stop {
+                return Err(ModelError::invalid(UNLOOP_TO_SPLIT));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -491,7 +579,8 @@ fn make_reference(
 /// inside. A pattern the view shows no notes of stays whole and is not
 /// given, unless it is selected. Refuses a looped pattern whose first pass
 /// meets the range when not all its passes lie inside; one whose first pass
-/// misses it stays and plays on, as a looped region of notes does.
+/// misses it stays. [`check_loop_stops`] looks at the passes of an "Until
+/// next region" loop.
 fn cut_patterns(
     d: &mut Document,
     seq: SeqId,
@@ -520,8 +609,7 @@ fn cut_patterns(
             if loop_count != LoopCount::Count(1) {
                 let stop = match loop_count {
                     LoopCount::Count(n) => start + length.times(i64::from(n)),
-                    LoopCount::Fill => fill_stop(&mut Lengths::default(), d, seq, (lane, take), e)
-                        .map_or(end, |s| s.max(end)),
+                    LoopCount::Fill => end,
                 };
                 if start < a || b < stop {
                     return Err(ModelError::invalid(UNLOOP_TO_SPLIT));
@@ -637,7 +725,8 @@ fn plan_lane(
 /// kept); else a copy is made, the source keeping what stays. Either way
 /// the new region's window is the plan's clipped one and keeps the loop
 /// only when nothing was clipped. The moved events go with their region's
-/// move or copy; an owner not in the plan is dropped.
+/// move or copy; an owner not in the plan is dropped. Gives each region's
+/// id there by its source's.
 fn move_lane(
     d: &mut Document,
     new_seq: SeqId,
@@ -645,7 +734,7 @@ fn move_lane(
     a: Tick,
     plan: LanePlan,
     r: &mut Report,
-) -> Result<()> {
+) -> Result<BTreeMap<EventId, EventId>> {
     let moving: BTreeSet<EventId> = plan.events.iter().copied().collect();
     let mut owners: BTreeMap<EventId, EventId> = BTreeMap::new();
     for (id, (s, x)) in plan.regions {
@@ -693,7 +782,7 @@ fn move_lane(
         d.insert_event(new_seq, nl, None, ev)?;
         r.moved.push(AnyId::Event(id));
     }
-    Ok(())
+    Ok(owners)
 }
 
 pub(crate) fn apply(

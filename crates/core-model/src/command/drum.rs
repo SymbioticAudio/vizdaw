@@ -300,7 +300,7 @@ fn move_row(
 
 /// The first MIDI region on `take` starting after region `e` (as
 /// `query::length::next_region_start` finds its start).
-fn next_region(take: &Take, e: &crate::event::Event) -> Option<EventId> {
+pub(crate) fn next_region(take: &Take, e: &crate::event::Event) -> Option<EventId> {
     take.events
         .range((
             Bound::Excluded((e.tick, EventId(u64::MAX))),
