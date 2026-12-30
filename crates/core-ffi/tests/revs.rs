@@ -5,7 +5,9 @@ use core_model::command::Command;
 use core_model::command::lane::LaneCmd;
 use core_model::command::sequence::SequenceCmd;
 use core_model::sequence::KeySlot;
-use vizdaw_ffi::{DocSnapshot, EditCommand, MeterEntryRow, SequenceEdit, Session, TempoPointRow};
+use vizdaw_ffi::{
+    DocSnapshot, EditCommand, LaneEdit, MeterEntryRow, SequenceEdit, Session, TempoPointRow,
+};
 
 fn id_of(s: &DocSnapshot, name: &str) -> u64 {
     s.sequences.iter().find(|r| r.name == name).unwrap().id
@@ -261,4 +263,31 @@ fn a_media_pool_change_bumps_only_lanes_holding_regions() {
         "region durations are computed through the media pool"
     );
     assert_eq!(revs.rev(seq, notes).unwrap(), notes_rev);
+}
+
+#[test]
+fn hiding_and_locking_give_the_track_a_new_revision() {
+    let s = Session::new_demo().unwrap();
+    let mut before = s.snapshot().unwrap();
+    let seq = id_of(&before, "Song");
+    let rows = s.lanes(seq).unwrap();
+    let (other, lane) = (rows[0].id, rows[1].id);
+    let lanes = vec![lane];
+    for edit in [
+        LaneEdit::SetHidden {
+            seq,
+            lanes: lanes.clone(),
+            hidden: true,
+        },
+        LaneEdit::SetLocked {
+            seq,
+            lanes,
+            locked: true,
+        },
+    ] {
+        let after = s.edit(EditCommand::Lane { edit }, None).unwrap();
+        assert_ne!(rev(&after, seq, lane), rev(&before, seq, lane));
+        assert_eq!(rev(&after, seq, other), rev(&before, seq, other));
+        before = after;
+    }
 }

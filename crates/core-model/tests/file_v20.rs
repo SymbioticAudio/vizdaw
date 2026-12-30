@@ -90,3 +90,29 @@ fn an_older_build_says_newer_format() {
     assert_eq!(refused, Err(ModelError::NewerFormat { found: 21 }));
     assert!(refused.unwrap_err().to_string().contains("newer"));
 }
+
+#[test]
+fn a_hidden_or_locked_track_loads_unarmed() {
+    // Only another program or a hand edit writes such a song.
+    let add = LaneCmd::Add {
+        seq: S0,
+        name: "C".into(),
+        index: None,
+    };
+    let d = apply(&flagged_song(), &Command::Lane(add)).unwrap().doc;
+    let mut v = json_of(&d);
+    for lane in 0..3 {
+        v["document"]["sequences"][0]["lanes"][lane]["arm"] = json!(true);
+    }
+    let back = from_json(&v.to_string()).unwrap();
+    let lanes = &back.sequence(S0).unwrap().lanes;
+    let flags: Vec<_> = lanes.iter().map(|l| (l.hidden, l.locked, l.arm)).collect();
+    assert_eq!(
+        flags,
+        [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true)
+        ]
+    );
+}

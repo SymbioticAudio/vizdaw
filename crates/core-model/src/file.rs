@@ -532,11 +532,28 @@ pub fn from_json_noted(text: &str) -> Result<(Document, Vec<String>)> {
         }
     }
     crate::looper::settle_empty(&mut file.document);
+    disarm_hidden_and_locked(&mut file.document);
     let problems = validate(&file.document);
     if !problems.is_empty() {
         return Err(ModelError::Corrupt { problems });
     }
     Ok((file.document, notes))
+}
+
+/// Turns the arm off on hidden and locked tracks, as hiding and locking
+/// do: a file may have both, and such a track would record unseen or
+/// against its lock.
+fn disarm_hidden_and_locked(doc: &mut Document) {
+    let mut armed = Vec::new();
+    for (seq, s) in doc.sequences() {
+        let wrong = s.lanes.iter().filter(|l| l.arm && (l.hidden || l.locked));
+        armed.extend(wrong.map(|l| (*seq, l.id)));
+    }
+    for (seq, lane) in armed {
+        if let Ok(l) = doc.lane_mut(seq, lane) {
+            l.arm = false;
+        }
+    }
 }
 
 /// Takes out the automation of VCAs the document does not hold (those
