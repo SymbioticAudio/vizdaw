@@ -11,6 +11,7 @@ use crate::guard::lock;
 use core_engine::backend::MAX_FRAMES;
 use core_host::OfflineRender;
 use core_host::PluginHost;
+use core_host::builtin::looper::LoopStore;
 use core_host::catalog::HostMarks;
 use core_host::shelf::ShelfFactory;
 use core_model::document::Document;
@@ -69,6 +70,8 @@ pub struct BounceCopies {
     pub ready: Arc<AtomicBool>,
     /// The copies that do not render offline (filled before `ready`).
     pub problems: Arc<Mutex<Vec<String>>>,
+    /// The copies' loopers, whose loops the bounce fills in.
+    pub loopers: Vec<(PluginInstanceId, Arc<LoopStore>)>,
 }
 
 thread_local! {
@@ -285,6 +288,9 @@ pub fn start_bounce(
     let ready = Arc::new(AtomicBool::new(false));
     let problems = Arc::new(Mutex::new(Vec::new()));
     let factory = host.factory();
+    let slots = doc.mixer().slots();
+    let loopers = slots.filter_map(|(_, s)| Some((s.id, host.looper(s.id)?)));
+    let loopers = loopers.collect();
     REGISTRY.with(|r| {
         let mut r = r.try_borrow_mut().map_err(|_| busy())?;
         r.next_bounce += 1;
@@ -304,6 +310,7 @@ pub fn start_bounce(
             factory,
             ready,
             problems,
+            loopers,
         })
     })
 }

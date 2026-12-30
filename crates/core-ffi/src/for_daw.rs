@@ -217,7 +217,14 @@ fn route_report(
             .map_err(io_error)?
             .1
     };
-    Ok(layout::route_report(doc, seq, strips, midi))
+    Ok(route(doc, seq, strips, midi))
+}
+
+/// The route's report, with the loopers whose loops are in no stem.
+fn route(doc: &Document, seq: SeqId, strips: &[StripId], midi: Report) -> Report {
+    let mut r = layout::route_report(doc, seq, strips, midi);
+    crate::loops_out::not_in_stems(doc, seq, strips, &mut r);
+    r
 }
 
 /// The check's row (run off the session lock: it looks at `c.parent` with
@@ -354,7 +361,7 @@ fn container_name(c: Container) -> &'static str {
 /// The route's report with the render's problems as one changed item
 /// (Ruling 10).
 fn full_report(doc: &Document, plan: &Plan, midi: Report, problems: &[String]) -> Report {
-    let mut r = layout::route_report(doc, plan.seq, &plan.strips, midi);
+    let mut r = route(doc, plan.seq, &plan.strips, midi);
     for p in problems {
         r.add(ItemKind::Changed, RENDER_PROBLEMS, Some(p.clone()));
     }

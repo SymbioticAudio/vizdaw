@@ -12226,6 +12226,8 @@ impl Session {
     /// (Ruling 9).
     pub fn bounce(&self, req: crate::bounce::BounceRequestRow) -> Result<u64, VizError> {
         ffi_guard(|| {
+            // A take that has just ended is in it.
+            self.settle_loops(Instant::now() + crate::record::FINISH_WAIT)?;
             let mut inner = self.lock_inner();
             inner.refresh_media(self.id, false);
             crate::bounce::check_goes_somewhere(&req)?;
@@ -12445,6 +12447,8 @@ impl Session {
     /// nothing touches the disk before the job (F13).
     pub fn export_for_daw(&self, req: crate::for_daw::ForDawRequestRow) -> Result<u64, VizError> {
         ffi_guard(|| {
+            // As in `bounce`.
+            self.settle_loops(Instant::now() + crate::record::FINISH_WAIT)?;
             let mut inner = self.lock_inner();
             self.interchange_idle(&mut inner)?;
             if req.add_to_project {
@@ -13514,7 +13518,12 @@ impl Session {
         #[cfg(not(feature = "test-hooks"))]
         let (cancel_at, fail_import_at) = (None, None);
         let job = crate::bounce::Job {
-            problems: plan.offline_sentence().into_iter().collect(),
+            problems: plan
+                .offline_sentence()
+                .into_iter()
+                .chain(plan.loops_left_out.clone())
+                .collect(),
+            lost: crate::loops_out::lost(&inner.offline),
             plan,
             media: crate::media::files(&doc, &root, &inner.offline, &inner.only_loops),
             doc,
@@ -13526,6 +13535,7 @@ impl Session {
                 factory: c.factory,
                 ready: c.ready,
                 problems: c.problems,
+                loopers: c.loopers,
             }),
             cancel_at,
             fail_import_at,

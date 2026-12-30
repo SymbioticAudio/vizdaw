@@ -201,7 +201,7 @@ impl LoopEngine {
 
     /// Plays a loop from now on, in its place against the bar. // RT
     fn start_with_song(&mut self, id: LoopId) {
-        let here = self.clock.now();
+        let here = self.from.map_or_else(|| self.clock.now(), |(_, from)| from);
         let origin = self.origin;
         let (tape, mut w) = self.parts(id);
         let bar_beats = here.beats_at(origin);

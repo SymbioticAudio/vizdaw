@@ -8,15 +8,17 @@
 //! Nothing here runs on a real-time thread: `bounce` drives
 //! [`OfflineBackend::block`] itself and reads the taps between blocks.
 
-use crate::backend::{MidiOut, MidiPortInfo};
+use crate::backend::{BlockInfo, MidiOut, MidiPortInfo};
 use crate::engine::{Engine, SinkFactory};
 use crate::error::{BackendError, EngineError};
+use crate::metronome::BeatGrid;
 use crate::offline::OfflineBackend;
 use crate::render::Sink;
-use crate::schedule::{TargetIdx, TargetKind};
+use crate::schedule::{TargetIdx, TargetKind, TempoTable};
 use crate::transport::PlayState;
 use core_model::ids::StripId;
 use core_model::mixer::{Mixer, Output};
+use core_model::sequence::Sequence;
 use core_model::time::Tick;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +67,19 @@ impl HeardStem {
         }
         HeardStem { strip, chain }
     }
+}
+
+/// What an insert that needs exact wraps is told in the first block of a Play
+/// from the start of `s`, bar 1, at `sample_rate`: a range that begins
+/// elsewhere takes its loops' places from it.
+pub fn song_start(s: &Sequence, sample_rate: f64) -> BlockInfo {
+    let tempo = TempoTable::build(&s.tempo, -s.start_offset, sample_rate);
+    let info = BlockInfo {
+        playing: true,
+        ..BlockInfo::default()
+    };
+    let frame = tempo.tick_to_frame(Tick(0));
+    BeatGrid::build(&s.meter).told(&tempo, frame, sample_rate, info)
 }
 
 /// What to bounce.

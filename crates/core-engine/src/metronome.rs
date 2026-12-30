@@ -10,6 +10,7 @@
 //! and every export never send it a [`ClickSpec`], so their renderers
 //! stay silent.
 
+use crate::backend::BlockInfo;
 use crate::count_in::{CLICK_SECONDS, click_sample};
 use crate::schedule::TempoTable;
 use core_model::meter::MeterMap;
@@ -109,6 +110,28 @@ impl BeatGrid {
             return (next.tick as f64, next);
         }
         (tick, self.bar_at(whole))
+    }
+
+    /// `info` with the song's place, tempo and meter at `frame`, as an insert
+    /// that needs exact wraps is told them. // RT
+    pub(crate) fn told(
+        &self,
+        tempo: &TempoTable,
+        frame: u64,
+        sample_rate: f64,
+        info: BlockInfo,
+    ) -> BlockInfo {
+        let ppq = PPQ as f64;
+        let (tick, line) = self.place(tempo, frame);
+        BlockInfo {
+            frame,
+            beats: tick / ppq,
+            tempo_bpm: tempo.bpm_from(frame, sample_rate),
+            bar_start_beats: line.tick as f64 / ppq,
+            quarters_per_beat: line.beat as f64 / ppq,
+            beats_per_bar: line.per_bar,
+            ..info
+        }
     }
 
     /// Each beat starting in frames [from, to), as (frame, accented),

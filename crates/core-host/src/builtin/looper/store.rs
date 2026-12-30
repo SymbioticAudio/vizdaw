@@ -18,13 +18,14 @@ use core_dsp::looper::{
     CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LengthSpec, LoadedLoop, LoopId, Options, Out,
     Press, SharedChunk, StopAt, Unit,
 };
+use core_engine::backend::BlockInfo;
 use core_model::ids::MediaId;
 use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crossbeam_queue::ArrayQueue;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -141,6 +142,8 @@ pub(super) struct Shared {
     held: AtomicI64,
     /// Whether an effect runs with the engine.
     running: AtomicBool,
+    /// The place Play counts as started from, for a bounce.
+    pub from: OnceLock<BlockInfo>,
     /// Tells the thread to end.
     over: AtomicBool,
     presses: Mutex<Presses>,
@@ -728,6 +731,7 @@ impl LoopStore {
                 pressed: AtomicU32::new(0),
                 held: AtomicI64::new(0),
                 running: AtomicBool::new(false),
+                from: OnceLock::new(),
                 over: AtomicBool::new(false),
                 presses: Mutex::new(Presses {
                     queue: presses,
@@ -757,10 +761,19 @@ impl LoopStore {
         }
     }
 
+    /// For a bounce, before its first block: the loops start as if Play had
+    /// begun at the place `from` in the song, wherever it does begin. A Play
+    /// after that place comes in where the loops would be by now; for one
+    /// before it they are silent until then. No press is taken from now on, so
+    /// nothing is recorded. Only the first call counts.
+    pub fn play_from(&self, from: BlockInfo) {
+        let _ = self.shared.from.set(from);
+    }
+
     /// Takes a press made at `host_time_ns` (0: now). It is carried out in
     /// the next block, as if it had come at its time. False if 64 wait
-    /// already. Any thread but the audio thread: the first press of a loop
-    /// brings the memory for its recording.
+    /// already, and in a bounce. Any thread but the audio thread: the first
+    /// press of a loop brings the memory for its recording.
     ///
     /// Once the effect has run, a press made before the first block after a
     /// restart, or after a bypass long enough to end a take, starts nothing:
@@ -769,6 +782,9 @@ impl LoopStore {
     /// The song must hear of a Clear too: until [`LoopStore::show`] is given
     /// a set without the loop, the store may bring it back.
     pub fn press(&self, p: Press, host_time_ns: u64) -> bool {
+        if self.shared.from.get().is_some() {
+            return false;
+        }
         if matches!(p, Press::Loop(_)) {
             self.shared.top_up();
         }

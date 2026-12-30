@@ -54,6 +54,7 @@ pub mod jobs;
 pub mod keys;
 pub mod live;
 pub mod looper;
+mod loops_out;
 pub mod media;
 pub mod metrics;
 pub mod mixer;

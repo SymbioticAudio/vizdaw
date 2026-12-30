@@ -18,6 +18,7 @@ use core_engine::engine::{Engine, EngineConfig, SinkFactory};
 use core_engine::graph::NoInserts;
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::schedule::TempoTable;
+use core_host::builtin::looper::LoopStore;
 use core_media::MediaError;
 use core_media::caf::{CafWriter, WriteMode};
 use core_media::export::{Container, ExportFormat, PendingExport, display_name, partial_path};
@@ -26,7 +27,7 @@ use core_media::stream::{DiskMode, MediaFile};
 use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{MediaId, SeqId, StripId};
+use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::selection::ViewFilter;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -313,7 +314,7 @@ fn model(message: impl Into<String>) -> VizError {
 }
 
 /// A media error's own words (without "unsupported audio: ").
-fn media_words(e: &MediaError) -> String {
+pub(crate) fn media_words(e: &MediaError) -> String {
     match e {
         MediaError::Io(s) | MediaError::Unsupported(s) => s.clone(),
         other => other.to_string(),
@@ -321,7 +322,7 @@ fn media_words(e: &MediaError) -> String {
 }
 
 /// A strip's display name ("Strip <id>" when it has none).
-fn strip_name(doc: &Document, s: StripId) -> String {
+pub(crate) fn strip_name(doc: &Document, s: StripId) -> String {
     match doc.mixer().strip(s) {
         Ok(x) if !x.name.trim().is_empty() => x.name.clone(),
         _ => format!("Strip {}", s.0),
@@ -329,7 +330,7 @@ fn strip_name(doc: &Document, s: StripId) -> String {
 }
 
 /// A plugin slot's name, for the problems.
-fn slot_name(doc: &Document, id: core_model::ids::PluginInstanceId) -> String {
+fn slot_name(doc: &Document, id: PluginInstanceId) -> String {
     doc.plugin_slot(id)
         .map_or_else(|| format!("plugin {}", id.0), |s| s.plugin.name.clone())
 }
@@ -367,6 +368,9 @@ pub(crate) struct Plan {
     pub external_lanes: u32,
     /// Regions in the range whose media is offline.
     pub offline_regions: usize,
+    /// A sentence for each looper whose loops it leaves out. Empty for an
+    /// export for another DAW, whose own report says it.
+    pub loops_left_out: Vec<String>,
     /// The project rate `frames` is counted at.
     pub project_rate: u32,
     /// Zero frames (at the project rate) each file stem starts with, before
@@ -419,6 +423,7 @@ impl Plan {
             )),
         }
         sentences.extend(self.offline_sentence());
+        sentences.extend(self.loops_left_out.iter().cloned());
         let tail = tail_frames(tail_cap_ms, self.project_rate);
         let per_source = self.frames.saturating_add(tail).saturating_mul(8);
         let need = per_source
@@ -605,6 +610,7 @@ pub(crate) fn plan(
     } else {
         import_names(doc, &strips, &stem_files)
     };
+    let loops_left_out = crate::loops_out::not_in_bounce(doc, seq, (!mix).then_some(&strips));
     Ok(Plan {
         seq,
         start,
@@ -621,6 +627,7 @@ pub(crate) fn plan(
         import_names,
         external_lanes: common.external_lanes,
         offline_regions: common.offline_regions,
+        loops_left_out,
         project_rate: common.project_rate,
         lead: 0,
     })
@@ -797,6 +804,7 @@ pub(crate) fn stems_plan(
         import_names,
         external_lanes: common.external_lanes,
         offline_regions: common.offline_regions,
+        loops_left_out: Vec::new(),
         project_rate: common.project_rate,
         lead,
     })
@@ -810,6 +818,8 @@ pub(crate) struct Copies {
     pub ready: Arc<AtomicBool>,
     /// The copies that do not render offline.
     pub problems: Arc<Mutex<Vec<String>>>,
+    /// The copies' loopers, empty until [`run`] fills them.
+    pub loopers: Vec<(PluginInstanceId, Arc<LoopStore>)>,
 }
 
 /// Everything a bounce job needs (all of it owned: it runs on its thread).
@@ -820,6 +830,8 @@ pub(crate) struct Job {
     pub doc: Document,
     /// The online media.
     pub media: Vec<MediaFile>,
+    /// The media whose audio cannot be used, for the loops.
+    pub lost: BTreeSet<MediaId>,
     /// The media root.
     pub root: PathBuf,
     /// Names no new media file may take.
@@ -1122,12 +1134,17 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
         return Work::Cancelled;
     }
     let mut problems = std::mem::take(&mut job.problems);
-    let (factory, copy_problems) = match copies {
-        Some(c) => (Some(c.factory), Some(c.problems)),
-        None => (None, None),
+    let (factory, copy_problems, loopers) = match copies {
+        Some(c) => (Some(c.factory), Some(c.problems), c.loopers),
+        None => (None, None, Vec::new()),
     };
     if let Some(p) = &copy_problems {
         problems.extend(crate::guard::lock(p).iter().cloned());
+    }
+    // The loops, all of them before the first block.
+    problems.extend(crate::loops_out::fill(&job, &loopers, cancel));
+    if prog.cancelled() {
+        return Work::Cancelled;
     }
     let plan = job.plan.clone();
     let target = plan.add.then_some(ImportTargetRow {

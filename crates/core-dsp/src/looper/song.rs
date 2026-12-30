@@ -50,7 +50,7 @@ impl Section {
     };
 
     /// What a block says, with nothing in it that cannot be used. // RT
-    fn from_facts(facts: &BlockFacts, run: i64) -> Section {
+    pub fn from_facts(facts: &BlockFacts, run: i64) -> Section {
         let grid = facts.grid;
         let quarter = grid.frames_per_beat() / grid.quarters_per_beat;
         let meter = grid.beats_per_bar > 0 && BEATS.contains(&grid.quarters_per_beat);

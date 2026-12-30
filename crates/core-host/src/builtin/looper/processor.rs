@@ -203,6 +203,27 @@ fn shift(info: &BlockInfo) -> i64 {
     info.input_delay.saturating_add(graph)
 }
 
+/// The place in the song that `info` says, at the engine's run frame `run`,
+/// for an engine at `rate`. // RT
+fn place(info: &BlockInfo, run: u64, rate: f64) -> BlockFacts {
+    BlockFacts {
+        run,
+        playing: info.playing,
+        beats: info.beats,
+        bar_start_beats: info.bar_start_beats,
+        grid: Grid {
+            bpm: info.tempo_bpm,
+            sample_rate: rate,
+            quarters_per_beat: info.quarters_per_beat,
+            beats_per_bar: info.beats_per_bar,
+        },
+        jumped: false,
+        song_started: false,
+        song_stopped: false,
+        shift: 0,
+    }
+}
+
 /// Whether a loop takes in sound, or is about to. // RT
 fn records(state: LoopState) -> bool {
     matches!(
@@ -490,22 +511,13 @@ impl Deck {
         }
         let end = run.saturating_add(l.len().min(r.len()) as u64);
         let facts = BlockFacts {
-            run,
-            playing: info.playing,
-            beats: info.beats,
-            bar_start_beats: info.bar_start_beats,
-            grid: Grid {
-                bpm: info.tempo_bpm,
-                sample_rate: self.rate,
-                quarters_per_beat: info.quarters_per_beat,
-                beats_per_bar: info.beats_per_bar,
-            },
             // What the song did in blocks that did not come here is not
             // known.
             jumped: info.jumped || !follows,
             song_started: info.playing && !played,
             song_stopped: !info.playing && played,
             shift: shift(info),
+            ..place(info, run, self.rate)
         };
         if self.engine.as_ref().is_some_and(|e| e.ends_takes(run)) {
             // Bypassed for long: as after a restart.
@@ -516,6 +528,12 @@ impl Deck {
         let Some(engine) = &mut self.engine else {
             return;
         };
+        if let Some(from) = shared.from.get().filter(|_| facts.song_started) {
+            let ahead = from.frame.saturating_sub(info.frame);
+            let past = info.frame.saturating_sub(from.frame);
+            let run = run.saturating_add(ahead).saturating_sub(past);
+            engine.start_from(&place(from, run, self.rate));
+        }
         for (id, resume) in BOTH.into_iter().zip(&mut self.resume) {
             if let Some(ago) = resume.take() {
                 // Not by its button: the song may have emptied it since, and

@@ -698,6 +698,80 @@ fn stop_and_play_keep_the_loops_places() {
     }
 }
 
+/// What two stopped loops give when the song plays from its beat `from`, for
+/// `frames`, if that Play counts as begun at beat 0 (`counts`).
+fn played_from(from: f64, counts: bool, block: usize, frames: u64) -> (Vec<f32>, u64) {
+    let mut rig = Rig::stopped(|_| 0.0);
+    rig.block = block;
+    // At this tempo no beat but the first is on a frame.
+    rig.song.bpm = 97.3;
+    let free = LoadedLoop {
+        len_beats: None,
+        offset_beats: 0.377,
+        ..loaded(&noise(8, 17_771), 1)
+    };
+    let beats = noise(9, 3 * BEAT as usize);
+    assert!(rig.engine.load(One, loaded(&beats, 3)).is_ok());
+    assert!(rig.engine.load(Two, free).is_ok());
+    rig.to(1_111);
+    let quarter = SR * 60.0 / 97.3;
+    let zero = (1_111.0 - from * quarter).round();
+    if counts {
+        rig.song_play(0.0);
+        let at_zero = BlockFacts {
+            run: zero as u64,
+            ..rig.facts()
+        };
+        rig.engine.start_from(&at_zero);
+    }
+    rig.song_play((1_111.0 - zero) / quarter);
+    // Its own tempo there is another one.
+    rig.song.bpm = if counts && from > 0.0 { 150.0 } else { 97.3 };
+    let wet = rig.to(1_111 + frames);
+    (wet, zero as u64)
+}
+
+#[test]
+fn a_play_can_count_as_begun_at_another_place() {
+    let whole = played_from(0.0, false, 480, 500_000).0;
+    assert_eq!(played_from(0.0, true, 480, 500_000).0, whole);
+    for block in [480, 1_024, 77] {
+        // Later: from the first frame on where the loops would be by now.
+        // (The rig's run frames cannot be before 0, so it is not by much.)
+        let (wet, zero) = played_from(0.04, true, block, 300_000);
+        let past = (1_111 - zero) as usize;
+        assert!(past > 1_000);
+        assert_eq!(wet[FADE..], whole[past + FADE..past + 300_000]);
+        // Before it: silent until then, however long that is.
+        for early in [1.3, 9.0] {
+            let (wet, zero) = played_from(-early, true, block, 500_000);
+            let ahead = (zero - 1_111) as usize;
+            assert!(wet[..ahead].iter().all(|s| *s == 0.0));
+            assert_eq!(wet[ahead..], whole[..500_000 - ahead]);
+        }
+    }
+}
+
+#[test]
+fn a_song_that_stops_before_the_place_starts_nothing() {
+    let mut rig = Rig::stopped(|_| 0.0);
+    let new = noise(9, 2 * BEAT as usize);
+    assert!(rig.engine.load(One, loaded(&new, 2)).is_ok());
+    rig.song_play(-2.0);
+    let zero = BlockFacts {
+        run: 2 * BEAT,
+        beats: 0.0,
+        bar_start_beats: 0.0,
+        ..rig.facts()
+    };
+    rig.started = true;
+    rig.engine.start_from(&zero);
+    rig.to(BEAT);
+    rig.song_stop();
+    assert!(rig.to(4 * BEAT).iter().all(|s| *s == 0.0));
+    assert_eq!(rig.state(One), LoopState::Stopped);
+}
+
 #[test]
 fn a_loop_made_while_stopped_starts_on_the_bar_at_song_play() {
     let mut rig = Rig::stopped(on(0, 6 * BEAT, hash));

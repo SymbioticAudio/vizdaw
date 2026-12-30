@@ -2802,21 +2802,16 @@ impl Renderer {
         let ppq = core_model::time::PPQ as f64;
         let mut info = self.block_info();
         let s = self.schedule.as_deref();
-        let mut bar = None;
         if self.exact_wraps() {
             let at = self.transport.play_pos(length);
             info.playing = at.is_some();
             info.frame = at.unwrap_or(info.frame);
             if let Some(s) = s {
-                let (tick, line) = s.beats.place(&s.tempo, info.frame);
-                info.beats = tick / ppq;
-                info.tempo_bpm = s.tempo.bpm_from(info.frame, self.cfg.sample_rate);
-                bar = Some(line);
+                let rate = self.cfg.sample_rate;
+                info = s.beats.told(&s.tempo, info.frame, rate, info);
             }
         } else if let Some(s) = s {
-            bar = Some(s.beats.bar_at(s.tempo.frame_to_tick(info.frame).0));
-        }
-        if let Some(b) = bar {
+            let b = s.beats.bar_at(s.tempo.frame_to_tick(info.frame).0);
             info.bar_start_beats = b.tick as f64 / ppq;
             info.quarters_per_beat = b.beat as f64 / ppq;
             info.beats_per_bar = b.per_bar;

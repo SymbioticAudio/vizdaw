@@ -164,6 +164,10 @@ struct Rig {
     bpm: f64,
     /// The song's place at time 0, in beats.
     beats: f64,
+    /// The song's own frame where it was started last, if it says one.
+    frame: Option<u64>,
+    /// The run frame there.
+    started: u64,
     input: fn(f64) -> f32,
     song: Song,
     /// Whether the main thread idles after each block.
@@ -209,6 +213,8 @@ impl Rig {
             playing: true,
             bpm: 120.0,
             beats: 0.0,
+            frame: None,
+            started: 0,
             input,
             song,
             idles: true,
@@ -251,6 +257,7 @@ impl Rig {
     fn play(&mut self, on: bool) {
         let by = self.now() * 2.0;
         self.beats += if on { -by } else { by };
+        self.started = self.run;
         self.playing = on;
     }
 
@@ -275,6 +282,7 @@ impl Rig {
             beats,
             bar_start_beats: (beats / 4.0 + 1e-9).floor() * 4.0,
             tempo_bpm: self.bpm,
+            frame: self.frame.map_or(0, |at| at + self.run - self.started),
             run: self.run,
             host_time_ns: self.ns(self.now()),
             input_delay: self.input_delay,
@@ -2268,6 +2276,45 @@ fn another_rate_reaches_the_hosted_loop() {
     let want = (frames * 44_100.0 / 48_000.0).round();
     assert_eq!((view.layers, view.frames as f64), (1, want));
     assert_eq!(view.state, LoopState::Playing);
+}
+
+#[test]
+fn a_bounce_plays_from_a_place_of_its_own_and_takes_no_press() {
+    // The song's first bar at frame 100 000, as the song's own clock counts.
+    let zero = BlockInfo {
+        playing: true,
+        frame: 100_000,
+        ..BlockInfo::default()
+    };
+    // Plays from `beats` on, which is `from` frames after that bar.
+    let play = |from: i64, counts: bool| {
+        let song = Rig::one_bar(four_tones).song;
+        let mut rig = Rig::new(|_| 0.0);
+        rig.song = song;
+        rig.song.show(&rig.store);
+        rig.playing = false;
+        rig.to(0.1);
+        if counts {
+            rig.store.play_from(zero);
+            assert!(!rig.store.press(Press::Loop(One), 0));
+            assert!(!rig.store.press(Press::ClearAll, 0));
+        }
+        rig.frame = Some((100_000 + from) as u64);
+        rig.beats = from as f64 / 24_000.0;
+        rig.play(true);
+        let wet = rig.to(6.1);
+        assert_eq!(rig.store.view().loops[0].layers, 1);
+        assert_eq!(rig.store.view().loops[1].state, LoopState::Empty);
+        wet
+    };
+    let whole = play(0, false);
+    assert!(whole.iter().any(|s| s.abs() > 0.1));
+    assert!(play(0, true) == whole);
+    let later = play(30_123, true);
+    assert!(later[240..200_000] == whole[30_363..230_123]);
+    let early = play(-70_321, true);
+    assert!(early[..70_321].iter().all(|s| *s == 0.0));
+    assert!(early[70_321..] == whole[..early.len() - 70_321]);
 }
 
 #[test]
