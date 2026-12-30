@@ -83,6 +83,7 @@ use other as platform;
 #[cfg(windows)]
 use windows as platform;
 
+#[cfg(feature = "test-support")]
 pub use looper::set_looper_sender;
 pub use platform::{EditorHost, Parked};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
@@ -227,6 +228,8 @@ struct Step {
     resize: bool,
     title: Option<String>,
     changed: bool,
+    /// Only its looper's panel changed.
+    looper: bool,
 }
 
 impl PluginWindows {
@@ -584,9 +587,7 @@ impl PluginWindows {
                 if m.follow_values(d) {
                     step.changed = true;
                 }
-                if m.follow_looper(d) {
-                    step.changed = true;
-                }
+                step.looper = m.follow_looper(d);
                 if m.take_editor_resize(d).is_some() {
                     step.changed = true;
                 }
@@ -1276,6 +1277,12 @@ pub fn tick(cx: &mut App) -> bool {
         };
         if core_host::trace::enabled() {
             trace_focus(token, handle, cx);
+        }
+        if step.looper && !step.changed {
+            // Its hand moves at every tick; nothing else shows it.
+            handle
+                .update(cx, |view, _, cx| cx.notify(view.entity_id()))
+                .ok();
         }
         if let Some(title) = &step.title {
             handle
