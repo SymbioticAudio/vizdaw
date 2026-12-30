@@ -31,6 +31,7 @@ pub mod ids;
 pub mod input_fx;
 pub mod lane;
 pub mod learn;
+pub mod looper;
 pub mod marks;
 pub mod meter;
 pub mod midi_region;

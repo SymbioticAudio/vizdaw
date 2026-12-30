@@ -9,6 +9,7 @@ use crate::document::{Document, MediaItem, MediaOrigin};
 use crate::error::{ModelError, Result};
 use crate::event::EventBody;
 use crate::ids::{AnyId, EventId, MediaId};
+use crate::looper::looped_media;
 use crate::rules::{check_event_fields, check_media_path};
 use std::collections::BTreeSet;
 
@@ -24,6 +25,65 @@ pub struct MediaSwap {
     pub length_frames: u64,
     /// The new file's content hash.
     pub content_hash: Option<String>,
+}
+
+/// A file this app has just recorded, for a new media item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMedia {
+    /// Package-relative path.
+    pub path: String,
+    /// Sample rate (> 0).
+    pub sample_rate: u32,
+    /// Channels (1 or 2).
+    pub channels: u16,
+    /// Length in frames (> 0).
+    pub length_frames: u64,
+    /// BLAKE3 hex of the sample bytes.
+    pub content_hash: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// Adds `m` to the pool, checked, and returns its ID.
+pub(crate) fn add_file(
+    d: &mut Document,
+    m: &NewMedia,
+    origin: MediaOrigin,
+    r: &mut Report,
+) -> Result<MediaId> {
+    check_media_path(&m.path)?;
+    if m.sample_rate == 0 || !(1..=2).contains(&m.channels) || m.length_frames == 0 {
+        return Err(ModelError::range("record.media", &m.path));
+    }
+    if m.content_hash.is_empty() || m.name.is_empty() {
+        return Err(ModelError::invalid(format!(
+            "recorded file {} has no hash or name",
+            m.path
+        )));
+    }
+    // Media paths are write-once: a path names one audio.
+    if d.media().values().any(|i| i.path == m.path) {
+        return Err(ModelError::invalid(format!(
+            "media path {} is already in the pool",
+            m.path
+        )));
+    }
+    let id = d.counters_mut().alloc_media();
+    d.media_mut().insert(
+        id,
+        MediaItem {
+            id,
+            path: m.path.clone(),
+            sample_rate: m.sample_rate,
+            channels: m.channels,
+            length_frames: m.length_frames,
+            content_hash: Some(m.content_hash.clone()),
+            name: m.name.clone(),
+            origin,
+        },
+    );
+    r.created.push(AnyId::Media(id));
+    Ok(id)
 }
 
 /// Media-pool edits.
@@ -46,7 +106,8 @@ pub enum MediaCmd {
         /// Origin; `None`: imported from a file of this name.
         origin: Option<MediaOrigin>,
     },
-    /// Remove a media item, re-pointing regions to `replacement`.
+    /// Remove a media item, re-pointing regions to `replacement`. Refused
+    /// for an item a loop uses, with or without one.
     Remove {
         /// Target.
         media: MediaId,
@@ -61,8 +122,9 @@ pub enum MediaCmd {
         name: String,
     },
     /// Point a media item at another file; refused while a region uses
-    /// frames beyond the new file's end. A file at another rate rescales
-    /// the item's regions by the rate ratio (5b Ruling 9).
+    /// frames beyond the new file's end, or a loop uses the item and the
+    /// new file is shorter or has more than two channels. A file at another
+    /// rate rescales the item's regions by the rate ratio (5b Ruling 9).
     Relink {
         /// Target.
         media: MediaId,
@@ -77,7 +139,7 @@ pub enum MediaCmd {
         /// The new file's sample rate (> 0).
         sample_rate: u32,
     },
-    /// Remove every item no region uses.
+    /// Remove every item no region or loop uses.
     Compact,
     /// New files for some items, at the project's rate (the banner's
     /// "Convert" for media in another format).
@@ -109,13 +171,14 @@ pub fn regions_using(d: &Document, media: MediaId) -> Vec<EventId> {
         .collect()
 }
 
-/// Every media item some region uses.
+/// Every media item some region or loop uses.
 pub fn used_media(d: &Document) -> BTreeSet<MediaId> {
     d.all_events()
         .filter_map(|(_, e)| match e.body {
             EventBody::AudioRegion { media, .. } => Some(media),
             _ => None,
         })
+        .chain(looped_media(d))
         .collect()
 }
 
@@ -227,6 +290,9 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
         }
         MediaCmd::Remove { media, replacement } => {
             item(d, *media)?;
+            if looped_media(d).contains(media) {
+                return Err(ModelError::invalid("used by a looper"));
+            }
             let regions = regions_using(d, *media);
             let users = regions.iter().map(|e| AnyId::Event(*e)).collect();
             let exists = replacement.is_some_and(|x| d.media().contains_key(&x));
@@ -258,7 +324,8 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
             channels,
             sample_rate,
         } => {
-            let old_rate = item(d, *media)?.sample_rate.max(1);
+            let old = item(d, *media)?;
+            let (old_rate, old_length) = (old.sample_rate.max(1), old.length_frames);
             if *sample_rate == 0 || *channels == 0 {
                 return Err(ModelError::range("media.format", sample_rate));
             }
@@ -268,6 +335,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
             // none.
             let ratio = f64::from(*sample_rate) / f64::from(old_rate);
             let slack = if *sample_rate == old_rate { 0.0 } else { 1.0 };
+            let too_short = |end: u64| (end as f64 * ratio).round() > *length_frames as f64 + slack;
+            let looped = looped_media(d).contains(media);
+            if looped && *channels > 2 {
+                return Err(ModelError::range("relink.channels", channels));
+            }
+            // A layer plays its whole file.
+            let mut short = looped && too_short(old_length);
             for id in regions_using(d, *media) {
                 if let EventBody::AudioRegion {
                     source_offset,
@@ -275,11 +349,11 @@ pub(crate) fn apply(d: &mut Document, cmd: &MediaCmd, r: &mut Report) -> Result<
                     ..
                 } = d.event(id)?.0.body
                 {
-                    let end = (source_offset.saturating_add(length) as f64 * ratio).round();
-                    if end > *length_frames as f64 + slack {
-                        return Err(ModelError::range("relink.length_frames", length_frames));
-                    }
+                    short |= too_short(source_offset.saturating_add(length));
                 }
+            }
+            if short {
+                return Err(ModelError::range("relink.length_frames", length_frames));
             }
             if let Some(m) = d.media_mut().get_mut(media) {
                 m.path = path.clone();

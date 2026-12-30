@@ -24,7 +24,7 @@ use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Real-time fault bits, cleared when read by [`crate::engine::Engine::faults`].
@@ -175,6 +175,8 @@ pub struct DspLoad {
 pub struct Shared {
     /// Regions play silence (the device refused the project rate, 5a).
     regions_muted: AtomicBool,
+    /// The user's trim of the input delay, frames.
+    input_trim: AtomicI64,
     /// A count-in is playing (plan 5d-1 Ruling 7).
     counting: AtomicBool,
     /// Its clicks started so far, those before a rebuild included (plan
@@ -226,6 +228,7 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             regions_muted: AtomicBool::new(false),
+            input_trim: AtomicI64::new(0),
             counting: AtomicBool::new(false),
             count_in_clicks: AtomicU32::new(0),
             position: AtomicU64::new(0),
@@ -267,6 +270,11 @@ impl Shared {
     /// Whether regions are muted. // RT
     pub fn regions_muted(&self) -> bool {
         self.regions_muted.load(Ordering::Relaxed)
+    }
+
+    /// Sets the user's trim of the input delay, in frames.
+    pub fn set_input_trim(&self, frames: i64) {
+        self.input_trim.store(frames, Ordering::Relaxed);
     }
 
     /// Sets fault bits. // RT
@@ -600,6 +608,10 @@ pub enum Retired {
     Gestures(Box<GestureTap>),
 }
 
+/// Positions this close, in ticks, are the same: far less than a frame,
+/// more than the rounding of the tempo table's sums.
+const SAME_TICK: f64 = 1e-4;
+
 /// Capacity of the command ring.
 pub const CMD_CAPACITY: usize = 256;
 /// How long after Play or Locate a miss counts as a late start (spec
@@ -628,6 +640,18 @@ pub struct RenderConfig {
     /// Fraction of the block duration the graph may take before the block
     /// is given up (Plan Ruling 18); `None` waits for the graph.
     pub deadline: Option<f64>,
+}
+
+/// What moved the song's position other than playing; of several, the
+/// last in this order counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Jump {
+    /// Nothing.
+    None,
+    /// Only the loop's own wrap.
+    Wrap,
+    /// A Locate or another cut.
+    Cut,
 }
 
 /// The real-time object. Built by [`crate::engine::Engine::new`], moved to
@@ -663,6 +687,12 @@ pub struct Renderer {
     latency: u64,
     /// Frames of busy blocks the sinks have not been told about.
     pending_skip: u64,
+    /// Device frames of every block before this one, rendered or not.
+    run: u64,
+    /// This block's input delay less the user's trim, frames.
+    input_delay: i64,
+    /// How the position moved since the graph was last given it.
+    jump: Jump,
     /// Per automation lane, the plugin value last sent (NaN: none yet).
     auto_last: Box<[f64; MAX_AUTO_LANES]>,
     /// The recording's tap (spec §6.2), while one is installed.
@@ -1027,6 +1057,9 @@ impl Renderer {
             exec: Exec::new(pool),
             latency: 0,
             pending_skip: 0,
+            run: 0,
+            input_delay: 0,
+            jump: Jump::None,
             auto_last: Box::new([f64::NAN; MAX_AUTO_LANES]),
             tap: None,
             gestures: None,
@@ -1169,6 +1202,8 @@ impl Renderer {
         #[cfg(feature = "rt-check")]
         crate::rt_check::arm();
         self.process_inner(out, frames, time, &input);
+        // Whatever became of the block, the device played its frames.
+        self.run = self.run.saturating_add(u64::from(frames));
         #[cfg(feature = "rt-check")]
         crate::rt_check::disarm();
     }
@@ -1249,6 +1284,10 @@ impl Renderer {
         }
         self.block_ns = time.host_time_ns;
         self.drain_commands();
+        // After the commands: a trim set before one of them counts with it.
+        self.input_delay = input
+            .delay_frames
+            .saturating_sub(self.shared.input_trim.load(Ordering::Relaxed));
         // A count-in that ends at this block's start rolls the transport.
         let roll = self
             .counting
@@ -1320,7 +1359,14 @@ impl Renderer {
             let past_end = self.transport.play_pos(length).is_none()
                 && matches!(self.transport.state, PlayState::Playing | PlayState::Tail);
             self.automate(length, run, &regions);
-            let info = self.block_info();
+            // A wrap due at the run's start is told with it when the
+            // graph needs that; any other wrap in the run with the next.
+            let due = self.exact_wraps() && self.wrap_due();
+            if due {
+                self.jump = self.jump.max(Jump::Wrap);
+            }
+            let mut wraps_after = Jump::None;
+            let info = self.run_info(length, offset, ns_per_frame);
             let mut o = Out {
                 sinks: &mut self.sinks,
                 shared: &self.shared,
@@ -1381,6 +1427,9 @@ impl Renderer {
                         }
                     }
                     Step::Wrap { offset, to } => {
+                        if !(due && offset == run_start) {
+                            wraps_after = Jump::Wrap;
+                        }
                         if let Some(t) = self.tap.as_deref_mut() {
                             t.wrap(offset, to);
                         }
@@ -1452,6 +1501,7 @@ impl Renderer {
             // The run's remaining live thru (Task 4 review I1).
             self.live_out.send_until(&mut o, end);
             let lost = self.render_graph(out, offset, run, info, regions, deadline);
+            self.jump = self.jump.max(wraps_after);
             if regions.playing {
                 self.since_start = self.since_start.saturating_add(u64::from(run));
             }
@@ -1514,14 +1564,15 @@ impl Renderer {
     /// the next automation point (never under `MIN_RUN` frames after the
     /// run's start) and at the loop end or the sequence end while a
     /// schedule with automation or audio plays (Plan 4d Ruling 10, 5a
-    /// Ruling 12). Cut at each lane's next point at its own arrival
-    /// (pre-flight I13), and where that lane's read jumps; past the end,
-    /// only the lanes still reading (`auto_pos`). // RT
+    /// Ruling 12) or the graph needs exact wraps. Cut at each lane's next
+    /// point at its own arrival (pre-flight I13), and where that lane's
+    /// read jumps; past the end, only the lanes still reading
+    /// (`auto_pos`). // RT
     fn next_run(&self, length: u64, left: u32, regions: &crate::graph::RegionRun) -> u32 {
         let Some(s) = self.schedule.as_deref() else {
             return left;
         };
-        if s.automation.is_empty() && s.audio.is_empty() {
+        if s.automation.is_empty() && s.audio.is_empty() && !self.exact_wraps() {
             return left;
         }
         let Some((pos, past)) = self.auto_pos(length, regions) else {
@@ -1818,6 +1869,8 @@ impl Renderer {
             return false;
         }
         self.shared.runs.fetch_add(1, Ordering::Relaxed);
+        // The graph gets `info`, and with it the jump.
+        self.jump = Jump::None;
         match self.exec.run(
             g,
             &self.sinks,
@@ -1981,6 +2034,7 @@ impl Renderer {
             EngineCmd::SetClick(spec) => self.metronome.set(spec),
             EngineCmd::SetSchedule(new) => {
                 self.release_now(false);
+                let was = self.song_tick();
                 if let Some(old) = self.schedule.take() {
                     let tick = old.tempo.frame_to_tick(self.transport.pos);
                     self.transport.pos = new.tempo.tick_to_frame(tick);
@@ -2012,6 +2066,10 @@ impl Renderer {
                 }
                 self.cursor = new.cursor_at(self.transport.pos);
                 self.schedule = Some(new);
+                // The place is kept to a tick: a jump unless it is the same.
+                if (self.song_tick() - was).abs() > SAME_TICK {
+                    self.jump = Jump::Cut;
+                }
                 if let Some(r) = self.inputs.as_deref_mut() {
                     seek_fx(
                         &mut r.playback,
@@ -2100,6 +2158,7 @@ impl Renderer {
             EngineCmd::Locate(frame) => {
                 self.release_now(true);
                 self.transport.locate(frame);
+                self.jump = Jump::Cut;
                 // Held values do not play on over the new position (plan
                 // 5e-1 Ruling 23).
                 self.live.end_holds();
@@ -2128,6 +2187,7 @@ impl Renderer {
                     // Region reads restart there, as after a Locate
                     // (review I2): no floor or wrap of the old roll.
                     self.release_now(true);
+                    self.jump = Jump::Cut;
                     self.live.end_holds();
                     self.roll_floor = self.transport.pos;
                     self.wrapped = None;
@@ -2707,6 +2767,69 @@ impl Renderer {
             frame,
             beats,
             tempo_bpm,
+            ..BlockInfo::default()
+        }
+    }
+
+    /// Whether the graph holds a plug-in that needs exact wraps. // RT
+    fn exact_wraps(&self) -> bool {
+        self.graph.as_deref().is_some_and(Graph::needs_exact_wraps)
+    }
+
+    /// Whether the next frame played comes after a wrap. // RT
+    fn wrap_due(&self) -> bool {
+        self.transport.state == PlayState::Playing
+            && self
+                .transport
+                .active_loop()
+                .is_some_and(|(_, e)| self.transport.pos == e)
+    }
+
+    /// The transport's tick, not rounded (0 without a schedule). // RT
+    fn song_tick(&self) -> f64 {
+        self.schedule
+            .as_deref()
+            .map_or(0.0, |s| s.tempo.tick_at(self.transport.pos))
+    }
+
+    /// The facts of the run about to render at block offset `offset`.
+    ///
+    /// For a graph that needs exact wraps, the position is the first frame
+    /// played (after a wrap that is due), not rounded to a tick, and past
+    /// the end the song is not playing. For any other it stays what
+    /// plug-ins were always told: the transport's own, to a tick. // RT
+    fn run_info(&self, length: u64, offset: u32, ns_per_frame: f64) -> BlockInfo {
+        let ppq = core_model::time::PPQ as f64;
+        let mut info = self.block_info();
+        let s = self.schedule.as_deref();
+        let mut bar = None;
+        if self.exact_wraps() {
+            let at = self.transport.play_pos(length);
+            info.playing = at.is_some();
+            info.frame = at.unwrap_or(info.frame);
+            if let Some(s) = s {
+                let (tick, line) = s.beats.place(&s.tempo, info.frame);
+                info.beats = tick / ppq;
+                info.tempo_bpm = s.tempo.bpm_from(info.frame, self.cfg.sample_rate);
+                bar = Some(line);
+            }
+        } else if let Some(s) = s {
+            bar = Some(s.beats.bar_at(s.tempo.frame_to_tick(info.frame).0));
+        }
+        if let Some(b) = bar {
+            info.bar_start_beats = b.tick as f64 / ppq;
+            info.quarters_per_beat = b.beat as f64 / ppq;
+            info.beats_per_bar = b.per_bar;
+        }
+        let later = (f64::from(offset) * ns_per_frame).round() as u64;
+        BlockInfo {
+            run: self.run.saturating_add(u64::from(offset)),
+            host_time_ns: self.block_ns.saturating_add(later),
+            jumped: self.jump != Jump::None,
+            wrapped: self.jump == Jump::Wrap,
+            input_delay: self.input_delay,
+            graph_latency: self.latency,
+            ..info
         }
     }
 
@@ -2755,7 +2878,11 @@ impl Renderer {
         if rolls {
             self.since_start = 0;
         }
+        let was = self.transport.pos;
         self.transport.play(length);
+        if self.transport.pos != was {
+            self.jump = Jump::Cut;
+        }
         if rolls {
             self.roll_floor = self.transport.pos;
             self.wrapped = None;

@@ -1189,7 +1189,11 @@ fn loading_keeps_the_place_and_gives_back_the_old() {
     rig.to(6 * BEAT);
     let old = rig.layers().remove(0).left;
     let new = noise(9, 2 * BEAT as usize);
-    let back = rig.engine.load(One, loaded(&new, 2)).expect("the old one");
+    let back = rig
+        .engine
+        .load(One, loaded(&new, 2))
+        .ok()
+        .expect("the old one");
     assert_eq!(back.len_beats, Some(2));
     let layer = back.layers[0].as_ref().expect("its layer");
     assert_eq!(layer.audio.read(1_000), (old[1_000], old[1_000]));
@@ -1198,7 +1202,7 @@ fn loading_keeps_the_place_and_gives_back_the_old() {
     assert_eq!(rig.to(7 * BEAT), new[BEAT as usize + 480..]);
 
     // Into an empty loop: stopped, and Song Play starts it in its place.
-    assert!(rig.engine.load(Two, loaded(&new, 2)).is_some());
+    assert!(rig.engine.load(Two, loaded(&new, 2)).is_ok());
     assert_eq!(rig.state(Two), LoopState::Stopped);
     rig.press(Press::Clear(One), rig.run);
     rig.to(8 * BEAT);
@@ -1209,7 +1213,7 @@ fn loading_keeps_the_place_and_gives_back_the_old() {
     // A load in the middle of a take drops the take.
     rig.press(Press::Loop(One), 11 * BEAT);
     rig.to(12 * BEAT);
-    assert!(rig.engine.load(One, loaded(&new, 2)).is_some());
+    assert!(rig.engine.load(One, loaded(&new, 2)).is_ok());
     assert_eq!(rig.state(One), LoopState::Stopped);
     rig.settle();
     assert_eq!(rig.layers().len(), 1);
@@ -1217,7 +1221,7 @@ fn loading_keeps_the_place_and_gives_back_the_old() {
     // What cannot be played comes straight back.
     let mut bad = loaded(&new, 2);
     bad.frames_exact = f64::NAN;
-    let back = rig.engine.load(One, bad).expect("refused");
+    let back = rig.engine.load(One, bad).err().expect("refused");
     assert!(back.frames_exact.is_nan());
 }
 
@@ -1235,7 +1239,7 @@ fn a_loop_cleared_or_replaced_at_once_is_still_handed_out() {
             rig.press(Press::Clear(One), rig.run);
         } else {
             let new = noise(9, 2 * BEAT as usize);
-            assert!(rig.engine.load(One, loaded(&new, 2)).is_some());
+            assert!(rig.engine.load(One, loaded(&new, 2)).is_ok());
         }
         rig.to(4 * BEAT);
         assert_eq!(rig.host.out.len(), had);
@@ -1245,6 +1249,67 @@ fn a_loop_cleared_or_replaced_at_once_is_still_handed_out() {
         assert_eq!(left[..BEAT as usize], input(BEAT, BEAT)[..]);
         assert!(rig.host.out.iter().any(|o| matches!(o, Out::Retired(_))));
     }
+}
+
+/// Whether loop 1 has a layer that the host was not told of, block by block
+/// until run frame `to`; and the run frame at which that last changed.
+fn unannounced_until(rig: &mut Rig, to: u64) -> (bool, u64) {
+    let mut last = (rig.engine.unannounced(One), rig.run);
+    while rig.run < to {
+        rig.to(rig.run + 480);
+        let now = rig.engine.unannounced(One);
+        if now != last.0 {
+            last = (now, rig.run);
+        }
+        assert!(!rig.engine.unannounced(Two));
+    }
+    last
+}
+
+#[test]
+fn the_engine_says_when_a_layer_is_still_to_be_announced() {
+    for shift in [0, 9_600] {
+        let mut rig = Rig::new(hash);
+        rig.shift = shift;
+        rig.record(One, BEAT, 2);
+        // Nothing is finished while it records.
+        assert_eq!(unannounced_until(&mut rig, 3 * BEAT - 480), (false, 0));
+        // From its end until the host is told.
+        assert!(unannounced_until(&mut rig, 3 * BEAT + 480).0);
+        while rig.layers().is_empty() {
+            assert!(rig.engine.unannounced(One), "at {}", rig.run);
+            rig.to(rig.run + 480);
+        }
+        assert!(!rig.engine.unannounced(One));
+        // An overdub: from the end of its first round, however long it goes
+        // on, until the last is told.
+        rig.to(5 * BEAT - 480);
+        rig.press(Press::Loop(One), 5 * BEAT);
+        assert!(!unannounced_until(&mut rig, 7 * BEAT - 480).0);
+        rig.press(Press::Loop(One), 8 * BEAT);
+        assert!(unannounced_until(&mut rig, 8 * BEAT + 480).0);
+        while rig.layers().len() < 3 {
+            assert!(rig.engine.unannounced(One) || rig.layers().len() == 2);
+            rig.to(rig.run + 480);
+        }
+        assert!(!rig.engine.unannounced(One));
+    }
+}
+
+#[test]
+fn a_layer_on_its_way_out_is_still_unannounced() {
+    let mut rig = Rig::new(hash);
+    rig.record(One, BEAT, 2);
+    rig.to(3 * BEAT + 960);
+    rig.host.refuse = true;
+    rig.press(Press::Clear(One), rig.run);
+    rig.to(5 * BEAT);
+    assert_eq!(rig.engine.view(One).layers, 0);
+    assert!(rig.engine.unannounced(One));
+    rig.host.refuse = false;
+    rig.to(5 * BEAT + 480);
+    assert_eq!(rig.layers().len(), 1);
+    assert!(!rig.engine.unannounced(One));
 }
 
 #[test]
@@ -2024,7 +2089,7 @@ fn layers_of_a_loaded_loop_are_undone_and_come_back_without_a_step() {
             rig.record(One, BEAT, 2);
             wet.extend(rig.to(6 * BEAT));
         }
-        assert!(rig.engine.load(One, three()).is_some());
+        assert!(rig.engine.load(One, three()).is_ok());
         for shown in [1, 3, 2, 3] {
             wet.extend(rig.to(rig.run + wait));
             rig.engine.set(One, false, false, 1.0, shown);

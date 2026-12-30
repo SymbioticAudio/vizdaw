@@ -575,10 +575,10 @@ fn names_are_checked_and_trimmed() {
 
 #[test]
 fn groups_save_and_load() {
-    assert_eq!(VERSION, 17);
+    assert_eq!(VERSION, 18);
     let (d, g) = grouped(&["A", "B"], &[0.0, 0.0]);
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 17"));
+    assert!(text.contains("\"version\": 18"));
     let v: Value = serde_json::from_str(&text).unwrap();
     let groups = v["document"]["mixer"]["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1);

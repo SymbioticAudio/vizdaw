@@ -422,6 +422,13 @@ impl EffectNode for PluginEffect {
     fn skipped(&mut self) {
         self.core.collapse();
     }
+
+    fn needs_exact_wraps(&self) -> bool {
+        self.core
+            .proc
+            .as_ref()
+            .is_some_and(|p| p.needs_exact_wraps())
+    }
 }
 
 /// Stable insertion sort of parameter changes by frame (no allocation).

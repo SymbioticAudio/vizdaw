@@ -145,8 +145,8 @@ fn content(t: &Take) -> Vec<(EventId, Tick)> {
 }
 
 #[test]
-fn this_build_writes_version_17() {
-    assert_eq!(VERSION, 17);
+fn this_build_writes_version_18() {
+    assert_eq!(VERSION, 18);
 }
 
 #[test]
@@ -175,9 +175,9 @@ fn a_v15_song_opens_with_its_notes_in_regions() {
     assert_eq!(owned_by(t, EventId(5)), vec![EventId(2), EventId(3)]);
     // The notes themselves are unchanged.
     assert_eq!(content(t), content(&takes(&old)[0]));
-    // It saves as version 17 and loads back the same.
+    // It saves as version 18 and loads back the same.
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 17"));
+    assert!(text.contains("\"version\": 18"));
     assert_eq!(from_json(&text).unwrap(), d);
 }
 

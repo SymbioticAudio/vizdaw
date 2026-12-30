@@ -129,6 +129,11 @@ fn check_dest(kind: &DestKind, patch: &Option<Patch>) -> Result<()> {
                     "a plugin instrument's own slot has no sidechain input",
                 ));
             }
+            if slot.looper.is_some() {
+                return Err(ModelError::invalid(
+                    "a plugin instrument's own slot has no loops",
+                ));
+            }
             if slot.params.values().any(|v| !v.is_finite()) {
                 return Err(ModelError::range("params", "non-finite value"));
             }

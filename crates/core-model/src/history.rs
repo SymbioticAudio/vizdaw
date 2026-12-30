@@ -6,6 +6,7 @@ use crate::command::{Command, Context, Report, apply_in};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::ids::{AnyId, PluginInstanceId, StateBlobId};
+use crate::looper::LoopPlace;
 use crate::mixer::PluginRef;
 use crate::modify::Modify;
 use crate::rule::SelectMode;
@@ -429,6 +430,14 @@ impl History {
             .is_some_and(|g| g.kind == GroupKind::Request)
     }
 
+    /// Whether the version before the next step may go when that step is
+    /// joined with others: a transaction or a group is open, or the step
+    /// opens a request's group. Loop files then stay in the pool, since no
+    /// version might list them afterwards; Remove Unused takes them out.
+    fn collapses_next_step(&self) -> bool {
+        self.txn.is_some() || self.group.is_some() || (self.acting && self.request.is_some())
+    }
+
     fn trim(&mut self) {
         if self.txn.is_some() || self.group.is_some() {
             return;
@@ -470,6 +479,8 @@ impl History {
     /// ([`History::set_new_strip_eq_note`]) is added to the warnings.
     /// Then Co-Producer's marks settle ([`crate::marks::settle`]): undo
     /// and redo restore whole versions, so they need nothing.
+    /// Loop files the step leaves unused go out of the pool with it, unless
+    /// a transaction or group is open.
     pub fn execute(&mut self, cmd: &Command, filter: &ViewFilter) -> Result<Report> {
         self.execute_copying(cmd, filter, &[])
     }
@@ -498,6 +509,11 @@ impl History {
             cmd,
         )?;
         applied.report.copied.extend_from_slice(copied);
+        if !self.collapses_next_step() {
+            let unused = crate::looper::drop_unused_media(&self.present.doc, &mut applied.doc);
+            let unused = unused.into_iter().map(AnyId::Media);
+            applied.report.removed.extend(unused);
+        }
         if let Some(p) = &self.new_strip_eq {
             let filled = fill_new_eqs(&mut applied.doc, &mut applied.report, p);
             if filled > 0
@@ -567,7 +583,8 @@ impl History {
     /// then reverts the step with everything amended into it. Clears the
     /// redo stack when it changes the document. Answers the command's
     /// report, or `None`, changing nothing, when it may not amend; on an
-    /// error nothing changes.
+    /// error nothing changes. Loop files it leaves unused stay in the pool:
+    /// the version it replaces may be the only other one that lists them.
     pub fn amend(
         &mut self,
         cmd: &Command,
@@ -981,5 +998,38 @@ impl History {
         let (doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
         self.present.doc = doc;
         Ok(id)
+    }
+
+    /// Keeps where looper `slot`'s loops stand after presses, in the
+    /// present version, without an undo step (looper design, "Undo in the
+    /// app": starting and stopping are not steps). An empty loop is left
+    /// as it is: it is never on. Refused inside an open transaction.
+    pub fn capture_loops(&mut self, slot: PluginInstanceId, loops: [LoopPlace; 2]) -> Result<()> {
+        if self.txn.is_some() {
+            return Err(ModelError::invalid(
+                "cannot capture loops inside a transaction",
+            ));
+        }
+        let held = self
+            .present
+            .doc
+            .plugin_slot(slot)
+            .ok_or(ModelError::UnknownId(AnyId::Plugin(slot)))?;
+        let Some(old) = &held.looper else {
+            return Ok(());
+        };
+        let mut set = old.as_ref().clone();
+        for (l, place) in set.loops.iter_mut().zip(loops) {
+            if !l.layers.is_empty() {
+                l.on = place.on;
+                l.offset_beats = place.offset_beats;
+            }
+        }
+        if set == **old {
+            return Ok(());
+        }
+        crate::looper::check(&self.present.doc, &set)?;
+        self.present.doc.slot_mut(slot)?.looper = Some(std::sync::Arc::new(set));
+        Ok(())
     }
 }

@@ -4,9 +4,10 @@
 //! and applied in one step, so it applies whole or not at all.
 
 use super::Report;
+use super::media::{NewMedia, add_file};
 use super::region::split_midi;
 use crate::automation::{AutomationTarget, check_value, target_exists};
-use crate::document::{Document, MediaItem, MediaOrigin};
+use crate::document::{Document, MediaOrigin};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
@@ -15,7 +16,7 @@ use crate::midi_region::{
     bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
 };
 use crate::query::length::{Lengths, fill_stop, region_end};
-use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
+use crate::rules::{check_event, check_event_fields, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
 use std::collections::BTreeSet;
@@ -153,20 +154,6 @@ impl RecordPass {
 
 /// The most takes a pass may add to one lane.
 pub const MAX_PASS_TAKES: usize = 256;
-
-fn check_media(m: &RecordedMedia) -> Result<()> {
-    check_media_path(&m.path)?;
-    if m.sample_rate == 0 || !(1..=2).contains(&m.channels) || m.length_frames == 0 {
-        return Err(ModelError::range("record.media", &m.path));
-    }
-    if m.content_hash.is_empty() || m.name.is_empty() {
-        return Err(ModelError::invalid(format!(
-            "recorded file {} has no hash or name",
-            m.path
-        )));
-    }
-    Ok(())
-}
 
 /// The pass's files with the media IDs the pool gave them.
 struct Files<'a> {
@@ -603,30 +590,16 @@ fn clear_ranges(
 pub(crate) fn apply(d: &mut Document, pass: &RecordPass, r: &mut Report) -> Result<()> {
     let mut ids = Vec::with_capacity(pass.media.len());
     for m in &pass.media {
-        check_media(m)?;
-        // Media paths are write-once: a path names one audio.
-        if d.media().values().any(|i| i.path == m.path) {
-            return Err(ModelError::invalid(format!(
-                "media path {} is already in the pool",
-                m.path
-            )));
-        }
-        let id = d.counters_mut().alloc_media();
-        d.media_mut().insert(
-            id,
-            MediaItem {
-                id,
-                path: m.path.clone(),
-                sample_rate: m.sample_rate,
-                channels: m.channels,
-                length_frames: m.length_frames,
-                content_hash: Some(m.content_hash.clone()),
-                name: m.name.clone(),
-                origin: MediaOrigin::Recorded { pass: m.pass },
-            },
-        );
-        r.created.push(AnyId::Media(id));
-        ids.push(id);
+        let file = NewMedia {
+            path: m.path.clone(),
+            sample_rate: m.sample_rate,
+            channels: m.channels,
+            length_frames: m.length_frames,
+            content_hash: m.content_hash.clone(),
+            name: m.name.clone(),
+        };
+        let origin = MediaOrigin::Recorded { pass: m.pass };
+        ids.push(add_file(d, &file, origin, r)?);
     }
     let files = Files { pass, ids: &ids };
     for l in &pass.lanes {

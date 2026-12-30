@@ -222,6 +222,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &SequenceCmd, r: &mut Report) -> Resu
                 r.removed.push(AnyId::Event(u));
             }
             d.remove_sequence(*seq)?;
+            crate::looper::sequence_removed(d, *seq)?;
             r.removed.push(AnyId::Seq(*seq));
         }
         SequenceCmd::SetKind { seq, kind } => d.seq_mut(*seq)?.kind = kind.clone(),

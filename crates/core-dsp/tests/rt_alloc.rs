@@ -229,7 +229,11 @@ fn the_loop_engine_never_allocates() {
             200 => engine.set(LoopId::One, true, false, 1.0, 1),
             220 => engine.set(LoopId::One, true, true, 0.5, 2),
             320 => engine.set(LoopId::One, false, false, 1.0, 9),
-            500 => back = loaded.take().and_then(|new| engine.load(LoopId::One, new)),
+            500 => {
+                back = loaded
+                    .take()
+                    .and_then(|new| engine.load(LoopId::One, new).ok())
+            }
             _ => {}
         }
         host.refuse = b % 3 == 0;

@@ -1,0 +1,274 @@
+//! Format version 18 (looper plan Task 5): a looper's plug-in slot may hold
+//! loops. A version-17 song opens unchanged.
+
+use core_model::ModelError;
+use core_model::command::{
+    Command, LoopChange, LooperCmd, MixerCmd, NewLoop, NewMedia, SequenceCmd, apply,
+};
+use core_model::document::{Document, MediaOrigin};
+use core_model::file::{VERSION, from_json, migrate_v17_to_v18, to_json};
+use core_model::ids::{PluginInstanceId, SeqId};
+use core_model::looper::LoopUnit;
+use core_model::mixer::{PluginFormat, PluginRef};
+use serde_json::{Value, json};
+
+fn run(d: &Document, c: Command) -> Document {
+    apply(d, &c).unwrap().doc
+}
+
+/// A song with one sequence, whose master strip holds the built-in `id`.
+fn with_insert(id: &str) -> Document {
+    let d = run(
+        &Document::new(),
+        Command::Sequence(SequenceCmd::New { name: "S".into() }),
+    );
+    let strip = d.mixer().master();
+    run(
+        &d,
+        Command::Mixer(MixerCmd::AddInsert {
+            strip,
+            index: None,
+            plugin: PluginRef {
+                format: PluginFormat::Builtin,
+                id: id.into(),
+                name: "Looper".into(),
+                vendor: "VizDAW".into(),
+                version: "1".into(),
+            },
+        }),
+    )
+}
+
+const SLOT: PluginInstanceId = PluginInstanceId(0);
+
+/// Two layers in loop 1 (one undone, made at half speed and reversed), and
+/// loop 2 set to 6 beats.
+fn looper_song() -> Document {
+    let mut d = with_insert("looper");
+    for n in 1..=2 {
+        d = run(
+            &d,
+            Command::Looper(LooperCmd::AddLayer {
+                slot: SLOT,
+                seq: SeqId(0),
+                loop_: 0,
+                media: NewMedia {
+                    path: format!("Media/Loops/Loop {n}.caf"),
+                    sample_rate: 44_100,
+                    channels: 2,
+                    length_frames: 88_163,
+                    content_hash: format!("hash-{n}"),
+                    name: format!("Loop {n}"),
+                },
+                row: NewLoop {
+                    unit: LoopUnit::Bars,
+                    count: 0,
+                    beats: Some(4),
+                    frames_exact: 88_163.265_306_122_45,
+                    rate: 44_100.0,
+                    bpm: 120.05,
+                    beats_per_bar: 4,
+                    offset_beats: 1.0 / 3.0,
+                    on: true,
+                    speed: n as f32,
+                    reversed: n == 2,
+                },
+            }),
+        );
+    }
+    d = run(
+        &d,
+        Command::Looper(LooperCmd::ShowLayers {
+            slot: SLOT,
+            loop_: 0,
+            shown: 1,
+        }),
+    );
+    run(
+        &d,
+        Command::Looper(LooperCmd::Set {
+            slot: SLOT,
+            loop_: 1,
+            change: LoopChange::Length {
+                unit: LoopUnit::Beats,
+                count: 6,
+            },
+        }),
+    )
+}
+
+fn json_of(d: &Document) -> Value {
+    serde_json::from_str(&to_json(d).unwrap()).unwrap()
+}
+
+#[test]
+fn this_build_writes_version_18() {
+    assert_eq!(VERSION, 18);
+}
+
+#[test]
+fn a_v17_song_opens_and_saves_with_only_the_version_changed() {
+    let d = with_insert("looper");
+    let now = to_json(&d).unwrap();
+    let old = now.replace("\"version\": 18", "\"version\": 17");
+    assert_ne!(old, now);
+    let v: Value = serde_json::from_str(&old).unwrap();
+    assert_eq!(migrate_v17_to_v18(v.clone()).unwrap(), v);
+    let back = from_json(&old).unwrap();
+    assert_eq!(back, d);
+    // Every other byte is the same.
+    assert_eq!(to_json(&back).unwrap(), now);
+    let slot = &v["document"]["mixer"]["strips"][0]["inserts"][0];
+    assert!(slot.get("looper").is_none());
+}
+
+#[test]
+fn a_looper_song_round_trips() {
+    let d = looper_song();
+    let text = to_json(&d).unwrap();
+    let back = from_json(&text).unwrap();
+    assert_eq!(back, d);
+    assert_eq!(to_json(&back).unwrap(), text);
+    let v = json_of(&d);
+    let l = &v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"];
+    assert_eq!(l["stop_at"], "now");
+    assert_eq!(l["loops"][1]["unit"], "beats");
+    assert_eq!(l["loops"][0]["layers"][1]["reversed"], true);
+    assert_eq!(v["document"]["media"][0]["origin"], "looped");
+    assert_eq!(
+        back.media().values().next().unwrap().origin,
+        MediaOrigin::Looped
+    );
+}
+
+#[test]
+fn bad_loops_are_refused_with_the_slot_named() {
+    let good = json_of(&looper_song());
+    type Change = fn(&mut Value);
+    let bad: [(&str, Change); 30] = [
+        // What a value that is not a number is written as.
+        ("level NaN", |l| l["loops"][0]["level_db"] = Value::Null),
+        ("tempo NaN", |l| l["loops"][0]["bpm"] = Value::Null),
+        ("length NaN", |l| {
+            l["loops"][0]["frames_exact"] = Value::Null
+        }),
+        ("offset NaN", |l| {
+            l["loops"][0]["offset_beats"] = Value::Null
+        }),
+        ("rate NaN", |l| l["loops"][0]["rate"] = Value::Null),
+        // Past what the level's type holds: infinite.
+        ("level inf", |l| l["loops"][0]["level_db"] = json!(1e300)),
+        ("empty loop's level", |l| {
+            l["loops"][1]["level_db"] = Value::Null
+        }),
+        ("empty loop's offset", |l| {
+            l["loops"][1]["offset_beats"] = Value::Null
+        }),
+        ("tempo 0", |l| l["loops"][0]["bpm"] = json!(0.0)),
+        ("length 0", |l| l["loops"][0]["frames_exact"] = json!(0.0)),
+        ("rate below 0", |l| l["loops"][0]["rate"] = json!(-1.0)),
+        ("rate too low", |l| l["loops"][0]["rate"] = json!(7_999.0)),
+        ("rate too high", |l| {
+            l["loops"][0]["rate"] = json!(768_001.0)
+        }),
+        ("under a frame", |l| {
+            l["loops"][0]["frames_exact"] = json!(0.9)
+        }),
+        ("over 10 minutes", |l| {
+            l["loops"][0]["frames_exact"] = json!(44_100.0 * 600.0 + 1.0)
+        }),
+        ("too slow", |l| l["loops"][0]["bpm"] = json!(4.9)),
+        ("too fast", |l| l["loops"][0]["bpm"] = json!(999.1)),
+        ("too far on", |l| {
+            l["loops"][0]["offset_beats"] = json!(1_000_001.0)
+        }),
+        ("too far back", |l| {
+            l["loops"][0]["offset_beats"] = json!(-1_000_001.0)
+        }),
+        ("empty loop's rate", |l| l["loops"][1]["rate"] = json!(1.0)),
+        ("no beats", |l| l["loops"][0]["beats"] = json!(0)),
+        ("no beats in a bar", |l| {
+            l["loops"][0]["beats_per_bar"] = json!(0)
+        }),
+        ("none shown", |l| l["loops"][0]["shown"] = json!(0)),
+        ("too many shown", |l| l["loops"][0]["shown"] = json!(3)),
+        ("129 layers", |l| {
+            let one = l["loops"][0]["layers"][0].clone();
+            l["loops"][0]["layers"] = Value::Array(vec![one; 129]);
+        }),
+        ("speed 1.5", |l| {
+            l["loops"][0]["layers"][0]["speed"] = json!(1.5)
+        }),
+        ("speed 0", |l| {
+            l["loops"][0]["layers"][0]["speed"] = json!(0.0)
+        }),
+        ("speed NaN", |l| {
+            l["loops"][0]["layers"][0]["speed"] = Value::Null
+        }),
+        ("unknown media", |l| {
+            l["loops"][0]["layers"][1]["media"] = json!(7)
+        }),
+        ("unknown sequence", |l| l["seq"] = json!(7)),
+    ];
+    let name = SLOT.to_string();
+    let refused = |what: &str, v: &Value| match from_json(&v.to_string()) {
+        Err(ModelError::Corrupt { problems }) => {
+            assert!(
+                problems.iter().any(|p| p.contains(&name)),
+                "{what}: {problems:?}"
+            );
+        }
+        other => panic!("{what}: {other:?}"),
+    };
+    for (what, change) in bad {
+        let mut v = good.clone();
+        change(&mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]);
+        refused(what, &v);
+    }
+    // Loops on a slot that is no looper.
+    let mut v = good.clone();
+    v["document"]["mixer"]["strips"][0]["inserts"][0]["plugin"]["id"] = json!("reverb");
+    refused("another plug-in", &v);
+    // 128 layers are fine.
+    let mut v = good.clone();
+    let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][0];
+    l["layers"] = Value::Array(vec![l["layers"][0].clone(); 128]);
+    assert!(from_json(&v.to_string()).is_ok());
+}
+
+#[test]
+fn a_loop_at_the_bounds_opens() {
+    let good = json_of(&looper_song());
+    for (rate, frames, bpm, offset) in [
+        (8_000.0, 1.0, 5.0, -1_000_000.0),
+        (768_000.0, 768_000.0 * 600.0, 999.0, 1_000_000.0),
+    ] {
+        let mut v = good.clone();
+        let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][0];
+        l["rate"] = json!(rate);
+        l["frames_exact"] = json!(frames);
+        l["bpm"] = json!(bpm);
+        l["offset_beats"] = json!(offset);
+        assert!(from_json(&v.to_string()).is_ok(), "{rate}");
+    }
+}
+
+#[test]
+fn an_empty_loop_opens_off_with_nothing_shown() {
+    let d = looper_song();
+    let mut v = json_of(&d);
+    let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"][1];
+    l["on"] = json!(true);
+    l["shown"] = json!(3);
+    assert_eq!(from_json(&v.to_string()).unwrap(), d);
+}
+
+#[test]
+fn a_v19_song_is_refused_as_newer() {
+    let mut v = json_of(&looper_song());
+    v["version"] = json!(19);
+    assert_eq!(
+        from_json(&v.to_string()),
+        Err(ModelError::NewerFormat { found: 19 })
+    );
+}

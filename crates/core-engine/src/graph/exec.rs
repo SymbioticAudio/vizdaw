@@ -89,6 +89,8 @@ pub struct InsertState {
     /// The last block went through `bypass` (so entering bypass again
     /// starts it from silence, not from audio of the previous bypass).
     in_bypass: bool,
+    /// [`EffectNode::needs_exact_wraps`].
+    exact_wraps: bool,
 }
 
 impl InsertState {
@@ -100,6 +102,7 @@ impl InsertState {
         latency: u32,
     ) -> InsertState {
         let latency = if node.is_some() { latency } else { 0 };
+        let exact_wraps = node.as_ref().is_some_and(|n| n.needs_exact_wraps());
         InsertState {
             node,
             instance,
@@ -107,6 +110,7 @@ impl InsertState {
             faulted: false,
             bypass: DelayLine::new(latency),
             in_bypass: false,
+            exact_wraps,
         }
     }
 }
@@ -276,6 +280,8 @@ pub struct Graph {
     shape: u64,
     max_frames: u32,
     instruments: u64,
+    /// One of its inserts needs exact wraps.
+    exact_wraps: bool,
     /// `(new index, old index, bypass line for the new spec latency)`.
     adopt: Box<[(usize, usize, DelayLine)]>,
     nodes: Box<[UnsafeCell<NodeState>]>,
@@ -369,6 +375,7 @@ impl Graph {
         let mut inserts = Vec::new();
         let mut adopt = Vec::new();
         let mut instruments = 0u64;
+        let mut exact_wraps = false;
         let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut indegree = vec![0u32; n];
         let mut edge = |from: usize, to: usize, succ: &mut Vec<Vec<usize>>| {
@@ -461,6 +468,7 @@ impl Graph {
                                 Some(InsertState::new(None, ins.instance, ins.latency))
                             }
                         };
+                        exact_wraps |= state.as_ref().is_some_and(|s| s.exact_wraps);
                         inserts.push(UnsafeCell::new(state));
                     }
                     defs.push(NodeDef::Strip {
@@ -553,6 +561,7 @@ impl Graph {
             shape: spec.shape(),
             max_frames,
             instruments,
+            exact_wraps,
             adopt: adopt.into_boxed_slice(),
             nodes: nodes.into_boxed_slice(),
             inserts: inserts.into_boxed_slice(),
@@ -655,6 +664,13 @@ impl Graph {
     /// Bitmask of the targets that have an instrument node.
     pub fn instruments(&self) -> u64 {
         self.instruments
+    }
+
+    /// Whether one of its inserts keeps time by the song
+    /// ([`EffectNode::needs_exact_wraps`]); an insert to be adopted counts
+    /// once it is. // RT
+    pub fn needs_exact_wraps(&self) -> bool {
+        self.exact_wraps
     }
 
     /// Installs the mixer's controls and its VCAs (after `build`). Not RT.
@@ -936,6 +952,7 @@ impl Graph {
                     st.in_bypass = false;
                 }
             }
+            self.exact_wraps |= taken.as_ref().is_some_and(|s| s.exact_wraps);
             if let Some(cell) = self.inserts.get_mut(*new) {
                 *cell.get_mut() = taken;
             }

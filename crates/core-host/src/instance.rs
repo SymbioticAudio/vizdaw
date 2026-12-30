@@ -20,6 +20,10 @@ pub trait AudioProcessor: Send {
     fn process(&mut self, ctx: &mut ProcessCtx<'_>) -> ProcessStatus;
     /// Clears voices, delay memory and envelopes. // RT
     fn reset(&mut self);
+    /// As `EffectNode::needs_exact_wraps`: it keeps time by the song.
+    fn needs_exact_wraps(&self) -> bool {
+        false
+    }
 }
 
 /// What an instance asked for since the last [`PluginInstance::idle`].
