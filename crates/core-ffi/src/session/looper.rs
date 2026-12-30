@@ -1775,8 +1775,15 @@ impl Inner {
 
     /// Before an autosave or a copy is written to `package`: the loops that
     /// only it may name are on the list of kept recordings first, so that
-    /// they are offered wherever the song is opened next.
+    /// they are offered wherever the song is opened next. `package` is the
+    /// song's own.
     pub(super) fn list_loops(&mut self, package: &Path) {
+        // Its folder comes with the first loop file. Without one there is
+        // none to offer, and no need to go through the whole history.
+        let none = matches!(package.join(LOOPS_DIR).try_exists(), Ok(false));
+        if none && self.unsaved_loops.is_empty() {
+            return;
+        }
         let saved = self.clean.clone();
         self.note_loops(&saved);
         if !self.unsaved_loops.is_empty() {

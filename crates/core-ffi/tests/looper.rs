@@ -1476,6 +1476,66 @@ fn a_loop_from_a_restored_autosave_is_cleared_for_good() {
     z.s.close().unwrap();
 }
 
+/// What `pkg` holds, without its autosaves.
+fn files_of(pkg: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![pkg.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if !path.is_dir() {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            } else if !path.ends_with("Autosave") {
+                dirs.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn an_autosave_of_a_song_without_loops_writes_nothing_else() {
+    let _g = serial();
+    let _place = Untitled::new();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.level(One, -6.0);
+    // The first one writes the looper's plug-in state too.
+    autosaved(&x.s, &pkg, "");
+    assert!(!pkg.join("recordings.json").exists());
+    let before = files_of(&pkg);
+    another_sequence(&x);
+    autosaved(&x.s, &pkg, "\"Other\"");
+    assert!(files_of(&pkg) == before, "only the autosave is new");
+    x.s.close().unwrap();
+}
+
+/// Neither the song nor the autosave names it: only a Redo has it.
+#[test]
+fn a_loop_that_only_the_history_knows_is_listed_at_an_autosave() {
+    let _g = serial();
+    let _place = Untitled::new();
+    let x = song();
+    let pkg = x.save_as("P");
+    // The song is unsaved without the loop too.
+    x.level(One, -6.0);
+    x.record(One, 300);
+    x.wait_layers(One, 1);
+    x.s.undo().unwrap();
+    x.wait_layers(One, 0);
+    let list = pkg.join("recordings.json");
+    let names = |p: &Path| std::fs::read_to_string(p).is_ok_and(|s| s.contains(FILE));
+    assert!(!names(&list));
+    autosaved(&x.s, &pkg, "");
+    assert!(names(&list));
+    simulate_crash(x.s);
+    reset_host();
+    let y = open(&pkg, x.slot);
+    assert_eq!(offered(&y), [FILE]);
+    y.s.close().unwrap();
+}
+
 #[test]
 fn a_clear_that_is_not_saved_leaves_the_loop() {
     let _g = serial();
