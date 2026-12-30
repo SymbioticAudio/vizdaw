@@ -186,13 +186,7 @@ fn apply(plugin: &Plugin, p: &Preset<'_>) -> Result<(), &'static str> {
 /// into `plugin`. A damaged or foreign blob is refused before the plug-in
 /// is called; a stream the plug-in refuses puts back the state it had.
 pub(crate) fn load(plugin: &Plugin, class_id: &[u8; 16], bytes: &[u8]) -> Result<(), HostError> {
-    let p = read(bytes).map_err(HostError::StateRejected)?;
-    if p.class_id != *class_id {
-        return Err(HostError::StateRejected(format!(
-            "the VST3 state is for another plug-in ({})",
-            class_id_hex(&p.class_id)
-        )));
-    }
+    let p = check(class_id, bytes)?;
     // What to put back if the plug-in refuses part way (none when it
     // cannot say what it has: then there is nothing to put back).
     let before = save(plugin, class_id).ok();
@@ -202,6 +196,29 @@ pub(crate) fn load(plugin: &Plugin, class_id: &[u8; 16], bytes: &[u8]) -> Result
         }
         HostError::StateRejected(why.into())
     })
+}
+
+/// [`load`] without a way back: for a caller that holds the state the
+/// plug-in has.
+pub(crate) fn load_over(
+    plugin: &Plugin,
+    class_id: &[u8; 16],
+    bytes: &[u8],
+) -> Result<(), HostError> {
+    let p = check(class_id, bytes)?;
+    apply(plugin, &p).map_err(|why| HostError::StateRejected(why.into()))
+}
+
+/// The parts of `bytes`, a blob for class `class_id`.
+fn check<'a>(class_id: &[u8; 16], bytes: &'a [u8]) -> Result<Preset<'a>, HostError> {
+    let p = read(bytes).map_err(HostError::StateRejected)?;
+    if p.class_id != *class_id {
+        return Err(HostError::StateRejected(format!(
+            "the VST3 state is for another plug-in ({})",
+            class_id_hex(&p.class_id)
+        )));
+    }
+    Ok(p)
 }
 
 #[cfg(test)]

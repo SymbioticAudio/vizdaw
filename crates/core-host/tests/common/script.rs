@@ -112,6 +112,8 @@ pub struct Script {
     pub made: AtomicUsize,
     /// The instances up to this one refuse every state, as above.
     pub refuse_until: AtomicUsize,
+    /// A refused state changes nothing at all.
+    pub refuse_whole: AtomicBool,
     /// `save_state` fails.
     pub save_fails: AtomicBool,
 }
@@ -319,7 +321,9 @@ impl PluginInstance for FakeInstance {
         let refused = self.number <= self.script.refuse_until.load(Ordering::Relaxed)
             || self.script.refused_states.lock().unwrap().contains(&text);
         let entries: Vec<&str> = text.split(';').filter(|s| !s.is_empty()).collect();
-        let n = if refused {
+        let n = if refused && self.script.refuse_whole.load(Ordering::Relaxed) {
+            0
+        } else if refused {
             entries.len().div_ceil(2)
         } else {
             *self.script.soft.lock().unwrap() = None;

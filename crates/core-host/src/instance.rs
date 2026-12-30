@@ -172,6 +172,13 @@ pub trait PluginInstance {
     }
     /// Restores a state from [`PluginInstance::save_state`].
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError>;
+    /// [`PluginInstance::load_state`] by a caller that holds the state the
+    /// plug-in has now and loads it back after a refusal: a format that
+    /// saves that state itself to do so (VST3) need not. After an error the
+    /// plug-in may have part of `data`.
+    fn load_state_over(&mut self, data: &[u8]) -> Result<(), HostError> {
+        self.load_state(data)
+    }
     /// Sets parameters while inactive (load: state first, then the
     /// overlay, spec §4). Active instances get values through the
     /// processor instead.

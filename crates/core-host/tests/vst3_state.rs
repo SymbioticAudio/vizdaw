@@ -390,3 +390,23 @@ fn an_empty_controller_chunk_reaches_the_controller() {
     assert_eq!(probe.counters().controller_set_states, before + 1);
     assert!(close(inst.param_value(GAIN).unwrap(), -6.0));
 }
+
+/// A caller with its own way back: the plug-in's state is not saved again,
+/// and is whole once the caller loads it back.
+#[test]
+fn a_load_over_a_state_the_caller_holds_does_not_save_it_again() {
+    let (_d, copy, probe) = private();
+    let other = gain_at(&probe, &copy, -6.0, 9).save_state().unwrap();
+    let mut inst = gain_at(&probe, &copy, -20.0, 5);
+    let mine = inst.save_state().unwrap();
+    probe.set_mode(Vst3Mode::ControllerStateRefused);
+    let before = probe.counters().component_set_states;
+    rejected(inst.load_state_over(&other), "refused");
+    let tried = probe.counters().component_set_states - before;
+    assert_eq!(tried, 1, "nothing put back");
+    probe.set_mode(Vst3Mode::Normal);
+    inst.load_state(&mine).unwrap();
+    assert_eq!(inst.save_state().unwrap(), mine);
+    inst.load_state_over(&other).unwrap();
+    assert_eq!(inst.save_state().unwrap(), other);
+}

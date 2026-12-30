@@ -63,7 +63,9 @@ pub struct IdleReport {
     /// host closed itself (plan 5e-1 Ruling 15): automation writes from
     /// them.
     pub param_events: Vec<(PluginInstanceId, ParamEvent)>,
-    /// Saved states a plugin rejected on load (it plays with its defaults).
+    /// States of the song a plugin refused, and why: on load (it plays with
+    /// its defaults), or on an undo or a redo (it plays on as it was, if
+    /// need be in a fresh instance).
     pub rejected_state: Vec<(PluginInstanceId, String)>,
     /// Instances whose parameter list or values changed outside a gesture
     /// (refresh their parameter lists).
@@ -265,6 +267,10 @@ pub(crate) struct Live {
     /// Cleared by the instance's own change (a preset it loads), which an
     /// overlay cannot hold, and by a state that loads.
     pub(crate) keep_refused: bool,
+    /// Overlay values of the document over the state it refused on an undo
+    /// or a redo: they belong to that state, so they do not go over the
+    /// sound it plays on with. One counts while the document says it.
+    withheld: BTreeMap<ParamId, f64>,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
     pub(crate) base: BTreeMap<ParamId, f64>,
@@ -319,6 +325,9 @@ pub(crate) struct Held {
     pub(crate) bytes: Arc<[u8]>,
     /// The values that state does not hold yet.
     unsaved: Vec<(ParamId, f64)>,
+    /// Every value it plays: the last resort, when no instance takes
+    /// `bytes`.
+    values: Vec<(ParamId, f64)>,
 }
 
 impl Held {
@@ -347,12 +356,20 @@ pub(crate) enum Swap {
     Lost(String),
 }
 
-/// What a fresh instance loads in place of the song's state, which the last
-/// one refused.
+/// The sound a fresh instance gets after the last one refused to take it
+/// back.
 pub(crate) struct Comeback {
     /// The song's state then: with any other the song's counts.
-    pub(crate) instead_of: Option<StateBlobId>,
+    pub(crate) song: Option<StateBlobId>,
     pub(crate) held: Held,
+}
+
+/// The document's state a running plug-in refused ([`apply_want`]).
+struct Refusal {
+    why: String,
+    /// Set when it did not take its old state back either: the instance is
+    /// to be taken down for a fresh one.
+    comeback: Option<Comeback>,
 }
 
 /// An engine load `service` ran that the engine refused (an error, or a
@@ -440,6 +457,9 @@ pub struct PluginHost {
     /// read (with the ends the host made itself), reported by the next
     /// `idle` or `service` as `param_events`.
     raw: Vec<(PluginInstanceId, ParamEvent)>,
+    /// States `sync` found refused since the last report, reported by the
+    /// next `idle` or `service` as `rejected_state`.
+    refusals: Vec<(PluginInstanceId, String)>,
     gesture_timeout: Duration,
     own_change_quiet: Duration,
     /// The document's automated plug-in parameters, with the sequences
@@ -516,6 +536,7 @@ impl PluginHost {
             comebacks: BTreeMap::new(),
             ended: Vec::new(),
             raw: Vec::new(),
+            refusals: Vec::new(),
             gesture_timeout: GESTURE_TIMEOUT,
             own_change_quiet: OWN_CHANGE_QUIET,
             automated: None,
@@ -960,7 +981,7 @@ impl PluginHost {
         let State::Live(l) = state else {
             return;
         };
-        let overlay = want.params.get(&param).copied();
+        let overlay = overlay_value(l, &want.params, param);
         let Some(v) = overlay.or_else(|| l.base.get(&param).copied()) else {
             return;
         };
@@ -1019,8 +1040,7 @@ impl PluginHost {
         for id in gone {
             self.remove(id);
         }
-        // Those that took neither a restored state nor their own again.
-        let mut lost: Vec<(PluginInstanceId, Comeback)> = Vec::new();
+        let mut refused: Vec<(PluginInstanceId, Refusal)> = Vec::new();
         for (id, want) in wanted {
             if !want.instrument && is_looper(&want.plugin) {
                 self.loopers.entry(id).or_default();
@@ -1032,7 +1052,7 @@ impl PluginHost {
                     s.want = want;
                     match &mut s.state {
                         State::Live(l) => {
-                            lost.extend(apply_want(id, l, &s.want).map(|c| (id, c)));
+                            refused.extend(apply_want(id, l, &s.want).map(|r| (id, r)));
                         }
                         State::Failed(w) if w.is_empty() => {
                             self.start_load(id);
@@ -1045,7 +1065,7 @@ impl PluginHost {
                     // removed instance back (an undo): the engine still
                     // plays it, so keep using it.
                     if let Some(mut live) = self.revive(id, &want) {
-                        lost.extend(apply_want(id, &mut live, &want).map(|c| (id, c)));
+                        refused.extend(apply_want(id, &mut live, &want).map(|r| (id, r)));
                         self.slots.insert(
                             id,
                             Slot {
@@ -1069,9 +1089,12 @@ impl PluginHost {
                 }
             }
         }
-        for (id, comeback) in lost {
-            self.take_down(id, Some(comeback));
-            self.start_load(id);
+        for (id, r) in refused {
+            self.refusals.push((id, r.why));
+            if let Some(comeback) = r.comeback {
+                self.take_down(id, comeback);
+                self.start_load(id);
+            }
         }
         let ready = self.pending() == 0;
         if !ready {
@@ -1196,9 +1219,8 @@ impl PluginHost {
     }
 
     /// Takes the instance of slot `id` down, as an unloaded one goes; the
-    /// next `sync` loads a fresh one, which gets `comeback`, or without it
-    /// what the document says.
-    pub(crate) fn take_down(&mut self, id: PluginInstanceId, comeback: Option<Comeback>) {
+    /// next `sync` loads a fresh one, which gets `comeback`.
+    pub(crate) fn take_down(&mut self, id: PluginInstanceId, comeback: Comeback) {
         let Some(want) = self.slots.get(&id).map(|s| s.want.clone()) else {
             return;
         };
@@ -1212,7 +1234,7 @@ impl PluginHost {
             },
         );
         self.shelf.set_reason(id, "restarting");
-        self.comebacks.extend(comeback.map(|c| (id, c)));
+        self.comebacks.insert(id, comeback);
         // The engine still plays the old one.
         self.evicted.insert(id);
         self.owed_load = true;
@@ -1322,6 +1344,7 @@ impl PluginHost {
             self.service_instance(id, &mut r);
         }
         r.param_events.append(&mut self.raw);
+        r.rejected_state.append(&mut self.refusals);
         r
     }
 
@@ -1380,6 +1403,7 @@ impl PluginHost {
             refused: None,
             refused_bytes: None,
             keep_refused: false,
+            withheld: BTreeMap::new(),
             base: BTreeMap::new(),
             defaults: None,
             sent: BTreeMap::new(),
@@ -1393,18 +1417,27 @@ impl PluginHost {
         let comeback = self
             .comebacks
             .remove(&id)
-            .filter(|c| c.instead_of == want.state.as_ref().map(|(sid, _)| *sid));
+            .filter(|c| c.song == want.state.as_ref().map(|(sid, _)| *sid));
+        // Whether the song itself holds that sound.
+        let in_song = comeback.as_ref().is_some_and(|c| {
+            want.state
+                .as_ref()
+                .is_some_and(|(_, b)| b[..] == c.held.bytes[..])
+        });
         // State first, then the overlay (spec §4).
-        if let Some(c) = comeback {
+        if let Some(c) = comeback.as_ref().filter(|_| !in_song) {
             if let Some((sid, bytes)) = &want.state {
                 refuse_state(&mut live, *sid, bytes);
                 // As when a refusal leaves it playing (`apply_want`): no
-                // stored state holds what it plays.
+                // stored state holds what it plays, and the document's
+                // values go with the refused one.
                 live.applied_state = Some(*sid);
                 live.applied_bytes = Some(Arc::default());
                 live.defaults = Some(current_values(live.inst.as_mut()));
+                live.withheld.clone_from(&want.params);
             }
             if !c.held.put_back(&mut live) {
+                let _ = live.inst.set_params(&c.held.values);
                 let why = "it refused its own settings".to_string();
                 r.rejected_state.push((id, why));
             }
@@ -1416,6 +1449,9 @@ impl PluginHost {
                 }
                 Err(e) => {
                     refuse_state(&mut live, *sid, bytes);
+                    if let Some(c) = &comeback {
+                        let _ = live.inst.set_params(&c.held.values);
+                    }
                     r.rejected_state.push((id, e.to_string()));
                 }
             }
@@ -1424,9 +1460,10 @@ impl PluginHost {
         if live.applied_state.is_none() {
             live.defaults = Some(live.base.clone());
         }
-        let overlay: Vec<(ParamId, f64)> = want.params.iter().map(|(k, v)| (*k, *v)).collect();
+        let params = overlay_to_send(&live, &want.params);
+        let overlay: Vec<(ParamId, f64)> = params.iter().map(|(k, v)| (*k, *v)).collect();
         if live.inst.set_params(&overlay).is_ok() {
-            live.sent = want.params.clone();
+            live.sent = params;
         }
         match self.activate(id, &mut live, want.instrument) {
             Ok(()) => {
@@ -1762,8 +1799,10 @@ impl PluginHost {
             self.owed_load = true;
         }
         let ready = self.sync(doc);
-        // The ends of gestures the sync closed (a slot that went).
+        // The ends of gestures the sync closed (a slot that went), and the
+        // states refused in it.
         r.param_events.append(&mut self.raw);
+        r.rejected_state.append(&mut self.refusals);
         let changed = self.refused.as_ref().is_some_and(|f| {
             !r.loaded.is_empty()
                 || !r.failed.is_empty()
@@ -2153,7 +2192,11 @@ pub(crate) fn held_sound(l: &mut Live) -> Result<Held, String> {
         .filter_map(|p| l.inst.param_value(p).map(|v| (p, v)))
         .filter(|(_, v)| v.is_finite())
         .collect();
-    unsaved.extend(coming);
+    unsaved.extend(&coming);
+    let mut values = current_values(l.inst.as_mut());
+    values.extend(coming);
+    let info = l.inst.info();
+    values.retain(|p, v| v.is_finite() && info.param(*p).is_some_and(|i| !i.read_only));
     let bytes = l.inst.save_state().map_err(reason)?;
     if bytes.is_empty() {
         return Err("it gave none".into());
@@ -2161,13 +2204,14 @@ pub(crate) fn held_sound(l: &mut Live) -> Result<Held, String> {
     Ok(Held {
         bytes: Arc::from(bytes),
         unsaved: unsaved.into_iter().collect(),
+        values: values.into_iter().collect(),
     })
 }
 
 /// Loads `bytes` into `l`; when the plug-in refuses them, loads `old` back
 /// (a plug-in may apply part of a state before it gives up).
 pub(crate) fn swap_state(l: &mut Live, bytes: &[u8], old: &Held) -> Swap {
-    let Err(e) = l.inst.load_state(bytes) else {
+    let Err(e) = l.inst.load_state_over(bytes) else {
         return Swap::Loaded;
     };
     if old.put_back(l) {
@@ -2183,6 +2227,21 @@ fn refuse_state(l: &mut Live, sid: StateBlobId, bytes: &Arc<[u8]>) {
     l.refused = Some(sid);
     l.refused_bytes = Some(bytes.clone());
     l.keep_refused = true;
+}
+
+/// The document's overlay value of `param` that `l` is to have: none while
+/// it is withheld.
+fn overlay_value(l: &Live, doc: &BTreeMap<ParamId, f64>, param: ParamId) -> Option<f64> {
+    doc.get(&param)
+        .copied()
+        .filter(|v| l.withheld.get(&param) != Some(v))
+}
+
+/// The document's overlay `doc` without the values withheld from `l`.
+fn overlay_to_send(l: &Live, doc: &BTreeMap<ParamId, f64>) -> BTreeMap<ParamId, f64> {
+    doc.keys()
+        .filter_map(|p| overlay_value(l, doc, *p).map(|v| (*p, v)))
+        .collect()
 }
 
 /// The state the document stores for `l`, slot `id`, when `l` refused it
@@ -2272,7 +2331,7 @@ pub(crate) fn keep_for(
         .copied()
         .filter_map(|p| {
             let before = live.base.get(&p).copied()?;
-            let static_value = overlay.and_then(|o| o.get(&p)).copied();
+            let static_value = overlay.and_then(|o| overlay_value(live, o, p));
             Some((p, static_value.unwrap_or(before)))
         })
         .filter(|(_, v)| v.is_finite())
@@ -2309,6 +2368,7 @@ pub(crate) fn adopt_blob(
     live.refused = None;
     live.refused_bytes = None;
     live.keep_refused = false;
+    live.withheld.clear();
     // The overlay, and values the document had not caught up with, are
     // now part of the state; a kept parameter's are not.
     let sent = std::mem::take(&mut live.sent);
@@ -2613,14 +2673,23 @@ fn same_bytes(want: &Want, held: &mut Option<Arc<[u8]>>) -> bool {
 /// What did not fit the queue is sent again by the next call (Plan Ruling
 /// 15).
 ///
-/// A state the plug-in refuses leaves what it plays, as
-/// [`PluginHost::load_sound`] does; a plug-in that cannot give its settings
-/// is not given another state, as there is no way back. When it does not
-/// take its old state back either, that is returned: the instance is to be
-/// taken down for a fresh one.
+/// A state the plug-in refuses is returned, and leaves what it plays, as in
+/// [`PluginHost::load_sound`]: the document's overlay goes with that state
+/// and is withheld, until an edit gives a parameter another value. Unlike
+/// there, a plug-in that cannot give its settings is given the state all the
+/// same: the document has it already, and it normally loads.
 #[must_use]
-fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Comeback> {
+fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Refusal> {
     let want_state = want.state.as_ref().map(|(sid, _)| *sid);
+    if l.refused.is_some() && l.refused != want_state {
+        // Another state is wanted: the refused one is tried again when it
+        // is wanted again.
+        l.refused = None;
+        l.refused_bytes = None;
+        l.keep_refused = false;
+        l.withheld.clear();
+    }
+    let mut refusal = None;
     let applied = want_state == l.applied_state && same_bytes(want, &mut l.applied_bytes);
     // A refused state is tried once while it is wanted: a plug-in that
     // applies part of it before giving up would undo the edits made since.
@@ -2636,40 +2705,55 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Comebac
                     bytes.len()
                 );
                 let coming = queued(l);
-                let old = held_sound(l);
+                let old = held_sound(l).ok();
                 let swap = match &old {
-                    Ok(old) => swap_state(l, bytes, old),
-                    Err(why) => Swap::Kept(why.clone()),
+                    Some(old) => swap_state(l, bytes, old),
+                    None => match l.inst.load_state(bytes) {
+                        Ok(()) => Swap::Loaded,
+                        Err(e) => Swap::Kept(reason(e)),
+                    },
                 };
-                match (swap, old) {
-                    (Swap::Loaded, _) => {
-                        l.refused = None;
-                        l.refused_bytes = None;
-                        l.keep_refused = false;
-                        l.applied_state = Some(*sid);
-                        l.applied_bytes = Some(bytes.clone());
+                let (why, lost) = match swap {
+                    Swap::Loaded => (None, false),
+                    Swap::Kept(why) => (Some(why), false),
+                    Swap::Lost(why) => (Some(why), true),
+                };
+                if let Some(why) = why {
+                    crate::plugin_trace!("host", "slot={} state refused: {why}", id.0);
+                    let unread = old.is_none();
+                    let comeback = old.filter(|_| lost).map(|held| Comeback {
+                        song: want_state,
+                        held,
+                    });
+                    if comeback.is_some() {
+                        return Some(Refusal { why, comeback });
+                    }
+                    refusal = Some(Refusal { why, comeback });
+                    refuse_state(l, *sid, bytes);
+                    let stays = keep_playing(l, want);
+                    if unread {
+                        // Nothing was put back: it may have part of the
+                        // refused state.
                         l.base = current_values(l.inst.as_mut());
-                        l.sent.clear();
-                        l.pending.clear();
-                        forget_own_change(id, l);
-                        push_loaded(l, &coming, &want.params);
                     }
-                    (Swap::Lost(_), Ok(held)) => {
-                        return Some(Comeback {
-                            instead_of: want_state,
-                            held,
-                        });
+                    if stays || unread {
+                        // No stored state holds what it plays: the next
+                        // one wanted is loaded, the last one too.
+                        l.applied_state = Some(*sid);
+                        l.applied_bytes = Some(Arc::default());
                     }
-                    (Swap::Kept(why) | Swap::Lost(why), _) => {
-                        crate::plugin_trace!("host", "slot={} state refused: {why}", id.0);
-                        refuse_state(l, *sid, bytes);
-                        if keep_playing(l, want) {
-                            // No stored state holds what it plays: the next
-                            // one wanted is loaded, the last one too.
-                            l.applied_state = Some(*sid);
-                            l.applied_bytes = Some(Arc::default());
-                        }
-                    }
+                } else {
+                    l.refused = None;
+                    l.refused_bytes = None;
+                    l.keep_refused = false;
+                    l.withheld.clear();
+                    l.applied_state = Some(*sid);
+                    l.applied_bytes = Some(bytes.clone());
+                    l.base = current_values(l.inst.as_mut());
+                    l.sent.clear();
+                    l.pending.clear();
+                    forget_own_change(id, l);
+                    push_loaded(l, &coming, &want.params);
                 }
             }
             None => {
@@ -2706,10 +2790,11 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Comebac
         let doc = want.params.get(p).copied();
         doc == pend.doc && doc != Some(pend.value)
     });
+    let params = overlay_to_send(l, &want.params);
     let removed: Vec<(ParamId, Option<f64>)> = l
         .sent
         .keys()
-        .filter(|k| !want.params.contains_key(k) && !l.pending.contains_key(k))
+        .filter(|k| !params.contains_key(k) && !l.pending.contains_key(k))
         .map(|k| (*k, l.base.get(k).copied()))
         .collect();
     if removed.iter().any(|(_, v)| v.is_some()) {
@@ -2736,8 +2821,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Comebac
     }
     // Decided before any is sent: a push changes neither `pending` nor
     // another parameter's `sent`.
-    let overlay: Vec<(ParamId, f64)> = want
-        .params
+    let overlay: Vec<(ParamId, f64)> = params
         .iter()
         .filter(|(p, v)| !l.pending.contains_key(p) && l.sent.get(p) != Some(v))
         .map(|(p, v)| (*p, *v))
@@ -2755,19 +2839,23 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Comebac
             l.sent.insert(p, v);
         }
     }
-    None
+    refusal
 }
 
-/// `l` plays on after it refused the document's state: a value it was sent
-/// that the document no longer has stays, as part of what it plays. True
-/// when there was one.
+/// `l` plays on after it refused the document's state: the document's
+/// overlay is withheld, and the values it was sent stay, as part of what it
+/// plays. True when there was one.
 fn keep_playing(l: &mut Live, want: &Want) -> bool {
+    l.withheld.clone_from(&want.params);
     let stay: Vec<ParamId> = l
         .sent
         .keys()
-        .filter(|p| !want.params.contains_key(p))
         // One the document has yet to catch up with stays pending.
-        .filter(|p| l.pending.get(p).is_none_or(|x| x.doc.is_some()))
+        .filter(|p| {
+            l.pending
+                .get(p)
+                .is_none_or(|x| x.doc != want.params.get(p).copied())
+        })
         .copied()
         .collect();
     for p in &stay {

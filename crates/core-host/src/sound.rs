@@ -34,7 +34,9 @@ pub enum SoundError {
     /// The slot is missing, loading or a placeholder.
     #[error("the plug-in is not running")]
     NotRunning,
-    /// An edit is open: a drag, or a knob held in the plug-in's window.
+    /// An edit is open: a drag, or a knob held in the plug-in's window. Or
+    /// Co-Producer acts while a change of the plug-in's own waits for its
+    /// step.
     #[error("an edit is still open")]
     Busy,
     /// The plug-in cannot give its settings: nothing was loaded.
@@ -84,6 +86,15 @@ impl PluginHost {
     /// On any error the song and the Undo history are as they were, but for
     /// [`SoundError::Restarted`], which stores the old sound in the song
     /// (no step) for the fresh instance.
+    ///
+    /// The caller first runs the timer step ([`PluginHost::service`]) and
+    /// commits the gestures it reports, so a finished knob move is a step
+    /// before this one and not after it; and it adopts the own changes
+    /// reported and held ([`PluginHost::adopt_own_change`]) while
+    /// Co-Producer is not acting, as before an undo. The host no longer
+    /// knows of a reported change: it would go into the old sound without a
+    /// step. One it knows of is [`SoundError::Busy`] while Co-Producer
+    /// acts, as the user's step would become part of Co-Producer's.
     pub fn load_sound(
         &mut self,
         history: &mut History,
@@ -111,6 +122,10 @@ impl PluginHost {
         {
             live.keep_refused = false;
             live.own_at = Some(Instant::now());
+        }
+        let own = live.own_at.is_some();
+        if own && history.acting() {
+            return Err(SoundError::Busy);
         }
         let resting = keep_for(live, overlay_of(history.doc(), id).as_ref(), &automated);
         let held = held_sound(live).map_err(SoundError::NoSettings)?;
@@ -149,13 +164,13 @@ impl PluginHost {
         }
         let before = history.clone();
         let pending = live.pending.clone();
+        // Its own change is the user's: refused settings of the song give
+        // way to it, as in `adopt_own_change`.
         let recorded = match kept {
+            _ if own => settings_step(history, id, &old.state, &old.params, OWN_CHANGE_LABEL)
+                .map(drop)
+                .map_err(|e| HostError::StateRejected(e.to_string())),
             Some(blob) => keep_refused_state(live, want, history, id, blob, &automated).map(drop),
-            None if live.own_at.is_some() => {
-                settings_step(history, id, &old.state, &old.params, OWN_CHANGE_LABEL)
-                    .map(drop)
-                    .map_err(|e| HostError::StateRejected(e.to_string()))
-            }
             None => history
                 .capture_state_keeping(id, &old.state, &old.params)
                 .map(drop)
@@ -211,18 +226,11 @@ impl PluginHost {
         let kept = self
             .live_mut(id)
             .is_some_and(|l| kept_refused(l, history, id).is_some());
-        let in_song = !kept
-            && history
-                .capture_state_keeping(id, &old.state, &old.params)
-                .is_ok();
-        let stored = history.doc().plugin_slot(id).and_then(|s| s.state);
-        self.take_down(
-            id,
-            (!in_song).then_some(Comeback {
-                instead_of: stored,
-                held,
-            }),
-        );
+        if !kept {
+            let _ = history.capture_state_keeping(id, &old.state, &old.params);
+        }
+        let song = history.doc().plugin_slot(id).and_then(|s| s.state);
+        self.take_down(id, Comeback { song, held });
     }
 }
 

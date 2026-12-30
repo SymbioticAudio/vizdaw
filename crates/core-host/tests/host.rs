@@ -2399,3 +2399,159 @@ fn undo_refused_both_ways_restarts_the_plugin_with_what_it_played() {
     assert_eq!((script.held(GAIN), script.held(OTHER)), (0.75, 4.0));
     drop(engine);
 }
+
+/// The playing plug-in, its song at a second state (0.75, 4, `soft` 0.5);
+/// one undo goes to `VALUED` with 3.5 for `Other` over it.
+fn over_a_valued_state() -> (
+    History,
+    SeqId,
+    PluginInstanceId,
+    PluginHost,
+    Arc<Script>,
+    Engine,
+    OfflineBackend,
+) {
+    let (mut hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let values = BTreeMap::from([(OTHER, 3.5)]);
+    hist.capture_state_keeping(id, VALUED.as_bytes(), &values)
+        .unwrap();
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=4;soft=0.5;"[..]),
+        },
+    );
+    for _ in 0..4 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    (hist, song, id, host, script, engine, be)
+}
+
+const VALUED: &str = "0=0.25;1=3;";
+
+fn plays(s: &Script) -> (f64, f64, Option<f64>) {
+    (s.held(GAIN), s.held(OTHER), *s.soft.lock().unwrap())
+}
+
+/// Several ticks: the slots reported as refusing a state.
+fn refusals(
+    host: &mut PluginHost,
+    engine: &mut Engine,
+    be: &mut OfflineBackend,
+    hist: &History,
+    song: SeqId,
+) -> Vec<PluginInstanceId> {
+    (0..5)
+        .flat_map(|_| tick(host, engine, be, hist, song).rejected_state)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// A plug-in that cannot give its settings now: there is no way back, but
+/// the undone state normally loads.
+#[test]
+fn undo_loads_its_state_when_the_old_settings_cannot_be_read() {
+    let (mut hist, song, _id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.save_fails.store(true, Ordering::Relaxed);
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(plays(&script), (0.25, 3.5, None));
+    drop(engine);
+}
+
+#[test]
+fn an_unreadable_plugin_that_refuses_an_undo_is_reported() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.save_fails.store(true, Ordering::Relaxed);
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(told, vec![id], "once");
+    assert_eq!(script.held(OTHER), 4.0, "that version's value is not sent");
+    // It has part of the refused state: a redo loads its own again.
+    assert_eq!(script.held(GAIN), 0.25);
+    hist.redo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    drop(engine);
+}
+
+/// The undone version's own values belong to the state the plug-in refused:
+/// they do not go over what it plays. Edits made after that do.
+#[test]
+fn a_refused_undo_is_reported_and_sends_none_of_its_values() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    let old = (0.75, 4.0, Some(0.5));
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    // Undo, redo and undo again: refused and reported each time.
+    for _ in 0..2 {
+        hist.undo().unwrap();
+        let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert_eq!(told, vec![id], "once");
+        assert_eq!(plays(&script), old);
+        hist.redo().unwrap();
+        let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert!(told.is_empty(), "{told:?}");
+        assert_eq!(plays(&script), old);
+    }
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    // A restart does not send them either, nor takes them for its own.
+    script.restart.store(true, Ordering::Relaxed);
+    assert!(until_reloaded(&mut host, &mut engine, &mut be, &hist, song));
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(plays(&script), old);
+    assert!(host.pending_own_changes().is_empty());
+    // What a preset saved now would hold.
+    let riding = std::collections::BTreeSet::from([OTHER]);
+    let now = host.read_sound(hist.doc(), id, &riding).unwrap();
+    assert_eq!(now.params.get(&OTHER), Some(&4.0));
+    // The song keeps its own.
+    host.capture(&mut hist, id).unwrap();
+    assert_eq!(gain_params(&hist, id), vec![(OTHER, 3.5)]);
+    for (param, v) in [(GAIN, 0.6), (OTHER, 5.0)] {
+        run(
+            &mut hist,
+            MixerCmd::SetPluginParams {
+                slot: id,
+                params: vec![(param, v)],
+            },
+        );
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        assert_eq!(script.held(param), v, "a later edit goes through");
+        hist.undo().unwrap();
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        assert_eq!(plays(&script), old, "and its undo");
+    }
+    drop(engine);
+}
+
+/// Refused both ways, the fresh instance plays the old sound without them.
+#[test]
+fn a_restart_after_a_refused_undo_sends_none_of_its_values() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.refuse_until.store(1, Ordering::Relaxed);
+    hist.undo().unwrap();
+    let mut told = Vec::new();
+    let start = Instant::now();
+    while script.made.load(Ordering::Relaxed) < 2 && start.elapsed() < Duration::from_secs(2) {
+        told.extend(refusals(&mut host, &mut engine, &mut be, &hist, song));
+    }
+    told.extend(refusals(&mut host, &mut engine, &mut be, &hist, song));
+    assert_eq!(told, vec![id], "once");
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    drop(engine);
+}
