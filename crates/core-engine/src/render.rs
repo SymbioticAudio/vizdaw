@@ -756,11 +756,23 @@ pub struct Renderer {
     stems: Option<Box<StemTaps>>,
 }
 
+/// Where on a strip a stem is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StemPoint {
+    /// After the fader and pan.
+    #[default]
+    Post,
+    /// After the inserts, before the fader and pan (bounce in place).
+    Pre,
+}
+
 /// One tapped strip's capture of the last block (pre-flight C1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StemTap<'a> {
     /// The strip (master's own id for the master tap).
     pub strip: StripId,
+    /// Where on the strip it is read.
+    pub point: StemPoint,
     /// Every frame of the block, from every run (zeros where no graph ran).
     pub left: &'a [f32],
     /// The right channel, as `left`.
@@ -769,7 +781,7 @@ pub struct StemTap<'a> {
     /// at the first rendered run (empty: no run rendered, silent).
     pub gates: &'a [(u32, bool)],
     /// `Graph::strip_arrival` (master: `Graph::latency`): where the
-    /// post-fader signal is read.
+    /// signal is read, the same before the fader and after it.
     pub arrival: u64,
     /// `Graph::feed_arrival(strip, None)` (master: `Graph::latency`): where
     /// its mute and solo act.
@@ -780,6 +792,7 @@ pub struct StemTap<'a> {
 struct StemCapture {
     /// `None`: master (whatever its id).
     strip: Option<StripId>,
+    point: StemPoint,
     left: Vec<f32>,
     right: Vec<f32>,
     gates: Vec<(u32, bool)>,
@@ -795,22 +808,24 @@ struct StemTaps {
 }
 
 impl StemTaps {
-    /// Master and `strips` (deduplicated), each with `max_frames` per
-    /// channel and `max_frames / MIN_RUN + 2` gate entries. // not RT
-    fn new(strips: &[StripId], max_frames: u32) -> StemTaps {
+    /// Master after its fader and `strips`, each at its point
+    /// (deduplicated), with `max_frames` per channel and
+    /// `max_frames / MIN_RUN + 2` gate entries. // not RT
+    fn new(strips: &[(StripId, StemPoint)], max_frames: u32) -> StemTaps {
         let n = max_frames as usize;
         let gates = n / MIN_RUN as usize + 2;
-        let mut ids: Vec<Option<StripId>> = vec![None];
-        for s in strips {
-            if !ids.contains(&Some(*s)) {
-                ids.push(Some(*s));
+        let mut ids = vec![(None, StemPoint::Post)];
+        for (s, point) in strips {
+            if !ids.contains(&(Some(*s), *point)) {
+                ids.push((Some(*s), *point));
             }
         }
         StemTaps {
             taps: ids
                 .into_iter()
-                .map(|strip| StemCapture {
+                .map(|(strip, point)| StemCapture {
                     strip,
+                    point,
                     left: vec![0.0; n],
                     right: vec![0.0; n],
                     gates: Vec::with_capacity(gates),
@@ -820,9 +835,12 @@ impl StemTaps {
         }
     }
 
-    /// The strips tapped besides master.
-    fn strips(&self) -> Vec<StripId> {
-        self.taps.iter().filter_map(|t| t.strip).collect()
+    /// The strips tapped besides master, each with its point.
+    fn strips(&self) -> Vec<(StripId, StemPoint)> {
+        self.taps
+            .iter()
+            .filter_map(|t| t.strip.map(|s| (s, t.point)))
+            .collect()
     }
 
     /// Zero-fills `0..frames` of every tap and clears its gates (no
@@ -842,7 +860,7 @@ impl StemTaps {
         self.frames = kept;
     }
 
-    /// Copies every tap's post-fader output of the run just completed
+    /// Copies every tap's signal at its point in the run just completed
     /// into frames `at..at + frames` and records its audibility when it
     /// changed (never allocates: with the gates full, the last entry is
     /// overwritten). Call only after `Exec::run` returned `Done`, before
@@ -863,7 +881,10 @@ impl StemTaps {
             };
             let end = at.saturating_add(n);
             if let (Some(l), Some(r)) = (t.left.get_mut(at..end), t.right.get_mut(at..end)) {
-                g.copy_strip_post(node, l, r, frames);
+                match t.point {
+                    StemPoint::Post => g.copy_strip_post(node, l, r, frames),
+                    StemPoint::Pre => g.copy_strip_pre(node, l, r, frames),
+                }
             }
             let on = g.node_audible(node);
             let offset = u32::try_from(at).unwrap_or(u32::MAX);
@@ -1140,11 +1161,11 @@ impl Renderer {
         self.shared.clear_input_peaks();
     }
 
-    /// Taps on `strips` plus master (deduplicated): allocates, per tap,
-    /// `max_frames` per channel and `max_frames / MIN_RUN + 2` gate
-    /// entries. An empty list removes the taps. Call between blocks.
-    /// // not RT
-    pub fn set_stem_taps(&mut self, strips: &[StripId]) {
+    /// Taps on `strips`, each at its point, plus master after its fader
+    /// (deduplicated): allocates, per tap, `max_frames` per channel and
+    /// `max_frames / MIN_RUN + 2` gate entries. An empty list removes the
+    /// taps. Call between blocks. // not RT
+    pub fn set_stem_taps(&mut self, strips: &[(StripId, StemPoint)]) {
         if strips.is_empty() {
             self.stems = None;
         } else {
@@ -1154,7 +1175,7 @@ impl Renderer {
 
     /// Taps on `strips` plus master, also when `strips` is empty (a
     /// bounce of the mix alone). Between blocks. // not RT
-    pub(crate) fn tap_stems(&mut self, strips: &[StripId]) {
+    pub(crate) fn tap_stems(&mut self, strips: &[(StripId, StemPoint)]) {
         self.stems = Some(Box::new(StemTaps::new(strips, self.cfg.max_frames)));
     }
 
@@ -1173,7 +1194,7 @@ impl Renderer {
             let (strip, arrival, gate_arrival) = match c.strip {
                 // A graph without strip ids (hand-built): master is "no strip".
                 None => (master.unwrap_or(StripId(u64::MAX)), latency, latency),
-                Some(id) if Some(id) == master => continue,
+                Some(id) if Some(id) == master && c.point == StemPoint::Post => continue,
                 Some(id) => (
                     id,
                     g.map_or(0, |g| g.strip_arrival(id)),
@@ -1182,6 +1203,7 @@ impl Renderer {
             };
             taps.push(StemTap {
                 strip,
+                point: c.point,
                 left: c.left.get(..n).unwrap_or(&[]),
                 right: c.right.get(..n).unwrap_or(&[]),
                 gates: &c.gates,

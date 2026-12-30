@@ -13,7 +13,7 @@ use crate::error::VizError;
 use crate::format::BitDepthRow;
 use crate::jobs::{ImportTargetRow, Work};
 use core_engine::backend::AudioBackend;
-use core_engine::bounce::{BounceError, BounceSpec, BounceStats, HeardStem, SilentMidi};
+use core_engine::bounce::{BounceError, BounceSpec, BounceStats, HeardStem, SilentMidi, StemPoint};
 use core_engine::engine::{Engine, EngineConfig, SinkFactory};
 use core_engine::graph::NoInserts;
 use core_engine::offline::{OfflineBackend, OfflineSinks};
@@ -1019,6 +1019,7 @@ fn render(
         } else {
             Vec::new()
         },
+        stem_point: StemPoint::Post,
         start: plan.start,
         end: plan.end,
         tail_cap: tail_frames(job.tail_cap_ms, job.format.sample_rate),

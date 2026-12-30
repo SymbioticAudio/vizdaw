@@ -6,7 +6,7 @@
 #![allow(clippy::approx_constant)]
 
 use core_engine::backend::AudioBackend;
-use core_engine::bounce::{BounceSpec, bounce};
+use core_engine::bounce::{BounceSpec, StemPoint, bounce};
 use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::{Builder, Q};
 use core_engine::graph::exec::{Graph, Runner};
@@ -678,6 +678,7 @@ fn a_bounce_of_a_crossfade_matches_playback() {
         mix: true,
         stems: vec![],
         heard_stems: vec![],
+        stem_point: StemPoint::Post,
         start: Tick::ZERO,
         end: Tick(Q),
         tail_cap: 48_000,

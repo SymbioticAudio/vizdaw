@@ -302,7 +302,7 @@ pub struct Graph {
 // SAFETY: the only non-`Sync` fields are the `UnsafeCell`s of `nodes` and
 // `inserts`. Through `&Graph` they are reached only by `render_node` (node
 // `i` and its inserts mutably, by the one thread that popped `i`; finished
-// predecessors of `i` immutably) and `write_master` and `copy_strip_post` (after a
+// predecessors of `i` immutably) and `write_master` and `copy_strip` (after a
 // completed run), per the module protocol; their contents are `Send`
 // (`Box<dyn EffectNode>` is `Send`), so handing exclusive use between
 // threads is sound. Everything else is immutable after `build` or atomic.
@@ -1042,11 +1042,37 @@ impl Graph {
 
 impl Graph {
     /// Copies frames `0..frames` of `node`'s post-fader output into the
-    /// slices (after a completed run, before the next; the `write_master`
-    /// protocol). Zeros for a node that is not a strip. // RT
+    /// slices, as `copy_strip` does. // RT
     pub(crate) fn copy_strip_post(
         &self,
         node: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: u32,
+    ) {
+        self.copy_strip(node, |st| &st.post, left, right, frames);
+    }
+
+    /// Copies frames `0..frames` of `node`'s signal after its inserts and
+    /// before its fader into the slices, as `copy_strip` does. // RT
+    pub(crate) fn copy_strip_pre(
+        &self,
+        node: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: u32,
+    ) {
+        self.copy_strip(node, |st| &st.pre, left, right, frames);
+    }
+
+    /// Copies frames `0..frames` of the buffer `of` picks from `node`'s
+    /// state into the slices (after a completed run, before the next; the
+    /// `write_master` protocol). Zeros for a node that is not a
+    /// strip. // RT
+    fn copy_strip(
+        &self,
+        node: usize,
+        of: impl Fn(&NodeState) -> &StereoBuf,
         left: &mut [f32],
         right: &mut [f32],
         frames: u32,
@@ -1067,11 +1093,8 @@ impl Graph {
         // `Acquire`, so every node's writes are visible) and before it
         // starts another run; threads still leaving the job touch only the
         // queue and the atomic counters, never node state.
-        let st = unsafe { &*cell.get() };
-        for (d, src) in [left, right]
-            .into_iter()
-            .zip([&st.post.left, &st.post.right])
-        {
+        let buf = of(unsafe { &*cell.get() });
+        for (d, src) in [left, right].into_iter().zip([&buf.left, &buf.right]) {
             match (d.get_mut(..n), src.get(..n)) {
                 (Some(d), Some(s)) => d.copy_from_slice(s),
                 (Some(d), None) => d.fill(0.0),

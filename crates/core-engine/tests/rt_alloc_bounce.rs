@@ -6,6 +6,7 @@
 //! unarmed, as `bounce` does.
 
 use core_engine::backend::AudioBackend;
+use core_engine::bounce::StemPoint;
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
 use core_engine::graph::TestInserts;
@@ -16,14 +17,30 @@ use core_model::command::MixerCmd;
 use core_model::event::{EventBody, EventSpec};
 use core_model::mixer::{AuxSend, StripKind};
 use core_model::time::Tick;
+use std::sync::{Mutex, PoisonError};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
 
-/// One test, so no other test thread allocates while the global counter
-/// is compared.
+/// Held through each test: the counter is global, so one test at a time
+/// may compare it.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 #[test]
 fn stem_taps_never_allocate() {
+    capture_allocates_nothing(&[StemPoint::Post]);
+}
+
+/// Before the fader, alone and beside a tap after it on the same strips.
+#[test]
+fn a_pre_tap_allocates_nothing() {
+    capture_allocates_nothing(&[StemPoint::Pre]);
+    capture_allocates_nothing(&[StemPoint::Pre, StemPoint::Post]);
+}
+
+/// Plays with the synth and a latent bus tapped at each of `points`.
+fn capture_allocates_nothing(points: &[StemPoint]) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let before = rt_check::count();
     rt_check::arm();
     drop(Vec::<u8>::with_capacity(10));
@@ -71,10 +88,15 @@ fn stem_taps_never_allocate() {
     let mut out = OfflineBackend::new(48_000.0, 512);
     out.start(renderer).unwrap();
     out.reserve(4096);
-    out.renderer_mut().unwrap().set_stem_taps(&[synth, bus]);
+    let tapped: Vec<_> = points
+        .iter()
+        .flat_map(|p| [(synth, *p), (bus, *p)])
+        .collect();
+    out.renderer_mut().unwrap().set_stem_taps(&tapped);
     engine.play().unwrap();
     let before = rt_check::count();
-    let (mut most_gates, mut loud, mut taps) = (0usize, false, 0usize);
+    let (mut most_gates, mut taps) = (0usize, 0usize);
+    let mut loud = vec![false; tapped.len()];
     for i in 0..3000u32 {
         rt_check::arm();
         out.block(1 + (i * 37) % 1024);
@@ -84,7 +106,10 @@ fn stem_taps_never_allocate() {
         taps = t.len();
         for tap in &t {
             most_gates = most_gates.max(tap.gates.len());
-            loud |= tap.left.iter().any(|x| *x != 0.0);
+            let k = tapped.iter().position(|x| *x == (tap.strip, tap.point));
+            if let Some(l) = k.and_then(|k| loud.get_mut(k)) {
+                *l |= tap.left.iter().any(|x| *x != 0.0);
+            }
         }
         if i % 100 == 0 {
             log.drain();
@@ -95,8 +120,11 @@ fn stem_taps_never_allocate() {
         0,
         "allocations while the taps captured"
     );
-    assert_eq!(taps, 3, "synth, bus and master");
-    assert!(loud, "the taps captured the synth");
+    assert_eq!(taps, tapped.len() + 1, "synth and bus, and master");
+    assert!(
+        loud.iter().all(|l| *l),
+        "every tap captured the synth: {loud:?}"
+    );
     assert!(
         most_gates >= 2,
         "a mute toggled inside a block was recorded per run"

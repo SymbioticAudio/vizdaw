@@ -3,10 +3,13 @@
 //! takes a lock or allocates. A function is marked when the last line of
 //! its doc comment, after the `///`, ends exactly in `// RT`; "Not RT"
 //! functions (`build`, `snapshot`, …) are never scanned. The metronome's
-//! `metronome.rs` is scanned the same way (groups-vcas Task 10).
+//! `metronome.rs` is scanned the same way (groups-vcas Task 10), and so
+//! are a bounce's stem taps (bounce-in-place Task 2).
 
 const CONTROLS: &str = include_str!("../src/graph/controls.rs");
 const METRONOME: &str = include_str!("../src/metronome.rs");
+const EXEC: &str = include_str!("../src/graph/exec.rs");
+const RENDER: &str = include_str!("../src/render.rs");
 
 /// What an `// RT` body must not hold: locks and allocations.
 const FORBIDDEN: &[&str] = &[
@@ -140,6 +143,27 @@ fn the_metronome_takes_no_lock() {
     assert!(!names.contains(&"build"), "build scanned: {names:?}");
     let found = forbidden_in(&scanned);
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The capture of a bounce's stems, before and after the fader.
+#[test]
+fn the_stem_taps_take_no_lock() {
+    for (src, taps) in [
+        (
+            EXEC,
+            &["copy_strip", "copy_strip_pre", "copy_strip_post"][..],
+        ),
+        (RENDER, &["begin_block", "capture"][..]),
+    ] {
+        let mut scanned = rt_functions(src);
+        scanned.retain(|f| taps.contains(&f.name));
+        let names: Vec<&str> = scanned.iter().map(|f| f.name).collect();
+        for rt in taps {
+            assert!(names.contains(rt), "{rt} not scanned: {names:?}");
+        }
+        let found = forbidden_in(&scanned);
+        assert!(found.is_empty(), "{found:#?}");
+    }
 }
 
 #[test]
