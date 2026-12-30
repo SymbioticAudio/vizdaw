@@ -12223,7 +12223,9 @@ impl Session {
     /// request is `Model`, with nothing written (Ruling 3); `Busy` inside
     /// an open edit, while another bounce of this session is unapplied,
     /// and with "Add to project" while a Format, Convert or Relink job is
-    /// (Ruling 9).
+    /// (Ruling 9). A loop's take that has just ended goes into the song
+    /// first: the call waits for it, up to 2 s, and is then `Busy` ("The
+    /// loop is still being saved.").
     pub fn bounce(&self, req: crate::bounce::BounceRequestRow) -> Result<u64, VizError> {
         ffi_guard(|| {
             // A take that has just ended is in it.
@@ -12444,7 +12446,9 @@ impl Session {
     /// edit, while a bounce, a MIDI import or export or another such
     /// export is unapplied, and with "Add" while a media job is. Apart
     /// from the media refresh and the plug-in capture `bounce` also makes,
-    /// nothing touches the disk before the job (F13).
+    /// nothing touches the disk before the job (F13). Like `bounce`, it
+    /// waits up to 2 s for a loop's take that has just ended, and is then
+    /// `Busy` ("The loop is still being saved.").
     pub fn export_for_daw(&self, req: crate::for_daw::ForDawRequestRow) -> Result<u64, VizError> {
         ffi_guard(|| {
             // As in `bounce`.

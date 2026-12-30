@@ -99,17 +99,28 @@ fn in_stems(doc: &Document, stems: &[StripId]) -> BTreeSet<StripId> {
 
 /// What a bounce of `seq` leaves out: a sentence for each looper that Play
 /// would not start either. With `stems`, only for those that would be in one
-/// of them. One that is bypassed is silent in the song too.
+/// of them. One that is bypassed is silent in the song too. The same sentence
+/// twice is one with a count, as in the file reports.
 pub(crate) fn not_in_bounce(
     doc: &Document,
     seq: SeqId,
     stems: Option<&Vec<StripId>>,
 ) -> Vec<String> {
     let within = stems.map(|s| in_stems(doc, s));
-    loopers(doc)
-        .filter(|x| !x.bypass)
-        .filter(|x| within.as_ref().is_none_or(|w| w.contains(&x.strip)))
-        .filter_map(|x| not_played(doc, seq, &x))
+    let mut said = Report::default();
+    for x in loopers(doc).filter(|x| !x.bypass) {
+        if within.as_ref().is_none_or(|w| w.contains(&x.strip))
+            && let Some(line) = not_played(doc, seq, &x)
+        {
+            said.add(ItemKind::LeftOut, &line, None);
+        }
+    }
+    let items = said.items.into_iter();
+    items
+        .map(|i| match i.count {
+            1 => i.what,
+            n => format!("{} ({n})", i.what),
+        })
         .collect()
 }
 
@@ -146,8 +157,8 @@ pub(crate) fn lost(offline: &BTreeMap<MediaId, OfflineReasonRow>) -> BTreeSet<Me
 
 /// Gives the bounce's own loopers the loops they play, ready at its rate, and
 /// the place that Play from the start begins at. Not for the main thread: it
-/// reads all their files. Returns a line for each layer that cannot be had;
-/// the bounce goes on without it.
+/// reads all their files. Returns a line for each layer that cannot be had,
+/// or not all of it; the bounce goes on with what there is.
 pub(crate) fn fill(
     job: &Job,
     stores: &[(PluginInstanceId, Arc<LoopStore>)],
@@ -190,6 +201,11 @@ pub(crate) fn fill(
                 }
                 match read_layer(&job.root.join(&item.path)) {
                     Ok(pcm) => {
+                        // The media check may have seen it whole.
+                        if (pcm.left.len() as u64) < item.length_frames {
+                            let short = "the loop's file is shorter than it should be";
+                            problems.push(format!("{}: {short}", item.name));
+                        }
                         // Here and not in the store, which would begin
                         // without it.
                         let pcm = layer_at_rate(&pcm, row.frames_exact, row.rate, l.speed, rate);

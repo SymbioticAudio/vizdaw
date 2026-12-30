@@ -28,6 +28,7 @@ use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{PluginInstanceId, SeqId, StripId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopStopAt, LoopUnit, loop_sets};
+use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::{Output, StripKind};
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
@@ -645,6 +646,65 @@ fn the_loop_stops_at_the_end_of_the_song() {
     x.s.close().unwrap();
 }
 
+/// The tempo rises through the song's first two bars, and its meter is 7/8
+/// and then 3/4.
+fn ramp_and_meters(b: &mut Builder, seq: SeqId) {
+    b.tempo(seq, &[(0, 90, true), (7 * Q, 140, false)]).unwrap();
+    let entry = |tick, num, den| MeterEntry {
+        tick: Tick(tick),
+        meter: Meter { num, den },
+        key: KeySig::default(),
+    };
+    // Two bars of 7/8 are 7 quarter notes.
+    let meter = MeterMap::new(vec![entry(0, 7, 8), entry(7 * Q, 3, 4)]).unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetMeter { seq, meter }))
+        .unwrap();
+}
+
+/// Loops that begin on the bar, off it, and in no whole number of beats.
+fn put_loops(a: &mut Song) {
+    let slot = a.looper(a.strip);
+    a.plain(slot, 0, Made::beats(3, 1.0));
+    a.plain(slot, 1, Made::free(17_771.0, 0.377));
+    let slot = a.looper(a.master());
+    a.plain(slot, 0, Made::bars(1));
+}
+
+#[test]
+fn a_bounce_follows_a_tempo_ramp_and_other_meters() {
+    let _g = serial();
+    let mut a = Song::with(0, ramp_and_meters);
+    put_loops(&mut a);
+    equals_play(a, "a ramp, 7/8 and 3/4");
+}
+
+/// After its fade a range is what is heard there live, on from bar 1.
+#[test]
+fn a_range_is_what_live_play_gives_there() {
+    let _g = serial();
+    let mut a = Song::with(0, ramp_and_meters);
+    put_loops(&mut a);
+    let x = a.open();
+    let live = x.play(333, SONG);
+    let tempo = &x.doc.sequence(x.seq).unwrap().tempo;
+    let table = core_engine::schedule::TempoTable::build(tempo, Tick(0), f64::from(SR));
+    // Inside the ramp, and after it in the other meter.
+    for (start, end) in [(3 * Q + 1_237, 6 * Q), (9 * Q + 11, 13 * Q)] {
+        let part = x
+            .bounce(BounceRequestRow {
+                range: BounceRangeRow::Ticks { start, end },
+                ..x.mix()
+            })
+            .remove(0);
+        let from = table.tick_to_frame(Tick(start)) as usize;
+        let to = table.tick_to_frame(Tick(end)) as usize;
+        let what = format!("{start} to {end}");
+        assert!(loudest(&part[FADE..to - from]) > 0.1, "{what}: no loop");
+        same(&part[FADE..to - from], &live[from + FADE..to], &what);
+    }
+    x.s.close().unwrap();
+}
+
 /// A range that starts later has at every place what Play from the start has
 /// there, but for a fade at its start.
 #[test]
@@ -849,6 +909,48 @@ fn a_layer_without_its_file_is_named_and_the_rest_plays() {
     x.s.close().unwrap();
 }
 
+/// A file cut short after the song was opened: what is there plays, as a
+/// region's does, and the bounce says so.
+#[test]
+fn a_loop_file_that_became_shorter_is_named_and_what_is_left_plays() {
+    let _g = serial();
+    // At the song's rate, and at another.
+    for rate in [SR, 44_100] {
+        let mut a = Song::new();
+        let slot = a.looper(a.master());
+        let frames = 2 * rate as usize / 2;
+        let made = Made {
+            frames: frames as f64,
+            rate,
+            ..Made::beats(2, 0.0)
+        };
+        a.plain(slot, 0, made);
+        let file = a.files[1].clone();
+        let x = a.open();
+        // Its last beat.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(x.pkg.join(file))
+            .unwrap();
+        let cut = (frames / 2 * 8) as u64;
+        let long = file.metadata().unwrap().len();
+        file.set_len(long - cut).unwrap();
+        drop(file);
+        let (mut got, problems) = x.bounce_says(x.mix());
+        assert_eq!(
+            problems,
+            ["Loop 1 1: the loop's file is shorter than it should be"],
+            "at {rate}"
+        );
+        let got = got.remove(0);
+        for (i, beat) in got[..SONG].chunks(BEAT).enumerate() {
+            let heard = loudest(&beat[1_000..BEAT - 1_000]) > 0.05;
+            assert_eq!(heard, i % 2 == 0, "beat {i} at {rate}");
+        }
+        x.s.close().unwrap();
+    }
+}
+
 // ---- What is left out, and said ----
 
 #[test]
@@ -892,6 +994,31 @@ fn with_song_off_or_another_sequence_is_left_out_and_said() {
     // Of stems, only for what would be in one of them.
     assert_eq!(x.warning(x.stems(&[strip])).as_deref(), Some(off));
     assert_eq!(x.warning(x.stems(&[bus])).as_deref(), Some(away));
+    x.s.close().unwrap();
+}
+
+/// Two loopers on one strip are one line with a count, as in the file
+/// reports.
+#[test]
+fn a_bounce_says_the_same_of_two_loopers_once() {
+    let _g = serial();
+    let mut a = Song::new();
+    let strip = a.strip;
+    a.b.mixer(MixerCmd::RenameStrip {
+        strip,
+        name: "Guitar".into(),
+    })
+    .unwrap();
+    for _ in 0..2 {
+        let slot = a.looper(strip);
+        a.plain(slot, 0, Made::beats(2, 0.0));
+        a.options(slot, false, false);
+    }
+    let x = a.open();
+    let line = "Looper on Guitar was left out: With Song is off. (2)";
+    assert_eq!(x.warning(x.mix()).as_deref(), Some(line));
+    assert_eq!(x.warning(x.stems(&[strip])).as_deref(), Some(line));
+    assert_eq!(x.bounce_says(x.mix()).1, [line]);
     x.s.close().unwrap();
 }
 
