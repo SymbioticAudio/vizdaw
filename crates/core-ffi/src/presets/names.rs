@@ -86,8 +86,13 @@ pub fn folder_name(plugin: &PluginRef) -> String {
         "" => "Plug-in",
         name => name,
     };
+    format!("{} {}", safe(name), folder_digits(plugin))
+}
+
+/// The 16 digits that end every folder of `plugin`, whatever its name was.
+pub(super) fn folder_digits(plugin: &PluginRef) -> String {
     let digits = blake3::hash(plugin.id.as_bytes()).to_hex();
-    format!("{} {digits:.16}", safe(name))
+    format!("{digits:.16}")
 }
 
 /// `text` as a file name every system takes: the characters Windows

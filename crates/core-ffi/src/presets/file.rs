@@ -129,7 +129,7 @@ pub fn encode(p: &PresetFile) -> Result<Vec<u8>, FileError> {
 /// The preset at `path`, whole and with a right checksum, when it belongs
 /// to `slot`'s plug-in (by format and ID only).
 pub fn read(path: &Path, slot: &PluginRef) -> Result<(PresetFile, FileMark), FileError> {
-    let mut opened = open(path, slot)?;
+    let mut opened = open(path, slot, &mut 0)?;
     let state = take(&mut opened.file, opened.state_len)?;
     opened.hasher.update(&state);
     let mark = read_mark(&mut opened.file)?;
@@ -148,7 +148,17 @@ pub fn read(path: &Path, slot: &PluginRef) -> Result<(PresetFile, FileMark), Fil
 /// The name, plug-in and mark of the preset at `path`, as [`read`], but
 /// without reading the state, so a wrong checksum is not noticed.
 pub fn read_header(path: &Path, slot: &PluginRef) -> Result<PresetHeader, FileError> {
-    let mut opened = open(path, slot)?;
+    read_header_counted(path, slot, &mut 0)
+}
+
+/// [`read_header`], adding the header's length to `bytes` when it is read,
+/// also when it is then refused.
+pub(super) fn read_header_counted(
+    path: &Path,
+    slot: &PluginRef,
+    bytes: &mut u64,
+) -> Result<PresetHeader, FileError> {
+    let mut opened = open(path, slot, bytes)?;
     // From here and not from the end, which may have moved since the
     // lengths were checked.
     let state_len = i64::try_from(opened.state_len).map_err(|_| FileError::TooLarge)?;
@@ -171,7 +181,7 @@ struct Opened {
     state_len: u64,
 }
 
-fn open(path: &Path, slot: &PluginRef) -> Result<Opened, FileError> {
+fn open(path: &Path, slot: &PluginRef, bytes_read: &mut u64) -> Result<Opened, FileError> {
     let mut file = core_fsafe::open_regular(path).map_err(io)?;
     let file_len = file.metadata().map_err(io)?.len();
     let mut magic = [0; 8];
@@ -193,6 +203,7 @@ fn open(path: &Path, slot: &PluginRef) -> Result<Opened, FileError> {
         return Err(FileError::TooLarge);
     }
     let bytes = take(&mut file, header_len)?;
+    *bytes_read += header_len;
     let mut hasher = blake3::Hasher::new();
     hasher.update(&magic).update(&len).update(&bytes);
 
