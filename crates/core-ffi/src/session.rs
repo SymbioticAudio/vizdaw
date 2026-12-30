@@ -53,6 +53,7 @@ mod co_producer_creative;
 pub mod co_producer_mixer;
 mod fixes;
 mod groups;
+pub mod looper;
 mod translated;
 
 /// Package extension.
@@ -128,6 +129,8 @@ pub(crate) struct Inner {
     /// The document whose media and format `offline` was computed for, and
     /// the root it was checked under.
     media_seen: Option<(Document, std::path::PathBuf)>,
+    /// [`crate::media::only_loops`] at the last media check.
+    only_loops: std::collections::BTreeSet<core_model::ids::MediaId>,
     /// Imports and conversions (Ruling 15).
     jobs: crate::jobs::Jobs,
     /// Waveform overviews and their worker (plan 5b Ruling 3).
@@ -320,6 +323,8 @@ pub(crate) struct Inner {
     /// An opened Co-Producer copy's name, its title until it is saved
     /// (Ruling 9).
     copy_title: Option<String>,
+    /// What the loopers recorded, on its way into the song.
+    loops: looper::Loops,
 }
 
 /// A held merge (plan 6e Task 8): its job, the merged history and the
@@ -407,6 +412,7 @@ impl Inner {
             offline: Default::default(),
             crossing_reader: None,
             media_seen: None,
+            only_loops: std::collections::BTreeSet::new(),
             jobs: Default::default(),
             overviews: Default::default(),
             changed: Default::default(),
@@ -476,6 +482,7 @@ impl Inner {
             co_producer_log: None,
             co_producer_entered: None,
             copy_title: None,
+            loops: Default::default(),
         }
     }
 
@@ -539,6 +546,7 @@ impl Inner {
         if let Some((_, files)) = &self.pending_pass {
             out.extend(files.iter().cloned());
         }
+        out.extend(self.loops.files().cloned());
         out
     }
 
@@ -555,6 +563,13 @@ impl Inner {
         let mut refs = self.history.referenced_media_anywhere();
         for p in self.recorded_keep() {
             refs.entry(p).or_insert(None);
+        }
+        // A loop's file that is still written: which one it is only the
+        // writer knows.
+        if self.loops.is_writing() {
+            for p in looper::files_in(package) {
+                refs.entry(p).or_insert(None);
+            }
         }
         // A held merge's media is the merged history's (plan 6e Task 8
         // review I1): kept until Merge or Cancel.
@@ -747,7 +762,9 @@ impl Inner {
     fn refresh_media_with(&mut self, id: u64, force: bool, reverify: bool) -> bool {
         let root = self.root(id);
         let doc = self.history.doc();
+        let loops = crate::media::only_loops(doc);
         let same = !force
+            && loops == self.only_loops
             && self.media_seen.as_ref().is_some_and(|(d, r)| {
                 *r == root
                     && d.settings().format == doc.settings().format
@@ -756,7 +773,7 @@ impl Inner {
         if same {
             return false;
         }
-        let mut offline = crate::media::check(doc, &root);
+        let mut offline = crate::media::check(doc, &root, &loops);
         // A file that failed the hash check stays offline while the item
         // still names that file and hash (plan 5b Ruling 2).
         for (m, (path, hash)) in &self.changed {
@@ -769,7 +786,7 @@ impl Inner {
             }
         }
         let changed = offline != self.offline;
-        host::set_media(id, crate::media::files(doc, &root, &offline));
+        host::set_media(id, crate::media::files(doc, &root, &offline, &loops));
         // Overviews of online items, and of changed ones so a returning
         // original is noticed.
         let wants = doc
@@ -790,6 +807,7 @@ impl Inner {
         self.overviews.ensure(wants, reverify);
         self.offline = offline;
         self.media_seen = Some((doc.clone(), root));
+        self.only_loops = loops;
         changed
     }
 
@@ -865,6 +883,7 @@ impl Inner {
                 Some(format!("reload failed: {e}"))
             }
         };
+        self.show_loops(id, None);
     }
 
     fn doc(&self) -> &Document {
@@ -917,7 +936,11 @@ impl Inner {
     /// recording pass running or still to land (its take is in no file
     /// yet). Not autosave's test: autosave never writes mid-recording.
     fn asks_before_close(&self) -> bool {
-        self.unsaved() || self.recording.is_some() || self.finishing || self.pending_pass.is_some()
+        self.unsaved()
+            || self.recording.is_some()
+            || self.finishing
+            || self.pending_pass.is_some()
+            || self.loops.is_owed()
     }
 
     fn snapshot(&mut self) -> Result<DocSnapshot, VizError> {
@@ -1526,6 +1549,10 @@ impl Session {
     /// edit, where the next save stamps it (plan 6a Ruling 16, F23). Save
     /// As keeps it (Ruling T1-a).
     fn save_to(&self, inner: &mut Inner, path: &Path) -> Result<(), VizError> {
+        // Loops whose file is whole are saved too; what could not be written
+        // is tried again. One that is still written waits for the next save.
+        inner.loops.retry();
+        self.tick_loops(inner);
         let captured = self.capture_all(inner)?;
         // After the capture: a `Busy` capture leaves the document as it was.
         let stamp = (inner.doc().settings().project_id.is_none()
@@ -1866,6 +1893,7 @@ impl Session {
     /// plugin call is on the stack: the removal is refused rather than
     /// losing the state.
     fn capture_removed(&self, next: &Document) -> Result<(), VizError> {
+        self.finish_loops(next)?;
         let (mut scratch, gone, riding) = {
             let inner = self.lock_inner();
             let before = mixer::slot_ids(inner.doc());
@@ -1975,6 +2003,12 @@ impl Session {
                 message: "plugin host is busy".into(),
             });
         }
+        let approved = {
+            let inner = self.lock_inner();
+            (inner.version, inner.history.present_serial())
+        };
+        // So is a loop's layer that ended just now, once its file is there.
+        self.settle_loops()?;
         let next = {
             let mut inner = self.lock_inner();
             // A gesture the plugin finished since the last timer tick is
@@ -1984,7 +2018,7 @@ impl Session {
             // approved for the song before it, so it is refused (plan 8a
             // Task 4 review I1).
             let acting = inner.history.acting();
-            let was = (inner.version, inner.history.present_serial());
+            let was = approved;
             if acting {
                 inner.set_acting(false);
             }
@@ -2002,11 +2036,15 @@ impl Session {
                     });
                 }
             }
-            if undo {
+            let next = if undo {
                 inner.history.peek_undo().cloned()
             } else {
                 inner.history.peek_redo().cloned()
+            };
+            if let Some(next) = &next {
+                self.check_loops(&inner, next)?;
             }
+            next
         };
         if let Some(next) = next {
             self.capture_removed(&next)?;
@@ -2061,6 +2099,7 @@ impl Session {
         let looped = inner.looped;
         let end = until.map_or(PlayEnd::Sequence, PlayEnd::At);
         inner.mark(self.id, true);
+        inner.show_loops(self.id, Some(id));
         let played = plugins::with(self.id, |p| {
             host::play(self.id, inner.doc(), id, start, end, looped, p)
         })
@@ -2506,6 +2545,7 @@ impl Session {
             if inner.recording.is_some() || inner.finishing || inner.pending_pass.is_some() {
                 inner.save_after_pass = true;
             }
+            inner.loops.save_after = inner.loops.is_owed();
             Ok(())
         })
     }
@@ -2529,7 +2569,10 @@ impl Session {
     /// Whether a Save made while recording saves again once the pass
     /// lands (plan 5d-1 Ruling 19; the app says so).
     pub fn saves_after_pass(&self) -> Result<bool, VizError> {
-        ffi_guard(|| Ok(self.lock_inner().save_after_pass))
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            Ok(inner.save_after_pass || inner.loops.save_after)
+        })
     }
 
     /// Whether the song has changes a close would lose: the document
@@ -2565,7 +2608,9 @@ impl Session {
     /// ends the recording saves nothing. Nothing else changes.
     pub fn cancel_save_after_pass(&self) -> Result<(), VizError> {
         ffi_guard(|| {
-            self.lock_inner().save_after_pass = false;
+            let mut inner = self.lock_inner();
+            inner.save_after_pass = false;
+            inner.loops.save_after = false;
             Ok(())
         })
     }
@@ -2695,6 +2740,9 @@ impl Session {
                 // its first write until a Save As or a close takes it here
                 // (Task 11 review C1): the number may go to another song
                 // after that.
+                // Loops that are still recorded or written go on in the new
+                // package, before the old one goes.
+                inner.move_loops(self.id);
                 if let Some((scratch, owner)) = crate::media::take_scratch_root(self.id) {
                     done_with_scratch(&mut inner, self.id, &scratch, &owner);
                 }
@@ -2703,6 +2751,7 @@ impl Session {
             }
             // An untitled song's notes and copies move in (plan 8b Ruling 7).
             inner.move_in_stand_in();
+            inner.loops.save_after = inner.loops.is_owed();
             claim.keep();
             Ok(())
         })
@@ -3107,6 +3156,7 @@ impl Session {
             }
             host::reap_retired();
             host::rematch_midi_sources();
+            self.looper_idle();
             let mut inner = self.lock_inner();
             self.apply_pending_pass(&mut inner);
             self.apply_pending_automation(&mut inner);
@@ -3147,7 +3197,8 @@ impl Session {
                 // back lists them again and the streamer reopens them
                 // (final review I2).
                 let root = inner.root(self.id);
-                let files = crate::media::files(inner.doc(), &root, &inner.offline);
+                let files =
+                    crate::media::files(inner.doc(), &root, &inner.offline, &inner.only_loops);
                 host::set_media(self.id, files);
                 inner.reload_host(self.id);
             }
@@ -3393,6 +3444,7 @@ impl Session {
             self.commit_held(&mut inner);
             self.apply_pending_automation(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
+            self.tick_loops(&mut inner);
             let notes = note_lines(std::mem::take(&mut inner.last_warnings));
             inner.snapshot_with(notes)
         })
@@ -4757,6 +4809,12 @@ impl Session {
         crate::record::set_hold_finish(on);
     }
 
+    /// Gives no piece of a loop to the files' writer while `on` (test hook):
+    /// as if the disk took no more.
+    pub fn debug_hold_loop_files(&self, on: bool) {
+        self.lock_inner().loops.hold = on;
+    }
+
     /// The folder this session's retention moves files into instead of
     /// the Trash (test hook; `None`: back to the default).
     pub fn debug_set_trash_dir(&self, dir: Option<String>) {
@@ -5176,6 +5234,7 @@ impl Session {
             inner.last_warnings.clear();
             self.commit_held(&mut inner);
             self.apply_jobs_after_edit(&mut inner);
+            self.tick_loops(&mut inner);
             inner.snapshot()
         })
     }
@@ -5227,6 +5286,7 @@ impl Session {
         self.apply_pending_automation(inner);
         self.apply_mpe_reports(inner);
         self.pump(inner);
+        self.tick_loops(inner);
     }
 
     /// After a Co-Producer call (plan 8b Ruling 5): what it changed since
@@ -6487,13 +6547,17 @@ fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path, owner: &str) {
     // Media only the scratch package holds: recordings the Trash
     // refused, and files the project names that the save could
     // not read (slice 10r).
-    let only_here =
-        crate::external::trash_files_in(&scratch.join(recorded), trash.as_deref(), &|name| {
-            carried.contains(&format!("{recorded}/{name}"))
-        }) + carried
-            .iter()
-            .filter(|rel| !root.join(rel).is_file() && !gone(&scratch.join(rel)))
-            .count();
+    let mut only_here = 0;
+    for dir in [recorded, core_media::loops::LOOPS_DIR] {
+        only_here +=
+            crate::external::trash_files_in(&scratch.join(dir), trash.as_deref(), &|name| {
+                carried.contains(&format!("{dir}/{name}"))
+            });
+    }
+    only_here += carried
+        .iter()
+        .filter(|rel| !root.join(rel).is_file() && !gone(&scratch.join(rel)))
+        .count();
     let left = edits + only_here;
     // What the saved project has a copy of is VizDAW's to
     // remove; anything else, a file of the user's, keeps the
@@ -8749,6 +8813,7 @@ impl Session {
         // The engine plays (this loads the sequence and locates); the tap
         // goes in before the Play, so the roll is the first block captured.
         inner.mark(self.id, true);
+        inner.show_loops(self.id, Some(id));
         let played = plugins::with(self.id, |p| {
             host::play(self.id, &doc, id, Some(play_from), end, spec.looped, p)
         })
@@ -11917,10 +11982,13 @@ impl Session {
                 });
             }
             inner.refresh_media(self.id, false);
+            // Loops that no region uses keep their own format.
+            let loops = inner.only_loops.clone();
             let blocked: Vec<String> = inner
                 .doc()
                 .media()
                 .values()
+                .filter(|m| !loops.contains(&m.id))
                 .filter(|m| {
                     matches!(
                         inner.offline.get(&m.id),
@@ -11933,7 +12001,7 @@ impl Session {
                 })
                 .map(|m| m.name.clone())
                 .collect();
-            let items = convert_list(&inner, self.id, |_| true);
+            let items = convert_list(&inner, self.id, |m| !loops.contains(&m));
             // Converted files are written only when there is media.
             let root = if items.is_empty() {
                 inner.root(self.id)
@@ -13358,7 +13426,7 @@ impl Session {
         let job = crate::bounce::Job {
             problems: plan.offline_sentence().into_iter().collect(),
             plan,
-            media: crate::media::files(&doc, &root, &inner.offline),
+            media: crate::media::files(&doc, &root, &inner.offline, &inner.only_loops),
             doc,
             root,
             reserved: inner.reserved_names(),

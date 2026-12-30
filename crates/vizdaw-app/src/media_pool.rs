@@ -115,6 +115,7 @@ pub fn origin_text(o: MediaOriginRow) -> &'static str {
         MediaOriginRow::Recorded => "Recorded",
         MediaOriginRow::Bounced => "Bounced",
         MediaOriginRow::ExternalEdit => "External Edit",
+        MediaOriginRow::Looped => "Looped",
     }
 }
 

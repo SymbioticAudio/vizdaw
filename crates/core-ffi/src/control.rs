@@ -1882,6 +1882,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::media::MediaOriginRow::Recorded => "recorded",
                     crate::media::MediaOriginRow::Bounced => "bounced",
                     crate::media::MediaOriginRow::ExternalEdit => "external_edit",
+                    crate::media::MediaOriginRow::Looped => "looped",
                 },
                 "original_name": m.original_name,
                 "offline": m.offline.is_some(),

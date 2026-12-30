@@ -23,6 +23,7 @@ test-hooks = []
 [dependencies]
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 core-control = { path = "../core-control" }
+core-dsp = { path = "../core-dsp" }
 core-fsafe = { path = "../core-fsafe" }
 core-editor = { path = "../core-editor" }
 core-model = { path = "../core-model" }
