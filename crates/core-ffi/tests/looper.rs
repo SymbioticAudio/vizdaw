@@ -1226,7 +1226,12 @@ fn a_never_saved_song_recovers_its_loops() {
     let root = x.root();
     x.until("a file", |_| on_disk(&root).len() == 2);
     x.run(300);
-    place.crashed(x);
+    let root = place.crashed(x);
+    // Looked at here: the writer lives on in this test, and closes the file
+    // properly once it finds that it was moved.
+    let file = CafReader::open(&root.join("Media/Loops/Loop 2.caf")).unwrap();
+    assert!(!file.info().size_known);
+    drop(file);
     let into = place.0.path().join("Recovered");
     let row = rescue_untitled(place.0.path(), &into).unwrap();
     assert_eq!(row.songs.len(), 1, "{}", row.line);
@@ -1238,7 +1243,7 @@ fn a_never_saved_song_recovers_its_loops() {
     let left = y.s.recovered_files().unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0].path, "Media/Loops/Loop 2.caf");
-    assert!(left[0].readable && !left[0].size_known && left[0].frames > 0);
+    assert!(left[0].readable && left[0].frames > 0, "{left:?}");
     // It comes back as a region that plays.
     y.s.recover_recordings(true).unwrap();
     let rows = y.s.media().unwrap();
