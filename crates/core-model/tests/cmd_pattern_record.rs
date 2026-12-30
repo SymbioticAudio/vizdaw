@@ -5,7 +5,7 @@
 use core_model::command::{
     Command, EventCmd, LaneCmd, LaneRecord, RecordPass, RecordedContent, SequenceCmd, apply,
 };
-use core_model::document::Document;
+use core_model::document::{Document, DocumentRepr};
 use core_model::event::{Event, EventBody, EventSpec, LoopCount};
 use core_model::file::{from_json, to_json};
 use core_model::history::History;
@@ -382,41 +382,190 @@ fn replace_over_very_many_passes_is_quick() {
     assert_eq!(patterns(&out).len(), 2);
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+/// The song with these regions on its first track, as they are and with
+/// each pattern as a region of the notes it plays. `(region, notes)`.
+fn both(regions: &[(EventSpec, Vec<EventSpec>)]) -> [Document; 2] {
+    // The song ends after any range, so a recording does not lengthen a
+    // loop that goes on to its end.
+    let empty = insert(&song(), 1, vec![note(11 * BAR, OTHER)]);
+    [false, true].map(|as_notes| {
+        let mut d = empty.clone();
+        for (region, notes) in regions {
+            let mut spec = region.clone();
+            let mut notes = notes.clone();
+            if as_notes
+                && let EventBody::MidiRegion {
+                    length, pattern, ..
+                } = &mut spec.body
+                && let Some(p) = pattern.take()
+            {
+                notes.extend(p.hits(*length).iter().map(|h| {
+                    let body = EventBody::note(KICK, h.velocity, h.length);
+                    EventSpec::new(spec.tick + h.at, body)
+                }));
+            }
+            let before = d.clone();
+            d = insert(&d, 0, vec![spec]);
+            let is_new = |e: &&Event| before.event(e.id).is_err();
+            let id = events(&d).iter().find(is_new).unwrap().id;
+            d = own(&d, notes, id);
+        }
+        d
+    })
+}
 
-    /// Whatever the range, the loop and the pattern's place: every recorded
-    /// note is heard, and Replace leaves all that plays outside the range.
+/// `d` with `notes` in region `owner`, also where another region lies over
+/// it.
+fn own(d: &Document, notes: Vec<EventSpec>, owner: EventId) -> Document {
+    let mut repr = DocumentRepr::from(d.clone());
+    let lane = &mut repr.sequences[0].lanes[0];
+    let active = lane.active_take;
+    let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
+    for spec in notes {
+        let mut e = spec.with_id(EventId(repr.counters.event));
+        repr.counters.event += 1;
+        e.region = Some(owner);
+        take.events.insert(e.key(), e);
+    }
+    Document::from_parts(repr).unwrap()
+}
+
+/// A region of notes: one at the start of each of its bars.
+fn bars(tick: i64, length: i64, loop_count: LoopCount) -> (EventSpec, Vec<EventSpec>) {
+    let mut spec = plain(tick, length);
+    if let EventBody::MidiRegion { loop_count: lc, .. } = &mut spec.body {
+        *lc = loop_count;
+    }
+    let notes = (0..(length + BAR - 1) / BAR).map(|b| note(tick + b * BAR, 60));
+    (spec, notes.collect())
+}
+
+/// Replace of `clear` with `new` played changes nothing outside the range,
+/// with the patterns and with their notes.
+fn replaces_only(regions: &[(EventSpec, Vec<EventSpec>)], clear: (i64, i64), new: &[i64]) {
+    let clear = [clear];
+    for (d, form) in both(regions).iter().zip(["pattern", "notes"]) {
+        let out = record(d, &clear, content(clear[0], new), Vec::new());
+        assert_eq!(played(&out), expected(d, &clear, new), "{form} {new:?}");
+    }
+}
+
+/// The other loop's piece after the range would be the region the pattern
+/// stops at.
+#[test]
+fn replace_under_another_loop_leaves_the_rest_playing() {
+    let regions = [
+        (beat(0, BAR, LoopCount::Fill), vec![]),
+        bars(0, 2 * BAR, LoopCount::Count(4)),
+        bars(8 * BAR, BAR, ONCE),
+    ];
+    for bar in 0..8 {
+        let clear = (bar * BAR, (bar + 1) * BAR);
+        replaces_only(&regions, clear, &[clear.0]);
+    }
+}
+
+/// The pattern's pieces would stop the loop that starts later.
+#[test]
+fn replace_in_a_looped_pattern_leaves_a_later_loop_playing() {
+    let regions = [
+        (beat(0, BAR, LoopCount::Count(6)), vec![]),
+        bars(2 * BAR, 2 * BAR, LoopCount::Fill),
+        bars(10 * BAR, BAR, ONCE),
+    ];
+    replaces_only(&regions, (BAR, 5 * BAR), &[BAR]);
+}
+
+/// The next region starts at beat 3. The recording's region, rounded to the
+/// bar line before it, would stop the loop there.
+#[test]
+fn replace_after_a_loop_until_the_next_region_does_not_shorten_it() {
+    let regions = [
+        (beat(0, BAR, LoopCount::Fill), vec![]),
+        bars(BAR + 2 * Q, BAR, ONCE),
+    ];
+    for start in [2 * Q, 3 * Q] {
+        let clear = (BAR + start, 2 * BAR);
+        for new in [&[][..], &[BAR + 3 * Q]] {
+            replaces_only(&regions, clear, new);
+        }
+    }
+}
+
+/// Replace takes away the region the loop stops at.
+#[test]
+fn replace_over_the_next_region_leaves_the_loop_where_it_stopped() {
+    // The loop's last pass ends at that region, or is cut by it.
+    for length in [BAR, 3 * BAR] {
+        let regions = [
+            (beat(0, length, LoopCount::Fill), vec![]),
+            bars(4 * BAR, BAR, ONCE),
+        ];
+        for new in [&[][..], &[4 * BAR + Q]] {
+            replaces_only(&regions, (4 * BAR, 5 * BAR), new);
+            replaces_only(&regions, (4 * BAR, 4 * BAR + 2 * Q), new);
+        }
+    }
+}
+
+fn loops() -> impl Strategy<Value = LoopCount> {
+    prop_oneof![(1u32..4).prop_map(LoopCount::Count), Just(LoopCount::Fill)]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Whatever the range, the loop, the pattern's place and what lies over
+    /// it: every recorded note is heard, and Replace leaves all that plays
+    /// outside the range.
     #[test]
     fn recording_loses_nothing(
         at in 0i64..8,
         length in 1i64..24,
-        loops in prop_oneof![(1u32..6).prop_map(LoopCount::Count), Just(LoopCount::Fill)],
-        next in proptest::option::of(1i64..6),
+        lc in loops(),
+        // The beat its bar starts at, its length in beats, and its loop.
+        over in proptest::option::of((0i64..16, 1i64..12, loops())),
+        // In bars after the pattern's first pass, and beats.
+        next in proptest::option::of((1i64..5, 0i64..4)),
         from in 0i64..60_000,
         len in 1i64..40_000,
+        on_beats in any::<bool>(),
         replaces in any::<bool>(),
     ) {
         let s = at * 3_840;
         let end = s + length * 3_840;
-        // The song ends after any range, so a recording does not lengthen
-        // a loop that goes on to its end.
-        let d = insert(&song(), 1, vec![note(11 * BAR, OTHER)]);
-        let mut d = insert(&d, 0, vec![beat(s, length * 3_840, loops)]);
-        if let Some(n) = next {
-            d = insert(&d, 0, vec![plain((end / BAR + n) * BAR, BAR)]);
+        let mut regions = vec![(beat(s, length * 3_840, lc), vec![])];
+        if let Some((at, length, lc)) = over {
+            regions.push(bars(at * Q, length * Q, lc));
         }
-        let (a, b) = (from * 7, (from + len) * 7);
+        if let Some((n, beat)) = next {
+            regions.push((plain((end / BAR + n) * BAR + beat * Q, BAR), vec![]));
+        }
+        let (mut a, mut b) = (from * 7, (from + len) * 7);
+        if on_beats {
+            (a, b) = (a / Q * Q, (b / Q + 1) * Q);
+        }
         let clear = if replaces { vec![(a, b)] } else { Vec::new() };
-        let out = record(&d, &clear, content((a, b), &[a, b - 1]), Vec::new());
-        let new = if a == b - 1 { vec![a, a] } else { vec![a, b - 1] };
-        let got = played(&out);
-        let heard: Vec<i64> = got.iter().filter(|p| p.1 == NEW).map(|p| p.0).collect();
-        prop_assert_eq!(heard, new.clone());
-        // An overdub may join the next region and pull its start back, which
-        // moves where a loop until it stops, also for a loop of notes.
-        if replaces || next.is_none() {
-            prop_assert_eq!(got, expected(&d, &clear, &new));
+        let new = [a, b - 1];
+        let [mut right, mut right_as_notes] = [false; 2];
+        for (d, right) in both(&regions).iter().zip([&mut right, &mut right_as_notes]) {
+            let out = record(d, &clear, content((a, b), &new), Vec::new());
+            let got = played(&out);
+            let heard: Vec<i64> = got.iter().filter(|p| p.1 == NEW).map(|p| p.0).collect();
+            prop_assert_eq!(heard, new);
+            *right = got == expected(d, &clear, &new);
         }
+        let fills = [Some(lc), over.map(|o| o.2)].contains(&Some(LoopCount::Fill));
+        let looped_over = over.is_some_and(|o| o.2 != ONCE);
+        if replaces && fills && looped_over {
+            // Pieces of one loop may stop the other (feature backlog), but
+            // not only because it is a pattern.
+            prop_assert!(right || !right_as_notes);
+        } else if replaces || !fills || (next.is_none() && over.is_none()) {
+            prop_assert!(right && right_as_notes, "{right} {right_as_notes}");
+        }
+        // Else an overdub may join the region a loop stops at and pull its
+        // start back, which moves the stop, also for a loop of notes. This
+        // exception goes when that is fixed (`region_for`).
     }
 }

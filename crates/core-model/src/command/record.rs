@@ -286,19 +286,8 @@ fn region_for(
         let mut from = start;
         for id in d.regions_on(seq, lane, take) {
             let (e, _) = d.event(id)?;
-            let Some((s, x)) = window_of(e) else { continue };
-            // A loop until the next region is there as far as it repeats.
-            let x = match e.body {
-                EventBody::MidiRegion {
-                    loop_count: LoopCount::Fill,
-                    ..
-                } => {
-                    let l = d.lane(seq, lane)?;
-                    l.take(take)
-                        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e))
-                        .map_or(x, |stop| stop.max(x))
-                }
-                _ => x,
+            let Some((s, x)) = heard_window(d, seq, lane, take, e)? else {
+                continue;
             };
             if s >= end || start >= x {
                 continue;
@@ -327,8 +316,60 @@ fn region_for(
             }
             return Ok(Some(id));
         }
+    } else {
+        // Nor may a new region stop a loop earlier than it did.
+        let mut from = start;
+        for id in d.regions_on(seq, lane, take) {
+            let (e, _) = d.event(id)?;
+            if is_fill(e)
+                && let Some((s, x)) = heard_window(d, seq, lane, take, e)?
+                && s < end
+                && start < x
+            {
+                from = from.min(s);
+            }
+        }
+        start = from;
     }
     new_region_for(d, seq, lane, take, start, end, r).map(Some)
+}
+
+/// Whether `e` is a MIDI region that repeats.
+fn is_looped(e: &Event) -> bool {
+    matches!(e.body, EventBody::MidiRegion { loop_count, .. } if loop_count != LoopCount::Count(1))
+}
+
+/// Whether `e` is a MIDI region that loops until the next region.
+fn is_fill(e: &Event) -> bool {
+    matches!(
+        e.body,
+        EventBody::MidiRegion {
+            loop_count: LoopCount::Fill,
+            ..
+        }
+    )
+}
+
+/// The window of MIDI region `e` on `take`; a loop until the next region is
+/// there as far as it repeats.
+fn heard_window(
+    d: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: TakeId,
+    e: &Event,
+) -> Result<Option<(Tick, Tick)>> {
+    let Some((s, x)) = window_of(e) else {
+        return Ok(None);
+    };
+    if !is_fill(e) {
+        return Ok(Some((s, x)));
+    }
+    let l = d.lane(seq, lane)?;
+    let stop = l
+        .take(take)
+        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e));
+    Ok(Some((s, stop.map_or(x, |stop| stop.max(x)))))
 }
 
 /// A looped MIDI region whose playing span meets the clear range
@@ -341,12 +382,15 @@ fn region_for(
 /// times as the whole ones that played, and a last pass cut short by the
 /// stop a plain region cut there. What plays and the song's length do
 /// not change; the plain region is then split and cleared as any region
-/// is. Nothing for a region that plays once or that the range misses.
+/// is. Nothing for a region that plays once or that the range misses; but
+/// an "Until next region" loop whose next region starts where the range
+/// does gets the count it played, as that region goes.
 ///
 /// A pattern starts again in each pass, so each pass the range meets
 /// becomes a region of its own. `(a, b)` is one of the ranges in `clear`.
 /// When whole passes of an "Until next region" pattern are left, the last
-/// piece still loops until that region, unless a range covers its start.
+/// piece still loops until that region, unless a range covers its start or
+/// another looped region starts at or before this one.
 #[allow(clippy::too_many_arguments)]
 fn unroll_loop(
     d: &mut Document,
@@ -387,17 +431,26 @@ fn unroll_loop(
                 .max(s + l)
         }
     };
-    if a >= stop || b <= s {
+    // The region a loop until the next region stops at.
+    let next = if is_fill(&src) {
+        let t = d.lane(seq, lane)?.take(take);
+        t.and_then(|t| next_region_start(t, &src))
+    } else {
+        None
+    };
+    // A range that starts right there takes that region away.
+    let loses_its_stop = a == stop && next == Some(a);
+    if (a >= stop && !loses_its_stop) || b <= s {
         return Ok(());
     }
-    // Whether what is left of a pattern may go on looping until the region
-    // it stops at.
+    // Whether what is left of a pattern may go on looping until that
+    // region: a range may take it away, and the pieces of another loop
+    // that is there may come before it.
     let still_fills = pattern.is_some()
-        && *loop_count == LoopCount::Fill
-        && d.lane(seq, lane)?
-            .take(take)
-            .and_then(|t| next_region_start(t, &src))
-            .is_some_and(|n| !clear.iter().any(|(a, b)| *a <= n && n < *b));
+        && next.is_some_and(|n| !clear.iter().any(|(a, b)| *a <= n && n < *b))
+        && !d
+            .regions_on(seq, lane, take)
+            .any(|o| o != id && d.event(o).is_ok_and(|(e, _)| e.tick <= s && is_looped(e)));
     // How far it counted when another "Until next region" loop took its
     // end from the other events: its end as a loop (its first pass for a
     // Fill loop with neither a next region nor a track length), as far as
@@ -553,9 +606,15 @@ fn clear_ranges(
             })
             .collect()
     };
-    for &(a, b) in clear {
-        for id in d.regions_on(seq, lane, take).collect::<Vec<_>>() {
-            unroll_loop(d, seq, lane, take, id, (a, b), clear, r)?;
+    // The loops until the next region first: the pieces of another loop
+    // could be that region.
+    for fills in [true, false] {
+        for &(a, b) in clear {
+            for id in d.regions_on(seq, lane, take).collect::<Vec<_>>() {
+                if is_fill(d.event(id)?.0) == fills {
+                    unroll_loop(d, seq, lane, take, id, (a, b), clear, r)?;
+                }
+            }
         }
     }
     for &(a, b) in clear {
