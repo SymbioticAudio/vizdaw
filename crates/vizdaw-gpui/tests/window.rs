@@ -524,6 +524,45 @@ fn save_as_to_a_new_name_does_not_ask(cx: &mut TestAppContext) {
     );
 }
 
+/// Save in the close question, when a loop cannot be written: the window
+/// stays and says so, and asks again; then it can be lost by choice.
+#[gpui::test]
+fn a_loop_that_is_not_saved_keeps_the_window_open(cx: &mut TestAppContext) {
+    const WHY: &str = "Loop 1 is not saved yet: its file could not be written.";
+    for untitled in [false, true] {
+        let fake = demo_fake();
+        if !untitled {
+            fake.set_path(Some("/tmp/Loops.vizdaw"));
+        }
+        fake.set_unsaved(Some(Ok(true)));
+        fake.set_loops_error(Some(vizdaw_ffi::VizError::Busy {
+            message: WHY.into(),
+        }));
+        let mut s = setup(cx, fake);
+        let windows = |s: &Setup| s.app.read_with(&s.cx, |a, _| a.windows().len());
+        s.cx.dispatch_action(vizdaw_gpui::CloseWindow);
+        s.cx.run_until_parked();
+        s.cx.simulate_prompt_answer("Save");
+        s.cx.run_until_parked();
+        if untitled {
+            s.cx.simulate_new_path_selection(|dir| Some(dir.join("Loops")));
+            s.cx.run_until_parked();
+        }
+        s.cx.cx.update(|_| {});
+        assert_eq!((windows(&s), s.fake.count("close")), (1, 0));
+        let (title, detail) = s.cx.pending_prompt().expect("it is said");
+        assert_eq!((title.as_str(), detail.as_str()), ("Save Failed", WHY));
+        s.cx.simulate_prompt_answer("OK");
+        s.cx.run_until_parked();
+        s.cx.dispatch_action(vizdaw_gpui::CloseWindow);
+        s.cx.run_until_parked();
+        s.cx.simulate_prompt_answer("Don't Save");
+        s.cx.run_until_parked();
+        s.cx.cx.update(|_| {});
+        assert_eq!(s.fake.count("close"), 1, "untitled: {untitled}");
+    }
+}
+
 /// The demo window with the in-window menu bar shown (it is off on macOS).
 fn setup_with_menu_bar(cx: &mut TestAppContext) -> Setup {
     let mut s = setup(cx, demo_fake());

@@ -77,6 +77,7 @@ struct State {
     transport_error: Option<VizError>,
     step_error: Option<VizError>,
     save_error: Option<VizError>,
+    loops_error: Option<VizError>,
     calls: Vec<String>,
     /// Between `co_producer_enter` and `co_producer_leave`.
     co_acting: bool,
@@ -700,6 +701,7 @@ impl FakeSession {
             transport_error: None,
             step_error: None,
             save_error: None,
+            loops_error: None,
             calls: vec![],
             co_acting: false,
             lanes: HashMap::new(),
@@ -844,6 +846,11 @@ impl FakeSession {
 
     pub fn set_save_error(&self, e: Option<VizError>) {
         self.st().save_error = e;
+    }
+
+    /// What `save_loops` fails with.
+    pub fn set_loops_error(&self, e: Option<VizError>) {
+        self.st().loops_error = e;
     }
 
     pub fn set_play_error(&self, e: Option<VizError>) {
@@ -5022,6 +5029,11 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::read(&mut s, "saves_after_pass")?;
         Ok(s.rec.save_after_pass)
+    }
+    fn save_loops(&self) -> Result<(), VizError> {
+        let mut s = self.st();
+        s.calls.push("save_loops".into());
+        s.loops_error.clone().map_or(Ok(()), Err)
     }
     fn cancel_save_after_pass(&self) -> Result<(), VizError> {
         let mut s = self.st();

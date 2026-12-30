@@ -543,6 +543,9 @@ pub trait DocSession: Send + Sync {
     /// Whether a Save made while recording saves again once the pass
     /// lands.
     fn saves_after_pass(&self) -> Result<bool, VizError>;
+    /// After a save, before the document closes: what its loopers recorded
+    /// is waited for and saved too. The error says which loop is not.
+    fn save_loops(&self) -> Result<(), VizError>;
     /// Don't Save on a recording song: the owed save is dropped.
     fn cancel_save_after_pass(&self) -> Result<(), VizError>;
     /// Why Save As would be refused before its panel opens, if it would.
@@ -1372,6 +1375,9 @@ impl DocSession for Session {
     }
     fn saves_after_pass(&self) -> Result<bool, VizError> {
         Session::saves_after_pass(self)
+    }
+    fn save_loops(&self) -> Result<(), VizError> {
+        Session::save_loops(self)
     }
     fn cancel_save_after_pass(&self) -> Result<(), VizError> {
         Session::cancel_save_after_pass(self)

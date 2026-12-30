@@ -940,6 +940,15 @@ impl LoopStore {
                 .any(|e| matches!(e, StoreEvent::LayerDone { loop_, .. } if *loop_ == id))
     }
 
+    /// Whether what [`LoopStore::show`] said last of loop `id` waits for the
+    /// engine to carry out what it said before: a press now would be for the
+    /// older loop.
+    pub fn is_behind(&self, id: LoopId) -> bool {
+        let desk = &mut *lock(&self.shared.desk);
+        let side = desk.side(id);
+        side.coming.is_some() && side.newer
+    }
+
     /// For how long no block has come, as far as this was asked: the effect
     /// is bypassed or gone, or the device stands still.
     pub fn still_for(&self) -> Duration {

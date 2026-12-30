@@ -2552,6 +2552,7 @@ impl Session {
             let path = inner.path.clone().ok_or_else(|| VizError::Io {
                 message: "the document has no file yet; use Save As".into(),
             })?;
+            inner.loops.tell_again();
             self.save_to(&mut inner, &path)?;
             core_fsafe::app_log!("saved {}", path.display());
             // A stand-in a first save could not empty is tried again.
@@ -2587,7 +2588,9 @@ impl Session {
     pub fn saves_after_pass(&self) -> Result<bool, VizError> {
         ffi_guard(|| {
             let inner = self.lock_inner();
-            Ok(inner.save_after_pass || inner.loops.save_after)
+            // A loop that cannot be written promises nothing.
+            let loops = inner.loops.save_after && !inner.loops.has_bad();
+            Ok(inner.save_after_pass || loops)
         })
     }
 
@@ -2709,6 +2712,7 @@ impl Session {
                     }
                 }
             }
+            inner.loops.tell_again();
             self.save_to(&mut inner, &p)?;
             // A Save As ends the pending preview (release gate Task 5): its
             // yes was for the song under its old name.
@@ -4496,7 +4500,15 @@ impl Session {
                 if self.lock_inner().recording.is_some() {
                     self.finish_recording(None)?;
                 }
-                // So does a loop, while the looper still runs.
+                // So does a loop, while the looper still runs. It becomes a
+                // step of its own: an edit left open ends first.
+                let edit = {
+                    let inner = self.lock_inner();
+                    inner.history.in_transaction() && inner.static_edit.is_none()
+                };
+                if edit {
+                    self.end_edit()?;
+                }
                 self.close_loops();
                 // Another thread may have started finishing meanwhile
                 // (review minor a): checked again under the lock kept.
@@ -6527,10 +6539,9 @@ impl Drop for Session {
             }
             // A held merge's media goes with it (plan 6e Task 8).
             drop_held_merge(&mut inner, self.id);
-            // What the loopers handed out is written; the next open offers
-            // it.
-            inner.end_writer(self.id);
         }
+        // What the loopers handed out is written; the next open offers it.
+        self.write_last_loops();
         release_packages(self.id);
         // An untitled package left here (no `close`) keeps its owner file:
         // the next launch's rescue looks at it.
