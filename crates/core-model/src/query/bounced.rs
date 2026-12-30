@@ -160,6 +160,12 @@ fn playback_effects(lane: &Lane) -> impl Iterator<Item = &InputFx> {
     lane.input_fx.iter().filter(move |f| on && !f.bypass)
 }
 
+/// Whether `lane` plays its notes through MIDI effects. Only the song that
+/// plays does so for its own tracks, not for those of a sequence it uses.
+pub(crate) fn acts_on_playback(lane: &Lane) -> bool {
+    lane.midi_dest.is_some() && playback_effects(lane).next().is_some()
+}
+
 /// Whether `f` hears the notes that sound together as one chord. The other
 /// effects treat each note alone, and an own pattern hears none.
 fn mixes_notes(f: &InputFx) -> bool {

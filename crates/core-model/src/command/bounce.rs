@@ -10,19 +10,22 @@ use super::new_audio_track::add_audio_track;
 use crate::automation::{AutomationMode, AutomationTarget, strip_of};
 use crate::document::{Document, MediaOrigin};
 use crate::error::{ModelError, Result};
-use crate::event::{EventBody, EventSpec, Fade, LoopCount};
+use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::groups::{MAX_MEMBERS, group_of, vca_label, vcas_of};
 use crate::ids::{AnyId, DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
+use crate::lane::Lane;
 use crate::marks::SUFFIX;
-use crate::mixer::Strip;
+use crate::mixer::{Strip, StripKind};
 use crate::query::bounced::{
-    Part, audible_copy, in_part, plays_by_itself, plays_on_between_regions, taken,
+    Part, acts_on_playback, audible_copy, in_part, plays_by_itself, plays_on_between_regions, taken,
 };
 use crate::query::length::audio_end;
-use crate::query::routing::strip_for;
+use crate::query::routing::{resolve, strip_for};
 use crate::query::{ResolvedEvent, flatten, seq_length};
 use crate::rules::references_to;
 use crate::selection::ViewFilter;
+use crate::sequence::SeqLength;
+use crate::tempo::TempoMap;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -125,6 +128,8 @@ struct Before<'a> {
     flat: Vec<ResolvedEvent>,
     /// Who sounds on each source's channels.
     users: BTreeMap<LaneId, BTreeMap<StripId, Users>>,
+    /// Where each source stops sounding.
+    ends: BTreeMap<LaneId, Tick>,
 }
 
 /// The other tracks that sound on a channel, without the sources of which
@@ -178,12 +183,17 @@ impl<'a> Before<'a> {
             parts,
             flat,
             users: BTreeMap::new(),
+            ends: BTreeMap::new(),
         };
         for p in &b.parts {
             let mut of = BTreeMap::new();
-            for c in taken(&heard, seq, p, &b.flat).channels {
+            let all = taken(&heard, seq, p, &b.flat);
+            if let Some((_, end)) = all.span {
+                b.ends.insert(p.lane, end);
+            }
+            for c in all.channels {
                 let others = c.others.into_iter().filter(|l| !b.is_whole(*l));
-                let (heard, muted) = others.partition(|l| b.plays(*l));
+                let (muted, heard) = others.partition(|l| b.is_muted(*l));
                 of.insert(c.strip, Users { heard, muted });
             }
             b.users.insert(p.lane, of);
@@ -200,9 +210,17 @@ impl<'a> Before<'a> {
         self.part(lane).is_some_and(|p| p.regions.is_none())
     }
 
-    /// Whether `lane` is a source or not muted. Solos do not count.
-    fn plays(&self, lane: LaneId) -> bool {
-        self.part(lane).is_some() || self.doc.lane(self.seq, lane).is_ok_and(|l| !l.mute)
+    fn is_muted(&self, lane: LaneId) -> bool {
+        self.doc.lane(self.seq, lane).is_ok_and(|l| l.mute)
+    }
+
+    /// Whether `lane` is heard: not muted, nor silenced by a solo.
+    fn is_heard(&self, lane: LaneId) -> bool {
+        self.doc.sequence(self.seq).is_ok_and(|s| {
+            let any_solo = s.lanes.iter().any(|l| l.solo);
+            s.lane(lane)
+                .is_some_and(|l| !l.mute && (l.solo || !any_solo))
+        })
     }
 
     fn names(&self, lanes: &BTreeSet<LaneId>) -> String {
@@ -214,14 +232,15 @@ impl<'a> Before<'a> {
         listed(&lanes.map(|l| l.name.clone()).collect::<Vec<_>>())
     }
 
-    /// The events that play, with the track each is on.
-    fn playing(&self) -> impl Iterator<Item = (LaneId, &ResolvedEvent)> {
+    /// The events on tracks that are not muted and on `and`, with the track
+    /// each is on. Solos do not count.
+    fn playing(&self, and: Option<LaneId>) -> impl Iterator<Item = (LaneId, &ResolvedEvent)> {
         let muted: BTreeSet<LaneId> = self
             .doc
             .sequence(self.seq)
             .iter()
             .flat_map(|s| &s.lanes)
-            .filter(|l| !self.plays(l.id))
+            .filter(|l| l.mute && Some(l.id) != and)
             .map(|l| l.id)
             .collect();
         self.flat
@@ -270,11 +289,12 @@ fn in_place(d: &mut Document, seq: SeqId, tracks: &[BouncedTrack], r: &mut Repor
     for ((t, name), index) in tracks.iter().zip(&names).zip(places) {
         made.push(add_track(d, seq, index, t, name, r)?);
     }
-    copy_automation(d, &b, tracks, &made, r)?;
+    copy_automation(d, &b, tracks, &made, &names, r)?;
     silence_sources(d, &b, tracks, &made)?;
     switch_sidechains(d, &b, tracks, &made, r)?;
     name_lost_controllers(&b, r);
-    keep_song_end(d, &b, tracks, &made, &names, r)
+    keep_song_end(d, &b, tracks, &made, &names, r)?;
+    name_other_uses(d, &b, tracks, &made, &names, r)
 }
 
 /// Where each new track is inserted, in order: below its source, after those
@@ -380,23 +400,30 @@ fn moved(target: AutomationTarget, from: StripId, to: StripId) -> Option<Automat
     }
 }
 
-/// Puts on each new track the moves of its old channel, from any track, and
-/// on the first one from a whole track also the moves that track holds for
-/// something else: they stop when it is muted.
+/// Puts on each new track the moves of its old channel. A muted track's
+/// moves go only to its own new tracks; those that a solo silences are
+/// copied, or they would be lost, and named.
+///
+/// The first new track from each source also gets the moves that stop when
+/// the source is muted, for what they moved: a whole track's, if that still
+/// sounds, and all those in a chosen reference, as the rest of the track
+/// plays on.
 fn copy_automation(
     d: &mut Document,
     b: &Before<'_>,
     tracks: &[BouncedTrack],
     made: &[Made],
+    names: &[String],
     r: &mut Report,
 ) -> Result<()> {
     let mut done = BTreeSet::new();
-    for (t, m) in tracks.iter().zip(made) {
+    for ((t, m), name) in tracks.iter().zip(made).zip(names) {
         let source = t.part.lane;
         let first = done.insert(source);
-        let others = first && t.part.regions.is_none();
+        let heard = b.is_heard(source);
+        let mut silenced = BTreeSet::new();
         let mut points = Vec::new();
-        for (lane, ev) in b.playing() {
+        for (lane, ev) in b.playing(Some(source)) {
             let EventBody::Automation {
                 target,
                 value,
@@ -409,22 +436,42 @@ fn copy_automation(
                 let body = EventBody::automation_shaped(target, value, shape);
                 points.push(EventSpec::new(ev.tick, body));
             };
-            if let Some(target) = moved(target, t.from, m.strip) {
-                push(target);
+            if let Some(new) = moved(target, t.from, m.strip) {
+                push(new);
+                if heard && !b.is_heard(lane) {
+                    silenced.insert(lane);
+                }
+                // The copy does not play now, but the original does: the
+                // new channel must not solo itself meanwhile.
+                if matches!(target, AutomationTarget::StripSolo(_)) && !heard && b.is_heard(lane) {
+                    d.mixer_mut().strip_mut(m.strip)?.solo = false;
+                }
             }
-            if others && lane == source && still_needed(b, source, target) {
+            let stops = match t.part.regions {
+                None => still_needed(b, source, target),
+                Some(_) => in_part(b.doc, &t.part, ev),
+            };
+            if first && lane == source && stops {
                 push(target);
             }
         }
         insert_specs(d, b.seq, m.lane, &points, r)?;
+        if !silenced.is_empty() {
+            r.warnings.push(format!(
+                "{name} follows moves on {}, which the solo silences.",
+                b.names(&silenced)
+            ));
+        }
     }
     Ok(())
 }
 
-/// Whether `target` is something that still sounds when source `lane` is
-/// muted.
+/// Whether `target` still counts when all of source `lane` is muted: it
+/// still sounds, or it is a solo, which silences the other channels even
+/// from a silent one.
 fn still_needed(b: &Before<'_>, lane: LaneId, target: AutomationTarget) -> bool {
     let strip = match target {
+        AutomationTarget::StripSolo(_) => return true,
         AutomationTarget::VelocityScale(dest) => strip_for(b.doc, Some(dest), None),
         _ => strip_of(b.doc, target),
     };
@@ -488,7 +535,8 @@ fn switch_sidechains(
         let all_of_it = t.part.regions.is_none()
             && tracks.iter().filter(|x| x.from == t.from).count() == 1
             && users.is_none_or(|u| u.heard.is_empty())
-            && !has_loops(b.doc, t.from);
+            && !has_loops(b.doc, t.from)
+            && !plays_elsewhere(b.doc, b.seq, t.from);
         let old = strip_name(b.doc, t.from);
         for (on, slot, plugin) in keyed {
             if all_of_it {
@@ -514,14 +562,49 @@ fn switch_sidechains(
     Ok(())
 }
 
+/// Whether a track of another sequence than `seq` plays through `strip`.
+/// Its mute does not count.
+fn plays_elsewhere(doc: &Document, seq: SeqId, strip: StripId) -> bool {
+    let through = |l: &Lane, e: &Event| match e.body {
+        EventBody::Note { .. } => strip_for(doc, resolve(doc, l, e).dest, None),
+        EventBody::AudioRegion { .. } => strip_for(doc, None, l.audio_out),
+        _ => None,
+    };
+    let from = main_strip(doc, strip);
+    let others = doc.sequences().values().filter(|s| s.id != seq);
+    others.flat_map(|s| &s.lanes).any(|l| {
+        let own = plays_by_itself(l) && strip_for(doc, l.midi_dest, None) == Some(from);
+        let mut events = l.active().into_iter().flat_map(|t| t.events.values());
+        own || events.any(|e| !e.mute && through(l, e) == Some(from))
+    })
+}
+
+/// The channel the notes of `strip` go to: for an extra output, its
+/// instrument's.
+fn main_strip(doc: &Document, strip: StripId) -> StripId {
+    let m = doc.mixer();
+    match m.strip(strip).map(|s| s.kind) {
+        Ok(StripKind::InstrumentOutput(dest, _)) => {
+            m.find_kind(StripKind::Instrument(dest)).unwrap_or(strip)
+        }
+        _ => strip,
+    }
+}
+
 /// Names the instruments that get a source's controllers no more, though
-/// other tracks play them.
+/// something else plays them. A muted source had no controllers to lose.
 fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
+    // Who still plays each instrument, and what each source took from it.
     let mut players: BTreeMap<DestId, BTreeSet<LaneId>> = BTreeMap::new();
     let mut lost: BTreeMap<LaneId, BTreeSet<DestId>> = BTreeMap::new();
-    for (lane, ev) in b.playing() {
+    let mut notes: BTreeSet<(LaneId, DestId)> = BTreeSet::new();
+    for (lane, ev) in b.playing(None) {
         let Some(dest) = ev.dest else { continue };
+        let bounced = b.part(lane).is_some_and(|p| in_part(b.doc, p, ev));
         match ev.body {
+            EventBody::Note { .. } if bounced => {
+                notes.insert((lane, dest));
+            }
             EventBody::Note { .. } => {
                 players.entry(dest).or_default().insert(lane);
             }
@@ -530,7 +613,7 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
             | EventBody::ChannelPressure { .. }
             | EventBody::Program { .. }
             | EventBody::SysEx { .. }
-                if b.part(lane).is_some_and(|p| in_part(b.doc, p, ev)) =>
+                if bounced =>
             {
                 lost.entry(lane).or_default().insert(dest);
             }
@@ -539,26 +622,40 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
     }
     let lanes = b.doc.sequence(b.seq);
     for l in lanes.iter().flat_map(|s| &s.lanes) {
-        if let Some(dest) = l.midi_dest.filter(|_| b.plays(l.id) && plays_by_itself(l)) {
+        let plays = !l.mute && !b.is_whole(l.id) && plays_by_itself(l);
+        if let Some(dest) = l.midi_dest.filter(|_| plays) {
             players.entry(dest).or_default().insert(l.id);
         }
     }
     for p in &b.parts {
+        let track = track_name(b.doc, b.seq, p.lane);
+        let mut rest = false;
         for dest in lost.get(&p.lane).into_iter().flatten() {
             let mut others = players.get(dest).cloned().unwrap_or_default();
-            others.retain(|l| *l != p.lane && !b.is_whole(*l));
-            let Some(name) = b.doc.instruments().get(dest).map(|x| &x.name) else {
+            rest |= others.remove(&p.lane);
+            let Some(to) = b.doc.instruments().get(dest) else {
                 continue;
             };
-            let play = match others.len() {
+            let also = match others.len() {
+                // An effects unit needs no notes.
+                0 if to.kind.is_external()
+                    && !notes.contains(&(p.lane, *dest))
+                    && !players.contains_key(dest) =>
+                {
+                    String::new()
+                }
                 0 => continue,
-                1 => "plays",
-                _ => "play",
+                1 => format!(", which {} also plays", b.names(&others)),
+                _ => format!(", which {} also play", b.names(&others)),
             };
             r.warnings.push(format!(
-                "{}'s controllers no longer reach {name}, which {} also {play}.",
-                track_name(b.doc, b.seq, p.lane),
-                b.names(&others)
+                "{track}'s controllers no longer reach {}{also}.",
+                to.name
+            ));
+        }
+        if rest {
+            r.warnings.push(format!(
+                "{track}'s other regions no longer get the controllers in the bounced ones."
             ));
         }
     }
@@ -575,7 +672,6 @@ fn keep_song_end(
     r: &mut Report,
 ) -> Result<()> {
     let end = seq_length(b.doc, b.seq)?;
-    let tempo = d.sequence(b.seq)?.tempo.clone();
     let mut cut: Vec<(EventId, u64)> = Vec::new();
     let mut named = Vec::new();
     for ((t, m), name) in tracks.iter().zip(made).zip(names) {
@@ -584,15 +680,23 @@ fn keep_song_end(
             continue;
         };
         if audio_end(d, d.sequence(b.seq)?, e.tick, media, length) > end {
-            let seconds = tempo.tick_to_seconds(end) - tempo.tick_to_seconds(e.tick);
-            // A little more keeps float error from losing a whole frame.
-            // Float-to-int `as` saturates.
-            let room = (seconds * f64::from(t.media.sample_rate) + 1e-6).floor() as u64;
+            let tempo = &d.sequence(b.seq)?.tempo;
+            let room = frames_between(tempo, e.tick, end, t.media.sample_rate);
             cut.push((m.region, room.clamp(1, length)));
             named.push(name.clone());
         }
     }
-    if cut.is_empty() || !longer_song_is_heard(d, b, made, end)? {
+    if cut.is_empty() {
+        return Ok(());
+    }
+    if !longer_song_is_heard(d, b, made, end)? {
+        // A song of a fixed length did not get longer: playback stops there.
+        if matches!(d.sequence(b.seq)?.length, SeqLength::Locked(_)) {
+            let are = if named.len() == 1 { "is" } else { "are" };
+            let named = listed(&named);
+            r.warnings
+                .push(format!("{named} {are} cut where the song ends."));
+        }
         return Ok(());
     }
     for (id, room) in cut {
@@ -643,4 +747,235 @@ fn longer_song_is_heard(d: &Document, b: &Before<'_>, made: &[Made], end: Tick) 
             && !b.parts.iter().any(|p| in_part(b.doc, p, ev))
     };
     Ok(!b.flat.iter().filter(rest).eq(after.iter().filter(rest)))
+}
+
+/// The whole frames at `rate` from `from` to `to`.
+fn frames_between(tempo: &TempoMap, from: Tick, to: Tick, rate: u32) -> u64 {
+    let seconds = tempo.tick_to_seconds(to) - tempo.tick_to_seconds(from);
+    // A little more keeps float error from losing a whole frame.
+    // Float-to-int `as` saturates.
+    (seconds * f64::from(rate) + 1e-6).floor() as u64
+}
+
+/// The sequences that use `seq`, directly or through others.
+fn sequences_with(doc: &Document, seq: SeqId) -> Result<BTreeSet<SeqId>> {
+    let mut found = BTreeSet::new();
+    let mut open = vec![seq];
+    while let Some(s) = open.pop() {
+        for id in references_to(doc, s) {
+            let user = doc.locate(id)?.seq;
+            if found.insert(user) {
+                open.push(user);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What a bounced file does not follow where another sequence uses the song.
+struct Source<'a> {
+    /// It has notes that a transposed use moves.
+    pitched: bool,
+    /// Its MIDI effects run only when the song itself plays.
+    effects: bool,
+    /// Where its audio regions start; `None` if it played notes.
+    starts: Option<Vec<Tick>>,
+    /// Where it stopped sounding.
+    end: Tick,
+    /// The new track's.
+    name: &'a String,
+    region: EventId,
+    tick: Tick,
+    /// The frames that play in the song.
+    frames: u64,
+    /// The file has a tail, or its source would ring on.
+    rings: bool,
+}
+
+/// Names the sequences that use this one in a way audio does not follow as
+/// notes did: transposed, at another tempo, without the MIDI effects, for
+/// less than the audio lasts, or again from bar 1. The mutes and solos of
+/// both sequences do not count: they can be taken off.
+fn name_other_uses(
+    d: &Document,
+    b: &Before<'_>,
+    tracks: &[BouncedTrack],
+    made: &[Made],
+    names: &[String],
+    r: &mut Report,
+) -> Result<()> {
+    let users = sequences_with(d, b.seq)?;
+    if users.is_empty() {
+        return Ok(());
+    }
+    let song = d.sequence(b.seq)?;
+    let end = seq_length(d, b.seq)?;
+    let mut sources = Vec::new();
+    for ((t, m), name) in tracks.iter().zip(made).zip(names) {
+        let e = d.event(m.region)?.0;
+        let EventBody::AudioRegion { media, length, .. } = e.body else {
+            continue;
+        };
+        let from = main_strip(b.doc, t.from);
+        let ours = || {
+            b.flat.iter().filter(|ev| {
+                in_part(b.doc, &t.part, ev) && strip_for(b.doc, ev.dest, ev.audio_out) == Some(from)
+            })
+        };
+        let is_audio = matches!(b.doc.mixer().strip(from)?.kind, StripKind::AudioPath(_));
+        let starts = ours()
+            .filter(|ev| matches!(ev.body, EventBody::AudioRegion { .. }))
+            .map(|ev| ev.tick);
+        let stops = b.ends.get(&t.part.lane).copied().unwrap_or(e.tick);
+        sources.push(Source {
+            pitched: ours().any(|ev| is_transposed(b.doc, ev)),
+            effects: !is_audio && acts_on_playback(b.doc.lane(b.seq, t.part.lane)?),
+            starts: is_audio.then(|| starts.collect()),
+            end: stops,
+            name,
+            region: m.region,
+            tick: e.tick,
+            frames: length.min(frames_between(
+                &song.tempo,
+                e.tick,
+                end,
+                t.media.sample_rate,
+            )),
+            rings: !is_audio || audio_end(d, song, e.tick, media, length) > stops + Tick(1),
+        });
+    }
+    for user in users {
+        let heard = all_heard(&all_heard(d, user)?, b.seq)?;
+        let flat = all_events(&heard, user)?;
+        let user = d.sequence(user)?;
+        let mut how = [false; 4];
+        let (mut fixed, mut cut, mut once) = (Vec::new(), Vec::new(), Vec::new());
+        for s in &sources {
+            let mut is = [false; 5];
+            for ev in &flat {
+                let EventBody::AudioRegion { length, .. } = ev.body else {
+                    continue;
+                };
+                let Some((last, uses)) = ev.path.split_last() else {
+                    continue;
+                };
+                if last.event != s.region {
+                    continue;
+                }
+                let mut transpose = 0;
+                for u in uses {
+                    if let EventBody::Reference {
+                        transpose: t,
+                        loop_count,
+                        length,
+                        seq,
+                    } = d.event(u.event)?.0.body
+                    {
+                        transpose += i32::from(t);
+                        is[4] |= s.tick < Tick::ZERO
+                            && match loop_count {
+                                LoopCount::Count(n) => n > 1,
+                                LoopCount::Fill => match length {
+                                    Some(l) => l > seq_length(d, seq)?,
+                                    None => false,
+                                },
+                            };
+                    }
+                }
+                is[0] |= s.pitched && transpose != 0;
+                is[1] |= !s.keeps_time(&song.tempo, &user.tempo, ev.tick);
+                is[2] |= s.effects;
+                is[3] |= s.rings && length + 1 < s.frames;
+            }
+            for (how, is) in how.iter_mut().zip(is) {
+                *how |= is;
+            }
+            for (names, is) in [
+                (&mut fixed, is[0] || is[1] || is[2]),
+                (&mut cut, is[3]),
+                (&mut once, is[4]),
+            ] {
+                if is {
+                    names.push(s.name.clone());
+                }
+            }
+        }
+        let words = [
+            "transposed",
+            "at another tempo",
+            "without its MIDI effects",
+            "cut short",
+        ];
+        let how: Vec<String> = words
+            .iter()
+            .zip(how)
+            .filter(|(_, is)| *is)
+            .map(|(w, _)| w.to_string())
+            .collect();
+        let mut said = Vec::new();
+        if !how.is_empty() {
+            said.push(format!(
+                "{} plays {} {}.",
+                user.name,
+                song.name,
+                listed(&how)
+            ));
+        }
+        if !fixed.is_empty() {
+            let does = if fixed.len() == 1 { "does" } else { "do" };
+            said.push(format!("{} {does} not follow.", listed(&fixed)));
+        }
+        if !cut.is_empty() {
+            let is = if cut.len() == 1 { "is" } else { "are" };
+            said.push(format!("{} {is} cut off there.", listed(&cut)));
+        }
+        if !said.is_empty() {
+            r.warnings.push(said.join(" "));
+        }
+        if !once.is_empty() {
+            let (start, play) = match once.len() {
+                1 => ("starts", "it plays"),
+                _ => ("start", "they play"),
+            };
+            r.warnings.push(format!(
+                "{} repeats {}. {} {start} before bar 1, so {play} only the first time.",
+                user.name,
+                song.name,
+                listed(&once)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a transposed use of its sequence moves `ev`: a note on a track
+/// that is not a drum track.
+fn is_transposed(doc: &Document, ev: &ResolvedEvent) -> bool {
+    matches!(ev.body, EventBody::Note { .. })
+        && ev
+            .path
+            .last()
+            .is_some_and(|p| doc.lane(p.seq, p.lane).is_ok_and(|l| l.drum.is_none()))
+}
+
+impl Source<'_> {
+    /// Whether what was bounced sounds at the same times after the start of
+    /// the file in `song`, and where it starts at `at` in `user`. Audio
+    /// follows the tempo only where a region starts.
+    fn keeps_time(&self, song: &TempoMap, user: &TempoMap, at: Tick) -> bool {
+        let there = at - self.tick;
+        let from = |tempo: &TempoMap, a: Tick, b: Tick| {
+            tempo.tick_to_seconds(b) - tempo.tick_to_seconds(a)
+        };
+        let same = |t: Tick| (from(song, self.tick, t) - from(user, at, t + there)).abs() < 1e-4;
+        if let Some(starts) = &self.starts {
+            return starts.iter().all(|t| same(*t));
+        }
+        let own = song.points().iter().map(|p| p.tick);
+        let theirs = user.points().iter().map(|p| p.tick - there);
+        own.chain(theirs)
+            .filter(|t| *t > self.tick && *t < self.end)
+            .all(same)
+            && same(self.end)
+    }
 }
