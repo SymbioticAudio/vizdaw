@@ -219,8 +219,15 @@ impl Song {
         self.run(60);
     }
 
+    /// Waits for the start of a round: an overdub over its end makes two
+    /// layers.
+    fn round_begins(&self, id: LoopId) {
+        self.until("the loop's start", |x| x.position(id) < 0.2);
+    }
+
     /// Plays `ms` on top of a loop that plays, and ends that.
     fn overdub(&self, id: LoopId, ms: u64) {
+        self.round_begins(id);
         self.press(Press::Loop(id));
         self.wait_state(id, LoopState::Overdubbing);
         self.run(ms);
@@ -600,6 +607,10 @@ fn a_song_without_a_looper_is_as_before() {
 
 // ---- Save, open and Save As ----
 
+/// The last 100 ms of a loop, in frames, are joined to what comes before its
+/// start: a tone may meet itself upside down there, and be all but silent.
+const JOIN: usize = 4_800;
+
 /// The samples of every loop file the song names.
 fn sounds(x: &Song, package: &Path) -> Vec<Vec<f32>> {
     let read = |(path, _): (String, String)| {
@@ -847,8 +858,6 @@ fn save_as_carries_every_layer() {
     let x = song();
     x.record(One, 700);
     x.wait_layers(One, 1);
-    // Within one round: over its end it would make two layers.
-    x.until("the loop's start", |x| x.position(One) < 0.2);
     x.overdub(One, 200);
     x.wait_layers(One, 2);
     // One undone on the card, one in the song.
@@ -898,9 +907,7 @@ fn save_as_while_a_loop_records_loses_nothing() {
     let row = x.set().loops[1].clone();
     assert_eq!(all[1].len() as f64, 2.0 * row.frames_exact.round());
     // It heard the tone from the start: no hole where the folder changed.
-    // Its last 100 ms are joined to its start, where the tone may meet
-    // itself upside down.
-    let left = &all[1][..all[1].len() / 2 - 4_800];
+    let left = &all[1][..all[1].len() / 2 - JOIN];
     for (i, part) in left.chunks(2_000).enumerate() {
         assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
     }
@@ -1802,6 +1809,7 @@ fn a_clear_in_a_long_bypass_comes_after_the_take_it_ends() {
     let x = song();
     x.record(One, 500);
     x.wait_layers(One, 1);
+    x.round_begins(One);
     x.press(Press::Loop(One));
     x.wait_state(One, LoopState::Overdubbing);
     x.run(300);
@@ -1844,7 +1852,10 @@ fn the_row_says_what_the_panel_shows() {
     let (r, view, peaks) = row(&x);
     assert_eq!((r.loops[0].layers, r.loops[0].shown), (2, 2));
     assert!(r.sample_rate > 0.0 && view.loops[0].frames > 0);
-    assert!(peaks[0][0].iter().all(|p| *p > 0.1), "sound all round");
+    let frames = view.loops[0].frames as usize;
+    let whole = 72 * (frames - JOIN) / frames;
+    let all_round = peaks[0][0].iter().take(whole).all(|p| *p > 0.1);
+    assert!(all_round, "sound all round");
     // The overdub was shorter than the loop.
     assert!(peaks[0][1].contains(&0.0) && peaks[0][1].iter().any(|p| *p > 0.1));
     // An undone layer has no ring; the shape is worked out once.
@@ -2083,6 +2094,7 @@ fn overdub_into_a_bypass() -> Song {
     let x = song();
     x.record(One, 500);
     x.wait_layers(One, 1);
+    x.round_begins(One);
     x.press(Press::Loop(One));
     x.wait_state(One, LoopState::Overdubbing);
     x.run(200);
@@ -2159,6 +2171,7 @@ fn an_overdub_held_in_a_bypass_does_not_stop_an_undo() {
     let x = song();
     x.record(One, 500);
     x.wait_layers(One, 1);
+    x.round_begins(One);
     x.press(Press::Loop(One));
     x.wait_state(One, LoopState::Overdubbing);
     x.run(200);
@@ -2193,7 +2206,7 @@ fn a_take_that_ended_just_before_a_bypass_is_saved_whole() {
         assert!(long > ms as f64 * 0.9, "{long} of {ms} ms");
         let sound = &sounds(&y, &pkg)[0];
         assert_eq!(sound.len() as f64, 2.0 * row.frames_exact.round());
-        let left = &sound[..sound.len() / 2];
+        let left = &sound[..sound.len() / 2 - JOIN];
         for (i, part) in left.chunks(4_000).filter(|p| p.len() == 4_000).enumerate() {
             assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
         }
