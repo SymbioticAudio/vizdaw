@@ -174,6 +174,12 @@ pub(super) struct Deck {
     last: Option<(BlockFacts, u64)>,
     /// The engine ran on alone since then, or is a new one.
     apart: bool,
+    /// The next block is the first after a restart or a long bypass: no press
+    /// made before it starts anything.
+    restarted: bool,
+    /// Of those presses the ones that still count, for that block: Stop,
+    /// Clear All and the two Clears at most.
+    kept: [Option<Press>; 4],
     /// Loops to start in the first block: how many frames ago their round
     /// began.
     resume: [Option<u64>; 2],
@@ -233,11 +239,28 @@ impl Deck {
             lead: LEAD,
             last: None,
             apart: true,
+            restarted: false,
+            kept: [None; 4],
             resume: [None; 2],
             layers: [0; 2],
             emptied: [false; 2],
             on: [(false, 0.0); 2],
         }
+    }
+
+    /// The effect has stopped, or no block came for long. Presses that waited
+    /// for their time go, but for a Stop or a Clear. // RT
+    fn stop(&mut self) {
+        while let Some(press) = self.engine.as_mut().and_then(LoopEngine::take_press) {
+            keep(&mut self.kept, press);
+        }
+        self.restarted = self.last.is_some();
+    }
+
+    /// Whether a loop takes in sound, or is about to.
+    pub fn records(&self) -> bool {
+        let engine = self.engine.as_ref();
+        engine.is_some_and(|e| BOTH.iter().any(|id| records(e.view(*id).state)))
     }
 
     /// Runs the engine on with silence until all recordings are over and all
@@ -254,9 +277,10 @@ impl Deck {
         }
         let quarter = facts.grid.frames_per_beat() / facts.grid.quarters_per_beat;
         let (from, start) = (facts.run, facts.beats);
-        // A gap of more than a second ends what records.
+        // A gap of more than a second ends what records. What came in before
+        // it is written and handed out within two.
         let mut run = next + (1.5 * self.rate) as u64;
-        let most = run + (900.0 * self.rate) as u64;
+        let most = run + (10.0 * self.rate) as u64;
         facts.jumped = false;
         facts.song_started = false;
         facts.song_stopped = false;
@@ -392,6 +416,10 @@ impl Deck {
             song_stopped: !info.playing && played,
             shift: shift(info),
         };
+        if self.engine.as_ref().is_some_and(|e| e.ends_takes(run)) {
+            // Bypassed for long: as after a restart.
+            self.stop();
+        }
         self.last = Some((facts, end));
         self.take_messages();
         let Some(engine) = &mut self.engine else {
@@ -399,16 +427,24 @@ impl Deck {
         };
         for (id, resume) in BOTH.into_iter().zip(&mut self.resume) {
             if let Some(ago) = resume.take() {
-                // As if its button had been pressed at the start of the
-                // round it was in.
-                engine.press(TimedPress {
-                    press: Press::Loop(id),
-                    run: run.saturating_sub(ago),
-                });
+                // Not by its button: the song may have emptied it since, and
+                // that would record.
+                engine.resume(id, ago);
             }
         }
         let mut pressed = 0;
-        while pressed < PRESSES_A_BLOCK {
+        if std::mem::take(&mut self.restarted) {
+            pressed = self.ends.presses.slots();
+            for _ in 0..pressed {
+                if let Ok((press, _)) = self.ends.presses.pop() {
+                    keep(&mut self.kept, press);
+                }
+            }
+            for press in self.kept.iter_mut().filter_map(Option::take) {
+                engine.press(TimedPress { press, run });
+            }
+        }
+        for _ in 0..PRESSES_A_BLOCK {
             let Ok((press, at)) = self.ends.presses.pop() else {
                 break;
             };
@@ -564,6 +600,17 @@ fn is_busy(engine: &LoopEngine, id: LoopId) -> bool {
     records(engine.view(id).state) || engine.unannounced(id)
 }
 
+/// Takes note of a press made before a restart, if it still counts: a Stop or
+/// a Clear. One of each is enough. // RT
+fn keep(kept: &mut [Option<Press>; 4], press: Press) {
+    let counts = matches!(press, Press::Stop | Press::Clear(_) | Press::ClearAll);
+    if counts && !kept.contains(&Some(press)) {
+        if let Some(place) = kept.iter_mut().find(|k| k.is_none()) {
+            *place = Some(press);
+        }
+    }
+}
+
 /// Whether `press` is a button of a loop that is not ready yet. One that
 /// ends a recording is not. // RT
 fn is_dead(press: Press, engine: &LoopEngine, shared: &Shared) -> bool {
@@ -678,7 +725,8 @@ impl AudioProcessor for LooperProcessor {
 
 impl Drop for LooperProcessor {
     fn drop(&mut self) {
-        if let Some(deck) = self.deck.take() {
+        if let Some(mut deck) = self.deck.take() {
+            deck.stop();
             self.shared.park(deck);
         }
     }

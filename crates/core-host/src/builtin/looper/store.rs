@@ -12,6 +12,7 @@
 
 use super::board::{Board, LooperView};
 use super::processor::{BOTH, Back, Deck, Ends, Msg, Settings, Switches, Taken};
+use super::resample::layer_frames;
 use super::sounds::{Held, Job, Known, Name, Side, Sound};
 use core_dsp::looper::{
     CHUNK_FRAMES, Chunk, LayerAudio, LayerFacts, LayerPcm, LengthSpec, LoadedLoop, LoopId, Options,
@@ -358,13 +359,15 @@ impl Desk {
                 // The engine let the undone layers go when it added this.
                 let kept = if facts.first { 0 } else { side.shown };
                 side.known.truncate(usize::from(kept));
+                let whole = layer_frames(facts.frames_exact, facts.speed);
                 side.known.push(Known {
                     name: Name::Unlanded(token),
                     speed: facts.speed,
                     reversed: facts.reversed,
+                    frames: whole,
                     missing: false,
                 });
-                let sound = Sound::captured(audio, rate);
+                let sound = Sound::captured(audio, rate, whole);
                 side.sounds.insert(Name::Unlanded(token), sound);
                 side.shown = side.known.len() as u16;
                 side.told = side.told.wrapping_add(1);
@@ -420,6 +423,8 @@ impl Desk {
             let busy = busy.load(Ordering::Relaxed);
             self.ask_loop(id, row, rate, busy, &shared.held);
             let side = self.side(id);
+            // After a Clear its audio goes, whether or not an edit follows.
+            side.prune(row);
             let now = !busy && (side.is_silent() || side.waits(row, rate));
             loading.store(now, Ordering::Relaxed);
         }
@@ -446,7 +451,7 @@ impl Desk {
             return;
         }
         let empty = row.layers.is_empty();
-        let (waits, same) = (side.waits(row, rate), side.is(row));
+        let (waits, same) = (side.waits(row, rate), side.is(row, rate));
         if same && (waits || !side.is_silent()) {
             if empty || side.shown == row.shown {
                 side.unsettled = waits;
@@ -515,8 +520,8 @@ impl Desk {
             };
             let count = taken.loop_.layers.iter().flatten().count();
             side.known.truncate(count);
-            (taken.loop_.layers, side.known) = side.rebuild(to);
             taken.loop_.frames_exact *= to / from;
+            (taken.loop_.layers, side.known) = side.rebuild(to, taken.loop_.frames_exact);
         }
     }
 
@@ -721,6 +726,10 @@ impl LoopStore {
     /// already. Any thread but the audio thread: the first press of a loop
     /// brings the memory for its recording.
     ///
+    /// Once the effect has run, a press made before the first block after a
+    /// restart, or after a bypass long enough to end a take, starts nothing:
+    /// a Stop or a Clear is carried out in that block, any other is dropped.
+    ///
     /// The song must hear of a Clear too: until [`LoopStore::show`] is given
     /// a set without the loop, the store may bring it back.
     pub fn press(&self, p: Press, host_time_ns: u64) -> bool {
@@ -784,12 +793,7 @@ impl LoopStore {
         for (side, row) in desk.sides.iter_mut().zip(&set.loops) {
             side.unsettled = true;
             side.newer = true;
-            let known = &side.known;
-            side.sounds.retain(|name, _| {
-                matches!(name, Name::Unlanded(_))
-                    || known.iter().any(|k| k.name == *name)
-                    || row.layers.iter().any(|l| Name::Media(l.media) == *name)
-            });
+            side.prune(row);
             for l in &row.layers {
                 let name = Name::Media(l.media);
                 if side.sounds.contains_key(&name) {
@@ -906,8 +910,10 @@ impl LoopStore {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         let mut deck = lock(&shared.parked).take()?;
-        if deck.engine.is_none() || deck.rate != rate {
-            self.change_rate(&mut deck, desk, rate, max_frames);
+        // A take ends with a restart, and one that waits is given up: a new
+        // engine has neither.
+        if deck.engine.is_none() || deck.rate != rate || deck.records() {
+            self.renew(&mut deck, desk, rate, max_frames);
         }
         desk.rate = Some(rate);
         if shared.pressed.load(Ordering::Acquire) > 0 {
@@ -923,8 +929,8 @@ impl LoopStore {
         Some(deck)
     }
 
-    /// Gives `deck` an engine at `rate` that plays the same loops.
-    fn change_rate(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize) {
+    /// Gives `deck` a new engine at `rate` that plays the same loops.
+    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, max_frames: usize) {
         let shared = &*self.shared;
         let from = deck.rate;
         let passed = shared.settle(deck, desk);

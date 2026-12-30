@@ -292,6 +292,19 @@ impl Rules {
         }
     }
 
+    /// A stopped loop is to play on as it did before the audio restarted.
+    /// False, and nothing changes, if it is not stopped. // RT
+    pub fn resumed(&mut self, id: LoopId) -> bool {
+        let side = self.side(id);
+        if side.state != LoopState::Stopped {
+            return false;
+        }
+        side.state = LoopState::Playing;
+        side.on = true;
+        self.last_started = id;
+        true
+    }
+
     /// A press came in from before the loop's beat, though it records by
     /// now: it waits again, for that press. // RT
     pub fn waits_again(&mut self, id: LoopId) {

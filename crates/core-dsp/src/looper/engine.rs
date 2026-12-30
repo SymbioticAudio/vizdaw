@@ -97,6 +97,8 @@ pub struct LoopEngine {
     specs: [LengthSpec; 2],
     /// The presses not yet carried out, in no order.
     presses: [Option<TimedPress>; PRESSES],
+    /// Loops to play on in the next block: how long ago their round began.
+    resume: [Option<u64>; 2],
     /// The song's own Stop and Play, for the next frame.
     song: [Option<Press>; 2],
     /// The last of them that were carried out, and of the song's jumps,
@@ -176,6 +178,7 @@ impl LoopEngine {
             takes: [None; 2],
             specs: [auto_bars; 2],
             presses: [None; PRESSES],
+            resume: [None; 2],
             song: [None; 2],
             song_done: [None; 4],
             seen: false,
@@ -195,6 +198,25 @@ impl LoopEngine {
         if let Some(place) = self.presses.iter_mut().find(|place| place.is_none()) {
             *place = Some(p);
         }
+    }
+
+    /// In the next block the loop plays on, as if its round had begun `ago`
+    /// frames before that. For one that is stopped and has layers: it does
+    /// nothing else, whatever the loop is by then, and never records. // RT
+    pub fn resume(&mut self, id: LoopId, ago: u64) {
+        *of(&mut self.resume, id) = Some(ago);
+    }
+
+    /// Takes out the earliest of the presses that wait for their time. // RT
+    pub fn take_press(&mut self) -> Option<Press> {
+        self.next_press(FAR).map(|(press, _)| press)
+    }
+
+    /// Whether a block at `run` comes so long after the last one that
+    /// recording is over. // RT
+    pub fn ends_takes(&self, run: u64) -> bool {
+        let own = self.own_run(run);
+        self.seen && run <= FAR.unsigned_abs() && own <= FAR && own - self.now > self.long_gap
     }
 
     /// Takes new settings; they act from the next press. // RT
@@ -405,7 +427,7 @@ impl LoopEngine {
             self.skew += self.now - run;
         } else if run > self.now {
             let gap = run - self.now;
-            if gap > self.long_gap {
+            if self.ends_takes(facts.run) {
                 self.late_presses(port);
                 self.break_off(port);
             }
@@ -427,6 +449,22 @@ impl LoopEngine {
                 started.then_some(Press::SongPlay),
             ],
         };
+        let mut first = true;
+        for id in BOTH {
+            let ago = of(&mut self.resume, id).take();
+            if let Some(ago) = ago.filter(|_| self.rules.resumed(id)) {
+                let ago = i64::try_from(ago).map_or(FAR, |ago| ago.min(FAR));
+                let distance = self.tape(id).made.offset_beats;
+                self.play_from_top(id, (self.now - ago).max(0));
+                // It keeps its distance: the origin is where that says.
+                let made = &mut self.parts(id).0.made;
+                let off = std::mem::replace(&mut made.offset_beats, distance) - distance;
+                if std::mem::take(&mut first) {
+                    let here = self.clock.now();
+                    self.origin = here.run_at(here.beats_at(self.origin) + off);
+                }
+            }
+        }
         if facts.jumped && facts.playing && !facts.song_started {
             self.find_the_beat(self.now);
             self.note_song(Done::Jump);
