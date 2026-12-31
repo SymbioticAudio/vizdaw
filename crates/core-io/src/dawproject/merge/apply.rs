@@ -72,6 +72,7 @@ use core_model::error::ModelError;
 use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::lane::Take;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
@@ -1769,11 +1770,17 @@ fn conflict_take(
         }
     };
     // An inactive take that already holds theirs' version (without adding
-    // media: a version with media ours lacks is new).
+    // media: a version with media ours lacks is new). One with a pattern
+    // never does: it plays hits theirs has only as notes.
     if let Some(specs) = build(h, false)?
         && let Ok(l) = h.doc().lane(cx.seq, LaneId(lane))
     {
-        let found = l.takes.iter().filter(|tk| tk.id != active).find(|tk| {
+        let no_pattern = |tk: &Take| tk.events.values().all(|e| e.pattern().is_none());
+        let mut others = l
+            .takes
+            .iter()
+            .filter(|tk| tk.id != active && no_pattern(tk));
+        let found = others.find(|tk| {
             // What the take plays: its MIDI regions are where its notes
             // lie (theirs' clips, else an insert draws them), and a note
             // a region's window hides plays nothing.

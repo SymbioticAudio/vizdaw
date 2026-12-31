@@ -6048,6 +6048,75 @@ fn their_automation_on_a_pattern_track_is_listed() {
     );
 }
 
+/// The other program deletes the clip of pattern "Beat" on the active take
+/// "Second", whose stored notes are `own`; the hidden "Take 1" has the same
+/// notes and another pattern. What is left gets a take of its own.
+fn beside_a_hidden_pattern(own: &[(i64, u8)]) {
+    let (doc, seq) = with_loop_track(own, |h, seq, lane| {
+        let other = pattern_spec(BAR, vec![pattern_row(38, "x...")]);
+        insert(h, seq, lane, vec![other]);
+        let name = "Second".into();
+        run(h, Command::Lane(LaneCmd::AddTake { seq, lane, name }));
+        for &(tick, key) in own {
+            add_note(h, seq, lane, tick, key);
+        }
+        insert(h, seq, lane, vec![pattern_spec(BAR, beat_rows())]);
+    });
+    let (h, report, _) = merged_beside_patterns((doc.clone(), seq), |p| {
+        let id = track_id(p, "Loop");
+        clips(p, &id).retain(|c| c.time != 4.0);
+    });
+    assert_eq!(kept_with_a_take(&h, &report, &doc, seq), own);
+    assert_eq!(lane(h.doc(), seq, "Loop").takes.len(), 3);
+}
+
+#[test]
+fn a_hidden_take_with_a_pattern_and_their_notes_is_not_theirs() {
+    beside_a_hidden_pattern(&[(0, 60)]);
+}
+
+#[test]
+fn a_hidden_take_with_only_a_pattern_is_not_theirs() {
+    beside_a_hidden_pattern(&[]);
+}
+
+/// Of a split track, only the half that holds a pattern is said to keep
+/// it.
+#[test]
+fn only_the_half_with_the_pattern_says_it_stays() {
+    let with_audio = |doc: &Document, seq, lane| {
+        let mut b = Builder::from_doc(doc.clone());
+        let media = *b.doc().media().keys().next().unwrap();
+        b.region(seq, lane, 0, media, 0, 48_000, 0.0, no_fade(), no_fade())
+            .unwrap();
+        b.finish()
+    };
+    let without = |doc: Document, seq, names: &[&str]| {
+        let (_, report, _) = merged_beside_patterns((doc, seq), |p| {
+            for name in names {
+                let id = track_id(p, name);
+                remove_track(p, &id);
+            }
+        });
+        details(&report, ItemKind::Conflict, KEPT_EMPTY)
+    };
+    let (doc, seq) = with_pattern(|_, _, _| {});
+    let doc = with_audio(&doc, seq, lane(&doc, seq, "Loop").id);
+    let (notes, audio) = ("Track 'Loop' (its patterns stay)", "Track 'Loop audio'");
+    assert_eq!(without(doc.clone(), seq, &["Loop audio"]), [audio]);
+    assert_eq!(without(doc.clone(), seq, &["Loop"]), [notes]);
+    assert_eq!(without(doc, seq, &["Loop", "Loop audio"]), [notes, audio]);
+
+    // The audio of a use that plays a pattern stays with the use.
+    let (doc, seq) = with_pattern_in_a_use();
+    let mut all = doc.sequences().values();
+    let groove = all.find(|s| s.name == "Groove").unwrap();
+    let (inner, at) = (groove.id, groove.lanes.front().unwrap().id);
+    let doc = with_audio(&doc, inner, at);
+    let audio = "Track 'Loop audio' (its patterns stay)";
+    assert_eq!(without(doc, seq, &["Loop audio"]), [audio]);
+}
+
 // ---------------------------------------------------------------- stripped variants (Task 7)
 
 thread_local! {
@@ -6099,6 +6168,9 @@ macro_rules! stripped {
 }
 
 stripped!(
+    a_hidden_take_with_a_pattern_and_their_notes_is_not_theirs,
+    a_hidden_take_with_only_a_pattern_is_not_theirs,
+    only_the_half_with_the_pattern_says_it_stays,
     an_unchanged_song_merges_to_the_same_song,
     their_edits_on_a_pattern_track_become_a_take,
     their_deleted_clip_does_not_delete_a_pattern,

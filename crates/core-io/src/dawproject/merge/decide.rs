@@ -76,7 +76,7 @@ use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::ids::{EventId, LaneId, SeqId, StripId};
 use core_model::lane::Lane;
-use core_model::query::lane_has_pattern;
+use core_model::query::{event_has_pattern, lane_has_pattern};
 use core_model::time::PPQ;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
@@ -1582,7 +1582,7 @@ impl<'a> Decider<'a> {
                 } else {
                     Outcome::Removed
                 };
-                let whole = if out == Outcome::KeptEmpty && self.has_pattern(o) {
+                let whole = if out == Outcome::KeptEmpty && self.keeps_pattern(o) {
                     text::patterns_stay(&whole)
                 } else {
                     whole
@@ -1824,12 +1824,23 @@ impl<'a> Decider<'a> {
             || (words.first() == Some(&"send") && strip(2))
     }
 
-    /// Whether ours' lane of ours track `o` holds a pattern, or plays one
-    /// through a reference.
-    fn has_pattern(&self, o: usize) -> bool {
-        self.ids_of(Side::Ours, o)
-            .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())
-            .is_some_and(|l| lane_has_pattern(self.ours_doc, l))
+    /// Whether ours track `o`, emptied, keeps a pattern or a use that plays
+    /// one. Of a split track the notes part does; the audio part only when
+    /// such a use plays its audio.
+    fn keeps_pattern(&self, o: usize) -> bool {
+        let (doc, [_, _, ours]) = (self.ours_doc, self.ids);
+        let Some(ids) = ours.get(o) else {
+            return false;
+        };
+        let audio = self.track_of(Side::Ours, o).is_some_and(|t| t.audio);
+        if audio && ours.iter().filter(|x| x.lane == ids.lane).count() > 1 {
+            return ids.regions.iter().any(|at| {
+                doc.event(EventId(at.top))
+                    .is_ok_and(|(e, _)| event_has_pattern(doc, e))
+            });
+        }
+        doc.lane(self.seq, LaneId(ids.lane))
+            .is_ok_and(|l| lane_has_pattern(doc, l))
     }
 
     /// Why ours' lane of ours track `o` plays what the export transformed

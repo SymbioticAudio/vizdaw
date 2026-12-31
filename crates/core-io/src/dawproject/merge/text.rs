@@ -8,11 +8,12 @@ use crate::report::ItemKind;
 
 // ---------------------------------------------------------------- Conflicts
 
-/// Conflicts: a track part changed on both sides; theirs became an
-/// alternate take. Detail [`conflict_take`], and why when the track plays
+/// Conflicts: a track part changed on both sides, or changed by theirs on a
+/// track the merge does not edit (it plays its own loop or length, with
+/// play quantize or with a pattern); theirs became an alternate take. Detail [`conflict_take`], and why when the track plays
 /// with a pattern ([`track_plays`]).
 pub const CONFLICT_TAKE: &str =
-    "Tracks changed here and in the other DAW (the other DAW's version is an alternate take)";
+    "Tracks the other DAW changed (the other DAW's version is an alternate take)";
 /// Conflicts: a setting changed on both sides; ours was kept. Detail
 /// [`conflict_setting`].
 pub const CONFLICT_SETTING: &str =
@@ -158,7 +159,7 @@ pub fn track_plays(what: &str, why: &str) -> String {
     format!("{what} (the track plays {why})")
 }
 
-/// [`KEPT_EMPTY`]'s detail for a track that plays patterns, which stay.
+/// [`KEPT_EMPTY`]'s detail for a track part that plays patterns, which stay.
 pub fn patterns_stay(what: &str) -> String {
     format!("{what} (its patterns stay)")
 }
