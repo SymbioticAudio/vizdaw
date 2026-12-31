@@ -174,14 +174,23 @@ impl DocumentModel {
         }
     }
 
+    /// A Step Editor has the keys.
+    pub(crate) fn step_editor_has_keys(&self) -> bool {
+        matches!(self.edit_pane, EditPane::Detail(slot) if self.step_showing_in(slot))
+    }
+
     /// Whether Paste has something to paste.
     pub fn can_paste(&self) -> bool {
         !self.clipboard.is_empty()
     }
 
     /// The selected events as a clip: a selected region brings the events
-    /// it owns. `None` with none selected.
+    /// it owns. `None` with none selected, or with the keys in a Step
+    /// Editor, which selects steps.
     fn selected_clip(&self) -> Option<Clip> {
+        if self.step_editor_has_keys() {
+            return None;
+        }
         let selection = self.selection();
         if selection.events.is_empty() {
             return None;

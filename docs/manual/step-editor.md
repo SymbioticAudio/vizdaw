@@ -14,13 +14,13 @@ A pattern plays for as long as its region does. Move, trim, split, loop, mute, r
 
 ## Make a pattern
 
-[[cmd:pattern.create]] puts an empty pattern on a MIDI or instrument track. Its rows are the track's drum rows, or kick, snare and hi-hat, with 16 steps each.
+[[cmd:pattern.create]] puts an empty pattern on the selected MIDI or instrument track. In a Step Editor that offers a pattern, it uses that editor's track. Its rows are the track's drum rows, or kick, snare and hi-hat, with 16 steps each.
 [[cmd:pattern.from_notes]] turns a MIDI region into a pattern. Every hit goes to the nearest step, and VizDAW says what had to change, such as "3 hits moved onto steps". A region with controllers, pitch bends or muted notes cannot become a pattern.
 
 ## Open the editor
 
 Double-click a pattern to open it in the Step Editor.
-- [[cmd:editors.step_editor]] shows the Step Editor in the bottom pane: the selected pattern, or the one at the playhead on the selected track. On a track without one it offers to create it.
+- [[cmd:editors.step_editor]] shows the Step Editor in the bottom pane: the selected pattern, or one on the selected track: the one already open, else the one at the playhead. On a track without one it keeps the pattern that is open, else it offers to create one.
 - [[cmd:editors.step_editor_window]] opens it in a window of its own.
 
 The editor shows one bar of the pattern at a time, and the whole region small above it. It says when all rows start together again, such as "Rows meet every 3 bars". When a row starts over inside the region, its steps come again. They are the same steps, so a change to one changes it in every pass.
@@ -34,16 +34,19 @@ The pattern commands act on the row and step selected in the Step Editor you use
 - [[cmd:pattern.next_bar]] and [[cmd:pattern.previous_bar]] show another bar.
 - [[cmd:pattern.select]] selects a row and step by number.
 
+Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To copy the whole region, click it in the arrangement first.
+
 ## Change the selected step
 
-- [[cmd:pattern.toggle_step]] turns it on or off.
+- [[cmd:pattern.toggle_step]] turns it on or off. Shift-click a step to turn it on, and again to give it one more repeat.
 - [[cmd:pattern.velocity_up]] and [[cmd:pattern.velocity_down]] change its velocity by 5.
 - [[cmd:pattern.repeats_up]] and [[cmd:pattern.repeats_down]] change how many even hits it plays, from 1 to 8.
 - [[cmd:pattern.show_repeats]] shows the row's repeats under the steps instead of its velocity.
 
 ## Change the selected row
 
-- [[cmd:pattern.longer]] and [[cmd:pattern.shorter]] add a step at its end or take one away. The rest of the row stays.
+- [[cmd:pattern.longer]] and [[cmd:pattern.shorter]] add a step at its end or take one away. The rest of the row stays. When hits go, VizDAW says how many.
+- You can also drag the end of a row, but not in a pattern that was split or trimmed at its start. There a longer or shorter row can begin with another step, and VizDAW says which.
 - [[cmd:pattern.next_size]] gives it the next step size, from 1/4 to 1/32T.
 - [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
 - [[cmd:pattern.mute_row]] mutes it, or lets it play again.

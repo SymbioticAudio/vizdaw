@@ -597,6 +597,7 @@ impl DocumentModel {
         self.check_step_target();
         // An editor on a region that is gone shows its track.
         self.drop_gone_regions();
+        self.step_rows_changed();
         self.after_sync();
         // A pruned pane or window: each editor's slot follows (after the
         // gesture's own check, which says why it ended).

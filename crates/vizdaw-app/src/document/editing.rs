@@ -247,6 +247,9 @@ impl DocumentModel {
     /// Roll's Delete); nothing selected there does nothing. Whether an
     /// edit applied.
     pub fn arrangement_delete_selected(&mut self) -> bool {
+        if self.step_editor_has_keys() {
+            return false;
+        }
         let shown: BTreeSet<u64> = self
             .lanes()
             .iter()
@@ -388,7 +391,7 @@ impl DocumentModel {
     pub fn show_detail(&mut self, kind: DetailEditorKind) {
         let open = self.layout().detail.as_ref().map(|d| d.target);
         if kind == DetailEditorKind::StepEditor {
-            if let Some(t) = self.step_editor_target(open) {
+            if let Some(t) = self.shown_step_target(open) {
                 self.open_detail(t, Some(kind));
             }
             return;
