@@ -92,7 +92,9 @@ pub trait EffectNode: Send {
 
     /// Starts to fade port `port` out over [`PORT_FADE_SECONDS`], whether it
     /// has an edge or plays into the main output. False: it is silent
-    /// already. // RT
+    /// already, and there is nothing to wait for. It is closed then too, so
+    /// that what starts meanwhile is not heard: whoever asked must call
+    /// [`EffectNode::open_ports`] after the change in either case. // RT
     fn close_port(&mut self, port: u16) -> bool {
         let _ = port;
         false

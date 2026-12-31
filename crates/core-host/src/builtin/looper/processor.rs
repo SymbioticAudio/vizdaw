@@ -6,11 +6,11 @@ use super::store::Shared;
 use crate::instance::AudioProcessor;
 use crate::process::ProcessCtx;
 use core_dsp::looper::{
-    BlockFacts, Grid, LayerAudio, LengthSpec, LoadedLoop, LoopEngine, LoopId, LoopSource,
+    BlockFacts, Grid, LayerAudio, LengthSpec, LoadedLoop, LoopEngine, LoopId, LoopOut, LoopSource,
     LoopState, LoopView, Options, Out, Port, Press, SharedChunk, Shifts, TimedPress, Unit,
     meet_beats,
 };
-use core_engine::backend::BlockInfo;
+use core_engine::backend::{BlockInfo, StereoBuf};
 use core_engine::graph::ProcessStatus;
 use rtrb::{Consumer, Producer, PushError};
 use std::sync::Arc;
@@ -305,6 +305,13 @@ impl Deck {
         self.restarted = self.last.is_some();
     }
 
+    /// Both loops are heard again, should a gate be closed. // RT
+    pub fn open_gates(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.open_gates();
+        }
+    }
+
     /// The song stopped while no block came: it starts with its next Play.
     pub fn song_stopped(&mut self) {
         if let Some((facts, _)) = &mut self.last {
@@ -527,8 +534,15 @@ impl Deck {
         self.engine.replace(engine)
     }
 
-    /// Plays one block. // RT
-    fn play(&mut self, l: &mut [f32], r: &mut [f32], info: &BlockInfo, shared: &Shared) {
+    /// Plays one block: a loop with a buffer in `outs` goes there. False: there
+    /// is no engine, and nothing was written. // RT
+    fn play(
+        &mut self,
+        (l, r): (&mut [f32], &mut [f32]),
+        outs: [Option<LoopOut<'_>>; 2],
+        info: &BlockInfo,
+        shared: &Shared,
+    ) -> bool {
         let (played, next) = self.last.map_or((false, 0), |(f, next)| (f.playing, next));
         let mut run = info.run.saturating_add(self.lead);
         let apart = std::mem::take(&mut self.apart);
@@ -558,7 +572,7 @@ impl Deck {
         self.last = Some((facts, end));
         self.take_messages();
         let Some(engine) = &mut self.engine else {
-            return;
+            return false;
         };
         if let Some(from) = shared.from.get().filter(|_| facts.song_started) {
             let ahead = from.frame.saturating_sub(info.frame);
@@ -613,7 +627,7 @@ impl Deck {
             told: &mut self.told,
             refused: false,
         };
-        engine.process(l, r, &facts, &mut rings);
+        engine.process_split(l, r, &facts, &mut rings, outs);
         if engine.take_limited() {
             shared.limited.store(true, Ordering::Relaxed);
         }
@@ -635,6 +649,7 @@ impl Deck {
         shared.fresh.store(false, Ordering::Release);
         // After `busy`: once a press counts as taken, what it does shows.
         shared.taken.fetch_add(pressed as u32, Ordering::Release);
+        true
     }
 
     /// Tells the store what presses did to the loops. // RT
@@ -857,6 +872,52 @@ pub(super) struct LooperProcessor {
     /// Whether the engine is this processor's: not while another one of the
     /// store still has it.
     pub plays: bool,
+    /// A buffer for each loop, for the largest block.
+    ports: [StereoBuf; 2],
+    /// Which of them the graph takes: bit 0 is Loop 1.
+    mask: u8,
+    /// How many frames each holds of the block just played.
+    filled: [usize; 2],
+    /// The gates are to open with the next block.
+    opens: bool,
+}
+
+impl LooperProcessor {
+    /// For blocks of up to `max_frames`. Allocates.
+    pub fn new(shared: Arc<Shared>, plays: bool, max_frames: u32) -> LooperProcessor {
+        LooperProcessor {
+            shared,
+            plays,
+            ports: [StereoBuf::new(max_frames), StereoBuf::new(max_frames)],
+            mask: 0,
+            filled: [0; 2],
+            opens: false,
+        }
+    }
+
+    /// Does `f` with the engine. None: it is not this processor's, or the
+    /// store has it out. // RT
+    fn with_deck<T>(shared: &Shared, plays: bool, f: impl FnOnce(&mut Deck) -> T) -> Option<T> {
+        if !plays {
+            return None;
+        }
+        let mut deck = shared.deck.pop()?;
+        let done = f(&mut deck);
+        if let Err(deck) = shared.deck.push(deck) {
+            // Not reached: there is one engine, and its place is free. Never
+            // freed here.
+            std::mem::forget(deck);
+        }
+        Some(done)
+    }
+}
+
+/// The first `n` frames of `port`. // RT
+fn own_out(port: &mut StereoBuf, n: usize) -> LoopOut<'_> {
+    LoopOut {
+        left: port.left.get_mut(..n).unwrap_or_default(),
+        right: port.right.get_mut(..n).unwrap_or_default(),
+    }
 }
 
 impl AudioProcessor for LooperProcessor {
@@ -871,19 +932,74 @@ impl AudioProcessor for LooperProcessor {
                 _ => {}
             }
         }
-        if let (true, [l, r, ..]) = (self.plays, &mut *ctx.outputs) {
-            if let (Some(l), Some(r)) = (l.get_mut(..n), r.get_mut(..n)) {
-                if let Some(mut deck) = self.shared.deck.pop() {
-                    deck.play(l, r, ctx.transport, &self.shared);
-                    if let Err(deck) = self.shared.deck.push(deck) {
-                        // Not reached: there is one engine, and its place is
-                        // free. Never freed here.
-                        std::mem::forget(deck);
-                    }
-                }
+        self.filled = [0; 2];
+        let [l, r, ..] = &mut *ctx.outputs else {
+            return ProcessStatus::Ok;
+        };
+        let (Some(l), Some(r)) = (l.get_mut(..n), r.get_mut(..n)) else {
+            return ProcessStatus::Ok;
+        };
+        // The host's blocks are no longer than it said.
+        let [one, two] = &mut self.ports;
+        let own = n.min(one.left.len());
+        let routed = [self.mask & 1 != 0, self.mask & 2 != 0];
+        let out = |port, routed: bool| routed.then(|| own_out(port, own));
+        let outs = [out(one, routed[0]), out(two, routed[1])];
+        let played = Self::with_deck(&self.shared, self.plays, |deck| {
+            if std::mem::take(&mut self.opens) {
+                deck.open_gates();
             }
+            deck.play((l, r), outs, ctx.transport, &self.shared)
+        });
+        if played == Some(true) {
+            self.filled = routed.map(|on| if on { own } else { 0 });
         }
         ProcessStatus::Ok
+    }
+
+    /// // RT
+    fn set_ports(&mut self, mask: u8) {
+        self.mask = mask;
+        // What they hold is of the block before.
+        self.filled = [0; 2];
+    }
+
+    /// // RT
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let k = usize::from(port);
+        let (Some(from), Some(&filled)) = (self.ports.get(k), self.filled.get(k)) else {
+            return false;
+        };
+        if filled == 0 {
+            return false;
+        }
+        for (to, from) in [(&mut out.left, &from.left), (&mut out.right, &from.right)] {
+            let from = from.iter().take(filled).chain(std::iter::repeat(&0.0));
+            for (to, s) in to.iter_mut().take(frames).zip(from) {
+                *to = *s;
+            }
+        }
+        true
+    }
+
+    /// // RT
+    fn close_port(&mut self, port: u16) -> bool {
+        let Some(id) = BOTH.get(usize::from(port)).copied() else {
+            return false;
+        };
+        let opens = &mut self.opens;
+        let closes = Self::with_deck(&self.shared, self.plays, |deck| {
+            if std::mem::take(opens) {
+                deck.open_gates();
+            }
+            deck.engine.as_mut().is_some_and(|e| e.close_gate(id))
+        });
+        closes == Some(true)
+    }
+
+    /// With the next block: the store may have the engine out now. // RT
+    fn open_ports(&mut self) {
+        self.opens = true;
     }
 
     /// Nothing to clear: no recorded loop is lost by a reset. // RT
@@ -904,7 +1020,140 @@ impl Drop for LooperProcessor {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{LayerSound, LoopStore};
     use super::*;
+    use crate::process::ParamOut;
+    use core_dsp::looper::LayerPcm;
+    use core_model::ids::{MediaId, SeqId};
+    use core_model::looper::{LoopLayer, LoopSet};
+
+    /// A processor whose Loop 1 is 0.5 all the time on the left and -0.25 on
+    /// the right, and starts with the song.
+    fn constant() -> (LoopStore, LooperProcessor) {
+        let store = LoopStore::new();
+        let mut set = LoopSet::new(SeqId(0));
+        let row = &mut set.loops[0];
+        (row.beats, row.frames_exact) = (Some(2), 48_000.0);
+        (row.rate, row.bpm, row.on, row.shown) = (48_000.0, 120.0, true, 1);
+        row.layers.push_back(LoopLayer {
+            media: MediaId(1),
+            speed: 1.0,
+            reversed: false,
+        });
+        let pcm = Arc::new(LayerPcm {
+            left: vec![0.5; 48_000],
+            right: vec![-0.25; 48_000],
+            rate: 48_000.0,
+        });
+        store.show(&set, &|_| Some(LayerSound::new(&pcm)));
+        assert!(store.start(48_000.0));
+        while store.is_converting() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let looper = LooperProcessor::new(store.shared(), true, 480);
+        (store, looper)
+    }
+
+    /// Plays block `k`, silent, and reads Loop 1's port: its left side.
+    fn block(p: &mut LooperProcessor, k: u64) -> Option<Vec<f32>> {
+        let silent = || vec![vec![0.0f32; 480].into_boxed_slice(); 2];
+        let (mut input, mut outputs) = (silent(), silent());
+        let info = BlockInfo {
+            playing: true,
+            run: k * 480,
+            beats: k as f64 * 0.02,
+            ..BlockInfo::default()
+        };
+        p.process(&mut ProcessCtx {
+            frames: 480,
+            input: &mut input,
+            sidechain: &mut [],
+            outputs: &mut outputs,
+            events: &[],
+            params_in: &[],
+            params_out: &mut ParamOut::default(),
+            transport: &info,
+            sidechain_routed: false,
+        });
+        assert!(outputs.iter().all(|o| o.iter().all(|s| *s == 0.0)));
+        let mut buf = StereoBuf::new(480);
+        let some = p.read_port(0, &mut buf, 480);
+        for (l, r) in buf.left.iter().zip(&buf.right) {
+            assert!((l + 2.0 * r).abs() < 1e-6, "{l} and {r}");
+        }
+        some.then(|| buf.left.to_vec())
+    }
+
+    #[test]
+    fn a_deck_without_an_engine_hands_out_silence() {
+        let (_store, mut p) = constant();
+        p.set_ports(0b01);
+        for k in 0..5 {
+            block(&mut p, k);
+        }
+        let mut deck = p.shared.deck.pop().unwrap();
+        let engine = deck.engine.take();
+        assert!(p.shared.deck.push(deck).is_ok());
+        assert_eq!(block(&mut p, 5), None);
+        assert!(!p.close_port(0));
+        let mut deck = p.shared.deck.pop().unwrap();
+        deck.engine = engine;
+        assert!(p.shared.deck.push(deck).is_ok());
+        assert!(block(&mut p, 6).is_some());
+    }
+
+    #[test]
+    fn a_close_right_after_an_open_closes() {
+        let (_store, mut p) = constant();
+        p.set_ports(0b01);
+        for k in 0..5 {
+            block(&mut p, k);
+        }
+        assert!(p.close_port(0));
+        block(&mut p, 5);
+        assert_eq!(block(&mut p, 6), Some(vec![0.0; 480]));
+        // No block between the two.
+        p.open_ports();
+        p.close_port(0);
+        for k in 7..10 {
+            assert_eq!(block(&mut p, k), Some(vec![0.0; 480]));
+        }
+        p.open_ports();
+        block(&mut p, 10);
+        assert_eq!(block(&mut p, 11), Some(vec![0.5; 480]));
+    }
+
+    #[test]
+    fn while_the_store_has_the_engine_a_port_is_silent_and_an_opening_waits() {
+        let (_store, mut p) = constant();
+        // Only given when it changes: a block still never comes twice.
+        p.set_ports(0b01);
+        for k in 0..5 {
+            block(&mut p, k);
+        }
+        assert_eq!(block(&mut p, 5), Some(vec![0.5; 480]));
+        let deck = p.shared.deck.pop().unwrap();
+        assert_eq!(block(&mut p, 6), None);
+        assert!(!p.close_port(0));
+        assert!(p.shared.deck.push(deck).is_ok());
+        assert_eq!(block(&mut p, 7), Some(vec![0.5; 480]));
+        // Closed, and opened while the engine is out.
+        assert!(p.close_port(0));
+        block(&mut p, 8);
+        assert_eq!(block(&mut p, 9), Some(vec![0.0; 480]));
+        let deck = p.shared.deck.pop().unwrap();
+        p.open_ports();
+        assert_eq!(block(&mut p, 10), None);
+        assert!(p.shared.deck.push(deck).is_ok());
+        block(&mut p, 11);
+        assert_eq!(block(&mut p, 12), Some(vec![0.5; 480]));
+        // An effect without the engine leaves it where it is.
+        let mut other = LooperProcessor::new(Arc::clone(&p.shared), false, 480);
+        other.set_ports(0b01);
+        assert_eq!(block(&mut other, 13), None);
+        assert!(!other.close_port(0));
+        assert!(block(&mut p, 13).is_some());
+    }
 
     #[test]
     fn a_press_is_placed_by_its_host_time() {

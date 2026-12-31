@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use core_dsp::looper::{
     BlockFacts, CHUNK_FRAMES, Chunk, Grid, Holding, LayerAudio, LengthSpec, LoadedLayer,
-    LoadedLoop, LoopEngine, LoopId, LoopSource, LoopState, MAX_LAYERS, Out, Port, Press,
+    LoadedLoop, LoopEngine, LoopId, LoopOut, LoopSource, LoopState, MAX_LAYERS, Out, Port, Press,
     SharedChunk, Shifts, TimedPress, Unit,
 };
 use core_dsp::testing::{noise, prepared};
@@ -189,6 +189,9 @@ fn the_loop_engine_never_allocates() {
     let mut back = None;
     let (src_l, src_r) = (noise(1, BLOCK), noise(2, BLOCK));
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let mut ports = [(); 2].map(|()| (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]));
+    let mut heard = [0.0f32; 2];
+    let mut closed = 0;
     let spec = LengthSpec {
         unit: Unit::Beats,
         count: 0,
@@ -265,11 +268,28 @@ fn the_loop_engine_never_allocates() {
             // It moves the loops, and what the song does comes later.
             arrival: if b < 300 { 0 } else { 512 },
         };
-        engine.process(&mut l, &mut r, &facts, &mut host);
+        // A gate closes, and opens again a block later.
+        match b % 10 {
+            5 => closed += u32::from(engine.close_gate(LoopId::One)),
+            6 => closed += u32::from(engine.close_gate(LoopId::Two)),
+            7 => engine.open_gates(),
+            _ => {}
+        }
+        // Both loops in buffers of their own, but for some blocks.
+        let routed = b % 50 < 40;
+        let outs = ports
+            .each_mut()
+            .map(|(left, right)| routed.then_some(LoopOut { left, right }));
+        engine.process_split(&mut l, &mut r, &facts, &mut host, outs);
+        for (most, (left, _)) in heard.iter_mut().zip(&ports) {
+            *most = left.iter().fold(*most, |most, s| most.max(s.abs()));
+        }
     }
     rt_check::disarm();
     assert_eq!(rt_check::count() - before, 0, "allocations or frees");
 
+    assert!(heard.iter().all(|most| *most > 0.1), "{heard:?}");
+    assert!(closed > 100, "{closed}");
     assert!(back.is_some() && most >= 3, "{most}");
     let count = |f: fn(&Out) -> bool| host.out.iter().filter(|o| f(o)).count();
     assert!(count(|o| matches!(o, Out::LayerDone { .. })) >= 5);

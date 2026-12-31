@@ -5,13 +5,16 @@
 //! recordings, edits and the end of its memory.
 
 use core_dsp::looper::{CHUNK_FRAMES, LayerPcm, LoopId, LoopState, Press};
-use core_engine::backend::{AudioBackend, BlockInfo};
+use core_engine::backend::{AudioBackend, BlockInfo, StereoBuf};
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, Q, demo_document};
+use core_engine::graph::EffectNode;
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::rt_check::{self, CountingAlloc};
+use core_host::adapt::PluginEffect;
 use core_host::builtin::builtin_ref;
 use core_host::builtin::looper::{LayerSound, LoopStore, LooperInstance, StoreEvent};
+use core_host::queue::param_queues;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
 use core_model::automation::AutomationTarget;
 use core_model::command::MixerCmd;
@@ -103,9 +106,11 @@ fn builtins_render_without_allocating() {
     for _ in 0..8 {
         be.block(256);
     }
+    let mut looper = Routed::new();
     rt_check::set_arm_workers(true);
     let before = rt_check::count();
     for i in 0..1500u32 {
+        looper.block(i);
         if i % 300 == 150 {
             // A preset load (the surface's stepping) on every slot.
             for (slot, d) in &slots {
@@ -129,6 +134,8 @@ fn builtins_render_without_allocating() {
     let allocs = rt_check::count() - before;
     rt_check::set_arm_workers(false);
     assert_eq!(allocs, 0, "allocations while built-ins rendered");
+    assert!(looper.heard.iter().all(|h| *h > 0.2), "{:?}", looper.heard);
+    assert!(looper.closed > 100, "{}", looper.closed);
     assert!(engine.counters().runs > 1_500, "automation split blocks");
     let faults = engine.plugin_faults();
     assert!(faults.is_empty(), "faulted (bypassed): {faults:?}");
@@ -136,11 +143,114 @@ fn builtins_render_without_allocating() {
     drop(engine);
 }
 
+/// A looper as an insert, both of its loops in ports of their own, run with
+/// the allocator armed.
+struct Routed {
+    fx: PluginEffect,
+    io: StereoBuf,
+    port: StereoBuf,
+    run: u64,
+    /// The loudest of each port.
+    heard: [f32; 2],
+    /// How often a gate was closed.
+    closed: u32,
+    /// They go last.
+    _keep: (Arc<LoopStore>, LooperInstance),
+}
+
+impl Routed {
+    /// Two loops of a second each, which start with the song.
+    fn new() -> Routed {
+        let store = Arc::new(LoopStore::new());
+        let mut set = LoopSet::new(SeqId(0));
+        for row in &mut set.loops {
+            row.beats = Some(2);
+            row.frames_exact = 48_000.0;
+            row.rate = 48_000.0;
+            row.bpm = 120.0;
+            row.on = true;
+            row.layers.push_back(LoopLayer {
+                media: MediaId(1),
+                speed: 1.0,
+                reversed: false,
+            });
+            row.shown = 1;
+        }
+        let pcm = Arc::new(LayerPcm {
+            left: vec![0.25; 48_000],
+            right: vec![0.25; 48_000],
+            rate: 48_000.0,
+        });
+        show(&store, &set, &Media::from([(MediaId(1), pcm)]));
+        let mut inst = LooperInstance::new(Arc::clone(&store));
+        let proc = inst.activate(48_000.0, BLOCK as u32).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while store.is_converting() {
+            assert!(Instant::now() < until, "nothing came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (back, _) = std::sync::mpsc::channel();
+        let (_, audio) = param_queues();
+        let (id, info) = (PluginInstanceId(1), inst.info());
+        Routed {
+            fx: PluginEffect::new(id, proc, info, BLOCK as u32, audio, back),
+            io: StereoBuf::new(BLOCK as u32),
+            port: StereoBuf::new(BLOCK as u32),
+            run: 0,
+            heard: [0.0; 2],
+            closed: 0,
+            _keep: (store, inst),
+        }
+    }
+
+    fn block(&mut self, i: u32) {
+        let beats = self.run as f64 / 24_000.0;
+        let info = BlockInfo {
+            playing: true,
+            run: self.run,
+            beats,
+            bar_start_beats: (beats / 4.0).floor() * 4.0,
+            ..BlockInfo::default()
+        };
+        rt_check::arm();
+        gates(i, &mut self.closed, &mut self.fx);
+        self.fx.set_ports(0b11);
+        if i % 50 == 49 {
+            self.fx.skipped();
+        } else {
+            self.fx
+                .process_block(BLOCK as u32, &mut self.io, None, &info);
+        }
+        for (k, heard) in self.heard.iter_mut().enumerate() {
+            if self.fx.read_port(k as u16, &mut self.port, BLOCK) {
+                *heard = self.port.left.iter().fold(*heard, |h, s| h.max(s.abs()));
+            }
+        }
+        rt_check::disarm();
+        self.run += BLOCK as u64;
+    }
+}
+
+/// Before block `i`: closes the gates in turn, and opens them again.
+fn gates(i: u32, closed: &mut u32, fx: &mut dyn EffectNode) {
+    match i % 10 {
+        5 => *closed += u32::from(fx.close_port(0)),
+        6 => *closed += u32::from(fx.close_port(1)),
+        7 => fx.open_ports(),
+        _ => {}
+    }
+}
+
 /// A looper's processor, run with the allocator armed.
 struct Armed {
     proc: Option<Box<dyn AudioProcessor>>,
     input: Vec<Box<[f32]>>,
     out: Vec<Box<[f32]>>,
+    port: StereoBuf,
+    /// The loudest of each port since a restart.
+    heard: [f32; 2],
+    /// How often a gate was closed.
+    closed: u32,
     /// The device's frames, at `rate`.
     run: u64,
     rate: f64,
@@ -157,6 +267,9 @@ impl Armed {
             proc: inst.activate(48_000.0, BLOCK as u32).ok(),
             input: two(),
             out: two(),
+            port: StereoBuf::new(BLOCK as u32),
+            heard: [0.0; 2],
+            closed: 0,
             run: 0,
             rate: 48_000.0,
             beats: 0.0,
@@ -166,6 +279,7 @@ impl Armed {
     /// The device stops and starts, at `rate`.
     fn restart(&mut self, inst: &mut LooperInstance, rate: f64) {
         self.beats = self.now();
+        self.heard = [0.0; 2];
         self.run = 0;
         self.rate = rate;
         inst.deactivate(self.proc.take().unwrap());
@@ -200,7 +314,20 @@ impl Armed {
         };
         let proc = self.proc.as_mut().unwrap();
         rt_check::arm();
+        // Both loops in ports of their own, whose gates close and open.
+        match self.run / BLOCK as u64 % 40 {
+            20 => self.closed += u32::from(proc.close_port(0)),
+            21 => self.closed += u32::from(proc.close_port(1)),
+            22 => proc.open_ports(),
+            _ => {}
+        }
+        proc.set_ports(0b11);
         proc.process(&mut ctx);
+        for (k, heard) in self.heard.iter_mut().enumerate() {
+            if proc.read_port(k as u16, &mut self.port, BLOCK) {
+                *heard = self.port.left.iter().fold(*heard, |h, s| h.max(s.abs()));
+            }
+        }
         rt_check::disarm();
         self.run += BLOCK as u64;
     }
@@ -373,8 +500,8 @@ fn nothing_is_freed_on_the_audio_thread() {
         }
         play(&mut looper, &mut set, &mut media, 1.5);
         assert_eq!(store.view().loops[0].state, LoopState::Playing);
-        let wet = looper.out[0].iter().zip(&looper.input[0]);
-        assert!(wet.map(|(o, i)| (o - i).abs()).fold(0.0, f32::max) > 0.1);
+        assert!(looper.heard[0] > 0.1);
+        assert!(looper.out[0] == looper.input[0], "only the input");
     }
     // Five minutes on Loop 1, then Loop 2 until the memory is used up.
     for row in &mut set.loops {
@@ -395,6 +522,7 @@ fn nothing_is_freed_on_the_audio_thread() {
     play(&mut looper, &mut set, &mut media, 3.0);
     let states = store.view().loops.map(|l| l.state);
     assert_eq!(states, [LoopState::Playing; 2]);
+    assert!(looper.heard[1] > 0.1 && looper.closed > 100);
     // The store goes while the effect runs on.
     drop(inst);
     let alone = Arc::try_unwrap(store).unwrap();

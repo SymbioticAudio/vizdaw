@@ -195,6 +195,21 @@ impl Level {
         self.left = 0;
     }
 
+    /// Whether it is 0 and stays there. // RT
+    pub fn is_shut(&self) -> bool {
+        self.left == 0 && self.now == 0.0
+    }
+
+    /// Lets the next `frames` go unheard. // RT
+    pub fn skip(&mut self, frames: i64) {
+        if frames >= self.left {
+            self.land();
+        } else {
+            self.left -= frames;
+            self.now += self.step * frames as f32;
+        }
+    }
+
     /// The gain of the next frame. // RT
     fn following(&mut self) -> f32 {
         if self.left > 0 {
@@ -555,6 +570,7 @@ impl Tape {
     /// up to [`PIECE`] frames. // RT
     pub fn render(&mut self, at: i64, l: &mut [f32], r: &mut [f32], scratch: &mut Scratch) {
         if !self.sounds() {
+            self.gate.skip(l.len() as i64);
             return;
         }
         let n = l.len().min(PIECE);
@@ -566,7 +582,8 @@ impl Tape {
         self.tail.play(own_l, own_r);
         let own = own_l.iter().zip(own_r.iter());
         for ((l, r), (a, b)) in l.iter_mut().zip(r).zip(own) {
-            let level = self.level.following();
+            // An open gate is exactly 1, and changes no bit.
+            let level = self.level.following() * self.gate.following();
             for (to, own) in [(l, a), (r, b)] {
                 let sum = *to + own * level;
                 if sum.is_finite() {
