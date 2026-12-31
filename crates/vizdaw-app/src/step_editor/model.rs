@@ -102,16 +102,6 @@ impl OpenPattern {
         (self.rows.phase == 0).then(|| self.first_end(r))
     }
 
-    /// The step of row `r` the region starts with, were the row `steps`
-    /// steps long; from 0.
-    pub fn first_step(&self, r: &StepRowRow, steps: usize) -> i64 {
-        let size = StepSize::from(r.size).ticks();
-        self.rows
-            .phase
-            .div_euclid(size)
-            .rem_euclid(steps.max(1) as i64)
-    }
-
     fn last_bar(&self) -> i64 {
         self.meters.bar_at(self.start + self.length - 1).number
     }
@@ -362,18 +352,30 @@ impl DocumentModel {
             if matches!(self.read_pattern(seq, lane, region), PatternRead::Found(_)))
     }
 
-    /// A Step Editor on `t` has lost its pattern (a delete, an undo, a
-    /// conversion), or the song has none and the app does not offer the
-    /// editor: it closes.
-    pub(crate) fn step_editor_over(&self, kind: DetailEditorKind, t: EditorTarget) -> bool {
-        if !kind.is_available(self.has_pattern()) {
-            return true;
+    /// What a Step Editor on `t` shows now: its pattern, also on another
+    /// track. `None`, and it closes, when the pattern is gone (a delete,
+    /// an undo, a conversion), or when the song has none and the app does
+    /// not offer the editor.
+    pub(crate) fn kept_step_target(&self, t: EditorTarget) -> Option<EditorTarget> {
+        if !DetailEditorKind::StepEditor.is_available(self.has_pattern()) {
+            return None;
         }
         let EditorTarget::Region { seq, lane, region } = t else {
-            return false;
+            return Some(t);
         };
-        kind == DetailEditorKind::StepEditor
-            && matches!(self.read_pattern(seq, lane, region), PatternRead::Gone)
+        if !matches!(self.read_pattern(seq, lane, region), PatternRead::Gone) {
+            return Some(t);
+        }
+        let mut kept = None;
+        for lane in self.lane_rows(seq).iter().map(|l| l.id) {
+            match self.read_pattern(seq, lane, region) {
+                PatternRead::Found(_) => return Some(EditorTarget::Region { seq, lane, region }),
+                // It may be here: the next change looks again.
+                PatternRead::Unknown => kept = Some(t),
+                PatternRead::Gone => {}
+            }
+        }
+        kept
     }
 
     /// The pattern among the selected regions of the shown sequence.
@@ -627,7 +629,9 @@ impl DocumentModel {
             }
         }
         for (slot, shows) in &now {
-            if shows.0 == DetailEditorKind::StepEditor && before.get(slot) != Some(shows) {
+            let same =
+                |b: &(DetailEditorKind, EditorTarget)| b.0 == shows.0 && b.1.same_as(&shows.1);
+            if shows.0 == DetailEditorKind::StepEditor && !before.get(slot).is_some_and(same) {
                 self.step_editors.active = Some(*slot);
             }
         }
@@ -675,6 +679,11 @@ impl DocumentModel {
             };
             self.plain_edit(EditCommand::Pattern { edit });
         }
+    }
+
+    /// Undo ran: what an edit did is no news any more.
+    pub(crate) fn step_edit_undone(&mut self) {
+        self.step_note(None);
     }
 
     /// Says `text` in the status line; `None` takes away what this said
@@ -792,11 +801,25 @@ impl DocumentModel {
             return;
         }
         match s.command() {
-            Some(cmd) => self.end_gesture(Some(cmd)),
+            Some(cmd) => {
+                self.end_gesture(Some(cmd));
+                // A refused move said why it did not count.
+                let lost = s.was().and_then(|was| loses(was, s.now.steps.len()));
+                if lost.is_some() && self.holds_row(&s) {
+                    self.step_note(lost);
+                }
+            }
             None => {
                 self.cancel_gesture();
             }
         }
+    }
+
+    /// The song has the row as drag `s` left it: its end was not refused.
+    fn holds_row(&self, s: &StepStroke) -> bool {
+        let p = &s.from;
+        matches!(self.read_pattern(p.seq, p.lane, p.region),
+            PatternRead::Found(p) if p.row(s.row) == Some(&s.now))
     }
 
     /// Escape, or the editor went away: the row is as it was. Only the

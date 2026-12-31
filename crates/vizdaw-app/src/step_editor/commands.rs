@@ -7,7 +7,7 @@ use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, pattern};
 use core_model::pattern::{MAX_REPEATS, MAX_STEPS, StepSize};
 use vizdaw_ffi::edit::EditCommand;
-use vizdaw_ffi::pattern::{PatternEdit, StepCell, StepRowRow, StepValueRow, velocity7};
+use vizdaw_ffi::pattern::{PatternEdit, PatternRow, StepCell, StepRowRow, StepValueRow, velocity7};
 
 use super::model::{OpenPattern, Show, loses, switched};
 use super::{LowerLane, StepEditorView, step_name};
@@ -34,6 +34,8 @@ const SELECT: &str = "pattern.select";
 pub(super) const CREATE: &str = "pattern.create";
 const FROM_NOTES: &str = "pattern.from_notes";
 const ADD_ROW: &str = "pattern.add_row";
+const SET_ROW: &str = "pattern.set_row";
+const NO_OFFER: &str = "This editor has no place for a new pattern.";
 
 type Args = Vec<(String, ArgValue)>;
 
@@ -123,7 +125,7 @@ pub fn run(
         Selected::of(d)
     };
     let Some(s) = selected else {
-        return crate::translated_commands::run(id, args, d);
+        return run_named(id, args, d);
     };
     let takes_row = registry::find(id).is_some_and(|c| c.params.iter().any(|p| p.name == "row"));
     let mut all = vec![int("region", s.view.region)];
@@ -131,7 +133,7 @@ pub fn run(
         all.push(int("row", s.view.row));
     }
     all.extend_from_slice(args);
-    let ran = crate::translated_commands::run(id, &all, d)?;
+    let ran = run_named(id, &all, d)?;
     let made = id == ADD_ROW;
     d.change_step_view(s.slot, |p, v| {
         if made && let Some(last) = p.rows.rows.last() {
@@ -139,6 +141,45 @@ pub fn run(
         }
     });
     Ok(ran)
+}
+
+/// Runs `id` on what `args` name; Change Row says what it does to the
+/// row beside what was asked.
+fn run_named(
+    id: &str,
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let named = |name: &str| number(id, args, name).ok().flatten();
+    let changes = (id == SET_ROW).then(|| (named("region"), named("row")));
+    let was = changes.and_then(|(region, row)| {
+        let (region, row) = (region?, row?);
+        Some((region, row, d.session().pattern(region).ok()??))
+    });
+    let mut done = crate::translated_commands::run(id, args, d)?;
+    if let Some((region, row, was)) = was {
+        say_row_change(d, region, row, &was);
+        done.status = d.status().map(String::from);
+    }
+    Ok(done)
+}
+
+/// Says what a change of row `row` did beside what was asked: the hits
+/// that went, and that the row begins elsewhere now. `was`: the pattern
+/// before it.
+fn say_row_change(d: &mut DocumentModel, region: u64, row: u64, was: &PatternRow) {
+    let now = d.session().pattern(region).ok().flatten();
+    let find = |p: &PatternRow| p.rows.iter().find(|r| r.id == row).cloned();
+    let rows = find(was).zip(now.as_ref().and_then(find));
+    let notes: Vec<String> = rows.map_or_else(Vec::new, |(mut old, new)| {
+        old.name.clone_from(&new.name);
+        let moves = moves(was.phase, &old, &new);
+        loses(&old, new.steps.len())
+            .into_iter()
+            .chain(moves)
+            .collect()
+    });
+    d.step_note((!notes.is_empty()).then(|| sentences(&notes)));
 }
 
 /// Runs `id` from a key or menu item, in editor window `window` or the
@@ -260,9 +301,14 @@ fn create_here(d: &mut DocumentModel, from: Option<DetailSlot>) -> Result<Ran, C
 }
 
 /// The button of [`super::offer`] in `slot`: the pattern goes on that
-/// editor's track and opens there. A refusal shows in the status line.
+/// editor's track and opens there. Refused when it offers none (any
+/// more). A refusal shows in the status line.
 pub fn create_in(slot: DetailSlot, d: &mut DocumentModel) -> Result<Ran, ControlError> {
-    create_here(d, Some(slot)).map_err(|e| crate::commands::refused(d, e))
+    let made = match super::offer(d, slot) {
+        Some(_) => create_here(d, Some(slot)),
+        None => Err(unavailable(NO_OFFER)),
+    };
+    made.map_err(|e| crate::commands::refused(d, e))
 }
 
 /// `pattern.select`: in the editor that shows the region, else opened in
@@ -359,32 +405,28 @@ fn run_own(
         return Ok(ran(d));
     };
     let of_step = matches!(edit, PatternEdit::SetSteps { .. });
-    let notes: Vec<String> = match edit {
-        PatternEdit::SetRow {
-            steps: Some(steps), ..
-        } => {
-            let steps = usize::from(steps);
-            let moves = moves(&s.pattern, row, steps);
-            loses(row, steps).into_iter().chain(moves).collect()
-        }
-        _ => Vec::new(),
-    };
     if !d.plain_edit(EditCommand::Pattern { edit }) {
         return Err(failed(d.status().unwrap_or(REFUSED)));
     }
-    d.step_note((!notes.is_empty()).then(|| sentences(&notes)));
+    say_row_change(d, s.view.region, row.id, &s.pattern.rows);
     if of_step {
         d.select_step(s.slot, None, None, Show::Next);
     }
     Ok(ran(d))
 }
 
-/// A longer or shorter row starts elsewhere in a pattern that was split or
-/// trimmed at its start: what to say of it.
-fn moves(p: &OpenPattern, row: &StepRowRow, steps: usize) -> Option<String> {
-    let now = p.first_step(row, steps);
-    (now != p.first_step(row, row.steps.len())).then(|| {
-        let (name, step) = (&row.name, now + 1);
+/// A row with other steps can start elsewhere in a pattern that was split
+/// or trimmed at its start (`phase` is not 0): what to say of it.
+fn moves(phase: i64, was: &StepRowRow, now: &StepRowRow) -> Option<String> {
+    // The step the region starts with, from 0.
+    let first = |r: &StepRowRow| {
+        let size = StepSize::from(r.size).ticks();
+        phase
+            .div_euclid(size)
+            .rem_euclid(r.steps.len().max(1) as i64)
+    };
+    (first(now) != first(was)).then(|| {
+        let (name, step) = (&now.name, first(now) + 1);
         format!("This pattern was split or trimmed, so {name} now begins here with step {step}")
     })
 }

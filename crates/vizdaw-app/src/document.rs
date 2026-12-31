@@ -518,10 +518,13 @@ impl DocumentModel {
     /// Takes a new snapshot: keeps the shown sequence if it still exists
     /// (else the first top-level one) and refetches lanes if needed.
     pub fn apply(&mut self, s: DocSnapshot) {
-        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref())
-            && self.watch_steps
-        {
-            self.steps_seen.push(e);
+        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref()) {
+            if e == StepEvent::Undo {
+                self.step_edit_undone();
+            }
+            if self.watch_steps {
+                self.steps_seen.push(e);
+            }
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
