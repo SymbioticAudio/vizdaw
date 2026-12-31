@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::media::{MediaOriginRow, OfflineReasonRow};
-use vizdaw_ffi::recovery::set_autosave_interval_ms;
+use vizdaw_ffi::recovery::{set_autosave_interval_ms, set_autosave_loop_wait_ms};
 use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::session::simulate_crash;
 use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
@@ -2640,9 +2640,52 @@ fn no_autosave_while_a_loop_records() {
         x.press(Press::Loop(One));
         x.until("the autosave that is due", |_| last_autosave(&pkg) != last);
         set_autosave_interval_ms(600_000);
-        x.until("the layer", |x| x.layers(One).0 > usize::from(overdubs));
-        x.run(100);
+        // It has what was just played: nothing more comes after it.
+        let had = x.layers(One).0;
+        assert!(had > usize::from(overdubs), "{state:?}: {had}");
+        let saved = std::fs::read_to_string(last_autosave(&pkg).unwrap()).unwrap();
+        for (path, _) in x.files() {
+            assert!(saved.contains(&path), "{state:?}: {path}");
+        }
+        x.run(1_000);
+        assert_eq!(x.layers(One).0, had, "{state:?}");
     }
+    x.s.close().unwrap();
+}
+
+/// An overdub in which nothing sounds makes no layer and has no end.
+#[test]
+fn an_overdub_without_a_sound_does_not_hold_up_autosave_for_good() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    x.record(One, 150);
+    x.wait_layers(One, 1);
+    let (seq, lane) = track(&x);
+    let monitor = MonitorModeRow::Off;
+    let edit = LaneEdit::SetMonitor { seq, lane, monitor };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    x.run(300);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Overdubbing);
+    x.run(500);
+    rename(&x, "A");
+    let last = last_autosave(&pkg);
+    set_autosave_interval_ms(1);
+    x.run(400);
+    let early = last_autosave(&pkg);
+    set_autosave_loop_wait_ms(0);
+    let until = Instant::now() + Duration::from_secs(10);
+    while last_autosave(&pkg) == last && Instant::now() < until {
+        x.run(20);
+    }
+    let late = last_autosave(&pkg);
+    set_autosave_interval_ms(600_000);
+    set_autosave_loop_wait_ms(600_000);
+    assert_eq!(early, last, "it waits first");
+    assert_ne!(late, last, "but not for good");
+    assert_eq!(x.state(One), LoopState::Overdubbing);
+    assert_eq!(x.layers(One), (1, 1), "nothing sounded");
     x.s.close().unwrap();
 }
 

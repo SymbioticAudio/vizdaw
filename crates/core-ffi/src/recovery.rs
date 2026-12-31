@@ -20,6 +20,7 @@ static SUPPORT: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Projects open in this process (their markers are not crashes).
 static OPEN: Mutex<BTreeMap<PathBuf, BTreeMap<u64, Vec<PluginRef>>>> = Mutex::new(BTreeMap::new());
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(120_000);
+static LOOP_WAIT_MS: AtomicU64 = AtomicU64::new(600_000);
 
 /// Where VizDAW keeps its own files: set by the app, else
 /// [`default_support_dir`]. Test builds (`test-hooks`)
@@ -112,6 +113,18 @@ pub fn autosave_interval() -> Duration {
 #[cfg(feature = "test-hooks")]
 pub fn set_autosave_interval_ms(ms: u64) {
     INTERVAL_MS.store(ms, Ordering::Relaxed);
+}
+
+/// How long a due autosave waits at most for a loop that records or that is
+/// not in the song yet (tests change it).
+pub fn autosave_loop_wait() -> Duration {
+    Duration::from_millis(LOOP_WAIT_MS.load(Ordering::Relaxed))
+}
+
+/// Sets how long a due autosave waits for a loop (test hook).
+#[cfg(feature = "test-hooks")]
+pub fn set_autosave_loop_wait_ms(ms: u64) {
+    LOOP_WAIT_MS.store(ms, Ordering::Relaxed);
 }
 
 /// The identity of a project here: its canonical path (remembered by the

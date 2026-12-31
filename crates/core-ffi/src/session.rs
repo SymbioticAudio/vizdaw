@@ -1568,15 +1568,20 @@ impl Session {
     /// every [`recovery::autosave_interval`] and right after a plugin
     /// loaded; never inside an open edit (a drag). A busy plugin registry
     /// skips this autosave; it stays due and is retried. So does a looper
-    /// that records or overdubs.
+    /// that records or overdubs, or whose layer is not in the song yet, for
+    /// [`recovery::autosave_loop_wait`] at most: an overdub in which nothing
+    /// sounds has no end. A layer that could not be written is not waited
+    /// for: it may stay so.
     fn maybe_autosave(&self, inner: &mut Inner) {
         let due =
             inner.autosave_soon || inner.last_autosave.elapsed() >= recovery::autosave_interval();
         if !due || inner.closed || inner.history.in_transaction() {
             return;
         }
-        // It would hold up the press that ends the loop.
-        if inner.loops.any_records() {
+        // It would hold up the press that ends the loop, or lack the layer.
+        let late = recovery::autosave_interval() + recovery::autosave_loop_wait();
+        let comes = inner.loops.is_owed() && !inner.loops.has_bad();
+        if (inner.loops.any_records() || comes) && inner.last_autosave.elapsed() < late {
             return;
         }
         if !inner.unsaved() {

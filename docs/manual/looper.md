@@ -80,7 +80,7 @@ In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the peda
 - A pedal or key works the Looper you used last, or the only one in the song. With several and none used yet, it asks you to choose one first.
 - The card with the frame is the loop that a pedal's Clear, Undo, Reverse, Half and To Track act on. It is the loop you pressed last.
 - Holding a pedal on Stop does not clear. Give [[cmd:looper.clear]] a switch of its own.
-- A press counts from the moment you made it, so the loop's length does not depend on how busy the computer is.
+- A press counts from the moment you made it, so the loop's length does not depend on how busy the computer is. On Linux, a mouse click counts from when it reaches VizDAW, which can be a little later while the computer is busy.
 
 ## To Track
 
@@ -120,7 +120,7 @@ VizDAW is heard a little after it plays, and an input arrives a little after you
 - Moving the Looper, or adding, moving or removing other plug-ins, does not end a recording.
 - When another song has played in between, the loops are stopped, and a press plays them from the top.
 - "Not saved" on a card means that the loop's file could not be written, and the panel says why. "Missing audio" means that a file is gone.
-- While a loop records or overdubs, autosave waits, and runs right after. **Save** does not wait. If a press comes while a long Save runs, the press can be late: save before or after a **Free** loop, not during it.
+- While a loop records or overdubs, autosave waits for up to 10 minutes, and runs once the loop is in the song. **Save** does not wait. If a press comes while a long Save runs, the press can be late: save before or after a **Free** loop, not during it.
 - The Looper has no presets, no parameter list and nothing to automate.
 
 ## Not in this version

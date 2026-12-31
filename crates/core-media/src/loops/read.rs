@@ -45,7 +45,7 @@ fn room(frames: u64) -> Result<Vec<f32>, MediaError> {
 /// Reads a layer's file, also one a crash left: bit for bit what was written,
 /// at the file's own rate. The looper brings it to its engine's. A file of
 /// one channel gives it on both sides. Not on the main thread: a layer may be
-/// 10 minutes long.
+/// as long as [`LONGEST_LOOP_SECONDS`].
 pub fn read_layer(path: &Path) -> Result<LayerPcm, MediaError> {
     let reader = CafReader::open(path)?;
     let frames = reader.info().frames;

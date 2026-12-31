@@ -551,8 +551,11 @@ impl Loops {
                 }));
             }
         }
-        // No more than a looper holds.
-        while self.aside.iter().map(Aside::seconds).sum::<f64>() > LOOPER_SECONDS {
+        // No more than a looper holds, but always the newest: a loop that
+        // filled the memory is a little longer than that.
+        while self.aside.len() > 1
+            && self.aside.iter().map(Aside::seconds).sum::<f64>() > LOOPER_SECONDS
+        {
             self.aside.remove(0);
         }
         gone
@@ -2094,5 +2097,64 @@ mod tests {
                 "Loop 1 could not be saved (The disk is full). It is kept in memory; save the song to try again."
             )
         );
+    }
+
+    /// Records a loop of `frames` at 48 kHz that is not written yet, and
+    /// clears it. `before` is the song's step before that Clear.
+    fn record_and_clear(loops: &mut Loops, token: u32, frames: u64, before: u64) {
+        let (slot, id, rate) = (PluginInstanceId(1), LoopId::One, 48_000.0);
+        let mut o = Open::new(slot, id, rate);
+        o.frames = Some(frames);
+        loops.open.insert(token, o);
+        let facts = LayerFacts {
+            first: true,
+            spec: core_dsp::looper::LengthSpec {
+                unit: core_dsp::looper::Unit::Free,
+                count: 0,
+            },
+            beats: None,
+            frames_exact: frames as f64,
+            bpm: 120.0,
+            speed: 1.0,
+            reversed: false,
+            offset_beats: 0.0,
+            beats_per_bar: 4,
+        };
+        loops.queue.push(Item::Layer(Layer {
+            slot,
+            token,
+            id,
+            frames,
+            rate,
+            facts,
+            seq: None,
+        }));
+        let gone = loops.lay_aside(1, &[(slot, 0)], Some(before));
+        assert!(gone.is_empty() && loops.queue.is_empty());
+    }
+
+    /// The tokens of the layers in line.
+    fn in_line(loops: &Loops) -> Vec<u32> {
+        let layers = loops.queue.iter().filter_map(|i| match i {
+            Item::Layer(l) => Some(l.token),
+            Item::Clear(_) => None,
+        });
+        layers.collect()
+    }
+
+    #[test]
+    fn a_loop_that_filled_the_memory_comes_back_with_undo() {
+        let full = core_host::builtin::looper::longest_loop(48_000.0);
+        assert!(full as f64 / 48_000.0 > LOOPER_SECONDS);
+        let mut loops = Loops::default();
+        record_and_clear(&mut loops, 1, 48_000, 10);
+        record_and_clear(&mut loops, 2, full, 20);
+        loops.bring_back(20);
+        assert_eq!(in_line(&loops), [2]);
+        assert_eq!(loops.open[&2].frames, Some(full));
+        // The older one had to go for it.
+        loops.queue.clear();
+        loops.bring_back(10);
+        assert_eq!(in_line(&loops), [0; 0]);
     }
 }
