@@ -12,16 +12,18 @@ use super::{
 };
 use crate::bounce::{BLOCK, bounce_settings, tail_frames};
 use crate::bounce_in_place::{
-    Alike, Gone, InPlaceCheckRow, InPlacePlan, InPlaceRequestRow, Job, Made, changed, check,
-    depends, listed, plan, refused, run, track_name,
+    Alike, Gone, InPlaceCheckRow, InPlacePlan, InPlaceReportRow, InPlaceRequestRow, Job, Landed,
+    Made, changed, check, command, depends, listed, made_no_sound, plan, refused, run, track_name,
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
+use core_model::command::Command;
 use core_model::ids::PluginInstanceId;
 #[cfg(feature = "test-hooks")]
 use core_model::ids::StripId;
 use core_model::mixer::ParamId;
 use core_model::query::bounced::Part;
+use core_model::selection::ViewFilter;
 #[cfg(feature = "test-hooks")]
 use core_model::time::Tick;
 use std::collections::BTreeSet;
@@ -61,7 +63,9 @@ pub(super) struct InPlace {
     /// What could not be stored when it began. It is in the render.
     unsaved: Unsaved,
     /// The plug-ins that said since that their settings changed.
-    pub(super) reported: BTreeSet<PluginInstanceId>,
+    reported: BTreeSet<PluginInstanceId>,
+    /// The plug-ins whose window was open at some time since.
+    pub(super) windows: BTreeSet<u64>,
 }
 
 /// "Pad changed while it was being bounced, so nothing was added."
@@ -142,6 +146,19 @@ impl Session {
             self.start_in_place(&mut inner, &r)
         })
     }
+
+    /// What job `job` of [`Session::bounce_in_place`] added, applying it first
+    /// when it has just finished. `None` until then, and when it added
+    /// nothing: the job's own message says why.
+    pub fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        ffi_guard(|| {
+            let mut inner = self.lock_inner();
+            self.apply_jobs_after_edit(&mut inner);
+            Ok(inner.in_place_reports.get(&job).cloned())
+        })
+        .ok()
+        .flatten()
+    }
 }
 
 impl Session {
@@ -199,6 +216,7 @@ impl Session {
             alike,
             unsaved,
             reported: BTreeSet::new(),
+            windows: inner.windows.iter().copied().collect(),
         });
         Ok(id)
     }
@@ -254,8 +272,9 @@ impl Session {
         same
     }
 
-    /// Takes the files of a finished job, unless they are no longer what the
-    /// song plays.
+    /// Puts the files of a finished job in the song, in one undo step, unless
+    /// they are no longer what the song plays. Then, and when the step fails,
+    /// they are removed and the song stays as it is.
     pub(super) fn land_in_place(
         &self,
         inner: &mut Inner,
@@ -266,22 +285,60 @@ impl Session {
         problems: Vec<String>,
     ) -> JobRow {
         let kind = JobKindRow::BounceInPlace;
-        let run = inner.in_place.take();
-        let ended = |state, why, problems| row(job, kind, state, why, problems, vec![]);
-        let files = match files {
-            Ok(files) => files,
-            Err(why) => return ended(JobStateRow::Failed, Some(why), problems),
-        };
-        if let Some(why) = self.no_longer(inner, plan, run.filter(|r| r.job == job)) {
-            let keep = inner.kept();
-            for f in &files {
-                remove_unkept(root, &f.file.path, &keep);
+        let run = inner.in_place.take().filter(|r| r.job == job);
+        let added = files.and_then(|files| {
+            let added = self.add_bounced(inner, plan, &files, run);
+            if added.is_err() {
+                let keep = inner.kept();
+                for f in &files {
+                    remove_unkept(root, &f.file.path, &keep);
+                }
             }
-            return ended(JobStateRow::Failed, Some(why), problems);
+            let (report, media) = added?;
+            inner.in_place_reports.insert(job, report);
+            let paths = files.iter().map(|f| f.file.path.clone());
+            inner.in_place_files.extend(paths);
+            #[cfg(feature = "test-hooks")]
+            inner.in_place_made.insert(job, files);
+            Ok(media)
+        });
+        match added {
+            Ok(media) => row(job, kind, JobStateRow::Done, None, problems, media),
+            Err(why) => row(job, kind, JobStateRow::Failed, Some(why), problems, vec![]),
         }
-        #[cfg(feature = "test-hooks")]
-        inner.in_place_made.insert(job, files);
-        ended(JobStateRow::Done, None, problems)
+    }
+
+    /// The undo step of [`Session::land_in_place`]: what it added, and the new
+    /// media items; or why it added nothing.
+    fn add_bounced(
+        &self,
+        inner: &mut Inner,
+        plan: &InPlacePlan,
+        files: &[Made],
+        run: Option<InPlace>,
+    ) -> Result<(InPlaceReportRow, Vec<u64>), String> {
+        if let Some(why) = self.no_longer(inner, plan, run) {
+            return Err(why);
+        }
+        if files.is_empty() {
+            return Err(made_no_sound(inner.doc(), plan));
+        }
+        let before = inner.doc().clone();
+        // The new channels get no EQ: the history sees to that.
+        let cmd = Command::Bounce(command(plan, files));
+        let made = inner.history.execute(&cmd, &ViewFilter::default());
+        let landed = Landed {
+            plan,
+            files,
+            before: &before,
+            after: inner.doc(),
+            report: &made.map_err(|e| e.to_string())?,
+        };
+        let report = InPlaceReportRow {
+            new_lanes: landed.lanes().iter().map(|l| l.0).collect(),
+            sentences: landed.sentences(),
+        };
+        Ok((report, landed.media()))
     }
 
     /// Why a render of `plan` is not what the song plays now.
@@ -314,6 +371,25 @@ impl Session {
 }
 
 impl Inner {
+    /// The plug-ins `dirty` said that their settings changed. Some say so
+    /// whenever the song's automation moves them. That is no change; but the
+    /// user may have made one in the plug-in's window, so it only passes for
+    /// automation if no window was open.
+    pub(super) fn plugins_reported(&mut self, dirty: &[PluginInstanceId]) {
+        let doc = self.history.doc();
+        let Some(run) = &mut self.in_place else {
+            return;
+        };
+        if dirty.is_empty() {
+            return;
+        }
+        let moved = core_model::automation::automated_targets(doc);
+        let moved: BTreeSet<_> = moved.iter().map(|(slot, _)| *slot).collect();
+        let counts = |id: &PluginInstanceId| run.windows.contains(&id.0) || !moved.contains(id);
+        let new: Vec<_> = dirty.iter().copied().filter(counts).collect();
+        run.reported.extend(new);
+    }
+
     /// The plug-ins' settings were stored; those of `unchanged` sound as
     /// before.
     pub(super) fn stored(&mut self, unchanged: &BTreeSet<PluginInstanceId>) {

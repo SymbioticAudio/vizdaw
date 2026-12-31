@@ -242,6 +242,10 @@ pub(crate) struct Inner {
     bounce_copies: Option<(u64, u64)>,
     /// The running Bounce in Place.
     in_place: Option<bounce_in_place::InPlace>,
+    /// What finished ones added, by job.
+    in_place_reports: std::collections::BTreeMap<u64, crate::bounce_in_place::InPlaceReportRow>,
+    /// The files they put in the song, relative to it.
+    in_place_files: std::collections::BTreeSet<String>,
     /// What finished ones made, by job (test hook).
     #[cfg(feature = "test-hooks")]
     in_place_made: std::collections::BTreeMap<u64, Vec<crate::bounce_in_place::Made>>,
@@ -468,6 +472,8 @@ impl Inner {
             meters: Default::default(),
             bounce_copies: None,
             in_place: None,
+            in_place_reports: Default::default(),
+            in_place_files: Default::default(),
             #[cfg(feature = "test-hooks")]
             in_place_made: Default::default(),
             bounce_results: Default::default(),
@@ -584,7 +590,8 @@ impl Inner {
     ///
     /// At `close` (`jobs_done`) the history ends, and with it the loops that
     /// only it names, cleared or undone: left there, the next open would
-    /// offer them as lost.
+    /// offer them as lost. So do the files of a Bounce in Place that was
+    /// undone.
     fn tidy(&mut self, package: &Path, jobs_done: bool) {
         if !jobs_done && (self.jobs.busy() || self.edits_writing > 0) {
             return;
@@ -594,7 +601,8 @@ impl Inner {
         if jobs_done {
             let now: std::collections::BTreeSet<&String> =
                 self.doc().media().values().map(|m| &m.path).collect();
-            refs.retain(|p, _| !looper::is_loop_file(p) || now.contains(p));
+            let made = &self.in_place_files;
+            refs.retain(|p, _| !(looper::is_loop_file(p) || made.contains(p)) || now.contains(p));
         }
         for p in self.recorded_keep() {
             refs.entry(p).or_insert(None);
@@ -1701,9 +1709,7 @@ impl Session {
             });
         }
         inner.autosave_soon |= !r.loaded.is_empty();
-        if let Some(run) = &mut inner.in_place {
-            run.reported.extend(r.state_dirty.iter().copied());
-        }
+        inner.plugins_reported(&r.state_dirty);
         if !r.state_dirty.is_empty() && !inner.plugin_dirty {
             inner.plugin_dirty = true;
             // The title shows Edited.
@@ -4289,6 +4295,9 @@ impl Session {
             let mut inner = self.lock_inner();
             if open {
                 inner.windows.insert(slot);
+                if let Some(run) = &mut inner.in_place {
+                    run.windows.insert(slot);
+                }
             } else {
                 inner.windows.remove(&slot);
             }
@@ -6929,7 +6938,11 @@ impl Session {
                     plan,
                     files,
                     problems,
-                } => self.land_in_place(inner, &root, id, &plan, files, problems),
+                } => {
+                    let r = self.land_in_place(inner, &root, id, &plan, files, problems);
+                    changed |= r.state == JobStateRow::Done;
+                    r
+                }
                 Work::Import { files, target } => {
                     match apply_import_as(inner, &root, files, target, &ImportAs::IMPORT) {
                         Ok((created, problems)) => {

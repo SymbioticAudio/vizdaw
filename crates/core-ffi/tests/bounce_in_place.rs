@@ -29,8 +29,9 @@ use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::{
     BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSettingsRow, BounceSourceRow,
-    ContainerRow, InPlaceCheckRow, InPlaceRequestRow, JobRow, JobStateRow, ProjectFormatRow,
-    RecordSpecRow, Session, SlotStatus, VizError, set_bounce_settings,
+    ContainerRow, EditCommand, EventEdit, EventKindRow, EventRow, InPlaceCheckRow,
+    InPlaceRequestRow, JobRow, JobStateRow, LaneEdit, ProjectFormatRow, RecordSpecRow, Session,
+    SlotStatus, VizError, set_bounce_settings,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -974,7 +975,6 @@ fn the_file_is_float_and_does_not_clip() {
         gain_db: -6.0,
     }));
     let d = s.saved(&[]);
-    let before = d.x.s.debug_document_json();
     let files = d.made(d.start(&[pad]).unwrap());
     let [f] = files.as_slice() else {
         panic!("{} files", files.len());
@@ -983,8 +983,6 @@ fn the_file_is_float_and_does_not_clip() {
     assert!((1.95..=2.0).contains(&f.peak()), "{}", f.peak());
     assert_eq!((f.part, f.from, f.tail_cut), (0, strip, false));
     assert_eq!(f.name, "Media/Pad (bounced).caf");
-    // The song waits for the landing.
-    assert_eq!(d.x.s.debug_document_json(), before);
     done(d.x);
 }
 
@@ -1318,9 +1316,8 @@ fn dropping_the_session_too() {
     }
 }
 
-/// Also one that is finished and did not land yet. (Until it lands on a track
-/// nothing in the song names its file, so a Save after that would clear it
-/// away.)
+/// Also one that is finished and did not land yet: nothing in the song names
+/// it.
 #[test]
 fn save_during_a_render_keeps_the_new_file() {
     let _g = serial();
@@ -1341,6 +1338,9 @@ fn save_during_a_render_keeps_the_new_file() {
     d.x.s.save().unwrap();
     assert!(d.x.s.debug_in_place_made(job).is_empty(), "it landed");
     assert_eq!(d.made(job).len(), 1);
+    // The song names it from here on.
+    d.x.s.save().unwrap();
+    assert_eq!(d.files(job).len(), 1);
     done(d.x);
 }
 
@@ -1373,10 +1373,16 @@ fn playback_keeps_running_during_a_render() {
     let job = d.start(&[lane]).unwrap();
     d.renders(job);
     let from = d.x.s.transport().unwrap().tick;
-    assert_eq!(d.made(job).len(), 1);
+    // It lands later: a region that is new where the song plays is read
+    // from the disk first.
+    d.x.s.begin_edit("Fader".into()).unwrap();
+    d.x.until("the files", || d.x.s.debug_jobs_settled());
     let t = d.x.s.transport().unwrap();
     assert!(t.playing && t.tick > from, "{t:?}");
     assert_eq!(t.faults, Vec::<String>::new());
+    d.x.s.end_edit().unwrap();
+    assert_eq!(d.made(job).len(), 1);
+    assert!(d.x.s.transport().unwrap().playing);
     d.x.s.stop().unwrap();
     done(d.x);
 }
@@ -1418,6 +1424,12 @@ fn it_does_not_land_in_a_recording() {
     assert_eq!(d.x.s.job(job).unwrap().state, JobStateRow::Running);
     d.x.s.stop().unwrap();
     assert_eq!(d.made(job).len(), 1);
+    // After the take, in a step of its own.
+    let media = d.x.s.media().unwrap().len();
+    assert_eq!(media, 2);
+    assert_eq!(d.undo_label().as_deref(), Some("Bounce in Place"));
+    d.x.s.undo().unwrap();
+    assert_eq!(d.x.s.media().unwrap().len(), 1, "the take stays");
     done(d.x);
 }
 
@@ -1622,4 +1634,569 @@ fn what_comes_back_or_goes_missing_makes_it_stale() {
     }
     assert_eq!(d.on_disk().len(), 2, "{:?}", d.on_disk());
     done(d.x);
+}
+
+// What it adds to the song.
+
+impl Disk {
+    fn doc(&self) -> Document {
+        core_model::file::from_json(&self.x.s.debug_document_json()).unwrap()
+    }
+
+    /// The tracks, with whether each is muted.
+    fn lanes(&self) -> Vec<(String, bool)> {
+        let doc = self.doc();
+        let lanes = &doc.sequence(self.x.seq).unwrap().lanes;
+        lanes.iter().map(|l| (l.name.clone(), l.mute)).collect()
+    }
+
+    fn undo_label(&self) -> Option<String> {
+        self.x.s.snapshot().unwrap().undo_label
+    }
+
+    /// Bounces, and answers what the user is told and the new tracks.
+    #[track_caller]
+    fn land(&self, lanes: &[LaneId], regions: &[EventId]) -> (Vec<String>, Vec<LaneId>) {
+        let job = self.ask(lanes, regions, false).unwrap();
+        let row = self.wait(job);
+        assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+        self.report(job)
+    }
+
+    #[track_caller]
+    fn report(&self, job: u64) -> (Vec<String>, Vec<LaneId>) {
+        let r = self.x.s.bounce_in_place_report(job).expect("a report");
+        (r.sentences, r.new_lanes.into_iter().map(LaneId).collect())
+    }
+
+    /// What the song sounds like, both sides in turn.
+    #[track_caller]
+    fn sound(&self) -> Vec<f32> {
+        let path = self.dir.path().join("sound.caf");
+        let job = self.x.s.bounce(BounceRequestRow {
+            container: ContainerRow::Caf,
+            depth: BitDepthRow::Float32,
+            path: Some(path.display().to_string()),
+            replace: true,
+            ..mix(self.x.seq, self.dir.path())
+        });
+        let row = self.wait(job.unwrap());
+        assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+        assert_eq!(row.problems, Vec::<String>::new());
+        samples(&path)
+    }
+}
+
+fn samples(path: &Path) -> Vec<f32> {
+    let r = CafReader::open(path).unwrap();
+    let mut both = vec![0.0; r.info().frames as usize * 2];
+    r.read(0, &mut both, &mut Vec::new()).unwrap();
+    both
+}
+
+/// The same frames, and silence where one is longer.
+#[track_caller]
+fn same_sound(a: &[f32], b: &[f32]) {
+    assert!(a.iter().any(|x| x.abs() > 0.1), "it sounds");
+    let at = |s: &[f32], i: usize| s.get(i).copied().unwrap_or(0.0);
+    let differs = (0..a.len().max(b.len())).find(|i| (at(a, *i) - at(b, *i)).abs() > 1e-6);
+    if let Some(i) = differs {
+        panic!("frame {}: {} and {}", i / 2, at(a, i), at(b, i));
+    }
+}
+
+fn first_note(d: &Document, seq: SeqId, lane: LaneId) -> (EventId, u8) {
+    let take = d.lane(seq, lane).unwrap().active().unwrap();
+    let mut notes = take.events.values().filter_map(|e| match e.body {
+        EventBody::Note { pitch, .. } => Some((e.id, pitch)),
+        _ => None,
+    });
+    notes.next().unwrap()
+}
+
+fn event(s: &Session, edit: EventEdit) {
+    s.edit(EditCommand::Event { edit }, None).unwrap();
+}
+
+fn pitch(s: &Session, note: EventId, pitch: u8) {
+    let events = vec![note.0];
+    event(s, EventEdit::SetPitch { events, pitch });
+}
+
+fn strip_of(d: &Document, lane: LaneId) -> &core_model::mixer::Strip {
+    let strip = core_model::marks::lane_strip(d, lane).unwrap();
+    d.mixer().strip(strip).unwrap()
+}
+
+#[test]
+fn a_bounce_lands_as_one_step() {
+    let _g = serial();
+    let (d, pad, vox) = two();
+    d.x.s
+        .set_gain(d.x.s.mixer().unwrap().strips[0].id, -3.0)
+        .unwrap();
+    let before = (d.doc(), d.undo_label());
+    let (said, new) = d.land(&[pad, vox], &[]);
+    let lanes = [
+        ("Pad", true),
+        ("Pad (bounced)", false),
+        ("Vox", true),
+        ("Vox (bounced)", false),
+    ];
+    assert_eq!(d.lanes(), lanes.map(|(n, m)| (n.to_string(), m)));
+    let doc = d.doc();
+    let ids: Vec<LaneId> = doc
+        .sequence(d.x.seq)
+        .unwrap()
+        .lanes
+        .iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(new, [ids[1], ids[3]]);
+    assert_eq!(
+        said,
+        [
+            "Bounced Pad to “Pad (bounced)”. Bounced Vox to “Vox (bounced)”. \
+          Pad and Vox are muted. Undo brings them back."
+        ]
+    );
+    assert_eq!(d.undo_label().as_deref(), Some("Bounce in Place"));
+    d.x.s.undo().unwrap();
+    assert_eq!((d.doc(), d.undo_label()), before);
+    d.x.s.redo().unwrap();
+    assert_eq!(d.doc(), doc);
+    done(d.x);
+}
+
+/// Frame for frame, where a file begins before its region too.
+#[test]
+fn it_plays_where_it_played() {
+    let _g = serial();
+    // Before bar 1.
+    let mut s = Song::new();
+    let (seq, pad) = (s.seq, s.pad);
+    s.run(Command::Sequence(
+        core_model::command::SequenceCmd::SetStartOffset {
+            seq,
+            offset: Tick(2 * Q),
+        },
+    ));
+    s.b.tempo(seq, &[(0, 97, false)]).unwrap();
+    // An export begins at bar 1: it has the second note only.
+    s.notes(pad, vec![note(-1, 1), note(1, 1)]);
+    let d = s.saved(&[]);
+    let before = d.sound();
+    d.land(&[pad], &[]);
+    same_sound(&before, &d.sound());
+    done(d.x);
+    // Some of the regions.
+    let mut s = Song::new();
+    let pad = s.pad;
+    let ids = [3, 7, 12].map(|beat| s.region(pad, beat, 2));
+    let d = s.saved(&[]);
+    let before = d.sound();
+    let (said, new) = d.land(&[], &ids[1..]);
+    same_sound(&before, &d.sound());
+    assert_eq!(
+        said,
+        ["Bounced 2 regions of Pad to “Pad (bounced)”. They are muted. Undo brings them back."]
+    );
+    let doc = d.doc();
+    let take = doc.lane(d.x.seq, new[0]).unwrap().active().unwrap();
+    let region = take.events.values().next().unwrap();
+    assert!(region.tick < Tick(7 * Q), "it begins earlier");
+    assert!(!doc.lane(d.x.seq, pad).unwrap().mute);
+    assert_eq!(
+        ids.map(|id| doc.event(id).unwrap().0.mute),
+        [false, true, true]
+    );
+    let (said, _) = d.land(&[], &ids[..1]);
+    assert_eq!(
+        said,
+        ["Bounced 1 region of Pad to “Pad (bounced 2)”. It is muted. Undo brings it back."]
+    );
+    same_sound(&before, &d.sound());
+    done(d.x);
+}
+
+/// Nothing was added, and `why`.
+#[track_caller]
+fn nothing_added(d: &Disk, row: &JobRow, why: &str, lanes: &[(String, bool)], files: &[String]) {
+    assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
+    assert_eq!(row.message.as_deref(), Some(why));
+    assert_eq!(d.x.s.bounce_in_place_report(row.id), None);
+    assert_eq!(d.lanes(), lanes);
+    assert_eq!(d.on_disk(), files);
+}
+
+#[test]
+fn an_edit_of_the_source_meanwhile_adds_nothing() {
+    let _g = serial();
+    let (d, pad, _) = two();
+    let (note, _) = first_note(&d.doc(), d.x.seq, pad);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    let row = meanwhile(&d, pad, |s| pitch(s, note, 61));
+    nothing_added(&d, &row, CHANGED, &lanes, &files);
+    assert_eq!(first_note(&d.doc(), d.x.seq, pad), (note, 61));
+    // Nor when the source is gone.
+    let remove = LaneEdit::Remove {
+        seq: d.x.seq.0,
+        lane: pad.0,
+    };
+    let row = meanwhile(&d, pad, |s| {
+        s.edit(EditCommand::Lane { edit: remove }, None).unwrap();
+    });
+    nothing_added(&d, &row, CHANGED, &lanes[1..], &files);
+    done(d.x);
+}
+
+#[test]
+fn a_region_deleted_meanwhile_adds_nothing() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let ids = [3, 7].map(|beat| s.region(pad, beat, 2));
+    let d = s.saved(&[]);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    d.x.s.debug_hold_jobs(true).unwrap();
+    let job = d.ask(&[], &ids, false).unwrap();
+    let events = vec![ids[0].0];
+    event(&d.x.s, EventEdit::Delete { events });
+    d.x.s.debug_hold_jobs(false).unwrap();
+    nothing_added(&d, &d.wait(job), CHANGED, &lanes, &files);
+    assert!(!d.doc().event(ids[1]).unwrap().0.mute);
+    done(d.x);
+}
+
+#[test]
+fn undo_meanwhile_adds_nothing() {
+    let _g = serial();
+    let (d, pad, _) = two();
+    let (note, was) = first_note(&d.doc(), d.x.seq, pad);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    pitch(&d.x.s, note, 61);
+    let row = meanwhile(&d, pad, |s| {
+        s.undo().unwrap();
+    });
+    nothing_added(&d, &row, CHANGED, &lanes, &files);
+    assert_eq!(first_note(&d.doc(), d.x.seq, pad), (note, was));
+    // It can still be redone.
+    d.x.s.redo().unwrap();
+    assert_eq!(first_note(&d.doc(), d.x.seq, pad), (note, 61));
+    done(d.x);
+}
+
+#[test]
+fn a_knob_moved_in_the_plug_ins_window_adds_nothing() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (pad, strip) = (s.pad, s.strip);
+    let gain = s.gain(strip, 1.0);
+    let d = s.saved(&[]);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    let row = meanwhile(&d, pad, |s| s.debug_owe_gesture(gain.0, GAIN, 0.5));
+    nothing_added(&d, &row, CHANGED, &lanes, &files);
+    d.x.s.idle().unwrap();
+    let doc = d.doc();
+    let slot = doc.plugin_slot(gain).unwrap();
+    assert_eq!(slot.params.get(&ParamId(GAIN)), Some(&0.5));
+    done(d.x);
+}
+
+#[test]
+fn an_edit_elsewhere_meanwhile_is_kept() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let bass =
+        s.b.plugin_dest("Bass", plugin("vizdaw.test.synth4", "Test Synth 4-Out"));
+    let bass = s.b.lane(seq, "Bass", Some(bass.unwrap().0)).unwrap();
+    // The song ends long after the pad's tail, before the edit and after.
+    s.notes(bass, vec![note(64, 1)]);
+    let d = s.saved(&[]);
+    let row = meanwhile(&d, pad, |s| {
+        let mut row = EventRow::blank(0, 4 * Q, EventKindRow::Note);
+        (row.pitch, row.velocity, row.duration) = (48, 0x8000, Q);
+        let (seq, lane, events) = (seq.0, bass.0, vec![row]);
+        event(s, EventEdit::Insert { seq, lane, events });
+        s.set_gain(strip.0, -3.0).unwrap();
+    });
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    let doc = d.doc();
+    assert_eq!(first_note(&doc, seq, bass).1, 48);
+    let (_, new) = d.report(row.id);
+    assert_eq!(strip_of(&doc, new[0]).gain_db, -3.0);
+    assert_eq!(strip_of(&doc, pad).gain_db, -3.0);
+    // The bounce is the newest step, by itself.
+    d.x.s.undo().unwrap();
+    assert_eq!(first_note(&d.doc(), seq, bass).1, 48);
+    assert_eq!(strip_of(&d.doc(), pad).gain_db, -3.0);
+    assert_eq!(d.lanes().len(), 2);
+    done(d.x);
+}
+
+#[test]
+fn it_waits_for_an_open_edit() {
+    let _g = serial();
+    let (d, pad, _) = two();
+    let strip = d.x.s.mixer().unwrap().strips[0].id;
+    let job = d.start(&[pad]).unwrap();
+    d.x.s.begin_edit("Fader".into()).unwrap();
+    d.x.until("the file", || d.x.s.debug_jobs_settled());
+    d.x.s.set_gain(strip, -3.0).unwrap();
+    d.x.s.idle().unwrap();
+    assert_eq!(d.x.s.job(job).unwrap().state, JobStateRow::Running);
+    assert_eq!(d.x.s.bounce_in_place_report(job), None);
+    assert_eq!(d.lanes().len(), 2);
+    d.x.s.end_edit().unwrap();
+    assert_eq!(d.wait(job).state, JobStateRow::Done);
+    assert_eq!(d.lanes().len(), 3);
+    assert_eq!(d.undo_label().as_deref(), Some("Bounce in Place"));
+    d.x.s.undo().unwrap();
+    assert_eq!(d.undo_label().as_deref(), Some("Fader"));
+    done(d.x);
+}
+
+#[test]
+fn a_silent_track_adds_nothing_and_is_not_muted() {
+    let _g = serial();
+    let mut s = Song::new();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let ids = [3, 7].map(|beat| s.region(pad, beat, 2));
+    s.gain(strip, 0.0);
+    let vox = s.b.lane(seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    let before = (d.lanes(), d.on_disk(), d.undo_label());
+    let row = d.wait(d.start(&[pad]).unwrap());
+    let why = "Pad made no sound, so nothing was added.";
+    nothing_added(&d, &row, why, &before.0, &before.1);
+    let row = d.wait(d.ask(&[], &ids, false).unwrap());
+    let why = "The chosen regions of Pad made no sound, so nothing was added.";
+    nothing_added(&d, &row, why, &before.0, &before.1);
+    assert_eq!(d.undo_label(), before.2);
+    // Beside one that sounds.
+    let (said, _) = d.land(&[pad, vox], &[]);
+    assert_eq!(
+        said,
+        [
+            "Bounced Vox to “Vox (bounced)”. Vox is muted. Undo brings it back.",
+            "Pad made no sound, so nothing was added for it."
+        ]
+    );
+    let lanes = [("Pad", false), ("Vox", true), ("Vox (bounced)", false)];
+    assert_eq!(d.lanes(), lanes.map(|(n, m)| (n.to_string(), m)));
+    done(d.x);
+}
+
+#[test]
+fn a_silent_output_gets_no_track() {
+    let _g = serial();
+    let mut s = Song::new();
+    let (seq, pad, dest) = (s.seq, s.pad, s.synth);
+    for index in 1..4 {
+        let name = format!("Synth {}", index + 1);
+        s.run(Command::Mixer(MixerCmd::AddInstrumentOutput {
+            dest,
+            index,
+            name,
+        }));
+    }
+    let on = |channel| EventSpec {
+        group_channel: Some((0, channel)),
+        ..note(1, 1)
+    };
+    s.notes(pad, vec![on(0), on(2)]);
+    let d = s.saved(&[]);
+    let before = d.sound();
+    let (said, new) = d.land(&[pad], &[]);
+    let lanes = [
+        ("Pad", true),
+        ("Synth (bounced)", false),
+        ("Synth 3 (bounced)", false),
+    ];
+    assert_eq!(d.lanes(), lanes.map(|(n, m)| (n.to_string(), m)));
+    assert_eq!(new.len(), 2);
+    assert_eq!(
+        said,
+        ["Bounced Pad to “Synth (bounced)” and “Synth 3 (bounced)”. \
+          Pad is muted. Undo brings it back."]
+    );
+    assert_eq!(d.doc().sequence(seq).unwrap().lanes.len(), 3);
+    same_sound(&before, &d.sound());
+    done(d.x);
+}
+
+#[test]
+fn the_new_channel_has_no_eq() {
+    let _g = serial();
+    vizdaw_ffi::set_new_channel_eq(true);
+    let (d, pad, _) = two();
+    let seq = d.x.seq;
+    let (_, new) = d.land(&[pad], &[]);
+    let doc = d.doc();
+    assert!(strip_of(&doc, new[0]).eq.is_none());
+    d.x.s
+        .new_track(seq.0, vizdaw_ffi::TrackKindRow::Audio, None)
+        .unwrap();
+    let after = d.doc();
+    let old: Vec<LaneId> = doc
+        .sequence(seq)
+        .unwrap()
+        .lanes
+        .iter()
+        .map(|l| l.id)
+        .collect();
+    let mut lanes = after.sequence(seq).unwrap().lanes.iter();
+    let next = lanes.find(|l| !old.contains(&l.id)).unwrap().id;
+    assert!(strip_of(&after, next).eq.is_some());
+    done(d.x);
+}
+
+/// Also what the command has to say, and what was already muted.
+#[test]
+fn what_else_the_user_is_told() {
+    let _g = serial();
+    let mut s = Song::new();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let a = s.region(pad, 1, 1);
+    s.gain(strip, 2.0);
+    s.b.insert(strip, plugin("vizdaw.test.echo", "Test Echo"))
+        .unwrap();
+    let vox = s.b.lane(seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    let path = s.b.doc().lane(seq, vox).unwrap().audio_out.unwrap();
+    let path = s.b.strip_of(StripKind::AudioPath(path)).unwrap();
+    s.key(path, strip, plugin("vizdaw.test.ducker", "Test Ducker"));
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    tail_limit(1_000);
+    let (said, _) = d.land(&[], &[a]);
+    assert_eq!(
+        said,
+        [
+            "Bounced 1 region of Pad to “Pad (bounced)”. It is muted. Undo brings it back.",
+            "Audio 1: Test Ducker still listens to Synth. Check its sidechain.",
+            "The tail was cut at the limit in Settings.",
+        ]
+    );
+    d.x.s.undo().unwrap();
+    d.x.s.set_lane_mute(seq.0, vox.0, true).unwrap();
+    let (said, _) = d.land(&[vox], &[]);
+    assert_eq!(
+        said,
+        [
+            "Bounced Vox to “Vox (bounced)”. Vox is muted. Undo brings it back.",
+            "Vox was muted already, so “Vox (bounced)” is muted too.",
+        ]
+    );
+    assert_eq!(d.lanes()[2], ("Vox (bounced)".into(), true));
+    done(d.x);
+}
+
+/// The copy has the file, and sounds the same.
+#[test]
+fn save_as_takes_the_file_along() {
+    let _g = serial();
+    // Not at the song's first frame, where a new region's edge ramps.
+    let mut s = Song::new();
+    let pad = s.pad;
+    s.notes(pad, vec![note(1, 1)]);
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 1);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    let before = d.sound();
+    d.land(&[pad, vox], &[]);
+    let pkg = d.dir.path().join("Q.vizdaw");
+    d.x.s.save_as(pkg.display().to_string()).unwrap();
+    let Disk { x, dir, pkg: old } = d;
+    let seq = x.seq;
+    done(x);
+    std::fs::rename(old, dir.path().join("away")).unwrap();
+    let s = Session::open(pkg.display().to_string()).unwrap();
+    let x = Open { s, seq };
+    x.loaded();
+    let media = x.s.media().unwrap();
+    assert_eq!(media.len(), 3);
+    assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
+    let d = Disk { x, pkg, dir };
+    same_sound(&before, &d.sound());
+    done(d.x);
+}
+
+/// In a song of any depth: the file keeps its own.
+#[test]
+fn the_media_pool_calls_it_bounced() {
+    let _g = serial();
+    for depth in [BitDepth::Int16, BitDepth::Int24, BitDepth::Float32] {
+        let mut s = Song::new();
+        let pad = s.pad;
+        s.notes(pad, vec![note(1, 1)]);
+        let format = AudioFormat {
+            sample_rate: RATE,
+            depth,
+        };
+        if s.b.doc().settings().format != format {
+            let swaps = Vec::new();
+            s.run(Command::Settings(SettingsCmd::SetFormat { format, swaps }));
+        }
+        let d = s.saved(&[]);
+        let before = d.sound();
+        let row = d.wait(d.start(&[pad]).unwrap());
+        let media = d.x.s.media().unwrap();
+        let [m] = media.as_slice() else {
+            panic!("{media:?}");
+        };
+        assert_eq!(row.created, [m.id]);
+        assert_eq!(m.origin, vizdaw_ffi::MediaOriginRow::Bounced);
+        assert_eq!((m.name.as_str(), m.uses), ("Pad (bounced)", 1));
+        assert_eq!(m.offline, None, "{depth:?}");
+        same_sound(&before, &d.sound());
+        done(d.x);
+    }
+}
+
+/// Some plug-ins say that their settings changed whenever automation moves
+/// them. With their window open that cannot be told from a change made there.
+#[test]
+fn a_plug_in_that_reports_automation() {
+    let _g = serial();
+    let switch = u64::from(test_plugins::PARAM_REPORTS_GAIN);
+    type Before = fn(&Disk, u64);
+    let cases: [(&str, Before, bool); 3] = [
+        ("closed", |_, _| {}, true),
+        (
+            "open",
+            |d, gain| d.x.s.set_window_open(gain, true).unwrap(),
+            false,
+        ),
+        (
+            "open for a while",
+            |d, gain| {
+                d.x.s.set_window_open(gain, true).unwrap();
+                d.x.s.set_window_open(gain, false).unwrap();
+            },
+            false,
+        ),
+    ];
+    for (what, window, lands) in cases {
+        let (d, pad, gain) = ridden();
+        d.x.s.set_param(gain.0, switch, 1.0).unwrap();
+        d.x.s.idle().unwrap();
+        d.x.s.save().unwrap();
+        assert!(!d.x.s.snapshot().unwrap().dirty);
+        let row = meanwhile(&d, pad, |s| {
+            window(&d, gain.0);
+            s.play(d.x.seq.0).unwrap();
+            d.x.until("the reports", || {
+                s.transport().unwrap().tick > 3 * Q / 2 && s.snapshot().unwrap().dirty
+            });
+            s.stop().unwrap();
+        });
+        if lands {
+            assert_eq!(row.state, JobStateRow::Done, "{what}: {row:?}");
+        } else {
+            assert_eq!(row.message.as_deref(), Some(CHANGED), "{what}");
+        }
+        done(d.x);
+    }
 }

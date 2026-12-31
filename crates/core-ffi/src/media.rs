@@ -740,8 +740,10 @@ pub fn check(
                 Ok(r) => {
                     let i = r.info();
                     let own = loops.contains(&m.id);
-                    // A loop in a region too: any depth can be played.
-                    let depth = i.depth == f.depth || m.origin == MediaOrigin::Looped;
+                    // A loop in a region too, and what Bounce in Place makes
+                    // in 32-bit float: any depth can be played.
+                    let any = matches!(m.origin, MediaOrigin::Looped | MediaOrigin::Bounced);
+                    let depth = any || i.depth == f.depth;
                     if !own && (i.sample_rate != f.sample_rate || !depth) {
                         Some(OfflineReasonRow::Format)
                     } else if i.frames != m.length_frames

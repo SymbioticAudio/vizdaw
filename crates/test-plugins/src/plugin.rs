@@ -3,7 +3,7 @@
 
 use crate::{
     BANK_PARAMS, Kind, PARAM_BANK_FIRST, PARAM_GAIN, PARAM_HARD_REALTIME, PARAM_LATENCY,
-    PARAM_RENDER_OFFLINE, PARAM_SELF_PRESET, PARAM_WIGGLE,
+    PARAM_RENDER_OFFLINE, PARAM_REPORTS_GAIN, PARAM_SELF_PRESET, PARAM_WIGGLE,
 };
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
@@ -19,7 +19,7 @@ use clack_extensions::params::{
     PluginAudioProcessorParams, PluginMainThreadParams, PluginParams,
 };
 use clack_extensions::render::{PluginRender, PluginRenderImpl, RenderMode};
-use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_extensions::timer::PluginTimer;
 use clack_plugin::events::event_types::{
     ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent,
@@ -102,6 +102,10 @@ pub struct Shared<'a> {
     /// It set its own Gain ([`PARAM_SELF_PRESET`]) and has not told the
     /// host yet: its main-thread callback does.
     self_preset_pending: AtomicBool,
+    /// It reports each change of its Gain ([`PARAM_REPORTS_GAIN`]).
+    reports_gain: AtomicBool,
+    /// A report that its main-thread callback has yet to make.
+    dirty_pending: AtomicBool,
 }
 
 /// The bank slot of parameter `id`.
@@ -131,6 +135,8 @@ impl<'a> Shared<'a> {
             hard_realtime: AtomicBool::new(false),
             self_preset: AtomicU64::new(0),
             self_preset_pending: AtomicBool::new(false),
+            reports_gain: AtomicBool::new(false),
+            dirty_pending: AtomicBool::new(false),
         }
     }
 
@@ -147,7 +153,14 @@ impl<'a> Shared<'a> {
     /// needs a restart.
     fn set_param(&self, id: u32, value: f64, active: bool) {
         match id {
-            PARAM_GAIN => self.set_gain(value),
+            PARAM_GAIN => {
+                self.set_gain(value);
+                if self.reports_gain.load(Ordering::Relaxed) {
+                    self.dirty_pending.store(true, Ordering::Release);
+                    self.host.request_callback();
+                }
+            }
+            PARAM_REPORTS_GAIN => self.reports_gain.store(value >= 0.5, Ordering::Relaxed),
             PARAM_LATENCY => {
                 let l = value.round().clamp(0.0, f64::from(MAX_LATENCY)) as u32;
                 self.want_latency.store(l, Ordering::Relaxed);
@@ -277,6 +290,12 @@ impl<'a> PluginMainThread<'a, Shared<'a>> for MainThread<'a> {
         {
             if let Some(params) = self.host.get_extension::<HostParams>() {
                 params.rescan(&self.host, ParamRescanFlags::VALUES);
+            }
+        }
+        // [`PARAM_REPORTS_GAIN`].
+        if self.shared.dirty_pending.swap(false, Ordering::Acquire) {
+            if let Some(state) = self.host.get_extension::<HostState>() {
+                state.mark_dirty(&self.host);
             }
         }
     }

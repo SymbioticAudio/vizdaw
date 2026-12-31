@@ -39,11 +39,13 @@ use std::rc::Rc;
 
 mod depends;
 mod files;
+mod landed;
 mod stale;
 
 pub(crate) use depends::{Depends, depends};
 pub use files::Made;
 pub(crate) use files::{Job, run};
+pub(crate) use landed::{Landed, command, made_no_sound};
 pub(crate) use stale::{Alike, changed};
 
 /// What to bounce in place.
@@ -69,6 +71,15 @@ pub struct InPlaceCheckRow {
     pub will: Vec<String>,
     /// What else to know.
     pub notes: Vec<String>,
+}
+
+/// What Bounce in Place added.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct InPlaceReportRow {
+    /// The new tracks, from the top for each source.
+    pub new_lanes: Vec<u64>,
+    /// What to tell the user, in order.
+    pub sentences: Vec<String>,
 }
 
 /// The answer when it cannot run.
@@ -108,6 +119,8 @@ pub struct InPlacePlan {
     pub(crate) parts: Vec<Part>,
     /// The renders. None are left once it was rendered.
     pub(crate) passes: Vec<Pass>,
+    /// How many regions of each part sound. None: all of the track is bounced.
+    pub(crate) regions: Vec<Option<usize>>,
     /// To compare with [`depends`] of the song when it lands.
     pub(crate) depends: Depends,
     /// The song's rate.
@@ -289,6 +302,11 @@ fn hear(
 impl Heard {
     fn doc(&self) -> &Document {
         &self.played.doc
+    }
+
+    /// How many of its regions sound. None: it is a whole track.
+    fn regions(&self) -> Option<usize> {
+        self.part.regions.as_ref().map(|_| self.sounding)
     }
 
     /// The channels whose notes and audio it hears: its own, and the keys.
@@ -808,12 +826,14 @@ pub(crate) fn plan(
     let seq = SeqId(r.seq);
     let ready = ready(doc, r, gone, tail_cap)?.map_err(|message| VizError::Model { message })?;
     let passes = passes(doc, seq, &ready.parts)?;
+    let regions = ready.parts.iter().map(Heard::regions).collect();
     let parts: Vec<Part> = ready.parts.into_iter().map(|h| h.part).collect();
     let rate = doc.settings().format.sample_rate;
     Ok(InPlacePlan {
         seq,
         depends: depends(doc, seq, &parts, rate, tail_cap, gone),
         parts,
+        regions,
         passes,
         rate,
         tail_cap,
@@ -861,7 +881,7 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
             _ => format!("a new track for each of its {count} channels that sounds"),
         };
         let name = track_name(doc, seq, h.part.lane);
-        match h.part.regions.as_ref().map(|_| h.sounding) {
+        match h.regions() {
             None => format!("{name} becomes {new}, and is muted."),
             Some(1) => format!("{name}: 1 region becomes {new}, and is muted."),
             Some(n) => format!("{name}: {n} regions become {new}, and are muted."),

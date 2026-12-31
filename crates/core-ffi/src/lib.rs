@@ -111,7 +111,7 @@ pub use bounce::{
     BounceSourceRow, BouncedFileRow, ContainerRow, LOUDEST_TARGET, LoudnessRow, PEAK_CEILING,
     QUIETEST_TARGET, bounce_settings, set_bounce_settings,
 };
-pub use bounce_in_place::{InPlaceCheckRow, InPlaceRequestRow};
+pub use bounce_in_place::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 pub use builtin_sound::BuiltinSound;
 pub use bundled::{
     DefaultEqRow, bundled_au_present, bundled_eq_name, default_eq, default_eq_note, install_multiq,

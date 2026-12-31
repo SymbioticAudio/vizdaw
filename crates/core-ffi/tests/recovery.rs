@@ -6,13 +6,18 @@
 
 mod common;
 
+use core_media::caf::{CafWriter, WriteMode};
+use core_model::format::BitDepth;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::recovery::{recovery_check, set_autosave_interval_ms, set_support_dir};
 use vizdaw_ffi::session::simulate_crash;
-use vizdaw_ffi::{OpenOptions, ParamValue, PluginFormatTag, PluginRefRow, Session, SlotStatus};
+use vizdaw_ffi::{
+    ImportTargetRow, InPlaceRequestRow, JobStateRow, OpenOptions, ParamValue, PluginFormatTag,
+    PluginRefRow, Session, SlotStatus,
+};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -444,4 +449,74 @@ fn a_crashed_never_saved_song_opens_as_it_was_autosaved() {
     assert!(!r.snapshot().unwrap().dirty);
     r.close().unwrap();
     assert!(Path::new(&row.songs[0]).is_dir(), "the user's song now");
+}
+
+/// Bounce in Place: autosaved after it landed, crashed, opened again.
+#[test]
+fn an_autosave_after_landing_recovers_the_track() {
+    let (_g, _support) = serial();
+    let (dir, path, _id) = project();
+    let s = Session::open(path.clone()).unwrap();
+    idle_until(&s, |s| status(s) == SlotStatus::Live);
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    // Heard on every system, which the demo's own tracks are not.
+    let vox = dir.path().join("Vox.caf");
+    let mut w = CafWriter::create(&vox, 48_000, 1, BitDepth::Float32, WriteMode::Normal).unwrap();
+    w.write(&[0.25; 4_800]).unwrap();
+    w.finish().unwrap();
+    let old: Vec<u64> = s.lanes(seq).unwrap().iter().map(|l| l.id).collect();
+    let wait = |job| {
+        let until = Instant::now() + common::wait_limit();
+        while s.job(job).unwrap().state == JobStateRow::Running {
+            assert!(Instant::now() < until);
+            s.idle().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let row = s.job(job).unwrap();
+        assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    };
+    let target = ImportTargetRow {
+        seq,
+        lane: None,
+        tick: 0,
+    };
+    let import = s.import_audio(vec![vox.display().to_string()], Some(target));
+    wait(import.unwrap());
+    let before = s.lanes(seq).unwrap();
+    let source = before.iter().position(|l| !old.contains(&l.id)).unwrap();
+    let request = InPlaceRequestRow {
+        seq,
+        lanes: vec![before[source].id],
+        regions: vec![],
+    };
+    wait(s.bounce_in_place(request, false).unwrap());
+    let landed = (s.lanes(seq).unwrap(), s.media().unwrap());
+    assert_eq!(landed.0.len(), before.len() + 1);
+    set_autosave_interval_ms(10);
+    // Not one from before: a plug-in that loads makes one too.
+    let package = Path::new(&path);
+    idle_until(&s, |_| {
+        let newest = core_model::file::list_autosaves(package).unwrap();
+        let newest = newest
+            .first()
+            .map(|p| core_model::file::load_autosave(package, p));
+        newest.is_some_and(|d| d.unwrap().media().len() == landed.1.len())
+    });
+    simulate_crash(s);
+    let autosave = recovery_check(path.clone()).unwrap().autosave;
+    assert!(autosave.is_some());
+    let options = OpenOptions {
+        plugins_off: false,
+        autosave,
+    };
+    let r = Session::open_with(path, options).unwrap();
+    let (lanes, media) = (r.lanes(seq).unwrap(), r.media().unwrap());
+    let names = |l: &[vizdaw_ffi::LaneRow]| -> Vec<_> {
+        l.iter().map(|l| (l.id, l.name.clone(), l.mute)).collect()
+    };
+    assert_eq!(names(&lanes), names(&landed.0));
+    assert!(lanes[source].mute && lanes[source + 1].name.ends_with("(bounced)"));
+    assert_eq!(media, landed.1);
+    assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
+    r.close().unwrap();
 }
