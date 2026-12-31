@@ -383,6 +383,28 @@ fn loop_outputs_grey_what_feeds_the_channel() {
     let routed = with_looper(&m, 2, false, [Some(bus(3)), None]);
     assert_eq!(loop_outputs(&routed, StripId(2)), all);
     assert_eq!(loop_outputs(&m, StripId(0)), []);
+    // 1 → 2 → 4 by outputs; 3 keys a plug-in on 4; a loop of 5 goes to 4; 6
+    // stands alone.
+    let far = buses(&[
+        (Some(2), vec![], vec![]),
+        (Some(4), vec![], vec![]),
+        (None, vec![], vec![]),
+        (None, vec![], vec![3]),
+        (None, vec![], vec![]),
+        (None, vec![], vec![]),
+    ]);
+    let far = with_looper(&far, 5, false, [None, Some(bus(4))]);
+    assert_eq!(
+        loop_outputs(&far, StripId(4)),
+        [
+            (Output::Master, true),
+            (bus(1), false),
+            (bus(2), false),
+            (bus(3), false),
+            (bus(5), false),
+            (bus(6), true),
+        ]
+    );
     // The order is the mixer's.
     let mut r = MixerRepr::from(m);
     r.order.reverse();

@@ -1264,6 +1264,33 @@ fn deleting_a_bus_brings_its_loops_back() {
 }
 
 #[test]
+fn two_loopers_on_a_channel_say_the_same_once() {
+    let mut h = looper_on(1, &["Voice", "Echo"]);
+    let plugin = h.doc().plugin_slot(PluginInstanceId(0)).unwrap();
+    let plugin = plugin.plugin.clone();
+    exec(
+        &mut h,
+        MixerCmd::AddInsert {
+            strip: StripId(1),
+            index: None,
+            plugin,
+        },
+    );
+    for slot in [0, 1] {
+        let c = Command::Looper(LooperCmd::Set {
+            slot: PluginInstanceId(slot),
+            loop_: 0,
+            change: LoopChange::Output(Some(to_bus(2))),
+        });
+        h.execute(&c, &ViewFilter::default()).unwrap();
+    }
+    assert_eq!(
+        exec(&mut h, MixerCmd::RemoveBus { strip: StripId(2) }),
+        ["Loop 1 on Voice is back on its channel: Echo was deleted."]
+    );
+}
+
+#[test]
 fn a_moved_looper_keeps_what_it_can() {
     // Voice 1, A 2, B 3 and C 4; A feeds B.
     let song = || {

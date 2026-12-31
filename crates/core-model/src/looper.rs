@@ -8,7 +8,7 @@ use crate::error::{ModelError, Result};
 use crate::event::EventBody;
 use crate::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
 use crate::mixer::{Output, PluginFormat, PluginRef, PluginSlot};
-use crate::mixer_rules::check_loop_output;
+use crate::mixer_rules::{Feeders, check_loop_output};
 use crate::tempo::Bpm;
 use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -177,6 +177,20 @@ impl Default for LoopRow {
             on: false,
             shown: 0,
             layers: Vector::new(),
+        }
+    }
+}
+
+impl LoopRow {
+    /// This loop after a Clear: empty, with its length setting, level and
+    /// output.
+    pub fn cleared(&self) -> LoopRow {
+        LoopRow {
+            unit: self.unit,
+            count: self.count,
+            level_db: self.level_db,
+            output: self.output,
+            ..LoopRow::default()
         }
     }
 }
@@ -408,6 +422,7 @@ pub(crate) fn problems(d: &Document) -> Vec<String> {
         .mixer()
         .slots()
         .map(|(s, p)| (s.to_string(), p, is_looper(&p.plugin).then_some(s)));
+    let mut feeders = Feeders::new(d.mixer());
     instruments
         .chain(chains)
         .filter_map(|(owner, p, strip)| {
@@ -415,7 +430,7 @@ pub(crate) fn problems(d: &Document) -> Vec<String> {
             let r = match strip {
                 Some(strip) => check(d, set).and_then(|()| {
                     let mut outputs = set.loops.iter().filter_map(|l| l.output);
-                    outputs.try_for_each(|o| check_loop_output(d.mixer(), strip, o))
+                    outputs.try_for_each(|o| check_loop_output(d.mixer(), strip, o, &mut feeders))
                 }),
                 None => Err(ModelError::invalid("loops on a slot that is not a looper")),
             };

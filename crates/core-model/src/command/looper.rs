@@ -357,13 +357,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
         }),
         LooperCmd::Clear { slot, loops } => edit(d, *slot, |set| {
             for (l, _) in set.loops.iter_mut().zip(loops).filter(|(_, c)| **c) {
-                *l = LoopRow {
-                    unit: l.unit,
-                    count: l.count,
-                    level_db: l.level_db,
-                    output: l.output,
-                    ..LoopRow::default()
-                };
+                *l = l.cleared();
             }
             Ok(())
         }),

@@ -1,6 +1,7 @@
-//! Mixer rules (spec §4): routing is a DAG over outputs, sends and
-//! sidechain feeds; targets are valid; every plugin instrument and output
-//! path has exactly one strip; values are in range. Also the solo set.
+//! Mixer rules (spec §4): routing is a DAG over outputs, sends, sidechain
+//! feeds and loops with an output of their own; targets are valid; every
+//! plugin instrument and output path has exactly one strip; values are in
+//! range. Also the solo set.
 
 use crate::document::{DestKind, Document};
 use crate::error::{ModelError, Result};
@@ -64,20 +65,38 @@ fn target(m: &Mixer, o: Output) -> StripId {
     }
 }
 
-/// `strip` and every strip that feeds it, through any routing edge.
-fn feeders(m: &Mixer, strip: StripId) -> BTreeSet<StripId> {
-    let mut into: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
-    for (a, b, _) in routing_edges(m) {
-        into.entry(b).or_default().push(a);
-    }
-    let mut found = BTreeSet::new();
-    let mut open = vec![strip];
-    while let Some(s) = open.pop() {
-        if found.insert(s) {
-            open.extend(into.get(&s).into_iter().flatten());
+/// What feeds a strip, through any routing edge. The edges are read once, and
+/// the strip asked for last is kept.
+pub(crate) struct Feeders {
+    into: BTreeMap<StripId, Vec<StripId>>,
+    last: Option<(StripId, BTreeSet<StripId>)>,
+}
+
+impl Feeders {
+    pub(crate) fn new(m: &Mixer) -> Feeders {
+        let mut into: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
+        for (a, b, _) in routing_edges(m) {
+            into.entry(b).or_default().push(a);
         }
+        Feeders { into, last: None }
     }
-    found
+
+    /// Whether `from` is `strip` or feeds it.
+    fn feeds(&mut self, from: StripId, strip: StripId) -> bool {
+        if let Some((_, found)) = self.last.as_ref().filter(|(s, _)| *s == strip) {
+            return found.contains(&from);
+        }
+        let mut found = BTreeSet::new();
+        let mut open = vec![strip];
+        while let Some(s) = open.pop() {
+            if found.insert(s) {
+                open.extend(self.into.get(&s).into_iter().flatten());
+            }
+        }
+        let feeds = found.contains(&from);
+        self.last = Some((strip, found));
+        feeds
+    }
 }
 
 /// Where a loop of a looper on `strip` may go, in menu order: Master, then
@@ -86,12 +105,12 @@ pub fn loop_outputs(m: &Mixer, strip: StripId) -> Vec<(Output, bool)> {
     if strip == m.master() {
         return Vec::new();
     }
-    let feeders = feeders(m, strip);
+    let mut feeders = Feeders::new(m);
     let buses = m
         .order()
         .iter()
         .filter(|id| **id != strip && m.strip(**id).is_ok_and(|s| s.kind == StripKind::Bus))
-        .map(|id| (Output::Bus(*id), !feeders.contains(id)));
+        .map(|id| (Output::Bus(*id), !feeders.feeds(*id, strip)));
     std::iter::once((Output::Master, true))
         .chain(buses)
         .collect()
@@ -195,11 +214,16 @@ fn check_loop_target(m: &Mixer, strip: StripId, output: Output) -> Result<()> {
 }
 
 /// Checks that a looper on `strip` may send a loop to `output`: it is Master
-/// or a bus, and does not feed the strip.
-pub(crate) fn check_loop_output(m: &Mixer, strip: StripId, output: Output) -> Result<()> {
+/// or a bus, and does not feed the strip. `feeders` are those of `m`.
+pub(crate) fn check_loop_output(
+    m: &Mixer,
+    strip: StripId,
+    output: Output,
+    feeders: &mut Feeders,
+) -> Result<()> {
     check_loop_target(m, strip, output)?;
     let to = target(m, output);
-    if feeders(m, strip).contains(&to) {
+    if feeders.feeds(to, strip) {
         return Err(invalid(strip, to, "it feeds the looper's channel"));
     }
     Ok(())

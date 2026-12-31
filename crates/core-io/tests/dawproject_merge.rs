@@ -29,8 +29,8 @@ use core_io::limits::PackageLimits;
 use core_io::report::{ItemKind, Report};
 use core_model::automation::{AutomationMode, AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, MixerCmd, ReferenceCmd, RegionCmd,
-    RoutingCmd, SequenceCmd, SettingsCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, LoopChange, LooperCmd, MixerCmd,
+    ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
@@ -40,7 +40,7 @@ use core_model::ids::{AnyId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, 
 use core_model::input_fx::{InputFx, InputFxKind};
 use core_model::lane::{Lane, LaneInput, MonitorMode, QuantizeSpec};
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
-use core_model::mixer::{AuxSend, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind};
+use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind};
 use core_model::mpe::MpeConfig;
 use core_model::rules;
 use core_model::selection::ViewFilter;
@@ -7543,4 +7543,71 @@ fn a_vca_only_lane_merges_without_an_extra_track() {
     };
     assert_eq!(names(h.doc()), names(&t.base_doc));
     assert_eq!(names(h.doc()), ["Bass", "Keys", "VCA 1 Fader"]);
+}
+
+/// A bus theirs deleted sends ours' loops back to their channel: the report
+/// and the preview name each loop. Loops that go elsewhere add no line.
+#[test]
+fn loops_to_a_bus_deleted_there_are_named() {
+    for routed in [true, false] {
+        let (doc, seq) = fixture();
+        let reverb = ids(&trip(&doc, seq)).reverb;
+        let keys = keys_strip(&doc, seq);
+        let mut slot = PluginInstanceId(0);
+        let doc = changed(&doc, |h| {
+            let looper = Command::Mixer(MixerCmd::AddInsert {
+                strip: keys,
+                index: None,
+                plugin: PluginRef {
+                    format: PluginFormat::Builtin,
+                    id: "looper".into(),
+                    name: "Looper".into(),
+                    vendor: "VizDAW".into(),
+                    version: "1".into(),
+                },
+            });
+            let r = h.execute(&looper, &ViewFilter::default()).expect("runs");
+            slot = created(&r, |c| match c {
+                AnyId::Plugin(p) => Some(*p),
+                _ => None,
+            });
+            let to = if routed {
+                Output::Bus(reverb)
+            } else {
+                Output::Master
+            };
+            for (loop_, to) in [(0, Output::Master), (1, to)] {
+                run(
+                    h,
+                    Command::Looper(LooperCmd::Set {
+                        slot,
+                        loop_,
+                        change: LoopChange::Output(Some(to)),
+                    }),
+                );
+            }
+        });
+        let t = trip(&doc, seq);
+        let theirs_doc_ = changed(&t.base_doc, |h| {
+            run(h, Command::Mixer(MixerCmd::RemoveBus { strip: reverb }))
+        });
+        let p = plan_doc(&t, &theirs_doc_, &t.base_doc);
+        let (h, report) = apply_checked(&t.base_doc, &p, &format!("routed {routed}"));
+        assert!(!has_bus(h.doc(), "Reverb"));
+        let set = h.doc().plugin_slot(slot).unwrap().looper.clone().unwrap();
+        let second = (!routed).then_some(Output::Master);
+        assert_eq!(
+            set.loops.each_ref().map(|l| l.output),
+            [Some(Output::Master), second]
+        );
+        for r in [&p.report, &report] {
+            assert_eq!(has(r, text::LOOPS_BACK), routed);
+            if routed {
+                assert_eq!(
+                    item(r, ItemKind::Changed, text::LOOPS_BACK).details,
+                    ["Strip 'Keys Synth': Loop 2 to 'Reverb'"]
+                );
+            }
+        }
+    }
 }

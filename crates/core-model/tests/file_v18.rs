@@ -346,6 +346,20 @@ fn a_loops_output_round_trips() {
     assert_eq!(loops[1]["output"], json!({ "bus": 3 }));
 }
 
+/// "Feeds" feeds the first looper's channel, not the second's.
+#[test]
+fn a_second_looper_may_go_to_what_feeds_the_first() {
+    let d = routed_song([Some(Output::Master), None]);
+    let d = insert(&d, StripId(3), "looper");
+    let set = LooperCmd::Set {
+        slot: PluginInstanceId(1),
+        loop_: 0,
+        change: LoopChange::Output(Some(Output::Bus(StripId(2)))),
+    };
+    let d = run(&d, Command::Looper(set));
+    assert_eq!(from_json(&to_json(&d).unwrap()).unwrap(), d);
+}
+
 #[test]
 fn a_bad_loop_output_is_refused_with_the_slot_named() {
     let on_voice = json_of(&routed_song([None; 2]));
@@ -373,4 +387,13 @@ fn a_bad_loop_output_is_refused_with_the_slot_named() {
             }
         }
     }
+    let mut v = on_voice.clone();
+    let slot = &mut v["document"]["mixer"]["strips"][1]["inserts"][0];
+    slot["looper"]["loops"][0]["output"] = bus(2);
+    let Err(ModelError::Corrupt { problems }) = from_json(&v.to_string()) else {
+        panic!("a circle opened");
+    };
+    let circle =
+        format!("strip1/{SLOT}: strip1 cannot route to strip2: it feeds the looper's channel");
+    assert!(problems.contains(&circle), "{problems:?}");
 }

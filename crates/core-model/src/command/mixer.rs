@@ -329,11 +329,15 @@ pub(crate) fn apply(d: &mut Document, cmd: &MixerCmd, r: &mut Report) -> Result<
             }
             let name = d.mixer().strip(*strip)?.name.clone();
             for (from, i) in d.mixer_mut().remove(*strip).unwrap_or_default() {
-                r.warnings.push(format!(
+                let line = format!(
                     "Loop {} on {} is back on its channel: {name} was deleted.",
                     i + 1,
                     d.mixer().strip(from)?.name
-                ));
+                );
+                // Two loopers on one channel say it once.
+                if !r.warnings.contains(&line) {
+                    r.warnings.push(line);
+                }
             }
             r.removed.push(AnyId::Strip(*strip));
         }

@@ -1076,6 +1076,24 @@ fn a_change_to_a_looper_is_put_in_words() {
         assert_eq!(said.join("; "), words);
         assert_eq!(items[0].thing, "Strip Bus");
     }
+    // A bus that is gone has its name from the song before.
+    s.set(0, LoopChange::Output(Some(echo)));
+    let before = s.h.doc().clone();
+    let Output::Bus(strip) = echo else {
+        panic!("a bus");
+    };
+    s.run(Command::Mixer(MixerCmd::RemoveBus { strip }));
+    let items = core_model::diff::describe(&before, s.h.doc());
+    let said: Vec<_> = (items.iter())
+        .map(|i| (i.thing.as_str(), i.change.as_str()))
+        .collect();
+    assert!(
+        said.contains(&(
+            "Strip Bus",
+            "insert Looper Loop 1 output Echo → This channel"
+        )),
+        "{said:?}"
+    );
 }
 
 /// A new file on a new track, with `copies` at (tick, offset, length).
