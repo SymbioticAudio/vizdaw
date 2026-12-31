@@ -468,7 +468,8 @@ fn hand(p: &LooperPanel) -> Option<f32> {
 fn the_layers_leave_room_for_the_words() {
     for n in 1..=12 {
         let mut l = live(made(LoopState::Playing, 4, n), NOTHING);
-        l.peaks[0] = vec![Arc::new([1.; PEAKS]); n.into()];
+        let loud: LayerPeaks = Arc::new([1.; PEAKS]);
+        l.peaks[0] = vec![loud; n.into()];
         let p = LooperPanel::of(&row(), &l);
         let own = Ink::Loop(LoopId::One);
         assert_eq!(lines(&p, own, 2.2).len(), usize::from(n.min(4)));

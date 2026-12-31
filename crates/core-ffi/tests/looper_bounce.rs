@@ -392,6 +392,23 @@ fn same(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
 }
 
 impl Open {
+    /// Presses as soon as the looper takes it. A press is refused, and does
+    /// nothing, while no block of the device has come yet.
+    #[track_caller]
+    fn press(&self, slot: PluginInstanceId, press: Press) {
+        let until = Instant::now() + common::wait_limit();
+        loop {
+            match self.s.looper_press(slot.0, press, 0) {
+                Err(VizError::Busy { message })
+                    if message == "The looper is not ready yet." && Instant::now() < until =>
+                {
+                    self.s.idle().unwrap();
+                }
+                done => return done.unwrap(),
+            }
+        }
+    }
+
     fn mix(&self) -> BounceRequestRow {
         BounceRequestRow {
             seq: self.seq.0,
@@ -914,7 +931,7 @@ fn a_bounce_after_undo_and_redo_has_the_loops_that_are_on() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let press = |press| x.s.looper_press(slot.0, press, 0).unwrap();
+    let press = |press| x.press(slot, press);
     wait("the loop to load", &|| {
         now().view.loading == [false; 2] && now().view.loops[0].layers == 1
     });
@@ -973,7 +990,7 @@ fn a_bounce_while_a_loop_records_has_the_loops_of_the_song() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let press = |id| x.s.looper_press(slot.0, Press::Loop(id), 0).unwrap();
+    let press = |id| x.press(slot, Press::Loop(id));
     press(LoopId::Two);
     wait("recording", &|| state(1) == LoopState::Recording);
     let got = x.mix_down();
