@@ -1,6 +1,8 @@
 //! The renders of a bounce, and what their sound depends on. The sentences
 //! are tested through a session, in `tests/bounce_in_place.rs`.
 
+use super::depends::Whose;
+use super::stale::Stale;
 use super::*;
 use core_engine::fixtures::{Builder, Q};
 use core_model::automation::{SendIndex, fader_norm};
@@ -579,15 +581,110 @@ fn what_is_written_is_heard() {
         ("its own fader", T::StripFader(bass), false),
         ("another fader", T::StripFader(other), false),
     ] {
-        let parts: BTreeSet<usize> = want.then_some(0).into_iter().collect();
-        assert_eq!(heard(&x.parts, target), parts, "{what}");
+        let stale = heard(&x.parts, target) != Stale::default();
+        assert_eq!(stale, want, "{what}");
     }
     let alone = [Part {
         lane: x.other.lane,
         regions: None,
     }];
     let solo = heard(&alone, T::StripSolo(kick));
-    assert!(solo.is_empty(), "a solo, with no key");
+    assert!(solo == Stale::default(), "a solo, with no key");
+}
+
+/// What the user is told when `change` is made while the bass is bounced.
+fn told(mut x: Ducked, change: impl FnOnce(&mut Ducked)) -> String {
+    let before = x.depends();
+    let alike = Alike::new(x.s.doc(), &[x.slot].into());
+    change(&mut x);
+    let stale = changed(&before, x.depends(), &alike, &BTreeSet::new());
+    let key = |s| strip_name(x.s.doc(), s);
+    stale.sentence(&["Bass".into()], key).unwrap_or_default()
+}
+
+#[test]
+fn the_user_is_told_what_changed() {
+    let source = "Bass changed while it was being bounced, so nothing was added.";
+    let key = |name: &str| {
+        format!(
+            "{name}, which Bass listens to, changed while Bass was being bounced, \
+             so nothing was added."
+        )
+    };
+    let end = "The song's end moved while Bass was being bounced, so nothing was added. Try again.";
+    let bass_note = |x: &mut Ducked| x.s.notes(x.bass.lane, vec![note(2, 1)]);
+    let kick_note = |x: &mut Ducked| x.s.notes(x.kick.lane, vec![note(2, 1)]);
+    assert_eq!(told(ducked(), |_| {}), "");
+    assert_eq!(told(ducked(), bass_note), source);
+    assert_eq!(told(ducked(), kick_note), key("Kick"));
+    let fader = |x: &mut Ducked| drop(x.s.mixer(gain(x.kick.strip)));
+    assert_eq!(told(ducked(), fader), key("Kick"));
+    let muted = |x: &mut Ducked| x.s.mute(x.kick.lane, true);
+    assert_eq!(told(ducked(), muted), key("Kick"));
+    let sent = |x: &mut Ducked| x.s.send(x.other.strip, x.room);
+    assert_eq!(told(ducked(), sent), key("Other"));
+    let moves = |x: &mut Ducked| {
+        let target = AutomationTarget::StripFader(x.kick.strip);
+        x.s.notes(x.other.lane, move_at(target));
+    };
+    assert_eq!(told(ducked(), moves), key("Kick"));
+    let vca = |x: &mut Ducked| {
+        let (vca, gain_db) = (x.s.vca(x.kick.strip), -6.0);
+        x.s.run(Command::Groups(GroupCmd::SetVcaLevel { vca, gain_db }));
+    };
+    assert_eq!(told(ducked(), vca), key("Kick"));
+    let bypassed = |x: &mut Ducked| {
+        let (slot, bypass) = (x.slot, true);
+        x.s.mixer(MixerCmd::SetBypass { slot, bypass });
+    };
+    assert_eq!(told(ducked(), bypassed), source);
+    // The source comes first.
+    let both = |x: &mut Ducked| {
+        kick_note(x);
+        bass_note(x);
+    };
+    assert_eq!(told(ducked(), both), source);
+    // A song that ends inside the tail, made longer from another track, and
+    // from the key.
+    let longer = |x: &mut Ducked| x.s.notes(x.other.lane, vec![note(5, 1)]);
+    assert_eq!(told(short(), longer), end);
+    let later = |x: &mut Ducked| {
+        x.s.notes(x.kick.lane, vec![note(5, 1)]);
+    };
+    assert_eq!(told(short(), later), end);
+    let earlier = |x: &mut Ducked| {
+        kick_note(x);
+        longer(x);
+    };
+    assert_eq!(told(short(), earlier), key("Kick"));
+}
+
+/// Several parts are one sentence.
+#[test]
+fn the_user_is_told_of_all_the_parts() {
+    let names = ["Bass".to_string(), "Pad".to_string()];
+    let told = |parts: &[(usize, &[Whose])]| {
+        let mut stale = Stale::default();
+        for (i, whose) in parts {
+            stale.add(*i, whose.iter().copied());
+        }
+        stale.sentence(&names, |s| format!("K{}", s.0)).unwrap()
+    };
+    let (one, two) = (Whose::Key(StripId(1)), Whose::Key(StripId(2)));
+    assert_eq!(
+        told(&[(0, &[one, two]), (1, &[one])]),
+        "K1 and K2, which Bass and Pad listen to, changed while Bass and Pad were being \
+         bounced, so nothing was added."
+    );
+    assert_eq!(
+        told(&[(0, &[one]), (1, &[Whose::Source, two])]),
+        "Pad changed while it was being bounced, so nothing was added."
+    );
+    assert_eq!(
+        told(&[(0, &[]), (1, &[])]),
+        "The song's end moved while Bass and Pad were being bounced, so nothing was added. \
+         Try again."
+    );
 }
 
 #[test]

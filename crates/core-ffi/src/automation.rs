@@ -504,6 +504,23 @@ pub(crate) struct Touching {
     pub valued: bool,
 }
 
+/// When a target was last touched or let go in a writing pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Moved {
+    /// How many loop passes had landed ([`Writing::landed`]).
+    pub landed: usize,
+    /// It writes.
+    pub writes: bool,
+}
+
+impl Moved {
+    /// Touched on `path` after `landed` passes.
+    pub fn on(path: Path, landed: usize) -> Moved {
+        let writes = matches!(path, Path::Write(..));
+        Moved { landed, writes }
+    }
+}
+
 /// A writing pass (Rulings 7, 9, 19, 23, 24).
 #[derive(Debug)]
 pub(crate) struct Writing {
@@ -537,8 +554,9 @@ pub(crate) struct Writing {
     /// The holds were sent again once the tap rolled (re-review m4).
     pub holds_resent: bool,
     /// The targets touched since the pass began: their holds are not
-    /// sent again (re-review m4).
-    pub moved: BTreeSet<AutomationTarget>,
+    /// sent again (re-review m4). With when they were last touched or let
+    /// go.
+    pub moved: BTreeMap<AutomationTarget, Moved>,
     /// Loop passes already landed at their wrap (plan 5e-1 Task 12): the
     /// writer's passes before this one are in the document.
     pub landed: usize,
@@ -558,6 +576,28 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
+    /// `t` is touched on `path`, or let go.
+    pub fn touched(&mut self, t: AutomationTarget, path: Path) {
+        self.moved.insert(t, Moved::on(path, self.landed));
+    }
+
+    /// The targets with writes that are not in the document, besides those
+    /// still touched.
+    pub fn unlanded(&self) -> BTreeSet<AutomationTarget> {
+        let writes = |list: &Vec<Stamped>| list.iter().any(|s| s.tag != 0);
+        let stamps = self.stamps.iter().filter(|(_, list)| writes(list));
+        let mut out: BTreeSet<_> = stamps.map(|(t, _)| *t).collect();
+        // Its stamps may still come. The pass it was made in is the first one
+        // that has not landed, or the next when that is over already.
+        let late = |m: &Moved| m.writes && self.landed < m.landed.saturating_add(2);
+        out.extend(self.moved.iter().filter(|(_, m)| late(m)).map(|(t, _)| *t));
+        // Write mode holds its controls for the first pass only.
+        if self.landed == 0 {
+            out.extend(self.holds.iter().map(|(t, _)| *t));
+        }
+        out
+    }
+
     /// The writer's writes of this pass up to `end_run`, of passes from
     /// [`Writing::landed`] on and before `until` (all when `None`), read
     /// against `doc` (which holds the landed passes), in the model's terms.

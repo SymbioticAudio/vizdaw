@@ -12,13 +12,14 @@ use core_engine::fixtures::Q;
 use core_engine::offline::FakeInput;
 use core_media::caf::CafReader;
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, LaneCmd, MixerCmd, SettingsCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, SequenceCmd, SettingsCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, Fade};
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId};
+use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::lane::{InputChannels, LaneInput};
 use core_model::mixer::{ParamId, StripKind};
+use core_model::sequence::LoopRange;
 use core_model::time::Tick;
 use in_place::*;
 use std::path::Path;
@@ -833,11 +834,303 @@ fn a_keys_fader_that_is_being_written_makes_it_stale() {
         });
         assert_eq!(row.state, want, "{row:?}");
         if held == kick {
-            assert_eq!(row.message.as_deref(), Some(CHANGED));
+            let why = "Kick, which Pad listens to, changed while Pad was being bounced, \
+                       so nothing was added.";
+            assert_eq!(row.message.as_deref(), Some(why));
         }
         s.gesture(fader, GesturePhaseRow::Release).unwrap();
         s.stop().unwrap();
     }
+    done(d.x);
+}
+
+const WAITS: &str = "The bounce is ready. It waits for the automation that is being \
+                     written on Pad. Stop the song to add it now.";
+
+/// "Pad" with a fader that its channel's mode writes, in a song that plays on
+/// for a while.
+struct Fading {
+    d: Disk,
+    pad: LaneId,
+    strip: u64,
+    fader: AutomationTargetRow,
+}
+
+impl Fading {
+    fn new(mode: AutomationModeRow) -> Fading {
+        let mut s = Song::played();
+        let (pad, strip) = (s.pad, s.strip.0);
+        let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+        s.audio(vox, "vox", 200);
+        let (seq, range) = (
+            s.seq,
+            Some(LoopRange {
+                start: Tick(0),
+                end: Tick(8 * Q),
+            }),
+        );
+        s.run(Command::Sequence(SequenceCmd::SetLoopRange { seq, range }));
+        let d = s.saved(&[("vox", &[0.5; 48_000])]);
+        d.x.s.set_automation_mode(vec![strip], mode).unwrap();
+        let fader = AutomationTargetRow::StripFader { strip };
+        Fading {
+            d,
+            pad,
+            strip,
+            fader,
+        }
+    }
+
+    fn play(&self) {
+        let s = &self.d.x.s;
+        s.play(self.d.x.seq.0).unwrap();
+        self.d
+            .x
+            .until("the song", || s.transport().unwrap().tick > Q / 2);
+    }
+
+    /// A hand moves the fader and stays on it.
+    fn hold(&self) {
+        let s = &self.d.x.s;
+        for phase in [
+            GesturePhaseRow::Touch { value: None },
+            GesturePhaseRow::Value { value: 0.2 },
+        ] {
+            s.gesture(self.fader, phase).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        let s = &self.d.x.s;
+        s.gesture(self.fader, GesturePhaseRow::Release).unwrap();
+    }
+
+    /// Bounces the pad, and sees that it is ready and waits.
+    #[track_caller]
+    fn waits(&self) -> u64 {
+        let job = self.d.start(&[self.pad]).unwrap();
+        self.d
+            .x
+            .until("the file", || self.d.x.s.debug_jobs_settled());
+        self.still_waits(job);
+        job
+    }
+
+    #[track_caller]
+    fn still_waits(&self, job: u64) {
+        for _ in 0..5 {
+            self.d.x.s.idle().unwrap();
+        }
+        let row = self.d.x.s.job(job).unwrap();
+        assert_eq!(row.state, JobStateRow::Running, "{row:?}");
+        assert_eq!(row.message.as_deref(), Some(WAITS));
+        assert_eq!(self.d.lanes().len(), 2);
+        assert_eq!(self.d.on_disk().len(), 2);
+    }
+
+    /// It is done, and the new track's fader goes where the old one's goes.
+    #[track_caller]
+    fn landed(&self, job: u64) -> Vec<f64> {
+        let row = self.d.wait(job);
+        assert_eq!((row.state, row.message), (JobStateRow::Done, None));
+        let (_, new) = self.d.report(job);
+        let doc = self.d.doc();
+        let moves = |strip| {
+            let lanes = &doc.sequence(self.d.x.seq).unwrap().lanes;
+            let events = lanes
+                .iter()
+                .flat_map(|l| l.active().unwrap().events.values());
+            let mut on: Vec<(i64, f64)> = events
+                .filter_map(|e| match e.body {
+                    EventBody::Automation { target, value, .. }
+                        if target == AutomationTarget::StripFader(strip)
+                            // Write mode adds a point before the song's
+                            // first tick, which is never played.
+                            && e.tick >= Tick(0) =>
+                    {
+                        Some((e.tick.0, value))
+                    }
+                    _ => None,
+                })
+                .collect();
+            on.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            on
+        };
+        let new = moves(strip_of(&doc, new[0]).id);
+        assert_eq!(new, moves(StripId(self.strip)));
+        assert!(!new.is_empty());
+        new.into_iter().map(|(_, value)| value).collect()
+    }
+}
+
+/// The fader of the bounced channel is not in the file but copied, so the
+/// landing waits until its moves are in the song.
+#[test]
+fn it_waits_for_the_sources_own_fader() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.play();
+    x.hold();
+    let job = x.waits();
+    x.release();
+    x.still_waits(job);
+    x.d.x.s.save().unwrap();
+    x.still_waits(job);
+    x.d.x.s.stop().unwrap();
+    let to = x.landed(job);
+    assert!(to.iter().any(|v| (v - 0.2).abs() < 1e-6), "{to:?}");
+    assert_eq!(x.d.undo_label().as_deref(), Some("Bounce in Place"));
+    x.d.x.s.undo().unwrap();
+    assert_eq!(x.d.undo_label().as_deref(), Some("Write Automation"));
+    done(x.d.x);
+}
+
+/// Write mode writes the fader where it stands, with no hand on it.
+#[test]
+fn it_waits_for_write_mode_until_the_song_stops() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Write);
+    x.play();
+    let job = x.waits();
+    x.d.x.s.stop().unwrap();
+    x.landed(job);
+    // It holds nothing while the song stands.
+    assert_eq!(
+        x.d.wait(x.d.start(&[x.pad]).unwrap()).state,
+        JobStateRow::Done
+    );
+    done(x.d.x);
+}
+
+/// A loop's pass is in the song soon after it ends.
+#[test]
+fn a_loop_ends_the_wait() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.d.x.s.set_loop(true).unwrap();
+    x.play();
+    x.hold();
+    let job = x.waits();
+    x.release();
+    let to = x.landed(job);
+    assert!(to.iter().any(|v| (v - 0.2).abs() < 1e-6), "{to:?}");
+    assert!(x.d.x.s.transport().unwrap().playing);
+    x.d.x.s.stop().unwrap();
+    done(x.d.x);
+}
+
+/// A fader that is moved and writes nothing is an edit like another.
+#[test]
+fn it_does_not_wait_for_a_fader_that_is_not_written() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Read);
+    x.play();
+    x.hold();
+    x.release();
+    let row = x.d.wait(x.d.start(&[x.pad]).unwrap());
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    assert!(x.d.x.s.transport().unwrap().playing);
+    x.d.x.s.stop().unwrap();
+    done(x.d.x);
+}
+
+#[test]
+fn cancelled_or_closed_while_it_waits() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    let before = x.d.on_disk();
+    x.play();
+    x.hold();
+    let job = x.waits();
+    x.d.x.s.cancel_job(job).unwrap();
+    let row = x.d.wait(job);
+    assert_eq!((row.state, row.message), (JobStateRow::Cancelled, None));
+    assert_eq!((x.d.on_disk(), x.d.lanes().len()), (before.clone(), 2));
+    x.waits();
+    x.d.x.s.close().unwrap();
+    assert_eq!(x.d.on_disk(), before);
+}
+
+/// What a plug-in says after the last `idle` counts, wherever the bounce lands
+/// from.
+#[test]
+fn a_change_just_before_it_lands_is_seen() {
+    let _g = serial();
+    type Land = fn(&Session, u64);
+    let ways: [(&str, Land); 3] = [
+        ("job", |s, job| drop(s.job(job).unwrap())),
+        ("report", |s, job| {
+            assert_eq!(s.bounce_in_place_report(job), None);
+        }),
+        ("end_edit", |s, _| drop(s.end_edit().unwrap())),
+    ];
+    for (what, land) in ways {
+        let mut s = Song::played();
+        let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+        let gain = s.gain(strip, 1.0);
+        let auto = s.b.lane(seq, "Auto", None).unwrap();
+        let target = AutomationTarget::PluginParam(gain, ParamId(GAIN));
+        for beat in 0..200 {
+            let value = if beat % 2 == 0 { 0.5 } else { 0.25 };
+            s.b.event(seq, auto, beat * Q, EventBody::automation(target, value))
+                .unwrap();
+        }
+        let d = s.saved(&[]);
+        let s = &d.x.s;
+        let switch = u64::from(test_plugins::PARAM_REPORTS_GAIN);
+        s.set_param(gain.0, switch, 1.0).unwrap();
+        s.set_automation_mode(vec![strip.0], AutomationModeRow::Touch)
+            .unwrap();
+        s.idle().unwrap();
+        s.save().unwrap();
+        s.play(seq.0).unwrap();
+        d.x.until("the song", || s.transport().unwrap().tick > Q / 2);
+        // Its own fader keeps it from landing.
+        let fader = AutomationTargetRow::StripFader { strip: strip.0 };
+        s.gesture(fader, GesturePhaseRow::Touch { value: Some(0.2) })
+            .unwrap();
+        let job = d.start(&[pad]).unwrap();
+        d.x.until("the file", || s.debug_jobs_settled());
+        s.idle().unwrap();
+        assert_eq!(s.job(job).unwrap().state, JobStateRow::Running);
+        // From here on the user may turn its knobs, and no `idle` runs.
+        s.set_window_open(gain.0, true).unwrap();
+        let there = s.transport().unwrap().tick + 2 * Q;
+        let until = std::time::Instant::now() + common::wait_limit();
+        while s.transport().unwrap().tick < there {
+            assert!(std::time::Instant::now() < until, "the song plays");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        s.gesture(fader, GesturePhaseRow::Release).unwrap();
+        s.stop().unwrap();
+        land(s, job);
+        let row = s.job(job).unwrap();
+        assert_eq!(row.state, JobStateRow::Failed, "{what}: {row:?}");
+        assert_eq!(row.message.as_deref(), Some(CHANGED), "{what}");
+        done(d.x);
+    }
+}
+
+/// The song ends inside the pad's tail, and later after an edit elsewhere.
+#[test]
+fn the_songs_end_that_moves_is_said() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad) = (s.seq, s.pad);
+    let bass = plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+    let (bass, _) = s.b.plugin_dest("Bass", bass).unwrap();
+    let bass = s.b.lane(seq, "Bass", Some(bass)).unwrap();
+    s.notes(bass, vec![note(0, 1)]);
+    let d = s.saved(&[]);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    let row = meanwhile(&d, pad, |s| {
+        let mut row = EventRow::blank(0, 4 * Q, EventKindRow::Note);
+        (row.pitch, row.velocity, row.duration) = (48, 0x8000, Q);
+        let (seq, lane, events) = (seq.0, bass.0, vec![row]);
+        event(s, EventEdit::Insert { seq, lane, events });
+    });
+    let why = "The song's end moved while Pad was being bounced, so nothing was added. Try again.";
+    nothing_added(&d, &row, why, &lanes, &files);
     done(d.x);
 }
 

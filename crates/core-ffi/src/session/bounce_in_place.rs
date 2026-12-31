@@ -10,24 +10,23 @@ use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, mixer, plugins, recording_busy,
     remove_unkept, with_params,
 };
-use crate::bounce::{BLOCK, bounce_settings, tail_frames};
+use crate::bounce::{BLOCK, bounce_settings, strip_name, tail_frames};
 use crate::bounce_in_place::{
     Alike, Gone, InPlaceCheckRow, InPlacePlan, InPlaceReportRow, InPlaceRequestRow, Job, Landed,
-    Made, changed, check, command, depends, listed, made_no_sound, plan, refused, ridden, run,
-    track_name,
+    Made, changed, check, command, depends, listed, made_no_sound, once, plan, refused, ridden,
+    run, track_name,
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
+use core_model::automation::AutomationTarget;
 use core_model::command::Command;
-use core_model::ids::PluginInstanceId;
-#[cfg(feature = "test-hooks")]
-use core_model::ids::StripId;
+use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use core_model::query::bounced::Part;
 use core_model::selection::ViewFilter;
 #[cfg(feature = "test-hooks")]
 use core_model::time::Tick;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -60,6 +59,10 @@ pub(super) struct InPlace {
     job: u64,
     /// The sources' names.
     names: Vec<String>,
+    /// The channels each is taken from.
+    taken: Vec<BTreeSet<StripId>>,
+    /// Every channel's name.
+    channels: BTreeMap<StripId, String>,
     alike: Alike,
     /// What could not be stored when it began. It is in the render.
     unsaved: Unsaved,
@@ -69,17 +72,32 @@ pub(super) struct InPlace {
     pub(super) windows: BTreeSet<u64>,
 }
 
-/// "Pad changed while it was being bounced, so nothing was added."
-fn changed_line(names: &[String]) -> String {
-    let it = if names.len() == 1 {
-        "it was"
-    } else {
-        "they were"
-    };
-    format!(
-        "{} changed while {it} being bounced, so nothing was added.",
-        listed(names)
-    )
+impl InPlace {
+    /// What the landing waits for, if one of `written`, the controls whose
+    /// automation is not in the song yet, is on a channel that was taken: the
+    /// new channel gets a copy of its moves.
+    fn waits_for(&self, written: &BTreeSet<AutomationTarget>) -> Option<String> {
+        use AutomationTarget as T;
+        let copied = |t: &T| match t {
+            T::StripFader(s)
+            | T::StripPan(s)
+            | T::StripMute(s)
+            | T::StripSolo(s)
+            | T::SendLevel(s, _) => Some(*s),
+            _ => None,
+        };
+        let strips: BTreeSet<StripId> = written.iter().filter_map(copied).collect();
+        let parts = self.names.iter().zip(&self.taken);
+        let parts = parts.filter(|(_, taken)| !taken.is_disjoint(&strips));
+        let names = once(parts.map(|(name, _)| name.clone()));
+        (!names.is_empty()).then(|| {
+            format!(
+                "The bounce is ready. It waits for the automation that is being written on {}. \
+                 Stop the song to add it now.",
+                listed(&names)
+            )
+        })
+    }
 }
 
 #[uniffi::export]
@@ -180,6 +198,9 @@ impl Session {
         let doc = inner.doc();
         let of = |p: &Part| track_name(doc, plan.seq, p.lane);
         let names = plan.parts.iter().map(of).collect();
+        let taken = plan.depends.channels();
+        let strips = doc.mixer().strips().keys();
+        let channels = strips.map(|s| (*s, strip_name(doc, *s))).collect();
         let alike = Alike::new(doc, &mixer::slot_ids(doc));
         let unsaved = self.unsaved_moves(inner)?;
         let root = inner.made_root(self.id)?;
@@ -214,6 +235,8 @@ impl Session {
         inner.in_place = Some(InPlace {
             job: id,
             names,
+            taken,
+            channels,
             alike,
             unsaved,
             reported: BTreeSet::new(),
@@ -366,23 +389,31 @@ impl Session {
             &gone,
         );
         // A fader that is held on one of its keys, say.
-        let mut stale = ridden(
-            inner.doc(),
-            plan.seq,
-            &plan.parts,
-            plan.tail_cap,
-            &inner.riding(),
-        );
-        stale.extend(changed(&plan.depends, now, &run.alike, &touched));
-        let names: Vec<String> = stale
-            .into_iter()
-            .filter_map(|i| run.names.get(i).cloned())
-            .collect();
-        (!names.is_empty()).then(|| changed_line(&names))
+        let written: Vec<_> = inner.unlanded().into_iter().collect();
+        let stale = ridden(inner.doc(), plan.seq, &plan.parts, plan.tail_cap, &written);
+        let stale = stale.and(changed(&plan.depends, now, &run.alike, &touched));
+        let doc = inner.doc();
+        stale.sentence(&run.names, |s| match run.channels.get(&s) {
+            Some(name) if doc.mixer().strip(s).is_err() => name.clone(),
+            _ => strip_name(doc, s),
+        })
     }
 }
 
 impl Inner {
+    /// What a finished Bounce in Place waits for before it can land.
+    pub(super) fn in_place_wait(&self) -> Option<String> {
+        let run = self.in_place.as_ref().filter(|_| self.in_place_ready())?;
+        run.waits_for(&self.unlanded())
+    }
+
+    /// A Bounce in Place is finished and not in the song yet.
+    pub(super) fn in_place_ready(&self) -> bool {
+        self.in_place
+            .as_ref()
+            .is_some_and(|run| self.jobs.ready(run.job))
+    }
+
     /// The plug-ins `dirty` said that their settings changed. Some say so
     /// whenever the song's automation moves them. That is no change; but the
     /// user may have made one in the plug-in's window, so it only passes for

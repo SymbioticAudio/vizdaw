@@ -76,7 +76,7 @@ pub struct JobRow {
     pub progress: f32,
     /// State.
     pub state: JobStateRow,
-    /// Why it failed.
+    /// Why it failed; or what a job that still runs waits for.
     pub message: Option<String>,
     /// Files that failed while the rest went on ("name: why").
     pub problems: Vec<String>,
@@ -321,8 +321,11 @@ struct Job {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Work>>,
-    /// Its work, while that waits for a recording to end.
+    /// Its work, while that waits for a recording or for automation that is
+    /// being written.
     waits: Option<Work>,
+    /// What a waiting Bounce in Place says it waits for.
+    waits_for: Option<String>,
     row: Option<JobRow>,
 }
 
@@ -392,6 +395,7 @@ impl Jobs {
                 cancel,
                 thread: Some(thread),
                 waits: None,
+                waits_for: None,
                 row: None,
             },
         );
@@ -419,6 +423,13 @@ impl Jobs {
             .all(|j| j.thread.as_ref().is_none_or(JoinHandle::is_finished))
     }
 
+    /// Whether job `id` is finished and not applied yet.
+    pub fn ready(&self, id: u64) -> bool {
+        self.list.get(&id).is_some_and(|j| {
+            j.waits.is_some() || j.thread.as_ref().is_some_and(JoinHandle::is_finished)
+        })
+    }
+
     /// Holds new and waiting job threads before they start (`true`) or
     /// lets them go (test hook).
     pub fn set_held(&self, on: bool) {
@@ -434,13 +445,16 @@ impl Jobs {
 
     /// The finished jobs' work, to apply (each once; a panicked thread
     /// becomes a failure row at once). While the song `records`, work that
-    /// changes the song waits here, and its job still counts as running.
-    pub fn finished(&mut self, records: bool) -> Vec<Finished> {
+    /// changes the song waits here, and its job still counts as running. So
+    /// does a Bounce in Place while there is something that it waits for.
+    pub fn finished(&mut self, records: bool, in_place: Option<&str>) -> Vec<Finished> {
         let mut out = Vec::new();
         for (id, j) in self.list.iter_mut() {
+            let why = in_place.filter(|_| j.kind == JobKindRow::BounceInPlace);
+            let hold = records || why.is_some();
             if j.thread.as_ref().is_some_and(JoinHandle::is_finished) {
                 match j.thread.take().map(JoinHandle::join) {
-                    Some(Ok(w)) if records && w.changes_song() => j.waits = Some(w),
+                    Some(Ok(w)) if hold && w.changes_song() => j.waits = Some(w),
                     Some(Ok(work)) => out.push(Finished {
                         id: *id,
                         kind: j.kind,
@@ -462,7 +476,7 @@ impl Jobs {
                 }
             }
             let dropped = j.cancel.load(Ordering::Relaxed);
-            if (dropped || !records)
+            if (dropped || !hold)
                 && let Some(work) = j.waits.take()
             {
                 out.push(Finished {
@@ -473,6 +487,8 @@ impl Jobs {
                     dropped,
                 });
             }
+            let waits = j.waits.is_some();
+            j.waits_for = why.filter(|_| waits).map(Into::into);
         }
         out
     }
@@ -505,7 +521,14 @@ impl Jobs {
         let j = self.list.get(&id)?;
         Some(j.row.clone().unwrap_or_else(|| {
             let p = f32::from_bits(j.progress.load(Ordering::Relaxed));
-            let mut r = row(id, j.kind, JobStateRow::Running, None, vec![], vec![]);
+            let mut r = row(
+                id,
+                j.kind,
+                JobStateRow::Running,
+                j.waits_for.clone(),
+                vec![],
+                vec![],
+            );
             r.progress = p;
             r
         }))

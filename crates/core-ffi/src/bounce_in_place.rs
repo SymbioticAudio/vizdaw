@@ -659,7 +659,7 @@ pub(crate) fn listed(names: &[String]) -> String {
 }
 
 /// `names`, each once, in order.
-fn once(names: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(crate) fn once(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     names
         .into_iter()

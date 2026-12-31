@@ -1,16 +1,17 @@
 //! What a render's sound depends on: compared before its file goes in the
 //! song, which can be edited while it renders.
 
+use super::stale::Stale;
 use super::{Gone, Heard, Missing, hear};
 use core_model::automation::{AutomationMode, AutomationTarget};
-use core_model::document::{DestKind, Destination, Document};
+use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::event::EventBody;
 use core_model::ids::{LaneId, MediaId, SeqId, StripId, VcaId};
 use core_model::input_fx::InputFx;
 use core_model::meter::MeterMap;
 use core_model::mixer::{AuxSend, PluginSlot, Strip};
 use core_model::query::ResolvedEvent;
-use core_model::query::bounced::Part;
+use core_model::query::bounced::{Part, in_part, strip_of_event};
 use core_model::query::routing::strip_for;
 use core_model::tempo::TempoMap;
 use core_model::time::Tick;
@@ -27,23 +28,40 @@ pub(crate) struct Depends {
     pub(super) parts: Vec<PartSound>,
 }
 
+/// Whose something in a part's sound is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Whose {
+    /// The part's own.
+    Source,
+    /// This channel's, which keys it or plays into one that does.
+    Key(StripId),
+}
+
+impl Depends {
+    /// The channels each part is taken from.
+    pub(crate) fn channels(&self) -> Vec<BTreeSet<StripId>> {
+        let of = |p: &PartSound| p.own.iter().map(|x| x.0).collect();
+        self.parts.iter().map(of).collect()
+    }
+}
+
 /// What one part's sound depends on.
 #[derive(PartialEq)]
 pub(super) struct PartSound {
     /// With the regions that overlap it now.
-    part: Part,
-    loose: bool,
+    pub(super) part: Part,
+    pub(super) loose: bool,
     /// Where the song stops in its render: MIDI effects that play on to the
     /// song's end and the loops of a key stop there too.
-    end: Tick,
+    pub(super) end: Tick,
     /// Each channel taken, with whether its automation is off.
     pub(super) own: Vec<(StripId, bool, Vec<PluginSlot>)>,
     pub(super) keys: Vec<Strip>,
-    vcas: Vec<KeyVca>,
-    pub(super) instruments: Vec<Destination>,
-    effects: Vec<(LaneId, Vec<InputFx>)>,
-    events: Vec<ResolvedEvent>,
-    files: Vec<File>,
+    pub(super) vcas: Vec<KeyVca>,
+    pub(super) instruments: Vec<(Whose, Destination)>,
+    pub(super) effects: Vec<(Whose, LaneId, Vec<InputFx>)>,
+    pub(super) events: Vec<(Whose, ResolvedEvent)>,
+    pub(super) files: Vec<File>,
     /// What was not there. A file made without it is not what the song
     /// plays once it is back.
     pub(super) missing: Missing,
@@ -51,9 +69,9 @@ pub(super) struct PartSound {
 
 /// What a VCA does to the keys in it.
 #[derive(PartialEq)]
-struct KeyVca {
+pub(super) struct KeyVca {
     id: VcaId,
-    keys: Vec<StripId>,
+    pub(super) keys: Vec<StripId>,
     gain_db: f64,
     mute: bool,
     automation_off: bool,
@@ -61,11 +79,19 @@ struct KeyVca {
 
 /// The audio of a media item: by its hash, else by its path.
 #[derive(PartialEq)]
-struct File {
-    media: MediaId,
+pub(super) struct File {
+    pub(super) whose: Whose,
+    pub(super) media: MediaId,
     audio: String,
     rate: u32,
     frames: u64,
+}
+
+impl File {
+    /// Whether it holds what `other` holds, whoever plays it.
+    pub(super) fn same_audio(&self, other: &File) -> bool {
+        (&self.audio, self.rate, self.frames) == (&other.audio, other.rate, other.frames)
+    }
 }
 
 /// What a render of `parts` at `rate` depends on in `doc`, with tails of at
@@ -88,7 +114,7 @@ pub(crate) fn depends(
     }
 }
 
-/// The `parts`, by their index, whose sound one of `targets` changes: what is
+/// The `parts` whose sound one of `targets` changes: what is
 /// being written as automation comes in the song only later.
 pub(crate) fn ridden(
     doc: &Document,
@@ -96,14 +122,37 @@ pub(crate) fn ridden(
     parts: &[Part],
     tail_cap: u64,
     targets: &[AutomationTarget],
-) -> BTreeSet<usize> {
+) -> Stale {
+    let mut stale = Stale::default();
     if targets.is_empty() {
-        return BTreeSet::new();
+        return stale;
     }
     let heard = hear(doc, seq, parts, tail_cap).unwrap_or_default();
-    let hears = |h: &Heard| targets.iter().any(|t| h.hears_target(*t));
-    let heard = heard.iter().enumerate();
-    heard.filter(|(_, h)| hears(h)).map(|(i, _)| i).collect()
+    for (i, h) in heard.iter().enumerate() {
+        let sides = h.sides();
+        for t in targets.iter().filter(|t| h.hears_target(**t)) {
+            stale.add(i, [h.whose_target(&sides, *t)]);
+        }
+    }
+    stale
+}
+
+/// The channels a part's own sound and its keys come through.
+struct Sides {
+    own: BTreeSet<StripId>,
+    keys: BTreeSet<StripId>,
+}
+
+impl Sides {
+    /// Whose `strip` is. What a source plays into its own key is its own.
+    fn of(&self, strip: StripId, by_source: impl FnOnce() -> bool) -> Whose {
+        let own = self.own.contains(&strip) && (!self.keys.contains(&strip) || by_source());
+        if own {
+            Whose::Source
+        } else {
+            Whose::Key(strip)
+        }
+    }
 }
 
 /// `p` without what is not heard.
@@ -115,6 +164,41 @@ fn plain(p: &PluginSlot) -> PluginSlot {
 }
 
 impl Heard {
+    fn sides(&self) -> Sides {
+        let (own, keys) = self.fed();
+        Sides {
+            own: &own | &self.own,
+            keys: &keys | &self.keys,
+        }
+    }
+
+    /// Whose sound `target`, which it hears, changes.
+    fn whose_target(&self, sides: &Sides, target: AutomationTarget) -> Whose {
+        use AutomationTarget as T;
+        let doc = self.doc();
+        let fed_by = |dest| strip_for(doc, Some(dest), None);
+        let strip = match target {
+            T::StripFader(s) | T::StripPan(s) | T::StripMute(s) | T::SendLevel(s, _) => Some(s),
+            // One of another channel silences the keys.
+            T::StripSolo(s) if sides.own.contains(&s) || sides.keys.contains(&s) => Some(s),
+            T::StripSolo(_) => None,
+            T::VcaFader(v) => {
+                let v = doc.mixer().vca(v).ok();
+                v.and_then(|v| v.members.iter().find(|s| self.keys.contains(s)).copied())
+            }
+            T::VelocityScale(dest) => fed_by(dest),
+            T::PluginParam(slot, _) => match doc.find_slot(slot) {
+                Some(SlotOwner::Insert(s, _) | SlotOwner::Eq(s)) => Some(s),
+                Some(SlotOwner::Instrument(dest)) => fed_by(dest),
+                None => None,
+            },
+        };
+        match strip.or_else(|| self.keys.first().copied()) {
+            Some(s) => sides.of(s, || true),
+            None => Whose::Source,
+        }
+    }
+
     fn sound(&self, seq: SeqId, gone: &Gone<'_>) -> PartSound {
         let doc = self.doc();
         let m = doc.mixer();
@@ -134,9 +218,17 @@ impl Heard {
             .filter_map(|s| m.strip(*s).ok())
             .map(|s| self.key_strip(s))
             .collect();
-        let events: Vec<ResolvedEvent> = self.events().into_iter().map(unnamed).collect();
+        let sides = self.sides();
+        let whose = |ev: &ResolvedEvent| match ev.body {
+            EventBody::Automation { target, .. } => self.whose_target(&sides, target),
+            _ => strip_of_event(doc, ev).map_or(Whose::Source, |s| {
+                sides.of(s, || in_part(doc, &self.part, ev))
+            }),
+        };
+        let events = self.events().into_iter();
+        let events: Vec<_> = events.map(|ev| (whose(ev), unnamed(ev))).collect();
         let moved = |vca: VcaId| {
-            events.iter().any(|ev| {
+            events.iter().any(|(_, ev)| {
                 matches!(ev.body, EventBody::Automation { target, .. }
                     if target == AutomationTarget::VcaFader(vca))
             })
@@ -156,15 +248,24 @@ impl Heard {
             })
         });
         let vcas: Vec<KeyVca> = vcas.collect();
-        let instruments = self.instruments().map(|d| Destination {
-            name: String::new(),
-            kind: match &d.kind {
+        let instruments = self.instruments().map(|d| {
+            let strip = strip_for(doc, Some(d.id), None);
+            let whose = strip.map_or(Whose::Source, |s| sides.of(s, || true));
+            let kind = match &d.kind {
                 DestKind::PluginInstrument { slot } => {
                     DestKind::PluginInstrument { slot: plain(slot) }
                 }
                 other => other.clone(),
-            },
-            ..d.clone()
+            };
+            let name = String::new();
+            (
+                whose,
+                Destination {
+                    name,
+                    kind,
+                    ..d.clone()
+                },
+            )
         });
         PartSound {
             part: self.part.clone(),
@@ -173,7 +274,7 @@ impl Heard {
             own: own.collect(),
             vcas,
             instruments: instruments.collect(),
-            effects: self.effects(seq),
+            effects: self.effects(seq, &sides),
             missing: self.missing(seq, gone),
             files: files(doc, &events, &keys),
             keys,
@@ -203,7 +304,7 @@ impl Heard {
     }
 
     /// The tracks' MIDI effects that play into it.
-    fn effects(&self, seq: SeqId) -> Vec<(LaneId, Vec<InputFx>)> {
+    fn effects(&self, seq: SeqId, sides: &Sides) -> Vec<(Whose, LaneId, Vec<InputFx>)> {
         let doc = self.doc();
         let (own, keys) = self.fed();
         let hears = |lane: LaneId, dest| {
@@ -214,7 +315,9 @@ impl Heard {
         let lanes = lanes.filter(|l| !l.mute && !l.acts_on.is_input() && hears(l.id, l.midi_dest));
         let on = |l: &core_model::lane::Lane| {
             let fx: Vec<_> = l.input_fx.iter().filter(|f| !f.bypass).cloned().collect();
-            (!fx.is_empty()).then_some((l.id, fx))
+            let whose = strip_for(doc, l.midi_dest, None)
+                .map_or(Whose::Source, |s| sides.of(s, || l.id == self.part.lane));
+            (!fx.is_empty()).then_some((whose, l.id, fx))
         };
         lanes.filter_map(on).collect()
     }
@@ -230,21 +333,23 @@ fn unnamed(ev: &ResolvedEvent) -> ResolvedEvent {
 }
 
 /// The files that `events` and the loops on `keys` play.
-fn files(doc: &Document, events: &[ResolvedEvent], keys: &[Strip]) -> Vec<File> {
-    let regions = events.iter().filter_map(|ev| match ev.body {
-        EventBody::AudioRegion { media, .. } => Some(media),
+fn files(doc: &Document, events: &[(Whose, ResolvedEvent)], keys: &[Strip]) -> Vec<File> {
+    let regions = events.iter().filter_map(|(whose, ev)| match ev.body {
+        EventBody::AudioRegion { media, .. } => Some((*whose, media)),
         _ => None,
     });
-    let loops = keys
+    let loops = keys.iter().flat_map(|s| {
+        let sets = s.chain().filter_map(|p| p.looper.as_deref());
+        let layers = sets.flat_map(|x| x.loops.iter().flat_map(|l| &l.layers));
+        layers.map(|l| (Whose::Key(s.id), l.media))
+    });
+    let used: BTreeSet<(Whose, MediaId)> = regions.chain(loops).collect();
+    let items = used
         .iter()
-        .flat_map(|s| s.chain())
-        .filter_map(|p| p.looper.as_deref())
-        .flat_map(|x| x.loops.iter().flat_map(|l| &l.layers))
-        .map(|l| l.media);
-    let used: BTreeSet<MediaId> = regions.chain(loops).collect();
-    let items = used.iter().filter_map(|m| doc.media().get(m));
+        .filter_map(|(whose, m)| Some((whose, doc.media().get(m)?)));
     items
-        .map(|m| File {
+        .map(|(whose, m)| File {
+            whose: *whose,
             media: m.id,
             audio: m.content_hash.clone().unwrap_or_else(|| m.path.clone()),
             rate: m.sample_rate,

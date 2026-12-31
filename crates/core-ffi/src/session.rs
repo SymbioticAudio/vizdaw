@@ -884,7 +884,7 @@ impl Inner {
             .collect();
         if let Some(w) = &self.writing {
             targets.extend(w.stamps.keys().copied());
-            targets.extend(w.moved.iter().copied());
+            targets.extend(w.moved.keys().copied());
             targets.extend(w.ended.iter().copied());
             targets.extend(w.holds.iter().map(|(t, _)| *t));
         }
@@ -895,6 +895,25 @@ impl Inner {
             targets.extend(pass.automation.iter().map(|w| w.target));
         }
         targets
+    }
+
+    /// The targets whose automation is being written and is not in the song
+    /// yet. Unlike [`Inner::riding`], not those that are only heard, nor those
+    /// whose loop passes have landed.
+    fn unlanded(&self) -> std::collections::BTreeSet<AutomationTarget> {
+        let touched = self.touches.iter();
+        let mut out: std::collections::BTreeSet<_> = touched
+            .filter(|(_, x)| matches!(x.path, crate::automation::Path::Write(..)))
+            .map(|(t, _)| *t)
+            .collect();
+        out.extend(self.writing.iter().flat_map(|w| w.unlanded()));
+        for p in &self.pending_automation {
+            out.extend(p.writes.iter().map(|w| w.target));
+        }
+        if let Some((Some(pass), _)) = &self.pending_pass {
+            out.extend(pass.automation.iter().map(|w| w.target));
+        }
+        out
     }
 
     /// The plugin parameters in [`Inner::riding`] (plan 5e-1 Task 9b): a
@@ -6859,7 +6878,13 @@ impl Session {
             // Whether a bounce is still what the song plays is asked of the
             // plug-ins.
             || inner.in_place.is_some() && plugins::is_busy();
-        for f in inner.jobs.finished(records) {
+        let wait = inner.in_place_wait();
+        // What a plug-in said, and a hand did in its window, since the last
+        // `idle`: it may be that the bounce is no longer what the song plays.
+        if !records && wait.is_none() && inner.in_place_ready() && self.pump(inner) {
+            inner.news.doc_changed = true;
+        }
+        for f in inner.jobs.finished(records, wait.as_deref()) {
             let (id, kind, work, co_producer) = (f.id, f.kind, f.work, f.co_producer);
             if f.dropped {
                 let root = inner.root(self.id);
@@ -10223,7 +10248,7 @@ impl Session {
             self.open_static_share(inner, &label)?;
         }
         if let Some(w) = inner.writing.as_mut() {
-            w.moved.insert(t);
+            w.touched(t, path);
         }
         inner.touches.insert(
             t,
@@ -10405,7 +10430,7 @@ impl Session {
                 y.base = v;
             }
             if let Some(w) = inner.writing.as_mut() {
-                w.moved.insert(t);
+                w.touched(t, path);
             }
             // The engine's entry takes the new path's tag; Trim on
             // automation grabs at an offset of 0 (pre-flight I12).
@@ -10477,6 +10502,7 @@ impl Session {
             (inner.writing.as_mut(), phase)
         {
             w.ended.insert(t);
+            w.touched(t, touching.path);
         }
         if touching.shared {
             self.keep_static_param(inner, t, touching);
@@ -11006,7 +11032,11 @@ impl Session {
             holds_resent: false,
             // Touches held over the pass's start count as moved: the holds
             // re-sent at the roll spare them (re-review 2 N4).
-            moved: inner.touches.keys().copied().collect(),
+            moved: inner
+                .touches
+                .iter()
+                .map(|(t, x)| (*t, crate::automation::Moved::on(x.path, 0)))
+                .collect(),
             landed: 0,
             step: None,
             after_done: false,
@@ -11172,7 +11202,7 @@ impl Session {
             // Not one a touch already moved this pass.
             w.holds
                 .iter()
-                .filter(|(t, _)| !w.moved.contains(t))
+                .filter(|(t, _)| !w.moved.contains_key(t))
                 .copied()
                 .collect()
         } else {
