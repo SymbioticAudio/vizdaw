@@ -399,12 +399,13 @@ pub struct RollOutcome {
     pub band: Option<Rect>,
 }
 
-/// The roll canvas's pointer state: the tool machine and the drag in
-/// progress.
+/// The roll canvas's pointer state: the tool machine, the drag in
+/// progress and the Insert Into track at the press.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RollPointer {
     pub machine: ToolMachine<RollHit>,
     pub drag: Option<RollDragState>,
+    insert_into: Option<LaneRef>,
 }
 
 impl DocumentModel {
@@ -495,6 +496,7 @@ impl DocumentModel {
         let hit = self.roll_hit_in(slot, frame, p);
         let events = pointer.machine.down(hit.clone(), p, clicks, modifiers);
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
+        pointer.insert_into = self.roll_edit_lane_in(slot);
         match (self.tool().in_editor(), &hit) {
             (Tool::Eraser, _) => {}
             (_, RollHit::Note(n)) => {
@@ -537,7 +539,8 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
-        let events = pointer.machine.drag(p, modifiers);
+        let mut events = pointer.machine.drag(p, modifiers);
+        self.drop_moved_pencil(slot, pointer.insert_into, &mut events);
         self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events)
     }
 
@@ -560,10 +563,30 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
-        let events = pointer.machine.up(p, modifiers);
+        let mut events = pointer.machine.up(p, modifiers);
+        self.drop_moved_pencil(slot, pointer.insert_into, &mut events);
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
         out.audition.push(AuditionRequest::Silence);
         out
+    }
+
+    /// Takes the pencil's new note out of `events` when Insert Into is no
+    /// longer `pressed`, the track the button went down for.
+    fn drop_moved_pencil(
+        &mut self,
+        slot: DetailSlot,
+        pressed: Option<LaneRef>,
+        events: &mut Vec<MachineEvent<RollHit>>,
+    ) {
+        if self.tool().in_editor() != Tool::Pencil {
+            return;
+        }
+        events.retain(|e| match e {
+            MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } => {
+                !matches!(hit, RollHit::Empty { .. }) || !self.insert_into_moved(slot, pressed)
+            }
+            _ => true,
+        });
     }
 
     /// Escape on the canvas (Swift `PianoRollView.contentCancel`): the
