@@ -2,6 +2,7 @@
 //! do ([`crate::bounce_in_place`]).
 
 use super::{Inner, Session, VizError, edit_open_busy, ffi_guard, mixer, plugins, recording_busy};
+use crate::bounce::{bounce_settings, tail_frames};
 use crate::bounce_in_place::{Gone, InPlaceCheckRow, InPlaceRequestRow, check, refused};
 use crate::jobs::JobKindRow;
 use core_host::SlotState;
@@ -40,18 +41,25 @@ impl Session {
                 Err(VizError::Busy { message }) => return Ok(refused(message)),
                 Err(e) => return Err(e),
             }
-            let slots = mixer::slot_ids(inner.doc());
-            let failed: BTreeSet<PluginInstanceId> = plugins::with(self.id, |p| {
-                let Some(p) = p else { return BTreeSet::new() };
-                let failed =
-                    |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
-                slots.into_iter().filter(failed).collect()
-            })?;
             let gone = Gone {
-                slots: &failed,
+                slots: &self.failed_plugins(&inner)?,
                 media: &inner.offline,
             };
-            check(inner.doc(), &r, &gone)
+            let rate = inner.doc().settings().format.sample_rate;
+            let tail_cap = tail_frames(bounce_settings().tail_cap_ms, rate);
+            check(inner.doc(), &r, &gone, tail_cap)
+        })
+    }
+}
+
+impl Session {
+    /// The song's plug-ins that could not load, for [`Gone`].
+    fn failed_plugins(&self, inner: &Inner) -> Result<BTreeSet<PluginInstanceId>, VizError> {
+        let slots = mixer::slot_ids(inner.doc());
+        plugins::with(self.id, |p| {
+            let Some(p) = p else { return BTreeSet::new() };
+            let failed = |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
+            slots.into_iter().filter(failed).collect()
         })
     }
 }

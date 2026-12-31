@@ -1,14 +1,14 @@
 //! What a render's sound depends on: compared before its file goes in the
 //! song, which can be edited while it renders.
 
-use super::{Heard, hear};
-use core_model::automation::AutomationMode;
+use super::{Gone, Heard, Missing, hear};
+use core_model::automation::{AutomationMode, AutomationTarget};
 use core_model::document::{DestKind, Destination, Document};
 use core_model::event::EventBody;
 use core_model::ids::{LaneId, MediaId, SeqId, StripId, VcaId};
 use core_model::input_fx::InputFx;
 use core_model::meter::MeterMap;
-use core_model::mixer::{PluginSlot, Strip};
+use core_model::mixer::{AuxSend, PluginSlot, Strip};
 use core_model::query::bounced::{Part, plays_on_between_regions};
 use core_model::query::routing::strip_for;
 use core_model::query::{ResolvedEvent, seq_length};
@@ -33,7 +33,7 @@ pub(super) struct PartSound {
     /// With the regions that overlap it now.
     part: Part,
     loose: bool,
-    /// The song's end, where MIDI effects play on to it.
+    /// How far it hears MIDI effects that play on to the song's end.
     end: Option<Tick>,
     /// Each channel taken, with whether its automation is off.
     pub(super) own: Vec<(StripId, bool, Vec<PluginSlot>)>,
@@ -43,6 +43,9 @@ pub(super) struct PartSound {
     effects: Vec<(LaneId, Vec<InputFx>)>,
     events: Vec<ResolvedEvent>,
     files: Vec<File>,
+    /// What was not there. A file made without it is not what the song
+    /// plays once it is back.
+    missing: Missing,
 }
 
 /// What a VCA does to the keys in it.
@@ -64,15 +67,23 @@ struct File {
     frames: u64,
 }
 
-/// What a render of `parts` at `rate` depends on in `doc`.
-pub(crate) fn depends(doc: &Document, seq: SeqId, parts: &[Part], rate: u32) -> Depends {
+/// What a render of `parts` at `rate` depends on in `doc`, with tails of at
+/// most `tail_cap` frames and without what is `gone`.
+pub(crate) fn depends(
+    doc: &Document,
+    seq: SeqId,
+    parts: &[Part],
+    rate: u32,
+    tail_cap: u64,
+    gone: &Gone<'_>,
+) -> Depends {
     let song = doc.sequence(seq).ok();
     let song = song.map(|s| (s.tempo.clone(), s.meter.clone(), s.start_offset));
-    let heard = hear(doc, seq, parts).unwrap_or_default();
+    let heard = hear(doc, seq, parts, tail_cap).unwrap_or_default();
     Depends {
         rate,
         song,
-        parts: heard.iter().map(|h| h.sound(seq)).collect(),
+        parts: heard.iter().map(|h| h.sound(seq, gone)).collect(),
     }
 }
 
@@ -85,7 +96,7 @@ fn plain(p: &PluginSlot) -> PluginSlot {
 }
 
 impl Heard {
-    fn sound(&self, seq: SeqId) -> PartSound {
+    fn sound(&self, seq: SeqId, gone: &Gone<'_>) -> PartSound {
         let doc = self.doc();
         let m = doc.mixer();
         let off = |mode: AutomationMode| mode == AutomationMode::Off;
@@ -102,13 +113,22 @@ impl Heard {
             .keys
             .iter()
             .filter_map(|s| m.strip(*s).ok())
-            .map(key_strip)
+            .map(|s| self.key_strip(s))
             .collect();
+        let events: Vec<ResolvedEvent> = self.events().into_iter().map(unnamed).collect();
+        let moved = |vca: VcaId| {
+            events.iter().any(|ev| {
+                matches!(ev.body, EventBody::Automation { target, .. }
+                    if target == AutomationTarget::VcaFader(vca))
+            })
+        };
         let vcas = m.vcas().values().filter_map(|v| {
             let mut members: Vec<StripId> = v.members.iter().copied().collect();
             members.retain(|s| self.keys.contains(s));
             members.sort_unstable();
-            (!members.is_empty()).then(|| KeyVca {
+            // At 0 dB it changes nothing.
+            let acts = v.gain_db != 0.0 || v.mute || moved(v.id);
+            (acts && !members.is_empty()).then(|| KeyVca {
                 id: v.id,
                 keys: members,
                 gain_db: v.gain_db,
@@ -116,6 +136,7 @@ impl Heard {
                 automation_off: off(v.automation),
             })
         });
+        let vcas: Vec<KeyVca> = vcas.collect();
         let instruments = self.instruments().map(|d| Destination {
             name: String::new(),
             kind: match &d.kind {
@@ -127,23 +148,44 @@ impl Heard {
             ..d.clone()
         });
         let (effects, end) = self.effects(seq);
-        let events: Vec<ResolvedEvent> = self.events().into_iter().cloned().collect();
         PartSound {
             part: self.part.clone(),
             loose: self.loose,
             end,
             own: own.collect(),
-            vcas: vcas.collect(),
+            vcas,
             instruments: instruments.collect(),
             effects,
+            missing: self.missing(seq, gone),
             files: files(doc, &events, &keys),
             keys,
             events,
         }
     }
 
-    /// The tracks' MIDI effects that play into it, and the song's end if any
-    /// of them plays on until then.
+    /// Key channel `s` without what is not heard.
+    fn key_strip(&self, s: &Strip) -> Strip {
+        let mut key = s.clone();
+        key.name.clear();
+        key.colour = None;
+        key.co_producer = false;
+        key.eq = s.eq.as_ref().map(plain);
+        key.inserts = s.inserts.iter().map(plain).collect();
+        let sends = s.sends.iter().filter(|x| self.hears_send(x));
+        key.sends = sends
+            .map(|x| AuxSend {
+                co_producer: false,
+                ..*x
+            })
+            .collect();
+        if key.automation != AutomationMode::Off {
+            key.automation = AutomationMode::Read;
+        }
+        key
+    }
+
+    /// The tracks' MIDI effects that play into it, and how far it hears
+    /// them if any plays on to the song's end.
     fn effects(&self, seq: SeqId) -> (Vec<(LaneId, Vec<InputFx>)>, Option<Tick>) {
         let doc = self.doc();
         let (own, keys) = self.fed();
@@ -162,26 +204,21 @@ impl Heard {
         let plays_on = lanes.iter().any(|l| plays_on_between_regions(l));
         (
             lanes.iter().filter_map(on).collect(),
-            plays_on.then(|| seq_length(doc, seq).ok()).flatten(),
+            plays_on
+                .then(|| seq_length(doc, seq).ok())
+                .flatten()
+                .map(|end| end.min(self.end)),
         )
     }
 }
 
-/// Key channel `s` without what is not heard.
-fn key_strip(s: &Strip) -> Strip {
-    let mut key = s.clone();
-    key.name.clear();
-    key.colour = None;
-    key.co_producer = false;
-    key.eq = s.eq.as_ref().map(plain);
-    key.inserts = s.inserts.iter().map(plain).collect();
-    for x in key.sends.iter_mut() {
-        x.co_producer = false;
+/// `ev` without its region's name.
+fn unnamed(ev: &ResolvedEvent) -> ResolvedEvent {
+    let mut ev = ev.clone();
+    if let EventBody::AudioRegion { name, .. } = &mut ev.body {
+        *name = None;
     }
-    if key.automation != AutomationMode::Off {
-        key.automation = AutomationMode::Read;
-    }
-    key
+    ev
 }
 
 /// The files that `events` and the loops on `keys` play.

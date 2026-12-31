@@ -14,8 +14,8 @@ use core_model::input_fx::{
 use core_model::lane::FxActsOn;
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
 use core_model::query::bounced::{
-    Part, Taken, audible_copy, in_part, loose_notes_overlap, plays_on_between_regions,
-    strip_of_event, taken, with_overlaps,
+    Part, Taken, audible_copy, in_part, loose_notes_overlap, part_plays_on,
+    plays_on_between_regions, strip_of_event, taken, with_overlaps,
 };
 use core_model::query::{ResolvedEvent, flatten};
 use core_model::selection::ViewFilter;
@@ -1191,4 +1191,36 @@ fn audio_that_overlaps_only_on_a_later_faster_pass_goes_together() {
     );
     assert_together(&d, track, &[a, b]);
     assert_together(&d, track, &[far]);
+}
+
+/// A latched effect holds only the notes that go through it.
+#[test]
+fn a_part_whose_notes_pass_no_latched_effect_does_not_play_on() {
+    let (mut d, track, keys, _) = effect_song();
+    let bass = dest(&mut d, "Sub Bass", DestKind::plugin("Sub Bass"));
+    let (seq, inner) = sub(&mut d, bass);
+    insert(&mut d, seq, inner, vec![note(0, 4)]);
+    let past = reference(&mut d, track, 4, seq);
+    let (seq, inner) = sub(&mut d, keys);
+    insert(&mut d, seq, inner, vec![note(0, 4)]);
+    let through = reference(&mut d, track, 4, seq);
+    let part = |id| Part {
+        lane: track,
+        regions: Some(BTreeSet::from([id])),
+    };
+    let on = |d: &Document, p: &Part| part_plays_on(d, d.lane(SONG, track).unwrap(), p, &flat(d));
+    for chain in [latched_arp(), latched_pattern()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert!(!on(&d, &part(past)));
+        assert_eq!(take(&d, &part(past)).span, beats(4, 8));
+        for p in [part(through), whole(track)] {
+            assert!(on(&d, &p));
+            assert_eq!(take(&d, &p).span, beats(4, 16));
+        }
+    }
+    // A pattern of its own is heard whatever is chosen.
+    effects(&mut d, track, own_pattern(), FxActsOn::Playback);
+    assert!(on(&d, &part(past)));
+    effects(&mut d, track, vec![], FxActsOn::Playback);
+    assert!(!on(&d, &part(through)));
 }
