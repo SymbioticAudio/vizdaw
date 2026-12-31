@@ -56,6 +56,9 @@ use std::time::{Duration, Instant};
 pub(super) const WAIT: Duration = crate::record::FINISH_WAIT;
 /// How often it looks meanwhile.
 const LOOK: Duration = Duration::from_millis(5);
+/// The longest that a plain edit by hand waits for a loop's step. A layer is
+/// handed out half a second after its end.
+const EDIT_WAIT: Duration = Duration::from_millis(600);
 /// No block came for this long: the device stands still, and what has to wait
 /// for a layer no longer waits for blocks. For a bypassed looper it does not
 /// even begin to.
@@ -167,6 +170,8 @@ pub(super) struct Loops {
     pub peaks: Peaks,
     /// The song closed: nothing is looked for any more.
     closed: bool,
+    /// The step of a loop's that the app was last told is to come.
+    told_step: Option<&'static str>,
     /// Save again once the loops that record now are in the song.
     pub save_after: bool,
     /// Test hook: no chunk goes to the writer.
@@ -1072,6 +1077,11 @@ impl Session {
             inner.loops.bring_back(now);
         }
         let landed = self.land_loops(inner);
+        // The menu names it before it is a step.
+        let owed = inner.owed_step();
+        if std::mem::replace(&mut inner.loops.told_step, owed) != owed {
+            inner.news.doc_changed = true;
+        }
         self.keep_places(inner);
         inner.show_loops(self.id, None);
         inner.read_loops(self.id);
@@ -1294,6 +1304,16 @@ impl Session {
                 return Err(still_saving());
             }
             std::thread::sleep(LOOK);
+        }
+    }
+
+    /// Before a plain edit by hand makes its step: a layer or a Clear of a
+    /// moment ago makes its own first, so that the next Undo takes back the
+    /// edit. After [`EDIT_WAIT`] the edit goes on without that; inside an open
+    /// edit, and in a recording, it does not wait at all.
+    pub(super) fn settle_before_edit(&self) {
+        if self.lock_inner().waits_for_loops(|_| true) {
+            let _ = self.settle_loops(Instant::now() + EDIT_WAIT);
         }
     }
 
@@ -1866,6 +1886,62 @@ impl Inner {
         }
         let mut slots = self.loops.slots.iter().filter(|(id, _)| is_meant(**id));
         slots.any(|(_, s)| BOTH.into_iter().any(|id| s.store.is_due(id)))
+    }
+
+    /// The undo label of the last step that loops will have made when nothing
+    /// waits any more ([`Inner::waits_for_loops`]): what an Undo now undoes.
+    /// `None` if none is to come, or none can be made now.
+    pub(super) fn owed_step(&self) -> Option<&'static str> {
+        if !self.takes_steps() || self.loops.slots.is_empty() {
+            return None;
+        }
+        // Whether a loop has layers by then.
+        let mut full: BTreeMap<(PluginInstanceId, usize), bool> = BTreeMap::new();
+        let has = |full: &BTreeMap<_, bool>, slot, id| {
+            let there = full.get(&(slot, index(id))).copied();
+            there.unwrap_or_else(|| {
+                row_of(self.doc(), slot, id).is_some_and(|r| !r.layers.is_empty())
+            })
+        };
+        let layer = |full| if full { "Overdub Loop" } else { "Record Loop" };
+        let mut label = None;
+        let mut bad = BTreeSet::new();
+        for i in &self.loops.queue {
+            let is_bad = matches!(i, Item::Layer(l) if self.loops.is_bad(l));
+            if is_bad || i.loops().iter().any(|l| bad.contains(l)) {
+                bad.extend(i.loops());
+                continue;
+            }
+            match i {
+                Item::Layer(l) => {
+                    label = Some(layer(has(&full, l.slot, l.id)));
+                    full.insert((l.slot, index(l.id)), true);
+                }
+                Item::Clear(c) => {
+                    let mut any = false;
+                    for id in BOTH.into_iter().filter(|id| of(&c.loops, *id)) {
+                        any |= of(&c.open, id) || has(&full, c.slot, id);
+                        full.insert((c.slot, index(id)), false);
+                    }
+                    if any {
+                        let (slot, loops) = (c.slot, c.loops);
+                        label = Some(LooperCmd::Clear { slot, loops }.name());
+                    }
+                }
+            }
+        }
+        for (slot, s) in &self.loops.slots {
+            for id in BOTH {
+                // One that a Clear waits for comes before it.
+                let before =
+                    |i: &Item| matches!(i, Item::Clear(c) if c.slot == *slot && of(&c.open, id));
+                let ends = s.store.ends(id) && !self.loops.queue.iter().any(before);
+                if ends && !bad.contains(&(*slot, index(id))) {
+                    label = Some(layer(has(&full, *slot, id)));
+                }
+            }
+        }
+        label
     }
 
     /// Refused when what looper `slot` holds beside its engine, because it

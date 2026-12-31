@@ -2379,30 +2379,195 @@ fn a_clear_in_a_bypass_reaches_the_song_during_it() {
     x.s.close().unwrap();
 }
 
+/// Any plain edit: the track gets another name.
+fn rename(x: &Song, name: &str) {
+    let (seq, lane) = track(x);
+    let edit = LaneEdit::Rename {
+        seq,
+        lane,
+        name: name.into(),
+    };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+}
+
+/// The song's sequence and its first track.
+fn track(x: &Song) -> (u64, u64) {
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    (seq, x.s.lanes(seq).unwrap()[0].id)
+}
+
+fn track_name(x: &Song) -> String {
+    x.s.lanes(track(x).0).unwrap()[0].name.clone()
+}
+
+/// Undoes, and what the menu named is what was undone.
+fn undo_as_named(x: &Song) -> String {
+    let named = x.undo_label().expect("something to undo");
+    x.s.undo().unwrap();
+    let undone = x.s.snapshot().unwrap().redo_label;
+    assert_eq!(undone.as_deref(), Some(&*named), "the menu named another");
+    named
+}
+
 #[test]
 fn an_unrelated_undo_does_not_wait_for_a_clear_in_a_bypass() {
     let _g = serial();
     let x = overdub_into_a_bypass();
     x.run(300);
     x.press(Press::Clear(One));
-    x.run(200);
-    let seq = x.s.snapshot().unwrap().sequences[0].id;
-    let lane = x.s.lanes(seq).unwrap()[0].id;
-    let edit = LaneEdit::Rename {
-        seq,
-        lane,
-        name: "New".into(),
-    };
-    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
-    let label = x.undo_label();
+    x.wait_layers(One, 0);
+    rename(&x, "New");
     let start = Instant::now();
-    x.s.undo().unwrap();
+    assert_eq!(undo_as_named(&x), "Rename Track");
     assert!(start.elapsed() < Duration::from_millis(1_000));
-    assert_ne!(x.undo_label(), label);
-    assert_eq!(x.s.lanes(seq).unwrap()[0].name, "Mic");
+    assert_eq!(track_name(&x), "Mic");
     assert_eq!(x.layers(One), (0, 0));
     x.s.close().unwrap();
 }
+
+/// What an edit comes right after.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum After {
+    Overdub,
+    Clear,
+    ClearInABypass,
+}
+
+/// An overdub that ended just now, and maybe a Clear; `held`: its file is not
+/// written until that is called off.
+fn just_ended(after: After, held: bool) -> Song {
+    let x = song();
+    x.record(One, 500);
+    x.wait_layers(One, 1);
+    x.s.debug_hold_loop_files(held);
+    x.round_begins(One);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Overdubbing);
+    x.run(200);
+    x.press(Press::Loop(One));
+    if after == After::ClearInABypass {
+        x.s.set_bypass(x.slot, true).unwrap();
+    } else {
+        x.wait_state(One, LoopState::Playing);
+    }
+    if after != After::Overdub {
+        x.run(100);
+        x.press(Press::Clear(One));
+    }
+    x
+}
+
+#[test]
+fn an_edit_right_after_a_take_or_a_clear_is_the_next_undo() {
+    let _g = serial();
+    for after in [After::Overdub, After::Clear, After::ClearInABypass] {
+        let x = just_ended(after, false);
+        let start = Instant::now();
+        rename(&x, "New");
+        // Generous: the disk is not the one that is tested.
+        assert!(start.elapsed() < Duration::from_millis(2_000), "{after:?}");
+        let layers = x.layers(One).0;
+        assert_eq!(layers, if after == After::Overdub { 2 } else { 0 });
+        assert_eq!(undo_as_named(&x), "Rename Track", "{after:?}");
+        assert_eq!(track_name(&x), "Mic", "{after:?}");
+        assert_eq!(x.layers(One).0, layers, "{after:?}");
+        x.s.close().unwrap();
+        reset_host();
+    }
+}
+
+/// With a disk that is slower than an edit waits, the step of the loop comes
+/// after the edit's: the menu says so from the start.
+#[test]
+fn an_edit_does_not_wait_long_and_the_menu_names_what_undo_does() {
+    let _g = serial();
+    for after in [After::Overdub, After::Clear, After::ClearInABypass] {
+        let x = just_ended(after, true);
+        let start = Instant::now();
+        rename(&x, "New");
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(550), "{after:?}: {took:?}");
+        assert_eq!(track_name(&x), "New", "the edit goes on");
+        let want = match after {
+            After::Overdub => "Overdub Loop",
+            _ => "Clear Loop",
+        };
+        assert_eq!(x.undo_label().as_deref(), Some(want), "{after:?}");
+        assert_eq!(x.s.snapshot().unwrap().redo_label, None);
+        x.s.debug_hold_loop_files(false);
+        assert_eq!(undo_as_named(&x), want);
+        assert_eq!(track_name(&x), "New");
+        assert_eq!(x.layers(One).0, if after == After::Overdub { 1 } else { 2 });
+        x.s.close().unwrap();
+        reset_host();
+    }
+}
+
+#[test]
+fn the_menu_is_told_of_a_take_before_it_is_a_step() {
+    let _g = serial();
+    let x = song();
+    x.s.debug_hold_loop_files(true);
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Recording);
+    x.run(300);
+    assert_eq!(x.undo_label(), None, "it still records");
+    x.press(Press::Loop(One));
+    // Without asking: the app takes what an idle brings.
+    let mut told = None;
+    let over = Instant::now() + common::wait_limit();
+    while told.is_none() && Instant::now() < over {
+        told = x.s.idle().unwrap().snapshot.and_then(|s| s.undo_label);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(told.as_deref(), Some("Record Loop"));
+    assert_eq!(x.layers(One), (0, 0), "no step yet");
+    x.s.debug_hold_loop_files(false);
+    x.wait_layers(One, 1);
+    assert_eq!(undo_as_named(&x), "Record Loop");
+    x.s.close().unwrap();
+}
+
+#[test]
+fn drags_levels_and_mixer_moves_do_not_wait_for_a_loop() {
+    let _g = serial();
+    let x = just_ended(After::Overdub, true);
+    let strip = x.s.mixer().unwrap().strips[0].id;
+    let (seq, lane) = track(&x);
+    // One that waits never takes less than 0.6 s; one that does not may, now
+    // and then, on a busy machine.
+    let quick = |what: &str, f: &dyn Fn()| {
+        let quick = (0..10).any(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed() < Duration::from_millis(550)
+        });
+        assert!(quick, "{what} waits");
+    };
+    quick("a gain", &|| {
+        x.s.set_gain(strip, -3.0).unwrap();
+    });
+    quick("a bypass", &|| {
+        x.s.set_bypass(x.slot, true).unwrap();
+        x.s.set_bypass(x.slot, false).unwrap();
+    });
+    quick("a level", &|| x.level(One, -3.0));
+    quick("a drag", &|| {
+        x.s.begin_edit("Drag".into()).unwrap();
+        let edit = LaneEdit::Rename {
+            seq,
+            lane,
+            name: "New".into(),
+        };
+        x.s.edit_gesture(EditCommand::Lane { edit }, None).unwrap();
+        x.s.end_edit().unwrap();
+    });
+    x.s.debug_hold_loop_files(false);
+    assert_eq!(undo_as_named(&x), "Overdub Loop");
+    x.s.close().unwrap();
+}
+
+// ---- What Undo and Redo leave as it is, and autosaves ----
 
 #[test]
 fn an_overdub_held_in_a_bypass_does_not_stop_an_undo() {

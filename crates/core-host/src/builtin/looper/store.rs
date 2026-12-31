@@ -11,7 +11,7 @@
 //! long as it is, but silent, so that it keeps its place.
 
 use super::board::{Board, LooperView};
-use super::processor::{BOTH, Back, Deck, Ends, Msg, Pressed, Settings, Switches, Taken};
+use super::processor::{BOTH, Back, Deck, Ends, Msg, Pressed, Settings, Switches, Taken, records};
 use super::resample::layer_frames;
 use super::sounds::{Held, Job, Known, LayerSound, Name, Side, Sound};
 use core_dsp::looper::{
@@ -969,6 +969,25 @@ impl LoopStore {
     /// recording that is over is still to come, or a press waits.
     pub fn is_due(&self, id: LoopId) -> bool {
         self.is_owed(id, &self.shared.due)
+    }
+
+    /// Whether a take of loop `id` is over whose layer is still to come, as
+    /// far as that is known: a press that waits while it records may end it.
+    pub fn ends(&self, id: LoopId) -> bool {
+        let shared = &*self.shared;
+        let i = usize::from(id == LoopId::Two);
+        let waits = shared.taken.load(Ordering::Acquire) != shared.pressed.load(Ordering::Acquire);
+        let due = shared.due.get(i).is_some_and(|d| d.load(Ordering::Acquire));
+        if due {
+            return true;
+        }
+        let state = shared.board.read().loops.get(i).map(|v| v.state);
+        if waits && state.is_some_and(records) {
+            return true;
+        }
+        let desk = lock(&shared.desk);
+        let mut events = desk.events.iter();
+        events.any(|e| matches!(e, StoreEvent::LayerDone { loop_, .. } if *loop_ == id))
     }
 
     fn is_owed(&self, id: LoopId, flags: &[AtomicBool; 2]) -> bool {

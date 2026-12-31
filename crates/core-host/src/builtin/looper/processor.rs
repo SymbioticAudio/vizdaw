@@ -246,7 +246,7 @@ fn place(info: &BlockInfo, run: u64, rate: f64) -> BlockFacts {
 }
 
 /// Whether a loop takes in sound, or is about to. // RT
-fn records(state: LoopState) -> bool {
+pub fn records(state: LoopState) -> bool {
     matches!(
         state,
         LoopState::Waiting | LoopState::Recording | LoopState::Finishing | LoopState::Overdubbing
