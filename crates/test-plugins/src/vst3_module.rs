@@ -533,6 +533,16 @@ pub extern "C" fn vizdaw_test_vst3_set_memo(memo: u64) {
     NEXT_MEMO.store(memo, Ordering::SeqCst);
 }
 
+/// The memo the latest controller takes when it is next asked for its
+/// state (0: none).
+static PICKED_MEMO: AtomicU64 = AtomicU64::new(0);
+
+/// Sets the memo the running controller has from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_pick_memo(memo: u64) {
+    PICKED_MEMO.store(memo, Ordering::SeqCst);
+}
+
 /// Sets the mode (see [`crate::Vst3Mode`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn vizdaw_test_vst3_set_mode(mode: u32) {
@@ -932,6 +942,10 @@ impl Ctl {
         };
         let mut b = [0u8; 12];
         b[..4].copy_from_slice(CONTROLLER_STATE_TAG);
+        let picked = PICKED_MEMO.swap(0, Ordering::SeqCst);
+        if picked != 0 {
+            self.memo.store(picked, Ordering::SeqCst);
+        }
         b[4..].copy_from_slice(&self.memo.load(Ordering::SeqCst).to_le_bytes());
         let mut n: int32 = 0;
         // SAFETY: `b` holds 12 bytes.
@@ -2494,6 +2508,19 @@ impl Vst3Probe {
         let f = unsafe {
             self.0
                 .get::<extern "C" fn(u64)>(b"vizdaw_test_vst3_set_memo\0")
+        }
+        .unwrap();
+        f(memo);
+    }
+
+    /// The user picks a patch in the plug-in's window: the running
+    /// controller has this memo (not 0), and tells nobody. With several
+    /// running, the first one asked for its state has it.
+    pub fn pick_memo(&self, memo: u64) {
+        // SAFETY: the exported function takes a `u64`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(u64)>(b"vizdaw_test_vst3_pick_memo\0")
         }
         .unwrap();
         f(memo);

@@ -422,6 +422,13 @@ impl History {
             .is_some_and(|g| g.kind == GroupKind::Record)
     }
 
+    /// Whether the open group has a step.
+    pub fn group_made_step(&self) -> bool {
+        self.group
+            .as_ref()
+            .is_some_and(|g| self.past.len() > g.start)
+    }
+
     /// Whether a Co-Producer request's group is open.
     fn request_group_open(&self) -> bool {
         self.group

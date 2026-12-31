@@ -4475,3 +4475,191 @@ fn tempo_and_meter_inserts_wait_while_recording() {
     assert_ne!(maps(&s), before);
     s.close().unwrap();
 }
+
+/// A song with the VST3 test plug-in running on its first strip; its slot.
+fn with_vst3(g: &Serial, d: &Doc, name: &str) -> (Arc<Session>, u64) {
+    vizdaw_ffi::catalog::add_test_vst3_bundle(&test_plugins::vst3_bundle()).unwrap();
+    let s = untitled(g, d.doc.clone());
+    let slot = add_vst3(&s);
+    let path = g.dir.path().join(format!("{name}.vizdaw"));
+    s.save_as(path.display().to_string()).unwrap();
+    ticks(&s);
+    (s, slot)
+}
+
+fn add_vst3(s: &Session) -> u64 {
+    let slots = |s: &Session| s.plugin_slots().unwrap();
+    let had: Vec<u64> = slots(s).iter().map(|x| x.id).collect();
+    let strip = s.mixer().unwrap().strips[0].id;
+    let unit = vizdaw_ffi::PluginRefRow {
+        format: vizdaw_ffi::PluginFormatTag::Vst3,
+        id: test_plugins::VST3_GAIN_ID.into(),
+        name: "Test Gain".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    s.add_insert(strip, None, unit).unwrap();
+    units_live(s);
+    let new = slots(s).into_iter().find(|x| !had.contains(&x.id));
+    new.unwrap().id
+}
+
+fn units_live(s: &Session) {
+    wait_until("the plug-ins run", || {
+        s.idle().unwrap();
+        let slots = s.plugin_slots().unwrap();
+        slots
+            .iter()
+            .all(|x| x.status == vizdaw_ffi::SlotStatus::Live)
+    });
+    ticks(s);
+}
+
+fn ticks(s: &Session) {
+    for _ in 0..20 {
+        s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A patch picked in the plug-in's window: it only says that something
+/// changed.
+fn pick_patch(patch: u64) {
+    let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
+    probe.pick_memo(patch);
+    probe.edit(test_plugins::Vst3Edit::Dirty(true));
+}
+
+/// The patch a plug-in was given last, and how often one was given any.
+fn given_patch() -> (u64, u64) {
+    let c = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).counters();
+    (c.last_memo, c.controller_set_states)
+}
+
+fn hear(s: &Session, n: u64) {
+    let to = frames(s) + n;
+    wait_until("audio", || {
+        s.idle().unwrap();
+        frames(s) >= to
+    });
+}
+
+/// Undo of the recording, in which `slot` was removed, brings the plug-in
+/// back with `patch`; Redo and Undo again do too.
+fn comes_back_with(s: &Session, d: &Doc, slot: u64, patch: u64) {
+    let here = |s: &Session| s.plugin_slots().unwrap().iter().any(|x| x.id == slot);
+    let recorded = regions(s, d.seq.0, d.mic.0);
+    assert!(!recorded.is_empty());
+    assert!(!here(s));
+    for _ in 0..2 {
+        let (_, before) = given_patch();
+        s.undo().unwrap();
+        units_live(s);
+        assert!(here(s));
+        assert!(regions(s, d.seq.0, d.mic.0).is_empty());
+        let (now, given) = given_patch();
+        assert!(given > before, "a fresh plug-in was given its settings");
+        assert_eq!(now, patch);
+        s.redo().unwrap();
+        ticks(s);
+        assert!(!here(s));
+        assert_eq!(regions(s, d.seq.0, d.mic.0), recorded);
+    }
+}
+
+#[test]
+fn a_plugin_removed_while_recording_comes_back_with_its_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    for (i, (edit, looped)) in [(false, false), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let d = doc(1, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("patch {i}"));
+        let patch = 70 + i as u64;
+        pick_patch(patch);
+        ticks(&s);
+        let label = s.snapshot().unwrap().undo_label;
+        let row = if looped { self::looped() } else { spec() };
+        s.record(d.seq.0, row).unwrap();
+        assert_eq!(s.snapshot().unwrap().undo_label, label, "no step");
+        if edit {
+            s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        }
+        // With the loop, into the second pass.
+        hear(&s, if looped { 110_000 } else { 4_800 });
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        comes_back_with(&s, &d, slot, patch);
+        s.close().unwrap();
+    }
+}
+
+/// The song is saved, and saved by itself, and other plug-ins load: a patch
+/// picked before or after that is kept all the same. Also one picked just
+/// before Record, which the plug-in says only then, or in the count-in.
+#[test]
+fn a_patch_picked_at_any_time_before_the_roll_is_kept() {
+    let g = serial(Some(FakeInput::Signals));
+    let count_in = || RecordSpecRow {
+        count_in_bars: 1,
+        ..spec()
+    };
+    let cases = ["save", "after a save", "load", "late", "count-in"];
+    for (i, case) in cases.into_iter().enumerate() {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, case);
+        let patch = 80 + i as u64;
+        match case {
+            "save" => {
+                pick_patch(patch);
+                ticks(&s);
+                s.save().unwrap();
+            }
+            "after a save" => {
+                pick_patch(7);
+                ticks(&s);
+                s.save().unwrap();
+                ticks(&s);
+                pick_patch(patch);
+                ticks(&s);
+            }
+            "load" => {
+                pick_patch(patch);
+                ticks(&s);
+                add_builtin(&s);
+            }
+            "late" => pick_patch(patch),
+            _ => {}
+        }
+        if case == "count-in" {
+            s.record(d.seq.0, count_in()).unwrap();
+            wait_until("the count-in", || s.transport().unwrap().counting_in);
+            ticks(&s);
+            pick_patch(patch);
+        } else {
+            s.record(d.seq.0, spec()).unwrap();
+        }
+        hear(&s, 4_800);
+        s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        comes_back_with(&s, &d, slot, patch);
+        s.close().unwrap();
+    }
+}
+
+fn add_builtin(s: &Session) {
+    let strip = s.mixer().unwrap().strips[0].id;
+    let unit = vizdaw_ffi::PluginRefRow {
+        format: vizdaw_ffi::PluginFormatTag::Builtin,
+        id: "compressor".into(),
+        name: "Compressor".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    s.add_insert(strip, None, unit).unwrap();
+    units_live(s);
+}

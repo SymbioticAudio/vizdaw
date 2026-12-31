@@ -3922,6 +3922,13 @@ pub fn state(
     }))
 }
 
+/// Whether a count-in runs in the engine `owner` holds.
+pub fn counting_in(owner: u64) -> bool {
+    let host = lock_host();
+    host.as_ref()
+        .is_some_and(|h| h.owner == owner && h.engine.counting_in())
+}
+
 /// `(rate_mismatch, device rate)` if `owner` holds the engine.
 pub fn device(owner: u64) -> Option<(bool, f64)> {
     lock_host()

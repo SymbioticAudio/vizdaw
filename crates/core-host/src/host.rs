@@ -283,6 +283,9 @@ struct Live {
     /// The plug-in said its values changed outside a gesture: they are
     /// read once no gesture of it is open.
     own_pending: bool,
+    /// It said that something changed ([`IdleReport::state_dirty`]) since
+    /// its state was last stored in the document or loaded from it.
+    unstored: bool,
     /// When it last changed its own values, until the change is reported
     /// ([`IdleReport::own_changes`], after the quiet time).
     own_at: Option<Instant>,
@@ -1310,6 +1313,7 @@ impl PluginHost {
             last_event: None,
             own_pending: false,
             own_at: None,
+            unstored: false,
         });
         // State first, then the overlay (spec §4).
         if let Some((sid, bytes)) = &want.state {
@@ -1565,6 +1569,7 @@ impl PluginHost {
             r.own_changes.push(id);
         }
         if ev.state_dirty {
+            live.unstored = true;
             r.state_dirty.push(id);
         }
         if let Some(size) = ev.editor_resize {
@@ -1966,6 +1971,32 @@ impl PluginHost {
         riding: &BTreeSet<(PluginInstanceId, ParamId)>,
     ) -> Vec<(PluginInstanceId, HostError)> {
         let ids: Vec<PluginInstanceId> = self.slots.keys().copied().collect();
+        self.capture_each(ids, history, riding)
+    }
+
+    /// [`PluginHost::capture_all`] for the instances that said something
+    /// changed since their state was last stored; the others are not asked
+    /// for theirs, which can take long.
+    pub fn capture_changed(
+        &mut self,
+        history: &mut History,
+        riding: &BTreeSet<(PluginInstanceId, ParamId)>,
+    ) -> Vec<(PluginInstanceId, HostError)> {
+        let changed = |s: &Slot| matches!(&s.state, State::Live(l) if l.unstored);
+        let slots = self.slots.iter().filter(|(_, s)| changed(s));
+        let ids: Vec<PluginInstanceId> = slots.map(|(id, _)| *id).collect();
+        self.capture_each(ids, history, riding)
+    }
+
+    fn capture_each(
+        &mut self,
+        ids: Vec<PluginInstanceId>,
+        history: &mut History,
+        riding: &BTreeSet<(PluginInstanceId, ParamId)>,
+    ) -> Vec<(PluginInstanceId, HostError)> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
         // One scan of the document for every slot (Task 9b review m4).
         let all = automated_and(history.doc(), riding);
         ids.into_iter()
@@ -2075,6 +2106,7 @@ fn adopt_blob(
     keep: BTreeMap<ParamId, f64>,
 ) {
     live.applied_state = Some(blob);
+    live.unstored = false;
     live.applied_bytes = history.doc().state_arc(blob);
     live.refused = None;
     live.refused_bytes = None;
@@ -2407,6 +2439,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     l.refused_bytes = None;
                     l.keep_refused = false;
                     l.applied_state = Some(*sid);
+                    l.unstored = false;
                     l.applied_bytes = Some(bytes.clone());
                     l.base = current_values(l.inst.as_mut());
                     l.sent.clear();
