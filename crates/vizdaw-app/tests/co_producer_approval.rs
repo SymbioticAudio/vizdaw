@@ -133,6 +133,7 @@ fn rig_with(facts: F) -> Rig {
     f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     f.clear_calls();
@@ -567,6 +568,7 @@ fn the_sheet_says_who_asks() {
     many.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: (1..=45)
             .map(|n| ChangeItemRow {
                 thing: format!("Track {n}"),
@@ -603,6 +605,7 @@ fn no_sheet_without_a_waiting_yes() {
     rig.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: false,
+        always_asks: false,
         items: vec![],
     }));
     assert_eq!(
@@ -633,6 +636,7 @@ fn no_sheet_without_a_waiting_yes() {
     rig.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     assert!(is_wait(&rig.apply(mcp(), Some("Helper Chat"))));
@@ -1074,6 +1078,7 @@ fn second_doc(rig: &mut Rig) -> (DocId, Arc<FakeSession>) {
     g.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let opened = g.clone();
@@ -1245,19 +1250,17 @@ fn a_standing_approval_never_unlocks_a_track() {
         composers_work,
     };
     let standing = Approve::Run(CoProducerApproval::Standing);
+    // The preview's flag decides, whatever the words say.
     for (items, asks) in [
         (vec![row("locked", true)], false),
         (vec![row("unlocked", true)], true),
-        (vec![row("muted, unlocked", true)], true),
-        (
-            vec![row("unlocked", true), row("4 notes changed (pitch)", false)],
-            true,
-        ),
-        (vec![row("renamed to \"unlocked\"", true)], false),
+        (vec![row("changed, though it is locked", true)], true),
+        (vec![row("renamed to \"a, unlocked, b\"", true)], false),
     ] {
         rig.f.set_pending(Ok(PreviewRow {
             token: token(),
             needs_yes: true,
+            always_asks: asks,
             items: items.clone(),
         }));
         let r = rig.apply(mcp(), Some("Helper Chat"));
@@ -1268,5 +1271,44 @@ fn a_standing_approval_never_unlocks_a_track() {
         } else {
             assert_eq!(r.unwrap(), standing, "{items:?}");
         }
+    }
+}
+
+/// The sheet shows 40 lines: an unlock is among them, whatever else the
+/// request does before it.
+#[test]
+fn the_sheet_shows_every_unlock_of_a_long_list() {
+    use vizdaw_app::co_producer::approval::PendingApproval;
+    use vizdaw_ffi::co_producer_fixture::{flag, int};
+    let s = vizdaw_ffi::Session::new_empty().unwrap();
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    for _ in 0..4 {
+        s.new_track(seq, vizdaw_ffi::TrackKindRow::Midi, None)
+            .unwrap();
+    }
+    let lanes: Vec<u64> = s.lanes(seq).unwrap().iter().map(|l| l.id).collect();
+    let set = |lane: u64, name: &str, on: bool| PlannedRow {
+        id: "track.set_flags".into(),
+        args: vec![int("seq", seq), int("lane", lane), flag(name, on)],
+    };
+    for lane in &lanes[..3] {
+        let lock = set(*lane, "locked", true);
+        s.run_translated(lock.id, lock.args).unwrap();
+    }
+    let mut plan: Vec<PlannedRow> = (0..24).map(|i| set(lanes[3], "solo", i % 2 == 0)).collect();
+    plan.extend(lanes[..3].iter().map(|l| set(*l, "locked", false)));
+    let p = s.co_producer_preview(plan).unwrap();
+    assert!(p.items.len() > 40, "{}", p.items.len());
+    let pending = PendingApproval {
+        doc: rig().id,
+        identity: ClientIdentity::Unknown,
+        label: None,
+        items: p.items,
+    };
+    let lines = ApprovalSheetModel::new(pending, "Song".into(), token()).lines();
+    assert_eq!(lines.len(), 41);
+    for (i, line) in lines[..3].iter().enumerate() {
+        assert!(line.starts_with(&format!("Track {}, ", i + 1)), "{lines:?}");
+        assert!(line.ends_with(": unlocked"), "{lines:?}");
     }
 }

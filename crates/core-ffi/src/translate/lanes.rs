@@ -58,9 +58,12 @@ pub(crate) fn set_flags(
     let steps = [lock(false), flags, hide, lock(true)];
     let cmds: Vec<Command> = steps.into_iter().flatten().map(Command::Lane).collect();
     if cmds.is_empty() {
-        return Err(model(format!(
-            "{id}: give at least one of `mute`, `solo`, `hidden` and `locked`"
-        )));
+        let flags = if core_control::track_flags::OFFERED {
+            "`mute`, `solo`, `hidden` and `locked`"
+        } else {
+            "`mute` and `solo`"
+        };
+        return Err(model(format!("{id}: give at least one of {flags}")));
     }
     Ok(cmds)
 }

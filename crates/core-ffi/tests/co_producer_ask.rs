@@ -1156,7 +1156,6 @@ fn by_hand(s: &Session, plan: Vec<PlannedRow>) {
 /// whoever's track it is, and no standing yes answers for it.
 #[test]
 fn unlocking_always_asks() {
-    use vizdaw_ffi::co_producer_ask::always_asks;
     let _g = serial();
     let (s, fx) = fixture();
     let (seq, own, theirs) = (fx.seq, fx.own_midi, fx.composers_midi);
@@ -1164,17 +1163,17 @@ fn unlocking_always_asks() {
     // no yes.
     for name in ["locked", "hidden"] {
         let p = preview(&s, set_flag(seq, own, name, true));
-        assert!(!p.needs_yes && !always_asks(&p.items), "{p:?}");
+        assert!(!p.needs_yes && !p.always_asks, "{p:?}");
         assert_eq!(p.items.len(), 1, "{p:?}");
         assert_eq!(p.items[0].change, name);
         let p = preview(&s, set_flag(seq, theirs, name, true));
-        assert!(asks_all(&p) && !always_asks(&p.items), "{p:?}");
+        assert!(asks_all(&p) && !p.always_asks, "{p:?}");
     }
     by_hand(&s, set_flag(seq, own, "locked", true));
     by_hand(&s, set_flag(seq, theirs, "locked", true));
     for lane in [own, theirs] {
         let p = preview(&s, set_flag(seq, lane, "locked", false));
-        assert!(asks_all(&p) && always_asks(&p.items), "{p:?}");
+        assert!(asks_all(&p) && p.always_asks, "{p:?}");
         assert_eq!(p.items.len(), 1, "{p:?}");
         assert_eq!(p.items[0].change, "unlocked");
     }
@@ -1183,24 +1182,23 @@ fn unlocking_always_asks() {
     plan.extend(transpose(seq, own, 2));
     plan.extend(set_flag(seq, own, "locked", true));
     let p = preview(&s, plan);
-    assert!(p.needs_yes && always_asks(&p.items), "{p:?}");
+    assert!(p.needs_yes && p.always_asks, "{p:?}");
     let asks: Vec<bool> = p.items.iter().map(|i| i.composers_work).collect();
     assert_eq!(asks, [true, false, false], "{p:?}");
     // With another flag in the same command.
     let mut plan = set_flag(seq, own, "locked", false);
     plan[0].args.push(flag("mute", true));
     let p = preview(&s, plan);
-    assert!(asks_all(&p) && always_asks(&p.items), "{p:?}");
+    assert!(asks_all(&p) && p.always_asks, "{p:?}");
     // A lock that stays asks for nothing.
     let p = preview(&s, flags(seq, own, Some(true), None));
-    assert!(!p.needs_yes && !always_asks(&p.items), "{p:?}");
+    assert!(!p.needs_yes && !p.always_asks, "{p:?}");
 }
 
 /// Undoing its own step gives the composer's song back and needs no yes,
 /// unless it unlocks a track.
 #[test]
 fn an_undo_that_unlocks_asks() {
-    use vizdaw_ffi::co_producer_ask::always_asks;
     let _g = serial();
     let (s, fx) = fixture();
     s.co_producer_begin("lock it".into()).unwrap();
@@ -1209,10 +1207,10 @@ fn an_undo_that_unlocks_asks() {
     s.co_producer_leave();
     s.co_producer_end().unwrap();
     let p = preview(&s, planned("edit.undo", vec![]));
-    assert!(p.needs_yes && always_asks(&p.items), "{p:?}");
+    assert!(p.needs_yes && p.always_asks, "{p:?}");
     s.undo().unwrap();
     let p = preview(&s, planned("edit.redo", vec![]));
-    assert!(!always_asks(&p.items), "it locks: {p:?}");
+    assert!(!p.always_asks, "it locks: {p:?}");
 }
 
 /// A name that reads like the word unlocks nothing.
@@ -1221,10 +1219,10 @@ fn a_track_named_unlocked_asks_as_any_other() {
     let _g = serial();
     let (s, fx) = fixture();
     let mut args = vec![int("seq", fx.seq), int("lane", fx.own_midi)];
-    args.push(text("name", "unlocked"));
+    args.push(text("name", "a, unlocked, b"));
     let p = preview(&s, planned("track.rename", args));
     assert!(!p.needs_yes, "{p:?}");
-    assert!(!vizdaw_ffi::co_producer_ask::always_asks(&p.items), "{p:?}");
+    assert!(!p.always_asks, "{p:?}");
 }
 
 /// The lock's own words reach Co-Producer.
@@ -1264,4 +1262,142 @@ fn co_producer_is_told_a_track_is_locked() {
         }
     }
     assert_eq!(s.debug_document_json(), before);
+}
+
+/// One request of Co-Producer's that runs `plan`: one undo step.
+fn request(s: &Session, plan: Vec<PlannedRow>) {
+    s.co_producer_begin("work on it".into()).unwrap();
+    s.co_producer_enter("2026-12-30 14-00".into()).unwrap();
+    by_hand(s, plan);
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+}
+
+/// `p` asks every time, and its first line says `words` of the track.
+fn asks_first(p: &PreviewRow, words: &str) {
+    assert!(p.needs_yes && p.always_asks, "{p:?}");
+    let first = &p.items[0];
+    assert!(first.thing.starts_with("Track "), "{p:?}");
+    assert_eq!(first.change, words, "{p:?}");
+    assert!(first.composers_work, "{p:?}");
+}
+
+/// Task 7 fix round 1: a request is one step, so an unlock inside it does
+/// not show in its Undo or Redo. What is on a track locked now asks every
+/// time, on anyone's track.
+#[test]
+fn undo_and_redo_of_a_locked_tracks_content_always_ask() {
+    let _g = serial();
+    let undo = || planned("edit.undo", vec![]);
+    let redo = || planned("edit.redo", vec![]);
+    for own in [false, true] {
+        let (s, fx) = fixture();
+        let lane = if own { fx.own_midi } else { fx.composers_midi };
+        by_hand(&s, set_flag(fx.seq, lane, "locked", true));
+        let around = |work: Vec<PlannedRow>, lock: bool| {
+            let mut plan = set_flag(fx.seq, lane, "locked", false);
+            plan.extend(work);
+            if lock {
+                plan.extend(set_flag(fx.seq, lane, "locked", true));
+            }
+            plan
+        };
+        request(&s, around(transpose(fx.seq, lane, 2), true));
+        asks_first(&preview(&s, undo()), "changed, though it is locked");
+        s.undo().unwrap();
+        asks_first(&preview(&s, redo()), "changed, though it is locked");
+        request(&s, around(delete(fx.seq, lane), false));
+        s.undo().unwrap();
+        asks_first(&preview(&s, redo()), "deleted, though it is locked");
+    }
+}
+
+/// A sequence that goes takes its locked tracks with it.
+#[test]
+fn a_redo_that_deletes_a_locked_tracks_sequence_always_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let seq = fx.referenced_seq;
+    assert_ne!(seq, fx.seq);
+    let lane = s.lanes(seq).unwrap()[0].id;
+    by_hand(&s, set_flag(seq, lane, "locked", true));
+    let mut plan = set_flag(seq, lane, "locked", false);
+    plan.extend(planned("sequence.delete", vec![int("seq", seq)]));
+    request(&s, plan);
+    s.undo().unwrap();
+    let p = preview(&s, planned("edit.redo", vec![]));
+    asks_first(&p, "deleted, though it is locked");
+}
+
+/// With a locked track in the song, an Undo or Redo that leaves it alone
+/// asks no more than before.
+#[test]
+fn undo_beside_a_locked_track_asks_no_more_than_before() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    by_hand(&s, set_flag(fx.seq, fx.composers_midi, "locked", true));
+    request(&s, transpose(fx.seq, fx.own_midi, 2));
+    let p = preview(&s, planned("edit.undo", vec![]));
+    assert!(!p.needs_yes && !p.always_asks, "{p:?}");
+    s.undo().unwrap();
+    let p = preview(&s, planned("edit.redo", vec![]));
+    assert!(p.needs_yes && !p.always_asks, "{p:?}");
+    // What a lock leaves free is free here too.
+    request(&s, flags(fx.seq, fx.composers_midi, Some(true), None));
+    let p = preview(&s, planned("edit.undo", vec![]));
+    assert!(!p.needs_yes && !p.always_asks, "{p:?}");
+}
+
+/// The unlocks come first, however many lines the request has.
+#[test]
+fn unlocks_come_first_in_a_long_list() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let locked = [fx.composers_midi, fx.own_midi, fx.own_synth_midi];
+    for lane in locked {
+        by_hand(&s, set_flag(fx.seq, lane, "locked", true));
+    }
+    let mut plan = Vec::new();
+    for (i, lane) in locked.into_iter().enumerate() {
+        for n in 0..8 {
+            plan.extend(set_flag(fx.seq, fx.composers_audio, "solo", n % 2 == 0));
+        }
+        plan.extend(set_flag(fx.seq, lane, "locked", false));
+        assert_eq!(plan.len(), 9 * (i + 1));
+    }
+    let p = preview(&s, plan);
+    assert!(p.items.len() > 40 && p.always_asks, "{p:?}");
+    let unlocks = |i: &vizdaw_ffi::ChangeItemRow| i.change == "unlocked";
+    assert!(p.items[..3].iter().all(unlocks), "{p:?}");
+    assert!(!p.items[3..].iter().any(unlocks), "{p:?}");
+}
+
+/// The session refuses a standing approval for what asks every time.
+#[test]
+fn a_take_that_unlocks_needs_the_sheet() {
+    use vizdaw_ffi::co_producer::{CoProducerApproval as By, NEEDS_APPROVAL};
+    let _g = serial();
+    let (s, fx) = fixture();
+    by_hand(&s, set_flag(fx.seq, fx.composers_midi, "locked", true));
+    s.co_producer_begin("unlock it".into()).unwrap();
+    let unlock = set_flag(fx.seq, fx.composers_midi, "locked", false);
+    let hide = set_flag(fx.seq, fx.composers_midi, "hidden", true);
+    let take = |plan: &Vec<PlannedRow>, by: By| {
+        let p = preview(&s, plan.clone());
+        assert!(p.needs_yes, "{p:?}");
+        s.co_producer_enter("2026-12-30 15-00".into()).unwrap();
+        let r = s.co_producer_take(p.token, plan.clone(), by);
+        s.co_producer_leave();
+        r
+    };
+    for by in [By::None, By::Standing] {
+        match take(&unlock, by) {
+            Err(vizdaw_ffi::VizError::Model { message }) => assert_eq!(message, NEEDS_APPROVAL),
+            other => panic!("{by:?}: {other:?}"),
+        }
+    }
+    take(&unlock, By::Sheet).unwrap();
+    // Hiding is a change like any other.
+    take(&hide, By::Standing).unwrap();
+    s.co_producer_end().unwrap();
 }

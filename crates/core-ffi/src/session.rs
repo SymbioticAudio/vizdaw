@@ -5764,7 +5764,7 @@ impl Session {
             let (items, files) = crate::translate::midi::recording_reads(|| {
                 cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
             });
-            let items = items?;
+            let cp::Previewed { items, always_asks } = items?;
             let token = cp::fresh_token()?;
             let needs_yes = items.iter().any(|i| i.composers_work);
             let pending = cp::PendingPreview {
@@ -5774,6 +5774,7 @@ impl Session {
                 path: inner.path.clone(),
                 canonical: cp::canonical(&plan),
                 needs_yes,
+                always_asks,
                 items,
                 files,
             };
@@ -5800,7 +5801,9 @@ impl Session {
     /// or a standing approval for the asking app). With
     /// [`CoProducerApproval::None`](crate::co_producer::CoProducerApproval)
     /// it is `Model` "VizDAW's own approval is needed for this change.",
-    /// and the token is used up as by any take.
+    /// and the token is used up as by any take. So it is with a standing
+    /// approval for a preview that asks every time
+    /// ([`PreviewRow::always_asks`](crate::co_producer::PreviewRow)).
     pub fn co_producer_take(
         &self,
         token: String,
@@ -5812,6 +5815,7 @@ impl Session {
             let mut inner = self.lock_inner();
             let pending = inner.co_producer_preview.take();
             let yes = pending.as_ref().is_some_and(|p| p.needs_yes);
+            let every_time = pending.as_ref().is_some_and(|p| p.always_asks);
             let files = pending
                 .as_ref()
                 .map(|p| p.files.clone())
@@ -5832,7 +5836,12 @@ impl Session {
                 path: inner.path.as_deref(),
             };
             crate::co_producer::check_take(pending, &token, &plan, now)?;
-            if yes && approval == CoProducerApproval::None {
+            let approved = match approval {
+                CoProducerApproval::None => !yes,
+                CoProducerApproval::Standing => !every_time,
+                CoProducerApproval::Sheet => true,
+            };
+            if !approved {
                 return Err(VizError::Model {
                     message: NEEDS_APPROVAL.into(),
                 });

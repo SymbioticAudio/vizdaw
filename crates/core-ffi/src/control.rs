@@ -1666,6 +1666,16 @@ fn song_info_json(i: &crate::interchange::SongInfoRow) -> Value {
     })
 }
 
+/// `lane`, a track's row, without the flags of hiding and locking that are
+/// off while the app does not offer them: what no one can use is not told.
+fn told_flags(mut lane: Value) -> Value {
+    use core_control::track_flags::{OFFERED, PARAMS};
+    if !OFFERED && let Some(row) = lane.as_object_mut() {
+        row.retain(|name, on| !PARAMS.contains(&name.as_str()) || *on != json!(false));
+    }
+    lane
+}
+
 /// A lane's input as the channel spells it (`channel`s from 1).
 fn lane_input_json(i: &crate::edit::LaneInputRow) -> Value {
     match i {
@@ -2064,7 +2074,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     "modifiers": core_control::bindings::slot_modifiers_text(k.modifiers),
                 })),
             })).collect::<Vec<_>>(),
-            "lanes": lanes.iter().map(|l| json!({
+            "lanes": lanes.iter().map(|l| told_flags(json!({
                 "id": l.id, "name": l.name, "destination": l.destination,
                 "co_producer": l.co_producer,
                 "events": l.midi_event_count, "midi_regions": l.midi_region_count,
@@ -2091,7 +2101,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::tracks::TrackKindRow::Instrument => "instrument",
                     crate::tracks::TrackKindRow::Midi => "midi",
                 },
-            })).collect::<Vec<_>>(),
+            }))).collect::<Vec<_>>(),
             // `index` is what marker.rename and marker.remove take.
             "markers": markers.iter().enumerate().map(|(i, m)| json!({
                 "index": i + 1, "tick": m.tick, "name": m.name,

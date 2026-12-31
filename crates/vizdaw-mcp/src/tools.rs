@@ -6,6 +6,7 @@
 use core_control::co_producer::MAX_PLAN;
 use core_control::params::{MAX_PATH, MAX_STRING};
 use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, TOKEN_LEN};
+use core_control::track_flags::{OFFERED, PARAMS};
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
@@ -347,6 +348,14 @@ fn time_report_tool() -> Value {
     )
 }
 
+/// What `change` and `apply_change` add about locked tracks.
+const LOCKS: &str = " It asks every time before a track is unlocked, and before an Undo or Redo changes a locked track, on Co-Producer's own tracks and for an always allowed app too. Any other change to what is on a locked track is refused.";
+
+/// `about` with [`LOCKS`], once the app offers locking tracks.
+fn told_of_locks(about: &str) -> String {
+    format!("{about}{}", if OFFERED { LOCKS } else { "" })
+}
+
 /// Co-Producer's own tools, with Ruling 12's descriptions.
 fn own_tools() -> Vec<Value> {
     let quiet = || json!({"destructiveHint": false, "openWorldHint": false});
@@ -376,14 +385,18 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             CHANGE,
-            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
+            &told_of_locks(
+                "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
+            ),
             &[("commands", plan_schema())],
             &["commands"],
             json!({"destructiveHint": true}),
         ),
         own_tool(
             APPLY_CHANGE,
-            "Apply a change the composer has agreed to in this chat, with the token and the same commands change returned. Fails if the song changed since, or the token was used. VizDAW then asks the composer too, unless they always allow this app.",
+            &told_of_locks(
+                "Apply a change the composer has agreed to in this chat, with the token and the same commands change returned. Fails if the song changed since, or the token was used. VizDAW then asks the composer too, unless they always allow this app.",
+            ),
             &[
                 (
                     "token",
@@ -1232,7 +1245,8 @@ const ADDED: &str = " \u{2014} added by Co-Producer";
 
 /// Ruling 8: `show_tracks`' text and `structuredContent`, from
 /// `state.get document` and `state.get mixer`. Each list stops at
-/// [`MAX_SHOWN`] lines, then "- and N more".
+/// [`MAX_SHOWN`] lines, then "- and N more". A hidden or locked track says
+/// so once the app offers them.
 pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
     let title = shown(document.get("title"), "Untitled");
     let seq = document.get("selected_seq").cloned().unwrap_or(Value::Null);
@@ -1249,6 +1263,9 @@ pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
     for (i, l) in lanes.iter().enumerate().take(MAX_SHOWN) {
         let (name, kind) = (shown(l.get("name"), "?"), shown(l.get("kind"), "?"));
         let mark = if flag(l) { ADDED } else { "" };
+        let is = |name: &str| OFFERED && l.get(name).and_then(Value::as_bool) == Some(true);
+        let flags = PARAMS.iter().copied().filter(|name| is(name));
+        let said: String = flags.clone().map(|name| format!(", {name}")).collect();
         // The destination's name, or none (a track nothing plays).
         let destination = l
             .get("destination")
@@ -1259,14 +1276,18 @@ pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
             None => "no destination".into(),
         };
         text.push_str(&format!(
-            "\n- Track {}, {name}: {kind}, {plays}{mark}",
+            "\n- Track {}, {name}: {kind}, {plays}{said}{mark}",
             i + 1
         ));
-        tracks.push(json!({
+        let mut track = json!({
             "seq": seq, "lane": l.get("id").cloned().unwrap_or(Value::Null), "n": i + 1,
             "name": name, "kind": kind, "destination": destination,
             "co_producer": flag(l),
-        }));
+        });
+        if let Some(track) = track.as_object_mut() {
+            track.extend(flags.map(|name| (name.to_string(), json!(true))));
+        }
+        tracks.push(track);
     }
     if lanes.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", lanes.len() - MAX_SHOWN));
