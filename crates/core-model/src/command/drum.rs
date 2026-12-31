@@ -8,7 +8,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, DestId, DrumRowId, EventId, LaneId, SeqId};
 use crate::lane::{DrumLayout, DrumRow, Lane, Take};
-use crate::midi_region::rehome;
+use crate::midi_region::{cut_length, is_hidden, rehome, set_length};
 use crate::rules::{check_positive, check_ticks};
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,7 +234,9 @@ fn mark_drum(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Resu
 /// Moves `row`'s active-take notes from `lane` to `to_lane`. With `mirror`
 /// (Split Row to Own Track) they keep their region boundaries in matching
 /// regions there ([`mirror_regions`]); without it (Move Row to Track) they
-/// are re-homed on the target by the moving-notes rule.
+/// are re-homed on the target by the moving-notes rule as they were heard:
+/// one its region hides stays behind, and one its region's end cuts keeps
+/// the cut.
 fn move_row(
     d: &mut Document,
     seq: SeqId,
@@ -253,7 +255,15 @@ fn move_row(
     // A normal target lane becomes a drum lane with rows for its own notes
     // first, so none of them drop out of the drum view.
     mark_drum(d, seq, to_lane, r)?;
-    let ids = row_events(&src, &moved, true);
+    let mut ids = row_events(&src, &moved, true);
+    if !mirror {
+        ids.retain(|id| !is_hidden(d, *id));
+        for id in &ids {
+            if let Some(heard) = cut_length(d, *id) {
+                set_length(d, *id, heard)?;
+            }
+        }
+    }
     // Keep the sound: pin the source lane's destination when it differs.
     let pin = if moved.dest.is_none() && src.midi_dest != dst.midi_dest {
         src.midi_dest

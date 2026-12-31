@@ -7,7 +7,7 @@ use crate::document::{Document, EventLoc};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::lane::Take;
+use crate::lane::{QuantizeSpec, Take};
 use crate::meter::MeterMap;
 use crate::rules::check_event_fields;
 use crate::time::{PPQ, Tick};
@@ -333,6 +333,16 @@ struct Windows {
     /// The longest window: no window starting before `t - longest` can
     /// reach `t`.
     longest: Tick,
+    /// The edges ([`Edge`]) whose cut [`keep_cut`] has made real: nothing
+    /// is left behind them, however far they move on.
+    kept: BTreeSet<(EventId, Edge)>,
+}
+
+/// An edge of a region's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    Start,
+    End,
 }
 
 impl Windows {
@@ -342,6 +352,7 @@ impl Windows {
             sorted: Vec::new(),
             by_id: BTreeMap::new(),
             longest: Tick::ZERO,
+            kept: BTreeSet::new(),
         };
         for id in d.regions_on(loc.seq, loc.lane, loc.take) {
             if let Some((s, x)) = d.event(id).ok().and_then(|(e, _)| window(e)) {
@@ -432,6 +443,112 @@ pub(crate) fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick)
     Ok(())
 }
 
+/// How long a note that plays in a region's window ending at `end` is
+/// heard: its `duration`, or less when the end cuts it. The end cuts it as
+/// it plays, so after the track's play quantize `quantize`.
+fn heard_length(quantize: Option<&QuantizeSpec>, tick: Tick, duration: Tick, end: Tick) -> Tick {
+    let at = quantize.map_or(tick, |q| q.apply(tick));
+    // Quantized onto or past the end, it keeps its room (`Walk::play`).
+    let from = if at >= end { tick } else { at };
+    duration.min(end - from)
+}
+
+/// Whether event `id` belongs to a region whose window does not hold it:
+/// it is silent.
+pub fn is_hidden(d: &Document, id: EventId) -> bool {
+    let Ok((e, _)) = d.event(id) else {
+        return false;
+    };
+    e.region
+        .filter(|_| check_owner(d, id).is_ok())
+        .and_then(|r| window(d.event(r).ok()?.0))
+        .is_some_and(|(s, x)| e.tick < s || e.tick >= x)
+}
+
+/// The length note `id` is heard with when its region's end cuts it;
+/// `None` for a note heard whole, a hidden one and any other event.
+pub(crate) fn cut_length(d: &Document, id: EventId) -> Option<Tick> {
+    let (e, loc) = d.event(id).ok()?;
+    let EventBody::Note { duration, .. } = e.body else {
+        return None;
+    };
+    let region = e.region.filter(|_| check_owner(d, id).is_ok())?;
+    let (s, x) = window(d.event(region).ok()?.0)?;
+    if e.tick < s || e.tick >= x {
+        return None;
+    }
+    let lane = d.lane(loc.seq, loc.lane).ok()?;
+    let heard = heard_length(lane.play_quantize.as_ref(), e.tick, duration, x);
+    (heard < duration).then_some(heard)
+}
+
+/// Makes real what region `rid`'s window does at each edge that moves
+/// outwards when the window becomes `[start, end)` (owner, 2026-12-30:
+/// what a trim cut stays cut). Of the events it owns, those behind such an
+/// edge are removed, and a note its end cuts gets the length it is heard
+/// with, so the grown window plays what the old one did. The events in
+/// `edited` are left as they are. Call it before the window changes.
+///
+/// A region's end sends nothing of its own: a controller, pedal or bend
+/// left on by a hidden event stays on after it, with or without that event.
+pub(crate) fn keep_cut(
+    d: &mut Document,
+    rid: EventId,
+    (start, end): (Tick, Tick),
+    edited: &BTreeSet<EventId>,
+    r: &mut Report,
+) -> Result<()> {
+    let (e, loc) = d.event(rid)?;
+    let Some((s, x)) = window(e) else {
+        return Ok(());
+    };
+    let (before, after) = (start < s, end > x);
+    if !before && !after {
+        return Ok(());
+    }
+    let mut gone = Vec::new();
+    let mut cut = Vec::new();
+    {
+        let lane = d.lane(loc.seq, loc.lane)?;
+        let take = lane
+            .take(loc.take)
+            .ok_or(ModelError::UnknownId(AnyId::Take(loc.take)))?;
+        let from = if before { Tick::MIN } else { s };
+        let to = if after { Tick::MAX } else { s };
+        for (_, e) in take.events.range((from, EventId(0))..(to, EventId(0))) {
+            if e.region != Some(rid) || edited.contains(&e.id) {
+                continue;
+            }
+            if e.tick < s || e.tick >= x {
+                gone.push(e.id);
+            } else if after && let EventBody::Note { duration, .. } = e.body {
+                let heard = heard_length(lane.play_quantize.as_ref(), e.tick, duration, x);
+                if heard < duration {
+                    cut.push((e.id, heard));
+                }
+            }
+        }
+    }
+    for id in gone {
+        d.remove_event(id)?;
+        r.removed.push(AnyId::Event(id));
+    }
+    for (id, heard) in cut {
+        set_length(d, id, heard)?;
+    }
+    Ok(())
+}
+
+/// Gives note `id` the length `length`.
+pub(crate) fn set_length(d: &mut Document, id: EventId, length: Tick) -> Result<()> {
+    let mut e = d.event(id)?.0.clone();
+    if let EventBody::Note { duration, .. } = &mut e.body {
+        *duration = length;
+    }
+    d.replace_event(e)?;
+    Ok(())
+}
+
 /// Gives event `id` the owner `rid`.
 fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
     let mut e = d.event(id)?.0.clone();
@@ -456,6 +573,9 @@ fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
 /// cuts it. Events whose owner is itself in `ids` are carried with their
 /// region and are skipped (R2): every event in `ids` moved by the same
 /// delta.
+///
+/// A region that grows here brings back nothing it hid or cut but the
+/// events of `ids` ([`keep_cut`]).
 pub(crate) fn rehome(d: &mut Document, ids: &[EventId], r: &mut Report) -> Result<()> {
     rehome_moved(d, ids, None, r)
 }
@@ -489,12 +609,39 @@ pub(crate) fn rehome_moved(
         let windows = takes
             .entry((loc.seq, loc.lane, loc.take))
             .or_insert_with(|| Windows::of(d, &loc));
-        rehome_one(d, id, windows, r)?;
+        rehome_one(d, id, windows, &carried, r)?;
     }
     Ok(())
 }
 
-fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Report) -> Result<()> {
+/// Grows region `id`'s window to `[start, end)` for an edit of `edited`.
+fn grow(
+    d: &mut Document,
+    id: EventId,
+    (start, end): (Tick, Tick),
+    windows: &mut Windows,
+    edited: &BTreeSet<EventId>,
+    r: &mut Report,
+) -> Result<()> {
+    if let Some((s, x)) = windows.get(id) {
+        // Once per edge: a region grown bar by bar is walked once.
+        let first = start < s && windows.kept.insert((id, Edge::Start));
+        let last = end > x && windows.kept.insert((id, Edge::End));
+        let to = (if first { start } else { s }, if last { end } else { x });
+        keep_cut(d, id, to, edited, r)?;
+    }
+    set_window(d, id, start, end)?;
+    windows.set(id, start, end);
+    Ok(())
+}
+
+fn rehome_one(
+    d: &mut Document,
+    id: EventId,
+    windows: &mut Windows,
+    edited: &BTreeSet<EventId>,
+    r: &mut Report,
+) -> Result<()> {
     let (e, loc) = d.event(id)?;
     let tick = e.tick;
     let end = span(e).1.max(tick);
@@ -511,8 +658,7 @@ fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Repo
         if let Some((s, x)) = windows.get(h) {
             let grown = bar_ceil(&meter, end);
             if end > x && !windows.overlaps_other(h, x, grown) {
-                set_window(d, h, s, grown)?;
-                windows.set(h, s, grown);
+                grow(d, h, (s, grown), windows, edited, r)?;
             }
         }
         return set_owner(d, id, h);
@@ -522,13 +668,14 @@ fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Repo
         let start = s.min(bar_floor(&meter, tick));
         let stop = x.max(bar_ceil(&meter, reach));
         if !windows.overlaps_other(o, start, s) && !windows.overlaps_other(o, x, stop) {
-            windows.set(o, start, stop);
-            return set_window(d, o, start, stop);
+            return grow(d, o, (start, stop), windows, edited, r);
         }
     }
     // Step 4: a new whole-bar region.
     let (start, stop) = (bar_floor(&meter, tick), bar_ceil(&meter, reach));
     let rid = new_region_for(d, loc.seq, loc.lane, loc.take, start, stop, r)?;
     windows.set(rid, start, stop);
+    // A new region hides nothing.
+    windows.kept.extend([(rid, Edge::Start), (rid, Edge::End)]);
     set_owner(d, id, rid)
 }

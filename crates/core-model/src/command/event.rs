@@ -7,7 +7,9 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
-use crate::midi_region::{copy_events, expand_regions, rehome, uncap, uncap_if_placed};
+use crate::midi_region::{
+    copy_events, cut_length, expand_regions, keep_cut, rehome, uncap, uncap_if_placed, window,
+};
 use crate::modify::scale_step;
 use crate::placement::{TrackKind, region_refusal};
 use crate::rules::{check_event, check_event_fields};
@@ -445,6 +447,13 @@ fn duplicate_events(
         let loc = d.locate(src.id)?;
         if copy.region.is_none() {
             copy.region = src.region;
+            // The copy of a note its region's end cuts sounds as it does.
+            if let (Some(heard), EventBody::Note { duration, .. }) =
+                (cut_length(d, src.id), &mut copy.body)
+            {
+                *duration = heard;
+                copy.body.trim_per_note();
+            }
         }
         copy.tick = copy.tick + ticks;
         uncap(&mut copy.body);
@@ -575,6 +584,10 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             let mut ev = spec.clone().with_id(*event);
             ev.region = owner;
             uncap_if_placed(d.event(*event)?.0, &mut ev);
+            // A region given a longer window grows as its edges do.
+            if let Some(to) = window(&ev) {
+                keep_cut(d, *event, to, &BTreeSet::new(), r)?;
+            }
             d.replace_event(ev)?;
             ensure_drum_row(d, *event, r)?;
             rehome_changed(d, &before, r)?;

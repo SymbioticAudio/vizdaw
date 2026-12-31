@@ -712,8 +712,8 @@ impl DocumentModel {
     /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
     /// selected regions joined into one, one undo step. Fewer than two
     /// says "Select two or more regions to join"; the core's refusals
-    /// (audio, more than one track, a loop) and the hidden notes it
-    /// brought back show in the status line. Whether it applied.
+    /// (audio, more than one track, a loop) show in the status line.
+    /// Whether it applied.
     pub fn join_selected_regions(&mut self) -> bool {
         let regions = self.selected_regions();
         if regions.len() < 2 {

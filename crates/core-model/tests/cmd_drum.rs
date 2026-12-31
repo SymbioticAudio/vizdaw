@@ -828,7 +828,8 @@ fn split_row_plays_the_same() {
 }
 
 /// Moving a row onto another track re-homes its notes there (the
-/// moving-notes rule): no note keeps an owner on the track it left.
+/// moving-notes rule): no note keeps an owner on the track it left. The one
+/// a trimmed region hides stays behind, hidden.
 #[test]
 fn move_row_rehomes_its_notes_on_the_target() {
     let before = kit_with_regions();
@@ -851,7 +852,7 @@ fn move_row_rehomes_its_notes_on_the_target() {
             assert_eq!(d.event(owner).unwrap().1.lane, LaneId(1), "{e:?}");
         }
     }
-    assert_eq!(moved, 4);
+    assert_eq!(moved, 3);
     assert!(validate(&d).is_empty(), "{:?}", validate(&d));
 }
 
