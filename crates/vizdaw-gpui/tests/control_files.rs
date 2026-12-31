@@ -1514,6 +1514,51 @@ fn plugins_commands_answer_without_a_document(cx: &mut TestAppContext) {
     }
 }
 
+/// What was shown in the file manager.
+#[derive(Default)]
+struct Shown(std::sync::Mutex<Vec<String>>);
+
+impl vizdaw_app::plugin_manager::Revealer for Shown {
+    fn reveal(&self, path: &str) {
+        self.0.lock().unwrap().push(path.to_owned());
+    }
+}
+
+#[gpui::test]
+fn the_presets_folder_is_shown(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    load_prefs(cx);
+    let shown = Arc::new(Shown::default());
+    let revealer = shown.clone();
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |st, _| st.plugin_revealer = revealer);
+    });
+    const ID: &str = "plugins.show_presets_folder";
+    ok(run(&s, cx, ID, json!({})));
+    ok(run(&s, cx, ID, json!({"slot": 7})));
+    assert_eq!(*shown.0.lock().unwrap(), ["/presets", "/presets/slot 7"]);
+    // A key: a refusal is the status line.
+    let doc = cx.update(|cx| AppState::global(cx).read(cx).store.front().unwrap());
+    cx.update(|cx| control::show_presets_folder(None, doc, cx));
+    cx.run_until_parked();
+    assert_eq!(shown.0.lock().unwrap().len(), 3);
+    let no = || VizError::Model {
+        message: "The disk is full.".into(),
+    };
+    s.core.fail_next("presets_folder", no());
+    let e = run(&s, cx, ID, json!({})).unwrap_err();
+    assert_eq!(e.message, "The disk is full.");
+    s.core.fail_next("presets_folder", no());
+    cx.update(|cx| control::show_presets_folder(None, doc, cx));
+    cx.run_until_parked();
+    let status = cx.update(|cx| {
+        let d = AppState::global(cx).read(cx).store.document(doc).unwrap();
+        d.status().map(String::from)
+    });
+    assert_eq!(status.as_deref(), Some("The disk is full."));
+    assert_eq!(shown.0.lock().unwrap().len(), 3);
+}
+
 #[cfg(not(feature = "multiq-install"))]
 #[gpui::test]
 fn plugins_install_is_not_offered_in_this_build(cx: &mut TestAppContext) {

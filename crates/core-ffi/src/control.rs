@@ -2249,6 +2249,9 @@ pub fn result_json(r: &ControlResult) -> Value {
             if !row.presets.is_empty() {
                 put(&mut j, "presets", json!(row.presets));
             }
+            if !row.your_presets.is_empty() {
+                put(&mut j, "your_presets", json!(row.your_presets));
+            }
             j
         }
         ControlResult::CoProducerMidiNotes { doc, row } => json!({

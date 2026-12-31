@@ -2466,7 +2466,7 @@ fn plugin_tools_are_listed() {
     let params = tool_named(&mut m, "plugin_params");
     assert_eq!(
         params["description"],
-        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing."
+        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), its factory presets, and the composer's own presets for any plug-in, both for mixer.load_preset. Slots are in show_mixer. Changes nothing."
     );
     assert_eq!(params["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2521,7 +2521,7 @@ fn plugin_tools_are_listed() {
         .to_string();
     assert!(
         change.contains(
-            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
+            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, mixer.delete_preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
         ),
         "{change}"
     );
@@ -4640,6 +4640,61 @@ fn list_plugins_tool_text_names_builtins() {
             "Presets (mixer.load_preset): Gentle Bus, Vocal, Drum Smash",
         ]
     );
+}
+
+/// Own presets Task 6: the composer's presets are listed apart from the
+/// factory ones, and a long list is cut.
+#[test]
+fn plugin_params_lists_the_composers_presets() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let mut answer = |yours: Value| {
+        app.script(Answer::Ok(json!({
+            "doc": "d1", "slot": 4, "plugin": "builtin:compressor", "running": true,
+            "params": [], "presets": ["Vocal"], "your_presets": yours,
+        })));
+        text(&m.call("plugin_params", json!({"slot": 4})))
+    };
+    let t = answer(json!(["Bass", "Lead"]));
+    assert!(
+        t.ends_with(
+            "\nPresets (mixer.load_preset): Vocal\nThe composer's own presets (mixer.load_preset with from \"yours\"): Bass, Lead"
+        ),
+        "{t}"
+    );
+    let many: Vec<String> = (0..300).map(|i| format!("P{i}")).collect();
+    let t = answer(json!(many));
+    assert!(t.contains("P199") && !t.contains("P200"), "{t}");
+    assert!(t.contains("100 more"), "{t}");
+}
+
+/// Co-Producer saves presets under new names only: the tool has no
+/// `replace`, and says what Undo leaves.
+#[test]
+fn saving_a_preset_has_no_replace() {
+    let dir = support_dir();
+    let _app = FakeApp::start(dir.path());
+    let mut m = Mcp::spawn(dir.path());
+    let save = tool_named(&mut m, "mixer_save_preset");
+    let params = save["inputSchema"]["properties"].as_object().unwrap();
+    assert!(params.contains_key("slot") && params.contains_key("name"));
+    assert!(!params.contains_key("replace"), "{save}");
+    let d = save["description"].as_str().unwrap();
+    assert!(
+        d.contains("it stays when the song or a request is undone"),
+        "{d}"
+    );
+    // These go through `change`.
+    let list = m.result("tools/list", json!({}));
+    let names = list["tools"].as_array().unwrap();
+    for id in [
+        "mixer_load_preset",
+        "mixer_rename_preset",
+        "mixer_delete_preset",
+    ] {
+        assert!(!names.iter().any(|t| t["name"] == id), "{id}");
+    }
 }
 
 /// Plugin-suite Task 9: the drums recipe puts the built-in Channel EQ on

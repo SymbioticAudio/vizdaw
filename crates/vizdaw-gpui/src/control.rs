@@ -93,7 +93,7 @@ use crate::transport_fields::NO_FIELDS;
 
 pub mod co_producer;
 pub(crate) mod files;
-pub use files::QuitsWithLastWindow;
+pub use files::{QuitsWithLastWindow, show_presets_folder};
 mod measure;
 #[cfg(test)]
 mod tests;
@@ -521,6 +521,14 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
             if vizdaw_app::plugin_prefs::PLUGIN_COMMANDS.contains(&id.as_str()) =>
         {
             files::run_plugins(id, args, cx)
+        }
+        Command::CommandRun { id, args, window }
+            if vizdaw_app::presets::IDS.contains(&id.as_str()) =>
+        {
+            match target(window.as_ref(), cx) {
+                Ok(entry) => files::run_preset(id, args, &entry, cx),
+                Err(e) => Handled::Reply(Err(e)),
+            }
         }
         // A Region command: Reload's import is answered when it ends, as
         // `media.import`'s; so is To Track.

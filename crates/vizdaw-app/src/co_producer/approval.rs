@@ -237,12 +237,7 @@ impl ApprovalSheetModel {
 
     /// The preview's items, at most 40, then "and N more" (`:175-179`).
     pub fn lines(&self) -> Vec<String> {
-        let all: Vec<String> = self
-            .pending
-            .items
-            .iter()
-            .map(|i| format!("{}: {}", i.thing, i.change))
-            .collect();
+        let all: Vec<String> = self.pending.items.iter().map(ChangeItemRow::line).collect();
         if all.len() <= Self::MAX_LINES {
             return all;
         }

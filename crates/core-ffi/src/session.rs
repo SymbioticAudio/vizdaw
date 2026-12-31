@@ -5403,6 +5403,29 @@ impl Session {
         Self::log_changes(inner, &before, yes);
     }
 
+    /// Logs what this Co-Producer call changed until now, so that a change
+    /// with words of its own can follow ([`Session::log_instead`]).
+    fn log_so_far(inner: &mut Inner) {
+        if let Some(before) = inner.co_producer_entered.take() {
+            let yes = inner.co_producer_yes;
+            Self::log_changes(inner, &before, yes);
+            inner.co_producer_entered = Some(inner.doc().clone());
+        }
+    }
+
+    /// Logs `item` for what changed since [`Session::log_so_far`]; without
+    /// one, nothing is said of it.
+    fn log_instead(inner: &mut Inner, item: Option<core_model::diff::ChangeItem>) {
+        if inner.co_producer_entered.is_none() {
+            return;
+        }
+        inner.co_producer_entered = Some(inner.doc().clone());
+        let yes = inner.co_producer_yes;
+        if let (Some(log), Some(item)) = (inner.co_producer_log.as_mut(), item) {
+            log.items.push((item, yes));
+        }
+    }
+
     /// What changed since `before` goes in the request's log (flagged
     /// `yes` when it followed one), with the undo step its open group will
     /// be: a call's changes, or a Co-Producer job's landing (plan 8c

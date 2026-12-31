@@ -595,6 +595,13 @@ pub trait DocSession: Send + Sync {
     ) -> Result<PresetWork, VizError>;
     /// Moves one of the user's presets to the Trash.
     fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError>;
+    /// Begins preset command `id`, which names the preset (see
+    /// [`Session::preset_command`]).
+    fn preset_command(&self, id: &str, args: &[(String, ArgValue)])
+    -> Result<PresetWork, VizError>;
+    /// The folder of the user's presets for the plug-in in slot `slot`;
+    /// made if missing. Call it off the main thread.
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError>;
     /// Takes the result of preset work into the song. Ask for
     /// [`DocSession::plugin_presets`] again after it, also after an error.
     fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError>;
@@ -1503,6 +1510,16 @@ impl DocSession for Session {
     fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError> {
         Session::preset_delete(self, slot, name, mark)
     }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_command(self, id, args)
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        Session::presets_folder(self, slot)
+    }
     fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError> {
         Session::preset_finish(self, done)
     }
@@ -1888,6 +1905,13 @@ pub trait CoreCalls: Send + Sync {
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {
         vizdaw_ffi::bundled::install_multiq(dest, replace)
     }
+    /// The folder of all the user's plug-in presets; made if missing. Call
+    /// it off the UI thread. No fake may reach the user's own folder.
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Err(VizError::Model {
+            message: "There is no presets folder here.".into(),
+        })
+    }
     /// The installed effects the EQ picker offers (the plug-in catalog's
     /// usable, enabled effects, Multi-Q's own CLAP left out). Reads the
     /// catalog: call it off the UI thread when it may be slow.
@@ -1985,6 +2009,9 @@ fn doc(s: Result<Arc<Session>, VizError>) -> Result<Arc<dyn DocSession>, VizErro
 }
 
 impl CoreCalls for LiveCore {
+    fn presets_folder(&self) -> Result<String, VizError> {
+        vizdaw_ffi::all_presets_folder()
+    }
     fn new_empty(&self) -> Result<Arc<dyn DocSession>, VizError> {
         doc(Session::new_empty())
     }

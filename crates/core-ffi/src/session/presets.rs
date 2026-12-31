@@ -19,6 +19,8 @@
 //! the slot, so it comes back with Undo and goes with any change. It is not
 //! in the song.
 
+pub(crate) mod commands;
+
 use super::{Inner, Session, edit_open_busy};
 use crate::co_producer::CHANGED;
 use crate::error::VizError;
@@ -34,6 +36,7 @@ use core_control::registry::ArgValue;
 use core_host::builtin;
 use core_host::{PluginHost, SlotState, Sound, SoundError};
 use core_model::automation::{automated_params, slot_params};
+use core_model::diff::preset_load_item;
 use core_model::document::Document;
 use core_model::ids::{PluginInstanceId, StateBlobId};
 use core_model::looper::is_looper;
@@ -326,6 +329,11 @@ pub struct PresetWork {
     plugin: PluginRef,
     store: PresetStore,
     ask: Ask,
+    /// Co-Producer's, from a preview: only the very file that was shown
+    /// will do.
+    shown: bool,
+    /// Held while it may write.
+    _writes: Option<commands::Underway>,
 }
 
 #[derive(Debug)]
@@ -337,11 +345,14 @@ enum Ask {
     Save {
         file: PresetFile,
         replace: Option<FileMark>,
+        /// Replace whatever has the name: a command said so.
+        over: bool,
         /// What [`Presets`] knows it as.
         id: u64,
     },
-    Rename(PresetName, PresetName, FileMark),
-    Delete(PresetName, FileMark),
+    /// Without a mark: the only one of its name.
+    Rename(PresetName, PresetName, Option<FileMark>),
+    Delete(PresetName, Option<FileMark>),
 }
 
 /// What [`PresetWork::run`] did, for [`Session::preset_finish`].
@@ -353,6 +364,8 @@ pub struct PresetDone {
     /// The files, listed after the work, and when ([`next_number`]).
     list: Option<(u64, PresetList)>,
     did: Did,
+    /// As [`PresetWork`] has it.
+    shown: bool,
 }
 
 #[derive(Debug)]
@@ -364,10 +377,10 @@ enum Did {
     Rename(
         PresetName,
         PresetName,
-        FileMark,
+        Option<FileMark>,
         Result<FileMark, StoreError>,
     ),
-    Delete(PresetName, FileMark, Result<(), StoreError>),
+    Delete(PresetName, Option<FileMark>, Result<(), StoreError>),
 }
 
 impl PresetWork {
@@ -383,18 +396,35 @@ impl PresetWork {
                     StoreError::Gone => why_gone(store, plugin, &name),
                     e => e,
                 });
+                // The store gives a changed one too, when it is the only one.
+                let r = match r {
+                    Ok((_, now)) if self.shown && Some(now) != mark => Err(StoreError::Changed),
+                    r => r,
+                };
                 Did::Load(name, r)
             }
-            Ask::Save { file, replace, id } => {
-                let r = store.save(&file, replace);
+            Ask::Save {
+                file,
+                replace,
+                over,
+                id,
+            } => {
+                let r = match store.save(&file, replace) {
+                    Err(StoreError::Taken(mark)) if over => store.save(&file, Some(mark)),
+                    r => r,
+                };
                 Did::Save(file.name, id, r)
             }
             Ask::Rename(from, to, mark) => {
-                let r = store.rename(plugin, &from, &to, mark);
+                let r = marked(store, plugin, &from, mark);
+                let mark = r.as_ref().ok().copied();
+                let r = r.and_then(|m| store.rename(plugin, &from, &to, m));
                 Did::Rename(from, to, mark, r)
             }
             Ask::Delete(name, mark) => {
-                let r = store.delete(plugin, &name, mark);
+                let r = marked(store, plugin, &name, mark);
+                let mark = r.as_ref().ok().copied();
+                let r = r.and_then(|m| store.delete(plugin, &name, m));
                 Did::Delete(name, mark, r)
             }
         };
@@ -404,7 +434,14 @@ impl PresetWork {
             plugin: self.plugin,
             list,
             did,
+            shown: self.shown,
         }
+    }
+
+    /// Whether [`PresetWork::run`] reads or writes any: a factory preset's
+    /// does not, and is done at once on any thread.
+    pub fn has_files(&self) -> bool {
+        !matches!(self.ask, Ask::Factory(_))
     }
 
     /// Work on `slot` that touches no file, for a session that is scripted.
@@ -414,6 +451,8 @@ impl PresetWork {
             plugin: builtin::looper::looper_ref(),
             store: PresetStore::new(Default::default(), None),
             ask: Ask::Factory(String::new()),
+            shown: false,
+            _writes: None,
         }
     }
 }
@@ -523,6 +562,7 @@ impl Session {
             let was = self.showed(&inner, id);
             let riding = inner.riding_of(id);
             let had = Settings::of(inner.doc(), id);
+            Self::log_so_far(&mut inner);
             let history = &mut inner.history;
             let sound = timed(&plugin, "giving its settings", || {
                 plugins::with(self.id, |p| {
@@ -542,6 +582,8 @@ impl Session {
                     )),
                 })?;
             Self::keep_shown(&mut inner, was.into_iter().collect());
+            // Storing it is no change of the song's sound.
+            Self::log_instead(&mut inner, None);
             // The title shows Edited when the song did not have it.
             inner.news.doc_changed |= Settings::of(inner.doc(), id) != had;
             let number = next_number();
@@ -559,6 +601,7 @@ impl Session {
             let ask = Ask::Save {
                 file,
                 replace,
+                over: false,
                 id: number,
             };
             self.preset_work(&inner, slot, ask)
@@ -579,7 +622,7 @@ impl Session {
             let inner = self.lock_inner();
             let (_, plugin) = preset_slot(&inner, slot)?;
             let from = PresetName::new(&name).map_err(|_| gone(&plugin, &name))?;
-            let ask = Ask::Rename(from, new_name(&plugin, &to)?, mark_of(&mark)?);
+            let ask = Ask::Rename(from, new_name(&plugin, &to)?, Some(mark_of(&mark)?));
             self.preset_work(&inner, slot, ask)
         })
     }
@@ -597,7 +640,7 @@ impl Session {
             let inner = self.lock_inner();
             let (_, plugin) = preset_slot(&inner, slot)?;
             let name = PresetName::new(&name).map_err(|_| gone(&plugin, &name))?;
-            self.preset_work(&inner, slot, Ask::Delete(name, mark_of(&mark)?))
+            self.preset_work(&inner, slot, Ask::Delete(name, Some(mark_of(&mark)?)))
         })
     }
 
@@ -613,6 +656,7 @@ impl Session {
                 plugin,
                 list,
                 did,
+                shown,
             } = done;
             if let Some((at, list)) = list {
                 inner.presets.take_list(&plugin, at, list);
@@ -622,7 +666,7 @@ impl Session {
                 drop(inner);
                 return self.load_factory(slot, &plugin, name);
             }
-            let notes = self.take_did(&mut inner, slot, &plugin, did);
+            let notes = self.take_did(&mut inner, slot, &plugin, did, shown);
             // Also what an older list than the one that is here has.
             inner.presets.drop_unlisted(&plugin);
             inner.snapshot_with(notes?)
@@ -637,8 +681,12 @@ impl Session {
         slot: PluginInstanceId,
         plugin: &PluginRef,
         did: Did,
+        shown: bool,
     ) -> Result<Vec<String>, VizError> {
-        let failed = |e, name, saving| store_error(e, plugin, name, saving);
+        let failed = |e, name, saving| match e {
+            StoreError::Changed | StoreError::Gone if shown => commands::changed(name),
+            e => store_error(e, plugin, name, saving),
+        };
         match did {
             Did::List | Did::Factory(_) => {}
             Did::Load(name, r) => {
@@ -664,7 +712,7 @@ impl Session {
                 };
                 let new = r.map_err(|e| failed(e, said, false))?;
                 inner.presets.retain(plugin, |n| {
-                    if n.is_yours(&name) && n.mark == Some(mark) {
+                    if n.is_yours(&name) && n.mark == mark {
                         *n = Named::yours(&to, new);
                     }
                     true
@@ -673,7 +721,7 @@ impl Session {
             Did::Delete(name, mark, r) => {
                 r.map_err(|e| failed(e, &name, false))?;
                 // Two may have had the name.
-                let it = |n: &Named| n.is_yours(&name) && n.mark == Some(mark);
+                let it = |n: &Named| n.is_yours(&name) && n.mark == mark;
                 inner.presets.retain(plugin, |n| !it(n));
             }
         }
@@ -683,11 +731,14 @@ impl Session {
     fn preset_work(&self, inner: &Inner, slot: u64, ask: Ask) -> Result<PresetWork, VizError> {
         let (slot, plugin) = preset_slot(inner, slot)?;
         let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
+        let writes = matches!(ask, Ask::Save { .. } | Ask::Rename(..) | Ask::Delete(..));
         Ok(PresetWork {
             slot,
             plugin,
-            store: PresetStore::new(recovery::support_dir().join("Presets"), trash),
+            store: commands::store(trash),
             ask,
+            shown: false,
+            _writes: writes.then(commands::Underway::begin),
         })
     }
 
@@ -702,11 +753,16 @@ impl Session {
             let mut inner = self.lock_inner();
             still_there(&inner, slot, plugin).ok_or_else(|| slot_gone_text(&name))?;
             no_open_edit(&inner)?;
-            self.land_newest(&mut inner, None)?;
+            // In a plan of Co-Producer's the steps before it are its own,
+            // and the user's landed as it began.
+            if !inner.history.acting() {
+                self.land_newest(&mut inner, None)?;
+            }
         }
         let args = [
             ("slot".to_owned(), ArgValue::Int(slot.0 as i64)),
             ("preset".to_owned(), ArgValue::Text(name.clone())),
+            ("from".to_owned(), ArgValue::Text("factory".to_owned())),
         ];
         let snapshot = self.run_mixer_edit("mixer.load_preset", LOAD_LABEL, &args)?;
         let mut inner = self.lock_inner();
@@ -733,6 +789,7 @@ impl Session {
         no_open_edit(inner)?;
         self.land_newest(inner, None)?;
         let was = self.shown_preset(inner, slot)?;
+        Self::log_so_far(inner);
         let riding = inner.riding_of(slot);
         let sound = Sound {
             state: file.state.clone(),
@@ -787,6 +844,8 @@ impl Session {
             }
             inner.version += 1;
             inner.news.params_changed.insert(slot.0);
+            let item = preset_load_item(inner.doc(), slot, name.as_str());
+            Self::log_instead(inner, Some(item));
         }
         let named = Named::yours(name, mark);
         inner.presets.given(inner.history.doc(), slot, named);
@@ -935,6 +994,22 @@ fn why_gone(store: &PresetStore, plugin: &PluginRef, name: &PresetName) -> Store
     }
 }
 
+/// `mark`, or without one that of the only preset `name`.
+fn marked(
+    store: &PresetStore,
+    plugin: &PluginRef,
+    name: &PresetName,
+    mark: Option<FileMark>,
+) -> Result<FileMark, StoreError> {
+    match mark {
+        Some(mark) => Ok(mark),
+        None => store.only(plugin, name).map_err(|e| match e {
+            StoreError::Gone => why_gone(store, plugin, name),
+            e => e,
+        }),
+    }
+}
+
 /// Runs `f`, which calls `plugin`; a slow one is logged by name.
 fn timed<T>(plugin: &PluginRef, what: &str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
@@ -975,8 +1050,12 @@ fn no_open_edit(inner: &Inner) -> Result<(), VizError> {
 
 /// Slot `slot` and its plug-in, when it can have presets.
 fn preset_slot(inner: &Inner, slot: u64) -> Result<(PluginInstanceId, PluginRef), VizError> {
+    slot_with_presets(inner.doc(), slot)
+}
+
+fn slot_with_presets(doc: &Document, slot: u64) -> Result<(PluginInstanceId, PluginRef), VizError> {
     let id = PluginInstanceId(slot);
-    let plugin = inner.doc().plugin_slot(id).map(|s| s.plugin.clone());
+    let plugin = doc.plugin_slot(id).map(|s| s.plugin.clone());
     match plugin {
         None => Err(bad(format!("This song has no slot {slot}."))),
         Some(p) if is_looper(&p) => Err(bad(format!("{} has no presets.", p.name))),
@@ -1086,6 +1165,9 @@ fn store_error(e: StoreError, plugin: &PluginRef, preset: &PresetName, saving: b
             "The preset \"{name}\" is not the one you saw: it was changed. Nothing was changed now."
         ),
         StoreError::Gone | StoreError::File(FileError::Missing) => return gone(plugin, name),
+        StoreError::Several => format!(
+            "You have more than one {plugin_name} preset named \"{name}\". Use the menu of the plug-in's window, which lists each."
+        ),
         StoreError::Trash(why) => {
             return VizError::Io {
                 message: format!(

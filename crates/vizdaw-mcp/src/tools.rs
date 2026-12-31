@@ -243,9 +243,14 @@ fn command_tool(c: &Value) -> Value {
             json!({"destructiveHint": false, "openWorldHint": false}),
         ),
     };
+    // What only the command's own help says, such as what Undo leaves.
+    let help = match str_of(c, "id") {
+        "mixer.save_preset" => format!("\n{}", str_of(c, "help")),
+        _ => String::new(),
+    };
     json!({
         "name": tool_name(str_of(c, "id")),
-        "description": format!("{} ({})\n{line}", str_of(c, "title"), str_of(c, "menu")),
+        "description": format!("{} ({})\n{line}{help}", str_of(c, "title"), str_of(c, "menu")),
         "inputSchema": object_schema(properties, required),
         "annotations": annotations,
     })
@@ -376,7 +381,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             CHANGE,
-            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
+            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, mixer.delete_preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
             &[("commands", plan_schema())],
             &["commands"],
             json!({"destructiveHint": true}),
@@ -461,7 +466,7 @@ fn own_tools() -> Vec<Value> {
         time_report_tool(),
         own_tool(
             PLUGIN_PARAMS,
-            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing.",
+            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), its factory presets, and the composer's own presets for any plug-in, both for mixer.load_preset. Slots are in show_mixer. Changes nothing.",
             &[(
                 "slot",
                 json!({"type": "integer", "minimum": 1, "maximum": core_control::registry::MAX_EXACT_ID, "description": "The slot's ID, from show_mixer."}),
@@ -1107,18 +1112,20 @@ fn item_part(v: Option<&Value>) -> String {
         .collect()
 }
 
-/// A preview's items as "- <thing>: <change>" lines: at most
+/// A preview's items as "- <thing>: <change>" lines (an item with an empty
+/// thing as "- <change>"): at most
 /// [`MAX_LISTED`], then "- and N more" (Ruling 8).
 pub fn item_lines(items: &[Value]) -> Vec<String> {
     let mut lines: Vec<String> = items
         .iter()
         .take(MAX_LISTED)
         .map(|i| {
-            format!(
-                "- {}: {}",
-                item_part(i.get("thing")),
-                item_part(i.get("change"))
-            )
+            let change = item_part(i.get("change"));
+            match item_part(i.get("thing")) {
+                // The change says all.
+                thing if thing.is_empty() => format!("- {change}"),
+                thing => format!("- {thing}: {change}"),
+            }
         })
         .collect();
     if items.len() > MAX_LISTED {
@@ -1478,6 +1485,18 @@ pub fn params_answer(result: &Value) -> String {
         text.push_str(&format!(
             "\nPresets (mixer.load_preset): {}",
             presets.join(", ")
+        ));
+    }
+    let yours: Vec<String> = result
+        .get("your_presets")
+        .and_then(Value::as_array)
+        .map(|p| p.iter().map(|v| shown(Some(v), "?")).collect())
+        .unwrap_or_default();
+    if !yours.is_empty() {
+        let shown = yours.get(..MAX_SHOWN).unwrap_or(&yours);
+        text.push_str(&format!(
+            "\nThe composer's own presets (mixer.load_preset with from \"yours\"): {}",
+            joined(shown, yours.len())
         ));
     }
     text
@@ -2522,6 +2541,8 @@ mod tests {
             "mixer.set_colour",
             "mixer.set_param",
             "mixer.load_preset",
+            "mixer.rename_preset",
+            "mixer.delete_preset",
             "modify.transpose_notes",
             "automation.write",
         ] {
