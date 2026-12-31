@@ -1561,3 +1561,47 @@ fn write_merge_demo() {
         println!("{}", p.display());
     }
 }
+
+/// Hide and Lock Tracks: theirs edited a note inside a used sequence whose
+/// track is locked, and added audio. The merge is refused with the lock's
+/// message, the song is as it was and the audio made for it is gone.
+#[test]
+fn a_locked_track_inside_a_shared_sequence_refuses_the_merge() {
+    let _g = serial();
+    let p = project_with(|b, seq, _, _| {
+        let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+        let keys = b.lane(seq, "Keys", Some(synth)).unwrap();
+        let (riff, bass) = b.sequence("Riff", "Bass", Some(synth)).unwrap();
+        b.notes(riff, bass, &[(0, 40, 0x8000, Q), (Q, 43, 0x8000, Q)])
+            .unwrap();
+        b.reference(seq, keys, 0, riff, 1, 0).unwrap();
+        b.run(Command::Lane(LaneCmd::SetLocked {
+            seq: riff,
+            lanes: vec![bass],
+            locked: true,
+        }))
+        .unwrap();
+    });
+    let file = returned(
+        &exported(&p),
+        Strip::Nothing,
+        &[(NEW_AUDIO, new_wav(4_800))],
+        |x, m| {
+            add_region(x, m);
+            let keys = track_id(x, "Keys");
+            let clip = clips(x, &keys).first_mut().unwrap();
+            let Some(DpTimeline::Notes(n)) = clip.content.as_deref_mut() else {
+                panic!("Keys' clip holds notes")
+            };
+            n.notes[1].time += 0.25;
+        },
+    );
+    let doc = p.s.debug_document_json();
+    let before = media_listing(&p);
+    for step in [MergeStepRow::Hold, MergeStepRow::Apply] {
+        let j = merge(&p.s, mreq(&file, step));
+        failed_with(&j, "Bass is locked. Nothing was changed.");
+        assert_eq!(p.s.debug_document_json(), doc);
+        assert_eq!(media_listing(&p), before);
+    }
+}

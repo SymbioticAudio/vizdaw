@@ -247,6 +247,20 @@ fn locked(name: &str) -> ModelError {
 /// refuses, it never lets a change through.
 pub(crate) fn check(before: &Document, after: &Document, cmd: &Command) -> Result<()> {
     let rescales = rule(cmd) == LockRule::Rescales;
+    compare(before, after, rescales.then_some(same_but_frames))
+}
+
+/// [`check`] for `after` made from `before` by many commands, a merge: what
+/// the settling of crossfades after each one may do to a locked track is no
+/// reason to refuse.
+pub fn check_locked(before: &Document, after: &Document) -> Result<()> {
+    compare(before, after, Some(same_but_settled))
+}
+
+/// Whether two events that differ count as the same.
+type SameEvent = fn(&Event, &Event) -> bool;
+
+fn compare(before: &Document, after: &Document, same: Option<SameEvent>) -> Result<()> {
     for id in before.sequences().changed_keys(after.sequences()) {
         // A new sequence holds no track that was locked.
         let Some(old) = before.sequences().get(id) else {
@@ -259,7 +273,7 @@ pub(crate) fn check(before: &Document, after: &Document, cmd: &Command) -> Resul
                 let here = s.lanes.get(i).filter(|l| l.id == lane.id);
                 here.or_else(|| s.lane(lane.id))
             });
-            if !now.is_some_and(|now| same_lane(lane, now, rescales)) {
+            if !now.is_some_and(|now| same_lane(lane, now, same)) {
                 return Err(locked(&lane.name));
             }
         }
@@ -269,7 +283,7 @@ pub(crate) fn check(before: &Document, after: &Document, cmd: &Command) -> Resul
 
 /// Whether nothing that a lock protects differs. It names every field: a
 /// new one does not compile until somebody decides.
-fn same_lane(old: &Lane, new: &Lane, rescales: bool) -> bool {
+fn same_lane(old: &Lane, new: &Lane, same: Option<SameEvent>) -> bool {
     let Lane {
         id,
         name,
@@ -319,22 +333,22 @@ fn same_lane(old: &Lane, new: &Lane, rescales: bool) -> bool {
         && takes
             .iter()
             .zip(&new.takes)
-            .all(|(a, b)| same_take(a, b, rescales))
+            .all(|(a, b)| same_take(a, b, same))
 }
 
-/// Whether two takes hold the same events; with `rescales`, whatever the
-/// frame numbers of their audio regions.
-fn same_take(old: &Take, new: &Take, rescales: bool) -> bool {
+/// Whether two takes hold the same events, or with `same`, events it counts
+/// as the same.
+fn same_take(old: &Take, new: &Take, same: Option<SameEvent>) -> bool {
     let Take { id, name, events } = old;
     *id == new.id
         && *name == new.name
-        && if rescales {
+        && if let Some(same) = same {
             events.ptr_eq(&new.events)
                 || (events.len() == new.events.len()
                     && events
                         .values()
                         .zip(new.events.values())
-                        .all(|(a, b)| same_but_frames(a, b)))
+                        .all(|(a, b)| same(a, b)))
         } else {
             *events == new.events
         }
@@ -367,6 +381,31 @@ fn same_but_frames(old: &Event, new: &Event) -> bool {
         (*source_offset, *length) = (*new_offset, *new_length);
         fade_in.length_frames = new_in.length_frames;
         fade_out.length_frames = new_out.length_frames;
+    }
+    old == *new
+}
+
+/// Whether two events differ in nothing but a crossfade that was shortened
+/// or removed ([`crate::crossfade`]).
+fn same_but_settled(old: &Event, new: &Event) -> bool {
+    if old == new {
+        return true;
+    }
+    let mut old = old.clone();
+    if let (
+        EventBody::AudioRegion {
+            crossfade, fade_in, ..
+        },
+        EventBody::AudioRegion {
+            crossfade: new_crossfade,
+            fade_in: new_in,
+            ..
+        },
+    ) = (&mut old.body, &new.body)
+        && *crossfade
+    {
+        *crossfade = *new_crossfade;
+        fade_in.length_frames = fade_in.length_frames.min(new_in.length_frames);
     }
     old == *new
 }
@@ -504,7 +543,7 @@ mod tests {
                 f(&mut e);
                 t.events.insert(e.key(), e);
             }
-            same_lane(old, &new, true)
+            same_lane(old, &new, Some(same_but_frames))
         };
         assert!(checked(&|e| {
             if let EventBody::AudioRegion {
@@ -543,5 +582,62 @@ mod tests {
             assert!(!changed, "{field}");
         }
         assert!(!checked(&|e| e.mute = true));
+    }
+
+    /// Settling lets a crossfade shrink or go, and nothing else.
+    #[test]
+    fn settling_only_takes_crossfades_away() {
+        let region = |crossfade: bool, length_frames: u64, gain_db: f32| {
+            let fade_in = Fade {
+                length_frames,
+                shape: FadeShape::EqualPower,
+            };
+            EventBody::AudioRegion {
+                media: crate::ids::MediaId(1),
+                source_offset: 0,
+                length: 1_000,
+                gain_db,
+                fade_in,
+                fade_out: Fade::default(),
+                name: None,
+                crossfade,
+            }
+        };
+        let event = |crossfade, length_frames, gain_db| {
+            crate::event::EventSpec::new(Tick(0), region(crossfade, length_frames, gain_db))
+                .with_id(crate::ids::EventId(900))
+        };
+        let old = event(true, 500, 0.0);
+        assert!(same_but_settled(&old, &old));
+        assert!(same_but_settled(&old, &event(true, 200, 0.0)));
+        assert!(same_but_settled(&old, &event(false, 500, 0.0)));
+        assert!(!same_but_settled(&old, &event(true, 600, 0.0)));
+        assert!(!same_but_settled(&old, &event(true, 200, 1.0)));
+        let plain = event(false, 500, 0.0);
+        assert!(!same_but_settled(&plain, &old));
+        assert!(!same_but_settled(&plain, &event(false, 200, 0.0)));
+    }
+
+    /// Many commands can change a track that was locked before them all, by
+    /// unlocking it first.
+    #[test]
+    fn a_track_locked_at_the_start_is_compared_at_the_end() {
+        let seq = SeqId(0);
+        let run = |d: &Document, c: Command| apply(d, &c).unwrap().doc;
+        let new = SequenceCmd::New { name: "S".into() };
+        let d = run(&Document::new(), Command::Sequence(new));
+        let lane = d.sequence(seq).unwrap().lanes[0].id;
+        let set = |d: &Document, locked| {
+            let lanes = vec![lane];
+            run(d, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }))
+        };
+        let before = set(&d, true);
+        let open = set(&before, false);
+        assert!(check_locked(&before, &open).is_ok());
+        let name = "Other".into();
+        let after = run(&open, Command::Lane(LaneCmd::Rename { seq, lane, name }));
+        assert!(check_locked(&before, &after).is_err());
+        assert!(check_locked(&open, &after).is_ok());
+        assert!(check_locked(&before, &Document::new()).is_err());
     }
 }

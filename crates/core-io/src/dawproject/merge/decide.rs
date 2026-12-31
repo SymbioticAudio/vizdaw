@@ -47,7 +47,10 @@
 //! - theirs' curves whose strip, send or plug-in ours does not hold
 //!   ([`text::missing_target`]);
 //! - theirs' instrument swap ([`Unit::Instrument`]);
-//! - a device state theirs dropped (no command clears one).
+//! - a device state theirs dropped (no command clears one);
+//! - whatever would change a locked track of ours ([`text::track_locked`]):
+//!   its deletion, name, notes, regions and curves, alternate takes too.
+//!   Its strip merges as any other.
 //!
 //! A send or output theirs aims at a bus ours deleted is
 //! [`Outcome::DeletedHere`]: the send is not made; a matched strip keeps
@@ -309,7 +312,9 @@ pub fn plan(
     d.strip_labels = d.labels();
     for row in 0..matches.tracks.len() {
         stop(cancel)?;
+        let from = d.out.len();
         d.track(row);
+        d.keep_locked(row, from);
         let Some(t) = matches.tracks.get(row).and_then(|r| r.theirs) else {
             continue;
         };
@@ -354,7 +359,14 @@ pub fn plan(
         }
     }
     let decisions = d.out;
-    held_lines(&settled, &theirs, &matches, &decisions, &mut report);
+    let left = d.not_applied;
+    held_lines(
+        &settled,
+        &theirs,
+        &matches,
+        (&decisions, &left),
+        &mut report,
+    );
     let mut plan = MergePlan {
         base,
         theirs,
@@ -772,12 +784,13 @@ fn same_regions(a: (&PTrack, &TrackIds), b: (&PTrack, &TrackIds, &Origins)) -> b
 /// [`held`]'s settle lines, each under the import's line for crossfades it
 /// could not keep (`import::CROSSFADES_PLAIN`), for the regions the merge
 /// takes from theirs: on a track whose regions are theirs or a conflict
-/// take, or a track theirs added.
+/// take, or a track theirs added; never one of `left`, the decisions not
+/// applied.
 fn held_lines(
     settled: &[(EventId, String)],
     theirs: &Theirs,
     matches: &Matches,
-    decisions: &[Decision],
+    (decisions, left): (&[Decision], &BTreeSet<usize>),
     report: &mut Report,
 ) {
     for (event, line) in settled {
@@ -792,8 +805,9 @@ fn held_lines(
         let Some(row) = matches.tracks.iter().position(|m| m.theirs == Some(t)) else {
             continue;
         };
-        let taken = decisions.iter().any(|d| {
+        let taken = decisions.iter().enumerate().any(|(at, d)| {
             d.row == row
+                && !left.contains(&at)
                 && match d.unit {
                     Unit::Regions => matches!(d.outcome, Outcome::Theirs | Outcome::Conflict),
                     Unit::Track => d.outcome == Outcome::Added,
@@ -1597,6 +1611,38 @@ impl<'a> Decider<'a> {
             (None, None, Some(_)) => self.push(Unit::Track, row, Outcome::Ours, whole),
             (None, Some(t), Some(o)) => self.twin_track(row, &name, t, o),
             _ => {}
+        }
+    }
+
+    /// When ours' track of row `row` is locked, the row's decisions (those
+    /// `from` on) that would change it become [`text::NOT_APPLIED`]
+    /// conflicts, the lock in their `what`. The apply makes no alternate
+    /// take on a locked track.
+    fn keep_locked(&mut self, row: usize, from: usize) {
+        let ours = self.m.tracks.get(row).and_then(|r| r.ours);
+        let Some(lane) = ours
+            .and_then(|o| self.ids_of(Side::Ours, o))
+            .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())
+            .filter(|l| l.locked)
+        else {
+            return;
+        };
+        let why = text::track_locked(&lane.name);
+        for (at, d) in self.out.iter_mut().enumerate().skip(from) {
+            let take = matches!(d.unit, Unit::Notes | Unit::Regions);
+            match d.outcome {
+                Outcome::Theirs => {}
+                Outcome::Conflict if take => {}
+                Outcome::Removed | Outcome::KeptEmpty => {
+                    d.what.push_str(": deleted in the other DAW");
+                    self.plain.insert(at);
+                }
+                // Ours stays as it is without the lock too.
+                _ => continue,
+            }
+            d.outcome = Outcome::Conflict;
+            d.what = format!("{} ({why})", d.what);
+            self.not_applied.insert(at);
         }
     }
 
@@ -2564,7 +2610,7 @@ impl<'a> Decider<'a> {
                 Outcome::Removed => bump(&mut p.removed),
                 Outcome::Conflict => {
                     bump(&mut p.conflicts);
-                    if take {
+                    if take && !self.not_applied.contains(&at) {
                         p.conflict_lines.push(d.what.clone());
                     } else if self.not_applied.contains(&at) {
                         let line = if self.plain.contains(&at) {
@@ -2624,8 +2670,9 @@ impl<'a> Decider<'a> {
             }
         }
         let mut in_conflict: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
-        for d in &self.out {
+        for (at, d) in self.out.iter().enumerate() {
             if d.outcome == Outcome::Conflict
+                && !self.not_applied.contains(&at)
                 && matches!(d.unit, Unit::Notes | Unit::Regions)
                 && let Some(l) = lane_of(d.row)
             {
