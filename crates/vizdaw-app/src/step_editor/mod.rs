@@ -17,7 +17,7 @@ use core_model::command::event::note_name;
 use core_model::pattern::StepSize;
 use vizdaw_ffi::pattern::{StepRowRow, velocity7};
 
-pub use commands::{NO_EDITOR, enabled, is_command, is_on, run, run_key};
+pub use commands::{NO_EDITOR, RowChange, enabled, is_command, is_on, run, run_key};
 pub(crate) use model::StepEditors;
 pub use overview::{Overview, OverviewBar, OverviewHit};
 
@@ -87,6 +87,20 @@ pub struct BarFrame {
     pub end: i64,
     /// The beats of the bar inside the region.
     pub beats: Vec<i64>,
+    /// The first of `beats` in its bar, from 1.
+    pub first_beat: i64,
+}
+
+/// How a row's length sits in the bar, which gives it its colour; its
+/// words ("3 beats", "6 in a bar") say the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowInk {
+    /// It fills whole bars.
+    Bar,
+    /// In triplets, and it fills whole bars.
+    Triplet,
+    /// It ends inside a bar, and drifts against the others.
+    Drifting,
 }
 
 /// A row's head.
@@ -103,6 +117,7 @@ pub struct RowFrame {
     pub size: &'static str,
     /// The row's length: "3 beats", "6 in a bar".
     pub words: String,
+    pub ink: RowInk,
     /// In percent of a step.
     pub hit_len: u8,
     pub selected: bool,
@@ -225,6 +240,7 @@ pub fn frame(d: &DocumentModel, slot: DetailSlot) -> Option<StepFrame> {
                 steps: r.steps.len() as u32,
                 size: StepSize::from(r.size).label(),
                 words: overview::row_words(&p, r),
+                ink: overview::row_ink(&p, r),
                 hit_len: r.hit_len,
                 selected: r.id == view.row,
                 end: p.dragged_end(r).filter(|e| bar.start < *e && *e <= bar.end),

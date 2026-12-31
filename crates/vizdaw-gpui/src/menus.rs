@@ -799,6 +799,8 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
             | "modify.exact_mode"
             | "drum.show_velocity"
             | "drum.timeline"
+            | "pattern.show_repeats"
+            | "pattern.mute_row"
     )
     .then(|| front.is_some_and(|d| commands::is_on(id, d)));
     ItemSpec::Command {
@@ -845,11 +847,16 @@ fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
         enabled: front.is_some(),
         items,
     };
-    vec![
+    // Nothing of patterns shows in a song without one.
+    let steps = |id| has_steps(front).then(|| cmd(id));
+    let mut items = vec![
         cmd("editors.piano_roll"),
         cmd("editors.list"),
         cmd("editors.strip_chart"),
         cmd("editors.drum_grid"),
+    ];
+    items.extend(steps("editors.step_editor"));
+    items.extend([
         ItemSpec::Separator,
         sub(
             "Sequence",
@@ -866,27 +873,128 @@ fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
                 cmd("drum.timeline"),
             ],
         ),
-        sub(
-            "Step Entry",
-            vec![
-                cmd("step.entry"),
-                ItemSpec::Separator,
-                cmd("step.whole"),
-                cmd("step.half"),
-                cmd("step.quarter"),
-                cmd("step.eighth"),
-                cmd("step.sixteenth"),
-                cmd("step.thirty_second"),
-                ItemSpec::Separator,
-                cmd("step.dot"),
-                cmd("step.triplet"),
-                cmd("step.tie"),
-                cmd("step.rest"),
-                cmd("step.delete_last"),
-            ],
-        ),
-    ]
+    ]);
+    if has_steps(front) {
+        let pattern = PATTERN_MENU.iter().map(|id| match id {
+            Some(id) => cmd(id),
+            None => ItemSpec::Separator,
+        });
+        items.push(sub("Pattern", pattern.collect()));
+    }
+    items.extend([sub(
+        "Step Entry",
+        vec![
+            cmd("step.entry"),
+            ItemSpec::Separator,
+            cmd("step.whole"),
+            cmd("step.half"),
+            cmd("step.quarter"),
+            cmd("step.eighth"),
+            cmd("step.sixteenth"),
+            cmd("step.thirty_second"),
+            ItemSpec::Separator,
+            cmd("step.dot"),
+            cmd("step.triplet"),
+            cmd("step.tie"),
+            cmd("step.rest"),
+            cmd("step.delete_last"),
+        ],
+    )]);
+    items
 }
+
+/// The Editors menu: the detail editors and the Audio Editor, then their
+/// windows, then the rest; the Step Editor beside a pattern.
+fn editors_items(
+    front: Option<&DocumentModel>,
+    keymap: &Keymap,
+    torn_front: bool,
+) -> Vec<ItemSpec> {
+    let cmd = |id| command(id, front, keymap);
+    let mut items = vec![
+        cmd("editors.piano_roll"),
+        cmd("editors.list"),
+        cmd("editors.strip_chart"),
+        cmd("editors.drum_grid"),
+        cmd("editors.step_editor"),
+        cmd("editors.audio_editor"),
+        ItemSpec::Separator,
+        cmd("editors.piano_roll_window"),
+        cmd("editors.list_window"),
+        cmd("editors.strip_chart_window"),
+        cmd("editors.drum_grid_window"),
+        cmd("editors.step_editor_window"),
+        ItemSpec::Separator,
+        close_detail(front, keymap, torn_front),
+        cmd("editors.insert_event"),
+        ItemSpec::Separator,
+        cmd("editors.nudge_earlier"),
+        cmd("editors.nudge_later"),
+        cmd("editors.nudge_up"),
+        cmd("editors.nudge_down"),
+        ItemSpec::Separator,
+        cmd("editors.snap"),
+        ItemSpec::Separator,
+        cmd("editors.tool_arrow"),
+        cmd("editors.tool_pencil"),
+        cmd("editors.tool_eraser"),
+        cmd("editors.tool_split"),
+    ];
+    if !has_steps(front) {
+        items.retain(|i| {
+            !matches!(i, ItemSpec::Command { id, .. }
+                if core_control::pattern::EDITOR_IDS.contains(id))
+        });
+    }
+    items
+}
+
+/// Whether the menus have the Step Editor and its commands: beside a
+/// pattern, or in every song once the app offers them.
+fn has_steps(front: Option<&DocumentModel>) -> bool {
+    let in_song = front.is_some_and(DocumentModel::has_pattern);
+    !core_control::pattern::is_hidden("editors.step_editor", in_song)
+}
+
+/// MIDI > Pattern: the pattern, its rows, the selected row, its steps,
+/// then where the Step Editor looks.
+const PATTERN_MENU: &[Option<&str>] = &[
+    Some("pattern.create"),
+    Some("pattern.from_notes"),
+    Some("pattern.to_notes"),
+    None,
+    Some("pattern.add_row"),
+    Some("pattern.rename_row"),
+    Some("pattern.change_note"),
+    Some("pattern.hit_length"),
+    Some("pattern.mute_row"),
+    Some("pattern.row_up"),
+    Some("pattern.row_down"),
+    Some("pattern.remove_row"),
+    None,
+    Some("pattern.longer"),
+    Some("pattern.shorter"),
+    Some("pattern.next_size"),
+    Some("pattern.spread"),
+    Some("pattern.turn"),
+    None,
+    Some("pattern.toggle_step"),
+    Some("pattern.velocity_up"),
+    Some("pattern.velocity_down"),
+    Some("pattern.repeats_up"),
+    Some("pattern.repeats_down"),
+    Some("pattern.show_repeats"),
+    None,
+    Some("pattern.swing_up"),
+    Some("pattern.swing_down"),
+    None,
+    Some("pattern.next_step"),
+    Some("pattern.previous_step"),
+    Some("pattern.next_row"),
+    Some("pattern.previous_row"),
+    Some("pattern.next_bar"),
+    Some("pattern.previous_bar"),
+];
 
 fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
     MenuSpec {
@@ -972,36 +1080,7 @@ pub fn menu_model_in(
             ),
             // The detail editors and the Audio Editor, then their windows
             // (`S/AppCommands.swift:191-213`), then the rest (`:455-467`).
-            menu(
-                "Editors",
-                vec![
-                    cmd("editors.piano_roll"),
-                    cmd("editors.list"),
-                    cmd("editors.strip_chart"),
-                    cmd("editors.drum_grid"),
-                    cmd("editors.audio_editor"),
-                    ItemSpec::Separator,
-                    cmd("editors.piano_roll_window"),
-                    cmd("editors.list_window"),
-                    cmd("editors.strip_chart_window"),
-                    cmd("editors.drum_grid_window"),
-                    ItemSpec::Separator,
-                    close_detail(front, keymap, torn_front),
-                    cmd("editors.insert_event"),
-                    ItemSpec::Separator,
-                    cmd("editors.nudge_earlier"),
-                    cmd("editors.nudge_later"),
-                    cmd("editors.nudge_up"),
-                    cmd("editors.nudge_down"),
-                    ItemSpec::Separator,
-                    cmd("editors.snap"),
-                    ItemSpec::Separator,
-                    cmd("editors.tool_arrow"),
-                    cmd("editors.tool_pencil"),
-                    cmd("editors.tool_eraser"),
-                    cmd("editors.tool_split"),
-                ],
-            ),
+            menu("Editors", editors_items(front, keymap, torn_front)),
             menu("Modify", modify_items(front, keymap)),
             menu(
                 "Track",

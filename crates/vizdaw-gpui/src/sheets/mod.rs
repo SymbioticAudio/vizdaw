@@ -21,6 +21,7 @@ pub mod learn_maps;
 pub mod merge;
 pub mod new_destination;
 pub mod normalize;
+pub mod pattern_row;
 pub mod project_settings;
 pub mod reference;
 pub mod relink;

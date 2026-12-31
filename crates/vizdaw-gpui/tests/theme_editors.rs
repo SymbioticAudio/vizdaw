@@ -519,3 +519,25 @@ fn the_selected_settings_tab_reads_on_the_accent(cx: &mut TestAppContext) {
         assert!(c >= 4.5, "{id}: {c}");
     }
 }
+
+/// The Step Editor takes the theme, its texts read on what they stand on,
+/// and the line round the selected step shows on the steps' ground.
+#[gpui::test]
+fn the_step_editor_takes_the_theme(cx: &mut TestAppContext) {
+    use vizdaw_app::step_editor::RowInk;
+    use vizdaw_gpui::step_editor::{ink, selected_line, text_pairs};
+    app(cx);
+    for t in vizdaw_app::theme::themes() {
+        let id = &t.id;
+        use_theme(cx, id);
+        assert_eq!(ink(RowInk::Bar), t.readout.text.rgb, "{id}");
+        assert_eq!(ink(RowInk::Triplet), t.control.send.rgb, "{id}");
+        assert_eq!(ink(RowInk::Drifting), t.control.pan.rgb, "{id}");
+        for (what, text, ground) in text_pairs() {
+            let c = contrast(text, ground);
+            assert!(c >= 4.5, "{id} {what}: {c}");
+        }
+        let c = contrast(selected_line(), t.readout.background.rgb);
+        assert!(c >= 3., "{id} the selected step's line: {c}");
+    }
+}

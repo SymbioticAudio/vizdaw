@@ -69,6 +69,8 @@ impl DocumentWindow {
             Some(EditPane::Controllers)
         } else if self.drum_grid.has_keyboard(window) {
             Some(EditPane::Detail(self.drum_grid.slot))
+        } else if self.step_editor.focus.is_focused(window) {
+            Some(EditPane::Detail(self.step_editor.slot))
         } else if self.audio_editor.focus_handle().is_focused(window) {
             Some(EditPane::Audio)
         } else if self.arrangement.focus_handle().is_focused(window)
@@ -161,6 +163,7 @@ impl DocumentWindow {
                     Some(Some(DetailEditorKind::List)) => self.list_editor.focus_handle().clone(),
                     Some(Some(DetailEditorKind::StripChart)) => self.strip_chart.focus.clone(),
                     Some(Some(DetailEditorKind::DrumGrid)) => self.drum_grid.focus.clone(),
+                    Some(Some(DetailEditorKind::StepEditor)) => self.step_editor.focus.clone(),
                     _ => self.focus.clone(),
                 }
             }

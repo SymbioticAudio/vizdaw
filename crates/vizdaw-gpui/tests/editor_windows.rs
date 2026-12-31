@@ -1123,3 +1123,35 @@ fn pruning_a_window_mid_cell_edit_frees_the_keys(cx: &mut TestAppContext) {
         "the keys came back"
     );
 }
+
+/// Beside a pattern a window's picker offers the Step Editor, and one on it
+/// shows the pattern under its own title.
+#[gpui::test]
+fn a_step_editor_window_shows_its_pattern(cx: &mut TestAppContext) {
+    let fake = demo_fake();
+    fake.set_events(3, 31, vec![vizdaw_app::testing::beat_row(5, 0, 1)]);
+    let mut s = setup(cx, fake);
+    let target = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region: 5,
+    };
+    s.update_model(|d| d.open_detail(target, None));
+    s.keys("secondary-alt-6");
+    let (_, h) = s.only_editor();
+    let picked = s.inside(h, editor_windows::EDITOR_PICKER, "button", "Step Editor");
+    assert!(picked.expect("the Step Editor").selected);
+    assert!(s.has(h, "row", "Kick"));
+    assert!(s.has(h, "gridcell", "Snare step 5, velocity 100"));
+    // Another editor and back.
+    let other = s
+        .inside(h, editor_windows::EDITOR_PICKER, "button", "Drum Grid")
+        .unwrap();
+    s.click_in(h, &other);
+    assert!(!s.has(h, "row", "Kick"));
+    let back = s
+        .inside(h, editor_windows::EDITOR_PICKER, "button", "Step Editor")
+        .unwrap();
+    s.click_in(h, &back);
+    assert!(s.has(h, "row", "Kick"));
+}

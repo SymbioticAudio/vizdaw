@@ -425,7 +425,7 @@ fn edit_of(
             Err(unavailable(&format!("{name} is off. Turn it on first.")))
         }
     };
-    let mut change = RowEdit::default();
+    let mut change = RowChange::default();
     match id {
         "pattern.toggle_step" => return Ok(set_step(switched(cell, cell.velocity == 0))),
         "pattern.velocity_up" | "pattern.velocity_down" => {
@@ -480,27 +480,56 @@ fn edit_of(
         && change.steps.is_none()
         && change.size.is_none()
         && change.mute.is_none();
-    Ok((!same).then_some(PatternEdit::SetRow {
-        region,
-        row: row.id,
-        name: change.name,
-        note: change.note,
-        steps: change.steps,
-        size: change.size,
-        hit_len: change.hit_len,
-        mute: change.mute,
-    }))
+    Ok((!same).then(|| change.of(region, row.id)))
 }
 
-/// What a command changes of a row.
-#[derive(Default)]
-struct RowEdit {
-    name: Option<String>,
-    note: Option<u8>,
-    steps: Option<u8>,
-    size: Option<vizdaw_ffi::pattern::StepSizeRow>,
-    hit_len: Option<u8>,
-    mute: Option<bool>,
+/// What changes of a row; `None` stays.
+#[derive(Debug, Clone, Default)]
+pub struct RowChange {
+    pub name: Option<String>,
+    pub note: Option<u8>,
+    pub steps: Option<u8>,
+    pub size: Option<vizdaw_ffi::pattern::StepSizeRow>,
+    /// In percent of a step.
+    pub hit_len: Option<u8>,
+    pub mute: Option<bool>,
+}
+
+impl RowChange {
+    fn of(self, region: u64, row: u64) -> PatternEdit {
+        PatternEdit::SetRow {
+            region,
+            row,
+            name: self.name,
+            note: self.note,
+            steps: self.steps,
+            size: self.size,
+            hit_len: self.hit_len,
+            mute: self.mute,
+        }
+    }
+}
+
+impl DocumentModel {
+    /// The region and row the commands act on now, the note in words.
+    pub fn selected_step_row(&self) -> Option<(u64, StepRowRow, String)> {
+        let s = Selected::of(self)?;
+        let row = s.row()?.clone();
+        let note = core_model::command::event::note_name(row.note);
+        Some((s.view.region, row, note))
+    }
+
+    /// Changes row `row` of pattern `region`, selected or not (a dialog, or
+    /// the row's own size menu). Whether it applied; a refusal is the
+    /// status.
+    pub fn change_step_row(&mut self, region: u64, row: u64, change: RowChange) -> bool {
+        if self.gesture_open() {
+            self.set_status(Some(GESTURE_OPEN.into()));
+            return false;
+        }
+        let edit = change.of(region, row);
+        self.plain_edit(EditCommand::Pattern { edit })
+    }
 }
 
 /// `v` moved up or down by `by`, stopping at the ends of `range`.

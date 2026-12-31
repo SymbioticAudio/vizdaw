@@ -71,6 +71,8 @@ use crate::panes::{self, HostState, PaneDrag};
 use crate::piano_roll::{PianoRoll, RollState};
 use crate::record_popover::{PopoverState, RecordPopover};
 use crate::registry::{RegistryScope, SharedRegistry};
+use crate::sheets::pattern_row;
+use crate::step_editor::{StepEditorPane, StepEditorState};
 use crate::strip_chart::{StripChart, StripChartState};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::track_headers::{self, HeaderInput, HeadersState, Rename, TrackHeaders};
@@ -166,6 +168,7 @@ pub struct DocumentWindow {
     pub(crate) controllers_chart: StripChart,
     /// The bottom pane's Drum Grid.
     pub(crate) drum_grid: DrumGridView,
+    pub(crate) step_editor: StepEditorPane,
     /// What the bottom pane last showed; `None` before the first draw.
     pub(crate) opened: Option<Opened>,
     /// The pane that had this window's keyboard at the last draw, while
@@ -416,6 +419,8 @@ impl DocumentWindow {
                     this.charts_deactivated(cx);
                     // So does a Drum Grid stroke.
                     this.drum_deactivated(cx);
+                    // And a Step Editor press.
+                    this.step_end_press(cx);
                     // And an Audio Editor drag (a document window's only).
                     this.audio_deactivated(cx);
                 }
@@ -461,6 +466,7 @@ impl DocumentWindow {
             let (pane_chart, controllers_chart) =
                 (&mut this.strip_chart, &mut this.controllers_chart);
             let drum_grid = &mut this.drum_grid;
+            let step_editor = &mut this.step_editor;
             let audio_editor = &mut this.audio_editor;
             let list_editor = &mut this.list_editor;
             // A sheet's field edit ends with its window: the document's
@@ -505,6 +511,7 @@ impl DocumentWindow {
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart, controllers_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
+                            DocumentWindow::step_closing(step_editor, d);
                             DocumentWindow::audio_closing(audio_editor, d);
                         }
                         // Its views' presses on its own slot only
@@ -514,6 +521,7 @@ impl DocumentWindow {
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
+                            DocumentWindow::step_closing(step_editor, d);
                         }
                         _ => {}
                     }
@@ -600,6 +608,7 @@ impl DocumentWindow {
             strip_chart: StripChart::new(ChartSlot::from(slot), cx),
             controllers_chart: StripChart::new(ChartSlot::Controllers, cx),
             drum_grid: DrumGridView::new(slot, cx),
+            step_editor: StepEditorPane::new(slot, cx),
             opened: None,
             had_keys: None,
             audio_editor: AudioEditorView::new(cx),
@@ -1019,6 +1028,12 @@ impl DocumentWindow {
             }
             (Some(Err(e)), _) if e.dialog.as_deref() == Some(clipboard::REPEAT_DIALOG) => {
                 crate::sheets::repeat::show(self, window, cx);
+            }
+            // The Step Editor's own, on its selected row.
+            (Some(Err(e)), _) if pattern_row::Ask::of(e.dialog.as_deref()).is_some() => {
+                if let Some(ask) = pattern_row::Ask::of(e.dialog.as_deref()) {
+                    pattern_row::show(self, ask, window, cx);
+                }
             }
             // The region menu's own sheet, on the one selected region.
             (Some(Err(e)), _)
@@ -1994,6 +2009,7 @@ impl DocumentWindow {
         let charts = self.strip_chart.close_menu()
             | self.controllers_chart.close_menu()
             | self.drum_grid.close_menu()
+            | self.step_editor.close_menu()
             | self.audio_editor.close_menu();
         if self.menu_bar.as_mut().is_some_and(MenuBar::close)
             || headers
@@ -2289,6 +2305,8 @@ struct RegionParts<'a> {
     controlled: Option<StripChartState>,
     /// The bottom pane's Drum Grid.
     drummed: Option<DrumGridState>,
+    /// The bottom pane's Step Editor.
+    stepped: Option<StepEditorState>,
     /// The bottom pane's Audio Editor.
     audio: Option<AudioEditorState>,
 }
@@ -2506,6 +2524,7 @@ impl DocumentWindow {
                     parts.rolled.map(|r| (&self.piano_roll, r)),
                     parts.charted.map(|c| (&self.strip_chart, c)),
                     parts.drummed.map(|g| (&self.drum_grid, g)),
+                    parts.stepped.map(|p| (&self.step_editor, p)),
                     frames.bottom.map_or(0., |r| r.h),
                     &mut scope,
                     window,
@@ -2824,16 +2843,18 @@ impl DocumentWindow {
     /// dropped (no undo step, its note silenced) before its slot goes.
     fn editor_closing(&mut self, cx: &mut Context<Self>) {
         let doc = self.doc;
-        let (roll, chart, drum) = (
+        let (roll, chart, drum, steps) = (
             &mut self.piano_roll,
             &mut self.strip_chart,
             &mut self.drum_grid,
+            &mut self.step_editor,
         );
         self.app.update(cx, |s, cx| {
             s.store.with_document(doc, |d, _| {
                 DocumentWindow::roll_closing(roll, d);
                 DocumentWindow::charts_closing([chart], d);
                 DocumentWindow::drum_closing(drum, d);
+                DocumentWindow::step_closing(steps, d);
             });
             cx.notify();
         });
@@ -2852,7 +2873,7 @@ impl DocumentWindow {
         let doc = self.doc;
         let slot = DetailSlot::Window(id);
         let fallback = f32::from(window.viewport_size().height);
-        let (shown, model, front, status, list_after, listed, rolled, charted, drummed) = {
+        let (shown, model, front, status, list_after, listed, rolled, charted, drummed, stepped) = {
             let s = self.app.read(cx);
             let d = s.store.document(doc);
             let shown = d.and_then(|d| {
@@ -2892,6 +2913,8 @@ impl DocumentWindow {
                 }),
                 d.filter(|d| self.drum_grid.prepare(d))
                     .and_then(|d| DrumGridState::of(d, slot, s.transport(doc), Instant::now())),
+                d.filter(|d| self.step_editor.prepare(d))
+                    .and_then(|d| StepEditorState::of(d, slot, s.transport(doc), Instant::now())),
             )
         };
         match &rolled {
@@ -2924,6 +2947,15 @@ impl DocumentWindow {
                 }
             }
             None => self.drum_detach(window, cx),
+        }
+        match &stepped {
+            Some(p) => {
+                self.step_follow(p, cx);
+                if p.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.step_detach(window, cx),
         }
         if let Some(after) = list_after {
             self.list_after(after, window, cx);
@@ -2962,6 +2994,7 @@ impl DocumentWindow {
                 rolled.map(|r| (&self.piano_roll, r)),
                 charted.map(|c| (&self.strip_chart, c)),
                 drummed.map(|g| (&self.drum_grid, g)),
+                stepped.map(|p| (&self.step_editor, p)),
                 &mut scope,
                 window,
                 cx,
@@ -3033,6 +3066,7 @@ impl Render for DocumentWindow {
             charted,
             controlled,
             drummed,
+            stepped,
             audio,
             banners,
         ) = {
@@ -3125,6 +3159,9 @@ impl Render for DocumentWindow {
                 d.filter(|d| self.drum_grid.prepare(d)).and_then(|d| {
                     DrumGridState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
                 }),
+                d.filter(|d| self.step_editor.prepare(d)).and_then(|d| {
+                    StepEditorState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
+                }),
                 // The Audio Editor: the window's own document only.
                 d.filter(|d| self.audio_editor.prepare(d))
                     .map(|d| AudioEditorState::of(d, &mixer)),
@@ -3166,6 +3203,15 @@ impl Render for DocumentWindow {
                 }
             }
             None => self.drum_detach(window, cx),
+        }
+        match &stepped {
+            Some(p) => {
+                self.step_follow(p, cx);
+                if p.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.step_detach(window, cx),
         }
         // The Audio Editor: a pane that left, or a main view switch,
         // drops its press; a press held is checked each frame.
@@ -3240,6 +3286,9 @@ impl Render for DocumentWindow {
         }
         if drummed.is_some() && !editor_shown {
             self.drum_hidden(window, cx);
+        }
+        if stepped.is_some() && !editor_shown {
+            self.step_hidden(window, cx);
         }
         if controlled.is_some() && frames.right.is_none() {
             self.chart_hidden(ChartSlot::Controllers, window, cx);
@@ -3333,6 +3382,7 @@ impl Render for DocumentWindow {
                 charted,
                 controlled,
                 drummed,
+                stepped,
                 audio,
             },
             &mut root,

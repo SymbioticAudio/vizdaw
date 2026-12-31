@@ -1217,3 +1217,79 @@ fn a_shift_click_adds_a_repeat() {
     doc.add_step_repeat(PANE, 99, 2);
     assert_eq!((fx.json(), doc.snapshot().step), (json, step));
 }
+
+// What drawing needs (plan Task 11)
+
+#[test]
+fn a_rows_ink_says_how_it_sits_in_the_bar() {
+    use vizdaw_app::step_editor::RowInk;
+    let (fx, mut doc) = open(4 * BAR);
+    let ink = |doc: &DocumentModel| shown(doc).rows[0].ink;
+    assert_eq!(ink(&doc), RowInk::Bar);
+    shape(&fx, &mut doc, 0, 32, StepSizeRow::Sixteenth);
+    assert_eq!(ink(&doc), RowInk::Bar);
+    shape(&fx, &mut doc, 0, 12, StepSizeRow::Sixteenth);
+    assert_eq!(ink(&doc), RowInk::Drifting);
+    shape(&fx, &mut doc, 0, 6, StepSizeRow::QuarterT);
+    assert_eq!(ink(&doc), RowInk::Triplet);
+    shape(&fx, &mut doc, 0, 5, StepSizeRow::QuarterT);
+    assert_eq!(ink(&doc), RowInk::Drifting);
+}
+
+/// A region that starts inside a bar shows the bar's own beat numbers.
+#[test]
+fn beats_keep_their_numbers_in_a_cut_bar() {
+    let (fx, mut doc) = open(2 * BAR);
+    assert_eq!(shown(&doc).bar.first_beat, 1);
+    let edit = RegionEdit::Split {
+        regions: vec![fx.pattern],
+        at: 30_720,
+    };
+    assert!(doc.edit(EditCommand::Region { edit }));
+    let second = fx.s.regions(fx.seq, Some(fx.track)).unwrap()[1].event;
+    run("pattern.select", &[int("region", second)], &mut doc).unwrap();
+    let bar = shown(&doc).bar;
+    assert_eq!((bar.number, bar.first_beat, bar.beats.len()), (1, 3, 2));
+}
+
+/// A press on a row's head or its buttons selects it and leaves the bar.
+#[test]
+fn selecting_a_row_by_hand_keeps_the_bar_shown() {
+    let (fx, mut doc) = open(4 * BAR);
+    shape(&fx, &mut doc, 1, 64, StepSizeRow::Sixteenth);
+    doc.show_step_bar(PANE, 2);
+    let row = fx.read().rows[1].id;
+    assert!(doc.select_step_row(PANE, row, None));
+    let v = shown(&doc).view;
+    assert_eq!((v.row, v.bar), (row, 2));
+    assert!(doc.select_step_row(PANE, row, Some(60)));
+    let v = shown(&doc).view;
+    assert_eq!((v.step, v.bar), (60, 2));
+    assert!(!doc.select_step_row(PANE, 9_999, None));
+    assert_eq!(doc.step_bar_at(PANE, 0), Some(0));
+    assert_eq!(doc.step_bar_at(PANE, 3 * BAR as i64), Some(3));
+    assert_eq!(doc.step_bar_at(PANE, 4 * BAR as i64), None);
+}
+
+/// A dialog changes the row it opened on, not the one selected by then.
+#[test]
+fn a_change_names_its_row() {
+    use vizdaw_app::step_editor::RowChange;
+    let (fx, mut doc) = open(BAR);
+    let row = fx.read().rows[1].id;
+    let before = fx.json();
+    let change = RowChange {
+        name: Some("Clap".into()),
+        ..RowChange::default()
+    };
+    assert!(doc.change_step_row(fx.pattern, row, change));
+    assert_eq!(fx.read().rows[1].name, "Clap");
+    one_undo(&fx, &mut doc, &before);
+    let change = RowChange {
+        note: Some(40),
+        ..RowChange::default()
+    };
+    assert!(!doc.change_step_row(fx.pattern, 9_999, change));
+    assert_eq!(fx.json(), before);
+    assert!(doc.status().is_some());
+}

@@ -2489,3 +2489,75 @@ fn the_help_items_dispatch_their_actions() {
     assert!(is("help.shortcuts", &menus::OpenShortcuts));
     assert!(is("help.save_log", &menus::SaveLogFile));
 }
+
+/// Beside a pattern the MIDI menu has the Step Editor under the Drum Grid
+/// and a Pattern submenu after Drum, and the Editors menu both of the Step
+/// Editor's commands; without one nothing says that patterns exist.
+#[test]
+fn the_midi_menu_has_the_step_editor_under_the_drum_grid() {
+    use vizdaw_app::testing::{beat_row, demo_fake};
+    let model = |with: bool| {
+        let fake = demo_fake();
+        if with {
+            fake.set_events(3, 31, vec![beat_row(5, 0, 1)]);
+        }
+        let doc = DocumentModel::new(Arc::new(fake)).unwrap();
+        menu_model(Some(&doc), &Keymap::default())
+    };
+    let names = |items: &[ItemSpec]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                ItemSpec::Command { id, .. } => Some((*id).to_owned()),
+                ItemSpec::Submenu { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let menu = |m: &menus::MenuModel, title: &str| -> Vec<ItemSpec> {
+        let found = m.menus.iter().find(|x| x.title == title).unwrap();
+        found.items.clone()
+    };
+    let with = model(true);
+    let midi = menu(&with, "MIDI");
+    let shown = names(&midi);
+    let after = |list: &[String], id: &str| {
+        let at = list.iter().position(|x| x == id).expect(id);
+        list[at + 1].clone()
+    };
+    assert_eq!(after(&shown, "editors.drum_grid"), "editors.step_editor");
+    assert_eq!(after(&shown, "Drum"), "Pattern");
+    let editors = names(&menu(&with, "Editors"));
+    assert_eq!(after(&editors, "editors.drum_grid"), "editors.step_editor");
+    assert_eq!(
+        after(&editors, "editors.drum_grid_window"),
+        "editors.step_editor_window"
+    );
+    // The submenu has every pattern command a menu can run.
+    let pattern = midi.iter().find_map(|i| match i {
+        ItemSpec::Submenu { title, items, .. } if title == "Pattern" => Some(names(items)),
+        _ => None,
+    });
+    let mut pattern = pattern.unwrap();
+    pattern.sort_unstable();
+    let mut want: Vec<&str> = core_control::pattern::IDS
+        .iter()
+        .copied()
+        .filter(|id| !core_control::pattern::needs_targets(id))
+        // The editor's own item opens it.
+        .filter(|id| !["pattern.get", "pattern.select"].contains(id))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(pattern, want);
+
+    let without = model(false);
+    for title in ["MIDI", "Editors"] {
+        let shown = names(&menu(&without, title));
+        assert!(
+            !shown
+                .iter()
+                .any(|x| x.contains("step_editor") || x == "Pattern"),
+            "{title}: {shown:?}"
+        );
+    }
+}

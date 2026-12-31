@@ -6,8 +6,8 @@ use core_model::pattern::StepSize;
 use core_model::time::Tick;
 use vizdaw_ffi::pattern::{StepRowRow, pattern_of, velocity7};
 
-use super::Hits;
 use super::model::OpenPattern;
+use super::{Hits, RowInk};
 use crate::arrangement::{bar_length, beat_ticks};
 use crate::document::DocumentModel;
 
@@ -87,6 +87,19 @@ pub(super) fn row_words(p: &OpenPattern, r: &StepRowRow) -> String {
         return format!("{n} in a bar");
     }
     length_words(p, length)
+}
+
+/// How a row sits in the bars of the region's first meter.
+pub(super) fn row_ink(p: &OpenPattern, r: &StepRowRow) -> RowInk {
+    let size = StepSize::from(r.size);
+    let bar = bar_length(&p.meters.bar_at(p.start).meter);
+    if (r.steps.len() as i64 * size.ticks()) % bar != 0 {
+        RowInk::Drifting
+    } else if size.is_triplet() {
+        RowInk::Triplet
+    } else {
+        RowInk::Bar
+    }
 }
 
 /// After how many ticks all rows start together; `None` past

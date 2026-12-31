@@ -19,6 +19,7 @@ use crate::menus;
 use crate::piano_roll::{self, PianoRoll, RollState};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
+use crate::step_editor::{self, StepEditorPane, StepEditorState};
 use crate::strip_chart::{self, StripChart, StripChartState};
 use crate::transport_bar::{self, colors};
 use vizdaw_app::app_icon::AppIcon;
@@ -53,7 +54,8 @@ impl DetailPaneState {
 
 /// The editor area: the open detail, or the empty state. `list` is the
 /// List editor's, when one is open, `roll` the Piano Roll's, `chart`
-/// the Strip Chart's and `drum` the Drum Grid's. `pane_height` is the
+/// the Strip Chart's, `drum` the Drum Grid's and `steps` the Step
+/// Editor's. `pane_height` is the
 /// bottom pane's. `scope` is the area's own container.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
@@ -62,13 +64,16 @@ pub(crate) fn render(
     roll: Option<(&PianoRoll, RollState)>,
     chart: Option<(&StripChart, StripChartState)>,
     drum: Option<(&DrumGridView, DrumGridState)>,
+    steps: Option<(&StepEditorPane, StepEditorState)>,
     pane_height: f64,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     match &state.detail {
-        Some((kind, title)) => detail(*kind, title, list, roll, chart, drum, scope, window, cx),
+        Some((kind, title)) => detail(
+            *kind, title, list, roll, chart, drum, steps, scope, window, cx,
+        ),
         None => empty_state(
             pane_height - crate::panes::PICKER_HEIGHT - crate::panes::DIVIDER,
             scope,
@@ -117,6 +122,7 @@ fn detail(
     roll: Option<(&PianoRoll, RollState)>,
     chart: Option<(&StripChart, StripChartState)>,
     drum: Option<(&DrumGridView, DrumGridState)>,
+    steps: Option<(&StepEditorPane, StepEditorState)>,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
@@ -156,7 +162,7 @@ fn detail(
                 this.with_model(cx, DocumentModel::close_detail);
             })),
         );
-    let editor = editor_area(kind, list, roll, chart, drum, scope, window, cx);
+    let editor = editor_area(kind, list, roll, chart, drum, steps, scope, window, cx);
     div()
         .flex()
         .flex_col()
@@ -206,8 +212,8 @@ pub fn open_in_window_help(key: Option<&str>) -> String {
 
 /// The editor of `kind` (`S/DetailPane.swift:46-55`), in the pane or in
 /// an editor window: `list` is the List editor's, when one is open, `roll`
-/// the Piano Roll's, `chart` the Strip Chart's and `drum` the Drum
-/// Grid's, each on the slot shown.
+/// the Piano Roll's, `chart` the Strip Chart's, `drum` the Drum Grid's and
+/// `steps` the Step Editor's, each on the slot shown.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn editor_area(
     kind: DetailEditorKind,
@@ -215,12 +221,13 @@ pub(crate) fn editor_area(
     roll: Option<(&PianoRoll, RollState)>,
     chart: Option<(&StripChart, StripChartState)>,
     drum: Option<(&DrumGridView, DrumGridState)>,
+    steps: Option<(&StepEditorPane, StepEditorState)>,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let editor = match (kind, list, roll, chart, drum) {
-        (DetailEditorKind::PianoRoll, _, Some((roll, state)), _, _) => div()
+    let editor = match (kind, list, roll, chart, drum, steps) {
+        (DetailEditorKind::PianoRoll, _, Some((roll, state)), _, _, _) => div()
             .flex()
             .flex_col()
             .flex_1()
@@ -232,7 +239,7 @@ pub(crate) fn editor_area(
                 window,
                 cx,
             )),
-        (DetailEditorKind::List, Some((editor, state)), _, _, _) => div()
+        (DetailEditorKind::List, Some((editor, state)), _, _, _, _) => div()
             .flex()
             .flex_col()
             .flex_1()
@@ -244,7 +251,7 @@ pub(crate) fn editor_area(
                 window,
                 cx,
             )),
-        (DetailEditorKind::StripChart, _, _, Some((chart, state)), _) => div()
+        (DetailEditorKind::StripChart, _, _, Some((chart, state)), _, _) => div()
             .flex()
             .flex_col()
             .flex_1()
@@ -256,7 +263,7 @@ pub(crate) fn editor_area(
                 window,
                 cx,
             )),
-        (DetailEditorKind::DrumGrid, _, _, _, Some((view, state))) => div()
+        (DetailEditorKind::DrumGrid, _, _, _, Some((view, state)), _) => div()
             .flex()
             .flex_col()
             .flex_1()
@@ -268,7 +275,19 @@ pub(crate) fn editor_area(
                 window,
                 cx,
             )),
-        // No other kind opens this slice.
+        (DetailEditorKind::StepEditor, _, _, _, _, Some((view, state))) => div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(step_editor::render(
+                view,
+                state,
+                &mut scope.container(),
+                window,
+                cx,
+            )),
+        // Its state comes with the next draw.
         _ => div().flex_1().min_h_0(),
     };
     editor.into_any_element()

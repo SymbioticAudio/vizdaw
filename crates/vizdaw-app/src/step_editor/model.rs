@@ -15,7 +15,7 @@ use vizdaw_ffi::pattern::{
 };
 
 use super::{BarFrame, Hits, LowerLane, StepEditorView, beats};
-use crate::arrangement::MeterBars;
+use crate::arrangement::{MeterBars, beat_ticks};
 use crate::document::{DocumentModel, plain_refusal};
 use crate::editor::{
     DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, SlotModels, SlotStates,
@@ -128,13 +128,16 @@ impl OpenPattern {
         let bar = self.meters.bar(self.first_bar() + index);
         let start = bar.start.max(self.start);
         let end = (bar.start + bar.length).min(self.start + self.length);
+        let beats = beats(&bar, start, end);
+        let beat = beat_ticks(&bar.meter).max(1);
         BarFrame {
             index,
             count: self.bar_count(),
             number: bar.number,
             start,
             end,
-            beats: beats(&bar, start, end),
+            first_beat: beats.first().map_or(1, |t| (t - bar.start) / beat + 1),
+            beats,
         }
     }
 
@@ -480,6 +483,21 @@ impl DocumentModel {
     /// the nearest there is.
     pub fn show_step_bar(&mut self, slot: DetailSlot, bar: i64) {
         self.change_step_view(slot, |p, v| v.bar = bar.clamp(0, p.bar_count() - 1));
+    }
+
+    /// The bar of `slot`'s pattern at `tick`; `None` outside its region.
+    pub fn step_bar_at(&self, slot: DetailSlot, tick: i64) -> Option<i64> {
+        let p = self.step_pattern(slot)?;
+        let inside = (p.start..p.start + p.length).contains(&tick);
+        inside.then(|| p.meters.bar_at(tick).number - p.first_bar())
+    }
+
+    /// Row `row` and its step `step` (default: the selected one) are chosen
+    /// by hand in `slot`, whose editor is then the one used last. The bar
+    /// shown stays. Whether the pattern has them.
+    pub fn select_step_row(&mut self, slot: DetailSlot, row: u64, step: Option<u32>) -> bool {
+        self.step_editor_used(slot);
+        self.select_step(slot, Some(row), step, false)
     }
 
     pub(super) fn change_step_view(

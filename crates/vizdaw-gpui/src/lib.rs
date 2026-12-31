@@ -70,6 +70,7 @@ pub mod sheets;
 pub mod shell;
 pub mod shortcuts_window;
 pub mod song_notes;
+pub mod step_editor;
 pub mod strip_chart;
 pub mod strip_palette;
 pub mod text_input;
