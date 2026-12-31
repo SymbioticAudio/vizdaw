@@ -3143,6 +3143,22 @@ impl DocSession for FakeSession {
                         l.arm = arm.unwrap_or(l.arm);
                     }
                 }
+                LaneEdit::SetHidden { seq, lanes, hidden } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.hidden = *hidden;
+                            l.arm &= !hidden;
+                        }
+                    }
+                }
+                LaneEdit::SetLocked { seq, lanes, locked } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.locked = *locked;
+                            l.arm &= !locked;
+                        }
+                    }
+                }
                 LaneEdit::SetMonitor { seq, lane, monitor } => {
                     if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
                         l.monitor = *monitor;

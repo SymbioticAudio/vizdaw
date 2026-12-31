@@ -2070,6 +2070,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "events": l.midi_event_count, "midi_regions": l.midi_region_count,
                 "regions": l.region_count,
                 "references": l.reference_count, "mute": l.mute, "solo": l.solo, "arm": l.arm,
+                "hidden": l.hidden, "locked": l.locked,
                 "takes": l.take_count, "active_take": l.active_take,
                 "audio_out": l.audio_out,
                 "play_quantize": play_of(read, *selected_seq, l.id).map_or("off", |p| p.play_quantize.as_str()),

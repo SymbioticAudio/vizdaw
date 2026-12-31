@@ -171,7 +171,9 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
     // The sections are the menus in order of first appearance; the
     // looper's shows only beside a looper.
     let shown = || {
-        let hidden = |id| core_control::looper::is_hidden(id, false);
+        let hidden = |id| {
+            core_control::looper::is_hidden(id, false) || core_control::track_flags::is_hidden(id)
+        };
         COMMANDS.iter().filter(move |c| !hidden(c.id))
     };
     let mut menus: Vec<&str> = vec![];

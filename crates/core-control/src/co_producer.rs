@@ -245,6 +245,7 @@ const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
 const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
 const THIN: &str = "thins the selected points: use automation.thin";
 const TRACK_STEP: &str = "changes which track is selected; Co-Producer names tracks";
+const TRACK_FLAGS: &str = "acts on the selected tracks: use track.set_flags";
 const MAKE_MINE: &str = "only the composer takes a track over";
 const NOT_FOR_CO_PRODUCER: &str =
     "a non-goal of the gap slice (spec §3): Co-Producer never runs it";
@@ -314,6 +315,9 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("track.make_mine", MAKE_MINE),
     ("track.select_previous", TRACK_STEP),
     ("track.select_next", TRACK_STEP),
+    ("track.hide", TRACK_FLAGS),
+    ("track.show_all_hidden", TRACK_FLAGS),
+    ("track.lock", TRACK_FLAGS),
     ("mixer.make_mine", MAKE_MINE),
     ("transport.record", NOT_FOR_CO_PRODUCER),
     ("record.keep_pass", NOT_FOR_CO_PRODUCER),
@@ -1237,6 +1241,23 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     Ok(())
 }
 
+/// [`admit`] for a request from the socket: a plan may not name what the app
+/// does not offer yet, hiding and locking tracks (`track_flags::OFFERED`).
+pub fn admit_from_socket(c: &Command) -> Result<(), ControlError> {
+    if let Command::CoProducerPreview { plan, .. } | Command::CoProducerApply { plan, .. } = c {
+        for p in plan {
+            let hidden = |n: &str| crate::track_flags::is_hidden_param(&p.id, n);
+            if let Some((name, _)) = p.args.iter().find(|(n, _)| hidden(n)) {
+                return Err(ControlError::params(
+                    &p.id,
+                    format!("`{name}` is not a parameter"),
+                ));
+            }
+        }
+    }
+    admit(c)
+}
+
 /// Whether the Co-Producer socket admits `c`, a validated command
 /// (Rulings 5, 6 and 11). The screenshot rate is the server's.
 pub fn admit(c: &Command) -> Result<(), ControlError> {
@@ -1325,12 +1346,19 @@ pub fn list_json_with(loopers: &[Value]) -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
         .filter(|c| !crate::looper::is_hidden(c.id, !loopers.is_empty()))
+        .filter(|c| !crate::track_flags::is_hidden(c.id))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);
             if let Some(o) = v.as_object_mut() {
                 o.insert("class".into(), json!(effective_class(c, &[]).name()));
                 o.insert("previewable".into(), json!(PREVIEWABLE.contains(&c.id)));
+                if let Some(params) = o.get_mut("params").and_then(Value::as_array_mut) {
+                    params.retain(|p| {
+                        let name = p["name"].as_str().unwrap_or_default();
+                        !crate::track_flags::is_hidden_param(c.id, name)
+                    });
+                }
             }
             v
         })

@@ -91,6 +91,7 @@ pub mod take_commands;
 pub mod testing;
 pub mod theme;
 pub mod thin;
+pub mod track_flags;
 pub mod track_routing;
 pub mod translated_commands;
 pub mod transport;

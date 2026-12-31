@@ -1232,3 +1232,41 @@ fn a_press_from_a_replaced_sheet_answers_nothing() {
         other => panic!("not applied: {other:?}"),
     }
 }
+
+/// Hide and Lock Tracks, Task 7: a standing approval never answers for an
+/// unlock, alone or among other changes; the sheet asks.
+#[test]
+fn a_standing_approval_never_unlocks_a_track() {
+    let mut rig = rig();
+    rig.store(known_approval(NOW_SECS));
+    let row = |change: &str, composers_work| ChangeItemRow {
+        thing: "Track 1, Groove".into(),
+        change: change.into(),
+        composers_work,
+    };
+    let standing = Approve::Run(CoProducerApproval::Standing);
+    for (items, asks) in [
+        (vec![row("locked", true)], false),
+        (vec![row("unlocked", true)], true),
+        (vec![row("muted, unlocked", true)], true),
+        (
+            vec![row("unlocked", true), row("4 notes changed (pitch)", false)],
+            true,
+        ),
+        (vec![row("renamed to \"unlocked\"", true)], false),
+    ] {
+        rig.f.set_pending(Ok(PreviewRow {
+            token: token(),
+            needs_yes: true,
+            items: items.clone(),
+        }));
+        let r = rig.apply(mcp(), Some("Helper Chat"));
+        if asks {
+            assert!(is_wait(&r), "{items:?}: {r:?}");
+            assert!(rig.sheet().is_some());
+            rig.answer(ApprovalAnswer::Deny);
+        } else {
+            assert_eq!(r.unwrap(), standing, "{items:?}");
+        }
+    }
+}

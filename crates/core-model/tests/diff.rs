@@ -4097,3 +4097,40 @@ fn the_diff_words_a_join() {
     );
     assert!(!deleted[0].co_producers, "{deleted:?}");
 }
+
+/// Hide and Lock Tracks, Task 7: each flag in one word; neither takes work
+/// away.
+#[test]
+fn the_sheet_names_hiding_and_locking() {
+    let made = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&made, "Bass (Co-Producer)");
+    let n = made.sequence(SeqId(0)).unwrap().lanes.len();
+    let track = format!("Track {n}, Bass (Co-Producer)");
+    let hide = |d: &Document, hidden| {
+        let (seq, lanes) = (SeqId(0), vec![bass]);
+        run(d, Command::Lane(LaneCmd::SetHidden { seq, lanes, hidden }))
+    };
+    let lock = |d: &Document, locked| {
+        let (seq, lanes) = (SeqId(0), vec![bass]);
+        run(d, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }))
+    };
+    let hidden = hide(&made, true);
+    let both = lock(&hidden, true);
+    for (before, after, words) in [
+        (&made, &hidden, "hidden"),
+        (&hidden, &both, "locked"),
+        (&made, &both, "hidden, locked"),
+        (&both, &hidden, "unlocked"),
+        (&hidden, &made, "shown"),
+        (&both, &made, "shown, unlocked"),
+    ] {
+        assert_eq!(describe(before, after), vec![ours(&track, words)]);
+    }
+}

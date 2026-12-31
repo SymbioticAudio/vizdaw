@@ -379,11 +379,22 @@ pub fn preview_document_shown(
                     change: format!("\"{}\"", diff::shown_name(&label)),
                     composers_work: !ours,
                 });
-                out.extend(items.into_iter().map(|i| ChangeItemRow {
-                    thing: i.thing,
-                    change: i.change,
-                    composers_work: !ours,
-                }));
+                let mut rows: Vec<ChangeItemRow> = items
+                    .into_iter()
+                    .map(|i| ChangeItemRow {
+                        thing: i.thing,
+                        change: i.change,
+                        composers_work: !ours,
+                    })
+                    .collect();
+                // Unlocking a track asks, whoever's step locked it.
+                let step = crate::co_producer_ask::Step {
+                    before: &before,
+                    after: h.doc(),
+                    cmds: &[],
+                };
+                crate::co_producer_ask::unlock_rule(&step, &mut rows);
+                out.extend(rows);
             }
             // Save, then spec §12 C1's commands and the layout's marks
             // (gap slice Task 17): described in words, never run.

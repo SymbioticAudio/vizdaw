@@ -43,7 +43,10 @@ pub fn groups(
 ) -> Vec<ShortcutGroup> {
     let needle = filter.trim().to_lowercase();
     let mut out: Vec<ShortcutGroup> = vec![];
-    let shown = |c: &&CommandSpec| !core_control::looper::is_hidden(c.id, beside_looper);
+    let shown = |c: &&CommandSpec| {
+        !core_control::looper::is_hidden(c.id, beside_looper)
+            && !core_control::track_flags::is_hidden(c.id)
+    };
     for c in table.iter().filter(shown) {
         let keys = keys_of(c.id);
         let matches = needle.is_empty()

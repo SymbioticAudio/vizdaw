@@ -37,6 +37,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("into_composers_strip", into_composers_strip_rule),
     ("synth_sound", synth_sound_rule),
     ("loop_layers", loop_layers_rule),
+    ("unlock", unlock_rule),
 ];
 
 /// `items` (the step's diff) as sheet rows: [`base_rule`], then each of
@@ -69,6 +70,17 @@ pub fn base_rule(items: Vec<ChangeItem>) -> Vec<ChangeItemRow> {
             change: i.change,
         })
         .collect()
+}
+
+/// Whether a track's row says its lock is taken off.
+fn says_unlocked(r: &ChangeItemRow) -> bool {
+    r.thing.starts_with("Track ") && r.change.split(", ").any(|part| part == diff::UNLOCKED)
+}
+
+/// Whether `items` hold a change the composer is asked about every time: a
+/// standing approval never answers for unlocking a track.
+pub fn always_asks(items: &[ChangeItemRow]) -> bool {
+    items.iter().any(says_unlocked)
 }
 
 const SOLOED: &str = "soloed: other tracks are silent while it's on";
@@ -247,6 +259,36 @@ pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
             }
         }
     }
+}
+
+/// Unlocking a track asks, whoever's track it is: a lock is the composer's
+/// word that nothing on it changes. Each unlocked track has a row that says
+/// so, even where the diff's words were cut short.
+pub fn unlock_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    for thing in unlocked_tracks(step.before, step.after) {
+        let mut said = false;
+        for r in rows.iter_mut().filter(|r| r.thing == thing) {
+            r.composers_work = true;
+            said |= says_unlocked(r);
+        }
+        if !said {
+            rows.push(ChangeItemRow {
+                thing,
+                change: diff::UNLOCKED.into(),
+                composers_work: true,
+            });
+        }
+    }
+}
+
+/// The tracks locked in `before` and not in `after`, by their thing.
+fn unlocked_tracks(before: &Document, after: &Document) -> Vec<String> {
+    let lanes = before.sequences().values();
+    lanes
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
+        .filter(|(seq, l)| l.locked && after.lane(*seq, l.id).is_ok_and(|a| !a.locked))
+        .filter_map(|(seq, l)| track_thing(before, after, seq, l.id))
+        .collect()
 }
 
 /// True when destination `dest` is an instrument of Co-Producer's in

@@ -4,7 +4,7 @@
 //! its manual section.
 
 use core_control::bindings::{Chord, Keymap};
-use core_control::registry::COMMANDS;
+use core_control::registry::{COMMANDS, CommandSpec};
 use vizdaw_app::shortcuts::{NO_KEY, ShortcutGroup, ShortcutRow, groups};
 
 /// The default keys, as a keymap of the registry gives them.
@@ -27,7 +27,9 @@ fn row<'a>(groups: &'a [ShortcutGroup], id: &str) -> &'a ShortcutRow {
 #[test]
 fn every_command_is_listed_by_menu() {
     let g = groups(COMMANDS, default_keys, "", true);
-    assert_eq!(rows(&g).len(), COMMANDS.len());
+    // All but hiding and locking tracks, until the app offers them.
+    let shown = |c: &&CommandSpec| !core_control::track_flags::is_hidden(c.id);
+    assert_eq!(rows(&g).len(), COMMANDS.iter().filter(shown).count());
     // The menus in the order they first appear in the registry.
     let mut first: Vec<&str> = vec![];
     for c in COMMANDS {
@@ -49,7 +51,8 @@ fn every_command_is_listed_by_menu() {
     let ids: Vec<&str> = rows(&g).iter().map(|r| r.id).collect();
     let mut by_menu: Vec<&str> = vec![];
     for m in &first {
-        by_menu.extend(COMMANDS.iter().filter(|c| c.menu == *m).map(|c| c.id));
+        let menu = COMMANDS.iter().filter(shown).filter(|c| c.menu == *m);
+        by_menu.extend(menu.map(|c| c.id));
     }
     assert_eq!(ids, by_menu);
     assert_eq!(
@@ -195,4 +198,15 @@ fn the_loopers_commands_show_beside_a_looper() {
         0
     };
     assert_eq!(shown(false), hidden);
+}
+
+/// Hiding and locking tracks show once the app offers them.
+#[test]
+fn hiding_and_locking_show_when_offered() {
+    use core_control::track_flags::{IDS, OFFERED};
+    let g = groups(COMMANDS, default_keys, "", true);
+    let rows = || g.iter().flat_map(|g| &g.rows);
+    for id in IDS {
+        assert_eq!(rows().any(|r| r.id == *id), OFFERED, "{id}");
+    }
 }

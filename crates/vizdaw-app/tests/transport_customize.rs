@@ -146,8 +146,14 @@ fn picker_by_title_and_menu() {
     assert!(ids("mix").contains(&"window.mixer"));
     let file = ids("File");
     assert!(file.contains(&"file.save"), "by menu");
-    assert_eq!(c.commands("", true).len(), registry::COMMANDS.len());
-    assert_eq!(c.commands("  ", true).len(), registry::COMMANDS.len());
+    // Hiding and locking tracks show once the app offers them.
+    let offered = |id: &str| !core_control::track_flags::is_hidden(id);
+    let all = registry::COMMANDS.iter().filter(|c| offered(c.id)).count();
+    assert_eq!(c.commands("", true).len(), all);
+    assert_eq!(c.commands("  ", true).len(), all);
+    for id in core_control::track_flags::IDS {
+        assert_eq!(!ids(id).is_empty(), offered(id), "{id}");
+    }
     assert_eq!(ids("WINDOW.MIXER"), ["window.mixer"], "by id, any case");
     let order: Vec<_> = registry::COMMANDS.iter().map(|r| r.id).collect();
     let expect: Vec<_> = order.iter().copied().filter(|i| file.contains(i)).collect();

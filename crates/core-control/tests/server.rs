@@ -398,6 +398,7 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
     let app = fake_app(Arc::clone(&server), Arc::clone(&stop), |c| match c {
         Command::UiScreenshot { path: None, .. } => Some(json!({"path": "/x.png"})),
         Command::CoProducerBegin { name, .. } => Some(json!({"begun": name})),
+        Command::CoProducerPreview { .. } => Some(json!({})),
         other => panic!("the app got {other:?}"),
     });
     assert_eq!(
@@ -416,6 +417,11 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
             .unwrap(),
         json!({"begun": "x"})
     );
+    // Hiding and locking tracks reach the app once it offers them.
+    let lock = json!({"id": "track.set_flags", "params": {"seq": 1, "lane": 2, "locked": true}});
+    let r = c.call("co_producer.preview", json!({"commands": [lock]}), LONG);
+    let refused = matches!(&r, Err(CallError::Reply(e)) if e.code == ErrorCode::InvalidParams);
+    assert_eq!(refused, !core_control::track_flags::OFFERED, "{r:?}");
     stop.store(true, Ordering::SeqCst);
     app.join().unwrap();
 

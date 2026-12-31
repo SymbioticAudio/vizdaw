@@ -172,7 +172,7 @@ fn lane_edits_refuse_hostile_input() {
         (
             "track.set_flags",
             track(&fx, fx.own_midi, vec![]),
-            "`mute` and `solo`",
+            "`mute`, `solo`, `hidden` and `locked`",
         ),
         (
             "mixer.rename_strip",
@@ -250,5 +250,100 @@ fn lane_edits_refuse_hostile_input() {
             other => panic!("{id} {args:?}: {other:?}"),
         }
         assert_eq!(s.debug_document_json(), before, "{id} changed the song");
+    }
+}
+
+/// The track's row.
+fn row(s: &Session, fx: &Fixture, lane: u64) -> vizdaw_ffi::LaneRow {
+    let rows = s.lanes(fx.seq).unwrap();
+    rows.into_iter().find(|l| l.id == lane).unwrap()
+}
+
+/// Hide and Lock Tracks, Task 7: `track.set_flags` hides and locks, each
+/// call one undo step, and the preview leaves the song the run leaves.
+#[test]
+fn set_flags_hides_and_locks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let bass = fx.composers_midi;
+    let set = |flags: &[(&str, bool)]| {
+        let more = flags.iter().map(|(n, on)| flag(n, *on)).collect();
+        let args = track(&fx, bass, more);
+        let plan = vec![vizdaw_ffi::co_producer::PlannedRow {
+            id: "track.set_flags".into(),
+            args: args.clone(),
+        }];
+        let previewed = s.debug_preview_document_json(plan).unwrap();
+        s.run_translated("track.set_flags".into(), args).unwrap();
+        assert_eq!(s.debug_document_json(), previewed, "{flags:?}");
+        let l = row(&s, &fx, bass);
+        (l.mute, l.hidden, l.locked)
+    };
+    let label = || s.snapshot().unwrap().undo_label;
+    assert_eq!(set(&[("hidden", true)]), (false, true, false));
+    assert_eq!(label().as_deref(), Some("Hide Track"));
+    assert_eq!(set(&[("hidden", false)]), (false, false, false));
+    assert_eq!(set(&[("locked", true)]), (false, false, true));
+    assert_eq!(label().as_deref(), Some("Lock Track"));
+    // Unlocking and muting are one step.
+    assert_eq!(
+        set(&[("locked", false), ("mute", true)]),
+        (true, false, false)
+    );
+    s.undo().unwrap();
+    let l = row(&s, &fx, bass);
+    assert!(l.locked && !l.mute, "one step back");
+    s.redo().unwrap();
+    // All four at once.
+    let all = [
+        ("mute", false),
+        ("solo", true),
+        ("hidden", true),
+        ("locked", true),
+    ];
+    assert_eq!(set(&all), (false, true, true));
+    assert!(row(&s, &fx, bass).solo);
+    s.undo().unwrap();
+    let l = row(&s, &fx, bass);
+    assert!(l.mute && !l.solo && !l.hidden && !l.locked);
+
+    let none = s.run_translated("track.set_flags".into(), track(&fx, bass, vec![]));
+    match none {
+        Err(VizError::Model { message }) => assert_eq!(
+            message,
+            "track.set_flags: give at least one of `mute`, `solo`, `hidden` and `locked`"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The control channel's track rows say which tracks are hidden and locked.
+#[test]
+fn the_track_rows_have_hidden_and_locked() {
+    use vizdaw_ffi::ControlResult;
+    use vizdaw_ffi::control::result_json;
+    let _g = serial();
+    let (s, fx) = fixture();
+    let flags = |lane: u64, name: &str| {
+        let args = track(&fx, lane, vec![flag(name, true)]);
+        s.run_translated("track.set_flags".into(), args).unwrap();
+    };
+    flags(fx.composers_midi, "hidden");
+    flags(fx.own_midi, "locked");
+    let v = result_json(&ControlResult::Document {
+        doc: "D".into(),
+        path: None,
+        snapshot: s.snapshot().unwrap(),
+        selected_seq: Some(fx.seq),
+        lanes: s.lanes(fx.seq).unwrap(),
+        markers: vec![],
+        loop_range: None,
+        destinations: vec![],
+        read: Default::default(),
+        alert: None,
+    });
+    for l in v["lanes"].as_array().unwrap() {
+        assert_eq!(l["hidden"], l["id"] == fx.composers_midi, "{l}");
+        assert_eq!(l["locked"], l["id"] == fx.own_midi, "{l}");
     }
 }

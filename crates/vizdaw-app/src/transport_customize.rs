@@ -271,6 +271,7 @@ impl Customizer {
         registry::COMMANDS
             .iter()
             .filter(|c| !core_control::looper::is_hidden(c.id, beside_looper))
+            .filter(|c| !core_control::track_flags::is_hidden(c.id))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)

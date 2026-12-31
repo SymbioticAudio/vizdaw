@@ -129,3 +129,32 @@ fn section_for_command_finds_the_mixer() {
     assert_eq!(s.anchor, "where-the-mixer-is");
     assert!(section_for_command("no.such.command").is_none());
 }
+
+/// The manual has hiding and locking; Help shows the sections only once the
+/// app offers them (`track_flags::OFFERED`).
+#[test]
+fn help_leaves_out_hiding_and_locking_until_they_are_offered() {
+    use core_control::manual::{LIMIT_MAX, search};
+    use core_control::track_flags::{IDS, OFFERED};
+    for (slug, heading) in [
+        ("tracks", "Hide a track"),
+        ("tracks", "Lock a track"),
+        ("co-producer", "Locked and hidden tracks"),
+    ] {
+        let text = manual_text(&format!("{slug}.md"));
+        assert!(text.contains(&format!("\n## {heading}\n")), "{heading}");
+        let sections = &page(slug).unwrap().sections;
+        let shown = sections.iter().any(|s| s.heading == heading);
+        assert_eq!(shown, OFFERED, "{heading}");
+    }
+    let (written, _) = front_matter(&manual_text("tracks.md")).unwrap();
+    for id in IDS {
+        assert!(written.commands.iter().any(|c| c == id), "{id}");
+        assert_eq!(section_for_command(id).is_some(), OFFERED, "{id}");
+        assert_eq!(!search(id, LIMIT_MAX).is_empty(), OFFERED, "{id}");
+    }
+    // The sections beside them stay.
+    assert!(section_for_command("track.set_flags").is_some());
+    let tracks = page("tracks").unwrap();
+    assert!(tracks.sections.iter().any(|s| s.heading == "Takes"));
+}

@@ -34,6 +34,11 @@ The sheet "Allow Co-Producer to Change Your Song?" lists the changes. **Don't Al
 Tick **Always allow <app>** on the sheet to let that app change your songs without asking from then on.
 When VizDAW cannot confirm which program is asking, such as a command-line tool, it warns first: any program you run from a terminal could use this approval. Choose **Always Allow Anyway** only if you accept that. Settings ▸ Co-Producer lists every standing approval with **Revoke**, and **Revoke All**. Approvals are kept in the system's password store. On Linux every caller counts as unconfirmed.
 
+## Locked and hidden tracks
+
+Co-Producer cannot change what is on a locked track. It is told which track is locked, and nothing is changed.
+It may lock and hide tracks: its own without asking, yours after your yes. Unlocking a track always needs your yes, on its own tracks too, and even for an app you always allow. That includes an undo that would unlock a track. You can use [[cmd:track.lock]] yourself at any time.
+
 ## One undo step per request
 
 Each thing you ask for lands as one undo step, such as "Co-Producer: Set Up Drum Bus". One Undo takes it all back.

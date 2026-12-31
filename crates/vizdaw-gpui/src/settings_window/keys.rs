@@ -109,7 +109,10 @@ fn groups(
     beside_looper: bool,
 ) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    let shown = |id| !core_control::looper::is_hidden(id, beside_looper);
+    let shown = |id| {
+        !core_control::looper::is_hidden(id, beside_looper)
+            && !core_control::track_flags::is_hidden(id)
+    };
     for c in keymap.table().iter().filter(|c| shown(c.id)) {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();

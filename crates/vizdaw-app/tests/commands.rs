@@ -332,7 +332,7 @@ fn rename_from_the_menu_asks_for_the_name() {
 fn every_document_command_is_in_the_registry() {
     assert_eq!(
         DOCUMENT_COMMANDS.len(),
-        25,
+        25 + core_control::track_flags::IDS.len(),
         "plus edit.split_at_playhead, edit.join, edit.mute_regions, edit.loop_regions, edit.rename_region, the two track steps, the five clipboard commands and the three Thin Automation ones"
     );
     for id in DOCUMENT_COMMANDS {
@@ -386,4 +386,162 @@ fn menu_rename_without_a_track_is_unavailable_first() {
     let e = perform_from_menu("track.rename", &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::Unavailable);
     assert_eq!(m.status(), Some("Select a track in the arrangement first."));
+}
+
+/// A song of a real session with three tracks, the first two selected.
+fn three_tracks() -> (Arc<vizdaw_ffi::Session>, DocumentModel, Vec<u64>) {
+    let s = vizdaw_ffi::Session::new_empty().unwrap();
+    let mut m = DocumentModel::new(s.clone()).unwrap();
+    while m.lanes().len() < 3 {
+        run("track.new_midi", &[], &mut m).unwrap();
+    }
+    let ids: Vec<u64> = m.lanes().iter().map(|l| l.id).collect();
+    m.select_track(ids[0], false);
+    m.select_track(ids[1], true);
+    (s, m, ids)
+}
+
+/// Whether each track is hidden, and whether it is locked.
+fn hidden_locked(m: &DocumentModel) -> (Vec<bool>, Vec<bool>) {
+    let of = |f: fn(&vizdaw_ffi::LaneRow) -> bool| m.lanes().iter().map(f).collect();
+    (of(|l| l.hidden), of(|l| l.locked))
+}
+
+/// Hide and Lock Tracks, Task 7: Lock Track locks a mixed selection whole,
+/// then unlocks it; each is one undo step.
+#[test]
+fn track_lock_locks_a_mixed_selection_then_unlocks_it() {
+    let (_s, mut m, ids) = three_tracks();
+    let locks = |m: &DocumentModel| hidden_locked(m).1;
+    let title = |m: &DocumentModel| vizdaw_app::track_flags::lock_title(m);
+    let undo = |m: &DocumentModel| m.snapshot().undo_label.clone();
+    m.select_track(ids[0], false);
+    perform_from_menu("track.lock", &mut m).unwrap();
+    assert_eq!(locks(&m), [true, false, false]);
+    assert_eq!(title(&m), "Unlock Track");
+    m.select_track(ids[1], true);
+    assert_eq!(title(&m), "Lock Track", "one of the two is unlocked");
+    run("track.lock", &[], &mut m).unwrap();
+    assert_eq!(locks(&m), [true, true, false]);
+    assert_eq!(undo(&m).as_deref(), Some("Lock Track"));
+    assert_eq!(title(&m), "Unlock Track");
+    run("track.lock", &[], &mut m).unwrap();
+    assert_eq!(locks(&m), [false; 3]);
+    assert_eq!(undo(&m).as_deref(), Some("Unlock Track"));
+    run("edit.undo", &[], &mut m).unwrap();
+    assert_eq!(locks(&m), [true, true, false], "one step");
+    run("edit.undo", &[], &mut m).unwrap();
+    assert_eq!(locks(&m), [true, false, false], "one step");
+}
+
+/// Hide Track hides the selection and Show All Hidden Tracks shows every
+/// hidden track of the shown sequence, one undo step each.
+#[test]
+fn hide_and_show_all_are_one_step_each() {
+    let (_s, mut m, ids) = three_tracks();
+    let hides = |m: &DocumentModel| hidden_locked(m).0;
+    assert!(!enabled("track.show_all_hidden", &m), "none is hidden");
+    let e = run("track.show_all_hidden", &[], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert_eq!(e.message, "No track is hidden.");
+    let ran = run("track.hide", &[], &mut m).unwrap();
+    assert_eq!(hides(&m), [true, true, false]);
+    assert_eq!(ran.undo.as_deref(), Some("Hide Track"));
+    m.select_track(ids[2], false);
+    perform_from_menu("track.hide", &mut m).unwrap();
+    assert_eq!(hides(&m), [true; 3]);
+    // Nothing of the selection is left to hide.
+    assert!(!enabled("track.hide", &m));
+    let e = perform_from_menu("track.hide", &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert_eq!(m.status(), Some("The selected tracks are already hidden."));
+    assert!(enabled("track.show_all_hidden", &m));
+    let ran = perform_from_menu("track.show_all_hidden", &mut m).unwrap();
+    assert_eq!(hides(&m), [false; 3]);
+    assert_eq!(ran.undo.as_deref(), Some("Show All Hidden Tracks"));
+    run("edit.undo", &[], &mut m).unwrap();
+    assert_eq!(hides(&m), [true; 3], "one step");
+    run("edit.undo", &[], &mut m).unwrap();
+    assert_eq!(hides(&m), [true, true, false], "one step");
+}
+
+#[test]
+fn hide_and_lock_need_something_to_act_on() {
+    let f = Arc::new(demo_fake());
+    let mut m = model(&f);
+    let all = core_control::track_flags::IDS;
+    m.select(Some(3));
+    for id in all {
+        assert!(!enabled(id, &m), "{id}: nothing is selected or hidden");
+    }
+    for id in ["track.hide", "track.lock"] {
+        let e = run(id, &[], &mut m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert_eq!(e.message, "Select a track in the arrangement first.");
+    }
+    m.select_track(30, false);
+    assert!(enabled("track.hide", &m) && enabled("track.lock", &m));
+    // They take no parameters.
+    let e = run("track.hide", &[int("lane", 30)], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    m.select(None);
+    for id in all {
+        assert!(!enabled(id, &m), "{id}: no sequence");
+        let e = run(id, &[], &mut m).unwrap_err();
+        assert_eq!(e.message, "Select a sequence first.", "{id}");
+    }
+    assert!(f.edits().is_empty() && f.edit_alls().is_empty());
+}
+
+/// The session refuses a track that is being recorded; its sentence shows.
+/// Another track can be hidden or locked while one records.
+#[test]
+fn a_recorded_tracks_refusal_shows() {
+    use vizdaw_app::DocSession;
+    let said = "Bass is being recorded. Stop first.";
+    let f = Arc::new(demo_fake());
+    let mut m = model(&f);
+    let mut lanes = f.lanes_of(3);
+    lanes[0].arm = true;
+    lanes[0].input = Some(vizdaw_ffi::LaneInputRow::Midi {
+        port: None,
+        channel: None,
+    });
+    f.set_lanes(3, lanes);
+    f.record(
+        3,
+        vizdaw_ffi::RecordSpecRow {
+            replace: true,
+            punch: None,
+            looped: false,
+            count_in_bars: 0,
+            pre_roll_bars: 0,
+            passes_as_takes: true,
+        },
+    )
+    .unwrap();
+    m.select_track(30, false);
+    let edits = f.edits().len();
+    f.set_edit_error(Some(VizError::Busy {
+        message: said.into(),
+    }));
+    for id in ["track.hide", "track.lock"] {
+        m.set_status(None);
+        let e = perform_from_menu(id, &mut m).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::Busy, said));
+        assert_eq!(m.status(), Some(said), "{id}");
+    }
+    f.set_edit_error(None);
+    m.select_track(31, false);
+    perform_from_menu("track.lock", &mut m).unwrap();
+    assert_eq!(
+        f.edits()[edits..].last(),
+        Some(&EditCommand::Lane {
+            edit: LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![31],
+                locked: true
+            }
+        })
+    );
 }

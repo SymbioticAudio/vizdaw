@@ -243,7 +243,8 @@ fn the_named_rules_are_carried_over() {
             "feeds_composers_bus",
             "into_composers_strip",
             "synth_sound",
-            "loop_layers"
+            "loop_layers",
+            "unlock"
         ]
     );
 }
@@ -1136,4 +1137,131 @@ fn a_join_is_free_on_its_own_track_and_asks_on_the_composers() {
         ),
     );
     assert!(asks_all(&p), "{p:?}");
+}
+
+/// `track.set_flags` with one flag.
+fn set_flag(seq: u64, lane: u64, name: &str, on: bool) -> Vec<PlannedRow> {
+    let args = vec![int("seq", seq), int("lane", lane), flag(name, on)];
+    planned("track.set_flags", args)
+}
+
+/// Runs `plan` as the composer's own commands.
+fn by_hand(s: &Session, plan: Vec<PlannedRow>) {
+    for p in plan {
+        s.run_translated(p.id, p.args).unwrap();
+    }
+}
+
+/// Hide and Lock Tracks, Task 7: unlocking needs the composer's yes,
+/// whoever's track it is, and no standing yes answers for it.
+#[test]
+fn unlocking_always_asks() {
+    use vizdaw_ffi::co_producer_ask::always_asks;
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, own, theirs) = (fx.seq, fx.own_midi, fx.composers_midi);
+    // Locking and hiding are changes like any other: its own track's need
+    // no yes.
+    for name in ["locked", "hidden"] {
+        let p = preview(&s, set_flag(seq, own, name, true));
+        assert!(!p.needs_yes && !always_asks(&p.items), "{p:?}");
+        assert_eq!(p.items.len(), 1, "{p:?}");
+        assert_eq!(p.items[0].change, name);
+        let p = preview(&s, set_flag(seq, theirs, name, true));
+        assert!(asks_all(&p) && !always_asks(&p.items), "{p:?}");
+    }
+    by_hand(&s, set_flag(seq, own, "locked", true));
+    by_hand(&s, set_flag(seq, theirs, "locked", true));
+    for lane in [own, theirs] {
+        let p = preview(&s, set_flag(seq, lane, "locked", false));
+        assert!(asks_all(&p) && always_asks(&p.items), "{p:?}");
+        assert_eq!(p.items.len(), 1, "{p:?}");
+        assert_eq!(p.items[0].change, "unlocked");
+    }
+    // Unlock, edit and lock again in one request.
+    let mut plan = set_flag(seq, own, "locked", false);
+    plan.extend(transpose(seq, own, 2));
+    plan.extend(set_flag(seq, own, "locked", true));
+    let p = preview(&s, plan);
+    assert!(p.needs_yes && always_asks(&p.items), "{p:?}");
+    let asks: Vec<bool> = p.items.iter().map(|i| i.composers_work).collect();
+    assert_eq!(asks, [true, false, false], "{p:?}");
+    // With another flag in the same command.
+    let mut plan = set_flag(seq, own, "locked", false);
+    plan[0].args.push(flag("mute", true));
+    let p = preview(&s, plan);
+    assert!(asks_all(&p) && always_asks(&p.items), "{p:?}");
+    // A lock that stays asks for nothing.
+    let p = preview(&s, flags(seq, own, Some(true), None));
+    assert!(!p.needs_yes && !always_asks(&p.items), "{p:?}");
+}
+
+/// Undoing its own step gives the composer's song back and needs no yes,
+/// unless it unlocks a track.
+#[test]
+fn an_undo_that_unlocks_asks() {
+    use vizdaw_ffi::co_producer_ask::always_asks;
+    let _g = serial();
+    let (s, fx) = fixture();
+    s.co_producer_begin("lock it".into()).unwrap();
+    s.co_producer_enter("2026-12-30 13-00".into()).unwrap();
+    by_hand(&s, set_flag(fx.seq, fx.own_midi, "locked", true));
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    let p = preview(&s, planned("edit.undo", vec![]));
+    assert!(p.needs_yes && always_asks(&p.items), "{p:?}");
+    s.undo().unwrap();
+    let p = preview(&s, planned("edit.redo", vec![]));
+    assert!(!always_asks(&p.items), "it locks: {p:?}");
+}
+
+/// A name that reads like the word unlocks nothing.
+#[test]
+fn a_track_named_unlocked_asks_as_any_other() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let mut args = vec![int("seq", fx.seq), int("lane", fx.own_midi)];
+    args.push(text("name", "unlocked"));
+    let p = preview(&s, planned("track.rename", args));
+    assert!(!p.needs_yes, "{p:?}");
+    assert!(!vizdaw_ffi::co_producer_ask::always_asks(&p.items), "{p:?}");
+}
+
+/// The lock's own words reach Co-Producer.
+#[test]
+fn co_producer_is_told_a_track_is_locked() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let lane = fx.composers_midi;
+    let name = {
+        let rows = s.lanes(fx.seq).unwrap();
+        rows.into_iter().find(|l| l.id == lane).unwrap().name
+    };
+    by_hand(&s, set_flag(fx.seq, lane, "locked", true));
+    let before = s.debug_document_json();
+    let args = vec![
+        int("seq", fx.seq),
+        int("lane", lane),
+        text("notes", &format!("0:60:{Q}:100")),
+    ];
+    let told = format!("{name} is locked. Nothing was changed.");
+    for plan in [
+        planned("midi.write_notes", args),
+        transpose(fx.seq, lane, 2),
+        delete(fx.seq, lane),
+    ] {
+        let p = plan[0].clone();
+        for r in [
+            s.co_producer_preview(plan).map(|_| ()),
+            s.run_translated(p.id.clone(), p.args).map(|_| ()),
+        ] {
+            match r {
+                Err(vizdaw_ffi::VizError::Model { message }) => {
+                    assert_eq!(message, told, "{}", p.id)
+                }
+                other => panic!("{}: {other:?}", p.id),
+            }
+        }
+    }
+    assert_eq!(s.debug_document_json(), before);
 }
