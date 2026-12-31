@@ -1808,6 +1808,48 @@ fn overdub_inside_a_region_trimmed_mid_bar_joins_it_as_it_is() {
     assert!(heard_b(&after).contains(&(2 * BAR + Q, 90, end)));
 }
 
+/// Rolling from the top and coming in with a pickup before the part: the
+/// part takes the notes, with or without a long region under it.
+#[test]
+fn overdub_with_a_pickup_joins_the_part_not_an_older_region_below() {
+    for backing in [false, true] {
+        let mut d = empty_b();
+        if backing {
+            let body = EventBody::midi_region(Tick(16 * BAR));
+            d = put(&d, vec![EventSpec::new(Tick(0), body)]).0;
+        }
+        let body = EventBody::midi_region(Tick(4 * BAR));
+        let (before, part) = put(&d, vec![EventSpec::new(Tick(4 * BAR), body)]);
+        // Record from bar 1; the first note is on the last beat of bar 4.
+        let (count, after) = three_passes(&before, (0, 8 * BAR), &[15, 17, 31]);
+        let n = 1 + usize::from(backing);
+        assert_eq!(count, vec![n; 3], "backing {backing}");
+        for pitch in 90..93 {
+            assert_eq!(owner_of(&after, pitch), part[0], "backing {backing}");
+        }
+        // The part grows by the pickup's bar.
+        let grown = (part[0], 3 * BAR, 5 * BAR, None);
+        assert!(regions_of(&after, None).contains(&grown));
+    }
+}
+
+/// What a trimmed part can't take gets a new region, not the older long
+/// one below, where nobody would look for it.
+#[test]
+fn overdub_a_trimmed_part_refuses_does_not_go_into_an_older_region_below() {
+    let body = EventBody::midi_region(Tick(16 * BAR));
+    let (d, below) = put(&empty_b(), vec![EventSpec::new(Tick(0), body)]);
+    let body = EventBody::midi_region(Tick(4 * BAR));
+    let (d, part) = put(&d, vec![EventSpec::new(Tick(4 * BAR), body)]);
+    let (d, _) = place_owned(&d, tick_note(7 * BAR, 40), part[0]);
+    let before = trimmed(&d, part[0], (4 * BAR, 6 * BAR));
+    let (count, after) = three_passes(&before, (4 * BAR, 8 * BAR), &[17, 30]);
+    assert_eq!(count, vec![3, 3, 3]);
+    let new = owner_of(&after, 90);
+    assert!(![below[0], part[0]].contains(&new));
+    assert_eq!((owner_of(&after, 91), owner_of(&after, 92)), (new, new));
+}
+
 /// One region for the property test below, in beats from the song's start:
 /// start, length, loop (0: until the next region), muted, and its events
 /// as offsets from its start (some before it or past its end, so hidden),
@@ -1850,7 +1892,7 @@ proptest! {
 
     /// Whatever regions passes are overdubbed over, everything but the
     /// newest pass plays as before, and that pass is heard whole and once.
-    /// Passes after the first add no region.
+    /// However many passes, they add one region at most.
     #[test]
     fn overdub_changes_nothing_but_what_it_adds(
         regions in proptest::collection::vec(random_region(), 1..5),
@@ -1889,7 +1931,7 @@ proptest! {
                 before = place_owned(&before, EventSpec::new(tick, body), r[0]).0;
             }
         }
-        let mut count = None;
+        let most = regions.len() + 1;
         for pass in 0..passes {
             let mut l = lane_record(1);
             l.active.window = Some((Tick(from * Q), Tick((from + beats) * Q)));
@@ -1906,8 +1948,63 @@ proptest! {
             let after = record_step(&before, l);
             prop_assert_eq!(heard_b(&after), want, "pass {}", pass);
             let n = regions_of(&after, None).len();
-            prop_assert_eq!(*count.get_or_insert(n), n, "pass {} added a region", pass);
+            prop_assert!(n <= most, "pass {} added another region", pass);
             before = after;
+        }
+    }
+
+    /// Over plain regions, with nothing trimmed or looped, the pass goes
+    /// into the one that starts latest, wherever Record and the notes start.
+    #[test]
+    fn overdub_over_plain_regions_joins_the_latest(
+        regions in proptest::collection::vec(
+            (0i64..40, 1i64..20, proptest::collection::vec((0i64..20, 1i64..8), 0..4)),
+            1..6,
+        ),
+        from in 0i64..40,
+        beats in 1i64..14,
+        played in proptest::collection::vec((0i64..14, 1i64..6), 1..4),
+    ) {
+        let mut before = empty_b();
+        for (start, len, notes) in &regions {
+            let body = EventBody::midi_region(Tick(len * Q));
+            let (d, r) = put(&before, vec![EventSpec::new(Tick(start * Q), body)]);
+            before = d;
+            for (at, dur) in notes {
+                let at = at % len;
+                let body = EventBody::note(40, 40_000, Tick((*dur).min(len - at) * Q));
+                let spec = EventSpec::new(Tick((start + at) * Q), body);
+                before = place_owned(&before, spec, r[0]).0;
+            }
+        }
+        let mut l = lane_record(1);
+        l.active.window = Some((Tick(from * Q), Tick((from + beats) * Q)));
+        let mut want = heard_b(&before);
+        let mut end = from + beats;
+        for (at, dur) in &played {
+            let t = from + at % beats;
+            end = end.max(t + dur);
+            let body = EventBody::note(90, 40_000, Tick(dur * Q));
+            l.active.events.push(EventSpec::new(Tick(t * Q), body));
+            want.push((t * Q, 90, (t + dur) * Q));
+        }
+        want.sort();
+        // The bars from where Record started to the last note's end.
+        let (a, b) = (from / 4 * BAR, (end + 3) / 4 * BAR);
+        let latest = regions_of(&before, None)
+            .into_iter()
+            .filter(|(_, s, len, _)| *s < b && a < s + len)
+            .map(|(id, s, ..)| (s, id))
+            .max();
+        let after = record_step(&before, l);
+        prop_assert_eq!(heard_b(&after), want);
+        let n = regions_of(&after, None).len();
+        match latest {
+            Some((_, id)) => {
+                prop_assert_eq!(owner_of(&after, 90), id);
+                prop_assert_eq!(n, regions.len());
+            }
+            None => prop_assert_eq!(n, regions.len() + 1),
         }
     }
 }

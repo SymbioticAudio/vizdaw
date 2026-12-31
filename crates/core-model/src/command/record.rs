@@ -201,10 +201,10 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 /// Inserts `content` into take `take` (the active one when `None`).
 /// Its MIDI goes into one region over the pass window (MIDI regions
 /// spec, "Recording"): with `merge`, the latest-starting region the
-/// span overlaps, muted and looped ones aside, that can grow to cover it
-/// without changing what already plays, or holds it as it is, owns it;
-/// otherwise a new region named after the track does. Without a window
-/// each event is placed by the insert rule.
+/// span overlaps, muted and looped ones aside, owns it, when it can grow
+/// to cover it without changing what already plays or holds it as it is;
+/// else one made later that can; else a new region named after the track.
+/// Without a window each event is placed by the insert rule.
 #[allow(clippy::too_many_arguments)]
 fn insert_content(
     d: &mut Document,
@@ -331,18 +331,21 @@ fn region_for(
             }
         }
         start = from;
-        // The latest start first, then the higher id. One that can't take
-        // the pass leaves it to the next, so further passes join the
-        // region an earlier one made.
+        // The latest start first, then the higher id. When one can't take
+        // the pass, only regions made after it may: further passes join
+        // the one an earlier pass made, and no notes go into an older
+        // region below.
         under.sort_unstable();
+        let mut refused = None;
         for (s, id, x) in under.into_iter().rev() {
+            if Some(id) < refused {
+                continue;
+            }
             let (s2, x2) = (s.min(lo), x.max(hi));
             if (s2, x2) == (s, x) {
                 return Ok(Some(id));
             }
-            // Nor may the region that stops the loop grow back over its
-            // repeats.
-            if (s <= lo || from >= lo) && !growing_is_heard(d, seq, lane, take, id, (s2, x2))? {
+            if !growing_is_heard(d, seq, lane, take, id, (s2, x2))? {
                 set_window(d, id, s2, x2)?;
                 return Ok(Some(id));
             }
@@ -350,6 +353,7 @@ fn region_for(
             if s <= first && reach <= x {
                 return Ok(Some(id));
             }
+            refused = refused.max(Some(id));
         }
     }
     new_region_for(d, seq, lane, take, start, end, r).map(Some)
@@ -357,9 +361,8 @@ fn region_for(
 
 /// Whether growing region `id` on `take` to `[start, end)` changes what
 /// the take already plays: the region hides an event there, which would
-/// play again, or cuts a note at its end, which would ring on, or its
-/// start is where a loop until the next region stops, and that loop would
-/// play on.
+/// play again, or cuts a note at its end, which would ring on, or a loop
+/// until the next region that starts before it would stop elsewhere.
 fn growing_is_heard(
     d: &Document,
     seq: SeqId,
@@ -389,10 +392,10 @@ fn growing_is_heard(
     {
         return Ok(true);
     }
-    // The loops it would no longer come after.
+    // The loops its start may stop.
     let mut grown = d.clone();
     set_window(&mut grown, id, start, end)?;
-    for e in t.events.values().filter(|e| start <= e.tick && e.tick < s) {
+    for e in t.events.values().filter(|e| e.tick < s) {
         if let EventBody::MidiRegion {
             loop_count: LoopCount::Fill,
             ..
