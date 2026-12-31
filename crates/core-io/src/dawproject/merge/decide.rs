@@ -200,10 +200,12 @@ pub struct MergePreview {
     /// [`Outcome::Removed`].
     pub removed: u32,
     /// [`Outcome::Conflict`], [`Outcome::KeptEmpty`],
-    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`].
+    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`], and each
+    /// looped region kept ([`text::LOOPS_KEPT`]).
     pub conflicts: u32,
     /// One line per conflict, in decision order: a setting's
-    /// [`text::conflict_setting`] detail, else the decision's `what`.
+    /// [`text::conflict_setting`] detail, else the decision's `what`; then
+    /// the looped regions kept ([`text::LOOPS_KEPT`]).
     pub conflict_lines: Vec<String>,
 }
 
@@ -374,6 +376,15 @@ pub fn plan(
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
     stop(cancel)?;
+    // A looped region that cannot take theirs' change is kept as it is
+    // here: a conflict no decision has.
+    for i in lines.items.iter().filter(|i| i.what == text::LOOPS_KEPT) {
+        let n = u32::try_from(i.count).unwrap_or(u32::MAX);
+        plan.preview.conflicts = plan.preview.conflicts.saturating_add(n);
+        plan.preview
+            .conflict_lines
+            .extend(i.details.iter().cloned());
+    }
     plan.report.merge(lines);
     stop(cancel)?;
     Ok(plan)
@@ -837,7 +848,10 @@ fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Report {
             && matches!(d.unit, Unit::Notes | Unit::Regions | Unit::Automation(_)))
             || (d.outcome == Outcome::Removed && matches!(d.unit, Unit::Bus | Unit::Track))
     });
-    if !edits {
+    // Any change may move the end of a loop until the next region (the
+    // song's length does), and it may be written out.
+    let loops = !plan.decisions.is_empty() && super::apply::any_fill(ours, SeqId(plan.base.seq));
+    if !edits && !loops {
         return out;
     }
     let mut h = core_model::history::History::new(ours.clone());
