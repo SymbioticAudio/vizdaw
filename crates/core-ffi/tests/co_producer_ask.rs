@@ -1329,6 +1329,64 @@ fn a_redo_that_deletes_a_locked_tracks_sequence_always_asks() {
     asks_first(&p, "deleted, though it is locked");
 }
 
+/// Two tracks of the same name and place, in two sequences: each has its
+/// own line, which names its sequence.
+#[test]
+fn a_locked_tracks_line_names_its_sequence_when_another_has_its_name() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane) = (fx.seq, fx.composers_midi);
+    let ids = || -> Vec<u64> {
+        let all = s.snapshot().unwrap().sequences;
+        all.iter().map(|q| q.id).collect()
+    };
+    let at = s.lanes(seq).unwrap().iter().position(|l| l.id == lane);
+    let at = at.unwrap();
+    let was = ids();
+    let edit = vizdaw_ffi::edit::SequenceEdit::Duplicate { seq };
+    s.edit(vizdaw_ffi::EditCommand::Sequence { edit }, None)
+        .unwrap();
+    let copy = ids().into_iter().find(|q| !was.contains(q)).unwrap();
+    let copy_lane = s.lanes(copy).unwrap()[at].id;
+    let both = [(seq, lane), (copy, copy_lane)];
+    for (q, l) in both {
+        by_hand(&s, set_flag(q, l, "locked", true));
+    }
+    let named = |p: &PreviewRow, words: &str| {
+        assert!(p.needs_yes && p.always_asks, "{p:?}");
+        let [a, b] = &p.items[..2] else {
+            panic!("{p:?}")
+        };
+        assert_eq!([&a.change, &b.change], [words, words], "{p:?}");
+        assert!(a.composers_work && b.composers_work, "{p:?}");
+        assert_ne!(a.thing, b.thing, "{p:?}");
+        for r in [a, b] {
+            assert!(r.thing.starts_with("Track "), "{p:?}");
+            assert!(r.thing.contains(" (Sequence "), "{p:?}");
+        }
+        let more = p.items[2..].iter().any(|r| r.change == words);
+        assert!(!more, "each is said once: {p:?}");
+    };
+    // In one request of two commands.
+    let unlock = both.map(|(q, l)| set_flag(q, l, "locked", false)).concat();
+    named(&preview(&s, unlock.clone()), "unlocked");
+    // As one step, undone and redone.
+    let mut plan = unlock.clone();
+    for (q, l) in both {
+        plan.extend(transpose(q, l, 2));
+        plan.extend(set_flag(q, l, "locked", true));
+    }
+    request(&s, plan);
+    let changed = "changed, though it is locked";
+    named(&preview(&s, planned("edit.undo", vec![])), changed);
+    s.undo().unwrap();
+    named(&preview(&s, planned("edit.redo", vec![])), changed);
+    // A step that unlocks both: the diff says it of each, and only once.
+    request(&s, unlock);
+    s.undo().unwrap();
+    named(&preview(&s, planned("edit.redo", vec![])), "unlocked");
+}
+
 /// With a locked track in the song, an Undo or Redo that leaves it alone
 /// asks no more than before.
 #[test]

@@ -568,6 +568,11 @@ impl DocumentWindow {
         self.drum_grid.headers.rename.as_ref().map(|r| r.key)
     }
 
+    /// A row is being dragged by its header: its drop line shows.
+    pub fn drum_row_dragging(&self) -> bool {
+        self.drum_grid.headers.drag.is_some_and(|d| d.moved)
+    }
+
     /// The row under window point `at` of the headers, by indexes and ID.
     fn header_row(&self, at: Point<Pixels>, cx: &Context<Self>) -> Option<(u32, u32, DrumRowKey)> {
         let slot = self.drum_grid.slot;
@@ -636,7 +641,7 @@ impl DocumentWindow {
     }
 
     /// The pointer moved with the button held: a drag past the dead zone
-    /// (vertically) shows its drop line.
+    /// (vertically) shows its drop line. On a locked track it ends there.
     fn header_drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let h = &mut self.drum_grid.headers;
         let Some(mut d) = h.drag else {
@@ -646,6 +651,13 @@ impl DocumentWindow {
         d.moved = d.moved || (y - d.start).abs() > DEAD_ZONE;
         d.y = y;
         h.drag = Some(d);
+        if d.moved {
+            let slot = self.drum_grid.slot;
+            let refused = self.with_model(cx, |m| m.drum_row_drag_refused_in(slot, d.key.lane));
+            if refused == Some(true) {
+                self.drum_grid.headers.drag = None;
+            }
+        }
         cx.notify();
     }
 

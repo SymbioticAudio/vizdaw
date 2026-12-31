@@ -393,6 +393,11 @@ impl DocumentModel {
                 return;
             }
             let Some(lane) = s.lane else { return };
+            // The stroke goes, so that the held press does not ask again.
+            if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                *s = ExpressionStroke::default();
+                return;
+            }
             if self.begin_gesture_from(
                 stroke_label(s),
                 vec![(lane.seq, lane.lane)],
@@ -422,6 +427,7 @@ impl DocumentModel {
                 }
             } else if !self.insert_into_moved(slot, s.lane)
                 && let (Some(c), Some(lane)) = (self.expression_command(slot, s, f), s.lane)
+                && !self.refuse_locked(&[(lane.seq, lane.lane)])
             {
                 // A tap is one step named like a stroke.
                 let pending = self.gesture().is_some();

@@ -165,3 +165,28 @@ pub fn show(seq: u64, lane: u64, doc: &mut DocumentModel) {
         },
     });
 }
+
+impl DocumentModel {
+    /// Whether one of `lanes` (sequence, track) is locked, asked when a
+    /// press would begin an edit there: the status line then says so, once,
+    /// and nothing moves under the pointer first. The core is what refuses
+    /// the edit; rows of an older version (a busy core) leave it to that.
+    pub(crate) fn refuse_locked(&mut self, lanes: &[(u64, u64)]) -> bool {
+        let name = lanes.iter().find_map(|&(seq, lane)| {
+            let read = self.lane_rows_read(seq);
+            let row = read.rows.iter().find(|l| l.id == lane && l.locked);
+            row.filter(|_| read.fresh).map(|l| l.name.clone())
+        });
+        let Some(name) = name else {
+            return false;
+        };
+        self.say(locked_text(&name));
+        true
+    }
+
+    /// Whether track `lane` of `seq` is known to be locked now.
+    pub(crate) fn lane_locked(&self, seq: u64, lane: u64) -> bool {
+        let read = self.lane_rows_read(seq);
+        read.fresh && read.rows.iter().any(|l| l.id == lane && l.locked)
+    }
+}

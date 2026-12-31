@@ -663,6 +663,20 @@ impl DocumentModel {
         })
     }
 
+    /// Whether the chart's track is locked, so that a bend held there must
+    /// end.
+    pub fn strip_bend_locked(&self, slot: ChartSlot) -> bool {
+        let track = self.strip_lane(slot);
+        track.is_some_and(|(seq, lane)| self.lane_locked(seq, lane))
+    }
+
+    /// Whether the bend that now starts to move, or is held, is refused:
+    /// the chart's track is locked, and the status line says so.
+    pub fn strip_bend_refused(&mut self, slot: ChartSlot) -> bool {
+        let track = self.strip_lane(slot);
+        track.is_some_and(|t| self.refuse_locked(&[t]))
+    }
+
     /// The bend ends: one undo step. Whether it changed the document
     /// (false: the shape is as it was, or the row or the point went).
     pub fn strip_bend_ended(&mut self, slot: ChartSlot, b: StripBend) -> bool {
@@ -964,6 +978,14 @@ impl DocumentModel {
         } else {
             vec![lane]
         };
+        // The tempo is the sequence's, not the track's. Of several tracks
+        // the core decides, unless all are locked.
+        if s.lane != StripLane::Tempo
+            && lanes.iter().all(|&(s, l)| self.lane_locked(s, l))
+            && self.refuse_locked(&lanes)
+        {
+            return false;
+        }
         let mut set = *self.strip_settings();
         set.mode = s.mode;
         let label = if s.mode == StripMode::Erase {

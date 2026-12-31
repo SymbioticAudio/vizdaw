@@ -163,6 +163,9 @@ impl DocumentModel {
         from: Point,
         fine: bool,
     ) -> Option<HandleDrag> {
+        if self.refuse_locked(&[(h.lane.seq, h.lane.lane)]) {
+            return None;
+        }
         self.begin_gesture_from(
             handles::handle_label(h.handle),
             vec![(h.lane.seq, h.lane.lane)],

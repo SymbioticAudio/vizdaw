@@ -262,17 +262,58 @@ const DELETED_LOCKED: &str = "deleted, though it is locked";
 pub struct LockLine {
     /// The track's thing, as the diff names it.
     thing: String,
+    /// Its thing with its sequence, when `thing` could be another track.
+    in_sequence: Option<String>,
     /// What the sheet says of it.
     words: &'static str,
 }
 
 impl LockLine {
+    /// The thing its row names.
+    fn shown(&self) -> &str {
+        self.in_sequence.as_deref().unwrap_or(&self.thing)
+    }
+
     /// Whether `r` is the row that says it.
     fn is(&self, r: &ChangeItemRow) -> bool {
         // The diff joins an unlock to the track's other changes.
         let joined = || r.change.split(", ").any(|part| part == self.words);
-        r.thing == self.thing && (r.change == self.words || joined())
+        r.thing == self.shown() && (r.change == self.words || joined())
     }
+}
+
+/// The line that says `words` of locked track `lane` of `seq`, the track
+/// placed as [`track_thing`] does. It names the sequence too when another
+/// one has a track of the same name and place.
+fn lock_line(
+    before: &Document,
+    after: &Document,
+    (seq, lane): (core_model::ids::SeqId, core_model::ids::LaneId),
+    words: &'static str,
+) -> Option<LockLine> {
+    let thing = track_thing(before, after, seq, lane)?;
+    let others = before.sequences().values().filter(|s| s.id != seq);
+    let alike = others
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l.id)))
+        .any(|(s, l)| {
+            let place = if after.lane(s, l).is_ok() {
+                after
+            } else {
+                before
+            };
+            track_thing(before, place, s, l).as_ref() == Some(&thing)
+        });
+    let in_sequence = alike.then(|| {
+        let i = after.sequences().keys().position(|s| *s == seq);
+        let name = before.sequence(seq).map(|s| diff::shown_name(&s.name));
+        let (i, name) = (i.unwrap_or_default() + 1, name.unwrap_or_default());
+        format!("{thing} (Sequence {i}, {name})")
+    });
+    Some(LockLine {
+        thing,
+        in_sequence,
+        words,
+    })
 }
 
 /// The locked tracks that the step from `before` to `after` unlocks.
@@ -281,12 +322,7 @@ pub fn unlocked(before: &Document, after: &Document) -> Vec<LockLine> {
     lanes
         .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
         .filter(|(seq, l)| l.locked && after.lane(*seq, l.id).is_ok_and(|a| !a.locked))
-        .filter_map(|(seq, l)| {
-            Some(LockLine {
-                thing: track_thing(before, after, seq, l.id)?,
-                words: diff::UNLOCKED,
-            })
-        })
+        .filter_map(|(seq, l)| lock_line(before, after, (seq, l.id), diff::UNLOCKED))
         .collect()
 }
 
@@ -298,11 +334,11 @@ pub fn unlocked_or_changed(before: &Document, after: &Document) -> Vec<LockLine>
     for (seq, lane) in core_model::lock::changed_locked(before, after) {
         let line = match after.lane(seq, lane) {
             Ok(l) if !l.locked => continue,
-            Ok(_) => track_thing(before, after, seq, lane).map(|t| (t, CHANGED_LOCKED)),
+            Ok(_) => lock_line(before, after, (seq, lane), CHANGED_LOCKED),
             // Gone: its place is the one it had.
-            Err(_) => track_thing(before, before, seq, lane).map(|t| (t, DELETED_LOCKED)),
+            Err(_) => lock_line(before, before, (seq, lane), DELETED_LOCKED),
         };
-        lines.extend(line.map(|(thing, words)| LockLine { thing, words }));
+        lines.extend(line);
     }
     lines
 }
@@ -314,9 +350,16 @@ pub fn say_lock_lines(lines: &[LockLine], rows: &mut Vec<ChangeItemRow>) {
         for r in rows.iter_mut().filter(|r| r.thing == line.thing) {
             r.composers_work = true;
         }
+        // The diff's row for it gets the sequence's name.
+        let plain = |r: &&mut ChangeItemRow| r.thing == line.thing && r.change == line.words;
+        if let Some(name) = &line.in_sequence
+            && let Some(r) = rows.iter_mut().find(plain)
+        {
+            r.thing = name.clone();
+        }
         if !rows.iter().any(|r| line.is(r)) {
             rows.push(ChangeItemRow {
-                thing: line.thing.clone(),
+                thing: line.shown().to_owned(),
                 change: line.words.into(),
                 composers_work: true,
             });

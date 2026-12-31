@@ -770,6 +770,10 @@ impl DocumentModel {
                 let Some(lane) = self.roll_edit_lane_in(slot) else {
                     return;
                 };
+                if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return;
+                }
                 if !self.open_roll_gesture(
                     slot,
                     Pencil::LABEL,
@@ -805,11 +809,25 @@ impl DocumentModel {
         match (self.tool().in_editor(), hit) {
             (Tool::Eraser, _) => {
                 let erased = Eraser::adding_hit(hit, &[]);
-                let lanes = self
+                let lanes: Vec<(u64, u64)> = self
                     .roll_shown_lanes_in(slot)
                     .iter()
                     .map(|l| (l.seq, l.lane))
                     .collect();
+                // A locked track beside the ones being erased from is no
+                // reason to refuse: only the pressed note's, or when there
+                // is no other.
+                let refused = match hit {
+                    RollHit::Note(n) => self.refuse_locked(&[(n.lane.seq, n.lane.lane)]),
+                    RollHit::Empty { .. } => {
+                        lanes.iter().all(|&(s, l)| self.lane_locked(s, l))
+                            && self.refuse_locked(&lanes)
+                    }
+                };
+                if refused {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
                 if !self.open_roll_gesture(slot, Eraser::LABEL, lanes, GestureOrigin::Other, out) {
                     return None;
                 }
@@ -851,6 +869,10 @@ impl DocumentModel {
                     highest,
                     modifiers.option,
                 );
+                if self.refuse_locked(&touched) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
                 if !self.open_roll_gesture(slot, d.label(), touched, GestureOrigin::Notes, out) {
                     return None;
                 }
@@ -862,6 +884,10 @@ impl DocumentModel {
             }
             (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
                 let lane = self.roll_edit_lane_in(slot)?;
+                if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
                 if !self.open_roll_gesture(
                     slot,
                     Pencil::LABEL,

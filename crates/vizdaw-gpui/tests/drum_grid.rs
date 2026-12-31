@@ -1119,6 +1119,42 @@ fn leaving_the_pane_ends_the_rename_without_renaming(cx: &mut TestAppContext) {
     assert!(s.edits().is_empty(), "{:?}", s.edits());
 }
 
+/// A locked track's row is selected by a press on its header, and a drag
+/// ends at its first move: no drop line, one message, no edit.
+#[gpui::test]
+fn a_locked_tracks_row_header_does_not_drag(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    s.update_model(|d| {
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![40],
+                locked: true,
+            },
+        });
+    });
+    let (edits, sets) = (s.edits().len(), s.model(|d| d.status_sets()));
+    let from = s.header_at(20., 30.);
+    s.down(from);
+    assert_eq!(
+        s.model(|d| d.drum_selected_row()),
+        Some(DrumRowKey { lane: 40, row: 1 })
+    );
+    assert_eq!(s.model(|d| d.status_sets()), sets);
+    for y in [60., 80., 95.] {
+        let to = s.header_at(20., y);
+        s.move_to(to);
+        assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+        let dragging = s.window.read_with(&s.cx, |v, _| v.drum_row_dragging());
+        assert!(!dragging.unwrap());
+    }
+    let to = s.header_at(20., 95.);
+    s.up(to);
+    assert_eq!(s.edits().len(), edits, "{:?}", s.edits());
+    let said = s.model(|d| d.status().map(str::to_owned)).unwrap();
+    assert!(said.ends_with(" is locked. Nothing was changed."), "{said}");
+}
+
 /// Review Focus 1.
 #[gpui::test]
 fn escape_during_a_row_header_drag_drops_nothing(cx: &mut TestAppContext) {

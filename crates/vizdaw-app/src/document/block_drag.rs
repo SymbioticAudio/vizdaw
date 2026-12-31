@@ -125,7 +125,8 @@ impl DocumentModel {
 
     /// Opens the drag of block `index` of track `lane` pressed at `from`,
     /// the pointer now at `to`: only with the arrow tool; ⌥ (`copy`) read
-    /// here only. The selection is not changed. `None` when nothing opened.
+    /// here only. The selection is not changed. A locked track's blocks can
+    /// be copied, not moved. `None` when nothing opened.
     pub fn begin_block_drag(
         &mut self,
         lane: u64,
@@ -141,6 +142,9 @@ impl DocumentModel {
         let seq = self.selected_seq()?;
         let blocks = self.blocks(lane);
         let pressed = blocks.get(index)?;
+        if !copy && self.refuse_locked(&[(seq, lane)]) {
+            return None;
+        }
         let events = BlockDrag::events(pressed, &blocks, &self.selected_events);
         let shown = self.shown_lane_events(lane);
         let dragged: HashSet<u64> = events.iter().copied().collect();
@@ -307,6 +311,9 @@ impl DocumentModel {
             return None;
         }
         let region = block.region?;
+        if self.refuse_locked(&[(seq, lane)]) {
+            return None;
+        }
         let row = self
             .shown_lane_events(lane)
             .iter()

@@ -71,6 +71,7 @@ A lock stops:
 
 A lock does not stop mute, solo, the fader, pan, sends, plug-ins or the colour, nor hiding the track or moving it up and down. You can still copy from it. Moving a locked track's fader writes no automation, and the status line says so.
 An edit across several tracks is refused as a whole when one of them is locked, and the message names the locked track.
+The editors still open on a locked track, and you can select in them. Dragging, drawing or erasing there does nothing, and the status line says "Bass is locked. Nothing was changed.", with the track's name. A region dragged onto a locked track goes back to where it was. ⌥-drag copies a region from a locked track to another one. Opening the Drum Grid on a locked track that is not a drum track yet shows no grid until you unlock the track and open it again.
 A few changes to the whole song still reach a locked track:
 - A tempo change moves its regions with the bars. Audio regions keep their speed, so a slower tempo can shorten a crossfade or remove it.
 - An edit inside a sequence that the track uses changes what the track plays.
