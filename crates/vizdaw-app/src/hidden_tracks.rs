@@ -245,6 +245,19 @@ impl DocumentModel {
         refused
     }
 
+    /// Whether `slot`'s roll no longer inserts into `pressed`, its Insert
+    /// Into track when the button went down: what the press began must not
+    /// go to another track. The status line says so when that track hid.
+    pub(crate) fn insert_into_moved(&mut self, slot: DetailSlot, pressed: Option<LaneRef>) -> bool {
+        if self.roll_edit_lane_in(slot) == pressed {
+            return false;
+        }
+        if pressed.is_some_and(|l| self.lane_hidden(l.seq, l.lane)) {
+            self.say(NOT_CHANGED.to_owned());
+        }
+        true
+    }
+
     /// `events` of the arrangement without the clicks and drag begins on a
     /// track that hid while the button was down (an editor that shows the
     /// track does not matter: the arrangement does not).

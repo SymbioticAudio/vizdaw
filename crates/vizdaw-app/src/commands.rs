@@ -622,7 +622,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
         _ if crate::track_flags::is_command(id) => crate::track_flags::enabled(id, doc),
-        _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
+        _ if TRACK_STEPS.contains(&id) => {
+            doc.visible_lanes().next().is_some() && !doc.gesture_open()
+        }
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
         "track.rename" => selected_row(doc).is_some_and(|l| !l.locked),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
@@ -1047,6 +1049,9 @@ fn run_track_step(
     }
     if doc.lanes().is_empty() {
         return Err(unavailable("There are no tracks to select."));
+    }
+    if doc.visible_lanes().next().is_none() {
+        return Err(unavailable("Every track is hidden."));
     }
     doc.step_track(id == "track.select_next");
     Ok(ran(doc))
