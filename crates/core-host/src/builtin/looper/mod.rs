@@ -16,7 +16,7 @@ mod store;
 pub use board::LooperView;
 pub use resample::layer_at_rate;
 pub use sounds::LayerSound;
-pub use store::{LayerChunk, LoopStore, StoreEvent, loop_level};
+pub use store::{LayerChunk, LoopStore, StoreEvent, longest_loop, loop_level};
 
 use super::state;
 use crate::error::HostError;

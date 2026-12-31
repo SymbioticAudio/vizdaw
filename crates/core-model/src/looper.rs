@@ -21,8 +21,13 @@ pub const LOOPER_ID: &str = "looper";
 pub const MAX_LAYERS: usize = 128;
 /// The sample rates a loop may be made at.
 const RATES: RangeInclusive<f64> = 8_000.0..=768_000.0;
-/// The longest loop, in seconds.
-const MAX_SECONDS: f64 = 600.0;
+/// The sound a looper's memory holds, over both loops and all their layers,
+/// in seconds. It comes in whole chunks, so a little more fits.
+pub const LOOPER_SECONDS: f64 = 600.0;
+/// The longest loop, and the longest layer of one, in seconds: longer than
+/// the memory, for what is left out as silent, and Half, can make a layer
+/// longer.
+pub const LONGEST_LOOP_SECONDS: u32 = 40 * 60;
 /// The farthest a loop may be from its looper's origin, in quarter notes.
 const MAX_OFFSET: f64 = 1_000_000.0;
 
@@ -333,7 +338,7 @@ fn check_row(d: &Document, l: &LoopRow) -> Result<()> {
     )?;
     let full = !l.layers.is_empty();
     // Only an empty loop has no rate, length or tempo.
-    let frames = 1.0..=l.rate * MAX_SECONDS;
+    let frames = 1.0..=l.rate * f64::from(LONGEST_LOOP_SECONDS);
     let tempos = Bpm::MIN.as_f64()..=Bpm::MAX.as_f64();
     for (field, v, range) in [
         ("loop.rate", l.rate, RATES),

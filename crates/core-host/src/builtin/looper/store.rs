@@ -20,7 +20,7 @@ use core_dsp::looper::{
 };
 use core_engine::backend::BlockInfo;
 use core_model::ids::MediaId;
-use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
+use core_model::looper::{LOOPER_SECONDS, LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crossbeam_queue::ArrayQueue;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -39,8 +39,6 @@ const SPARE_LAYERS: usize = 16;
 /// not fit is offered again.
 const MSGS: usize = 64;
 const BACK: usize = 1_024;
-/// The longest a looper records, over all its layers.
-const LIMIT_SECONDS: f64 = 600.0;
 /// Chunks the engine keeps back while it records.
 const KEPT_BACK: i64 = 2;
 /// How often the store's thread looks while a loop records, or was just
@@ -202,9 +200,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How many chunks of 10 minutes there are.
+/// How many chunks of [`LOOPER_SECONDS`] there are.
 fn limit(rate: f64) -> usize {
-    ((LIMIT_SECONDS * rate).ceil() as usize).div_ceil(CHUNK_FRAMES)
+    ((LOOPER_SECONDS * rate).ceil() as usize).div_ceil(CHUNK_FRAMES)
+}
+
+/// The frames of the longest loop that a looper records at `rate`: its whole
+/// memory.
+pub fn longest_loop(rate: f64) -> u64 {
+    (limit(rate) * CHUNK_FRAMES) as u64
 }
 
 /// The chunks a layer holds.

@@ -3,11 +3,11 @@
 use crate::MediaError;
 use crate::caf::CafReader;
 use core_dsp::looper::{CHUNK_FRAMES, LayerPcm};
+use core_model::looper::LONGEST_LOOP_SECONDS;
 use std::path::Path;
 
-/// The longest layer that is written or read. A looper's memory holds 10
-/// minutes; what is left out as silent, and Half, can make a layer longer.
-const MOST_SECONDS: u64 = 40 * 60;
+/// The longest layer that is written or read: as long as the song takes one.
+const MOST_SECONDS: u64 = LONGEST_LOOP_SECONDS as u64;
 /// The most frames, whatever the rate: 3.7 GB in memory.
 pub(super) const MOST_FRAMES: u64 = MOST_SECONDS * 192_000;
 

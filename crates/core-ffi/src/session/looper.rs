@@ -43,7 +43,7 @@ use core_model::command::looper::{LooperCmd, NewLoop};
 use core_model::command::{Command, NewMedia};
 use core_model::document::Document;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
-use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
+use core_model::looper::{LOOPER_SECONDS, LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
 use core_model::selection::ViewFilter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -64,8 +64,6 @@ const STILL: Duration = Duration::from_millis(250);
 const GAP: Duration = Duration::from_millis(1_100);
 /// How long after a writer could not start the next try is.
 const AGAIN: Duration = Duration::from_secs(1);
-/// The longest a looper records, over all its layers, in seconds.
-const LIMIT_SECONDS: f64 = 600.0;
 
 pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 
@@ -544,7 +542,7 @@ impl Loops {
             }
         }
         // No more than a looper holds.
-        while self.aside.iter().map(Aside::seconds).sum::<f64>() > LIMIT_SECONDS {
+        while self.aside.iter().map(Aside::seconds).sum::<f64>() > LOOPER_SECONDS {
             self.aside.remove(0);
         }
         gone
@@ -1886,7 +1884,7 @@ impl Inner {
             .filter_map(|m| media.get(&m))
             .map(|i| i.length_frames as f64 / f64::from(i.sample_rate.max(1)))
             .sum();
-        if kept + song < LIMIT_SECONDS {
+        if kept + song < LOOPER_SECONDS {
             return Ok(());
         }
         Err(VizError::Busy {

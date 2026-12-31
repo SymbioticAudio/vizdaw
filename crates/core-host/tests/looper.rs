@@ -6,23 +6,25 @@
 //! seconds are a bar.
 
 use core_dsp::looper::{
-    CHUNK_FRAMES, LayerFacts, LayerPcm, LoopId, LoopSource, LoopState, MAX_LAYERS, Press,
+    CHUNK_FRAMES, LayerFacts, LayerPcm, LengthSpec, LoopId, LoopSource, LoopState, MAX_LAYERS,
+    Press, Unit,
 };
 use core_engine::backend::{AudioBackend, BlockInfo};
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_host::builtin::looper::{
-    LOOPER_ID, LOOPER_OFFERED, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent,
-    layer_at_rate, looper_ref,
+    LOOPER_ID, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent, layer_at_rate,
+    longest_loop, looper_ref,
 };
 use core_host::builtin::{builtin_ref, category_word};
 use core_host::catalog::builtin_rows;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
-use core_model::command::MixerCmd;
+use core_model::command::looper::{LooperCmd, NewLoop};
+use core_model::command::{Command, MixerCmd, NewMedia};
 use core_model::document::Document;
 use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
-use core_model::looper::{LoopLayer, LoopRow, LoopSet, LoopUnit};
+use core_model::looper::{LOOPER_SECONDS, LoopLayer, LoopRow, LoopSet, LoopUnit};
 use core_model::mixer::StripKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -145,10 +147,51 @@ impl Song {
         }
     }
 
+    /// The first layer that came out goes into a real song.
+    fn goes_in(&self) {
+        let (_, _, frames, rate, facts) = &self.done[0];
+        into_a_song(*frames, *rate, facts);
+    }
+
     fn full(&self) -> usize {
         let full = |e: &&StoreEvent| matches!(e, StoreEvent::Full(_));
         self.other.iter().filter(full).count()
     }
+}
+
+/// Makes a layer the first of a loop with the song's own command.
+fn into_a_song(frames: u64, rate: f64, facts: &LayerFacts) {
+    let mut b = Builder::new();
+    let (seq, _) = b.sequence("S", "Track", None).unwrap();
+    let master = b.doc().mixer().master();
+    let slot = b.insert(master, looper_ref()).unwrap();
+    let done = b.run(Command::Looper(LooperCmd::AddLayer {
+        slot,
+        seq,
+        loop_: 0,
+        media: NewMedia {
+            path: "Media/Loops/Loop 1.caf".into(),
+            sample_rate: rate as u32,
+            channels: 2,
+            length_frames: frames,
+            content_hash: "hash".into(),
+            name: "Loop 1".into(),
+        },
+        row: NewLoop {
+            unit: LoopUnit::Free,
+            count: 0,
+            beats: facts.beats,
+            frames_exact: facts.frames_exact,
+            rate,
+            bpm: facts.bpm,
+            beats_per_bar: facts.beats_per_bar,
+            offset_beats: facts.offset_beats,
+            on: true,
+            speed: facts.speed,
+            reversed: facts.reversed,
+        },
+    }));
+    assert!(done.is_ok(), "{frames} frames at {rate}: {:?}", done.err());
 }
 
 /// A looper on a strip, without an engine: the input is a function of the
@@ -788,6 +831,7 @@ fn memory_stops_at_ten_minutes() {
     let (_, _, frames, _, _) = rig.song.done[0];
     let seconds = frames as f64 / SR;
     assert!((599.0..=601.0).contains(&seconds), "{seconds}");
+    rig.song.goes_in();
     // Clearing it gives the memory back.
     rig.song.set.loops[0] = LoopSet::new(SeqId(0)).loops[0].clone();
     rig.song.show(&rig.store);
@@ -800,6 +844,57 @@ fn memory_stops_at_ten_minutes() {
     rig.to(t + 6.0);
     assert_eq!(rig.state(One), LoopState::Recording);
     assert_eq!(rig.song.full(), 1);
+}
+
+/// The song takes a loop that fills the memory, whatever the rate and
+/// however it was ended.
+#[test]
+fn the_song_takes_the_longest_loop() {
+    // Ended by the memory, and by a press just before that, whose last bar
+    // no longer fits.
+    for (unit, press) in [(LoopUnit::Free, None), (LoopUnit::Bars, Some(599.5))] {
+        let mut rig = Rig::new(sweep);
+        rig.restart_at(8_000.0);
+        rig.bpm = 29.04;
+        rig.song.set.loops[0].unit = unit;
+        rig.song.show(&rig.store);
+        rig.press(Press::Loop(One), 0.0);
+        rig.wait_for_spares();
+        if let Some(at) = press {
+            record_long(&mut rig, 599);
+            rig.to(at);
+            rig.press(Press::Loop(One), at);
+        }
+        let more = if press.is_some() { 6 } else { 603 };
+        record_long(&mut rig, more);
+        assert_eq!(rig.state(One), LoopState::Playing);
+        let (_, _, frames, rate, facts) = rig.song.done[0];
+        let seconds = facts.frames_exact / rate;
+        assert!(frames > 0 && (590.0..603.0).contains(&seconds), "{seconds}");
+        rig.song.goes_in();
+    }
+    for rate in [
+        8_000.0, 11_025.0, 16_000.0, 22_050.0, 32_000.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0,
+        176_400.0, 192_000.0, 352_800.0, 384_000.0, 705_600.0, 768_000.0,
+    ] {
+        let frames = longest_loop(rate);
+        assert!(frames as f64 >= LOOPER_SECONDS * rate, "{rate}");
+        let facts = LayerFacts {
+            first: true,
+            spec: LengthSpec {
+                unit: Unit::Free,
+                count: 0,
+            },
+            beats: None,
+            frames_exact: frames as f64,
+            bpm: 120.0,
+            beats_per_bar: 4,
+            offset_beats: 0.0,
+            speed: 1.0,
+            reversed: false,
+        };
+        into_a_song(frames, rate, &facts);
+    }
 }
 
 #[test]
@@ -2493,7 +2588,6 @@ fn a_bounce_passes_the_strips_own_sound() {
 fn the_looper_is_in_the_catalogue_and_a_song_with_one_opens() {
     let rows = builtin_rows();
     let listed: Vec<_> = rows.iter().filter(|r| r.plugin.id == LOOPER_ID).collect();
-    const { assert!(LOOPER_OFFERED) };
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].plugin, looper_ref());
     let names: Vec<&str> = rows.iter().map(|r| r.plugin.name.as_str()).collect();
