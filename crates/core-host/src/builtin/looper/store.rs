@@ -1164,6 +1164,8 @@ impl LoopStore {
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
             self.renew(&mut deck, desk, rate, Some(0));
         }
+        // The effect before may have gone with a loop's gate closed.
+        deck.open_gates();
         shared.fresh.store(true, Ordering::Release);
         shared.put_deck(deck);
         lock(&shared.seen).1 = Instant::now();

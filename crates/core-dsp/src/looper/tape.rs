@@ -127,6 +127,8 @@ pub(super) struct Tape {
     /// A small shift to make at a run frame, a round's start.
     pub later: Option<(i64, i64)>,
     pub level: Level,
+    /// Shut while the loop's way out is changed: 1 or 0, or on the way.
+    pub gate: Level,
     pub tail: Tail,
     pub capture: Capture,
     /// The frames in one bar or beat of the first layer, which may be cut to
@@ -175,6 +177,7 @@ impl Tape {
             first_end: LONG_AGO,
             later: None,
             level: Level::ONE,
+            gate: Level::ONE,
             tail: Tail::new(size),
             capture: Capture::new(size, usize::try_from(long).unwrap_or(1)),
             unit: 0.0,

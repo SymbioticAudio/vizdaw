@@ -78,7 +78,7 @@ impl PluginInstance for LooperInstance {
     fn activate(
         &mut self,
         sample_rate: f64,
-        _max_frames: u32,
+        max_frames: u32,
     ) -> Result<Box<dyn AudioProcessor>, HostError> {
         if self.active {
             return Err(HostError::ActivateFailed("already active".into()));
@@ -86,10 +86,8 @@ impl PluginInstance for LooperInstance {
         let plays = self.store.start(sample_rate);
         self.active = true;
         self.without = !plays;
-        Ok(Box::new(LooperProcessor {
-            shared: self.store.shared(),
-            plays,
-        }))
+        let shared = self.store.shared();
+        Ok(Box::new(LooperProcessor::new(shared, plays, max_frames)))
     }
 
     fn deactivate(&mut self, processor: Box<dyn AudioProcessor>) {

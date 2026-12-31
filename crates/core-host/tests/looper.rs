@@ -9,16 +9,19 @@ use core_dsp::looper::{
     CHUNK_FRAMES, LayerFacts, LayerPcm, LengthSpec, LoopId, LoopSource, LoopState, MAX_LAYERS,
     Press, Unit,
 };
-use core_engine::backend::{AudioBackend, BlockInfo};
+use core_engine::backend::{AudioBackend, BlockInfo, StereoBuf};
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
+use core_engine::graph::{EffectNode, PORT_FADE_SECONDS};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
+use core_host::adapt::PluginEffect;
 use core_host::builtin::looper::{
     LOOPER_ID, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent, layer_at_rate,
     longest_loop, looper_ref,
 };
 use core_host::builtin::{builtin_ref, category_word};
 use core_host::catalog::builtin_rows;
+use core_host::queue::param_queues;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
 use core_model::command::looper::{LooperCmd, NewLoop};
 use core_model::command::{Command, MixerCmd, NewMedia};
@@ -222,6 +225,10 @@ struct Rig {
     input_delay: i64,
     /// What a block says of the device and the graph besides.
     delays: Box<dyn Fn(&mut BlockInfo)>,
+    /// Which loops have an edge of their own, as a mask.
+    routed: u8,
+    /// What came out of those ports. A block of a silent port is all 0.
+    ports: [Vec<f32>; 2],
 }
 
 /// A tone for each beat of the first bar, then silence.
@@ -267,6 +274,8 @@ impl Rig {
             idles: true,
             input_delay: 0,
             delays: Box::new(|_| ()),
+            routed: 0,
+            ports: [Vec::new(), Vec::new()],
         };
         rig.start();
         rig
@@ -371,7 +380,12 @@ impl Rig {
                 transport: &info,
                 sidechain_routed: false,
             };
-            self.proc.as_mut().unwrap().process(&mut ctx);
+            let proc = self.proc.as_mut().unwrap();
+            proc.set_ports(self.routed);
+            proc.process(&mut ctx);
+            for (k, port) in self.ports.iter_mut().enumerate() {
+                port.extend(read(&mut |buf| proc.read_port(k as u16, buf, n), n));
+            }
             wet.extend(out[0].iter().zip(&dry).map(|(o, d)| o - d));
             self.run += n as u64;
             if self.idles {
@@ -469,6 +483,21 @@ fn wait_for(ready: impl Fn() -> bool) {
         assert!(Instant::now() < until, "nothing came");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// What a port hands over for a block of `n` frames.
+fn read(port: &mut dyn FnMut(&mut StereoBuf) -> bool, n: usize) -> Vec<f32> {
+    let mut buf = StereoBuf::new(n as u32 + 1);
+    buf.left.fill(9.0);
+    buf.right.fill(9.0);
+    let some = port(&mut buf);
+    assert_eq!((buf.left[n], buf.right[n]), (9.0, 9.0), "past its frames");
+    assert_eq!(buf.left, buf.right);
+    if some {
+        return buf.left[..n].to_vec();
+    }
+    assert!(buf.left.iter().all(|s| *s == 9.0), "nothing written");
+    vec![0.0; n]
 }
 
 /// `wet`, from time `from` on at `rate`, is what `source` gave in the first
@@ -2393,6 +2422,164 @@ fn a_layer_that_is_given_up_is_reported() {
     assert!(rig.song.other.contains(&StoreEvent::LayerDropped { token }));
     assert_eq!(rig.song.done.len(), 1);
     assert_eq!(rig.store.view().loops[0].layers, 1);
+}
+
+// Loops in ports of their own.
+
+/// The looper of `rig` as the graph has it.
+fn as_effect(rig: &mut Rig) -> PluginEffect {
+    let proc = rig.proc.take().unwrap();
+    let (back, _) = std::sync::mpsc::channel();
+    let (_, audio) = param_queues();
+    let info = rig.inst.info();
+    PluginEffect::new(PluginInstanceId(1), proc, info, 480, audio, back)
+}
+
+/// Runs a block of 480 frames of 0.25: what is in the channel then.
+fn block(rig: &mut Rig, fx: &mut PluginEffect, mask: u8) -> Vec<f32> {
+    let mut io = StereoBuf::new(480);
+    io.left.fill(0.25);
+    io.right.fill(0.25);
+    fx.set_ports(mask);
+    fx.process_block(480, &mut io, None, &rig.info());
+    rig.run += 480;
+    io.left.to_vec()
+}
+
+fn peak(sound: &[f32]) -> f32 {
+    sound.iter().fold(0.0, |most, s| most.max(s.abs()))
+}
+
+#[test]
+fn a_routed_loop_comes_out_of_its_port() {
+    // The same loop in the channel and in its port.
+    let mut plain = Rig::one_bar(four_tones);
+    let mut rig = Rig::one_bar(four_tones);
+    let (mut a, mut b) = (as_effect(&mut plain), as_effect(&mut rig));
+    let mut most = 0.0;
+    for _ in 0..200 {
+        let with = block(&mut plain, &mut a, 0);
+        assert_eq!(peak(&read(&mut |to| a.read_port(0, to, 480), 480)), 0.0);
+        let dry = block(&mut rig, &mut b, 0b01);
+        assert!(dry.iter().all(|s| *s == 0.25), "only the input");
+        let port = read(&mut |to| b.read_port(0, to, 480), 480);
+        for ((with, dry), port) in with.iter().zip(&dry).zip(&port) {
+            assert!((with - dry - port).abs() < 1e-6);
+        }
+        most = peak(&port).max(most);
+        // Loop 2 is empty and has no edge, and there is no third.
+        for k in [1, 2, u16::MAX] {
+            assert_eq!(peak(&read(&mut |to| b.read_port(k, to, 480), 480)), 0.0);
+        }
+    }
+    assert!(most > 0.3, "{most}");
+    // Bypassed: silence, and not the last block again.
+    assert!(b.read_port(0, &mut StereoBuf::new(480), 480));
+    b.skipped();
+    assert!(!b.read_port(0, &mut StereoBuf::new(480), 480));
+    // Its gate, through the effect.
+    block(&mut rig, &mut b, 0b01);
+    assert!(b.close_port(0) && !b.close_port(1) && !b.close_port(2));
+    block(&mut rig, &mut b, 0b01);
+    block(&mut rig, &mut b, 0b01);
+    assert_eq!(peak(&read(&mut |to| b.read_port(0, to, 480), 480)), 0.0);
+    b.open_ports();
+    let heard: Vec<f32> = (0..100)
+        .flat_map(|_| {
+            block(&mut rig, &mut b, 0b01);
+            read(&mut |to| b.read_port(0, to, 480), 480)
+        })
+        .collect();
+    assert!(peak(&heard) > 0.3);
+}
+
+#[test]
+fn a_looper_that_is_not_ready_hands_out_silence() {
+    // No loops.
+    let mut rig = Rig::new(sweep);
+    rig.routed = 0b11;
+    rig.to(0.5);
+    assert_eq!((peak(&rig.ports[0]), peak(&rig.ports[1])), (0.0, 0.0));
+    // No engine: another effect has it.
+    let mut rig = Rig::one_bar(four_tones);
+    let mut second = LooperInstance::new(Arc::clone(&rig.store));
+    let first = rig.proc.replace(second.activate(SR, 480).unwrap()).unwrap();
+    rig.routed = 0b01;
+    rig.to(4.5);
+    assert_eq!(peak(&rig.ports[0]), 0.0);
+    assert!(!rig.proc.as_mut().unwrap().close_port(0));
+    second.deactivate(rig.proc.replace(first).unwrap());
+    rig.to(5.0);
+    assert!(peak(&rig.ports[0]) > 0.3);
+    // The loop is not ready at the new rate.
+    rig.store.hold_conversion(true);
+    rig.restart_at(44_100.0);
+    rig.ports[0].clear();
+    rig.to(5.6);
+    assert_eq!(peak(&rig.ports[0]), 0.0);
+    rig.store.hold_conversion(false);
+    rig.to(6.4);
+    assert!(peak(&rig.ports[0]) > 0.3);
+}
+
+#[test]
+fn the_gate_is_as_long_as_the_renderer_waits() {
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        for routed in [0b01, 0b00] {
+            let mut rig = Rig::one_bar(four_tones);
+            rig.restart_at(rate);
+            rig.routed = routed;
+            rig.to(5.1);
+            let sound = |rig: &mut Rig, seconds: f64| {
+                rig.ports[0].clear();
+                let wet = rig.to(rig.now() + seconds);
+                if routed == 0 {
+                    wet
+                } else {
+                    rig.ports[0].clone()
+                }
+            };
+            let wait = (rate * PORT_FADE_SECONDS).ceil() as usize;
+            assert!(rig.proc.as_mut().unwrap().close_port(0));
+            let down = sound(&mut rig, 0.3);
+            assert!(peak(&down[wait / 2..wait]) > 0.01, "{rate}");
+            // The input's own rounding aside.
+            assert!(peak(&down[wait..]) < 1e-7, "{rate}");
+            assert!(!rig.proc.as_mut().unwrap().close_port(0));
+            rig.proc.as_mut().unwrap().open_ports();
+            assert!(peak(&sound(&mut rig, 0.3)) > 0.3, "{rate}");
+        }
+    }
+}
+
+#[test]
+fn a_restart_opens_the_gates() {
+    // At its rate it keeps its engine; at another it gets a new one.
+    for rate in [SR, 44_100.0] {
+        let mut rig = Rig::one_bar(four_tones);
+        rig.routed = 0b01;
+        rig.to(4.5);
+        assert!(rig.proc.as_mut().unwrap().close_port(0));
+        rig.to(4.6);
+        rig.ports[0].clear();
+        rig.to(4.9);
+        assert_eq!(peak(&rig.ports[0]), 0.0);
+        rig.restart_at(rate);
+        rig.to(5.2);
+        assert!(peak(&rig.ports[0]) > 0.3, "{rate}");
+    }
+}
+
+#[test]
+fn the_loopers_ports_are_not_listed() {
+    let store = Arc::new(LoopStore::new());
+    let inst = LooperInstance::new(store);
+    let outputs = &inst.info().outputs;
+    assert_eq!((outputs.len(), outputs[0].channels), (1, 2));
+    let row = builtin_rows()
+        .into_iter()
+        .find(|r| r.plugin.id == LOOPER_ID);
+    assert_eq!(row.unwrap().plugin, looper_ref());
 }
 
 // In a host.

@@ -80,6 +80,15 @@ enum Done {
     Jump,
 }
 
+/// A loop's own way out: a buffer for each side, as long as the block.
+#[derive(Debug)]
+pub struct LoopOut<'a> {
+    /// The left side.
+    pub left: &'a mut [f32],
+    /// The right side.
+    pub right: &'a mut [f32],
+}
+
 /// Records, layers and plays two loops.
 pub struct LoopEngine {
     /// Lengths in frames.
@@ -299,6 +308,26 @@ impl LoopEngine {
         }
     }
 
+    /// Starts to fade the loop out over 5 ms, wherever it goes; it keeps its
+    /// time. False: it sounds nothing now. A gate that is open then stays
+    /// so. // RT
+    pub fn close_gate(&mut self, id: LoopId) -> bool {
+        let (tape, _) = self.parts(id);
+        if !tape.sounds() || tape.gate.is_shut() {
+            return false;
+        }
+        tape.gate.go_to(0.0, tape.fade);
+        true
+    }
+
+    /// Fades in again what [`LoopEngine::close_gate`] faded out. // RT
+    pub fn open_gates(&mut self) {
+        for tape in [&mut self.one, &mut self.two] {
+            let fade = if tape.sounds() { tape.fade } else { 0 };
+            tape.gate.go_to(1.0, fade);
+        }
+    }
+
     /// Puts a loop from the song in the place of this one, which comes
     /// back. All its layers sound until [`LoopEngine::set`] says otherwise.
     /// If the loop is playing, the new one plays on in its place. A
@@ -381,6 +410,24 @@ impl LoopEngine {
         facts: &BlockFacts,
         port: &mut dyn Port,
     ) {
+        self.process_split(l, r, facts, port, [None, None]);
+    }
+
+    /// As [`LoopEngine::process`], but a loop that has a buffer in `outs`
+    /// goes there, and not into `l` and `r`. All of the buffer is
+    /// written. // RT
+    pub fn process_split(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        facts: &BlockFacts,
+        port: &mut dyn Port,
+        mut outs: [Option<LoopOut<'_>>; 2],
+    ) {
+        for out in outs.iter_mut().flatten() {
+            out.left.fill(0.0);
+            out.right.fill(0.0);
+        }
         for s in l.iter_mut().chain(r.iter_mut()) {
             if !s.is_finite() {
                 *s = 0.0;
@@ -403,8 +450,17 @@ impl LoopEngine {
             for id in BOTH {
                 self.record(id, until, port);
             }
-            self.one.render(self.now, l, r, &mut self.scratch);
-            self.two.render(self.now, l, r, &mut self.scratch);
+            let tapes = [&mut self.one, &mut self.two];
+            for (tape, out) in tapes.into_iter().zip(&mut outs) {
+                let (l, r) = match out {
+                    Some(out) => (
+                        out.left.get_mut(done..done + piece).unwrap_or_default(),
+                        out.right.get_mut(done..done + piece).unwrap_or_default(),
+                    ),
+                    None => (&mut *l, &mut *r),
+                };
+                tape.render(self.now, l, r, &mut self.scratch);
+            }
             self.now = until;
             done += piece;
         }
@@ -469,8 +525,10 @@ impl LoopEngine {
                 self.late_presses(port);
                 self.break_off(port);
             }
-            self.one.tail.skip(gap);
-            self.two.tail.skip(gap);
+            for tape in [&mut self.one, &mut self.two] {
+                tape.tail.skip(gap);
+                tape.gate.skip(gap);
+            }
             self.now = run;
             // What plays next may be what the gap left unwritten.
             for id in BOTH {

@@ -6,8 +6,8 @@
 
 use core_dsp::looper::{
     BlockFacts, CHUNK_FRAMES, Chunk, Grid, LayerAudio, LayerFacts, LengthSpec, LoadedLayer,
-    LoadedLoop, LoopEngine, LoopId, LoopSource, LoopState, MAX_LAYERS, Options, Out, Port, Press,
-    SharedChunk, Shifts, StopAt, TimedPress, Unit,
+    LoadedLoop, LoopEngine, LoopId, LoopOut, LoopSource, LoopState, MAX_LAYERS, Options, Out, Port,
+    Press, SharedChunk, Shifts, StopAt, TimedPress, Unit,
 };
 use core_dsp::testing::noise;
 
@@ -117,6 +117,11 @@ struct Rig {
     stopped: bool,
     /// The last turn of the song's own loop seen.
     turn: u64,
+    /// Which loops have a buffer of their own. None: [`LoopEngine::process`].
+    routed: Option<[bool; 2]>,
+    /// What came in those buffers, and all that came out in the channel.
+    ports: [Vec<f32>; 2],
+    main: Vec<f32>,
 }
 
 impl Rig {
@@ -156,6 +161,9 @@ impl Rig {
             started: false,
             stopped: false,
             turn: 0,
+            routed: None,
+            ports: [Vec::new(), Vec::new()],
+            main: Vec::new(),
         }
     }
 
@@ -234,8 +242,27 @@ impl Rig {
             let facts = self.facts();
             let dry: Vec<f32> = (self.run..end).map(&self.input).collect();
             let (mut l, mut r) = (dry.clone(), dry.clone());
-            self.engine.process(&mut l, &mut r, &facts, &mut self.host);
+            if let Some(routed) = self.routed {
+                // Left over from before: all of it is to be written.
+                let mut bufs = [(); 2].map(|()| (vec![9.0f32; n], vec![9.0f32; n]));
+                let mut on = routed.into_iter();
+                let outs = bufs.each_mut().map(|(left, right)| {
+                    let out = LoopOut { left, right };
+                    on.next().unwrap().then_some(out)
+                });
+                self.engine
+                    .process_split(&mut l, &mut r, &facts, &mut self.host, outs);
+                for ((on, port), (left, right)) in routed.iter().zip(&mut self.ports).zip(&bufs) {
+                    assert_eq!(left, right);
+                    if *on {
+                        port.extend(left);
+                    }
+                }
+            } else {
+                self.engine.process(&mut l, &mut r, &facts, &mut self.host);
+            }
             assert_eq!(l, r);
+            self.main.extend(&l);
             wet.extend(l.iter().zip(&dry).map(|(o, d)| o - d));
             self.run = end;
         }
@@ -3239,4 +3266,222 @@ fn each_press_has_its_own_source() {
         assert_eq!(layers[0].left[900], hash(100 + 900 + first.1));
         assert_eq!(layers[1].left[3_500], hash(6_000 + 3_500 + over.1));
     }
+}
+
+// Loops in buffers of their own.
+
+fn bits(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|s| s.to_bits()).collect()
+}
+
+/// Both loops recorded, layered and played over an input that never stops,
+/// Loop 1 at half its level.
+fn two_loops(routed: Option<[bool; 2]>, block: usize) -> Rig {
+    let mut rig = Rig::new(hash);
+    rig.block = block;
+    rig.routed = routed;
+    rig.record(One, BEAT, 2);
+    rig.press(Press::Loop(Two), 4 * BEAT);
+    rig.press(Press::Loop(Two), 7 * BEAT);
+    rig.to(8 * BEAT);
+    let shown = rig.engine.view(One).shown;
+    rig.engine.set(One, false, false, 0.5, shown);
+    rig.to(14 * BEAT);
+    rig.press(Press::Stop, 14 * BEAT + 1_234);
+    rig.to(15 * BEAT);
+    rig
+}
+
+#[test]
+fn an_unrouted_loop_is_added_as_before() {
+    for block in [1, 64, 257, 1_024] {
+        let (before, now) = (two_loops(None, block), two_loops(Some([false; 2]), block));
+        assert!(bits(&before.main) == bits(&now.main), "block {block}");
+        assert!(before.layers() == now.layers(), "block {block}");
+        assert_eq!(before.layers().len(), 2);
+    }
+}
+
+#[test]
+fn a_routed_loop_leaves_the_dry_sound_alone() {
+    for block in [64, 257, 1_024] {
+        let before = two_loops(None, block);
+        let rig = two_loops(Some([true; 2]), block);
+        let dry = input(0, rig.run);
+        assert!(bits(&rig.main) == bits(&dry), "block {block}");
+        let [one, two] = &rig.ports;
+        assert_eq!((one.len(), two.len()), (dry.len(), dry.len()));
+        let sum: Vec<f32> = (dry.iter().zip(one).zip(two))
+            .map(|((d, a), b)| d + a + b)
+            .collect();
+        same(&sum, &before.main, 1e-6);
+        // At its level, which was turned down.
+        let at = 9 * BEAT as usize;
+        let want: Vec<f32> = input(BEAT, 12_000).iter().map(|s| 0.5 * s).collect();
+        same(&one[at..at + 12_000], &want, 1e-6);
+        // Nothing before it plays, and nothing after the Stop.
+        assert!(one[..2 * BEAT as usize].iter().all(|s| *s == 0.0));
+        let end = 14 * BEAT as usize + 1_234 + FADE;
+        assert!(one[end..].iter().chain(&two[end..]).all(|s| *s == 0.0));
+    }
+}
+
+#[test]
+fn routing_one_loop_leaves_the_other() {
+    let both = two_loops(Some([true; 2]), 480);
+    let dry = input(0, both.run);
+    for (k, routed) in [[true, false], [false, true]].into_iter().enumerate() {
+        let rig = two_loops(Some(routed), 480);
+        assert!(bits(&rig.ports[k]) == bits(&both.ports[k]), "loop {k}");
+        assert!(rig.ports[1 - k].is_empty());
+        let other = &both.ports[1 - k];
+        assert!(other.iter().any(|s| s.abs() > 0.1));
+        let want: Vec<f32> = dry.iter().zip(other).map(|(d, o)| d + o).collect();
+        assert!(bits(&rig.main) == bits(&want), "loop {k}");
+    }
+}
+
+#[test]
+fn a_routed_loop_is_not_recorded_by_the_other() {
+    for routed in [[false; 2], [true, false], [false, true], [true; 2]] {
+        let layers = two_loops(Some(routed), 480).layers();
+        for (layer, from) in layers.iter().zip([BEAT, 4 * BEAT]) {
+            let n = layer.left.len() - FADE;
+            let want = input(from, n as u64);
+            assert!(layer.left[..n] == want, "{:?}, {routed:?}", layer.id);
+        }
+        assert_eq!([layers[0].id, layers[1].id], [One, Two]);
+    }
+}
+
+/// Loop 1 is 0.5 all the time, and plays.
+fn constant(routed: bool, block: usize) -> Rig {
+    let mut rig = Rig::new(|_| 0.0);
+    rig.block = block;
+    rig.routed = Some([routed, false]);
+    let new = loaded(&vec![0.5; 2 * BEAT as usize], 2);
+    assert!(rig.engine.load(One, new).is_ok());
+    rig.engine.resume(One, 0);
+    rig.heard(4_800);
+    rig
+}
+
+impl Rig {
+    /// What Loop 1 gives in the next `frames`, wherever it goes. Nothing else
+    /// may sound.
+    fn heard(&mut self, frames: u64) -> Vec<f32> {
+        self.ports[0].clear();
+        let wet = self.to(self.run + frames);
+        if self.routed == Some([true, false]) {
+            assert!(wet.iter().all(|s| *s == 0.0));
+            return std::mem::take(&mut self.ports[0]);
+        }
+        wet
+    }
+}
+
+#[test]
+fn a_gate_closes_and_opens_in_5_ms() {
+    let most = 0.5 / FADE as f32 + 1e-6;
+    for (routed, block) in [(true, 480), (false, 480), (true, 64), (false, 1_024)] {
+        let mut rig = constant(routed, block);
+        let mut open = constant(routed, block);
+        assert!(rig.engine.close_gate(One));
+        let down = rig.heard(960);
+        assert!(largest_step(0.5, &down) <= most, "{routed}, {block}");
+        assert!(down[..FADE - 1].iter().all(|s| *s > 0.0));
+        assert!(down[FADE..].iter().all(|s| *s == 0.0));
+        rig.engine.open_gates();
+        let up = rig.heard(960);
+        assert!(largest_step(0.0, &up) <= most, "{routed}, {block}");
+        assert!(up[..FADE - 1].iter().all(|s| *s < 0.5));
+        for (u, d) in up.iter().zip(&down).take(FADE) {
+            assert!((u + d - 0.5).abs() < 1e-5, "{u} and {d}");
+        }
+        open.heard(960);
+        assert!(bits(&open.heard(960)[FADE..]) == bits(&up[FADE..]));
+        assert!(bits(&open.heard(9_600)) == bits(&rig.heard(9_600)));
+        // Opened while it closes: from where it is, without a step.
+        assert!(rig.engine.close_gate(One));
+        let mut turned = rig.heard(100);
+        rig.engine.open_gates();
+        turned.extend(rig.heard(960));
+        assert!(largest_step(0.5, &turned) <= most);
+        assert!(turned[100 + FADE..].iter().all(|s| *s == 0.5));
+    }
+}
+
+/// The largest step in `sound`, which comes after `before`.
+fn largest_step(before: f32, sound: &[f32]) -> f32 {
+    let steps = std::iter::once(&before).chain(sound).zip(sound);
+    steps.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_closed_loop_keeps_its_time() {
+    for routed in [true, false] {
+        let play = |closed: bool| {
+            let mut rig = Rig::new(on(0, 3 * BEAT, hash));
+            rig.routed = Some([routed, false]);
+            rig.record(One, BEAT, 2);
+            rig.to(4 * BEAT);
+            if closed {
+                assert!(rig.engine.close_gate(One));
+            }
+            let quiet = rig.heard(10_000)[FADE..].iter().all(|s| *s == 0.0);
+            assert_eq!(quiet, closed);
+            rig.engine.open_gates();
+            rig.heard(3 * BEAT)
+        };
+        let (closed, open) = (play(true), play(false));
+        assert!(bits(&closed[FADE..]) == bits(&open[FADE..]));
+        assert!(closed[..FADE] != open[..FADE]);
+    }
+}
+
+#[test]
+fn a_silent_loop_needs_no_gate() {
+    let mut rig = Rig::new(|_| 0.0);
+    assert!(!rig.engine.close_gate(One) && !rig.engine.close_gate(Two));
+    let new = loaded(&vec![0.5; 2 * BEAT as usize], 2);
+    assert!(rig.engine.load(One, new).is_ok());
+    rig.to(480);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    assert!(!rig.engine.close_gate(One));
+    // Nothing was closed: it is heard at once.
+    rig.engine.resume(One, 0);
+    assert!(rig.to(4_800)[FADE..].iter().all(|s| *s == 0.5));
+    // It runs out after a Stop.
+    rig.engine.set_options(Options {
+        stop_at: StopAt::LoopEnd,
+        ..options()
+    });
+    rig.press(Press::Stop, rig.run);
+    rig.to(BEAT);
+    assert_eq!(rig.state(One), LoopState::Ending);
+    assert!(rig.engine.close_gate(One));
+    // Asked again it goes on closing; then it is closed.
+    rig.to(BEAT + 120);
+    assert!(rig.engine.close_gate(One));
+    assert!(rig.to(BEAT + 480)[120..].iter().all(|s| *s == 0.0));
+    assert!(!rig.engine.close_gate(One));
+    rig.to(4 * BEAT);
+    assert_eq!(rig.state(One), LoopState::Stopped);
+    // One that starts after the gates were opened is not faded in by them.
+    rig.engine.open_gates();
+    rig.engine.resume(One, BEAT);
+    let start = rig.to(4 * BEAT + 480);
+    let mut plain = constant(false, 480);
+    plain.press(Press::Stop, plain.run);
+    plain.to(2 * BEAT);
+    plain.engine.resume(One, BEAT);
+    assert!(bits(&start) == bits(&plain.to(2 * BEAT + 480)));
+}
+
+#[test]
+fn a_gate_moves_on_while_no_block_comes() {
+    let mut rig = constant(true, 480);
+    assert!(rig.engine.close_gate(One));
+    rig.run += 480;
+    assert!(rig.heard(480).iter().all(|s| *s == 0.0));
 }
