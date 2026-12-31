@@ -115,8 +115,8 @@ VizDAW is heard a little after it plays, and an input arrives a little after you
 
 - A loop keeps the speed it was recorded at. At another tempo the card says "Recorded at 120", for example, and the panel says "Not in step".
 - After a song opens, its loops need a moment to load. The card says "Loading", and a press is refused until they are ready.
-- A Looper holds 10 minutes of stereo sound, over both loops and all their layers, and 128 layers per loop. When it is full, the recording ends as if you had pressed, and the card says "Full".
-- A recording ends, and is kept, when audio starts again: when the audio device or its sample rate changes, or when another song plays. Setting a larger buffer size can end it too, and so does removing the Looper or bypassing it for more than a second. Loop presses still waiting for their beat are then dropped.
+- A Looper holds 10 minutes of stereo sound, over both loops and all their layers, and 128 layers per loop. When it is full, the recording ends as if you had pressed, and the card says "Full". Ten minutes take about 230 MB of the computer's memory at 48 kHz, and about twice that after the sample rate has changed. Each Looper has its own, so ten full ones need more than 2 GB.
+- A recording ends, and is kept, when audio starts again: when the audio device or its sample rate changes, or when another song plays. Changing the buffer size can end it too, if the audio stops for more than a second. So does removing the Looper or bypassing it for more than a second. Loop presses still waiting for their beat are then dropped.
 - Moving the Looper, or adding, moving or removing other plug-ins, does not end a recording.
 - When another song has played in between, the loops are stopped, and a press plays them from the top.
 - "Not saved" on a card means that the loop's file could not be written, and the panel says why. "Missing audio" means that a file is gone.
