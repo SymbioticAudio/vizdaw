@@ -39,6 +39,7 @@ use crate::IoError;
 use crate::midi_out::{self, file_start, start_bpm, start_meters};
 use crate::names::safe_part;
 use crate::report::{ItemKind, Report};
+use crate::unlocked::unlocked;
 use core_model::automation::{AutomationMode, AutomationTarget, automated_targets, slot_params};
 use core_model::command::{Command, EventCmd, apply};
 use core_model::document::{DestKind, Document, SlotOwner};
@@ -677,8 +678,8 @@ fn unmute_top_level(
         events: muted.iter().copied().collect(),
         mute: false,
     });
-    let copy = apply(doc, &cmd).map_err(unwritable)?.doc;
-    Ok((copy, muted))
+    let copy = unlocked(doc, s.id).and_then(|d| apply(&d, &cmd));
+    Ok((copy.map_err(unwritable)?.doc, muted))
 }
 
 /// How a track's half reaches the mixer.

@@ -18,6 +18,7 @@ use crate::clip::{ClipEvent, ClipFile};
 use crate::report::{ItemKind, Report};
 use crate::smf::{Division, SmfEvent, SmfFile, SmfTrack};
 use crate::ump::{self, BANK_METADATA, BANK_PERFORMANCE, MAX_FLEX_TEXT_BYTES};
+use crate::unlocked::unlocked;
 use core_engine::input_fx::{CENTER, Expr, LiveMsg, NoteExpr, up7, up32};
 use core_engine::midi1::{
     Class, Midi1Msg, bend14, note_on_velocity, release_velocity, translate, value7,
@@ -347,7 +348,9 @@ fn cut_reference_notes(
     }
     let (seq, len) = (s.id, seq_length(copy, s.id).map_or(i64::MAX, |t| t.0));
     let lo = s.start_offset.0.checked_neg().unwrap_or(i64::MIN);
-    let mut wide = copy.clone();
+    let Ok(mut wide) = unlocked(copy, seq) else {
+        return;
+    };
     let mut cmds = vec![
         Command::Sequence(SequenceCmd::SetStartOffset {
             seq,

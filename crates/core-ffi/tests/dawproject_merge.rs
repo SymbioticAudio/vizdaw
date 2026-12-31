@@ -1598,9 +1598,17 @@ fn a_locked_track_inside_a_shared_sequence_refuses_the_merge() {
     );
     let doc = p.s.debug_document_json();
     let before = media_listing(&p);
-    for step in [MergeStepRow::Hold, MergeStepRow::Apply] {
+    for step in [
+        MergeStepRow::Preview,
+        MergeStepRow::Hold,
+        MergeStepRow::Apply,
+    ] {
         let j = merge(&p.s, mreq(&file, step));
-        failed_with(&j, "Bass is locked. Nothing was changed.");
+        failed_with(
+            &j,
+            "The other DAW changed \u{201c}Riff\u{201d}, which has a locked track. \
+             Unlock it and merge again.",
+        );
         assert_eq!(p.s.debug_document_json(), doc);
         assert_eq!(media_listing(&p), before);
     }
