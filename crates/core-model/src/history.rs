@@ -967,6 +967,12 @@ impl History {
     /// Like [`History::capture_state`], but the slot's overlay becomes
     /// `keep` (its automated parameters' static values; see
     /// [`crate::state::capture_keeping`]).
+    ///
+    /// While a group has a step, the version its undo goes back to gets
+    /// both too, if the slot has the same settings there as in the present
+    /// one: what the plug-in changed since, no step has, and it would go
+    /// with the group. After a step of the group that changed the settings,
+    /// that version keeps its own.
     pub fn capture_state_keeping(
         &mut self,
         slot: PluginInstanceId,
@@ -978,8 +984,28 @@ impl History {
                 "cannot capture plugin state inside a transaction",
             ));
         }
+        let base = self.group_base_with_same_settings(slot);
         let (doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
         self.present.doc = doc;
+        // The same blob, not a copy: the byte budget counts it once.
+        if let Some(bytes) = self.present.doc.state_arc(id)
+            && let Some(base) = base.and_then(|i| self.past.get_mut(i))
+        {
+            // An error leaves that version as it was.
+            let _ = crate::state::store(&mut base.doc, slot, bytes, keep);
+        }
         Ok(id)
+    }
+
+    /// Where in `past` the version undo of the open group goes back to is,
+    /// when the group has a step and `slot` has the same plug-in, state and
+    /// overlay there as in the present version.
+    fn group_base_with_same_settings(&self, slot: PluginInstanceId) -> Option<usize> {
+        let start = self.group.as_ref()?.start;
+        let there = self.past.get(start)?.doc.plugin_slot(slot)?;
+        let here = self.present.doc.plugin_slot(slot)?;
+        let same =
+            there.plugin == here.plugin && there.state == here.state && there.params == here.params;
+        same.then_some(start)
     }
 }
