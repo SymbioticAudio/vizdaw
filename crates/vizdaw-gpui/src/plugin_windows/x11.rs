@@ -12,8 +12,8 @@ use std::cell::OnceCell;
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, PropMode, Screen,
-    WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, InputFocus, PropMode,
+    Screen, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -130,6 +130,37 @@ pub fn hide(window: u32) -> Result<(), String> {
 fn hide_on(c: &impl Connection, window: u32) -> Result<(), String> {
     c.unmap_window(window).map_err(msg)?;
     Ok(())
+}
+
+/// Moves the keyboard to `container`'s parent (our window) when a window
+/// inside the container, or the container, has it.
+pub fn take_keyboard(container: u32) -> Result<(), String> {
+    with(|c, _| take_keyboard_on(c, container))
+}
+
+/// [`take_keyboard`] on connection `c`.
+fn take_keyboard_on(c: &impl Connection, container: u32) -> Result<(), String> {
+    let parent = |w: u32| -> Result<u32, String> {
+        let tree = c.query_tree(w).map_err(msg)?.reply().map_err(msg)?;
+        Ok(tree.parent)
+    };
+    let mut at = c
+        .get_input_focus()
+        .map_err(msg)?
+        .reply()
+        .map_err(msg)?
+        .focus;
+    // 0 is no window (and the root's parent), 1 the pointer's window.
+    while at != container {
+        if at <= 1 {
+            return Ok(());
+        }
+        at = parent(at)?;
+    }
+    c.set_input_focus(InputFocus::PARENT, parent(container)?, x11rb::CURRENT_TIME)
+        .map_err(msg)?
+        .check()
+        .map_err(msg)
 }
 
 /// Takes `window` out of its parent (to the root) and hides it: it
@@ -338,5 +369,46 @@ mod tests {
         );
         ours.destroy_window(container).unwrap().check().unwrap();
         gpui.destroy_window(parent).unwrap().check().unwrap();
+    }
+
+    /// A menu of ours opens while the plug-in has the keyboard: our window
+    /// gets it, whatever the plug-in's window says should happen when it
+    /// hides. A keyboard that is elsewhere stays there.
+    #[test]
+    fn the_keyboard_moves_out_of_the_container_only() {
+        use x11rb::protocol::xproto::InputFocus;
+        let Some((c, n)) = connect() else {
+            return;
+        };
+        let screen = c.setup().roots[n].clone();
+        let made = |parent: u32| {
+            let id = super::create_on(&c, &screen, parent, (0, 0), (100, 100)).unwrap();
+            c.map_window(id).unwrap().check().unwrap();
+            id
+        };
+        let ours = made(screen.root);
+        let other = made(screen.root);
+        let container = made(ours);
+        let editor = made(container);
+        let field = made(editor);
+        let focus = |w: u32| {
+            c.set_input_focus(InputFocus::NONE, w, x11rb::CURRENT_TIME)
+                .unwrap()
+                .check()
+                .unwrap();
+        };
+        let focused = || c.get_input_focus().unwrap().reply().unwrap().focus;
+        for inside in [container, editor, field] {
+            focus(inside);
+            super::take_keyboard_on(&c, container).unwrap();
+            assert_eq!(focused(), ours);
+        }
+        super::hide_on(&c, container).unwrap();
+        assert_eq!(focused(), ours, "and keeps it when the container hides");
+        focus(other);
+        super::take_keyboard_on(&c, container).unwrap();
+        assert_eq!(focused(), other, "another window's keyboard stays");
+        c.destroy_window(other).unwrap().check().unwrap();
+        c.destroy_window(ours).unwrap().check().unwrap();
     }
 }

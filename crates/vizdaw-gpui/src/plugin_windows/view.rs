@@ -16,6 +16,8 @@
 //!   says why there is no editor, else "No parameters.".
 //! - **The Built-in Synth window:** the "Sound" radio group (Piano, Bass,
 //!   Pad, Lead, Drums) and its caption; it follows every document step.
+//! - A pop-up menu closes on a pick, a click outside, Escape and the
+//!   window losing the keyboard.
 //! - ⌘W (Ctrl-W) closes the window as its close button does.
 
 use crate::appearance::ThemedCorners as _;
@@ -26,9 +28,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
-    relative, rgb,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, canvas, div, px, relative, rgb,
 };
 use vizdaw_app::builtin_synth_window::{CAPTION, SOUND, SOUNDS, sound_title};
 use vizdaw_app::looper::LooperPanel;
@@ -141,6 +143,40 @@ pub(super) enum Menu {
     LoopToTrack(usize),
 }
 
+impl Menu {
+    /// Whether it is drawn over a plug-in's own editor (the header's
+    /// menus); the others belong to bodies shown without one.
+    fn covers_editor(self) -> bool {
+        match self {
+            Menu::Preset => true,
+            Menu::Choice(_) | Menu::LoopToTrack(_) => false,
+        }
+    }
+
+    /// Whether the window draws the face it opens under while it shows
+    /// `m`: a menu without one is closed ([`PluginWindowView::check_menu`]).
+    fn has_face(self, m: &PluginWindowModel) -> bool {
+        match self {
+            Menu::Preset => has_preset_face(m.presets()),
+            Menu::Choice(id) => {
+                m.editor_size().is_none()
+                    && m.looper_panel().is_none()
+                    && (m.params().iter()).any(|p| p.id == id && PluginWindowModel::is_choice(p))
+            }
+            Menu::LoopToTrack(i) => {
+                m.editor_size().is_none()
+                    && (m.looper_panel().and_then(|p| p.cards.get(i)))
+                        .is_some_and(|c| !c.track_menu.is_empty())
+            }
+        }
+    }
+}
+
+/// Whether the header draws its Preset pop-up.
+fn has_preset_face(presets: &[String]) -> bool {
+    !presets.is_empty()
+}
+
 /// A slider's drag under way: its parameter and its track as drawn.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ParamDrag {
@@ -168,8 +204,8 @@ pub struct PluginWindowView {
     registry: SharedRegistry,
     focus: FocusHandle,
     pub(super) drag: Option<Drag>,
-    /// The pop-up menu open, if any.
-    pub(super) menu: Option<Menu>,
+    /// The pop-up menu open, if any. Written by [`Self::set_menu`] only.
+    menu: Option<Menu>,
     pub(super) panel: PanelState,
     pub(super) looper: LooperState,
     _subscriptions: Vec<Subscription>,
@@ -210,6 +246,7 @@ impl PluginWindowView {
                 if !window.is_window_active() {
                     crate::looper_keys::all_up(cx);
                     v.end_hold(cx);
+                    v.escape_menu(cx);
                 }
             }),
             cx.on_release(move |_, cx| {
@@ -351,25 +388,69 @@ impl PluginWindowView {
 
     /// Opens pop-up `menu`, or closes it when it is the one open.
     pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
-        self.menu = (self.menu != Some(menu)).then_some(menu);
-        cx.notify();
+        self.set_menu((self.menu != Some(menu)).then_some(menu), cx);
     }
 
     /// Closes the pop-up menu.
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.set_menu(None, cx);
+    }
+
+    /// Closes the pop-up menu; false when none is open.
+    pub(crate) fn escape_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some();
+        if open {
+            self.close_menu(cx);
+        }
+        open
+    }
+
+    /// The pop-up menu open, if any.
+    pub(super) fn menu(&self) -> Option<Menu> {
+        self.menu
+    }
+
+    /// The tick's look at the open menu: one whose face the window no
+    /// longer draws closes, and the editor is hidden only while a menu
+    /// is over it, whatever the registry was told before.
+    pub(super) fn check_menu(&mut self, cx: &mut Context<Self>) {
+        let drawn = self.menu.filter(|menu| {
+            let e = self.app.read(cx).plugin_windows.entry(self.token);
+            e.is_some_and(|e| match &e.model {
+                Model::Plugin(m) => menu.has_face(m),
+                Model::Synth(_) => false,
+            })
+        });
+        if drawn != self.menu {
+            self.set_menu(drawn, cx);
+        } else {
+            self.tell_menu(cx);
+        }
+    }
+
+    /// Shows pop-up `menu`, or none.
+    fn set_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
+        self.menu = menu;
+        self.tell_menu(cx);
         cx.notify();
+    }
+
+    /// Tells the registry whether a menu is open over the editor.
+    fn tell_menu(&self, cx: &mut App) {
+        let (token, over) = (self.token, self.menu.is_some_and(Menu::covers_editor));
+        self.app
+            .update(cx, |s, _| s.plugin_windows.menu_open(token, over));
     }
 
     /// The Preset pop-up's pick: `mixer.load_preset`, one undo step.
     fn pick_preset(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         self.with_plugin(cx, |m, d| m.pick_preset(d, index));
     }
 
     /// A choice pop-up's pick: one click on the parameter, one undo step.
     pub(super) fn pick_choice(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         self.with_plugin(cx, |m, d| m.pick_choice(d, id, index, Instant::now()));
     }
 
@@ -543,6 +624,12 @@ impl Render for PluginWindowView {
                     _ => cx.propagate(),
                 }
             }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                let esc = e.keystroke.key == "escape" && !e.keystroke.modifiers.modified();
+                if esc && this.escape_menu(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_up(|e, _, cx| crate::looper_keys::up(e, cx))
             .size_full()
             .flex()
@@ -701,7 +788,7 @@ fn header_view(
         });
     }
     let learn = crate::sheet_host::with_help(learn, h.learn_help.clone());
-    let preset = (!h.presets.is_empty()).then(|| {
+    let preset = has_preset_face(&h.presets).then(|| {
         preset_popup(
             view,
             &h.presets,
@@ -795,7 +882,12 @@ fn popup_face(
                 .text_ellipsis()
                 .child(text.to_owned()),
         )
-        .child(div().text_color(rgb(colors::dim())).child("\u{25BE}"))
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(colors::dim()))
+                .child("\u{25BE}"),
+        )
         .child(scope.control_valued_doing("button", label, true, Some(text), Does::Opens))
         .on_click(move |_, _, cx| {
             opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();
@@ -841,7 +933,10 @@ fn preset_popup(
         text,
         Menu::Preset,
         scope,
-    );
+    )
+    // A long name is cut, so the header fits the least window.
+    .flex_shrink_1()
+    .min_w(px(48.));
     if !open {
         return face.into_any_element();
     }

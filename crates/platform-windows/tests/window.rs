@@ -4,15 +4,17 @@
 #![cfg(windows)]
 
 use platform_windows::window::{
-    child_count, create_container, destroy_container, hide_container, park_container, set_owner,
-    set_resizable, show_container,
+    child_count, create_container, destroy_container, give_keyboard, hide_container,
+    park_container, set_owner, set_resizable, show_container, take_keyboard,
 };
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect,
-    IsWindow, IsWindowVisible, WS_MAXIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME, WS_VISIBLE,
+    IsWindow, IsWindowVisible, SW_SHOW, ShowWindow, WS_MAXIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -139,4 +141,29 @@ fn resizable_toggles_the_frame_and_owner_sets_the_owner() {
         DestroyWindow(h(top));
         DestroyWindow(h(owner));
     }
+}
+
+/// A menu of ours opens over an editor that has the keyboard: the window
+/// around the container gets it.
+#[test]
+fn the_keyboard_moves_out_of_the_container() {
+    let parent = top_level();
+    // SAFETY: our own window; only a shown one can hold the keyboard.
+    unsafe { ShowWindow(h(parent), SW_SHOW) };
+    let c = create_container(parent, 0, 40, 300, 200).unwrap();
+    show_container(c, 0, 40, 300, 200).unwrap();
+    // The editor's window: another child, inside the container.
+    let editor = create_container(c, 0, 0, 100, 100).unwrap();
+    show_container(editor, 0, 0, 100, 100).unwrap();
+    give_keyboard(c).unwrap();
+    // SAFETY: reads this thread's focus.
+    let focus = || unsafe { GetFocus() } as isize;
+    assert_eq!(focus(), editor);
+    take_keyboard(c).unwrap();
+    assert_eq!(focus(), parent);
+    // Outside the container it stays where it is.
+    take_keyboard(c).unwrap();
+    assert_eq!(focus(), parent);
+    // SAFETY: our own window.
+    unsafe { DestroyWindow(h(parent)) };
 }

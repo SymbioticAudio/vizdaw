@@ -48,13 +48,14 @@
 //!   inside the GPUI window and sets `WM_TRANSIENT_FOR` to the document's
 //!   window (`linux.rs`); the container is mapped only while an editor is
 //!   open, as an X child hides and takes the clicks of what GPUI draws
-//!   under it. Windows does the same with a container child window,
-//!   owned by the document's window (`windows.rs`). The GPUI test platform
-//!   has no native window:
-//!   there the editor opens with no parent view (the scripted session
-//!   takes it; the real core refuses it as "no parent view"). On macOS,
-//!   built with `test-support`, the host there is a stand-in: a
-//!   `NativeView` with no container, so the editor's focus is tested.
+//!   under it, and is unmapped while a header menu is open over the
+//!   editor ([`PluginWindows::menu_open`]). Windows does the same with a
+//!   container child window, owned by the document's window
+//!   (`windows.rs`). The GPUI test platform has no native window: there
+//!   the editor opens with no parent view (the scripted session takes it;
+//!   the real core refuses it as "no parent view"). On macOS, built with
+//!   `test-support`, the host there is a stand-in: a `NativeView` with no
+//!   container, so the editor's focus is tested.
 //!
 //! The windows' drawing (the header, the parameter list, the Built-in
 //! Synth window's sounds) is `view.rs`'s.
@@ -123,6 +124,21 @@ pub enum HostError {
     Failed(String),
 }
 
+/// Whether an editor's container covers what GPUI draws in its window (a
+/// child window: Linux and Windows), so it hides while a menu of ours is
+/// open over it. On macOS GPUI draws its menus over the container.
+const CONTAINER_COVERS_MENUS: bool = cfg!(any(target_os = "linux", windows));
+
+/// What an editor's container was told (`test-support` only: GPUI's test
+/// platform has no native container to look at).
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ContainerCall {
+    /// Show at this editor area (points).
+    Show(f64, f64),
+    Hide,
+}
+
 /// What a window shows: a plug-in slot's editor or parameters, or a
 /// Built-in Synth destination's sounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -169,8 +185,13 @@ struct Entry {
     /// The content size (points, capped) the window was last given.
     applied: Option<(f64, f64)>,
     /// The editor area (points) the container was last shown at; `None`
-    /// while it is hidden (no editor open).
+    /// while it is hidden (no editor open, or a menu open over it).
     shown: Option<(f64, f64)>,
+    /// A menu of ours is open over the editor, whose container covers it
+    /// ([`PluginWindows::menu_open`]).
+    menu_open: bool,
+    #[cfg(feature = "test-support")]
+    container_calls: Vec<ContainerCall>,
     title: String,
     /// The plug-in trace's last focus line (idle while the trace is off).
     focus_log: trace::FocusLog,
@@ -184,13 +205,34 @@ struct Entry {
 
 impl Entry {
     /// The editor area (points) the container should show at: the open
-    /// editor's size, or `None` (hidden) with no editor open.
+    /// editor's size, or `None` (hidden) with no editor open or a menu of
+    /// ours open over it.
     fn editor_area(&self) -> Option<(f64, f64)> {
+        if self.menu_open {
+            return None;
+        }
         match &self.model {
             Model::Plugin(m) => m
                 .editor_size()
                 .map(|ed| (f64::from(ed.width), f64::from(ed.height))),
             Model::Synth(_) => None,
+        }
+    }
+
+    fn show_container(&mut self, window: &Window, editor: (f64, f64)) {
+        #[cfg(feature = "test-support")]
+        self.container_calls
+            .push(ContainerCall::Show(editor.0, editor.1));
+        if let Some(host) = &self.host {
+            host.show(window, HEADER_HEIGHT, editor);
+        }
+    }
+
+    fn hide_container(&mut self) {
+        #[cfg(feature = "test-support")]
+        self.container_calls.push(ContainerCall::Hide);
+        if let Some(host) = &self.host {
+            host.hide();
         }
     }
 }
@@ -295,6 +337,14 @@ impl PluginWindows {
         self.find(doc, Subject::Plugin(slot))?.shown
     }
 
+    /// What (`doc`, `slot`)'s container was told so far, in order.
+    #[cfg(feature = "test-support")]
+    pub fn container_calls(&self, doc: DocId, slot: u64) -> Vec<ContainerCall> {
+        self.find(doc, Subject::Plugin(slot))
+            .map(|e| e.container_calls.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether (`doc`, `slot`)'s editor has GPUI's focus in `window` (its
     /// own window); `None` while the window has no editor host.
     pub fn editor_focused(&self, doc: DocId, slot: u64, window: &Window, cx: &App) -> Option<bool> {
@@ -380,6 +430,29 @@ impl PluginWindows {
         })
     }
 
+    /// A menu that GPUI draws over window `token`'s editor opened, or
+    /// closed. Where the editor's container covers it (Linux and Windows)
+    /// the container hides now, and shows again on the first tick after
+    /// the menu closed; the editor stays open at its size. The view says
+    /// so at once, and again on every tick, so a close it missed never
+    /// leaves the editor hidden.
+    pub fn menu_open(&mut self, token: WindowToken, open: bool) {
+        if !CONTAINER_COVERS_MENUS {
+            return;
+        }
+        let Some(e) = self.entry_mut(token) else {
+            return;
+        };
+        e.menu_open = open;
+        if open && e.shown.take().is_some() {
+            // Escape and the window's own keys are ours while it is open.
+            if let Some(host) = &e.host {
+                host.take_keyboard();
+            }
+            e.hide_container();
+        }
+    }
+
     // Registering and closing.
 
     /// Registers (`doc`, `subject`)'s window as `token`, its model read at
@@ -426,6 +499,9 @@ impl PluginWindows {
             content: None,
             applied: None,
             shown: None,
+            menu_open: false,
+            #[cfg(feature = "test-support")]
+            container_calls: vec![],
             title,
             focus_log: trace::FocusLog::default(),
             describe_at: None,
@@ -788,6 +864,10 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
         Subject::Plugin(_) => INITIAL_SIZE,
         Subject::BuiltinSynth(_) => builtin_synth_window::SIZE,
     };
+    let least = match subject {
+        Subject::Plugin(_) => MIN_CONTENT,
+        Subject::BuiltinSynth(_) => builtin_synth_window::SIZE,
+    };
     let bounds = Bounds::centered(None, size(px(initial.0 as f32), px(initial.1 as f32)), cx);
     let state = app.clone();
     let opened = crate::open_app_window(
@@ -801,7 +881,7 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
             kind: gpui::WindowKind::Normal,
             is_resizable: false,
             is_minimizable: true,
-            window_min_size: Some(size(px(MIN_CONTENT.0 as f32), px(MIN_CONTENT.1 as f32))),
+            window_min_size: Some(size(px(least.0 as f32), px(least.1 as f32))),
             ..Default::default()
         },
         move |window, cx| {
@@ -1131,8 +1211,8 @@ fn trace_focus(token: WindowToken, handle: AnyWindowHandle, cx: &mut App) {
 
 /// Gives window `token` the content size its model wants, capped to the
 /// screen, shows the container at the editor's size while an editor is
-/// open (hides it otherwise), and lets the user resize it only while a
-/// resizable editor shows.
+/// open and no menu of ours is over it (hides it otherwise), and lets the
+/// user resize it only while a resizable editor shows.
 fn apply_size(token: WindowToken, window: &mut Window, cx: &mut App) {
     let app = AppState::global(cx);
     let Some((content, resizable)) = app.read(cx).plugin_windows.wanted(token) else {
@@ -1152,15 +1232,14 @@ fn apply_size(token: WindowToken, window: &mut Window, cx: &mut App) {
         };
         e.content = Some(content);
         e.applied = Some(shown);
-        // The container shows only while an editor is open: on Linux it is
-        // an X child that would hide the parameter list and the loading or
-        // problem text, and take their clicks.
+        // The container shows only while an editor is open and no menu of
+        // ours is over it: on Linux it is an X child that would hide the
+        // menu, the parameter list and the loading or problem text, and
+        // take their clicks.
         let area = e.editor_area();
-        if let Some(host) = &e.host {
-            match area {
-                Some(ed) => host.show(window, HEADER_HEIGHT, ed),
-                None => host.hide(),
-            }
+        match area {
+            Some(ed) => e.show_container(window, ed),
+            None => e.hide_container(),
         }
         let went = e.shown.is_some() && area.is_none();
         e.shown = area;
@@ -1275,6 +1354,9 @@ pub fn tick(cx: &mut App) -> bool {
         };
         if core_host::trace::enabled() {
             trace_focus(token, handle, cx);
+        }
+        if let Some(view) = handle.downcast::<PluginWindowView>() {
+            view.update(cx, |v, _, cx| v.check_menu(cx)).ok();
         }
         if step.looper && !step.changed {
             // Its hand moves at every tick; nothing else shows it.
