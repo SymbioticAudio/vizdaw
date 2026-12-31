@@ -633,7 +633,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
                 && doc
                     .selected_lane()
                     .and_then(|l| doc.lanes().iter().find(|r| r.id == l))
-                    .is_some_and(|r| r.co_producer)
+                    .is_some_and(|r| r.co_producer && !r.locked)
         }
         _ => doc.selected_seq().is_some() && doc.selected_lane().is_some(),
     }

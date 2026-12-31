@@ -1072,7 +1072,7 @@ fn the_lock_reads_in_every_theme(cx: &mut TestAppContext) {
     use vizdaw_gpui::appearance::{composite, contrast, legend_on};
     use vizdaw_gpui::co_producer_mark::wash_alpha;
     use vizdaw_gpui::hidden_list::count_colours;
-    use vizdaw_gpui::track_headers::dimmed_arm_ink;
+    use vizdaw_gpui::track_headers::{SELECTED_ALPHA, dimmed_arm_ink};
     let mut s = scenes::arrangement(cx);
     let mut lanes = s.fake.lanes_of(3);
     lanes[0].locked = true;
@@ -1109,7 +1109,7 @@ fn the_lock_reads_in_every_theme(cx: &mut TestAppContext) {
         for (selected, co) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut row = panel;
             if selected {
-                row = composite(t.surface.selection.rgb, 0.22, row);
+                row = composite(t.surface.selection.rgb, SELECTED_ALPHA, row);
             }
             if co {
                 row = composite(t.accent.accent.rgb, wash_alpha(id), row);

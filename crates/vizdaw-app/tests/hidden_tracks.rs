@@ -682,9 +682,11 @@ fn the_count_says_whose_channel_is_soloed() {
     let f = Arc::new(f);
     let mut m = DocumentModel::new(f.clone()).unwrap();
     m.select(Some(3));
+    m.read_hidden_channels();
     assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 1 soloed"));
     f.edit_mixer(|m| m.strips.iter_mut().for_each(|s| s.solo = s.id == 500));
-    let m = DocumentModel::new(f).unwrap();
+    let mut m = DocumentModel::new(f).unwrap();
+    m.read_hidden_channels();
     assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 2 soloed"));
 }
 
@@ -1536,9 +1538,7 @@ fn the_list_has_each_hidden_track() {
         );
         assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 2 soloed"));
     };
-    check(&m);
-    // The same once the mixer is held.
-    assert!(m.ensure_mixer());
+    m.read_hidden_channels();
     check(&m);
 }
 
@@ -1626,4 +1626,74 @@ fn a_locked_track_is_not_renamed() {
     s.d.set_status(None);
     s.d.rename_track(lane, &name);
     assert_eq!(s.d.status(), None);
+}
+
+/// The count and the list follow the channel of a hidden track by the
+/// document's versions, whoever changed it, and through Undo.
+#[test]
+fn a_hidden_tracks_channel_is_followed() {
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    let mut s = song();
+    let after = s.lanes.last().copied();
+    let next = s.session.new_track(s.seq, TrackKindRow::Audio, after);
+    s.d.apply(next.unwrap());
+    s.lanes.push(s.d.lanes().last().unwrap().id);
+    assert!(!s.d.hidden_channels_stale(), "none is hidden");
+    s.d.read_hidden_channels();
+    assert!(s.d.mixer().is_none(), "nothing is read for none");
+    s.hide(&[4], true);
+    assert!(s.d.hidden_channels_stale());
+    s.d.read_hidden_channels();
+    let path = s.d.lanes()[4].audio_out.expect("a channel");
+    let strips = &s.d.mixer().unwrap().snapshot().strips;
+    let kind = StripKindRow::AudioPath { path };
+    let strip = strips.iter().find(|x| x.kind == kind).unwrap().id;
+    let look = |s: &mut Song| {
+        assert!(s.d.hidden_channels_stale(), "the document moved");
+        s.d.read_hidden_channels();
+        assert!(!s.d.hidden_channels_stale());
+        let row = s.d.hidden_rows().remove(0);
+        (row.solo, row.mute)
+    };
+    let set = |s: &mut Song, what: &str, on: bool| {
+        let arg = |name: &str, value| ControlArg {
+            name: name.into(),
+            value,
+        };
+        let id = ControlValue::Int {
+            value: strip as i64,
+        };
+        let args = vec![
+            arg("strip", id),
+            arg(what, ControlValue::Flag { value: on }),
+        ];
+        let next = s.d.session().run_mixer("mixer.set_strip", args).unwrap();
+        s.d.apply(next);
+    };
+    set(&mut s, "solo", true);
+    assert_eq!(look(&mut s), (true, false));
+    assert_eq!(s.d.hidden_count_text().unwrap(), "1 hidden, 1 soloed");
+    s.d.undo();
+    assert_eq!(look(&mut s), (false, false), "undone");
+    assert_eq!(s.d.hidden_count_text().unwrap(), "1 hidden");
+    set(&mut s, "mute", true);
+    assert_eq!(look(&mut s), (false, true));
+    set(&mut s, "mute", false);
+    assert_eq!(look(&mut s), (false, false));
+}
+
+/// Make Mine changes the track, so a lock dims it.
+#[test]
+fn make_mine_is_off_on_a_locked_track() {
+    for locked in [false, true] {
+        let f = support::mixer_fake();
+        let mut l = support::lane_row(30, "Strings", false);
+        (l.co_producer, l.locked) = (true, locked);
+        f.set_lanes(3, vec![l]);
+        let mut m = DocumentModel::new(Arc::new(f)).unwrap();
+        m.select(Some(3));
+        m.select_track(30, false);
+        let on = vizdaw_app::commands::enabled("track.make_mine", &m);
+        assert_eq!(on, !locked);
+    }
 }

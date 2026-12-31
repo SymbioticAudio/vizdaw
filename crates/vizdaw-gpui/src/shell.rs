@@ -81,6 +81,8 @@ use crate::transport_fields::TransportFields;
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(6);
 /// How often DSP Load reads the engine's load (Swift: 0.25 s).
 pub const DSP_POLL: Duration = Duration::from_millis(250);
+/// How often at most the mixer is read for the hidden tracks' count.
+const HIDDEN_READ_EVERY: Duration = Duration::from_millis(100);
 /// How many frames [`DocumentWindow::fit_log`] keeps.
 const FIT_LOG_KEPT: usize = 32;
 /// One frame's pane host area and the centre's bounds in it.
@@ -146,6 +148,9 @@ pub struct DocumentWindow {
     more_click: Option<Vec<usize>>,
     /// Reads the DSP load every [`DSP_POLL`] while DSP Load is on the bar.
     _dsp_poll: Option<Task<()>>,
+    /// The mixer was just read for the hidden tracks: not again until this
+    /// ends (see [`Self::follow_hidden_channels`]).
+    hidden_hold: Option<Task<()>>,
     /// The step key last run whose key has not come up: a key-down for it
     /// before then is the key repeating.
     step_key_down: Option<SharedString>,
@@ -352,6 +357,7 @@ impl DocumentWindow {
                 match kind {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
+                        this.follow_hidden_channels(cx);
                         this.follow_region_name(window, cx);
                         this.follow_sequence_rename(window, cx);
                         this.follow_views(window, cx);
@@ -553,6 +559,10 @@ impl DocumentWindow {
             weak.update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
         });
+        if kind == WindowKind::Document {
+            // A song that opens with hidden tracks.
+            cx.defer_in(window, |this, _, cx| this.follow_hidden_channels(cx));
+        }
         DocumentWindow {
             // The Mixer window's transport is the document's: its own
             // window polls it.
@@ -592,6 +602,7 @@ impl DocumentWindow {
             click_menu: None,
             more_click: None,
             _dsp_poll: None,
+            hidden_hold: None,
             step_key_down: None,
             pane_menu: None,
             pane_drag: None,
@@ -1792,19 +1803,24 @@ impl DocumentWindow {
         }
     }
 
-    /// With tracks hidden, the mixer is made now, once, if none was read
-    /// yet: their count and list say whose channel is soloed or muted.
-    fn read_hidden_channels(&self, cx: &mut Context<Self>) {
-        let wanted = self.read_model(cx, |d| {
-            d.mixer().is_none() && d.hidden_lanes().next().is_some()
-        });
-        if self.kind == WindowKind::Document && wanted == Some(true) {
-            let doc = self.doc;
-            // Not `with_model`: nothing is notified from a draw.
-            self.app.update(cx, |s, _| {
-                s.store.with_document(doc, |d, _| d.ensure_mixer());
-            });
+    /// While tracks are hidden, reads the mixer again when the document
+    /// moved: their count and list say whose channel is soloed or muted,
+    /// also with no mixer in view. At most every [`HIDDEN_READ_EVERY`],
+    /// then once more if it is behind still (a busy core, a drag).
+    fn follow_hidden_channels(&mut self, cx: &mut Context<Self>) {
+        let behind = self.read_model(cx, DocumentModel::hidden_channels_stale);
+        if self.hidden_hold.is_some() || behind != Some(true) {
+            return;
         }
+        self.with_model(cx, DocumentModel::read_hidden_channels);
+        self.hidden_hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIDDEN_READ_EVERY).await;
+            this.update(cx, |this, cx| {
+                this.hidden_hold = None;
+                this.follow_hidden_channels(cx);
+            })
+            .ok();
+        }));
     }
 
     /// Whether the shown sequence has track `lane`, hidden or not.
@@ -3010,7 +3026,6 @@ impl Render for DocumentWindow {
         // The tempo lane's band and the rows' heights, before the scroll
         // is clamped to them.
         self.read_arrange_rows(cx);
-        self.read_hidden_channels(cx);
         // First, so the rows built below are the ones in view.
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
@@ -3194,6 +3209,14 @@ impl Render for DocumentWindow {
         // Nothing is hidden any more: its list closes.
         if hidden.is_none() {
             self.track_headers.hidden_open = false;
+        }
+        // A header's or an automation lane's menu goes with its track, and
+        // is not back when an Undo brings the track.
+        if header_menu.is_none() {
+            self.track_headers.menu = None;
+        }
+        if lane_headers.menu.is_none() {
+            self.track_headers.lane_menu = None;
         }
         // The picker's track went: so does the picker.
         if picker.is_none() {

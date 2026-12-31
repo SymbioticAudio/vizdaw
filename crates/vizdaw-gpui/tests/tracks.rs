@@ -1852,3 +1852,151 @@ fn a_typed_name_survives_a_lock(cx: &mut TestAppContext) {
     let said = "Chords is locked. The new name \u{201C}Verse\u{201D} was not kept.";
     assert_eq!(s.status().as_deref(), Some(said));
 }
+
+/// Chords is hidden and plays through channel 500.
+fn channel_fake() -> FakeSession {
+    use vizdaw_ffi::mixer::StripKindRow;
+    let fake = demo_fake();
+    let mut rows = fake.lanes_of(3);
+    rows[1].hidden = true;
+    rows[1].audio_out = Some(77);
+    fake.set_lanes(3, rows);
+    let kind = StripKindRow::AudioPath { path: 77 };
+    let strip = vizdaw_app::testing::strip_row(500, "DI", kind);
+    fake.edit_mixer(|m| m.strips.push(strip));
+    fake
+}
+
+impl Setup {
+    /// Channel 500 as something outside this window sets it: the
+    /// document's version moves.
+    fn set_channel(&mut self, solo: bool, mute: bool) {
+        self.fake.edit_mixer(|m| {
+            let strip = m.strips.iter_mut().find(|x| x.id == 500).unwrap();
+            (strip.solo, strip.mute) = (solo, mute);
+        });
+        self.move_on();
+    }
+
+    /// The document's version moves, with its tracks as they are.
+    fn move_on(&mut self) {
+        let rows = self.fake.lanes_of(3);
+        self.set_rows(rows);
+    }
+
+    fn redraw(&mut self) {
+        self.window
+            .update(&mut self.cx, |_, window, _| window.refresh())
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+}
+
+/// With no mixer in view, the count and the list still follow the channel
+/// of a hidden track.
+#[gpui::test]
+fn the_count_follows_the_channel_with_no_mixer_shown(cx: &mut TestAppContext) {
+    let mut s = setup(cx, channel_fake());
+    assert!(s.find("menu", "1 hidden").is_some());
+    s.set_channel(true, false);
+    s.wait(1.);
+    assert!(s.find("menu", "1 hidden, 1 soloed").is_some());
+    s.set_channel(false, false);
+    s.wait(1.);
+    assert!(s.find("menu", "1 hidden").is_some());
+    s.click("menu", "1 hidden");
+    assert!(s.find("group", "Chords").is_some());
+    s.set_channel(false, true);
+    s.wait(1.);
+    assert!(s.find("group", "Chords, muted").is_some());
+    s.set_channel(false, false);
+    s.wait(1.);
+    assert!(s.find("group", "Chords").is_some());
+}
+
+#[gpui::test]
+fn the_mixer_is_read_for_hidden_tracks_only_when_it_moved(cx: &mut TestAppContext) {
+    // Nothing is hidden: nothing is read.
+    let mut s = setup(cx, demo_fake());
+    let reads = s.fake.mixer_reads();
+    for _ in 0..3 {
+        s.move_on();
+        s.wait(0.5);
+    }
+    assert_eq!(s.fake.mixer_reads(), reads);
+    // One is: once for each version, however often it draws.
+    let mut s = setup(cx, channel_fake());
+    s.wait(0.5);
+    let reads = s.fake.mixer_reads();
+    for _ in 0..5 {
+        s.redraw();
+        s.wait(0.5);
+    }
+    assert_eq!(s.fake.mixer_reads(), reads, "nothing changed");
+    s.move_on();
+    s.wait(0.5);
+    s.redraw();
+    assert_eq!(s.fake.mixer_reads(), reads + 1);
+}
+
+/// A mixer that cannot be read is not asked in each draw or at each tick:
+/// a busy one again after a pause, another refusal at the next version.
+#[gpui::test]
+fn a_refused_mixer_is_not_asked_all_the_time(cx: &mut TestAppContext) {
+    let busy = vizdaw_ffi::VizError::Busy {
+        message: "Busy.".into(),
+    };
+    let fake = channel_fake();
+    fake.edit_mixer(|m| m.strips.iter_mut().for_each(|x| x.solo = x.id == 500));
+    fake.set_call_error("mixer", Some(busy));
+    let mut s = setup(cx, fake);
+    assert!(s.find("menu", "1 hidden").is_some());
+    let reads = s.fake.mixer_reads();
+    for _ in 0..10 {
+        s.redraw();
+    }
+    assert_eq!(s.fake.mixer_reads(), reads, "not in a draw");
+    s.wait(1.);
+    let more = s.fake.mixer_reads() - reads;
+    assert!((1..=10).contains(&more), "{more} in a second");
+    s.fake.set_call_error("mixer", None);
+    s.wait(1.);
+    assert!(s.find("menu", "1 hidden, 1 soloed").is_some());
+
+    let fake = channel_fake();
+    let refused = vizdaw_ffi::VizError::Model {
+        message: "No.".into(),
+    };
+    fake.set_call_error("mixer", Some(refused));
+    let mut s = setup(cx, fake);
+    let reads = s.fake.mixer_reads();
+    for _ in 0..5 {
+        s.redraw();
+        s.wait(0.5);
+    }
+    assert_eq!(s.fake.mixer_reads(), reads, "the document did not move");
+    s.move_on();
+    s.wait(0.5);
+    assert_eq!(s.fake.mixer_reads(), reads + 1);
+}
+
+/// A menu goes for good with its track: it is not back when an Undo shows
+/// the track again.
+#[gpui::test]
+fn a_header_menu_does_not_come_back(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    s.click("button", CHORDS);
+    let at = s.element("button", CHORDS).bounds.center();
+    s.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    s.cx.run_until_parked();
+    assert!(s.find("menuitem", "Takes").is_some());
+    s.cx.dispatch_action(RunCommand::new("track.hide"));
+    s.cx.run_until_parked();
+    assert!(s.find("button", CHORDS).is_none(), "hidden");
+    assert!(s.find("menuitem", "Takes").is_none());
+    let mut rows = s.fake.lanes_of(3);
+    rows[1].hidden = false;
+    s.set_rows(rows);
+    assert!(s.find("button", CHORDS).is_some());
+    assert!(s.find("menuitem", "Takes").is_none(), "it stays closed");
+}

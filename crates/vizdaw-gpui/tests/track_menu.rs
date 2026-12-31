@@ -667,6 +667,7 @@ fn a_locked_tracks_menu_is_dimmed(cx: &mut TestAppContext) {
     let mut lanes = fake.lanes_of(3);
     lanes[0].locked = true;
     lanes[0].midi_dest = Some(7);
+    lanes[0].co_producer = true;
     fake.set_lanes(3, lanes);
     fake.set_destinations(vec![vizdaw_app::testing::ext_dest(
         7,
@@ -677,7 +678,7 @@ fn a_locked_tracks_menu_is_dimmed(cx: &mut TestAppContext) {
     let app = s.app.clone();
     let w = &mut s.wins[0];
     w.right_press_row("Groove");
-    for title in [TS, EDIT, NEW, "Takes"] {
+    for title in [TS, EDIT, NEW, "Takes", "Make Mine"] {
         assert!(!w.item(title).1, "{title} is dimmed");
     }
     for title in ["Unlock Track", "Hide Track"] {
@@ -689,7 +690,7 @@ fn a_locked_tracks_menu_is_dimmed(cx: &mut TestAppContext) {
     w.fake.set_lanes(3, lanes);
     w.relanes(&app);
     w.right_press_row("Groove");
-    for title in [TS, EDIT, NEW, "Takes"] {
+    for title in [TS, EDIT, NEW, "Takes", "Make Mine"] {
         assert!(w.item(title).1, "{title}");
     }
 }

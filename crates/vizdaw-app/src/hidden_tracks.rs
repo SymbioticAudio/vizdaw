@@ -76,40 +76,52 @@ impl HiddenTrack {
 }
 
 impl DocumentModel {
+    /// Whether the mixer held is behind for the hidden tracks' list, which
+    /// says whose channel is soloed or muted. Never with none hidden, nor
+    /// at a version a read was refused at.
+    pub fn hidden_channels_stale(&self) -> bool {
+        self.hidden_lanes().next().is_some()
+            && match self.mixer() {
+                Some(m) => m.needs_refresh(self),
+                None => !self.mixer_refused(),
+            }
+    }
+
+    /// Reads the mixer for the hidden tracks' list if it is behind: a
+    /// mixer view does so only while one shows. A busy core leaves it
+    /// behind. Not from a draw.
+    pub fn read_hidden_channels(&mut self) {
+        if self.hidden_channels_stale() {
+            self.with_mixer(|m, d| m.refresh_if_needed(d));
+        }
+    }
+
     /// The shown sequence's hidden tracks for their list, in order.
-    /// Reads the mixer from the session while the document holds none
-    /// (see [`Self::ensure_mixer`]).
+    /// Their channels are as the mixer held has them; nothing is read (see
+    /// [`Self::read_hidden_channels`]).
     pub fn hidden_rows(&self) -> Vec<HiddenTrack> {
         let Some(seq) = self.selected_seq() else {
             return vec![];
         };
-        if self.hidden_lanes().next().is_none() {
-            return vec![];
-        }
-        let rows = |dests: &[_], strips: &[StripRow]| {
-            self.hidden_lanes()
-                .map(|l| {
-                    let strip = StripFocus::strip_of(l, dests, strips)
-                        .and_then(|id| strips.iter().find(|s| s.id == id));
-                    HiddenTrack {
-                        seq,
-                        lane: l.id,
-                        name: l.name.clone(),
-                        kind: l.kind,
-                        solo: l.solo || strip.is_some_and(|s| s.solo),
-                        mute: l.mute || strip.is_some_and(|s| s.mute),
-                        locked: l.locked,
-                    }
-                })
-                .collect()
+        let (dests, strips): (&[_], &[StripRow]) = match self.mixer() {
+            Some(m) => (m.destinations(), &m.snapshot().strips),
+            None => (&[], &[]),
         };
-        match self.mixer() {
-            Some(m) => rows(m.destinations(), &m.snapshot().strips),
-            None => match (self.session.mixer(), self.session.destinations()) {
-                (Ok(mixer), Ok(dests)) => rows(&dests, &mixer.strips),
-                _ => rows(&[], &[]),
-            },
-        }
+        self.hidden_lanes()
+            .map(|l| {
+                let strip = StripFocus::strip_of(l, dests, strips)
+                    .and_then(|id| strips.iter().find(|s| s.id == id));
+                HiddenTrack {
+                    seq,
+                    lane: l.id,
+                    name: l.name.clone(),
+                    kind: l.kind,
+                    solo: l.solo || strip.is_some_and(|s| s.solo),
+                    mute: l.mute || strip.is_some_and(|s| s.mute),
+                    locked: l.locked,
+                }
+            })
+            .collect()
     }
 
     /// The shown sequence's tracks that are not hidden, in order: the

@@ -100,7 +100,7 @@ pub const ROW_HEIGHT: f32 = 48.;
 
 /// The selected row's fill: `surface.selection` at 0.22 (Swift
 /// `LaneHeaderView.swift:189`).
-const SELECTED_ALPHA: f32 = 0.22;
+pub const SELECTED_ALPHA: f32 = 0.22;
 /// The strip colour bar down a row's left edge (Swift
 /// `LaneHeaderLayout.colourBar`): x, y from the row's top, width, and the
 /// height less this.
@@ -567,7 +567,7 @@ pub fn header_menu(
         out.push(HeaderEntry::item(
             "Make Mine",
             false,
-            true,
+            free,
             HeaderAction::MakeMine { seq, lane: lane.id },
         ));
     }
@@ -1442,13 +1442,18 @@ impl TrackHeaders {
                 // The compact label takes its own width; the name keeps
                 // the rest.
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(name_text(lane)),
+                    // Under the pointer, the name in full.
+                    with_help(
+                        div()
+                            .id(("track-name-text", id))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(name_text(lane)),
+                        name_text(lane),
+                    ),
                 )
                 .children(
                     lane.co_producer
