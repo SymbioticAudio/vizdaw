@@ -7041,6 +7041,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..key_only(cmd("pattern.mute_row", "Pattern", "Mute Row", None, true))
     },
     CommandSpec {
+        help: "One hit less for Spread Hits to place in the selected row.",
+        ..key_only(cmd(
+            "pattern.fewer_hits",
+            "Pattern",
+            "Fewer Hits",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "One hit more for Spread Hits to place in the selected row.",
+        ..key_only(cmd("pattern.more_hits", "Pattern", "More Hits", None, true))
+    },
+    CommandSpec {
         help: "One percent more swing, up to 75.",
         ..key_only(cmd("pattern.swing_up", "Pattern", "More Swing", None, true))
     },

@@ -10,7 +10,7 @@ Every command in the registry and the manual page(s) that document it. Generated
 
 The pattern commands and their page show only beside a song that has a pattern, until patterns are offered.
 
-Commands: 375. Covered: 375. Flagged: 9.
+Commands: 377. Covered: 377. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -387,6 +387,8 @@ Commands: 375. Covered: 375. Flagged: 9.
 | `pattern.change_note` | Pattern | Change Note | [step-editor.md](step-editor.md) |  |
 | `pattern.hit_length` | Pattern | Hit Length | [step-editor.md](step-editor.md) |  |
 | `pattern.mute_row` | Pattern | Mute Row | [step-editor.md](step-editor.md) |  |
+| `pattern.fewer_hits` | Pattern | Fewer Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.more_hits` | Pattern | More Hits | [step-editor.md](step-editor.md) |  |
 | `pattern.swing_up` | Pattern | More Swing | [step-editor.md](step-editor.md) |  |
 | `pattern.swing_down` | Pattern | Less Swing | [step-editor.md](step-editor.md) |  |
 

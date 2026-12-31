@@ -5,18 +5,18 @@
 //! current theme and passes presses and commands on.
 //!
 //! No state rests on colour. A step that is on has a body as high as its
-//! velocity, a repeated one a bar for each hit, a step
-//! over the bar line no side there, a later pass a dashed
-//! outline and no ground, a muted hit an outline and no body, the step
-//! that sounds a ring, and the selected one a line round it and a filled
-//! corner.
+//! velocity, a repeated one a bar for each hit, a step over the bar line no
+//! side there, a later pass a dashed outline and no ground, a muted hit an
+//! outline and no body, the step that sounds a ring, and the selected one a
+//! line round it and a filled corner.
 //!
-//! Only the rows scroll. In a pane too low for everything, what does not
-//! fit follows the rows in their scrolling; in a narrow one a row's head
+//! The rows scroll under their ruler. In a pane too low for everything,
+//! what does not fit keeps its place in the order and scrolls with them,
+//! and a scroll bar shows that there is more. In a narrow one a row's head
 //! keeps its name and mute, and its menu (a secondary click) has the rest.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -47,7 +47,7 @@ use crate::legend::cased;
 use crate::list_editor::{Entry, bar_menu};
 use crate::menus::RunCommand;
 use crate::plugin_windows::{heading, lcd};
-use crate::popup_list::popup_anchor;
+use crate::popup_list::{self, popup_anchor};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::sheet_host::with_help;
 use crate::shell::DocumentWindow;
@@ -85,13 +85,30 @@ const LANE_FOOT: f32 = 6.;
 
 // ---- Colours ----
 
-/// A row's colour.
+/// Whether `colour` shows on the steps' ground.
+fn shows(colour: u32) -> bool {
+    contrast(colour, current().readout.background.rgb) >= 3.
+}
+
+/// A row's colour. A drifting row has the pan colour, or the teal of the
+/// swatches where that one does not show; EG13's is the mockup's own.
 pub fn ink(row: RowInk) -> u32 {
     let t = current();
     match row {
         RowInk::Bar => t.readout.text.rgb,
         RowInk::Triplet => t.control.send.rgb,
-        RowInk::Drifting => t.control.pan.rgb,
+        RowInk::Drifting if shows(t.control.pan.rgb) || t.id == "eg13" => t.control.pan.rgb,
+        RowInk::Drifting => t.swatch.teal.rgb,
+    }
+}
+
+/// The dashes round a step of a later pass: the row's colour, or the
+/// steps' own light where that does not show.
+pub fn dashes(ink: u32) -> u32 {
+    if shows(ink) {
+        ink
+    } else {
+        current().readout.text.rgb
     }
 }
 
@@ -99,7 +116,7 @@ pub fn ink(row: RowInk) -> u32 {
 /// steps' own light where that ring does not show on their ground.
 pub fn selected_line() -> u32 {
     let t = current();
-    if contrast(t.surface.focus_ring.rgb, t.readout.background.rgb) >= 3. {
+    if shows(t.surface.focus_ring.rgb) {
         t.surface.focus_ring.rgb
     } else {
         t.readout.text.rgb
@@ -323,7 +340,8 @@ impl Marks {
         }
         let high = (56. / inks.len().max(1) as f32).min(10.);
         let body = if high > 4. { high - 3. } else { high };
-        let mut found: HashMap<(i32, i32), (u8, Mark)> = HashMap::new();
+        // By place, so that marks that overlap always lie the same way.
+        let mut found: BTreeMap<(i32, i32), (u8, Mark)> = BTreeMap::new();
         for h in f.overview.hits.iter().filter(|h| !h.muted) {
             let x = span.x(h.tick as f64) + 1.;
             let y = f32::from(bounds.top()) + 20. + h.row as f32 * high;
@@ -333,7 +351,7 @@ impl Marks {
                 ink: inks.get(h.row as usize).copied().unwrap_or_default(),
                 alpha: (0.45 + f32::from(h.velocity) / 231.).min(1.),
             };
-            let at = (x.floor() as i32, y.floor() as i32);
+            let at = (y.floor() as i32, x.floor() as i32);
             let slot = found.entry(at).or_insert((h.velocity, mark));
             if h.velocity > slot.0 {
                 *slot = (h.velocity, mark);
@@ -347,22 +365,40 @@ impl Marks {
 
 // ---- The view ----
 
-/// The open menu.
+/// The open menu, of row `row` in pattern `region`: the pieces of a split
+/// pattern share their rows' IDs.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum StepMenu {
-    /// The step sizes of a row.
-    Size(u64),
-    /// A row's own menu, where it was pressed.
-    Row(u64, Point<Pixels>),
+pub(crate) struct StepMenu {
+    region: u64,
+    row: u64,
+    kind: MenuKind,
 }
 
-/// What the pointer holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Press {
-    /// Painting on a row, last at this tick.
-    Steps(u64, i64),
-    /// In the lower lane, last at this tick.
-    Lower(i64),
+enum MenuKind {
+    /// The step sizes.
+    Size,
+    /// The row's own menu, where it was pressed.
+    Row(Point<Pixels>),
+}
+
+/// What the pointer holds, on the pattern, row and bar it was pressed on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Press {
+    region: u64,
+    row: u64,
+    bar: i64,
+    /// Where it was last.
+    at: Point<Pixels>,
+    kind: PressKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PressKind {
+    /// Painting steps, last at this tick.
+    Steps(i64),
+    /// In the lower lane, last at this tick and this part of its height.
+    Lower(i64, f64),
     RowEnd,
 }
 
@@ -376,7 +412,9 @@ pub struct StepEditorPane {
     press: Option<Press>,
     /// The editor's bounds at the last draw (zero before the first).
     area: Rc<Cell<Bounds<Pixels>>>,
-    lane: Rc<Cell<Bounds<Pixels>>>,
+    /// The parts of the last draw.
+    laid: Cell<Option<Fit>>,
+    lane: Rc<Cell<(Bounds<Pixels>, Span)>>,
     song: Rc<Cell<Span>>,
     drawn: Rc<RefCell<Drawn>>,
     marks: Rc<RefCell<Marks>>,
@@ -400,6 +438,7 @@ impl StepEditorPane {
             menu: None,
             press: None,
             area: Rc::default(),
+            laid: Cell::default(),
             lane: Rc::default(),
             song: Rc::default(),
             drawn: Rc::default(),
@@ -431,6 +470,14 @@ impl StepEditorPane {
     /// Closes its menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.menu.take().is_some()
+    }
+
+    /// How far down the scrolled content the rows' ruler is: under what
+    /// scrolls above them.
+    fn above(&self, fit: &Fit) -> f32 {
+        let at = usize::from(!fit.header) + usize::from(!fit.overview);
+        let block = self.scroll.bounds_for_item(at);
+        block.map_or(0., |b| f32::from(b.top() - self.scroll.bounds().top()))
     }
 
     /// Before drawing: whether the editor shows. Leaving the pane sets a
@@ -497,15 +544,15 @@ impl StepEditorState {
     }
 }
 
-/// Which parts stand above and below the rows; the others follow the rows
-/// in their scrolling.
+/// Which parts stand still above and below the rows; the others scroll with
+/// them, in the same order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Fit {
     ruler: bool,
     header: bool,
     overview: bool,
-    lane: bool,
-    bar: bool,
+    /// The lower lane and the bottom bar.
+    below: bool,
     /// The heads' width.
     head: f32,
     narrow: bool,
@@ -536,8 +583,7 @@ impl Fit {
             ruler,
             header: takes(HEADER_HEIGHT + more),
             overview: takes(OVERVIEW_HEIGHT + 2. * more),
-            lane: takes(LANE_HEIGHT + 2. * more),
-            bar: takes(BAR_HEIGHT + 4. * more),
+            below: takes(LANE_HEIGHT + GAP + BAR_HEIGHT + 6. * more),
             head: if narrow {
                 (w * 0.42).clamp(96., 150.)
             } else {
@@ -563,6 +609,10 @@ pub(crate) fn render(
         return offered(view, state.offer, scope, cx);
     };
     let fit = Fit::of(view.area.get(), f.rows.len());
+    if view.laid.replace(Some(fit)) != Some(fit) {
+        // Where the rows are is known once these parts are laid out.
+        cx.defer_in(window, |_, _, cx| cx.notify());
+    }
     // Outside the rows' container, so that their scrolling cuts no menu.
     let mut parts = scope.container();
     let mut menus = scope.container();
@@ -584,21 +634,66 @@ pub(crate) fn render(
     let bar = d.bar(&mut rows_scope.container());
     let menu = d.row_menu(&mut menus);
 
-    let mut above = Vec::new();
-    let mut below = Vec::new();
-    let mut after = Vec::new();
-    let mut put = |fits: bool, place: &mut Vec<AnyElement>, el: AnyElement| {
-        if fits { place } else { &mut after }.push(el);
+    // The ruler stays over the rows while what is above them scrolls.
+    let space = div().flex_none().h(px(RULER_HEIGHT));
+    let (in_place, over) = if fit.ruler {
+        let down = view.above(&fit) + f32::from(view.scroll.offset().y);
+        let over = div()
+            .absolute()
+            .left_0()
+            .top(px(down.max(0.)))
+            .w_full()
+            .block_mouse_except_scroll()
+            .child(ruler);
+        (space.into_any_element(), Some(over))
+    } else {
+        (ruler, None)
     };
-    let mut top = Vec::new();
-    put(fit.ruler, &mut top, ruler);
-    put(fit.lane, &mut below, lane);
-    put(fit.bar, &mut below, bar);
-    put(fit.overview, &mut above, overview);
-    put(fit.header, &mut above, header);
-    // The header is the first of all.
-    above.reverse();
+    let rows = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(in_place)
+        .child(rows)
+        .into_any_element();
+    let mut above = Vec::new();
+    let mut scrolls = Vec::new();
+    let mut below = Vec::new();
+    if fit.header { &mut above } else { &mut scrolls }.push(header);
+    if fit.overview {
+        &mut above
+    } else {
+        &mut scrolls
+    }
+    .push(overview);
+    scrolls.push(rows);
+    if fit.below { &mut below } else { &mut scrolls }.extend([lane, bar]);
 
+    let mut recorder = scope.container().children();
+    let scroll = view.scroll.clone();
+    let scroll_bar = canvas(
+        move |bounds, _, _| {
+            // In the space beside the parts.
+            let beside = bounds.extend(gpui::Edges {
+                right: px(GAP - 2.),
+                ..gpui::Edges::default()
+            });
+            let thumb = popup_list::thumb(beside, &scroll);
+            if let Some(b) = thumb {
+                recorder.record("scrollbar", ROWS, b, true, false);
+            }
+            thumb
+        },
+        |_, thumb, window, _| {
+            if let Some(b) = thumb {
+                popup_list::paint_thumb(b, window);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     let scrolled = div()
         .relative()
         .flex()
@@ -613,9 +708,10 @@ pub(crate) fn render(
                 .gap(px(GAP))
                 .overflow_y_scroll()
                 .track_scroll(&view.scroll)
-                .child(rows)
-                .children(after),
+                .children(scrolls),
         )
+        .children(over)
+        .child(scroll_bar)
         .child(rows_scope.this("group", ROWS, true))
         .child(rows_scope.clip());
     div()
@@ -643,14 +739,7 @@ pub(crate) fn render(
         }))
         .child(follow_pointer(view, cx))
         .children(above)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_h_0()
-                .children(top)
-                .child(scrolled),
-        )
+        .child(scrolled)
         .children(below)
         .children(menu)
         .child(scope.this("group", GROUP, true))
@@ -684,7 +773,9 @@ fn follow_pointer(view: &StepEditorPane, cx: &mut Context<DocumentWindow>) -> im
             });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                    events.update(cx, |this, cx| this.step_released(cx)).ok();
+                    events
+                        .update(cx, |this, cx| this.step_released(e.position, cx))
+                        .ok();
                 }
             });
         },
@@ -741,8 +832,11 @@ fn offered(
                 .cursor_pointer()
                 .child(cased(o.button))
                 .child(scope.control("button", o.button, true))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.step_command(o.command, window, cx);
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // On this editor's track, whichever is selected. A
+                    // refusal is in the status line.
+                    let slot = this.step_editor.slot;
+                    this.with_model(cx, |d| model::create_in(slot, d).ok());
                 })),
         )
         .child(scope.this("group", GROUP, true))
@@ -1086,9 +1180,10 @@ impl Draw<'_, '_> {
         menus: &mut RegistryScope,
     ) -> AnyElement {
         let (t, id, narrow) = (self.t, r.id, self.fit.narrow);
+        let region = self.f.view.region;
         let command = move |command: &'static str| {
             move |this: &mut DocumentWindow, window: &mut Window, cx: &mut Context<_>| {
-                this.step_row_command(id, command, window, cx);
+                this.step_row_command(region, id, command, window, cx);
             }
         };
         let mute = format!("Mute {}", r.name);
@@ -1153,6 +1248,7 @@ impl Draw<'_, '_> {
             .role(Role::Row)
             .aria_label(r.name.clone())
             .aria_value(value.clone())
+            .aria_selected(r.selected)
             .relative()
             .flex()
             .flex_none()
@@ -1180,7 +1276,11 @@ impl Draw<'_, '_> {
                 self.cx
                     .listener(move |this, e: &MouseDownEvent, window, cx| {
                         this.step_pressed_row(id, window, cx);
-                        this.step_editor.menu = Some(StepMenu::Row(id, e.position));
+                        this.step_editor.menu = Some(StepMenu {
+                            region,
+                            row: id,
+                            kind: MenuKind::Row(e.position),
+                        });
                     }),
             )
             .child(scope.control_selected("row", &r.name, true, Some(&value), r.selected))
@@ -1231,12 +1331,18 @@ impl Draw<'_, '_> {
     ) -> AnyElement {
         let (id, region) = (r.id, self.f.view.region);
         let name = format!("Step size of {}", r.name);
-        let open = self.view.menu == Some(StepMenu::Size(id));
+        let menu = StepMenu {
+            region,
+            row: id,
+            kind: MenuKind::Size,
+        };
+        let open = self.view.menu == Some(menu);
         let mut el = lcd(12., self.t)
             .id(("step-size", at))
             .role(Role::ComboBox)
             .aria_label(name.clone())
             .aria_value(r.size)
+            .aria_expanded(open)
             .h(px(26.))
             .w(px(70.))
             .px(px(8.))
@@ -1246,7 +1352,6 @@ impl Draw<'_, '_> {
             .child(icons::icon(scope, AppIcon::MenuDown, icons::SMALL))
             .child(scope.control_with("menu", &name, true, Some(r.size), false))
             .on_click(self.cx.listener(move |this, _, _, cx| {
-                let menu = StepMenu::Size(id);
                 let open = this.step_editor.menu == Some(menu);
                 this.step_editor.menu = (!open).then_some(menu);
                 cx.notify();
@@ -1399,13 +1504,13 @@ impl Draw<'_, '_> {
         let place = self.view.lane.clone();
         let painter = canvas(
             move |bounds, _, _| {
-                place.set(bounds);
                 let span = Span {
                     start: f.bar.start,
                     end: f.bar.end,
                     x: f32::from(bounds.left()),
                     w: (f32::from(bounds.size.width) - SPARE).max(1.),
                 };
+                place.set((bounds, span));
                 let of = match f.view.lower {
                     LowerLane::Velocity => "Velocity",
                     LowerLane::Repeats => "Repeats",
@@ -1473,19 +1578,17 @@ impl Draw<'_, '_> {
                 this.step_command("pattern.swing_up", window, cx);
             }),
         ];
-        let nudge = |by: i32| {
-            move |this: &mut DocumentWindow, _: &mut Window, cx: &mut Context<DocumentWindow>| {
-                let slot = this.step_editor.slot;
-                this.with_model(cx, |d| d.nudge_spread_hits(slot, by));
-            }
-        };
         let spread = vec![
-            self.sign("Fewer hits", false, scope, nudge(-1)),
+            self.sign("Fewer hits", false, scope, |this, window, cx| {
+                this.step_command("pattern.fewer_hits", window, cx);
+            }),
             self.chip(Some("Hits to spread"), &b.hits_text, scope)
                 .w(px(80.))
                 .px_0()
                 .into_any_element(),
-            self.sign("More hits", true, scope, nudge(1)),
+            self.sign("More hits", true, scope, |this, window, cx| {
+                this.step_command("pattern.more_hits", window, cx);
+            }),
             with_help(
                 self.runs("Spread", signs::SPREAD, "pattern.spread", scope),
                 "Places this many hits in the row as evenly as they go",
@@ -1547,7 +1650,12 @@ impl Draw<'_, '_> {
 
     /// The menu of the row pressed with the other button.
     fn row_menu(&mut self, menus: &mut RegistryScope) -> Vec<AnyElement> {
-        let Some(StepMenu::Row(id, at)) = self.view.menu else {
+        let Some(StepMenu {
+            region,
+            row,
+            kind: MenuKind::Row(at),
+        }) = self.view.menu
+        else {
             return vec![];
         };
         let view = self.window.viewport_size();
@@ -1577,6 +1685,8 @@ impl Draw<'_, '_> {
             list = list.child(
                 div()
                     .id(("step-row-menu-item", n))
+                    .role(Role::MenuItem)
+                    .aria_label(title)
                     .relative()
                     .px_3()
                     .py_1()
@@ -1586,7 +1696,7 @@ impl Draw<'_, '_> {
                     .child(scope.control("menuitem", title, true))
                     .on_click(self.cx.listener(move |this, _, window, cx| {
                         this.step_editor.menu = None;
-                        this.step_row_command(id, command, window, cx);
+                        this.step_row_command(region, row, command, window, cx);
                     })),
             );
         }
@@ -1775,7 +1885,7 @@ fn paint_steps(f: &StepFrame, d: &Drawn, bounds: Bounds<Pixels>, window: &mut Wi
             window,
         );
         if c.look.dashed {
-            let line = ink_at(c.ink, 0.7);
+            let line = rgb(dashes(c.ink)).into();
             window.paint_quad(open_side(
                 outline(c.bounds, r, 1., line, BorderStyle::Dashed),
                 c.look.open,
@@ -1924,7 +2034,7 @@ fn paint_lane(
             window,
         );
         if b.later_pass {
-            let line = rgb(ink).into();
+            let line = rgb(dashes(ink)).into();
             window.paint_quad(outline(body, 1., 1., line, BorderStyle::Dashed));
         }
         let line = mono(&b.label, 10., lit, window);
@@ -1950,17 +2060,23 @@ impl DocumentWindow {
         self.run_command(&RunCommand::new(id), window, cx);
     }
 
-    /// Runs `id` on row `row`, which it selects.
+    /// Runs `id` on row `row` of pattern `region`, which it selects.
     fn step_row_command(
         &mut self,
+        region: u64,
         row: u64,
         id: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let slot = self.step_editor.slot;
-        // A row that is gone: nothing else may take its command.
-        if self.with_model(cx, |d| d.select_step_row(slot, row, None)) == Some(true) {
+        // A row that is gone, or is another pattern's now: nothing else may
+        // take its command.
+        let selected = self.with_model(cx, |d| {
+            let here = d.step_view(slot).is_some_and(|v| v.region == region);
+            here && d.select_step_row(slot, row, None)
+        });
+        if selected == Some(true) {
             self.step_command(id, window, cx);
         }
     }
@@ -2004,8 +2120,8 @@ impl DocumentWindow {
             .iter()
             .find(|(_, b)| grip(*b).contains(&e.position));
         if let Some(row) = end.and_then(|(i, _)| drawn.rows.get(*i)) {
-            self.step_editor.press = Some(Press::RowEnd);
             self.with_model(cx, |d| d.begin_row_end_drag(slot, *row));
+            self.step_hold(PressKind::RowEnd, e.position, cx);
             return;
         }
         let place = (f32::from(e.position.y) - drawn.top) / ROW_HEIGHT;
@@ -2026,89 +2142,150 @@ impl DocumentWindow {
             self.with_model(cx, |d| d.add_step_repeat(slot, row, step));
             return;
         }
-        self.step_editor.press = Some(Press::Steps(row, tick));
         self.with_model(cx, |d| d.begin_step_stroke(slot, row, step));
+        self.step_hold(PressKind::Steps(tick), e.position, cx);
     }
 
-    /// `at` as a part of the lane's highest bar.
-    fn step_lane_value(&self, at: Point<Pixels>) -> f64 {
-        let foot = self.step_editor.lane.get().bottom() - px(LANE_FOOT);
-        f64::from(f32::from(foot - at.y) / LANE_BAR)
+    /// The pointer holds `kind` from now on, on the row just selected.
+    fn step_hold(&mut self, kind: PressKind, at: Point<Pixels>, cx: &Context<Self>) {
+        let slot = self.step_editor.slot;
+        let view = self.read_model(cx, |d| d.step_view(slot)).flatten();
+        self.step_editor.press = view.map(|v| Press {
+            region: v.region,
+            row: v.row,
+            bar: v.bar,
+            at,
+            kind,
+        });
+    }
+
+    /// Another pattern, row or bar shows than the press began on: it would
+    /// go on over steps that nobody touched.
+    fn step_press_lost(&self, cx: &Context<Self>) -> bool {
+        let slot = self.step_editor.slot;
+        self.step_editor.press.is_some_and(|p| {
+            let view = self.read_model(cx, |d| d.step_view(slot)).flatten();
+            view.is_none_or(|v| v.region != p.region || v.row != p.row || v.bar != p.bar)
+        })
+    }
+
+    /// The time and the part of the highest bar at `at` in the lane.
+    fn step_lane_at(&self, at: Point<Pixels>) -> (i64, f64) {
+        let (bounds, span) = self.step_editor.lane.get();
+        let foot = bounds.bottom() - px(LANE_FOOT);
+        let value = f64::from(f32::from(foot - at.y) / LANE_BAR);
+        (span.tick(at.x), value)
     }
 
     fn step_lane_press(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.step_took_press(window, cx);
         let slot = self.step_editor.slot;
-        let tick = self.step_editor.drawn.borrow().span.tick(at.x);
-        let value = self.step_lane_value(at);
-        let steps = self.steps_between(None, tick, tick, cx);
-        if let Some(step) = steps.first().copied() {
-            self.step_editor.press = Some(Press::Lower(tick));
+        let (tick, value) = self.step_lane_at(at);
+        let row = self.read_model(cx, |d| d.step_view(slot)).flatten();
+        let Some(row) = row.map(|v| v.row) else {
+            return;
+        };
+        if let Some((step, ..)) = self.steps_between(row, tick, tick).first().copied() {
             self.with_model(cx, |d| d.begin_lower_drag(slot, step, value));
+            self.step_hold(PressKind::Lower(tick, value), at, cx);
         }
     }
 
-    /// The steps of row `row` (the selected one) that the pointer is on
-    /// from tick `from` to tick `to`, in the order it crosses them.
-    fn steps_between(&self, row: Option<u64>, from: i64, to: i64, cx: &Context<Self>) -> Vec<u32> {
-        let slot = self.step_editor.slot;
-        let row = row.or_else(|| {
-            let view = self.read_model(cx, |d| d.step_view(slot)).flatten();
-            view.map(|v| v.row)
-        });
+    /// The steps of row `row` that the pointer is on from tick `from` to
+    /// tick `to`, in the order it crosses them, each with its part shown.
+    fn steps_between(&self, row: u64, from: i64, to: i64) -> Vec<(u32, i64, i64)> {
         let drawn = self.step_editor.drawn.borrow();
         let on = drawn
             .cells
             .iter()
-            .filter(|c| Some(c.row) == row && c.start <= from.max(to) && c.end > from.min(to));
-        let mut steps: Vec<u32> = on.map(|c| c.step).collect();
+            .filter(|c| c.row == row && c.start <= from.max(to) && c.end > from.min(to));
+        let mut steps: Vec<_> = on.map(|c| (c.step, c.start, c.end)).collect();
         if to < from {
             steps.reverse();
         }
         steps
     }
 
+    /// What a drag in the lane from `from` to `to`, each a time and a
+    /// value, gives the steps of row `row`: the one the pointer is on now
+    /// the new value, the ones it crossed the values of the line between
+    /// the two, and the one it left what that has already.
+    fn lower_between(&self, row: u64, from: (i64, f64), to: (i64, f64)) -> Vec<(u32, f64)> {
+        let steps = self.steps_between(row, from.0, to.0).into_iter();
+        steps
+            .filter_map(|(step, start, end)| {
+                let on = |tick: i64| (start..end).contains(&tick);
+                if on(to.0) {
+                    return Some((step, to.1));
+                }
+                if on(from.0) {
+                    return None;
+                }
+                let middle = (start + end) as f64 / 2. - from.0 as f64;
+                let part = (middle / (to.0 - from.0) as f64).clamp(0., 1.);
+                Some((step, from.1 + part * (to.1 - from.1)))
+            })
+            .collect()
+    }
+
     /// The pointer moved, the button `held` or not.
     fn step_moved(&mut self, at: Point<Pixels>, held: bool, cx: &mut Context<Self>) {
+        if self.step_press_lost(cx) {
+            self.step_end_press(cx);
+        }
         let Some(press) = self.step_editor.press else {
             return;
         };
         if !held {
             // Its release was lost.
-            self.step_released(cx);
+            self.step_let_go(cx);
             return;
         }
-        let slot = self.step_editor.slot;
+        let (slot, row) = (self.step_editor.slot, press.row);
         let tick = self.step_editor.drawn.borrow().span.tick(at.x);
-        match press {
-            Press::Steps(row, was) => {
-                self.step_editor.press = Some(Press::Steps(row, tick));
-                let steps = self.steps_between(Some(row), was, tick, cx);
+        let kind = match press.kind {
+            PressKind::Steps(was) => {
+                let steps = self.steps_between(row, was, tick);
                 self.with_model(cx, |d| {
-                    for step in steps {
+                    for (step, ..) in steps {
                         d.extend_step_stroke(slot, row, step);
                     }
                 });
+                PressKind::Steps(tick)
             }
-            Press::Lower(was) => {
-                self.step_editor.press = Some(Press::Lower(tick));
-                let value = self.step_lane_value(at);
-                let steps = self.steps_between(None, was, tick, cx);
+            PressKind::Lower(tick, value) => {
+                let now = self.step_lane_at(at);
+                let steps = self.lower_between(row, (tick, value), now);
                 self.with_model(cx, |d| {
-                    for step in steps {
+                    for (step, value) in steps {
                         d.extend_lower_drag(slot, step, value);
                     }
                 });
+                PressKind::Lower(now.0, now.1)
             }
-            Press::RowEnd => {
+            PressKind::RowEnd => {
                 self.with_model(cx, |d| d.extend_row_end_drag(slot, tick));
+                PressKind::RowEnd
             }
-        }
+        };
+        self.step_editor.press = Some(Press { at, kind, ..press });
         cx.notify();
     }
 
-    fn step_released(&mut self, cx: &mut Context<Self>) {
-        if self.step_editor.press.take().is_some() {
+    /// The button came up at `at`, which the last move may not have reached.
+    fn step_released(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let moved = self.step_editor.press.is_some_and(|p| p.at != at);
+        if moved {
+            self.step_moved(at, true, cx);
+        }
+        self.step_let_go(cx);
+    }
+
+    /// The drag ends and is one undo step.
+    fn step_let_go(&mut self, cx: &mut Context<Self>) {
+        if self.step_press_lost(cx) {
+            self.step_end_press(cx);
+        } else if self.step_editor.press.take().is_some() {
             self.with_model(cx, DocumentModel::end_step_gesture);
             cx.notify();
         }
@@ -2137,6 +2314,7 @@ impl DocumentWindow {
         if std::mem::take(&mut self.step_editor.detach_pending) {
             self.step_editor.shown_row = None;
             self.step_editor.followed = None;
+            self.step_editor.laid.set(None);
             self.step_hidden(window, cx);
         }
     }
@@ -2155,19 +2333,37 @@ impl DocumentWindow {
         }
     }
 
-    /// While drawing `state`: a row that was just selected is brought into
-    /// view, and while playing with Follow on the bar shown changes with
-    /// the playhead's, except under a press.
+    /// While drawing `state`: a press or a menu whose row no longer shows
+    /// goes, a row that was just selected is brought into view, and while
+    /// playing with Follow on the bar shown changes with the playhead's,
+    /// except under a press.
     pub(crate) fn step_follow(&mut self, state: &StepEditorState, cx: &mut Context<Self>) {
+        if self.step_press_lost(cx) {
+            self.step_end_press(cx);
+        }
         let view = &mut self.step_editor;
-        let Some(f) = &state.frame else { return };
-        let high = f32::from(view.scroll.bounds().size.height);
+        let Some(f) = &state.frame else {
+            view.menu = None;
+            return;
+        };
+        let here = |m: &StepMenu| m.region == f.view.region && f.rows.iter().any(|r| r.id == m.row);
+        view.menu = view.menu.filter(here);
         let shown = (f.view.region, f.view.row);
-        if high > 0. && view.shown_row != Some(shown) {
+        let fit = Fit::of(view.area.get(), f.rows.len());
+        if view.shown_row != Some(shown) && view.laid.get() == Some(fit) {
+            // In the scrolled content; the ruler covers its height of it.
+            let first = view.above(&fit) + RULER_HEIGHT;
+            let ruler = if fit.ruler { RULER_HEIGHT } else { 0. };
+            let same = view.shown_row.is_some_and(|(region, _)| region == shown.0);
             view.shown_row = Some(shown);
-            let at = f.rows.iter().position(|r| r.selected).unwrap_or(0) as f32 * ROW_HEIGHT;
+            let at = f.rows.iter().position(|r| r.selected).unwrap_or(0) as f32;
+            let top = first + at * ROW_HEIGHT;
+            let high = f32::from(view.scroll.bounds().size.height);
             let was = -f32::from(view.scroll.offset().y);
-            let to = was.max(at + ROW_HEIGHT - high).min(at);
+            // A pattern that opens starts at its rows.
+            let from = if same { was } else { first - ruler };
+            let to = from.max(top + ROW_HEIGHT - high).min(top - ruler);
+            let to = to.min(f32::from(view.scroll.max_offset().y)).max(0.);
             if to != was {
                 view.scroll.set_offset(point(px(0.), px(-to)));
             }

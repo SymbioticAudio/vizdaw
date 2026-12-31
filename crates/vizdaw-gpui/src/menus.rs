@@ -975,6 +975,8 @@ const PATTERN_MENU: &[Option<&str>] = &[
     Some("pattern.longer"),
     Some("pattern.shorter"),
     Some("pattern.next_size"),
+    Some("pattern.fewer_hits"),
+    Some("pattern.more_hits"),
     Some("pattern.spread"),
     Some("pattern.turn"),
     None,

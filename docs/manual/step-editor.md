@@ -1,7 +1,7 @@
 ---
 title: The Step Editor
 topic: step-editor
-commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.swing_up, pattern.swing_down]
+commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.fewer_hits, pattern.more_hits, pattern.swing_up, pattern.swing_down]
 ---
 
 # The Step Editor
@@ -59,7 +59,7 @@ Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To co
 - `100x3` is three even hits inside the step. A step takes up to 8.
 
 So `100 . . . 80x2 . . .` is a row of eight steps with a strong hit on the first and two softer ones on the fifth.
-- [[cmd:pattern.spread]] places a number of hits as evenly as they go. A step that stays on keeps its velocity.
+- [[cmd:pattern.spread]] places a number of hits as evenly as they go. A step that stays on keeps its velocity. [[cmd:pattern.fewer_hits]] and [[cmd:pattern.more_hits]] choose how many for the selected row.
 - [[cmd:pattern.turn]] moves the steps earlier or later. What leaves one end comes in at the other.
 
 ## Rows

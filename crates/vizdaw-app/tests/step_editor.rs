@@ -904,6 +904,13 @@ fn the_row_commands_mean_the_selected_row() {
     assert_eq!(order(&fx), rows);
     doc.nudge_spread_hits(PANE, 5);
     assert_eq!(shown(&doc).bottom.hits_text, "5 of 16");
+    // They choose a number, and change nothing in the song.
+    let (json, step) = (fx.json(), doc.snapshot().step);
+    key("pattern.more_hits", &mut doc);
+    assert_eq!(shown(&doc).bottom.hits_text, "6 of 16");
+    key("pattern.fewer_hits", &mut doc);
+    assert_eq!(shown(&doc).bottom.hits_text, "5 of 16");
+    assert_eq!((fx.json(), doc.snapshot().step), (json, step));
     key("pattern.spread", &mut doc);
     let on = fx.steps(1).split(' ').filter(|s| *s != ".").count();
     assert_eq!(on, 5);

@@ -711,10 +711,6 @@
 4.0.3.0.1.1 | text | Bar 1 of 1 is shown below. | - | enabled | -
 4.0.3.0.1.0.0 | button | Show bar 1 | - | enabled | selected
 4.0.3.0.1.0 | group | Pattern in the Song | - | enabled | -
-4.0.3.0.2.0.0 | text | 1.1 | - | enabled | -
-4.0.3.0.2.0.1 | text | 1.2 | - | enabled | -
-4.0.3.0.2.0.2 | text | 1.3 | - | enabled | -
-4.0.3.0.2.0.3 | text | 1.4 | - | enabled | -
 4.0.3.0.3.0.0.1 | row | Kick | 36 (C2), 16 steps of 1/16, 1 bar | enabled | selected
 4.0.3.0.3.0.0.0 | checkbox | Mute Kick | - | enabled | -
 4.0.3.0.3.0.0.2 | button | Fewer steps in Kick | - | enabled | -
@@ -762,6 +758,13 @@
 4.0.3.0.3.0.1.32 | splitter | End of Kick | 16 steps | enabled | -
 4.0.3.0.3.0.1.33 | splitter | End of Snare | 16 steps | enabled | -
 4.0.3.0.3.0.1 | grid | Steps | - | enabled | -
+4.0.3.0.3.1.1 | text | Selected step | Kick step 1, velocity 100 | enabled | -
+4.0.3.0.3.1.0.0 | radio | Velocity | - | enabled | selected
+4.0.3.0.3.1.0.1 | radio | Repeats | - | enabled | -
+4.0.3.0.3.1.0 | radiogroup | Lane shows | - | enabled | -
+4.0.3.0.3.1.2.0 | slider | Velocity of Kick step 1 | 100 | enabled | -
+4.0.3.0.3.1.2.1 | slider | Velocity of Kick step 9 | 100 | enabled | -
+4.0.3.0.3.1.2 | group | Velocity and Repeats | - | enabled | -
 4.0.3.0.3.2.0 | button | Less swing | - | enabled | -
 4.0.3.0.3.2.1 | text | Swing | Straight | enabled | -
 4.0.3.0.3.2.2 | button | More swing | - | enabled | -
@@ -772,14 +775,12 @@
 4.0.3.0.3.2.7 | button | Turn | - | enabled | -
 4.0.3.0.3.2.8 | button | Add row | - | enabled | -
 4.0.3.0.3.2.9 | button | Convert to notes | - | enabled | -
+4.0.3.0.2.0.0 | text | 1.1 | - | enabled | -
+4.0.3.0.2.0.1 | text | 1.2 | - | enabled | -
+4.0.3.0.2.0.2 | text | 1.3 | - | enabled | -
+4.0.3.0.2.0.3 | text | 1.4 | - | enabled | -
+4.0.3.2.0 | scrollbar | Rows | - | enabled | -
 4.0.3.0.3 | group | Rows | - | enabled | -
-4.0.3.0.3.1.1 | text | Selected step | Kick step 1, velocity 100 | enabled | -
-4.0.3.0.3.1.0.0 | radio | Velocity | - | enabled | selected
-4.0.3.0.3.1.0.1 | radio | Repeats | - | enabled | -
-4.0.3.0.3.1.0 | radiogroup | Lane shows | - | enabled | -
-4.0.3.0.3.1.2.0 | slider | Velocity of Kick step 1 | 100 | enabled | -
-4.0.3.0.3.1.2.1 | slider | Velocity of Kick step 9 | 100 | enabled | -
-4.0.3.0.3.1.2 | group | Velocity and Repeats | - | enabled | -
 4.0.3 | group | Step Editor | - | enabled | -
 4 | group | Bottom Pane | - | enabled | -
 3.1 | button | Left Pane | Channel Strip | enabled | -

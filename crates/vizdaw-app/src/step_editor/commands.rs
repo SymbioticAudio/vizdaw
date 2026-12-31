@@ -354,6 +354,11 @@ fn run_own(
     if d.gesture_open() {
         return Err(unavailable(GESTURE_OPEN));
     }
+    if let "pattern.fewer_hits" | "pattern.more_hits" = id {
+        let by = if id == "pattern.more_hits" { 1 } else { -1 };
+        d.nudge_spread_hits(s.slot, by);
+        return Ok(ran(d));
+    }
     let Some(edit) = edit_of(id, args, &s, row)? else {
         // At its limit: nothing to change, and nothing to undo.
         return Ok(ran(d));

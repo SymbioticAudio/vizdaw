@@ -525,14 +525,30 @@ fn the_selected_settings_tab_reads_on_the_accent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_step_editor_takes_the_theme(cx: &mut TestAppContext) {
     use vizdaw_app::step_editor::RowInk;
-    use vizdaw_gpui::step_editor::{ink, selected_line, text_pairs};
+    use vizdaw_gpui::step_editor::{dashes, ink, selected_line, text_pairs};
     app(cx);
     for t in vizdaw_app::theme::themes() {
         let id = &t.id;
         use_theme(cx, id);
         assert_eq!(ink(RowInk::Bar), t.readout.text.rgb, "{id}");
         assert_eq!(ink(RowInk::Triplet), t.control.send.rgb, "{id}");
-        assert_eq!(ink(RowInk::Drifting), t.control.pan.rgb, "{id}");
+        // The pan colour does not show on two themes' steps.
+        let drifting = match id.as_str() {
+            "flat" | "symbiotic" => t.swatch.teal.rgb,
+            _ => t.control.pan.rgb,
+        };
+        assert_eq!(ink(RowInk::Drifting), drifting, "{id}");
+        let steps = t.readout.background.rgb;
+        for row in [RowInk::Bar, RowInk::Triplet, RowInk::Drifting] {
+            let c = contrast(ink(row), steps);
+            // EG13's drifting rows keep the approved mockup's colour.
+            let mockups = id == "eg13" && row == RowInk::Drifting;
+            assert!(c >= 3. || mockups, "{id} {row:?}: {c}");
+            let c = contrast(dashes(ink(row)), steps);
+            assert!(c >= 3., "{id} {row:?}, a later pass: {c}");
+        }
+        let c = contrast(t.text.secondary.rgb, t.surface.window.rgb);
+        assert!(c >= 3., "{id} the scroll bar: {c}");
         for (what, text, ground) in text_pairs() {
             let c = contrast(text, ground);
             assert!(c >= 4.5, "{id} {what}: {c}");

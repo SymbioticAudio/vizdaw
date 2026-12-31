@@ -42,6 +42,8 @@ pub const IDS: &[&str] = &[
     "pattern.change_note",
     "pattern.hit_length",
     "pattern.mute_row",
+    "pattern.fewer_hits",
+    "pattern.more_hits",
     "pattern.swing_up",
     "pattern.swing_down",
 ];
@@ -64,6 +66,8 @@ pub const SELECTED_IDS: &[&str] = &[
     "pattern.change_note",
     "pattern.hit_length",
     "pattern.mute_row",
+    "pattern.fewer_hits",
+    "pattern.more_hits",
     "pattern.swing_up",
     "pattern.swing_down",
 ];
