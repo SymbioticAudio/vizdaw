@@ -682,6 +682,7 @@ fn a_bounce_of_a_crossfade_matches_playback() {
         start: Tick::ZERO,
         end: Tick(Q),
         tail_cap: 48_000,
+        to_cap: false,
     };
     let mut mix = Vec::new();
     let stats = bounce(

@@ -52,6 +52,9 @@ impl Plugin for TestPlugin {
                 .register::<PluginLatency>()
                 .register::<PluginRender>();
         }
+        if kind == Some(Kind::Echo) {
+            builder.register::<PluginParams>().register::<PluginState>();
+        }
         if kind.is_none_or(|k| k == Kind::Synth4) {
             builder.register::<PluginNotePorts>();
         }
@@ -527,7 +530,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         let lat = shared.want_latency.load(Ordering::Relaxed);
         shared.latency.store(lat, Ordering::Relaxed);
         let line = match shared.kind {
-            Kind::Echo => crate::ECHO_FRAMES,
+            Kind::Echo => (f64::from(crate::ECHO_FRAMES) * shared.gain()) as u32,
             _ => lat,
         };
         let max = cfg.max_frames_count as usize;

@@ -46,7 +46,7 @@ pub(super) struct PartSound {
     files: Vec<File>,
     /// What was not there. A file made without it is not what the song
     /// plays once it is back.
-    missing: Missing,
+    pub(super) missing: Missing,
 }
 
 /// What a VCA does to the keys in it.

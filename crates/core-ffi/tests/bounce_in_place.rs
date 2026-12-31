@@ -25,12 +25,13 @@ use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::automation::{AutomationModeRow, GesturePhaseRow};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::{
-    BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSettingsRow, BounceSourceRow,
-    ContainerRow, InPlaceCheckRow, InPlaceRequestRow, JobRow, JobStateRow, ProjectFormatRow,
-    RecordSpecRow, Session, SlotStatus, VizError, set_bounce_settings,
+    AutomationTargetRow, BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSettingsRow,
+    BounceSourceRow, ContainerRow, InPlaceCheckRow, InPlaceRequestRow, JobRow, JobStateRow,
+    ProjectFormatRow, RecordSpecRow, Session, SlotStatus, VizError, set_bounce_settings,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -888,6 +889,16 @@ impl Disk {
         self.x.s.job(job).unwrap()
     }
 
+    /// Until the jobs are finished, without `idle`, which would land them. Not
+    /// for one with plug-ins, which needs it.
+    fn settled(&self) {
+        let until = Instant::now() + common::wait_limit();
+        while !self.x.s.debug_jobs_settled() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The files of a job that is done.
     #[track_caller]
     fn made(&self, job: u64) -> Vec<File> {
@@ -1038,23 +1049,37 @@ fn a_pickup_is_in_the_file() {
     done(d.x);
 }
 
-#[test]
-fn a_tail_is_kept_whole() {
-    let _g = serial();
+/// "Pad" with a click of one frame at its start, near a full one, into an echo
+/// that repeats it every `time` half seconds. With `later`, the song goes on
+/// for long after it.
+fn click(time: f64, later: bool) -> (Disk, LaneId) {
     let mut s = Song::new();
     let (seq, pad, strip) = (s.seq, s.pad, s.strip);
-    // A tick is one frame, and so is the click: near a full one.
+    // A tick is one frame, and so is the click.
     s.b.tempo(seq, &[(0, 160, false)]).unwrap();
     let click = EventSpec::new(Tick(0), EventBody::note(60, 100, Tick(1)));
     s.notes(pad, vec![click]);
     s.gain(strip, 2.0);
     s.gain(strip, 2.0);
-    s.b.insert(strip, plugin("vizdaw.test.echo", "Test Echo"))
-        .unwrap();
-    let d = s.saved(&[]);
+    let echo = plugin("vizdaw.test.echo", "Test Echo");
+    let slot = s.b.insert(strip, echo).unwrap();
+    let params = vec![(ParamId(GAIN), time)];
+    s.run(Command::Mixer(MixerCmd::SetPluginParams { slot, params }));
+    if later {
+        let vox = s.b.lane(seq, "Vox", None).unwrap();
+        s.audio(vox, "vox", 200);
+    }
+    (s.saved(&[("vox", &[0.5; 48_000])]), pad)
+}
+
+#[test]
+fn a_tail_is_kept_whole() {
+    let _g = serial();
+    let (d, pad) = click(1.0, false);
     let whole = d.made(d.start(&[pad]).unwrap()).remove(0);
     assert_eq!((whole.tick, whole.heard()), (0, (0, 15 * BEAT)));
-    assert_eq!((whole.frames(), whole.tail_cut), (360_001, false));
+    // With room for the region's ramp after the last repeat.
+    assert_eq!((whole.frames(), whole.tail_cut), (360_001 + EDGE, false));
     for (k, x) in whole.left.iter().step_by(BEAT as usize).enumerate() {
         assert_eq!(*x, whole.left[0] / (1u32 << k) as f32, "repeat {k}");
     }
@@ -1066,6 +1091,26 @@ fn a_tail_is_kept_whole() {
     let near = d.made(d.start(&[pad]).unwrap()).remove(0);
     assert_eq!((near.heard().1, near.tail_cut), (15 * BEAT, false));
     done(d.x);
+}
+
+/// Repeats a second apart: silence between them is not the end, also when
+/// the song has ended.
+#[test]
+fn a_slow_echo_is_kept_whole() {
+    let _g = serial();
+    for later in [false, true] {
+        let (d, pad) = click(2.0, later);
+        tail_limit(20_000);
+        let whole = d.made(d.start(&[pad]).unwrap()).remove(0);
+        assert_eq!(whole.heard(), (0, 30 * BEAT), "later: {later}");
+        assert_eq!((whole.frames(), whole.tail_cut), (720_001 + EDGE, false));
+        // The next repeat is almost a second after the limit.
+        tail_limit(5_010);
+        let cut = d.made(d.start(&[pad]).unwrap()).remove(0);
+        assert_eq!(cut.heard(), (0, 10 * BEAT), "later: {later}");
+        assert!(cut.tail_cut, "later: {later}");
+        done(d.x);
+    }
 }
 
 /// An output that no note goes to gets no file.
@@ -1140,6 +1185,79 @@ fn what_is_missing_needs_a_yes() {
     // A refusal has no way round it.
     let r = d.ask(&[], &[], true);
     assert!(matches!(r, Err(VizError::Model { .. })), "{r:?}");
+    done(d.x);
+}
+
+/// A file that the song has and the render cannot read: a bounce without it
+/// is not what the song plays.
+#[test]
+fn what_cannot_be_read_fails_the_bounce() {
+    let _g = serial();
+    let mut s = Song::played();
+    let pad = s.pad;
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "here", 0);
+    s.audio(vox, "away", 8);
+    let d = s.saved(&[("here", &[0.5; 48_000]), ("away", &[0.5; 48_000])]);
+    std::fs::remove_file(d.pkg.join("Media/away.caf")).unwrap();
+    let before = d.on_disk();
+    let row = d.wait(d.start(&[pad, vox]).unwrap());
+    assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
+    let why = "away could not be read, so nothing was added.";
+    assert_eq!(row.message.as_deref(), Some(why));
+    assert!(
+        row.problems.iter().any(|p| p.starts_with("away: ")),
+        "{row:?}"
+    );
+    assert_eq!(d.on_disk(), before);
+    // What the pad is not heard through does not matter.
+    assert_eq!(d.made(d.start(&[pad]).unwrap()).len(), 1);
+    done(d.x);
+}
+
+/// Nor is one without a plug-in that works in the song and did not load for
+/// the render.
+#[test]
+fn a_plugin_that_does_not_load_fails_the_bounce() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (pad, strip) = (s.pad, s.strip);
+    s.gain(strip, 1.0);
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    // The song has its plug-ins; the next to ask for one gets none.
+    let bundle = core_host::catalog::Source::clap_bundle(&test_plugins::bundle());
+    vizdaw_ffi::catalog::with(|c| c.record(&bundle, Vec::new()));
+    let before = d.on_disk();
+    let row = d.wait(d.start(&[vox, pad]).unwrap());
+    assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
+    let why = "Test Synth 4-Out and Test Gain could not load for the bounce, so nothing was added.";
+    assert_eq!(row.message.as_deref(), Some(why));
+    assert_eq!(d.on_disk(), before);
+    assert_eq!(vizdaw_ffi::plugins::bounce_hosts(), 0);
+    assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
+    done(d.x);
+}
+
+/// Nor one that the engine had to bypass while it rendered.
+#[test]
+fn a_plugin_that_goes_wrong_fails_the_bounce() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (pad, strip) = (s.pad, s.strip);
+    s.b.insert(strip, plugin("vizdaw.test.nan", "Test NaN"))
+        .unwrap();
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    let before = d.on_disk();
+    let row = d.wait(d.start(&[vox, pad]).unwrap());
+    assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
+    let why = "Test NaN stopped working during the bounce, so nothing was added.";
+    assert_eq!(row.message.as_deref(), Some(why));
+    assert_eq!(d.on_disk(), before);
+    assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
     done(d.x);
 }
 
@@ -1332,12 +1450,7 @@ fn save_during_a_render_keeps_the_new_file() {
     let job = d.start(&[vox]).unwrap();
     d.x.s.save().unwrap();
     d.x.s.debug_hold_jobs(false).unwrap();
-    // Without `idle`, which would land it.
-    let until = Instant::now() + common::wait_limit();
-    while !d.x.s.debug_jobs_settled() {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    d.settled();
     d.x.s.save().unwrap();
     assert!(d.x.s.debug_in_place_made(job).is_empty(), "it landed");
     assert_eq!(d.made(job).len(), 1);
@@ -1561,6 +1674,51 @@ fn a_knob_that_is_moved_makes_it_stale() {
     }
 }
 
+/// A hand on the knob while the song plays writes automation, which is not in
+/// the song before the hand lets go or the song stops.
+#[test]
+fn a_knob_that_is_being_written_makes_it_stale() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let gain = s.gain(strip, 1.0);
+    let vox = s.b.lane(seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    s.audio(vox, "vox", 200);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    let before = d.on_disk();
+    let s = &d.x.s;
+    s.set_automation_mode(vec![strip.0], AutomationModeRow::Touch)
+        .unwrap();
+    let knob = AutomationTargetRow::PluginParam {
+        slot: gain.0,
+        param: GAIN,
+    };
+    for (lane, want) in [(pad, JobStateRow::Failed), (vox, JobStateRow::Done)] {
+        s.debug_hold_jobs(true).unwrap();
+        let job = d.start(&[lane]).unwrap();
+        s.play(seq.0).unwrap();
+        d.x.until("the song", || s.transport().unwrap().tick > Q / 2);
+        s.gesture(knob, GesturePhaseRow::Touch { value: None })
+            .unwrap();
+        s.gesture(knob, GesturePhaseRow::Value { value: 0.2 })
+            .unwrap();
+        d.x.until("the plug-in", || {
+            (s.debug_plugin_param(gain.0, GAIN).unwrap() - 0.4).abs() < 1e-6
+        });
+        s.debug_hold_jobs(false).unwrap();
+        let row = d.wait(job);
+        assert_eq!(row.state, want, "{row:?}");
+        if lane == pad {
+            assert_eq!(row.message.as_deref(), Some(CHANGED));
+            assert_eq!(d.on_disk(), before);
+        }
+        s.gesture(knob, GesturePhaseRow::Release).unwrap();
+        s.stop().unwrap();
+    }
+    done(d.x);
+}
+
 /// So does an edit of the part.
 #[test]
 fn a_changed_part_makes_it_stale() {
@@ -1612,11 +1770,10 @@ fn what_comes_back_or_goes_missing_makes_it_stale() {
             (&file, &aside)
         };
         let s = &d.x.s;
-        s.debug_hold_jobs(true).unwrap();
         let job = d.ask(&[vox], &[], back).unwrap();
+        d.settled();
         std::fs::rename(from, to).unwrap();
         assert!(s.recheck_media().unwrap());
-        s.debug_hold_jobs(false).unwrap();
         let row = d.wait(job);
         assert_eq!(row.message.as_deref(), Some(changed), "back: {back}");
     }

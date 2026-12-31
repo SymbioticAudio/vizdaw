@@ -232,6 +232,8 @@ impl Session {
         let unsaved = self.unsaved_moves(inner)?;
         let new = unsaved.iter().filter(|m| !run.unsaved.contains(m));
         touched.extend(new.map(|(id, _)| *id));
+        // A hand on a knob writes automation, which the song has only later.
+        touched.extend(inner.riding_params().into_iter().map(|(id, _)| id));
         touched.extend(inner.held.iter().map(|g| g.slot));
         touched.extend(inner.held_own.iter().copied());
         touched.extend(plugins::with(self.id, |p| {
