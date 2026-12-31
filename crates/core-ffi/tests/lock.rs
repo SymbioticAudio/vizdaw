@@ -17,11 +17,12 @@ use std::time::Duration;
 use tracks::{Q, Song, armed, busy, fader, hidden, locked, serial, song, wait_until};
 use vizdaw_ffi::automation::{AutomationModeRow as Mode, GesturePhaseRow as Phase};
 use vizdaw_ffi::external::ExternalEditStateRow;
+use vizdaw_ffi::host::reset_host;
 use vizdaw_ffi::mpe::{MpeRow, MpeZoneRow};
-use vizdaw_ffi::record::set_hold_finish;
+use vizdaw_ffi::record::{set_free_bytes, set_hold_finish};
 use vizdaw_ffi::{
     ControlArg, ControlValue, EditCommand, ImportTargetRow, JobRow, JobStateRow, LaneEdit,
-    MonitorModeRow, Session, VizError,
+    LaneInputRow, MonitorModeRow, Session, VizError,
 };
 
 const RECORDED: &str = "Bass is being recorded. Stop first.";
@@ -262,6 +263,114 @@ fn locking_another_track_never_costs_the_take() {
     d.s.close().unwrap();
 }
 
+/// The take itself changes who plays a channel: Vox, an audio track on the
+/// synth without an output, gets one with its first region. Locked Notes is
+/// then the only track on the synth, so its ride is left out, and that alone.
+#[test]
+fn a_take_that_leaves_a_channel_to_a_locked_track_lands() {
+    let _g = serial();
+    for lock in [false, true] {
+        let d = song(16);
+        let dest = d.row(d.notes).midi_dest;
+        let (seq, midi) = (d.seq, d.keys);
+        for edit in [
+            LaneEdit::SetOutput {
+                seq,
+                lane: d.vox,
+                output: None,
+            },
+            LaneEdit::SetDest {
+                seq,
+                lane: d.vox,
+                dest,
+            },
+            LaneEdit::SetInput {
+                seq,
+                lane: midi,
+                input: Some(LaneInputRow::Midi {
+                    port: Some("Pad".into()),
+                    channel: None,
+                }),
+            },
+        ] {
+            d.edit(EditCommand::Lane { edit }).unwrap();
+        }
+        let strips = d.s.mixer().unwrap().strips;
+        let synth = strips.iter().find(|x| x.name == "Built-in Synth").unwrap();
+        d.mode(&[synth.id, d.bass_strip], Mode::Touch);
+        d.edit(locked(&d, &[d.notes], lock)).unwrap();
+        d.arm(&[d.vox, midi]);
+        let step = d.s.snapshot().unwrap().undo_label;
+        d.record_some();
+        d.play_note(60);
+        let mut said = d.ride(synth.id, 0.7);
+        said.extend(d.ride(d.bass_strip, 0.8));
+        d.recorded(24_000);
+        said.extend(d.stop());
+        assert_eq!(d.regions(d.vox), 1, "{lock}: {said:?}");
+        assert_eq!(d.pitches(midi), vec![60], "{lock}");
+        assert!(has(&d.written("Bass Out Fader"), 0.8), "{lock}");
+        assert_eq!(has(&d.written("Built-in Synth Fader"), 0.7), !lock);
+        let line = "Notes is locked. Its automation was not written.";
+        assert_eq!(said, vec![line.to_string(); usize::from(lock)]);
+        // All of it is one step.
+        let label = || d.s.snapshot().unwrap().undo_label;
+        assert_eq!(label().as_deref(), Some("Record"));
+        d.s.undo().unwrap();
+        assert_eq!(label(), step);
+        assert_eq!((d.regions(d.vox), d.pitches(midi).len()), (0, 0));
+        assert!(d.written("Bass Out Fader").is_empty());
+        d.s.redo().unwrap();
+        assert_eq!(d.regions(d.vox), 1);
+        assert!(has(&d.written("Bass Out Fader"), 0.8));
+        d.s.close().unwrap();
+    }
+}
+
+/// The device goes away, or the disk fills: the takes land without the
+/// locked track's automation, as at Stop.
+#[test]
+fn a_recording_that_ends_by_itself_keeps_the_take_beside_a_lock() {
+    let _g = serial();
+    let device: fn() = reset_host;
+    let disk: fn() = || set_free_bytes(Some(50 << 20));
+    for (end, why) in [
+        (device, "audio device went away"),
+        (disk, "disk is almost full"),
+    ] {
+        for in_drag in [false, true] {
+            let d = song(16);
+            ride_while_recording(&d);
+            let lock = locked(&d, &[d.bass], true);
+            if in_drag {
+                d.s.begin_edit("Lock".into()).unwrap();
+                d.s.edit_gesture(lock, None).unwrap();
+            } else {
+                d.edit(lock).unwrap();
+            }
+            end();
+            let mut said = Vec::new();
+            wait_until("the recording to end", || {
+                said.extend(d.s.idle().unwrap().problems);
+                !d.s.record_state().unwrap().recording
+            });
+            set_free_bytes(None);
+            if in_drag {
+                assert_eq!(d.regions(d.vox), 0, "the take waits");
+                d.s.end_edit().unwrap();
+            }
+            said.extend(d.s.idle().unwrap().problems);
+            takes_are_in(&d);
+            assert!(said.iter().any(|p| p.contains(why)), "{said:?}");
+            let n = said.iter().filter(|p| p.contains("is locked")).count();
+            assert_eq!(n, 1, "{said:?}");
+            assert!(said.contains(&NOT_WRITTEN.to_string()));
+            assert!(!said.iter().any(|p| p.contains("could not be added")));
+            d.s.close().unwrap();
+        }
+    }
+}
+
 /// A recording that wrote automation alone, locked in the drag it waits
 /// for: nothing is written, and nothing else is said. Without the drag the
 /// lock is gone and the automation lands.
@@ -370,7 +479,7 @@ fn a_recovered_take_lands_beside_locked_tracks() {
     d.edit(hidden(&d, &[d.keys], true)).unwrap();
     d.s.save().unwrap();
     vizdaw_ffi::session::simulate_crash(Arc::clone(&d.s));
-    vizdaw_ffi::host::reset_host();
+    reset_host();
     let s = Session::open(d.pkg.display().to_string()).unwrap();
     let d = Song { s, ..d };
     assert_eq!(d.s.recovered_recordings().unwrap().len(), 1);
@@ -401,6 +510,33 @@ fn riding_a_locked_fader_writes_nothing() {
             // As when stopped.
             assert!(close(d.gain(d.bass_strip), fader_db(to)), "{mode:?}");
         }
+        d.s.close().unwrap();
+    }
+}
+
+/// Held since before Play: said when the hand moves it, not when the pass
+/// starts, and once.
+#[test]
+fn a_locked_fader_held_over_play_is_said_when_it_moves() {
+    let _g = serial();
+    for mode in [Mode::Touch, Mode::Write] {
+        let d = song(16);
+        d.mode(&[d.bass_strip], mode);
+        d.edit(locked(&d, &[d.bass], true)).unwrap();
+        let t = fader(d.bass_strip);
+        d.s.gesture(t, Phase::Touch { value: Some(0.5) }).unwrap();
+        d.play();
+        let said = d.pace();
+        assert!(said.is_empty(), "{mode:?}: {said:?}");
+        let mut said = Vec::new();
+        for value in [0.6, 0.7] {
+            d.s.gesture(t, Phase::Value { value }).unwrap();
+            said.extend(d.pace());
+        }
+        d.s.gesture(t, Phase::Release).unwrap();
+        said.extend(d.stop());
+        assert_eq!(said, vec![NOT_WRITTEN.to_string()], "{mode:?}");
+        assert!(close(d.gain(d.bass_strip), fader_db(0.7)), "{mode:?}");
         d.s.close().unwrap();
     }
 }
@@ -442,7 +578,7 @@ fn a_write_pass_skips_only_the_locked_track() {
         !names.iter().any(|n| n.starts_with("Bass Out")),
         "{names:?}"
     );
-    assert_eq!(said, vec![NOT_WRITTEN.to_string()]);
+    assert!(said.is_empty(), "no hand moved it: {said:?}");
     d.s.close().unwrap();
 }
 

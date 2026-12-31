@@ -6,7 +6,7 @@
 use super::{Inner, Session};
 use crate::error::VizError;
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, RecordPass};
+use core_model::command::Command;
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId};
 use core_model::lock::blocks_automation;
@@ -82,22 +82,6 @@ impl Session {
         {
             inner.say_locked(name);
         }
-    }
-
-    /// A finished recording's pass without the automation a track locked
-    /// meanwhile keeps from being written: the model would refuse the take
-    /// with it. `None` when nothing is left.
-    pub(super) fn without_blocked(
-        &self,
-        inner: &mut Inner,
-        mut pass: RecordPass,
-    ) -> Option<RecordPass> {
-        if pass.automation.is_empty() {
-            return Some(pass);
-        }
-        pass.automation = self.drop_gone(inner, std::mem::take(&mut pass.automation));
-        let left = !(pass.automation.is_empty() && pass.lanes.is_empty() && pass.media.is_empty());
-        left.then_some(pass)
     }
 }
 
