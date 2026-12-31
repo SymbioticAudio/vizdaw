@@ -465,6 +465,28 @@ fn replace_under_another_loop_leaves_the_rest_playing() {
     }
 }
 
+/// A loop that ended before what is left of the pattern has no piece there.
+#[test]
+fn replace_after_another_loop_has_ended_keeps_the_setting() {
+    let first = beat(0, BAR, LoopCount::Count(4));
+    let d = both(&[
+        (first, vec![]),
+        (beat(8 * BAR, BAR, LoopCount::Fill), vec![]),
+        bars(11 * BAR, BAR, ONCE),
+    ]);
+    let clear = [(9 * BAR, 10 * BAR)];
+    let out = replace(&d[0], &clear);
+    assert_eq!(
+        patterns(&out),
+        [
+            (0, BAR, LoopCount::Count(4), 0),
+            (8 * BAR, BAR, ONCE, 0),
+            (10 * BAR, BAR, LoopCount::Fill, 0),
+        ]
+    );
+    assert_eq!(played(&out), expected(&d[0], &clear, &[]));
+}
+
 /// The pattern's pieces would stop the loop that starts later.
 #[test]
 fn replace_in_a_looped_pattern_leaves_a_later_loop_playing() {

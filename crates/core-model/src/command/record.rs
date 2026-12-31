@@ -390,7 +390,7 @@ fn heard_window(
 /// becomes a region of its own. `(a, b)` is one of the ranges in `clear`.
 /// When whole passes of an "Until next region" pattern are left, the last
 /// piece still loops until that region, unless a range covers its start or
-/// another looped region starts at or before this one.
+/// another loop that starts at or before this one is still there.
 #[allow(clippy::too_many_arguments)]
 fn unroll_loop(
     d: &mut Document,
@@ -443,14 +443,6 @@ fn unroll_loop(
     if (a >= stop && !loses_its_stop) || b <= s {
         return Ok(());
     }
-    // Whether what is left of a pattern may go on looping until that
-    // region: a range may take it away, and the pieces of another loop
-    // that is there may come before it.
-    let still_fills = pattern.is_some()
-        && next.is_some_and(|n| !clear.iter().any(|(a, b)| *a <= n && n < *b))
-        && !d
-            .regions_on(seq, lane, take)
-            .any(|o| o != id && d.event(o).is_ok_and(|(e, _)| e.tick <= s && is_looped(e)));
     // How far it counted when another "Until next region" loop took its
     // end from the other events: its end as a loop (its first pass for a
     // Fill loop with neither a next region nor a track length), as far as
@@ -465,6 +457,22 @@ fn unroll_loop(
     let passes = (stop - s).0.saturating_add(l.0 - 1) / l.0;
     let first = ((a - s).0.max(0) / l.0).max(1);
     let last = ((b - s).0.saturating_add(l.0 - 1) / l.0 - 1).min(passes - 1);
+    // Whether what is left of a pattern, from `rest` on, may go on looping
+    // until that region: a range may take it away, and the pieces of
+    // another loop that is still there may come before it.
+    let still_fills = pattern.is_some()
+        && next.is_some_and(|n| !clear.iter().any(|(a, b)| *a <= n && n < *b))
+        && {
+            let rest = s + l.times(last + 1);
+            let lane_ref = d.lane(seq, lane)?;
+            let place = lane_ref.take(take).map(|t| (lane_ref, t));
+            !d.regions_on(seq, lane, take).any(|o| {
+                o != id
+                    && d.event(o).is_ok_and(|(e, _)| {
+                        e.tick <= s && is_looped(e) && region_end(place, e) > Some(rest)
+                    })
+            })
+        };
     // The window's events, the ones every pass plays.
     let members = {
         let t = d
