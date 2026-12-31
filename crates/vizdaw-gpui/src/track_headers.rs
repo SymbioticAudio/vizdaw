@@ -52,6 +52,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{DisplayRow, ModeOwner};
+use vizdaw_app::bounce_in_place;
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::editor::{AUTOMATION_LANE_HEIGHT, TEMPO_LANE_HEIGHT};
@@ -300,6 +301,10 @@ pub enum HeaderAction {
         strip: u64,
         vca: u64,
     },
+    /// Bounce in Place: every selected track if `lane` is one of them.
+    BounceInPlace {
+        lane: u64,
+    },
     MakeMine {
         seq: u64,
         lane: u64,
@@ -504,6 +509,13 @@ pub fn header_menu(
             )
         }));
     }
+    out.push(HeaderEntry::Separator);
+    out.push(HeaderEntry::item(
+        bounce_in_place::TITLE,
+        false,
+        !d.gesture_open(),
+        HeaderAction::BounceInPlace { lane: lane.id },
+    ));
     if lane.co_producer {
         out.push(HeaderEntry::Separator);
         out.push(HeaderEntry::item(
@@ -551,6 +563,12 @@ impl HeaderAction {
                 view.with_model(cx, |d| {
                     d.with_mixer(|m, d| m.assign(d, &[strip], vca, false))
                 });
+            }
+            HeaderAction::BounceInPlace { lane } => {
+                let request = view.read_model(cx, |d| bounce_in_place::from_track(d, lane));
+                if let Some(r) = request.flatten() {
+                    crate::sheets::bounce_in_place::bounce(view, r, window, cx);
+                }
             }
             HeaderAction::MakeMine { seq, lane } => {
                 view.with_model(cx, |d| commands::make_mine_track(d, seq, lane).ok());

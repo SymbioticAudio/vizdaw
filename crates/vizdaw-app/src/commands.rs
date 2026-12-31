@@ -63,6 +63,8 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "track.duplicate",
     "track.delete",
     "track.rename",
+    "track.bounce_in_place",
+    "region.bounce_in_place",
     "track.make_mine",
     "track.select_previous",
     "track.select_next",
@@ -616,6 +618,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         "edit.mute_regions" => !doc.selected_regions().is_empty() && !doc.gesture_open(),
         "edit.loop_regions" => doc.first_selected_midi_region().is_some() && !doc.gesture_open(),
         "edit.rename_region" => doc.selected_regions().len() == 1 && !doc.gesture_open(),
+        _ if crate::bounce_in_place::is_command(id) => crate::bounce_in_place::enabled(id, doc),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
         _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
@@ -723,6 +726,12 @@ pub fn perform_from_menu_in(
     }
     if id == crate::region_commands::RENAME_REGION_ID {
         return crate::region_commands::run_rename_region(&[], doc).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
+    }
+    if crate::bounce_in_place::is_command(id) {
+        return crate::bounce_in_place::run(id, &[], doc).map_err(|e| match e.dialog {
             Some(_) => e,
             None => refused(doc, e),
         });
@@ -914,6 +923,9 @@ fn run_quietly(
     }
     if crate::looper::is_command(id) {
         return crate::looper::run_command(id, args, doc);
+    }
+    if crate::bounce_in_place::is_command(id) {
+        return crate::bounce_in_place::run(id, args, doc);
     }
     if crate::sequences::SEQUENCE_ADDS.contains(&id) {
         return crate::sequences::run_add(id, args, doc);

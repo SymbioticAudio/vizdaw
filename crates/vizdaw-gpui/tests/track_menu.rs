@@ -13,11 +13,12 @@ use gpui::{
     Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
     VisualTestContext, WindowHandle, point, px,
 };
-use vizdaw_app::testing::{FakeSession, mixer_fake, takes_fake};
+use vizdaw_app::testing::{FakeSession, JobRequest, mixer_fake, takes_fake};
 use vizdaw_app::{DocId, DocumentModel, DocumentStore};
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceRequestRow};
 use vizdaw_gpui::registry::Element;
-use vizdaw_gpui::{AppState, DocumentWindow};
+use vizdaw_gpui::{AppState, DocumentWindow, RunCommand};
 
 /// One demo window: its session and the window.
 struct Win {
@@ -231,6 +232,7 @@ impl Win {
 const TS: &str = "Track Synth\u{2026}";
 const EDIT: &str = "Edit Destination\u{2026}";
 const NEW: &str = "New MIDI Destination\u{2026}";
+const BOUNCE: &str = "Bounce in Place";
 const RENAME_2: &str = "Rename \u{201C}Take 2\u{201D}\u{2026}";
 const DELETE_2: &str = "Delete \u{201C}Take 2\u{201D}";
 
@@ -245,7 +247,7 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     assert_eq!(w.header_menu(), None);
     w.right_press_row("Groove");
     assert_eq!(w.header_menu(), Some(30));
-    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour"]);
+    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour", BOUNCE]);
     w.click("menuitem", "Takes");
     // The tree records the open submenu's list after the menu's own rows;
     // Groove plays through no strip here, so Colour ▸ is disabled.
@@ -257,6 +259,7 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
             (NEW.into(), true, false),
             ("Takes".into(), true, false),
             ("Colour".into(), false, false),
+            (BOUNCE.into(), true, false),
             ("Take 1".into(), true, false),
             ("Take 2".into(), true, true),
             (RENAME_2.into(), true, false),
@@ -270,7 +273,10 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     w.fake.set_co_producer(3, 30, true);
     w.relanes(&app);
     w.right_press_row("Groove");
-    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour", "Make Mine"]);
+    assert_eq!(
+        w.titles(),
+        [TS, EDIT, NEW, "Takes", "Colour", BOUNCE, "Make Mine"]
+    );
     w.click("menuitem", "Make Mine");
     assert_eq!(w.header_menu(), None);
     assert!(
@@ -279,6 +285,107 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
         w.fake.calls()
     );
     assert_eq!(w.model(&app, DocumentModel::selected_lanes), [31]);
+}
+
+/// Every bounce `w` was asked for.
+fn bounces(w: &Win) -> Vec<InPlaceRequestRow> {
+    let jobs = w.fake.jobs_started().into_iter();
+    jobs.filter_map(|j| match j.request {
+        JobRequest::BounceInPlace(r) => Some(r),
+        _ => None,
+    })
+    .collect()
+}
+
+fn of_tracks(lanes: &[u64]) -> InPlaceRequestRow {
+    InPlaceRequestRow {
+        seq: 3,
+        lanes: lanes.to_vec(),
+        regions: vec![],
+    }
+}
+
+/// Bounce in Place bounces the header's own track, or all the selected ones
+/// when it is one of them.
+#[gpui::test]
+fn bounce_in_place_bounces_the_track_or_the_selection(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![takes_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.update_model(&app, |d| d.select_track(31, false));
+    w.right_press_row("Groove");
+    w.click("menuitem", BOUNCE);
+    assert_eq!(w.header_menu(), None);
+    assert_eq!(bounces(w), [of_tracks(&[30])]);
+    w.update_model(&app, |d| {
+        while !d.jobs().is_empty() {
+            d.poll_jobs();
+        }
+        d.select_track(30, false);
+        d.select_track(31, true);
+    });
+    assert_eq!(w.model(&app, |d| d.selected_lanes().len()), 2);
+    w.right_press_row("Groove");
+    w.click("menuitem", BOUNCE);
+    assert_eq!(bounces(w).last(), Some(&of_tracks(&[30, 31])));
+}
+
+const QUESTION: &str = "Reverb X is missing. Bounce Groove without it?";
+
+fn missing(w: &Win) {
+    w.fake.set_in_place_check(InPlaceCheckRow {
+        question: Some(QUESTION.into()),
+        ..Default::default()
+    });
+}
+
+/// What is missing is asked about: Cancel starts nothing, Bounce goes on
+/// without it.
+#[gpui::test]
+fn bounce_in_place_asks_about_what_is_missing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![takes_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    missing(w);
+    w.right_press_row("Groove");
+    w.click("menuitem", BOUNCE);
+    assert_eq!(w.sheet().as_deref(), Some(BOUNCE));
+    assert!(w.find("text", QUESTION).is_some());
+    w.click("button", "Cancel");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(bounces(w), []);
+    // From the Track menu too.
+    w.update_model(&app, |d| d.select_track(30, false));
+    w.window
+        .update(&mut w.cx, |v, window, cx| {
+            v.run_command(&RunCommand::new("track.bounce_in_place"), window, cx)
+        })
+        .unwrap();
+    w.cx.run_until_parked();
+    assert_eq!(w.sheet().as_deref(), Some(BOUNCE));
+    w.click("button", "Bounce");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(bounces(w), [of_tracks(&[30])]);
+    let yes = "bounce_in_place without_missing=true".to_owned();
+    assert!(w.fake.calls().contains(&yes), "{:?}", w.fake.calls());
+}
+
+/// A track that cannot be bounced says why in the status line.
+#[gpui::test]
+fn bounce_in_place_says_why_not(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![takes_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.fake.set_in_place_check(InPlaceCheckRow {
+        refusal: Some("Groove is empty.".into()),
+        ..Default::default()
+    });
+    w.right_press_row("Groove");
+    w.click("menuitem", BOUNCE);
+    assert_eq!(w.sheet(), None);
+    let status = w.model(&app, |d| d.status().map(str::to_owned));
+    assert_eq!(status.as_deref(), Some("Groove is empty."));
+    assert_eq!(bounces(w), []);
 }
 
 /// README 328: Takes › Take 1 plays it, and the menu closes.
@@ -530,7 +637,15 @@ fn the_header_menu_takes_the_track_out_of_a_vca(cx: &mut TestAppContext) {
     w.right_press_row("Groove");
     assert_eq!(
         w.titles(),
-        [TS, EDIT, NEW, "Takes", "Colour", "Remove from VCA Drums"]
+        [
+            TS,
+            EDIT,
+            NEW,
+            "Takes",
+            "Colour",
+            "Remove from VCA Drums",
+            BOUNCE
+        ]
     );
     w.click("menuitem", "Remove from VCA Drums");
     assert_eq!(w.header_menu(), None);
@@ -564,7 +679,7 @@ fn the_header_colour_menu_sets_the_strip_colour(cx: &mut TestAppContext) {
     w.click("menuitem", "Colour");
     let titles = w.titles();
     assert_eq!(
-        titles[5..],
+        titles[6..],
         [
             "None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"
         ],

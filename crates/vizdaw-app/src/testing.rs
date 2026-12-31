@@ -69,6 +69,7 @@ use vizdaw_ffi::{
 };
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
 use vizdaw_ffi::{CatalogRowFfi, PluginKey, PluginKindTag, PluginStatusRow, ScanProgress};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 
 struct State {
     snap: DocSnapshot,
@@ -310,6 +311,10 @@ struct Windows {
     to_track_times: Vec<u64>,
     /// What a done `LoopToTrack` job answers.
     to_track_report: Option<ToTrackReport>,
+    /// What `bounce_in_place_check` answers.
+    in_place_check: InPlaceCheckRow,
+    /// What a done `BounceInPlace` job answers.
+    in_place_report: Option<InPlaceReportRow>,
     /// Every `looper_press`, in order.
     looper_presses: Vec<(u64, Press, u64)>,
     /// The slots with an editor, and the size it opens at.
@@ -441,6 +446,8 @@ pub enum JobEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobScript {
     pub steps: Vec<f32>,
+    /// What it says while it runs.
+    pub says: Option<String>,
     pub end: JobEnd,
 }
 
@@ -449,6 +456,7 @@ impl JobScript {
     pub fn done() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Done {
                 written: vec![],
                 report: None,
@@ -463,6 +471,7 @@ impl JobScript {
     pub fn failed(message: &str) -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Failed {
                 message: message.into(),
                 problems: vec![],
@@ -473,6 +482,7 @@ impl JobScript {
     pub fn cancelled() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Cancelled,
         }
     }
@@ -480,6 +490,12 @@ impl JobScript {
     /// Running at these progresses first, one per poll.
     pub fn steps(mut self, steps: &[f32]) -> Self {
         self.steps = steps.to_vec();
+        self
+    }
+
+    /// Its message while it runs.
+    pub fn says(mut self, message: &str) -> Self {
+        self.says = Some(message.into());
         self
     }
 
@@ -544,6 +560,7 @@ impl JobScript {
 pub enum JobRequest {
     /// To Track; the log has its looper and loop.
     LoopToTrack,
+    BounceInPlace(InPlaceRequestRow),
     Import {
         paths: Vec<String>,
         target: Option<ImportTargetRow>,
@@ -829,6 +846,11 @@ impl FakeSession {
         let mut s = self.st();
         Self::sync_revs(&mut s);
         s.snap.clone()
+    }
+
+    /// The document changed by itself, as when a job lands.
+    pub fn changed(&self) {
+        self.st().snap.version += 1;
     }
 
     /// Makes the next command return `s`.
@@ -1809,6 +1831,16 @@ impl FakeSession {
         self.st().windows.to_track_report = Some(report);
     }
 
+    /// What Bounce in Place's check answers (default: nothing to say).
+    pub fn set_in_place_check(&self, row: InPlaceCheckRow) {
+        self.st().windows.in_place_check = row;
+    }
+
+    /// What every Bounce in Place that is done says it added.
+    pub fn set_in_place_report(&self, report: InPlaceReportRow) {
+        self.st().windows.in_place_report = Some(report);
+    }
+
     /// The host time of every To Track that was started.
     pub fn to_track_times(&self) -> Vec<u64> {
         self.st().windows.to_track_times.clone()
@@ -2231,6 +2263,7 @@ impl FakeSession {
         }
         if let Some(p) = job.script.steps.get(step) {
             row.progress = *p;
+            row.message = job.script.says.clone();
             return Ok(row);
         }
         match &job.script.end {
@@ -2669,6 +2702,30 @@ impl DocSession for FakeSession {
         let j = Self::job_mut(&mut s.files, job)?;
         let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
         Ok(s.windows.to_track_report.clone().filter(|_| done))
+    }
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "bounce_in_place_check")?;
+        let _ = r;
+        Ok(s.windows.in_place_check.clone())
+    }
+    fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        self.start_job(
+            "bounce_in_place",
+            format!("bounce_in_place without_missing={without_missing}"),
+            JobKindRow::BounceInPlace,
+            JobRequest::BounceInPlace(r),
+        )
+    }
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        let mut s = self.st();
+        let j = Self::job_mut(&mut s.files, job).ok()?;
+        let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
+        s.windows.in_place_report.clone().filter(|_| done)
     }
     /// Logged as "id name=value …".
     fn looper_change(

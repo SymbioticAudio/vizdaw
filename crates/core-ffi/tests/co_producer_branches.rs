@@ -4,7 +4,11 @@
 //! always asks. Offline, with the test plug-ins in the catalog.
 
 mod common;
+#[path = "common/in_place.rs"]
+mod in_place;
 
+use core_model::command::{Command, MixerCmd};
+use core_model::ids::{EventId, LaneId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -677,4 +681,236 @@ fn work_that_lands_after_leaving_is_co_producers_step() {
         s.snapshot().unwrap().undo_label.as_deref(),
         Some("Normalize")
     );
+}
+
+// Bounce in Place.
+
+/// One test at a time with the ones above, and set up as a bounce's are.
+fn bounce_serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+    (serial(), in_place::serial())
+}
+
+fn bounce_track(seq: u64, lane: LaneId) -> Vec<PlannedRow> {
+    planned(
+        "track.bounce_in_place",
+        vec![int("seq", seq), int("lane", lane.0)],
+    )
+}
+
+fn bounce_regions(seq: u64, regions: &[EventId]) -> Vec<PlannedRow> {
+    let ids: Vec<String> = regions.iter().map(|r| r.0.to_string()).collect();
+    planned(
+        "region.bounce_in_place",
+        vec![int("seq", seq), text("events", &ids.join(","))],
+    )
+}
+
+#[track_caller]
+fn refused(s: &Session, plan: Vec<PlannedRow>, why: &str) {
+    match s.co_producer_preview(plan) {
+        Err(VizError::Model { message } | VizError::Busy { message }) => assert_eq!(message, why),
+        other => panic!("{other:?}"),
+    }
+}
+
+const PAD_BOUNCED: &str = "bounced to a new track \"Pad (bounced)\", then muted";
+
+#[test]
+fn a_bounce_previews_its_track() {
+    let _g = bounce_serial();
+    let (d, pad, vox) = in_place::two();
+    let (s, seq) = (&d.x.s, d.x.seq.0);
+    let before = s.debug_document_json();
+    let p = preview(s, bounce_track(seq, pad));
+    assert_eq!(words(&p), [pair("Track Pad", PAD_BOUNCED)]);
+    assert!(p.needs_yes);
+    let both = planned(
+        "track.bounce_in_place",
+        vec![
+            int("seq", seq),
+            text("lanes", &format!("{},{}", vox.0, pad.0)),
+        ],
+    );
+    assert_eq!(
+        words(&preview(s, both)),
+        [
+            pair("Track Pad", PAD_BOUNCED),
+            pair(
+                "Track Vox",
+                "bounced to a new track \"Vox (bounced)\", then muted"
+            ),
+        ]
+    );
+    // The second would find the first one running.
+    let two = [bounce_track(seq, pad), bounce_track(seq, vox)].concat();
+    refused(
+        s,
+        two,
+        "One bounce at a time: name several tracks in its `lanes`, or several regions in its \
+         `events`.",
+    );
+    assert_eq!(s.debug_document_json(), before);
+    in_place::done(d.x);
+}
+
+#[test]
+fn a_bounce_previews_its_regions() {
+    let _g = bounce_serial();
+    let mut song = in_place::Song::new();
+    let pad = song.pad;
+    let regions = [song.region(pad, 0, 1), song.region(pad, 4, 1)];
+    let x = song.open();
+    let said = |regions: &[EventId]| words(&preview(&x.s, bounce_regions(x.seq.0, regions)));
+    let n = |n: &str| [pair("Track Pad", &format!("{n} {PAD_BOUNCED}"))];
+    assert_eq!(said(&regions), n("2 regions"));
+    assert_eq!(said(&regions[..1]), n("1 region"));
+    in_place::done(x);
+}
+
+#[test]
+fn a_bounce_of_several_outputs_previews_how_many() {
+    let _g = bounce_serial();
+    let mut song = in_place::Song::played();
+    song.run(Command::Mixer(MixerCmd::AddInstrumentOutput {
+        dest: song.synth,
+        index: 1,
+        name: "Synth 2".into(),
+    }));
+    let pad = song.pad;
+    let x = song.open();
+    assert_eq!(
+        words(&preview(&x.s, bounce_track(x.seq.0, pad))),
+        [pair(
+            "Track Pad",
+            "bounced to a new track for each of its 2 channels that sounds, then muted"
+        )]
+    );
+    in_place::done(x);
+}
+
+#[test]
+fn a_bounce_of_an_external_instrument_is_refused() {
+    let _g = bounce_serial();
+    let mut song = in_place::Song::played();
+    let hardware = song.b.dest("Hardware", "port:1", 0).unwrap();
+    let ext = song.b.lane(song.seq, "Strings", Some(hardware)).unwrap();
+    song.notes(ext, vec![in_place::note(0, 1)]);
+    let x = song.open();
+    refused(
+        &x.s,
+        bounce_track(x.seq.0, ext),
+        "Strings plays an external instrument. Use Track Synth… to record it.",
+    );
+    in_place::done(x);
+}
+
+#[test]
+fn a_bounce_without_a_plug_in_needs_its_own_yes() {
+    let _g = bounce_serial();
+    let mut song = in_place::Song::played();
+    let (pad, strip) = (song.pad, song.strip);
+    song.b
+        .insert(strip, in_place::plugin("no.such.reverb", "Reverb X"))
+        .unwrap();
+    let x = song.open();
+    x.loaded();
+    let mut plan = bounce_track(x.seq.0, pad);
+    refused(
+        &x.s,
+        plan.clone(),
+        "Reverb X is missing. Bounce Pad without it? Give `without_missing` to say yes.",
+    );
+    plan[0].args.push(flag("without_missing", true));
+    assert_eq!(
+        words(&preview(&x.s, plan)),
+        [
+            pair("Track Pad", PAD_BOUNCED),
+            pair(
+                "Bounce in Place",
+                "Reverb X is missing. Bounce Pad without it?"
+            ),
+        ]
+    );
+    in_place::done(x);
+}
+
+/// The names and mutes of the song's tracks.
+fn tracks(s: &Session, seq: u64) -> Vec<(String, bool)> {
+    let lanes = s.lanes(seq).unwrap();
+    lanes.into_iter().map(|l| (l.name, l.mute)).collect()
+}
+
+fn undo_label(s: &Session) -> Option<String> {
+    s.snapshot().unwrap().undo_label
+}
+
+/// Starts a bounce of "Pad" as Co-Producer, after an edit of its own.
+fn co_producer_bounces(d: &in_place::Disk, pad: LaneId, vox: LaneId) -> u64 {
+    let s = &d.x.s;
+    s.co_producer_begin("bounce the pad".into()).unwrap();
+    s.co_producer_enter(STAMP.into()).unwrap();
+    s.edit(
+        vizdaw_ffi::EditCommand::Lane {
+            edit: vizdaw_ffi::LaneEdit::Rename {
+                seq: d.x.seq.0,
+                lane: vox.0,
+                name: "Voice".into(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let job = d.start(&[pad]).unwrap();
+    s.co_producer_leave();
+    job
+}
+
+/// All that a request did is one step, the bounce too.
+#[test]
+fn a_bounce_lands_in_its_request() {
+    let _g = bounce_serial();
+    let (d, pad, vox) = in_place::two();
+    let (s, seq) = (&d.x.s, d.x.seq.0);
+    let before = tracks(s, seq);
+    let job = co_producer_bounces(&d, pad, vox);
+    s.debug_hold_jobs(false).unwrap();
+    assert_eq!(d.wait(job).state, JobStateRow::Done);
+    let said = s.bounce_in_place_report(job).unwrap().sentences;
+    assert!(said[0].starts_with("Bounced Pad to “"), "{said:?}");
+    let label = s.co_producer_end().unwrap().expect("a step");
+    assert!(label.starts_with("Co-Producer: "), "{label}");
+    assert_eq!(undo_label(s), Some(label));
+    assert_eq!(tracks(s, seq).len(), 3);
+    s.undo().unwrap();
+    assert_eq!(tracks(s, seq), before);
+    in_place::done(d.x);
+}
+
+/// A render can outlast its request. It then lands as a step of its own, and
+/// Undo takes back that and nothing else.
+#[test]
+fn a_bounce_that_lands_after_its_request_is_its_own_step() {
+    let _g = bounce_serial();
+    let (d, pad, vox) = in_place::two();
+    let (s, seq) = (&d.x.s, d.x.seq.0);
+    let job = co_producer_bounces(&d, pad, vox);
+    let label = s.co_producer_end().unwrap().expect("a step");
+    let renamed = tracks(s, seq);
+    // The composer goes on.
+    s.debug_hold_jobs(false).unwrap();
+    assert_eq!(d.wait(job).state, JobStateRow::Done);
+    assert_eq!(undo_label(s).as_deref(), Some("Bounce in Place"));
+    let names: Vec<_> = tracks(s, seq).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[1], "Pad (bounced)", "the composer's own");
+    let said = s.bounce_in_place_report(job).unwrap().sentences;
+    assert_eq!(
+        said,
+        ["Bounced Pad to “Pad (bounced)”. Pad is muted. Undo brings it back."]
+    );
+    s.undo().unwrap();
+    assert_eq!(tracks(s, seq), renamed);
+    assert_eq!(undo_label(s), Some(label));
+    in_place::done(d.x);
 }

@@ -17,6 +17,7 @@ pub mod banners;
 pub mod bar_items;
 pub mod bounce;
 pub mod bounce_commands;
+pub mod bounce_in_place;
 pub mod builtin_synth_window;
 pub mod clipboard;
 pub mod close_prompts;

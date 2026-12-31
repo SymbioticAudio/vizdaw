@@ -80,6 +80,8 @@ When a mix is done, the status line gives its loudness (LUFS) and true peak (dBT
 
 A bounce plays as you hear it: muted strips are silent. After the end, it renders on until the sound dies away, up to the **Bounce tail limit** in Settings ▸ Audio. External MIDI devices cannot be bounced; the sheet warns when a song uses them.
 
+To turn one track or some regions into audio inside the song, see [Bounce in Place](bounce-in-place.md).
+
 ## The import and export report
 
 After an import, export or merge, a report lists conflicts, what changed, what was left out, and notes.

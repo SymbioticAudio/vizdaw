@@ -2517,3 +2517,14 @@ fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
     let said = "looper.to_track: started; the tracks come when their files are made";
     assert_eq!(v["results"], json!([said]));
 }
+
+/// Bounce in Place in an applied plan is said to go on.
+#[gpui::test]
+fn a_bounce_in_place_goes_on_after_its_plan(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
+    let plan = json!([{ "id": "track.bounce_in_place", "params": { "seq": 3, "lane": 30 } }]);
+    let v = ok(r.apply_allowed(cx, plan));
+    let said = "track.bounce_in_place: started; the new tracks come when their files are made";
+    assert_eq!(v["results"], json!([said]));
+}

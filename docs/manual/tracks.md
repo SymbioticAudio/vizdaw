@@ -26,6 +26,8 @@ The **+ Add Track** row under the last track header, and the mixer's Add Track m
 - [[cmd:track.rename]] renames the selected track. You can also double-click the name in the track header.
 - [[cmd:track.delete]] deletes the selected track and what is on it. Undo brings it back.
 
+To turn a track into audio on a new track, see [Bounce in Place](bounce-in-place.md).
+
 ## Move between tracks
 
 [[cmd:track.select_previous]] and [[cmd:track.select_next]] select the track above or below while the Arrange window has the keyboard. The view scrolls to the track, and the left pane's channel strip follows. In an editor, a text field or a slider, the arrow keys keep their own job.
@@ -85,6 +87,7 @@ Right-click a track header for its menu.
 - **Takes ▸:** choose, rename or delete a take (below).
 - **Colour ▸:** the track's colour, which its mixer strip shares.
 - **Remove from VCA:** one line for each VCA that holds the track's strip. See [Groups and VCAs](groups-and-vcas.md).
+- **Bounce in Place:** turns the track into audio on a new track. See [Bounce in Place](bounce-in-place.md).
 - **Make Mine:** on a track Co-Producer added (below).
 
 ## Takes

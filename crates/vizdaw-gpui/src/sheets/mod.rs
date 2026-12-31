@@ -8,6 +8,7 @@ pub mod aaf;
 pub mod add_surface;
 pub(crate) mod audio_format;
 pub mod bounce;
+pub mod bounce_in_place;
 pub mod co_producer_approval;
 pub mod copies_offer;
 pub mod customize_transport;

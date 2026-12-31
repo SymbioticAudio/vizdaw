@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 337. Covered: 337. Flagged: 9.
+Commands: 341. Covered: 341. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -170,6 +170,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `region.delete` | Region | Delete Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.join` | Region | Join Regions | [midi-regions.md](midi-regions.md) |  |
 | `region.mute` | Region | Mute Region | [midi-regions.md](midi-regions.md) |  |
+| `region.bounce_in_place` | Region | Bounce in Place | [bounce-in-place.md](bounce-in-place.md) |  |
 | `region.loop` | Region | Loop Region | [midi-regions.md](midi-regions.md) |  |
 | `region.create` | Region | Create Region | [midi-regions.md](midi-regions.md) |  |
 | `edit.cut` | Edit | Cut | [editors.md](editors.md) |  |
@@ -267,6 +268,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `track.duplicate` | Track | Duplicate Track | [tracks.md](tracks.md) |  |
 | `track.delete` | Track | Delete Track | [tracks.md](tracks.md) |  |
 | `track.rename` | Track | Rename Track | [tracks.md](tracks.md) |  |
+| `track.bounce_in_place` | Track | Bounce in Place | [bounce-in-place.md](bounce-in-place.md) |  |
 | `track.select_previous` | Track | Select Previous Track | [tracks.md](tracks.md) |  |
 | `track.select_next` | Track | Select Next Track | [tracks.md](tracks.md) |  |
 | `track.make_mine` | Track | Make Mine | [tracks.md](tracks.md) |  |

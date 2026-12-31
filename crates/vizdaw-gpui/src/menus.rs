@@ -1009,6 +1009,7 @@ pub fn menu_model_in(
                     cmd("track.duplicate"),
                     cmd("track.delete"),
                     cmd("track.rename"),
+                    cmd("track.bounce_in_place"),
                     ItemSpec::Separator,
                     cmd("track.select_previous"),
                     cmd("track.select_next"),

@@ -23,7 +23,7 @@ use vizdaw_app::region_commands::{
     NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL, OPEN_IN_DRUM_EDITOR, RENAME,
     SPLIT_AT_PLAYHEAD, UNMUTE,
 };
-use vizdaw_app::testing::{FakeSession, crossfade_fake, editor_fake, region_fake};
+use vizdaw_app::testing::{FakeSession, JobRequest, crossfade_fake, editor_fake, region_fake};
 use vizdaw_app::{DocId, DocumentModel, DocumentStore};
 use vizdaw_ffi::edit::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, RegionEdit,
@@ -646,6 +646,7 @@ fn a_midi_region_menu_lists_its_entries_in_order(cx: &mut TestAppContext) {
             "Open in List",
             RENAME,
             MUTE,
+            BOUNCE,
             LOOP,
             SPLIT_AT_PLAYHEAD,
             JOIN,
@@ -666,6 +667,35 @@ fn a_midi_region_menu_lists_its_entries_in_order(cx: &mut TestAppContext) {
         ["Open in Piano Roll", "Open in List", OPEN_IN_DRUM_EDITOR]
     );
     assert_eq!(titles[3], RENAME);
+}
+
+const BOUNCE: &str = "Bounce in Place";
+
+/// Bounce in Place bounces its own region, or every selected one.
+#[gpui::test]
+fn bounce_in_place_bounces_the_regions(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    let label = block_label(w, "Verse");
+    w.right_click_block(&label);
+    w.choose(BOUNCE);
+    w.update_model(&app, |d| {
+        while !d.jobs().is_empty() {
+            d.poll_jobs();
+        }
+    });
+    w.pick(&app, &[7, 5], &[(3, 30), (3, 31)]);
+    w.right_click_block(&label);
+    w.choose(BOUNCE);
+    let jobs = w.fake.jobs_started().into_iter();
+    let asked: Vec<Vec<u64>> = jobs
+        .filter_map(|j| match j.request {
+            JobRequest::BounceInPlace(r) => Some(r.regions),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [vec![5], vec![7, 5]]);
 }
 
 fn set_mute(events: &[u64], mute: bool) -> EditCommand {

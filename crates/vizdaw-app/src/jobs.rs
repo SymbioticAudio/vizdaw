@@ -186,10 +186,12 @@ pub fn bounce_status(r: &BounceResultRow, problems: &[String]) -> Option<String>
 /// The failure when a control call's wait expires with the job running
 /// (Swift `ControlJobs.expiredMessage`).
 pub fn expired_message(j: &JobRow) -> String {
+    let why = j.message.as_ref().map(|m| format!(". {m}"));
     format!(
-        "job {} is still running after {} minutes; it was not cancelled",
+        "job {} is still running after {} minutes; it was not cancelled{}",
         j.id,
-        JOB_WAIT_MS / 60_000
+        JOB_WAIT_MS / 60_000,
+        why.unwrap_or_default()
     )
 }
 
@@ -524,6 +526,10 @@ impl DocumentModel {
             let made = self.session.looper_to_track_report(r.id).ok().flatten();
             return JobAnswer::Ok(made.map(|m| crate::looper::made_text(&m)));
         }
+        if (r.kind, r.state) == (JobKindRow::BounceInPlace, JobStateRow::Done) {
+            let made = self.session.bounce_in_place_report(r.id);
+            return JobAnswer::Ok(made.map(|m| self.bounce_landed(r.id, m)));
+        }
         let bounced = if r.kind == JobKindRow::Bounce {
             self.session.bounce_result(r.id).ok().flatten()
         } else {
@@ -613,8 +619,12 @@ impl DocumentModel {
                     self.aaf_export_job_done(&r);
                     // A done Hold job is a preview, not a report.
                     self.merge_job_done(&r);
+                    // Asked before the document is read again.
+                    let new = self.bounce_selects(r.id);
                     self.refresh_after_job();
-                    if r.kind == JobKindRow::LoopToTrack && status.is_some() {
+                    self.select_bounced(&new);
+                    let told = [JobKindRow::LoopToTrack, JobKindRow::BounceInPlace];
+                    if told.contains(&r.kind) && status.is_some() {
                         self.set_status(status);
                     }
                 }

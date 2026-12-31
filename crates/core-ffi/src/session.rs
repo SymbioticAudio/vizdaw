@@ -2772,8 +2772,14 @@ impl Session {
             // A job that just finished applies first, under the old root.
             self.apply_jobs(&mut inner);
             if inner.jobs.busy() {
+                let playing = host::transport_playing(self.id);
+                let message = match (inner.in_place_wait(playing), playing) {
+                    (None, _) => "Wait for the import or conversion to finish, then save.",
+                    (_, true) => "A bounce waits to be added. Stop the song, then save.",
+                    _ => "A bounce waits to be added. Let go of the control, then save.",
+                };
                 return Err(VizError::Busy {
-                    message: "Wait for the import or conversion to finish, then save.".into(),
+                    message: message.into(),
                 });
             }
             // A held merge's media is under the current root (plan 6e
@@ -5794,12 +5800,15 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let at = inner.playhead(self.id, 0);
+            use crate::jobs::JobKindRow as K;
             let host = co_producer_mixer::PreviewLookup {
                 live: co_producer_mixer::LiveLookup(self.id),
                 playhead: at.map(|at| crate::co_producer_branches::Playhead {
                     at,
                     looped: inner.looped,
                 }),
+                offline: &inner.offline,
+                bouncing: inner.jobs.pending(&[K::Bounce, K::BounceInPlace]),
             };
             let (items, files) = crate::translate::midi::recording_reads(|| {
                 cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
@@ -6878,7 +6887,7 @@ impl Session {
             // Whether a bounce is still what the song plays is asked of the
             // plug-ins.
             || inner.in_place.is_some() && plugins::is_busy();
-        let wait = inner.in_place_wait();
+        let wait = inner.in_place_wait(host::transport_playing(self.id));
         // What a plug-in said, and a hand did in its window, since the last
         // `idle`: it may be that the bounce is no longer what the song plays.
         if !records && wait.is_none() && inner.in_place_ready() && self.pump(inner) {

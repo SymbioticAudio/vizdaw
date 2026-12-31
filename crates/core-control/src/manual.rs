@@ -20,6 +20,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../docs/manual/automation.md"),
     ),
     (
+        "bounce-in-place.md",
+        include_str!("../../../docs/manual/bounce-in-place.md"),
+    ),
+    (
         "built-in-effects.md",
         include_str!("../../../docs/manual/built-in-effects.md"),
     ),

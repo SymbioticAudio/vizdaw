@@ -123,6 +123,7 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("track.duplicate"),
             Some("track.delete"),
             Some("track.rename"),
+            Some("track.bounce_in_place"),
             None,
             Some("track.select_previous"),
             Some("track.select_next"),
@@ -382,6 +383,7 @@ fn track_items_take_their_titles_and_keys_from_the_registry() {
         "track.duplicate",
         "track.delete",
         "track.rename",
+        "track.bounce_in_place",
     ] {
         let spec = registry::find(id).unwrap();
         let (got, _, keys, _) = item(&m, "Track", spec.title);
@@ -438,12 +440,18 @@ fn track_items_need_a_selected_track() {
     let mut doc = demo_doc();
     let m = menu_model(Some(&doc), &keymap);
     assert!(item(&m, "Track", "New Audio Track").3);
-    for t in ["Duplicate Track", "Delete Track", "Rename Track"] {
+    let on_a_track = [
+        "Duplicate Track",
+        "Delete Track",
+        "Rename Track",
+        "Bounce in Place",
+    ];
+    for t in on_a_track {
         assert!(!item(&m, "Track", t).3, "{t}");
     }
     doc.select_track(30, false);
     let m = menu_model(Some(&doc), &keymap);
-    for t in ["Duplicate Track", "Delete Track", "Rename Track"] {
+    for t in on_a_track {
         assert!(item(&m, "Track", t).3, "{t}");
     }
     // No document: nothing in Track runs.
@@ -477,6 +485,7 @@ fn the_track_menu_ends_with_make_mine() {
             Some("Duplicate Track"),
             Some("Delete Track"),
             Some("Rename Track"),
+            Some("Bounce in Place"),
             None,
             Some("Select Previous Track"),
             Some("Select Next Track"),

@@ -523,9 +523,11 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
             files::run_plugins(id, args, cx)
         }
         // A Region command: Reload's import is answered when it ends, as
-        // `media.import`'s; so is To Track.
+        // `media.import`'s; so are To Track and Bounce in Place.
         Command::CommandRun { id, args, window }
-            if menus::is_region(id) || id == "looper.to_track" =>
+            if menus::is_region(id)
+                || id == "looper.to_track"
+                || vizdaw_app::bounce_in_place::is_command(id) =>
         {
             let entry = match target(window.as_ref(), cx) {
                 Ok(entry) => entry,

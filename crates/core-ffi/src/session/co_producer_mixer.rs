@@ -8,18 +8,21 @@ use crate::control::ControlArg;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::host;
+use crate::media::OfflineReasonRow;
 use crate::mixer_chores::{
-    BUILT_IN_SYNTH, MAX_PARAMS, PluginLookup, plugin_ref_text, resolve_plugin, step_label,
+    BUILT_IN_SYNTH, MAX_PARAMS, NotThere, PluginLookup, plugin_ref_text, resolve_plugin, step_label,
 };
 use crate::plugins;
 use crate::snapshot::{DocSnapshot, ParamRow};
 use core_control::registry::{self, ArgValue, GROUP_IDS, MIXER_IDS};
-use core_host::PluginKind;
+use core_host::{PluginKind, SlotState};
 use core_model::command::{Command, MixerCmd};
 use core_model::diff::shown_name;
-use core_model::ids::PluginInstanceId;
+use core_model::document::Document;
+use core_model::ids::{MediaId, PluginInstanceId};
 use core_model::mixer::{ParamId, PluginRef};
 use core_model::selection::ViewFilter;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Slot `slot`'s parameters in session `session`'s plug-in host, hidden
 /// ones included; `None` while it is not running. Reads only.
@@ -60,12 +63,15 @@ impl PluginLookup for LiveLookup {
 }
 
 /// [`LiveLookup`] for a preview, which also knows where the song is.
-pub(super) struct PreviewLookup {
+pub(super) struct PreviewLookup<'a> {
     pub(super) live: LiveLookup,
     pub(super) playhead: Option<Playhead>,
+    pub(super) offline: &'a BTreeMap<MediaId, OfflineReasonRow>,
+    /// A bounce runs.
+    pub(super) bouncing: bool,
 }
 
-impl PluginLookup for PreviewLookup {
+impl PluginLookup for PreviewLookup<'_> {
     fn resolve(&self, text: &str, want: PluginKind) -> Result<PluginRef, VizError> {
         self.live.resolve(text, want)
     }
@@ -80,6 +86,24 @@ impl PluginLookup for PreviewLookup {
 
     fn playhead(&self) -> Option<Playhead> {
         self.playhead
+    }
+
+    fn missing(&self, doc: &Document) -> Result<NotThere, VizError> {
+        if self.bouncing {
+            return Err(VizError::Busy {
+                message: "A bounce is running.".into(),
+            });
+        }
+        let slots = plugins::with(self.live.0, |h| {
+            let Some(h) = h else { return BTreeSet::new() };
+            let failed = |id: &PluginInstanceId| matches!(h.state(*id), Some(SlotState::Failed(_)));
+            let all = crate::mixer::slot_ids(doc).into_iter();
+            all.filter(failed).collect()
+        })?;
+        Ok(NotThere {
+            slots,
+            media: self.offline.clone(),
+        })
     }
 }
 

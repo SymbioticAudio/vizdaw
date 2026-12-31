@@ -1242,6 +1242,7 @@ fn take_and_run(
                 let app = AppState::global(cx).read(cx);
                 let looper = app.store.document(doc).zip(args_of(p).ok());
                 let asked = looper.and_then(|(d, args)| d.looper_asked(&p.id, &args));
+                let asked = asked.or(vizdaw_app::bounce_in_place::asked_text(&p.id));
                 results.push(format!("{}: {}", p.id, asked.unwrap_or("done")));
             }
             Err(m) => {

@@ -75,8 +75,9 @@ pub(super) struct InPlace {
 impl InPlace {
     /// What the landing waits for, if one of `written`, the controls whose
     /// automation is not in the song yet, is on a channel that was taken: the
-    /// new channel gets a copy of its moves.
-    fn waits_for(&self, written: &BTreeSet<AutomationTarget>) -> Option<String> {
+    /// new channel gets a copy of its moves. A song that does not play waits
+    /// for the hand on the control.
+    fn waits_for(&self, written: &BTreeSet<AutomationTarget>, playing: bool) -> Option<String> {
         use AutomationTarget as T;
         let copied = |t: &T| match t {
             T::StripFader(s)
@@ -90,10 +91,15 @@ impl InPlace {
         let parts = self.names.iter().zip(&self.taken);
         let parts = parts.filter(|(_, taken)| !taken.is_disjoint(&strips));
         let names = once(parts.map(|(name, _)| name.clone()));
+        let ends = if playing {
+            "Stop the song"
+        } else {
+            "Let go of the control"
+        };
         (!names.is_empty()).then(|| {
             format!(
                 "The bounce is ready. It waits for the automation that is being written on {}. \
-                 Stop the song to add it now.",
+                 {ends} to add it now.",
                 listed(&names)
             )
         })
@@ -402,9 +408,10 @@ impl Session {
 
 impl Inner {
     /// What a finished Bounce in Place waits for before it can land.
-    pub(super) fn in_place_wait(&self) -> Option<String> {
+    /// `playing`: the song plays.
+    pub(super) fn in_place_wait(&self, playing: bool) -> Option<String> {
         let run = self.in_place.as_ref().filter(|_| self.in_place_ready())?;
-        run.waits_for(&self.unlanded())
+        run.waits_for(&self.unlanded(), playing)
     }
 
     /// A Bounce in Place is finished and not in the song yet.

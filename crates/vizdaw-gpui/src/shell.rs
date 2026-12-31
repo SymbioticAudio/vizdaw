@@ -1016,6 +1016,11 @@ impl DocumentWindow {
             {
                 self.begin_rename(lane, window, cx);
             }
+            (Some(Err(e)), _)
+                if e.dialog.as_deref() == Some(vizdaw_app::bounce_in_place::TITLE) =>
+            {
+                crate::sheets::bounce_in_place::show(self, window, cx);
+            }
             (Some(Err(e)), _) if e.dialog.as_deref() == Some(clipboard::REPEAT_DIALOG) => {
                 crate::sheets::repeat::show(self, window, cx);
             }

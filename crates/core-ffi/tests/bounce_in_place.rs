@@ -938,14 +938,23 @@ impl Fading {
 
     #[track_caller]
     fn still_waits(&self, job: u64) {
+        self.still_waits_with(job, WAITS);
+    }
+
+    #[track_caller]
+    fn still_waits_with(&self, job: u64, why: &str) {
         for _ in 0..5 {
             self.d.x.s.idle().unwrap();
         }
         let row = self.d.x.s.job(job).unwrap();
         assert_eq!(row.state, JobStateRow::Running, "{row:?}");
-        assert_eq!(row.message.as_deref(), Some(WAITS));
-        assert_eq!(self.d.lanes().len(), 2);
-        assert_eq!(self.d.on_disk().len(), 2);
+        assert_eq!(row.message.as_deref(), Some(why));
+        // Stop puts the moves so far on a track of their own.
+        let lanes = self.d.lanes();
+        let added = lanes.iter().any(|(name, _)| name.contains("(bounced)"));
+        assert!(!added, "{lanes:?}");
+        let files = self.d.on_disk();
+        assert_eq!(files.len(), 2, "{files:?}");
     }
 
     /// It is done, and the new track's fader goes where the old one's goes.
@@ -1051,6 +1060,52 @@ fn it_does_not_wait_for_a_fader_that_is_not_written() {
     assert_eq!(row.state, JobStateRow::Done, "{row:?}");
     assert!(x.d.x.s.transport().unwrap().playing);
     x.d.x.s.stop().unwrap();
+    done(x.d.x);
+}
+
+/// The song stands, so stopping it is no help.
+#[test]
+fn a_hand_still_on_the_fader_after_stop_is_told_to_let_go() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.play();
+    x.hold();
+    let job = x.waits();
+    x.d.x.s.stop().unwrap();
+    x.d.x
+        .until("the stop", || !x.d.x.s.transport().unwrap().playing);
+    x.still_waits_with(
+        job,
+        "The bounce is ready. It waits for the automation that is being written on Pad. \
+         Let go of the control to add it now.",
+    );
+    let to = x.d.dir.path().join("Q.vizdaw").display().to_string();
+    x.d.save_as_waits(
+        &to,
+        "A bounce waits to be added. Let go of the control, then save.",
+    );
+    x.release();
+    x.landed(job);
+    x.d.x.s.save_as(to).unwrap();
+    done(x.d.x);
+}
+
+/// Waiting does not help: the song plays on.
+#[test]
+fn save_as_while_it_waits_says_to_stop_the_song() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.play();
+    x.hold();
+    let job = x.waits();
+    let to = x.d.dir.path().join("Q.vizdaw").display().to_string();
+    let why = "A bounce waits to be added. Stop the song, then save.";
+    x.d.save_as_waits(&to, why);
+    x.release();
+    x.d.save_as_waits(&to, why);
+    x.d.x.s.stop().unwrap();
+    x.landed(job);
+    x.d.x.s.save_as(to).unwrap();
     done(x.d.x);
 }
 
@@ -1228,6 +1283,16 @@ impl Disk {
         let doc = self.doc();
         let lanes = &doc.sequence(self.x.seq).unwrap().lanes;
         lanes.iter().map(|l| (l.name.clone(), l.mute)).collect()
+    }
+
+    /// Save As to `to` is refused, and nothing is written.
+    #[track_caller]
+    fn save_as_waits(&self, to: &str, why: &str) {
+        let Err(VizError::Busy { message }) = self.x.s.save_as(to.into()) else {
+            panic!("it was saved");
+        };
+        assert_eq!(message, why);
+        assert!(!Path::new(to).exists());
     }
 
     fn undo_label(&self) -> Option<String> {

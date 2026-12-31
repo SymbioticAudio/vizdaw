@@ -230,6 +230,9 @@ pub const OWN_BRANCHES: &[&str] = &[
     "looper.clear_all",
     // Its files are made by a job. It adds tracks, so it needs no yes.
     "looper.to_track",
+    // Made by a job too. What was bounced is muted, so they ask.
+    "track.bounce_in_place",
+    "region.bounce_in_place",
 ];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
@@ -425,6 +428,9 @@ const LOOP: &[&str] = &["slot", "loop"];
 const LOOP_MESSAGE: &str = "name the looper's `slot` and the `loop`";
 const REFERENCE: &[&str] = &["event"];
 const REFERENCE_MESSAGE: &str = "name the reference's `event`";
+
+const BOUNCE_TRACKS_MESSAGE: &str =
+    "name the track's `seq` and `lane`, or the `seq` and `lanes` of several";
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -786,6 +792,17 @@ pub const TARGETS: &[Target] = &[
         id: "region.normalize",
         params: &["events", "peak_db"],
         message: "name the regions' `events` and the `peak_db`",
+    },
+    // `lane` or `lanes`: [`admit_planned`] looks for one of them.
+    Target {
+        id: "track.bounce_in_place",
+        params: SEQ,
+        message: BOUNCE_TRACKS_MESSAGE,
+    },
+    Target {
+        id: "region.bounce_in_place",
+        params: &["seq", "events"],
+        message: "name the sequence's `seq` and the regions' `events`",
     },
     Target {
         id: "looper.clear",
@@ -1237,6 +1254,10 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
         && t.params.iter().any(|n| arg(&p.args, n).is_none())
     {
         return Err(ControlError::params(id, t.message));
+    }
+    if id == "track.bounce_in_place" && !["lane", "lanes"].iter().any(|n| arg(&p.args, n).is_some())
+    {
+        return Err(ControlError::params(id, BOUNCE_TRACKS_MESSAGE));
     }
     if id == "file.save" && arg(&p.args, "path").is_some() {
         return Err(ControlError::not_allowed(

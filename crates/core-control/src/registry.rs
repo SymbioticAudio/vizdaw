@@ -2563,6 +2563,46 @@ const TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("lane", "The track (default: the selection's first track)."),
 ];
 
+/// A yes to Bounce in Place's question.
+const WITHOUT_MISSING: ParamSpec = ParamSpec {
+    name: "without_missing",
+    kind: ParamKind::Flag,
+    required: false,
+    help: "Bounce even when a plug-in or an audio file is missing, without it (answers the dialog).",
+};
+
+const BOUNCE_IN_PLACE_DIALOGS: &[DialogSpec] = &[DialogSpec {
+    name: "Bounce in Place",
+    when: "a plug-in or an audio file that would be heard is missing",
+    always: false,
+    answered_by: &["without_missing"],
+}];
+
+/// `track.bounce_in_place`.
+const TRACK_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    opt_id_param("lane", "The track (default: the selected tracks)."),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Several tracks' IDs in place of `lane`, comma-separated: 1 to 64, each once.",
+    },
+    WITHOUT_MISSING,
+];
+
+/// `region.bounce_in_place`.
+const REGION_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The IDs of regions and references, on any tracks, comma-separated: 1 to 64, each once (default: the selected ones).",
+    },
+    WITHOUT_MISSING,
+];
+
 /// `drum.add_row` (gap slice Task 12): the menu form names nothing; Co-Producer
 /// names the track.
 const DRUM_ADD_ROW_PARAMS: &[ParamSpec] = &[
@@ -5325,6 +5365,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: REGION_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the regions sound like on a new track, as audio, and mutes them.",
+        ..key_only(cmd(
+            "region.bounce_in_place",
+            "Region",
+            "Bounce in Place",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
         params: REGION_CREATE_PARAMS,
         ..key_only(cmd("region.create", "Region", "Create Region", None, true))
     },
@@ -5837,6 +5890,19 @@ pub const COMMANDS: &[CommandSpec] = &[
             answered_by: &["name"],
         }],
         ..cmd("track.rename", "Track", "Rename Track", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: TRACK_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the track sounds like on a new track, as audio, and mutes the old one.",
+        ..cmd(
+            "track.bounce_in_place",
+            "Track",
+            "Bounce in Place",
+            None,
+            true,
+        )
     },
     CommandSpec {
         class: Class::Change,
@@ -6832,6 +6898,17 @@ pub fn validate_args(
             (Some(start), Some(end)) if end > start => {}
             (Some(_), Some(_)) => return Err(p.error("`end` must be after `start`")),
             _ => return Err(p.error("give `start` and `end` together, or neither")),
+        }
+    }
+    if matches!(spec.id, "track.bounce_in_place" | "region.bounce_in_place") {
+        for name in ["lanes", "events"] {
+            if let Some(t) = text_arg(&out, name) {
+                id_text_list(t, crate::co_producer::MAX_IDS)
+                    .map_err(|m| p.error(format!("`{name}`: {m}")))?;
+            }
+        }
+        if int_arg(&out, "lane").is_some() && text_arg(&out, "lanes").is_some() {
+            return Err(p.error("give `lane` or `lanes`, not both"));
         }
     }
     chore_rules(&p, spec.id, &mut out)?;

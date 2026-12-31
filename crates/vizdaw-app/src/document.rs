@@ -203,6 +203,7 @@ pub struct DocumentModel {
     pub(crate) relink: crate::relink::RelinkOffer,
     /// The Bounce sheet's state (slice 7b Task 6).
     pub(crate) bounce: crate::bounce::Bounce,
+    pub(crate) in_place: crate::bounce_in_place::InPlace,
     /// The Export for Another DAW sheet's state (slice 7c Task 4).
     pub(crate) for_daw: crate::for_daw::ForDaw,
     /// The Export DAWproject sheet's state (slice 7c Task 4).
@@ -453,6 +454,7 @@ impl DocumentModel {
             step: crate::step_entry::StepEntryModel::default(),
             relink: crate::relink::RelinkOffer::default(),
             bounce: crate::bounce::Bounce::default(),
+            in_place: Default::default(),
             for_daw: crate::for_daw::ForDaw::default(),
             dawproject: crate::dawproject::Dawproject::default(),
             aaf_export: crate::aaf::AafExport::default(),

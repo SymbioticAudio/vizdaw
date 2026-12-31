@@ -129,3 +129,15 @@ fn section_for_command_finds_the_mixer() {
     assert_eq!(s.anchor, "where-the-mixer-is");
     assert!(section_for_command("no.such.command").is_none());
 }
+
+#[test]
+fn bounce_in_place_has_a_page() {
+    let coverage = manual_text("COVERAGE.md");
+    for id in ["track.bounce_in_place", "region.bounce_in_place"] {
+        let (p, _) = section_for_command(id).expect(id);
+        assert_eq!(p.slug, "bounce-in-place");
+        let row = coverage.lines().find(|l| l.contains(&format!("`{id}`")));
+        let row = row.expect(id);
+        assert!(row.contains("(bounce-in-place.md)"), "{row}");
+    }
+}

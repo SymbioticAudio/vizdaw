@@ -58,6 +58,7 @@ use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
     LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of, tempo_points,
 };
+use vizdaw_app::bounce_in_place::{self, TITLE as BOUNCE_IN_PLACE};
 use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
@@ -1149,7 +1150,8 @@ fn block_menu(
         menu.block.kind,
         BlockKind::MidiRegion | BlockKind::AudioRegion
     ) {
-        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Loop ▸
+        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Bounce in
+        // Place, Loop ▸
         // (a MIDI region's), Split at Playhead, Join (with two or more
         // regions selected), Make Reference, then Takes and Delete below.
         items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
@@ -1159,6 +1161,7 @@ fn block_menu(
         items.extend([
             choose(RENAME),
             choose(if menu.block.muted { UNMUTE } else { MUTE }),
+            choose(BOUNCE_IN_PLACE),
         ]);
         if menu.block.kind == BlockKind::MidiRegion {
             // Off, 2 to 16, Until next region; the current one checked.
@@ -4032,6 +4035,15 @@ impl DocumentWindow {
             if let Some(region) = menu.block.region {
                 let name = menu.block.name.clone().unwrap_or_default();
                 crate::sheets::rename_region::show(self, region, &name, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if title == BOUNCE_IN_PLACE {
+            let region = menu.block.region;
+            let request = self.read_model(cx, |d| bounce_in_place::from_region(d, region?));
+            if let Some(r) = request.flatten() {
+                crate::sheets::bounce_in_place::bounce(self, r, window, cx);
             }
             cx.notify();
             return;

@@ -345,6 +345,14 @@ pub fn preview_document_shown(
             message: why.to_string(),
         });
     }
+    // The second would find the first one running.
+    let bounces = |p: &&Planned| crate::co_producer_branches::BOUNCES.contains(&p.id.as_str());
+    if plan.iter().filter(bounces).count() > 1 {
+        return Err(model(
+            "One bounce at a time: name several tracks in its `lanes`, or several regions in its \
+             `events`.",
+        ));
+    }
     h.set_acting(true)?;
     let mut out = Vec::new();
     let filter = ViewFilter::default();
@@ -392,7 +400,7 @@ pub fn preview_document_shown(
                     h.doc(),
                     package,
                     shown.map(core_model::ids::SeqId),
-                    host.playhead(),
+                    host,
                     p,
                 )?);
             }
