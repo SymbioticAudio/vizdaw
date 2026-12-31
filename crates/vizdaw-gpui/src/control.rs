@@ -868,8 +868,7 @@ fn run_command(
         _ if menus::routed(id)
             || MODIFY_COMMANDS.contains(&id)
             || vizdaw_app::translated_commands::IDS.contains(&id)
-            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id)
-            || id == vizdaw_app::pattern_commands::CREATE =>
+            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id) =>
         {
             let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));

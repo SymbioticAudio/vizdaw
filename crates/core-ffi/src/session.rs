@@ -4746,27 +4746,6 @@ impl Session {
         crate::pattern::has_pattern(self.lock_inner().doc())
     }
 
-    /// `pattern.create`: a region with an empty pattern on MIDI or
-    /// instrument track `track`, as one undo step.
-    pub fn create_pattern(
-        &self,
-        track: u64,
-        tick: u64,
-        length: u64,
-        name: Option<String>,
-    ) -> Result<DocSnapshot, VizError> {
-        ffi_guard(|| {
-            let cmd = {
-                let inner = self.lock_inner();
-                if inner.edit_label.is_some() {
-                    return Err(edit_open_busy());
-                }
-                crate::translate::pattern::create(inner.doc(), track, tick, length, name)?
-            };
-            self.execute(cmd)
-        })
-    }
-
     /// The hits of each pattern on the active take of lane `lane` of
     /// sequence `seq`, in the sequence's ticks: the first pass of a loop
     /// only, muted rows too.

@@ -29,6 +29,12 @@ pub fn is_hidden(id: &str, in_song: bool) -> bool {
     !OFFERED && !in_song && IDS.contains(&id)
 }
 
+/// Whether command `id` needs its pattern named, which a key or a button
+/// cannot do: all of them, until the Step Editor says which.
+pub fn needs_targets(id: &str) -> bool {
+    IDS.contains(&id)
+}
+
 /// The step sizes, longest first, as the core labels them.
 pub const SIZES: &[&str] = &[
     "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T",

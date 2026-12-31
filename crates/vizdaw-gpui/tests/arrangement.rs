@@ -4103,3 +4103,32 @@ fn scrolled_repeats_draw_their_hits(cx: &mut TestAppContext) {
         "the first pass is out of view"
     );
 }
+
+/// A repeat that the next region cuts short ends its last hit there too.
+#[gpui::test]
+fn a_cut_repeat_cuts_its_last_hit(cx: &mut TestAppContext) {
+    let f = editor_fake();
+    // Over and over until region 6, which starts 500 ticks into the third
+    // hit of the second pass.
+    let beat = vizdaw_ffi::events::EventRow {
+        ref_loops: 0,
+        ..beat_row(5, BAR, 1)
+    };
+    let mut next = beat_row(6, 2 * BAR + BAR / 2 + 500, 1);
+    next.pattern = None;
+    f.set_events(3, 30, vec![beat, next]);
+    f.set_blocks(3, 30, vec![]);
+    let mut s = setup(cx, f);
+    let drawn = s.drawn();
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    assert_eq!(ghosts.len(), 1, "{drawn:#?}");
+    let (cut, notes) = (&ghosts[0].rect, &ghosts[0].notes);
+    assert_eq!(notes.len(), 3);
+    assert!(notes[2].width < notes[1].width);
+    for n in notes {
+        assert!(
+            n.x + n.width <= cut.x + cut.width + 0.01,
+            "{n:?} in {cut:?}"
+        );
+    }
+}

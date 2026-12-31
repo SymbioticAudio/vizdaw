@@ -6716,7 +6716,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..key_only(cmd("pattern.get", "Pattern", "Show Pattern", None, true))
     },
     CommandSpec {
-        class: Class::Add,
+        class: Class::Change,
         params: pattern::CREATE,
         help: "A region with an empty pattern: the track's drum rows, or kick, snare and hi-hat, with 16 steps each.",
         ..key_only(cmd(
@@ -6851,6 +6851,11 @@ impl InSong {
     /// Whether lists leave command `id` out.
     pub fn hides(self, id: &str) -> bool {
         looper::is_hidden(id, self.looper) || pattern::is_hidden(id, self.pattern)
+    }
+
+    /// Whether a key or a button may be given command `id`.
+    pub fn offers_key(self, id: &str) -> bool {
+        !self.hides(id) && !pattern::needs_targets(id)
     }
 }
 

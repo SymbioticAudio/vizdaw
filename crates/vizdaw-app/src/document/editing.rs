@@ -28,9 +28,23 @@ const INVALID: &str = "invalid: ";
 /// The status line when an edit of notes met only patterns.
 pub const PATTERNS_UNCHANGED: &str = "Patterns were not changed";
 
+/// What an edit had to say, in one line: a full stop after each but the
+/// last, unless it has one.
+pub fn sentences(notes: &[String]) -> String {
+    let mut line = String::new();
+    for note in notes {
+        if !line.is_empty() {
+            let ended = line.ends_with(['.', '!', '?']);
+            line.push_str(if ended { " " } else { ". " });
+        }
+        line.push_str(note);
+    }
+    line
+}
+
 /// The status line for the refusal `message`: the core's words, but
 /// shortly when an edit of notes met only patterns.
-pub(crate) fn refusal_status(message: String) -> String {
+fn refusal_status(message: String) -> String {
     if message.contains(PATTERNS_LEFT) {
         PATTERNS_UNCHANGED.to_owned()
     } else {

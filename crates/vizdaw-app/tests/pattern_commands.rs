@@ -8,17 +8,20 @@ use std::sync::Arc;
 use core_control::ErrorCode;
 use core_control::pattern::OFFERED;
 use core_control::registry::{ArgValue, InSong};
-use vizdaw_app::commands::run;
+use vizdaw_app::commands::{perform_from_menu, run};
 use vizdaw_app::document::PATTERNS_UNCHANGED;
-use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN};
 use vizdaw_app::list::ListKind;
 use vizdaw_app::manual_view::ManualModel;
 use vizdaw_app::pattern_commands::get;
 use vizdaw_app::pattern_hits::{PATTERN_GONE, PATTERN_REFUSAL, PATTERNS_NOT_LISTED};
 use vizdaw_app::strip_chart::ChartSlot;
+use vizdaw_app::testing::demo_fake;
 use vizdaw_app::{DocSession, DocumentModel};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
+use vizdaw_ffi::record::RecordSpecRow;
+use vizdaw_ffi::session::RECORDING_LANES;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 const BAR: u64 = 61_440;
@@ -56,10 +59,19 @@ fn song() -> (Song, DocumentModel) {
     let empty = new_track(TrackKindRow::Instrument);
     let audio = new_track(TrackKindRow::Audio);
     let regions = || s.regions(seq, Some(track)).unwrap();
-    s.create_pattern(track, 0, BAR, Some("Beat".into()))
-        .unwrap();
+    let create = |tick, name| {
+        use vizdaw_ffi::co_producer_fixture::{int, text};
+        let place = vec![
+            int("track", track),
+            int("tick", tick),
+            int("length", BAR),
+            text("name", name),
+        ];
+        s.run_translated("pattern.create".into(), place).unwrap();
+    };
+    create(0, "Beat");
     let pattern = regions()[0].event;
-    s.create_pattern(track, BAR, BAR, None).unwrap();
+    create(BAR, "Notes");
     let notes = regions().last().unwrap().event;
     let to_notes = vec![vizdaw_ffi::co_producer_fixture::int("region", notes)];
     s.run_translated("pattern.to_notes".into(), to_notes)
@@ -160,6 +172,108 @@ fn an_edit_of_only_patterns_says_so() {
     assert!(!doc.edit_filtered(transpose, None));
     assert_eq!(doc.status(), Some(PATTERNS_UNCHANGED));
     assert_eq!(s.debug_document_json(), before);
+}
+
+/// Modify Again, a command of the menu, says it as shortly.
+#[test]
+fn modify_again_on_only_patterns_says_so() {
+    let (fx, mut doc) = song();
+    doc.select(Some(fx.seq));
+    let row = fx.s.pattern_read(fx.pattern).unwrap().rows[0].id;
+    let four = [int("region", fx.pattern), int("row", row), int("hits", 4)];
+    run("pattern.spread", &four, &mut doc).unwrap();
+    let new = vizdaw_ffi::edit::EditCommand::Event {
+        edit: vizdaw_ffi::edit::EventEdit::Insert {
+            seq: fx.seq,
+            lane: fx.empty,
+            events: vec![vizdaw_ffi::events::EventRow {
+                pitch: 60,
+                velocity: 0x8000,
+                duration: 960,
+                ..vizdaw_ffi::events::EventRow::blank(0, 0, vizdaw_ffi::events::EventKindRow::Note)
+            }],
+        },
+    };
+    assert!(doc.edit(new), "{:?}", doc.status());
+    let note = doc.lane_events(fx.seq, fx.empty);
+    let note = note.iter().find(|e| e.pitch == 60).unwrap().id;
+    let choose = |doc: &mut DocumentModel, event| {
+        let mut selection = doc.selection().clone();
+        selection.events = vec![event];
+        selection.lanes = vec![];
+        selection.time_range = None;
+        doc.set_selection(selection);
+    };
+    choose(&mut doc, note);
+    let transpose = EditCommand::SelectAndModify {
+        rule: None,
+        mode: SelectModeRow::Select,
+        modify: Some(ModifyRow::TransposeInterval { semitones: 2 }),
+        to_copy: false,
+    };
+    assert!(doc.edit_filtered(transpose, None), "{:?}", doc.status());
+    choose(&mut doc, fx.pattern);
+    let e = perform_from_menu("modify.again", &mut doc).unwrap_err();
+    assert_eq!(e.message, PATTERNS_UNCHANGED);
+    assert_eq!(doc.status(), Some(PATTERNS_UNCHANGED));
+}
+
+/// Several things to say are sentences of their own.
+#[test]
+fn the_status_line_keeps_its_sentences_apart() {
+    let (fx, mut doc) = song();
+    let mut snapshot = fx.s.snapshot().unwrap();
+    snapshot.edit_notes = vec![
+        "4 hits moved onto steps".into(),
+        "Convert them.".into(),
+        "2 notes changed length".into(),
+    ];
+    doc.apply(snapshot);
+    assert_eq!(
+        doc.status(),
+        Some("4 hits moved onto steps. Convert them. 2 notes changed length")
+    );
+}
+
+/// Create Pattern and an edit wait while a drag is open, and while the
+/// song records.
+#[test]
+fn pattern_commands_wait_for_a_drag_and_for_stop() {
+    let fake = Arc::new(demo_fake());
+    let mut doc = DocumentModel::new(fake.clone()).unwrap();
+    let new = [int("track", 30), int("tick", 0), int("length", BAR)];
+    let turn = [int("region", 1), int("row", 1), int("by", 1)];
+    let both = |doc: &mut DocumentModel, code, message: &str| {
+        for (id, args) in [("pattern.create", &new), ("pattern.turn", &turn)] {
+            let e = run(id, args, doc).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (code, message), "{id}");
+        }
+    };
+    assert!(doc.begin_gesture("Drag", vec![]));
+    let calls = fake.calls();
+    both(&mut doc, ErrorCode::Unavailable, GESTURE_OPEN);
+    assert_eq!(fake.calls(), calls, "the core was not asked");
+    assert!(doc.cancel_gesture());
+    let spec = RecordSpecRow {
+        replace: true,
+        punch: None,
+        looped: false,
+        count_in_bars: 0,
+        pre_roll_bars: 0,
+        passes_as_takes: true,
+    };
+    let mut lanes = fake.lanes_of(3);
+    lanes[0].arm = true;
+    lanes[0].input = Some(vizdaw_ffi::LaneInputRow::Midi {
+        port: None,
+        channel: None,
+    });
+    fake.set_lanes(3, lanes);
+    fake.record(3, spec).unwrap();
+    doc.refresh_record(false);
+    let calls = fake.calls();
+    both(&mut doc, ErrorCode::Busy, RECORDING_LANES);
+    assert_eq!(fake.calls(), calls, "the core was not asked");
 }
 
 /// The Manual lists, finds and opens the Step Editor's page only beside a

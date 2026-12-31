@@ -791,8 +791,7 @@ fn is_region(id: &str) -> bool {
 
 /// A refusal shows in the status line, and is returned.
 fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
-    let status = crate::document::editing::refusal_status(e.message.clone());
-    doc.set_status(Some(status));
+    doc.set_status(Some(e.message.clone()));
     e
 }
 
@@ -918,9 +917,6 @@ fn run_quietly(
     }
     if crate::sequences::SEQUENCE_ADDS.contains(&id) {
         return crate::sequences::run_add(id, args, doc);
-    }
-    if id == crate::pattern_commands::CREATE {
-        return crate::pattern_commands::run_create(args, doc);
     }
     if TRANSPORT_COMMANDS.contains(&id) {
         return run_transport(id, args, doc);

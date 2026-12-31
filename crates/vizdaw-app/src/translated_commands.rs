@@ -53,6 +53,7 @@ pub const IDS: &[&str] = &[
     "media.remove",
     "file.set_song_info",
     "transport.set_click",
+    "pattern.create",
     "pattern.set_steps",
     "pattern.set_row",
     "pattern.add_row",

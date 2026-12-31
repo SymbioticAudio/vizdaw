@@ -35,7 +35,7 @@ const MERGE: f64 = 2.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternHit {
     pub tick: i64,
-    /// Up to the region's end at most, where it stops sounding.
+    /// The core cuts it at the region's end, where it stops sounding.
     pub length: i64,
     pub pitch: u8,
     /// Its row's destination (`None`: the track's).
@@ -140,7 +140,7 @@ impl LanePatterns {
             let run = runs.get(&e.id).copied().unwrap_or_default();
             out.hits.extend(run.iter().map(|h| PatternHit {
                 tick: h.tick,
-                length: h.length.min(end.saturating_sub(h.tick)).max(0),
+                length: h.length,
                 pitch: h.pitch,
                 dest: p.rows.iter().find(|r| r.id == h.row).and_then(|r| r.dest),
                 velocity: h.velocity,
