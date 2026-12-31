@@ -255,7 +255,7 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 
 ## Built-in effects (any system)
 
-The nine built-in effects (plug-in suite slice). Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
+The nine built-in effects of the plug-in suite slice. Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
 
 | # | What to do | What should happen | Status |
 |---|---|---|---|
@@ -271,3 +271,21 @@ The nine built-in effects (plug-in suite slice). Run these on whichever system i
 | P10 | Automate a filter or frequency parameter, and watch the lane | The lane label shows Hz. The sweep sounds smooth | open |
 | P11 | Windows: a new song's new channel | It has Channel EQ in its EQ slot | open |
 | P12 | Windows: open a song made on macOS with Multi-Q, save, and reopen on macOS | On Windows the EQ passes audio. Back on macOS, Multi-Q has its settings | open |
+
+## Looper (Mac and Linux)
+
+By ear, on the Mac and on Linux, with the Looper on the strip of the live sound. The manual's Looper page says what each control does. Use headphones or keep the speakers away from the microphone.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| R1 | A pedal on Loop 1 alone (Settings › Keys › Learn MIDI): record, close, overdub, keep, then stop and press again | One switch does all of it. Each press takes effect on the beat you played, not late | open |
+| R2 | A microphone in time: play the song's click, clap a bar on the beat into a 1-bar loop, and listen to the loop against the click. Again with a limiter on another strip | The claps lie on the click, both times | open |
+| R3 | A synth in time: as R2, with a software instrument played from a keyboard | The notes lie on the click, as you heard them while playing | open |
+| R4 | A loop-back: send the click out and back in through a cable or the microphone, loop it, and compare | The looped click and the song's click fall together | open |
+| R5 | Loop 1 at 4 beats, Loop 2 at 6, left to play for ten minutes, also while the song loops a section | "Meet every 3 bars". They meet every 12 beats to the end, with no drift against the click | open |
+| R6 | Unplug the audio device while a loop records, then while both play; plug it back in | The recording ends and is kept. The loops are still there and play on a press. Nothing hangs | open |
+| R7 | A stage-length session: an hour of recording, overdubs, undo, clear and To Track, saving now and then | No clicks, no late presses, no slowing down. The song opens again with every loop | open |
+| R8 | To Track while the loop and the song play, with a short loop and with a long one | Listen at the hand-over from the loop to the track: no gap, or a short one at most; nothing sounds twice | open |
+| R9 | Key timing on the Mac: a key on Loop 1, pressed on the click, while the app is busy (a large mixer open, a bounce running) | The loop starts and ends on the beat you pressed, not later | open |
+| R10 | A single MIDI key or pad on Loop 1, on the Mac and on Linux, tapped on the click | As R9 | open |
+| R11 | Joins of held sounds: loop a held chord, a pad that sounded before the first press, and a plucked line | The held sounds go round without a click or a bump you mind. The plucked line keeps its attacks | open |
