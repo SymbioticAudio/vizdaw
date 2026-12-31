@@ -113,7 +113,9 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepRow {
-    /// Row ID.
+    /// Row ID: unique in its pattern only. Copies of a pattern share their
+    /// rows' IDs, so a row is named by its region and this together: never
+    /// look one up, or key a selection, by this alone.
     pub id: StepRowId,
     /// Display name.
     pub name: String,

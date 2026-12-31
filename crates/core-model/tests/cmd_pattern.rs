@@ -1309,3 +1309,116 @@ fn a_replaced_region_keeps_its_pattern() {
     let rename = Command::Event(EventCmd::Replace { event: id, spec });
     assert!(run(&notes, rename).event(id).unwrap().0.pattern().is_none());
 }
+
+// ---- Copies of whole tracks and sequences ----
+
+/// The patterns of each take of a lane, in order.
+fn takes(d: &Document, seq: SeqId, lane: LaneId) -> Vec<Vec<StepPattern>> {
+    let of = |e: &Event| e.pattern().map(|p| (**p).clone());
+    let takes = d.lane(seq, lane).unwrap().takes.iter();
+    takes
+        .map(|t| t.events.values().filter_map(of).collect())
+        .collect()
+}
+
+/// What sequence `seq` plays: tick, length, pitch and velocity.
+fn notes_in(d: &Document, seq: SeqId) -> Vec<(i64, i64, u8, u16)> {
+    let mut out: Vec<_> = flatten(d, seq, None, &ViewFilter::default())
+        .unwrap()
+        .map(|r| match r.body {
+            EventBody::Note {
+                pitch,
+                velocity,
+                duration,
+                ..
+            } => (r.tick.0, duration.0, pitch, velocity),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A song with a pattern on each of the track's two takes, the second
+/// active.
+fn two_takes() -> Document {
+    let d = with(vec![row(36, StepSize::Sixteenth, "x..")]);
+    let add = LaneCmd::AddTake {
+        seq: S,
+        lane: L,
+        name: "Take 2".into(),
+    };
+    let d = run(&d, Command::Lane(add));
+    let rows = vec![
+        row(38, StepSize::EighthT, "x.x"),
+        row(42, StepSize::Eighth, "x"),
+    ];
+    let d = insert_on(&d, 0, vec![with_pattern(BAR, BAR, rows)]);
+    let each: Vec<usize> = takes(&d, S, L).iter().map(Vec::len).collect();
+    assert_eq!(each, [1, 1]);
+    d
+}
+
+#[test]
+fn duplicate_track_keeps_the_patterns_of_all_takes() {
+    let d = two_takes();
+    let copy = LaneCmd::Duplicate { seq: S, lane: L };
+    let made = run(&d, Command::Lane(copy));
+    let lanes = &made.sequence(S).unwrap().lanes;
+    let new = lanes.iter().find(|l| l.id != L).unwrap().id;
+    assert_eq!(takes(&made, S, new), takes(&d, S, L));
+    // Each take of the copy plays what the track's own does.
+    for n in 0..2 {
+        let play = |d: &Document, lane: LaneId| {
+            let take = d.lane(S, lane).unwrap().takes[n].id;
+            let pick = LaneCmd::SetActiveTake { seq: S, lane, take };
+            run(d, Command::Lane(pick))
+        };
+        let once = notes_in(&play(&d, L), S);
+        assert!(!once.is_empty());
+        let twice: Vec<_> = once.iter().flat_map(|h| [*h, *h]).collect();
+        assert_eq!(notes_in(&play(&play(&made, L), new), S), twice);
+    }
+}
+
+#[test]
+fn duplicate_sequence_keeps_the_patterns() {
+    let d = two_takes();
+    let made = run(&d, Command::Sequence(SequenceCmd::Duplicate { seq: S }));
+    let new = made.sequences().values().find(|s| s.id != S).unwrap();
+    assert_eq!(takes(&made, new.id, new.lanes[0].id), takes(&d, S, L));
+    assert!(!notes_in(&d, S).is_empty());
+    assert_eq!(notes_in(&made, new.id), notes_in(&d, S));
+}
+
+#[test]
+fn make_private_copy_keeps_the_patterns() {
+    let new = SequenceCmd::New { name: "T".into() };
+    let d = run(&two_takes(), Command::Sequence(new));
+    let t = d.sequences().values().find(|s| s.id != S).unwrap();
+    let (seq, lane) = (t.id, t.lanes[0].id);
+    let place = ReferenceCmd::Insert {
+        seq,
+        lane,
+        tick: Tick(BAR),
+        target: S,
+        length: None,
+        loop_count: LoopCount::Count(2),
+        transpose: 0,
+    };
+    let d = run(&d, Command::Reference(place));
+    let take = d.lane(seq, lane).unwrap().active().unwrap();
+    let event = take.events.values().next().unwrap().id;
+    let made = run(
+        &d,
+        Command::Reference(ReferenceCmd::MakePrivateCopy { event }),
+    );
+    let EventBody::Reference { seq: copy, .. } = made.event(event).unwrap().0.body else {
+        panic!("a reference");
+    };
+    assert_ne!(copy, S);
+    let copied = made.sequence(copy).unwrap().lanes[0].id;
+    assert_eq!(takes(&made, copy, copied), takes(&d, S, L));
+    assert!(!notes_in(&d, seq).is_empty());
+    assert_eq!(notes_in(&made, seq), notes_in(&d, seq));
+}

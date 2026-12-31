@@ -71,7 +71,8 @@ pub struct StepCell {
 /// One row of a pattern: a note, and the steps that play it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct StepRowRow {
-    /// Row ID.
+    /// Row ID, unique in its pattern only: copies share it, so name a row
+    /// by its region and this together.
     pub id: u64,
     /// Display name.
     pub name: String,
@@ -105,7 +106,7 @@ pub struct PatternRow {
 pub struct PatternHitRow {
     /// The pattern's region.
     pub region: u64,
-    /// The ID of its row.
+    /// The ID of its row, unique in `region` only.
     pub row: u64,
     /// The index of its step in the row.
     pub step: u32,

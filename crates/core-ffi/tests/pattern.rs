@@ -216,6 +216,47 @@ fn an_edit_from_the_list_keeps_the_pattern() {
     assert_eq!(a.row(), row);
 }
 
+/// Mute, loop and length, each alone, from a row without the pattern: only
+/// that changes.
+#[test]
+fn one_field_edited_from_the_list_changes_nothing_else() {
+    let a = open();
+    let before = a.row();
+    let hits = a.hits(&before);
+    let edits: [fn(&mut EventRow); 3] = [
+        |r| r.mute = true,
+        |r| r.ref_loops = 3,
+        |r| r.duration = 4 * BAR,
+    ];
+    for change in edits {
+        let mut want = before.clone();
+        change(&mut want);
+        assert_ne!(want, before);
+        let row = EventRow {
+            pattern: None,
+            ..want.clone()
+        };
+        a.edit(EventEdit::Replace {
+            event: a.region,
+            row,
+        });
+        assert_eq!(a.row(), want);
+        let now = a.hits(&want);
+        if want.duration == before.duration {
+            assert_eq!(now, hits);
+        } else {
+            // The same hits, and more after them.
+            assert!(now.len() > hits.len());
+            let places = |h: &[(u64, u32, i64, i64, u16)]| -> Vec<(u64, u32, i64)> {
+                h.iter().map(|h| (h.0, h.1, h.2)).collect()
+            };
+            assert_eq!(places(&now)[..hits.len()], places(&hits));
+        }
+        a.s.undo().unwrap();
+        assert_eq!(a.row(), before);
+    }
+}
+
 /// The kept pattern is checked with the new length.
 #[test]
 fn a_list_edit_cannot_make_a_pattern_too_long() {
