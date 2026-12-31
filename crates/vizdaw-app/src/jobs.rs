@@ -778,7 +778,7 @@ impl DocumentModel {
         }
         let target = import_target(
             self.selected_seq(),
-            &self.selection().lanes,
+            &self.acted_selection().lanes,
             paths.len(),
             self.last_transport().tick,
         )

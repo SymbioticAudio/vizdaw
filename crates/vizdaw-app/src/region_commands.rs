@@ -359,7 +359,7 @@ pub fn frames_for_ms(ms: f64, row: &EventRow, d: &DocumentModel) -> u64 {
 /// regions of one selected track of which one starts inside the other,
 /// with its `(seq, lane)`. `None` for anything else.
 pub fn crossfade_target(d: &DocumentModel) -> Option<(EventRow, (u64, u64))> {
-    let s = d.selection();
+    let s = d.acted_selection();
     let wanted = &s.events;
     if !(wanted.len() == 1 || wanted.len() == 2) {
         return None;
@@ -390,7 +390,7 @@ pub fn crossfade_target(d: &DocumentModel) -> Option<(EventRow, (u64, u64))> {
 /// The one selected event when it is an audio region on a selected
 /// track's active take (`M/RegionCommands.swift:332-341`).
 pub fn selected_region(d: &DocumentModel) -> Option<EventRow> {
-    let s = d.selection();
+    let s = d.acted_selection();
     let [only] = s.events.as_slice() else {
         return None;
     };
@@ -414,8 +414,8 @@ pub fn enabled(id: &str, d: &DocumentModel) -> bool {
     match id {
         CROSSFADE => crossfade_target(d).is_some(),
         REMOVE_CROSSFADE => crossfade_target(d).is_some_and(|t| t.0.crossfade),
-        OPEN_EXTERNAL | RELOAD_EXTERNAL => d.selection().events.len() == 1,
-        _ => !d.selection().events.is_empty(),
+        OPEN_EXTERNAL | RELOAD_EXTERNAL => d.acted_selection().events.len() == 1,
+        _ => !d.acted_selection().events.is_empty(),
     }
 }
 
@@ -431,7 +431,7 @@ pub fn perform_from_menu(id: &str, d: &mut DocumentModel) -> Result<Ran, Control
     let result = match id {
         NORMALIZE => {
             // Ask only when there is something to normalize.
-            if d.selection().events.is_empty() {
+            if d.acted_selection().events.is_empty() {
                 Err(unavailable(NO_SELECTION))
             } else if d.gesture_open() {
                 Err(unavailable(GESTURE_OPEN))
@@ -502,7 +502,7 @@ pub fn run(
             core_control::co_producer::id_list(list)
                 .map_err(|m| ControlError::params(id, format!("`events`: {m}")))?
         } else {
-            d.selection().events.clone()
+            d.acted_selection().events.clone()
         };
         d.normalize_events_coded(&events, peak)?;
         return Ok(ran(d));
@@ -516,7 +516,7 @@ pub fn run(
         return crate::translated_commands::explicit_titled(id, args, d, "Remove Fades Failed");
     }
     // `M/RegionCommands.swift:80-91`.
-    let events = d.selection().events.clone();
+    let events = d.acted_selection().events.clone();
     if events.is_empty() {
         return Err(unavailable(NO_SELECTION));
     }
@@ -660,7 +660,7 @@ mod windows_tests {
 
 /// The one selected event, or `None` (`M/RegionCommands.swift:410-413`).
 fn one_region(d: &DocumentModel) -> Option<u64> {
-    match d.selection().events.as_slice() {
+    match d.acted_selection().events.as_slice() {
         [only] => Some(*only),
         _ => None,
     }

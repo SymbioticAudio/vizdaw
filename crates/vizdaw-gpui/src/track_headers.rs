@@ -200,8 +200,7 @@ impl RowEdge {
     fn height(self, d: &DocumentModel, seq: u64) -> Option<f32> {
         match self {
             RowEdge::Track(lane) => d
-                .lanes()
-                .iter()
+                .visible_lanes()
                 .any(|l| l.id == lane)
                 .then(|| d.track_row_height(seq, lane)),
             RowEdge::Lane(lane, target) => {
@@ -665,10 +664,10 @@ impl TrackHeaders {
     }
 
     /// The open header menu's entries for `d`'s track, from the rows `d`
-    /// holds (`None`: none open, or its track is gone).
+    /// holds (`None`: none open, or its track is gone or hidden).
     pub(crate) fn menu_entries(&self, d: &DocumentModel) -> Option<Vec<HeaderEntry>> {
         let menu = self.menu.as_ref()?;
-        let lane = d.lanes().iter().find(|l| l.id == menu.lane)?;
+        let lane = d.visible_lanes().find(|l| l.id == menu.lane)?;
         Some(match d.mixer() {
             Some(m) => header_menu(d, lane, &m.snapshot().strips, m.destinations(), m.vcas()),
             None => header_menu(d, lane, &[], &[], &[]),
@@ -676,10 +675,10 @@ impl TrackHeaders {
     }
 
     /// The open picker's rows for `d`'s track (`None`: none open, or its
-    /// track is gone).
+    /// track is gone or hidden).
     pub(crate) fn picker_rows(&self, d: &DocumentModel) -> Option<(u64, Vec<PickerRow>)> {
         let id = self.input_picker?;
-        let lane = d.lanes().iter().find(|l| l.id == id)?;
+        let lane = d.visible_lanes().find(|l| l.id == id)?;
         Some((
             id,
             input_picker::rows(d.inputs().input_menu(lane), lane.input.as_ref()),
@@ -696,8 +695,7 @@ impl TrackHeaders {
             .and_then(|m| lane_menu_entries(d, m, &rows));
         let seq = d.selected_seq();
         let heights = d
-            .lanes()
-            .iter()
+            .visible_lanes()
             .map(|l| seq.map_or(ROW_HEIGHT, |s| d.track_row_height(s, l.id)))
             .collect();
         LaneHeaders {
@@ -899,7 +897,7 @@ impl HeaderInput {
 
     /// Every shown track's, in order.
     pub fn all(d: &DocumentModel) -> Vec<HeaderInput> {
-        d.lanes().iter().map(|l| HeaderInput::of(d, l)).collect()
+        d.visible_lanes().map(|l| HeaderInput::of(d, l)).collect()
     }
 
     /// No input known (a track drawn before its input was read).

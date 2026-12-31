@@ -1,0 +1,345 @@
+//! Hidden tracks: they leave the arrangement but still play. What acts on
+//! "every track" or on a row goes by [`DocumentModel::visible_lanes`];
+//! [`DocumentModel::lanes`] stays complete, for looking a track up by ID.
+//!
+//! A hidden track is deselected the moment it hides. An editor open on it
+//! keeps working and may select its events again; an edit made anywhere
+//! else leaves those alone ([`DocumentModel::acted_selection`]).
+
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
+
+use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::selection::SelectionRow;
+use vizdaw_ffi::snapshot::LaneRow;
+
+use crate::arrangement::{ArrangementHit, MachineEvent};
+use crate::clipboard::EditPane;
+use crate::document::DocumentModel;
+use crate::editor::{DetailEditorKind, DetailSlot};
+use crate::list::ListRow;
+use crate::strip_chart::ChartSlot;
+use crate::view::StripFocus;
+
+/// What an edit says whose track hid while it was being made.
+pub const NOT_CHANGED: &str = "Not changed: its track is hidden.";
+
+/// "3 hidden tracks left out": what an action over every track says.
+pub fn left_out_text(count: usize) -> String {
+    match count {
+        1 => "1 hidden track left out".to_owned(),
+        n => format!("{n} hidden tracks left out"),
+    }
+}
+
+impl DocumentModel {
+    /// The shown sequence's tracks that are not hidden, in order: the
+    /// arrangement's.
+    pub fn visible_lanes(&self) -> impl Iterator<Item = &LaneRow> {
+        self.lanes().iter().filter(|l| !l.hidden)
+    }
+
+    /// The shown sequence's hidden tracks, in order.
+    pub fn hidden_lanes(&self) -> impl Iterator<Item = &LaneRow> {
+        self.lanes().iter().filter(|l| l.hidden)
+    }
+
+    /// Of the shown sequence's tracks that `wanted` takes: the first armed
+    /// one, else the first in sight, else the first.
+    pub(crate) fn armed_or_first(&self, wanted: impl Fn(&LaneRow) -> bool) -> Option<&LaneRow> {
+        let through = || self.lanes().iter().filter(|l| wanted(l));
+        through()
+            .find(|l| l.arm)
+            .or_else(|| through().find(|l| !l.hidden))
+            .or_else(|| through().next())
+    }
+
+    /// The status line says how many hidden tracks an action left out;
+    /// nothing with none hidden.
+    pub(crate) fn say_left_out(&mut self) {
+        match self.hidden_lanes().count() {
+            0 => {}
+            n => self.say(left_out_text(n)),
+        }
+    }
+
+    /// "3 hidden, 1 soloed": the shown sequence's hidden tracks, and how
+    /// many of them silence others, by their own solo or their channel's.
+    /// `None` with none hidden.
+    pub fn hidden_count_text(&self) -> Option<String> {
+        let hidden: Vec<&LaneRow> = self.hidden_lanes().collect();
+        if hidden.is_empty() {
+            return None;
+        }
+        let soloed = |dests: &[_], strips: &[vizdaw_ffi::mixer::StripRow]| {
+            hidden
+                .iter()
+                .filter(|l| {
+                    l.solo
+                        || StripFocus::strip_of(l, dests, strips)
+                            .is_some_and(|id| strips.iter().any(|s| s.id == id && s.solo))
+                })
+                .count()
+        };
+        let soloed = match self.mixer() {
+            Some(m) => soloed(m.destinations(), &m.snapshot().strips),
+            // No mixer was made yet: read it, as selecting a track does.
+            None => match (self.session.mixer(), self.session.destinations()) {
+                (Ok(mixer), Ok(dests)) => soloed(&dests, &mixer.strips),
+                _ => soloed(&[], &[]),
+            },
+        };
+        let count = hidden.len();
+        Some(match soloed {
+            0 => format!("{count} hidden"),
+            n => format!("{count} hidden, {n} soloed"),
+        })
+    }
+
+    /// The view filter that keeps an edit off the hidden tracks the pane
+    /// with the keys does not show; `None` when there are none. It covers
+    /// the shown sequence and the selection's.
+    pub fn hidden_filter(&self) -> Option<ViewFilterRow> {
+        self.with_hidden(None)
+    }
+
+    /// `filter` (a list's hidden kinds) with [`Self::hidden_filter`]'s
+    /// tracks.
+    pub(crate) fn with_hidden(&self, filter: Option<ViewFilterRow>) -> Option<ViewFilterRow> {
+        let away = self.out_of_sight();
+        if away.is_empty() {
+            return filter;
+        }
+        let mut f = filter.unwrap_or(ViewFilterRow {
+            hidden_kinds: vec![],
+            hidden_lanes: vec![],
+        });
+        f.hidden_lanes.extend(away.iter().map(|l| l.lane));
+        Some(f)
+    }
+
+    /// [`DocumentModel::edit`], for a command that acts on the core's
+    /// selection: hidden tracks out of sight stay as they are.
+    pub(crate) fn edit_in_sight(&mut self, cmd: EditCommand) -> bool {
+        match self.hidden_filter() {
+            None => self.edit(cmd),
+            filter => self.edit_filtered(cmd, filter),
+        }
+    }
+
+    /// The selection an edit acts on: without the hidden tracks, and their
+    /// events, that the pane with the keys does not show.
+    pub fn acted_selection(&self) -> Cow<'_, SelectionRow> {
+        let s = self.selection();
+        if s.lanes.is_empty() && s.events.is_empty() {
+            return Cow::Borrowed(s);
+        }
+        let away = self.out_of_sight();
+        let mut unseen: HashSet<u64> = HashSet::new();
+        if !s.events.is_empty() {
+            for l in &away {
+                let events = self.lane_events(l.seq, l.lane);
+                unseen.extend(
+                    events
+                        .iter()
+                        .map(|e| e.id)
+                        .filter(|id| self.is_event_selected(*id)),
+                );
+            }
+        }
+        if unseen.is_empty() && !s.lanes.iter().any(|l| away.contains(l)) {
+            return Cow::Borrowed(s);
+        }
+        let mut s = s.clone();
+        s.lanes.retain(|l| !away.contains(l));
+        s.events.retain(|id| !unseen.contains(id));
+        Cow::Owned(s)
+    }
+
+    /// Sequence `seq`'s tracks a copy or a paste counts: all but the
+    /// hidden ones out of sight.
+    pub(crate) fn lanes_in_sight(&self, seq: u64) -> Vec<LaneRow> {
+        let away = self.out_of_sight_in(seq);
+        self.lane_rows(seq)
+            .iter()
+            .filter(|l| !away.contains(&l.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the arrangement or an open editor shows track `lane`.
+    pub(crate) fn lane_in_sight(&self, seq: u64, lane: u64) -> bool {
+        let on = (seq, lane);
+        !self.lane_hidden(seq, lane)
+            || self
+                .slot_states()
+                .keys()
+                .any(|slot| self.slot_lanes(*slot).contains(&on))
+            || self.strip_lane(ChartSlot::Controllers) == Some(on)
+            || self.edited_region().is_some_and(|r| r.lane == on)
+    }
+
+    pub(crate) fn lane_hidden(&self, seq: u64, lane: u64) -> bool {
+        self.lane_rows(seq).iter().any(|l| l.id == lane && l.hidden)
+    }
+
+    /// Whether an edit begun on track `lane` must not go on: the track hid
+    /// meanwhile, and no editor shows it. The status line says so.
+    pub(crate) fn refuse_hidden(&mut self, seq: u64, lane: u64) -> bool {
+        let refused = !self.lane_in_sight(seq, lane);
+        if refused {
+            self.say(NOT_CHANGED.to_owned());
+        }
+        refused
+    }
+
+    /// `events` of the arrangement without the clicks and drag begins on a
+    /// track that hid while the button was down (an editor that shows the
+    /// track does not matter: the arrangement does not).
+    pub fn drop_hidden_presses(
+        &mut self,
+        mut events: Vec<MachineEvent<ArrangementHit>>,
+    ) -> Vec<MachineEvent<ArrangementHit>> {
+        let Some(seq) = self.selected_seq() else {
+            return events;
+        };
+        let count = events.len();
+        events.retain(|e| match e {
+            MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } => {
+                hit.lane().is_none_or(|l| !self.lane_hidden(seq, l))
+            }
+            _ => true,
+        });
+        if events.len() < count {
+            self.say(NOT_CHANGED.to_owned());
+        }
+        events
+    }
+
+    /// Whether `row` left `slot`'s list because its track hid.
+    pub fn list_row_hid(&self, slot: DetailSlot, row: &ListRow) -> bool {
+        self.list_row_in(slot, row.id()).is_none()
+            && row.lane().is_some_and(|l| self.lane_hidden(l.seq, l.lane))
+    }
+
+    /// The sequences the selection's events can be on: its tracks', and
+    /// the shown one.
+    fn selection_seqs(&self) -> BTreeSet<u64> {
+        let lanes = self.selection().lanes.iter().map(|l| l.seq);
+        lanes.chain(self.selected_seq()).collect()
+    }
+
+    /// The hidden tracks of those sequences that the pane with the keys
+    /// does not show.
+    fn out_of_sight(&self) -> Vec<LaneRef> {
+        self.selection_seqs()
+            .into_iter()
+            .flat_map(|seq| {
+                let lanes = self.out_of_sight_in(seq);
+                lanes.into_iter().map(move |lane| LaneRef { seq, lane })
+            })
+            .collect()
+    }
+
+    fn out_of_sight_in(&self, seq: u64) -> Vec<u64> {
+        let rows = self.lane_rows(seq);
+        if !rows.iter().any(|l| l.hidden) {
+            return vec![];
+        }
+        let edited = self.edited_lanes();
+        rows.iter()
+            .filter(|l| l.hidden && !edited.contains(&(seq, l.id)))
+            .map(|l| l.id)
+            .collect()
+    }
+
+    /// The tracks (sequence, track) the editor with the keys is on; none
+    /// for the arrangement.
+    fn edited_lanes(&self) -> Vec<(u64, u64)> {
+        match self.edit_pane() {
+            EditPane::Arrange => vec![],
+            EditPane::Audio => self.edited_region().map(|r| r.lane).into_iter().collect(),
+            EditPane::Controllers => self
+                .strip_lane(ChartSlot::Controllers)
+                .into_iter()
+                .collect(),
+            EditPane::Detail(slot) => self.slot_lanes(slot),
+        }
+    }
+
+    /// The tracks `slot`'s editor is on. One of a whole sequence names
+    /// none by itself.
+    fn slot_lanes(&self, slot: DetailSlot) -> Vec<(u64, u64)> {
+        let Some(d) = self.detail_in(slot) else {
+            return vec![];
+        };
+        match d.kind {
+            DetailEditorKind::PianoRoll => self
+                .roll_shown_lanes_in(slot)
+                .iter()
+                .map(|l| (l.seq, l.lane))
+                .collect(),
+            DetailEditorKind::StripChart => self.strip_lane(slot.into()).into_iter().collect(),
+            DetailEditorKind::List | DetailEditorKind::DrumGrid => {
+                let seq = d.target.seq();
+                d.target.lane().map(|l| (seq, l)).into_iter().collect()
+            }
+        }
+    }
+
+    /// The hidden tracks the selection was made beside: selecting on one
+    /// of them (in its editor) is meant.
+    pub(crate) fn note_hidden(&mut self) {
+        self.hidden_seen = self.hidden_beside_selection();
+    }
+
+    fn hidden_beside_selection(&self) -> BTreeSet<(u64, u64)> {
+        let mut out = BTreeSet::new();
+        for seq in self.selection_seqs() {
+            let rows = self.lane_rows(seq);
+            out.extend(rows.iter().filter(|l| l.hidden).map(|l| (seq, l.id)));
+        }
+        out
+    }
+
+    /// A newer song arrived: tracks it hides, and their events, leave the
+    /// selection, whoever hid them.
+    pub(crate) fn drop_newly_hidden(&mut self) {
+        self.drop_hidden_lane_drag();
+        let now = self.hidden_beside_selection();
+        let seen = std::mem::replace(&mut self.hidden_seen, now);
+        let new: Vec<LaneRef> = self
+            .hidden_seen
+            .difference(&seen)
+            .map(|&(seq, lane)| LaneRef { seq, lane })
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let Ok(held) = self.session.selection() else {
+            return;
+        };
+        let mut s = held.clone();
+        s.lanes.retain(|l| !new.contains(l));
+        if !s.events.is_empty() {
+            // What is found on another track stays: an event not found
+            // anywhere (a read failed) must not stay selected.
+            let mut stay: HashSet<u64> = HashSet::new();
+            for seq in self.selection_seqs() {
+                for l in self.lane_rows(seq).iter() {
+                    if !new.contains(&LaneRef { seq, lane: l.id }) {
+                        stay.extend(self.lane_events(seq, l.id).iter().map(|e| e.id));
+                    }
+                }
+            }
+            s.events.retain(|id| stay.contains(id));
+        }
+        if s == held {
+            return;
+        }
+        match self.session.set_selection(s) {
+            Ok(()) => self.refresh_selection(),
+            Err(e) => self.report(&e),
+        }
+    }
+}

@@ -106,8 +106,14 @@ pub(crate) fn apply(
                 crate::strip::apply_line(d, &base.lanes, &targets, c, r)?;
                 base.events.iter().copied().collect()
             }
-            // A line draws into the selection's lanes (Plan 4d Ruling 16).
-            Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, &targets, c, r)?,
+            // A line draws into the selection's lanes (Plan 4d Ruling 16),
+            // less those the view hides.
+            Modify::Line(c) => {
+                let hidden = &ctx.filter.hidden_lanes;
+                let shown = base.lanes.iter().copied();
+                let lanes = shown.filter(|(_, l)| !hidden.contains(l)).collect();
+                crate::strip::apply_line(d, &lanes, &targets, c, r)?
+            }
             _ => apply_modify(d, &targets, m, r)?,
         };
         // The ownership rule: moved or lengthened events, and events the

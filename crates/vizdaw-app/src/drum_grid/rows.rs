@@ -150,13 +150,18 @@ impl DocumentModel {
     }
 
     /// Renames row `key` to `name`, trimmed. An empty name, the current
-    /// one or a row the grid does not show sends nothing (`:328-333`).
+    /// one or a row the grid does not show sends nothing (`:328-333`). A
+    /// row whose track hid while its name was typed takes the name.
     pub fn drum_rename_in(&mut self, slot: DetailSlot, key: DrumRowKey, name: &str) -> bool {
         let name = name.trim();
         let Some(seq) = self.drum_seq_in(slot) else {
             return false;
         };
-        let lanes = self.drum_lanes_in(slot);
+        let lanes = if self.lane_hidden(seq, key.lane) {
+            self.session.drum_lanes(seq).unwrap_or_default().into()
+        } else {
+            self.drum_lanes_in(slot)
+        };
         let Some(current) = lanes
             .iter()
             .find(|l| l.lane == key.lane)

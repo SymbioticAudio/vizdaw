@@ -347,6 +347,7 @@ impl DocumentWindow {
     ) -> Self {
         let mut subscriptions = vec![
             cx.observe_in(&app, window, move |this, app, window, cx| {
+                this.end_hidden_drum_rename(window, cx);
                 match kind {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
@@ -1568,11 +1569,12 @@ impl DocumentWindow {
         }
     }
 
-    /// Track `lane` of the shown sequence, as last fetched.
+    /// Track `lane` of the shown sequence, as last fetched; `None` while
+    /// it is hidden (it has no header then).
     pub(crate) fn lane(&self, lane: u64, cx: &App) -> Option<LaneRow> {
         let s = self.app.read(cx);
         let d = s.store.document(self.doc)?;
-        d.lanes().iter().find(|l| l.id == lane).cloned()
+        d.visible_lanes().find(|l| l.id == lane).cloned()
     }
 
     pub(crate) fn select_track(&mut self, lane: u64, extend: bool, cx: &mut Context<Self>) {
@@ -1735,8 +1737,9 @@ impl DocumentWindow {
     }
 
     /// Ends the open rename, renaming the track if `commit` and it is still
-    /// there. The field goes, and the keyboard returns to the window (so
-    /// the single-key shortcuts work again) unless focus moved elsewhere.
+    /// there, hidden or not. The field goes, and the keyboard returns to
+    /// the window (so the single-key shortcuts work again) unless focus
+    /// moved elsewhere.
     fn end_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.track_headers.rename.take() else {
             return;
@@ -1744,7 +1747,7 @@ impl DocumentWindow {
         let focus = rename.field.focus_handle(cx);
         let name = rename.field.read(cx).text().to_owned();
         self.with_model(cx, |d| d.end_text_editing(RENAME_OWNER));
-        if commit && self.lane(rename.lane, cx).is_some() {
+        if commit && self.has_lane(rename.lane, cx) {
             let lane = rename.lane;
             self.with_model(cx, |d| d.rename_track(lane, &name));
         }
@@ -1780,13 +1783,19 @@ impl DocumentWindow {
         }
     }
 
-    /// A rename whose track is no longer shown (Undo removed it, the
-    /// lanes were fetched again without it) ends without a command.
+    /// Whether the shown sequence has track `lane`, hidden or not.
+    fn has_lane(&self, lane: u64, cx: &App) -> bool {
+        self.read_model(cx, |d| d.lanes().iter().any(|l| l.id == lane)) == Some(true)
+    }
+
+    /// A rename whose track is no longer there (Undo removed it, the
+    /// lanes were fetched again without it) ends without a command. One
+    /// whose track hid is committed: the name was typed for it.
     fn end_stale_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lane) = self.renaming()
             && self.lane(lane, cx).is_none()
         {
-            self.end_rename(false, window, cx);
+            self.end_rename(self.has_lane(lane, cx), window, cx);
         }
     }
 
@@ -3018,13 +3027,17 @@ impl Render for DocumentWindow {
             let mixer = self.audio_mixer_ref();
             let s = self.app.read(cx);
             let d = s.store.document(doc);
+            // The headers, one per track row of the canvas.
+            let lanes: Vec<LaneRow> = d
+                .map(|d| d.visible_lanes().cloned().collect())
+                .unwrap_or_default();
             (
                 s.title(doc).unwrap_or_default(),
                 s.is_dirty(doc),
                 d.and_then(|d| bar_state(s, doc, d, true)),
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
-                d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
+                lanes.clone(),
                 d.map(|d| self.track_headers.lane_headers(d))
                     .unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
@@ -3032,13 +3045,13 @@ impl Render for DocumentWindow {
                     let bars = crate::appearance::colour_bars();
                     match d.mixer() {
                         Some(m) => track_headers::lane_bars(
-                            d.lanes(),
+                            &lanes,
                             m.destinations(),
                             &m.snapshot().strips,
                             bars,
                         ),
                         // No mixer: no strip colours (Swift `laneColour`).
-                        None => vec![None; d.lanes().len()],
+                        None => vec![None; lanes.len()],
                     }
                 })
                 .unwrap_or_default(),
@@ -3154,6 +3167,8 @@ impl Render for DocumentWindow {
             self.audio_editor.end_stale_box_edits(window, cx);
             self.audio_check_press(cx);
         }
+        // A menu goes with its track, deleted or hidden.
+        self.arrangement.close_stale_menus(&lanes);
         // The picker's track went: so does the picker.
         if picker.is_none() {
             self.track_headers.input_picker = None;

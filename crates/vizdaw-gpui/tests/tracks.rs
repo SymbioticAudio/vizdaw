@@ -1495,3 +1495,51 @@ fn a_long_input_picker_scrolls_and_the_channel_reaches_every_item(cx: &mut TestA
         assert_eq!(s.element("menu", "Input of Keys").bounds, header);
     }
 }
+
+/// A hidden track has no header, and what belongs to one (its bar, its
+/// height, an open rename) does not move to the next track's.
+#[gpui::test]
+fn a_hidden_track_has_no_header(cx: &mut TestAppContext) {
+    let fake = demo_fake();
+    let mut third = lane_row(32, "Pad", false);
+    third.solo = true;
+    let rows = [
+        lane_row(30, "Groove", false),
+        lane_row(31, "Chords", false),
+        third,
+    ];
+    fake.set_lanes(3, rows.to_vec());
+    let mut s = setup(cx, fake);
+    let pad = "MIDI track, Pad, no destination, soloed";
+    let (second, height) = {
+        let b = s.element("button", CHORDS).bounds;
+        (b.origin, b.size.height)
+    };
+    s.double_click("button", CHORDS);
+    let renaming = |s: &mut Setup| s.window.read_with(&s.cx, |v, _| v.renaming()).unwrap();
+    assert_eq!(renaming(&mut s), Some(31));
+    s.cx.simulate_input("Verse");
+
+    let mut hidden = rows.to_vec();
+    hidden[1].hidden = true;
+    s.fake.set_lanes(3, hidden);
+    let doc = s.doc();
+    let app = s.app.clone();
+    s.cx.update(|_, cx| {
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                let mut next = d.snapshot().clone();
+                next.version += 1;
+                d.apply(next);
+            });
+            cx.notify();
+        })
+    });
+    s.cx.run_until_parked();
+    let labels: Vec<String> = s.header_children().into_iter().map(|(_, l)| l).collect();
+    assert_eq!(labels, vec![GROOVE, pad, "Add Track"]);
+    let b = s.element("button", pad).bounds;
+    assert_eq!((b.origin, b.size.height), (second, height));
+    assert_eq!(renaming(&mut s), None);
+    assert_eq!(s.renames(), ["Verse"], "typed for it before it hid");
+}

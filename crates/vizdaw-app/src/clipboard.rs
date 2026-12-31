@@ -166,7 +166,7 @@ impl DocumentModel {
     /// The selected events as a clip: a selected region brings the events
     /// it owns. `None` with none selected.
     fn selected_clip(&self) -> Option<Clip> {
-        let selection = self.selection();
+        let selection = self.acted_selection();
         if selection.events.is_empty() {
             return None;
         }
@@ -179,7 +179,7 @@ impl DocumentModel {
         for seq in seqs {
             let mut tracks: Vec<ClipTrack> = Vec::new();
             let mut first = None;
-            for (index, lane) in self.lane_rows(seq).iter().enumerate() {
+            for (index, lane) in self.lanes_in_sight(seq).iter().enumerate() {
                 let rows: Vec<EventRow> = self
                     .lane_events(seq, lane.id)
                     .iter()
@@ -267,14 +267,14 @@ impl DocumentModel {
                 self.clipboard.set(clip);
                 true
             }
-            None => self.no_clip(NOTHING_SELECTED),
+            None => self.nothing_selected(),
         }
     }
 
     /// Edit > Cut: Copy, then the events go, as one undo step.
     pub fn cut_selection(&mut self) -> bool {
         let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+            return self.nothing_selected();
         };
         let events = clip.rows().map(|r| r.id).collect();
         let cut = EditCommand::Event {
@@ -292,7 +292,7 @@ impl DocumentModel {
     /// on their own tracks. The clipboard stays as it is.
     pub fn duplicate_selection(&mut self) -> bool {
         let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+            return self.nothing_selected();
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         self.put(&clip, &lanes, &[clip.span], "Duplicate")
@@ -307,7 +307,7 @@ impl DocumentModel {
             return self.no_clip(BAD_COUNT);
         }
         let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+            return self.nothing_selected();
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         let deltas: Vec<i64> = (1..=count).map(|n| clip.span.saturating_mul(n)).collect();
@@ -352,7 +352,7 @@ impl DocumentModel {
         let Some(first) = first else {
             return self.no_clip(NO_TRACK);
         };
-        let rows = self.lane_rows(first.seq);
+        let rows = self.lanes_in_sight(first.seq);
         let Some(base) = rows.iter().position(|l| l.id == first.lane) else {
             return self.no_clip(NO_TRACK);
         };
@@ -436,7 +436,7 @@ impl DocumentModel {
                     match detail.target.lane() {
                         Some(lane) => Some(LaneRef { seq, lane }),
                         None => self
-                            .selection()
+                            .acted_selection()
                             .lanes
                             .iter()
                             .find(|l| l.seq == seq)
@@ -542,6 +542,16 @@ impl DocumentModel {
         true
     }
 
+    /// Nothing to copy: nothing is selected, or only what is on hidden
+    /// tracks.
+    fn nothing_selected(&mut self) -> bool {
+        if self.selection().events.is_empty() || !self.acted_selection().events.is_empty() {
+            return self.no_clip(NOTHING_SELECTED);
+        }
+        self.say_left_out();
+        false
+    }
+
     fn no_clip(&mut self, why: &str) -> bool {
         self.say(why.to_owned());
         false
@@ -587,7 +597,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     match id {
         PASTE => doc.can_paste(),
         SELECT_ALL => true,
-        _ => !doc.selection().events.is_empty(),
+        _ => !doc.acted_selection().events.is_empty(),
     }
 }
 
@@ -608,8 +618,9 @@ pub fn run(
         PASTE => doc.paste_clip(),
         DUPLICATE => doc.duplicate_selection(),
         REPEAT => {
-            if doc.selection().events.is_empty() {
-                return Err(failed(NOTHING_SELECTED.to_owned()));
+            if doc.acted_selection().events.is_empty() {
+                doc.nothing_selected();
+                return Err(refused(doc));
             }
             let Some((_, ArgValue::Int(count))) = args.iter().find(|(n, _)| n == "count") else {
                 return Err(ControlError::dialog(REPEAT_DIALOG, &["count"]));
@@ -621,5 +632,10 @@ pub fn run(
     if done {
         return Ok(ran(doc));
     }
-    Err(failed(doc.status().unwrap_or(NOTHING_SELECTED).to_owned()))
+    Err(refused(doc))
+}
+
+/// The status line's words as the refusal.
+fn refused(doc: &DocumentModel) -> ControlError {
+    failed(doc.status().unwrap_or(NOTHING_SELECTED).to_owned())
 }

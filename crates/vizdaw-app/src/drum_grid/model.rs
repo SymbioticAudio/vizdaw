@@ -34,6 +34,8 @@ pub struct DrumRowKey {
 struct LanesCache {
     seq: u64,
     version: u64,
+    /// The grid's own track, shown even when hidden.
+    own: Option<u64>,
     lanes: Arc<[DrumLaneRow]>,
 }
 
@@ -199,10 +201,12 @@ impl DocumentModel {
             return Arc::from([]);
         };
         let version = self.snapshot().version;
+        let own = self.detail_in(slot).and_then(|d| d.target.lane());
         let mut cache = lock(&g.lanes);
         if let Some(c) = cache.as_ref()
             && c.seq == seq
             && c.version == version
+            && c.own == own
         {
             return c.lanes.clone();
         }
@@ -211,10 +215,15 @@ impl DocumentModel {
         }
         match self.session.drum_lanes(seq) {
             Ok(rows) => {
-                let lanes: Arc<[DrumLaneRow]> = rows.into();
+                let tracks = self.lane_rows(seq);
+                let hidden =
+                    |l: u64| own != Some(l) && tracks.iter().any(|t| t.id == l && t.hidden);
+                let lanes: Arc<[DrumLaneRow]> =
+                    rows.into_iter().filter(|r| !hidden(r.lane)).collect();
                 *cache = Some(LanesCache {
                     seq,
                     version,
+                    own,
                     lanes: lanes.clone(),
                 });
                 lanes

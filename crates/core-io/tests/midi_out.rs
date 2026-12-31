@@ -1638,3 +1638,35 @@ fn smf_export_plays_what_the_regions_play() {
         ]
     );
 }
+
+/// Hiding a track changes nothing in the file: it still plays.
+#[test]
+fn a_hidden_track_is_written_like_any_other() {
+    let (d, keys, _) = golden_doc();
+    let write = |doc: &Document| {
+        to_smf(
+            doc,
+            &SmfOptions {
+                seq: d.seq,
+                lanes: vec![],
+                type0: false,
+                ppq: 960,
+                mpe: false,
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let hidden = run(
+        &d.doc,
+        &Command::Lane(LaneCmd::SetHidden {
+            seq: d.seq,
+            lanes: vec![keys],
+            hidden: true,
+        }),
+    )
+    .unwrap()
+    .doc;
+    assert!(!smf_notes(&write(&d.doc), 1).is_empty());
+    assert_eq!(write(&hidden).tracks, write(&d.doc).tracks);
+}

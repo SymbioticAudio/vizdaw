@@ -425,7 +425,7 @@ impl MixerModel {
 
     /// The left pane: the focused track when it `plays`. Every other
     /// placement: of the shown sequence's tracks that play, the first
-    /// armed one, else the first.
+    /// armed one, else the first in sight, else the first.
     pub(super) fn playing_lane<'d>(
         &self,
         doc: &'d DocumentModel,
@@ -435,9 +435,7 @@ impl MixerModel {
         if p == MixerPlacement::Strip {
             return doc.focus_lanes().first().copied().filter(|l| plays(l));
         }
-        let mut through = doc.lanes().iter().filter(|l| plays(l));
-        let first = through.clone().next();
-        through.find(|l| l.arm).or(first)
+        doc.armed_or_first(plays)
     }
 
     /// Whether `dest`'s strip shows as selected in the mixer (Swift
