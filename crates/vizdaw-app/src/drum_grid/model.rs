@@ -22,6 +22,7 @@ use super::{DrumGridSettings, DrumView};
 use crate::alerts::error_message;
 use crate::document::DocumentModel;
 use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates};
+use crate::pattern_hits::LanePatterns;
 
 /// A drum row by track and row ID (`M/DrumGridModel.swift:5-14`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +233,19 @@ impl DocumentModel {
                 Arc::from([])
             }
         }
+    }
+
+    /// What the patterns of `slot`'s drum tracks play, track by track as
+    /// [`drum_lanes_in`](Self::drum_lanes_in) lists them; empty in a song
+    /// without patterns.
+    pub fn drum_patterns_in(&self, slot: DetailSlot) -> Vec<Arc<LanePatterns>> {
+        let Some(seq) = self.drum_seq_in(slot).filter(|_| self.has_pattern()) else {
+            return vec![];
+        };
+        self.drum_lanes_in(slot)
+            .iter()
+            .map(|l| self.lane_patterns(seq, l.lane))
+            .collect()
     }
 
     /// A failed drum tracks read's message becomes the status, once, for

@@ -15,9 +15,10 @@ use gpui::{
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{RULER_HEIGHT, TimeAxis};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Snap, Tool};
+use vizdaw_app::pattern_hits::{CONVERT_TO_NOTES, PATTERN_REFUSAL};
 use vizdaw_app::piano_roll::{CursorKind, Pencil, PitchAxis};
-use vizdaw_app::testing::region_out_fake;
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, note_row, roll_fake};
+use vizdaw_app::testing::{beat_row, region_out_fake};
 use vizdaw_ffi::OverviewStateRow;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{AudioEdit, EditCommand, EventEdit, LaneRef};
@@ -2571,4 +2572,67 @@ fn the_piano_rolls_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
     s.up(from, Modifiers::none());
     assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
     assert_eq!(loop_edits(&s.fake).len(), 2);
+}
+
+// MARK: Patterns
+
+/// The roll on Chords with its two notes and a one-bar pattern, 5, at
+/// bar 1.
+fn pattern_roll(cx: &mut TestAppContext) -> Setup {
+    let f = roll_fake();
+    let rows = vec![
+        beat_row(5, 0, 1),
+        note_row(1, 0, 40),
+        note_row(2, 15_360, 43),
+    ];
+    f.set_events(3, 31, rows);
+    roll_on(cx, f, EditorTarget::Lane { seq: 3, lane: 31 })
+}
+
+#[gpui::test]
+fn the_piano_roll_shows_a_patterns_hits_dimmed(cx: &mut TestAppContext) {
+    let mut s = pattern_roll(cx);
+    let hits = s
+        .window
+        .read_with(&s.cx, |v, _| v.piano_roll().hits_drawn())
+        .unwrap();
+    assert!(!hits.is_empty(), "the first beats are in view");
+    assert_eq!(s.notes_drawn(), 2, "not counted among the notes");
+    assert_eq!(s.note_labels().len(), 2, "no button for a hit");
+    let label = "Pattern Beat, bar 1, changed in the Step Editor";
+    let roll = s.element("group", ROLL);
+    assert!(
+        s.inside(&roll)
+            .iter()
+            .any(|e| e.role == "text" && e.label == label)
+    );
+    // A click on one selects nothing.
+    let o = s.canvas().origin;
+    let at = point(o.x + px(hits[0].x + 2.), o.y + px(hits[0].y + 4.));
+    s.click_at(at);
+    assert!(s.model(|d| d.selection().events.is_empty()));
+}
+
+/// The refusal's button converts the pattern.
+#[gpui::test]
+fn a_refused_note_offers_convert_to_notes(cx: &mut TestAppContext) {
+    let mut s = pattern_roll(cx);
+    assert!(s.find("button", CONVERT_TO_NOTES).is_none());
+    s.update_model(|d| d.set_tool(Tool::Pencil));
+    let o = s.canvas().origin;
+    s.click_at(point(o.x + px(130.), o.y + px(40.)));
+    s.model(|d| assert_eq!(d.status(), Some(PATTERN_REFUSAL)));
+    s.fake.clear_calls();
+    let button = s.element("button", CONVERT_TO_NOTES);
+    s.click_at(button.bounds.center());
+    let calls = s.fake.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("pattern.to_notes")),
+        "{calls:?}"
+    );
+    assert!(s.find("button", CONVERT_TO_NOTES).is_none());
+    // Another message has no such button.
+    s.update_model(|d| d.set_status(Some("Nothing to split here".into())));
+    assert!(s.find("button", CONVERT_TO_NOTES).is_none());
+    assert!(s.find("button", "Dismiss").is_some());
 }

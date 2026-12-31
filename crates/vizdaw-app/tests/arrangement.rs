@@ -10,9 +10,11 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     AutoScroll, Geometry, GridKind, GridLine, LoopBrace, LoopGrab, MeterBars, PageFollow, Rect,
     RowHeights, RulerSelection, TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines,
-    grid_lines_between, label_every, sketch,
+    grid_lines_between, label_every, pattern_sketch, sketch,
 };
 use vizdaw_app::editor::{Division, Snap};
+use vizdaw_app::pattern_hits::hit_spans;
+use vizdaw_app::testing::beat_row;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -60,6 +62,7 @@ fn block(start: i64, end: i64, ids: &[u64], reference: bool, muted: bool) -> Blo
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -841,4 +844,101 @@ fn a_taller_row_moves_the_rows_under_it() {
     assert_eq!(g.row_at(64., 3), Some(1));
     assert_eq!(g.row_at(63., 3), None);
     assert_eq!(g.row_at(f32::NAN, 3), None);
+}
+
+// MARK: Patterns
+
+/// Region 5 of `editor_fake`'s Groove (30) as a pattern, "Beat".
+fn beat_model(bars: i64) -> (Arc<support::FakeSession>, DocumentModel) {
+    let f = Arc::new(editor_fake());
+    f.set_events(3, 30, vec![beat_row(5, BAR, bars)]);
+    f.set_blocks(3, 30, vec![]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+#[test]
+fn a_patterns_box_draws_its_hits() {
+    let (_, m) = beat_model(1);
+    let b = m.blocks(30)[0].clone();
+    assert!(b.pattern);
+    let axis = TimeAxis::new(384., 0);
+    let r = Geometry::default().block_rect(&b, 0, &axis);
+    assert_eq!(r.x, 160.);
+    let patterns = m.shown_lane_patterns(30);
+    let notes = pattern_sketch(&b, &r, &patterns, &axis, (b.start, b.end));
+    let xs: Vec<f32> = notes.iter().map(|n| n.x).collect();
+    assert_eq!(xs, [160., 200., 240., 280.], "kick and snare in turn");
+    assert!(notes[0].y > notes[1].y, "the snare is higher");
+    assert_eq!(notes[0].y, notes[2].y);
+    // Only what is asked for, at the same heights.
+    let half = pattern_sketch(&b, &r, &patterns, &axis, (b.start, b.start + Q));
+    assert_eq!(half, notes[..1]);
+    // An ordinary region's own notes are none of its.
+    assert!(sketch(&b, &r, &m.shown_lane_events(30), &axis).is_empty());
+}
+
+#[test]
+fn a_patterns_label_says_pattern() {
+    let (_, m) = beat_model(2);
+    let b = m.blocks(30)[0].clone();
+    assert_eq!(
+        a11y_label(&b, "Groove", &four_four()),
+        "Pattern Beat on Groove, bars 2 to 3"
+    );
+}
+
+/// Far out, the hits of one pitch that would touch are one shape: what is
+/// drawn depends on the width, not on the pattern.
+#[test]
+fn a_dense_pattern_far_out_draws_few_shapes() {
+    let (_, m) = beat_model(1_000);
+    let b = m.blocks(30)[0].clone();
+    let patterns = m.shown_lane_patterns(30);
+    assert_eq!(patterns.all_hits().len(), 4_000);
+    // 4 000 bars across 1 000 points: a hit every 1/16 point.
+    let axis = TimeAxis::new(61_440., 0);
+    let near = hit_spans(patterns.all_hits(), &TimeAxis::new(384., 0));
+    assert_eq!(near.len(), 4_000, "apart when they show apart");
+    let far = hit_spans(patterns.all_hits(), &axis);
+    assert_eq!(far.len(), 2, "one run a pitch: {far:?}");
+    assert_eq!(far[0].start, b.start);
+}
+
+/// Many rows of rolls: the box draws two shapes a point at most, and the
+/// hits that would hide each other once.
+#[test]
+fn a_crowded_box_draws_two_shapes_a_point_at_most() {
+    let f = Arc::new(editor_fake());
+    let mut beat = beat_row(5, 0, 8);
+    let p = beat.pattern.as_mut().unwrap();
+    let kick = p.rows[0].clone();
+    p.rows = (0..32)
+        .map(|i| {
+            let mut row = kick.clone();
+            (row.id, row.note) = (u64::from(i) + 1, 36 + i);
+            for step in &mut row.steps {
+                (step.velocity, step.repeats) = (100 << 9, 2);
+            }
+            row
+        })
+        .collect();
+    f.set_events(3, 30, vec![beat]);
+    f.set_blocks(3, 30, vec![]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let b = m.blocks(30)[0].clone();
+    let patterns = m.shown_lane_patterns(30);
+    assert_eq!(patterns.all_hits().len(), 32 * 32 * 8);
+    for ticks_per_point in [96., 384., 1_000., 4_000., 20_000.] {
+        let axis = TimeAxis::new(ticks_per_point, 0);
+        let r = Geometry::default().block_rect(&b, 0, &axis);
+        let shapes = pattern_sketch(&b, &r, &patterns, &axis, (b.start, b.end));
+        assert!(!shapes.is_empty());
+        assert!(
+            shapes.len() as f32 <= 2. * r.width + 40.,
+            "{} shapes in {} points",
+            shapes.len(),
+            r.width
+        );
+    }
 }

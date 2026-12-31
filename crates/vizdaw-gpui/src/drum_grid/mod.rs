@@ -20,7 +20,7 @@ pub use canvas::empty_cell_fill;
 
 pub use headers::{REMOVE_ROW, RENAME, SHOW_VELOCITY, SPLIT_ROW};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,6 +39,7 @@ use vizdaw_app::drum_grid::{
     stepped_velocity,
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
+use vizdaw_app::pattern_hits::LanePatterns;
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::drum::{DrumGridLayoutRow, DrumLaneRow};
 use vizdaw_ffi::events::MeterEntryRow;
@@ -132,6 +133,9 @@ pub struct DrumGridView {
     layout: Rc<Cell<Bounds<Pixels>>>,
     /// The loop brace the last frame drew, and whether it was bright.
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
+    /// Where the last frame drew what patterns play, from the ruler's
+    /// bottom.
+    hits_drawn: Rc<RefCell<Vec<vizdaw_app::arrangement::Rect>>>,
     /// The grid showed at the last draw.
     mounted: bool,
     /// The target the view last scrolled to.
@@ -153,6 +157,12 @@ pub struct DrumGridView {
 }
 
 impl DrumGridView {
+    /// Where the last frame drew what patterns play, from the ruler's
+    /// bottom.
+    pub fn hits_drawn(&self) -> Vec<vizdaw_app::arrangement::Rect> {
+        self.hits_drawn.borrow().clone()
+    }
+
     pub fn new(slot: DetailSlot, cx: &mut Context<DocumentWindow>) -> Self {
         DrumGridView {
             slot,
@@ -161,6 +171,7 @@ impl DrumGridView {
             offset: 0.,
             layout: Rc::default(),
             brace: Rc::default(),
+            hits_drawn: Rc::default(),
             mounted: false,
             shown_target: None,
             menu: None,
@@ -276,6 +287,8 @@ pub struct DrumGridState {
     settings: DrumGridSettings,
     erasing: bool,
     lanes: Arc<[DrumLaneRow]>,
+    /// What each track's patterns play (empty: no track has one).
+    patterns: Vec<Arc<LanePatterns>>,
     /// The tracks the empty state offers (id, name).
     tracks: Vec<(u64, String)>,
     track: Option<TrackMenu>,
@@ -337,6 +350,7 @@ impl DrumGridState {
             settings: *doc.drum_settings(),
             erasing: doc.tool() == Tool::Eraser,
             layout: doc.drum_layout_in(slot),
+            patterns: doc.drum_patterns_in(slot),
             lanes,
             tracks,
             track,

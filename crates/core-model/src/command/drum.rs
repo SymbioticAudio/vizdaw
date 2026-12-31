@@ -197,30 +197,31 @@ pub(crate) fn row_events(lane: &Lane, row: &DrumRow, active_only: bool) -> Vec<E
 }
 
 /// Makes a lane a drum lane (if it is not one already), creating a row for
-/// every `(pitch, dest)` among its active-take notes.
+/// every `(pitch, dest)` among its active take's notes and its patterns'
+/// rows. A pattern's row gives its name.
 fn mark_drum(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Result<()> {
     let l = d.lane(seq, lane)?;
     if l.drum.is_some() {
         return Ok(());
     }
-    let keys: BTreeSet<(u8, Option<DestId>)> = l
-        .active()
-        .map(|t| {
-            t.events
-                .values()
-                .filter_map(|e| match e.body {
-                    EventBody::Note { pitch, .. } => Some((pitch, e.dest)),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut rows: BTreeMap<(u8, Option<DestId>), String> = BTreeMap::new();
+    let events = || l.active().into_iter().flat_map(|t| t.events.values());
+    for row in events().filter_map(|e| e.pattern()).flat_map(|p| &p.rows) {
+        let key = (row.note, row.dest);
+        rows.entry(key).or_insert_with(|| row.name.clone());
+    }
+    for e in events() {
+        if let EventBody::Note { pitch, .. } = e.body {
+            let key = (pitch, e.dest);
+            rows.entry(key).or_insert_with(|| note_name(pitch));
+        }
+    }
     let mut layout = DrumLayout::default();
-    for (note, dest) in keys {
+    for ((note, dest), name) in rows {
         let id = d.counters_mut().alloc_drum_row();
         layout.rows.push_back(DrumRow {
             id,
-            name: note_name(note),
+            name,
             note,
             dest,
             show_velocity: false,

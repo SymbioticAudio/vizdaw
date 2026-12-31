@@ -68,6 +68,12 @@ pub fn cell_label(
     s
 }
 
+/// What the tree says of a row a pattern plays on: "Kick, notes of a
+/// pattern, changed in the Step Editor".
+pub fn pattern_row_label(row: &str) -> String {
+    format!("{row}, notes of a pattern, changed in the Step Editor")
+}
+
 /// A row header's label: "‹name›, ‹note›, ‹track›, ‹destination›"
 /// (`E/DrumRowHeaderView.swift:311-312`).
 pub fn row_label(lane: &DrumLaneRow, row: &DrumRowRow) -> String {

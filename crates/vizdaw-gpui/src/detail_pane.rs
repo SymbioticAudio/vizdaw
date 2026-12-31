@@ -11,6 +11,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::DetailEditorKind;
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 
 use crate::drum_grid::{self, DrumGridState, DrumGridView};
 use crate::icons::{self, Face};
@@ -79,6 +80,20 @@ pub(crate) fn render(
 /// The 1-point line between two parts.
 pub(crate) fn divider() -> impl IntoElement {
     div().flex_none().h(px(DIVIDER)).bg(colors::border())
+}
+
+/// The line under the bar of an editor that leaves a track's patterns out.
+pub(crate) fn patterns_note(scope: &mut RegistryScope) -> impl IntoElement + use<> {
+    div()
+        .relative()
+        .flex_none()
+        .px_2()
+        .py_1()
+        .bg(rgb(colors::bar()))
+        .text_xs()
+        .text_color(rgb(colors::dim()))
+        .child(PATTERNS_NOT_LISTED)
+        .child(scope.control("text", PATTERNS_NOT_LISTED, true))
 }
 
 /// The open detail (Swift `DetailPane`): its title and close button, a

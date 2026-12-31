@@ -11,6 +11,8 @@ commands: [region.rename, region.move, region.trim, region.split, region.delete,
 A MIDI region is a box on a MIDI or instrument track that holds notes and other MIDI events, as an audio region holds audio.
 Every note, controller, pitch bend, pressure, program change and text event on a track belongs to a region. You grab, move, copy, trim, split, join, rename, mute, loop and delete the region, and its events go with it.
 
+A region can also be a **pattern**, which plays rows of steps instead of notes. Its box has a small mark of steps before its name and draws the hits it plays, and each repeat of its loop draws them again. Move, copy, trim, split, loop and mute it as any other region.
+
 ## Songs made before MIDI regions
 
 When you open an older song, VizDAW groups each track's notes into regions for you. A new region starts after 4 beats of silence, and each region is named after its track.

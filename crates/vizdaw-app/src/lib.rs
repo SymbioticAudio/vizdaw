@@ -57,6 +57,7 @@ pub mod note_input_hub;
 pub mod open_files;
 pub mod panels;
 pub mod pattern_commands;
+pub mod pattern_hits;
 pub mod piano_roll;
 pub mod plugin_browser;
 pub mod plugin_loading;

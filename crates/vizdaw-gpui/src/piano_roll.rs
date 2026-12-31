@@ -29,7 +29,7 @@
 //! the pane drop a press and silence it; Delete and Forward Delete delete
 //! the selected notes while the canvas has the keyboard.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -47,6 +47,7 @@ use vizdaw_app::arrangement::{
     Rect, TimeAxis, WheelScroll,
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
+use vizdaw_app::pattern_hits::{hit_spans, pattern_label};
 use vizdaw_app::piano_roll::{
     CursorKind, EXPRESSION, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame,
     RollGeometry, RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
@@ -184,6 +185,8 @@ pub struct PianoRoll {
     /// The detail was a Piano Roll at the last draw.
     mounted: bool,
     notes_drawn: Rc<Cell<usize>>,
+    /// The patterns' hits the last frame drew, in canvas points.
+    hits_drawn: Rc<RefCell<Vec<Rect>>>,
     playhead: Rc<Cell<Option<f32>>>,
     /// The loop brace the last frame drew, and whether it was bright.
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
@@ -242,6 +245,7 @@ impl PianoRoll {
             modify: None,
             mounted: false,
             notes_drawn: Rc::default(),
+            hits_drawn: Rc::default(),
             playhead: Rc::default(),
             brace: Rc::default(),
             detach_pending: false,
@@ -287,6 +291,11 @@ impl PianoRoll {
     #[doc(hidden)]
     pub fn notes_drawn(&self) -> usize {
         self.notes_drawn.get()
+    }
+
+    /// The patterns' hits the last frame drew, in canvas points.
+    pub fn hits_drawn(&self) -> Vec<Rect> {
+        self.hits_drawn.borrow().clone()
     }
 
     /// The playhead's x in the canvas as last drawn; `None` when hidden.
@@ -389,6 +398,7 @@ impl PianoRoll {
         self.strip_menu = None;
         self.mounted = false;
         self.notes_drawn.set(0);
+        self.hits_drawn.borrow_mut().clear();
         self.playhead.set(None);
         self.strip_layout.set(Bounds::default());
         self.expression_layout.set(Bounds::default());
@@ -451,16 +461,21 @@ impl PianoRoll {
         let focus = d.roll_focus_range_in(slot);
         let lanes = d.roll_lane_notes_in(slot);
         let pitches = |inside: bool| -> Vec<u8> {
+            let shown = |tick: i64| {
+                !inside
+                    || focus
+                        .as_ref()
+                        .is_some_and(|r| r.start <= tick && tick < r.end)
+            };
             lanes
                 .iter()
-                .flat_map(|l| l.notes().iter())
-                .filter(|n| {
-                    !inside
-                        || focus
-                            .as_ref()
-                            .is_some_and(|r| r.start <= n.tick && n.tick < r.end)
+                .flat_map(|l| {
+                    let notes = l.notes().iter().map(|n| (n.tick, n.pitch));
+                    let hits = l.patterns().all_hits().iter();
+                    notes.chain(hits.map(|h| (h.tick, h.pitch)))
                 })
-                .map(|n| n.pitch)
+                .filter(|(tick, _)| shown(*tick))
+                .map(|(_, pitch)| pitch)
                 .collect()
         };
         let mut show = pitches(true);
@@ -1028,6 +1043,7 @@ fn note_canvas(
     };
     let layout = roll.layout.clone();
     let drawn = roll.notes_drawn.clone();
+    let hits_drawn = roll.hits_drawn.clone();
     let playhead = roll.playhead.clone();
     let weak = cx.entity().downgrade();
     let weak_events = weak.clone();
@@ -1044,6 +1060,7 @@ fn note_canvas(
             layout.set(bounds);
             let prepared = scene.prepare(bounds, &mut recorder);
             drawn.set(prepared.count);
+            *hits_drawn.borrow_mut() = prepared.hits.iter().map(|h| h.rect).collect();
             playhead.set(prepared.time.playhead);
             prepared
         },
@@ -1135,6 +1152,8 @@ struct Prepared {
     row_height: f32,
     /// Each pitch row in view: its top, a black key's, a C's.
     rows: Vec<(f32, bool, bool)>,
+    /// What patterns play in view, under every note.
+    hits: Vec<NoteDraw>,
     /// The notes in view, in paint order (the edit track's last).
     notes: Vec<NoteDraw>,
     count: usize,
@@ -1173,6 +1192,12 @@ impl Scene {
             width: w,
             height: body_h,
         };
+        let mut hits = vec![];
+        if body_h > 0. {
+            for l in &state.lanes {
+                self.pattern_hits(l, &body, bounds, recorder, &mut hits);
+            }
+        }
         let mut lanes: Vec<Vec<NoteDraw>> = vec![];
         for l in &state.lanes {
             let mut drawn = vec![];
@@ -1227,12 +1252,81 @@ impl Scene {
             time,
             row_height: pitch.row_height(),
             rows,
+            hits,
             notes,
             count,
             band: self.band.map(|b| Rect {
                 y: b.y + RULER_HEIGHT,
                 ..b
             }),
+        }
+    }
+}
+
+impl Scene {
+    /// Lays out what `l`'s patterns play in `body` (the note area, y = 0
+    /// its top), and records each pattern in view as one `text`: no click
+    /// acts on it.
+    fn pattern_hits(
+        &self,
+        l: &LaneDraw,
+        body: &Rect,
+        bounds: Bounds<Pixels>,
+        recorder: &mut ChildRecorder,
+        out: &mut Vec<NoteDraw>,
+    ) {
+        let (axis, pitch) = (&self.axis, &self.pitch);
+        let visible = pitch.visible(body.height);
+        let (from, to) = (axis.tick_at(0.), axis.tick_at(body.width).saturating_add(1));
+        let patterns = l.notes.patterns();
+        for p in patterns.regions() {
+            if p.end <= from || p.start >= to {
+                continue;
+            }
+            let shown = patterns
+                .hits_in(p, from, to)
+                .iter()
+                .filter(|h| visible.contains(&h.pitch));
+            let before = out.len();
+            for s in hit_spans(shown, axis) {
+                let r = Rect {
+                    x: axis.x(s.start),
+                    y: pitch.top(s.pitch),
+                    width: axis.width_of_ticks(s.end - s.start).max(2.),
+                    height: pitch.row_height(),
+                };
+                if !r.intersects(body) {
+                    continue;
+                }
+                let alpha = if s.muted { colors::MUTED_ALPHA } else { 1. };
+                out.push(NoteDraw {
+                    rect: Rect {
+                        y: r.y + RULER_HEIGHT,
+                        ..r
+                    },
+                    colour: l.colour,
+                    alpha: colors::PATTERN_HIT_ALPHA * alpha,
+                    selected: false,
+                });
+            }
+            if out.len() == before {
+                continue;
+            }
+            let area = Rect {
+                x: axis.x(p.start),
+                y: 0.,
+                width: axis.width_of_ticks(p.end - p.start),
+                height: body.height,
+            };
+            if let Some(r) = area.intersection(body) {
+                recorder.record(
+                    "text",
+                    &pattern_label(p, l.name.as_deref(), &self.state.bars),
+                    canvas_rect(bounds.origin, r.x, r.y + RULER_HEIGHT, r.width, r.height),
+                    true,
+                    false,
+                );
+            }
         }
     }
 }
@@ -1256,6 +1350,18 @@ impl Prepared {
                 if c {
                     window.paint_quad(fill(rect(0., y + rh - 0.5, w, 1.), colors::separator()));
                 }
+            }
+            for n in &self.hits {
+                let r = n.rect;
+                let (nw, nh) = ((r.width - 1.).max(0.), (r.height - 1.).max(0.));
+                window.paint_quad(quad(
+                    rect(r.x + 0.5, r.y + 0.5, nw, nh),
+                    px(crate::appearance::corner(colors::RADIUS.min(nh / 2.))),
+                    with_alpha(colors::swatch(n.colour), n.alpha),
+                    px(1.),
+                    with_alpha(colors::label(), colors::PATTERN_LINE_ALPHA),
+                    BorderStyle::Dashed,
+                ));
             }
             for n in &self.notes {
                 let r = n.rect;

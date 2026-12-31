@@ -11,6 +11,7 @@ use support::{FakeSession, note_row, roll_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{Modifiers, Point, TimeAxis};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN, LANE_REMOVED, Snap, Tool};
+use vizdaw_app::pattern_hits::PATTERN_REFUSAL;
 use vizdaw_app::piano_roll::{
     AuditionRequest, CursorKind, NoteZone, Pencil, PitchAxis, RollFrame, RollGeometry, RollHit,
     RollPointer,
@@ -987,4 +988,126 @@ fn a_window_rolls_escape_leaves_another_slots_gesture_open() {
     v.m.cancel_roll_drag_in(Window(w), &mut wp, &v.frame);
     assert!(!v.m.gesture_open());
     assert_eq!(v.f.calls().last().unwrap(), "abort_edit");
+}
+
+// MARK: Patterns
+
+/// Chords' notes 1 and 2, and a one-bar pattern, 5, from the fourth
+/// quarter (x 480).
+fn beside_pattern() -> Roll {
+    let f = roll_fake();
+    let rows = vec![
+        support::note_row(1, 0, 60),
+        support::note_row(2, 15_360, 64),
+        vizdaw_app::testing::beat_row(5, 46_080, 1),
+    ];
+    f.set_events(3, 31, rows);
+    Roll::on(f, EditorTarget::Lane { seq: 3, lane: 31 }, None)
+}
+
+fn assert_refused(v: &Roll, what: &str) {
+    assert_eq!(v.m.status(), Some(PATTERN_REFUSAL), "{what}");
+    assert_eq!(v.m.pattern_offer(), Some(5), "{what}");
+    assert!(v.f.edits().is_empty(), "{what}");
+    assert!(!v.m.gesture_open(), "{what}");
+}
+
+#[test]
+fn drawing_into_a_pattern_is_refused() {
+    let y = |v: &Roll| v.frame.pitch.center(67);
+    // The Pencil: a click, then a drag. Neither sounds.
+    let mut v = beside_pattern();
+    v.m.set_tool(Tool::Pencil);
+    let p = Point { x: 500., y: y(&v) };
+    v.click(p, NONE);
+    assert_refused(&v, "click");
+    v.m.set_status(None);
+    assert_eq!(v.m.pattern_offer(), None, "the offer goes with the text");
+    v.down(p, NONE);
+    v.drag(right_by(p, 100.), NONE);
+    v.up(right_by(p, 100.), NONE);
+    assert_refused(&v, "drag");
+    assert!(v.begins().is_empty() && v.log().is_empty());
+    // Beside it, it draws; a long note may run into it.
+    let q = Point { x: 400., y: y(&v) };
+    v.m.set_status(None);
+    v.down(q, NONE);
+    v.drag(right_by(q, 200.), NONE);
+    v.up(right_by(q, 200.), NONE);
+    assert_eq!(v.m.status(), None);
+    assert_eq!(v.begins(), ["begin_edit(Insert Note)"]);
+}
+
+#[test]
+fn a_note_dragged_into_a_pattern_goes_back() {
+    let mut v = beside_pattern();
+    let p = v.point(2, NoteZone::Move);
+    v.down(p, NONE);
+    v.drag(right_by(p, 160.), NONE);
+    let sent = v.f.gesture_edits().len();
+    assert_eq!(sent, 1, "a quarter later is free");
+    v.drag(right_by(p, 320.), NONE);
+    assert_eq!(v.f.gesture_edits().len(), sent, "nothing is put in it");
+    v.up(right_by(p, 320.), NONE);
+    assert_refused(&v, "move");
+    assert_eq!(v.f.calls().last().map(String::as_str), Some("abort_edit"));
+    // A copy likewise.
+    v.m.set_status(None);
+    v.down(p, OPTION);
+    v.drag(right_by(p, 320.), OPTION);
+    v.up(right_by(p, 320.), OPTION);
+    assert_refused(&v, "copy");
+}
+
+#[test]
+fn a_note_that_lies_over_a_pattern_still_moves() {
+    let f = roll_fake();
+    let mut own = support::note_row(2, 46_080, 64);
+    own.region = Some(6);
+    let mut region = EventRow::blank(6, 46_080, vizdaw_ffi::events::EventKindRow::MidiRegion);
+    region.duration = 61_440;
+    let beat = vizdaw_app::testing::beat_row(5, 30_720, 2);
+    f.set_events(3, 31, vec![beat, region, own]);
+    let mut v = Roll::on(f, EditorTarget::Lane { seq: 3, lane: 31 }, None);
+    let p = v.point(2, NoteZone::Move);
+    v.down(p, NONE);
+    v.drag(right_by(p, 160.), NONE);
+    v.up(right_by(p, 160.), NONE);
+    assert_eq!(v.m.status(), None);
+    assert!(!v.f.gesture_edits().is_empty());
+    // Its region takes a drawn note too.
+    v.m.set_tool(Tool::Pencil);
+    let q = Point {
+        x: 500.,
+        y: v.frame.pitch.center(70),
+    };
+    v.click(q, NONE);
+    assert_eq!(v.m.status(), None);
+}
+
+/// No press reaches a pattern's hit: it is empty ground.
+#[test]
+fn a_patterns_hit_cannot_be_selected_dragged_or_deleted() {
+    let mut v = beside_pattern();
+    v.frame.pitch = v.frame.pitch.centering(36, 400.);
+    let hit = v.m.roll_lane_notes()[0].patterns().all_hits()[0];
+    let at = Point {
+        x: v.frame.axis.x(hit.tick) + 5.,
+        y: v.frame.pitch.center(hit.pitch),
+    };
+    v.click(at, NONE);
+    assert!(v.m.selection().events.is_empty());
+    v.down(at, NONE);
+    let band = v.drag(right_by(at, 60.), NONE);
+    assert!(band.is_some(), "a rubber band, not a drag of the hit");
+    v.up(right_by(at, 60.), NONE);
+    assert!(v.m.selection().events.is_empty());
+    assert!(!v.m.roll_delete_selected());
+    v.m.set_tool(Tool::Eraser);
+    v.click(at, NONE);
+    assert_refused(&v, "eraser");
+    v.down(at, NONE);
+    v.drag(right_by(at, 60.), NONE);
+    v.up(right_by(at, 60.), NONE);
+    assert!(v.f.gesture_edits().is_empty());
 }

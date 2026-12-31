@@ -13,7 +13,7 @@ use gpui::{
 use vizdaw_app::arrangement::RULER_HEIGHT;
 use vizdaw_app::drum_grid::{DrumRowKey, DrumView, MAX_TREE_ITEMS, drum_quantize_choices};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, PaneView, Tool};
-use vizdaw_app::testing::{FakeSession, demo_fake, drum_fake, lane_row, roll_fake};
+use vizdaw_app::testing::{FakeSession, beat_row, demo_fake, drum_fake, lane_row, roll_fake};
 use vizdaw_app::{DocSession as _, DocumentStore};
 use vizdaw_ffi::drum::{DrumEdit, DrumPaintHitRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef};
@@ -1506,4 +1506,34 @@ fn the_drum_grids_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
     s.up(from);
     assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
     assert_eq!(loop_edits(&s.fake).len(), 2);
+}
+
+// MARK: Patterns
+
+#[gpui::test]
+fn the_drum_grid_shows_a_patterns_hits_dimmed(cx: &mut TestAppContext) {
+    let f = drum_fake();
+    f.set_events(3, 40, vec![beat_row(5, 0, 1)]);
+    let mut s = setup(cx, f);
+    let target = EditorTarget::Lane { seq: 3, lane: 40 };
+    s.update_model(|d| d.open_detail(target, Some(DetailEditorKind::DrumGrid)));
+    let drawn = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.drum_grid().hits_drawn())
+            .unwrap()
+    };
+    let cells = drawn(&mut s);
+    assert_eq!(cells.len(), 4, "a cell for each hit: {cells:?}");
+    let label = "Kick, notes of a pattern, changed in the Step Editor";
+    assert!(s.has("text", label));
+    // The rows' own cells say what the track holds, as before.
+    let mark = "Kick, bar 1 beat 3, off";
+    assert!(s.has("button", mark), "a pattern's hit is not the track's");
+    s.update_model(|d| d.update_drum_settings(|x| x.view = DrumView::Timeline));
+    let hits = drawn(&mut s);
+    assert_eq!(hits.len(), 4);
+    assert!(
+        hits[0].width < cells[0].width,
+        "a hit is shorter than its cell"
+    );
 }

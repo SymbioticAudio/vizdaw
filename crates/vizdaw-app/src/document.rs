@@ -25,6 +25,7 @@ use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
 
 use crate::alerts::{AlertItem, error_message};
 use crate::editor::{EditorModel, GESTURE_OPEN};
+use crate::pattern_hits::{PatternOffer, PatternsRead};
 use crate::session::DocSession;
 
 /// How many idle problem lines a document keeps (Swift
@@ -249,6 +250,8 @@ pub struct DocumentModel {
     /// A surface's button is running (ruling T9-1): the keys a text field
     /// holds back act regardless.
     pub(crate) surface_acting: bool,
+    /// The pattern the refusal in the status line offers to convert.
+    pub(crate) pattern_offer: Option<PatternOffer>,
     /// MIDI learn: the banner, the maps and their sheet (slice 9d).
     pub learn: crate::learn::LearnModel,
     /// The Select and Modify panel (slice 10b).
@@ -324,6 +327,8 @@ struct Reads {
     loose: HashMap<u64, (u64, bool)>,
     /// Whether the song holds a pattern, likewise.
     pattern: Option<(u64, bool)>,
+    /// Each track's patterns and their hits.
+    patterns: HashMap<(u64, u64), PatternsRead>,
     /// The tracks whose events read failed (not Busy), by the snapshot
     /// version: their empty rows say nothing about what they hold.
     event_failures: HashMap<(u64, u64), u64>,
@@ -476,6 +481,7 @@ impl DocumentModel {
             watch_steps: false,
             sent_count_in: None,
             surface_acting: false,
+            pattern_offer: None,
             learn,
             select_modify: Default::default(),
             nudge_settings: Default::default(),
@@ -978,6 +984,15 @@ impl DocumentModel {
                 has
             }
         }
+    }
+
+    /// Track `lane` of `seq`'s patterns as last read, and at which version.
+    pub(crate) fn patterns_held(&self, seq: u64, lane: u64) -> Option<PatternsRead> {
+        lock(&self.reads).patterns.get(&(seq, lane)).cloned()
+    }
+
+    pub(crate) fn hold_patterns(&self, seq: u64, lane: u64, read: PatternsRead) {
+        lock(&self.reads).patterns.insert((seq, lane), read);
     }
 
     /// Track `lane` (of the shown sequence)'s events in time order: see
