@@ -66,6 +66,7 @@ Co-Producer can use VizDAW's [built-in effects](built-in-effects.md) on any syst
 - Reading an effect's parameters gives their units, choices and, for built-in effects, preset names. It can read Gain Reduction to tell you how hard a compressor is working.
 - `mixer.load_preset` loads a built-in effect's preset by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
 - Recipes such as a drum bus, a shared reverb or a delay into a reverb name the built-in effects. "Keep the master from clipping" puts the Limiter on the master; the master is yours, so it asks first.
+- It can set up the [Looper](looper.md), but asks before it presses a loop button or clears a loop.
 
 ## Note writing commands
 
