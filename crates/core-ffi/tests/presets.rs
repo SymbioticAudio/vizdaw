@@ -1031,6 +1031,66 @@ fn a_load_waits_for_an_open_edit() {
     x.plays(CLAP.bass);
 }
 
+/// Undo of a Co-Producer request, which is one step, shows the preset of the
+/// sound it comes back to: none when that sound had none, whatever the
+/// request loaded or saved before its last load.
+#[test]
+fn undo_of_a_co_producer_request_shows_the_preset_before_it() {
+    let w = world();
+    for unit in UNITS {
+        for case in ["two loads", "knob, save, load", "load", "rename, load"] {
+            let x = w.song(unit);
+            let name = |n: &str| format!("{n} {case}");
+            let (lead, bass) = (name("Lead"), name("Bass"));
+            x.turn(unit.bass);
+            x.save(&bass).unwrap();
+            x.turn(unit.lead);
+            // Whether the song has a preset before the request.
+            let named = matches!(case, "load" | "rename, load");
+            if case != "knob, save, load" {
+                x.save(&lead).unwrap();
+            }
+            let mut before = unit.lead;
+            if !named {
+                before = unit.lead + (unit.bass - unit.lead) / 4.0;
+                x.turn(before);
+            }
+            x.settle();
+            let shows = if named { yours(&lead) } else { None };
+            assert_eq!(x.shown(), shows, "{unit:?} {case}");
+            x.s.co_producer_begin("a bass".into()).unwrap();
+            x.s.co_producer_enter("2026-12-31 10-00".into()).unwrap();
+            match case {
+                "two loads" => {
+                    x.load(&lead).unwrap();
+                }
+                "knob, save, load" => {
+                    x.turn(unit.lead);
+                    x.save(&lead).unwrap();
+                }
+                "rename, load" => {
+                    let seq = x.s.snapshot().unwrap().sequences[0].id;
+                    x.s.rename_sequence(seq, "Renamed".into()).unwrap();
+                }
+                _ => {}
+            }
+            x.load(&bass).unwrap();
+            x.s.co_producer_leave();
+            assert!(x.s.co_producer_end().unwrap().is_some());
+            for _ in 0..2 {
+                x.s.undo().unwrap();
+                x.comes_to_play(before);
+                x.settle();
+                assert_eq!(x.shown(), shows, "{unit:?} {case}: Undo");
+                x.s.redo().unwrap();
+                x.comes_to_play(unit.bass);
+                x.settle();
+                assert_eq!(x.shown(), yours(&bass), "{unit:?} {case}: Redo");
+            }
+        }
+    }
+}
+
 /// While Co-Producer has a request open, a load is the composer's own step.
 #[test]
 fn a_load_during_a_co_producer_request_is_the_composers() {
