@@ -462,6 +462,29 @@ fn hand(p: &LooperPanel) -> Option<f32> {
     })
 }
 
+/// However many layers there are, the innermost ring keeps clear of the
+/// words inside: their lower corners are 63 points from the middle.
+#[test]
+fn the_layers_leave_room_for_the_words() {
+    for n in 1..=12 {
+        let mut l = live(made(LoopState::Playing, 4, n), NOTHING);
+        l.peaks[0] = vec![Arc::new([1.; PEAKS]); n.into()];
+        let p = LooperPanel::of(&row(), &l);
+        let own = Ink::Loop(LoopId::One);
+        assert_eq!(lines(&p, own, 2.2).len(), usize::from(n.min(4)));
+        let ring = p.cards[0].ring.iter();
+        let ends = ring.filter_map(|s| match s {
+            RingShape::Lines { lines, ink, .. } if *ink == own => Some(lines),
+            _ => None,
+        });
+        let near = ends
+            .flatten()
+            .map(|[from, _]| (from.0 - 110.).hypot(from.1 - 110.));
+        let near = near.fold(f32::MAX, f32::min);
+        assert!(near > 65., "{n} layers: {near}");
+    }
+}
+
 #[test]
 fn the_ring_has_beats_layers_and_a_hand() {
     let peaks: LayerPeaks = Arc::new([0.5; PEAKS]);
@@ -1192,6 +1215,25 @@ fn quiet() -> (LooperRow, LooperLive) {
     (r, l)
 }
 
+/// Loops with `n` layers, one playing and one stopped.
+fn layered(n: u16) -> (LooperRow, LooperLive) {
+    let (r, mut l) = demo();
+    l.view.loops = [
+        LoopView {
+            position: 0.635,
+            ..made(LoopState::Playing, 4, n)
+        },
+        LoopView {
+            position: 0.3,
+            ..made(LoopState::Stopped, 6, n)
+        },
+    ];
+    let one = l.peaks[0].clone();
+    let all: Vec<_> = one.iter().cycle().take(n.into()).cloned().collect();
+    l.peaks = [all.clone(), all];
+    (r, l)
+}
+
 #[test]
 fn the_panel_is_painted_in_all_six_themes() {
     paint(Arc::new(gpui::NoopTextSystem::new()), |_, _| ());
@@ -1200,7 +1242,13 @@ fn the_panel_is_painted_in_all_six_themes() {
 /// Draws the panel in each theme with the typefaces of `text`, and gives
 /// each picture with its name to `keep`.
 pub fn paint(text: Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(&str, &image::RgbaImage)) {
-    for (name, (r, l)) in [("demo", demo()), ("quiet", quiet())] {
+    let all = [
+        ("demo", demo()),
+        ("quiet", quiet()),
+        ("layers-4", layered(4)),
+        ("layers-12", layered(12)),
+    ];
+    for (name, (r, l)) in all {
         let session = Arc::new(fake(r, l));
         let mut cx = HeadlessAppContext::with_platform(text.clone(), Arc::new(()), || {
             Ok(gpui_platform::current_headless_renderer().ok().flatten())

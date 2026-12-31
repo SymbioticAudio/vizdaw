@@ -742,14 +742,18 @@ impl<'a> Loop<'a> {
         ];
         let faint = self.loading || self.state == LoopState::Stopped;
         let shown = &self.peaks[..self.peaks.len().min(self.shown.into())];
-        for (n, peaks) in shown[shown.len().saturating_sub(RINGS)..]
-            .iter()
-            .enumerate()
-        {
-            let radius = 90. - n as f32 * 10.;
+        let newest = &shown[shown.len().saturating_sub(RINGS)..];
+        // Four lie closer, so that the words inside keep clear of them.
+        let (step, tall) = if newest.len() < RINGS {
+            (10., 4.)
+        } else {
+            (7., 3.)
+        };
+        for (n, peaks) in newest.iter().enumerate() {
+            let radius = 90. - n as f32 * step;
             let lines = peaks.iter().enumerate().map(|(i, peak)| {
                 let half = if peak.is_finite() {
-                    peak.clamp(0., 1.) * 4.
+                    peak.clamp(0., 1.) * tall
                 } else {
                     0.
                 };
