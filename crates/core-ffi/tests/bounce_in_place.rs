@@ -96,6 +96,26 @@ fn the_file_starts_at_the_first_region() {
 }
 
 /// The file is where it was in the song, the pickup included.
+/// The new region's ramp comes before a sound that is not loud yet, too.
+#[test]
+fn a_sound_that_begins_softly_is_not_ramped() {
+    let _g = serial();
+    let mut s = Song::played();
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 4);
+    let mut audio = [0.5; 48_000];
+    // Below −96 dBFS.
+    audio[..60].fill(1e-5);
+    let d = s.saved(&[("vox", &audio)]);
+    let file = d.made(d.start(&[vox]).unwrap()).remove(0);
+    let begins = file.tick as f64 * BEAT as f64 / Q as f64;
+    let sound = file.left.iter().position(|x| *x != 0.0).unwrap();
+    assert!(file.heard().0 > sound as u64 + 30, "it is soft at first");
+    assert!(sound as u64 >= EDGE, "after {sound} frames");
+    assert!(begins <= (4 * BEAT - EDGE) as f64 + 1.0, "at {begins}");
+    done(d.x);
+}
+
 #[test]
 fn a_pickup_is_in_the_file() {
     let _g = serial();

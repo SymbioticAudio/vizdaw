@@ -3,7 +3,7 @@
 //!
 //! **What is in a file.** It begins where its part does, and ends where the
 //! last of its tail is gone, or at the limit. It lands as a region, whose
-//! edges ramp: where the song has room before a sound that is loud at once,
+//! edges ramp: where the song has room before a sound that is there at once,
 //! the file begins earlier by the ramp, and where the limit leaves room
 //! it ends later by it. A region begins on a tick, so the file's first frame
 //! is one that a tick has.
@@ -340,7 +340,9 @@ fn render(
             temps.remove(&temp);
             continue;
         };
-        let tick = begin(&table, start, h.first, loud.saturating_sub(edge));
+        // What is there before it is loud keeps its level too.
+        let sound = ear.from.unwrap_or(loud);
+        let tick = begin(&table, start, h.first, sound.saturating_sub(edge));
         let from = table.tick_to_frame(tick);
         let last = table.tick_to_frame(h.last);
         // The ramp comes after the sound, if the limit leaves room for it.
@@ -351,7 +353,7 @@ fn render(
             from: *strip,
             tick,
             temp,
-            temp_from: ear.from.unwrap_or(loud),
+            temp_from: sound,
             rate: job.plan.rate,
             start: from,
             frames: to.saturating_sub(from),

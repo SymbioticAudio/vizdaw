@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `vizdaw.test.gain` | stereo gain (param 0) with a configurable latency (param 1, restarts); param 2 "Wiggle" makes it perform a UI-style gesture setting Gain; state round-trips both values; CLAP `render`, with unlisted test switches 3 (reads the offline mode), 4 (declares a hard real-time requirement), 5 (sets its own Gain outside a gesture, as a preset it loads itself, and tells the host through `params.rescan(VALUES)`) and 6 (reports changed settings each time its Gain is set) |
 //! | `vizdaw.test.ducker` | main × (1 − min(1, peak(sidechain))) per block; sidechain on input port 1 |
-//! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k |
+//! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k, all equally loud, or each as loud as its velocity while its Gain is above 1 |
 //! | `vizdaw.test.nan` | writes NaN into every block |
 //! | `vizdaw.test.bank` | passes audio through; 24 automatable parameters (ids 100–123) that only store their values |
 //! | `vizdaw.test.crasher` | crashes when activated: SIGSEGV, unless [`set_crash`] chose another way for its copy of the bundle |
