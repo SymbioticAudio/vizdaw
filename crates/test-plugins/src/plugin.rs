@@ -519,6 +519,8 @@ impl PluginLatencyImpl for MainThread<'_> {
 struct Voice {
     key: Option<u8>,
     phase: f32,
+    /// 1, or its velocity where the synth's Gain is above 1.
+    level: f32,
 }
 
 pub struct Processor<'a> {
@@ -576,6 +578,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
     ) -> Result<ProcessStatus, PluginError> {
         let n = audio.frames_count() as usize;
         if self.shared.kind == Kind::Synth4 {
+            self.shared.read_params(events.input, true);
             return self.synth(&mut audio, events, n);
         }
         self.shared.read_params(events.input, true);
@@ -670,6 +673,7 @@ impl Processor<'_> {
     ) -> Result<ProcessStatus, PluginError> {
         let mut voices = self.voices;
         let rate = self.rate.max(1.0);
+        let by_velocity = self.shared.gain() > 1.0;
         // Render each output in turn, replaying the events per output.
         for (k, slot) in voices.iter_mut().enumerate() {
             let mut v = *slot;
@@ -686,7 +690,7 @@ impl Processor<'_> {
                         Some(key) => {
                             let f = 440.0 * 2f32.powf((f32::from(key) - 69.0) / 12.0);
                             v.phase = (v.phase + f / rate).fract();
-                            0.25 * (2.0 * v.phase - 1.0)
+                            0.25 * (2.0 * v.phase - 1.0) * v.level
                         }
                         None => 0.0,
                     };
@@ -695,16 +699,18 @@ impl Processor<'_> {
                 let Some(e) = evs.next() else {
                     break;
                 };
-                let (chan, key, on) = match e.as_core_event() {
+                let (chan, key, on, velocity) = match e.as_core_event() {
                     Some(CoreEventSpace::NoteOn(x)) => (
                         x.pckn().channel.into_specific(),
                         x.pckn().key.into_specific(),
                         true,
+                        x.velocity() as f32,
                     ),
                     Some(CoreEventSpace::NoteOff(x)) => (
                         x.pckn().channel.into_specific(),
                         x.pckn().key.into_specific(),
                         false,
+                        0.0,
                     ),
                     Some(CoreEventSpace::Midi(m)) => {
                         let [s, d1, d2] = m.data();
@@ -713,7 +719,8 @@ impl Processor<'_> {
                         if !on && !off {
                             continue;
                         }
-                        (Some(u16::from(s & 0x0F)), Some(u16::from(d1)), on)
+                        let velocity = f32::from(d2) / 127.0;
+                        (Some(u16::from(s & 0x0F)), Some(u16::from(d1)), on, velocity)
                     }
                     _ => continue,
                 };
@@ -728,6 +735,7 @@ impl Processor<'_> {
                     v = Voice {
                         key: Some(key),
                         phase: 0.0,
+                        level: if by_velocity { velocity } else { 1.0 },
                     };
                 } else if v.key == Some(key) {
                     v.key = None;
