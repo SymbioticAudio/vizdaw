@@ -10,12 +10,15 @@ use core_control::pattern::OFFERED;
 use core_control::registry::{ArgValue, InSong};
 use vizdaw_app::commands::{perform_from_menu, run};
 use vizdaw_app::document::PATTERNS_UNCHANGED;
-use vizdaw_app::editor::GESTURE_OPEN;
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN};
+use vizdaw_app::list::ListKind;
 use vizdaw_app::manual_view::ManualModel;
 use vizdaw_app::pattern_commands::get;
+use vizdaw_app::pattern_hits::{PATTERN_GONE, PATTERN_REFUSAL, PATTERNS_NOT_LISTED};
+use vizdaw_app::strip_chart::ChartSlot;
 use vizdaw_app::testing::demo_fake;
 use vizdaw_app::{DocSession, DocumentModel};
-use vizdaw_ffi::edit::EditCommand;
+use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
 use vizdaw_ffi::record::RecordSpecRow;
 use vizdaw_ffi::session::RECORDING_LANES;
@@ -292,4 +295,190 @@ fn the_manual_tells_of_patterns_beside_one() {
     m.open("step-editor", "steps").unwrap();
     m.set_in_song(InSong::default());
     assert_eq!(m.page == "step-editor", OFFERED);
+}
+
+// MARK: Shown in the other editors (plan Task 9)
+
+/// List › Insert Note at bar 1, in the pattern; the song stays as it was.
+fn insert_into_the_pattern(fx: &Song, doc: &mut DocumentModel) {
+    let lane = fx.s.pattern_read(fx.pattern).unwrap().lane;
+    let target = EditorTarget::Lane { seq: fx.seq, lane };
+    doc.select(Some(fx.seq));
+    doc.open_detail(target, Some(DetailEditorKind::List));
+    let before = fx.s.debug_document_json();
+    doc.list_insert(Some(ListKind::Note));
+    assert_eq!(doc.status(), Some(PATTERN_REFUSAL));
+    assert_eq!(fx.s.debug_document_json(), before);
+}
+
+#[test]
+fn drawing_into_a_pattern_leaves_the_song_as_it_was() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    // The Drum Grid makes the track a drum track, then paints nothing.
+    let target = doc.layout().detail.as_ref().unwrap().target;
+    doc.open_detail(target, Some(DetailEditorKind::DrumGrid));
+    let track = fx.s.pattern_read(fx.pattern).unwrap().lane;
+    let lanes = doc.drum_lanes();
+    let at = lanes.iter().position(|l| l.lane == track).unwrap();
+    let names: Vec<_> = lanes[at].rows.iter().map(|r| r.name.as_str()).collect();
+    assert!(names.contains(&"Kick"), "a pattern's rows: {names:?}");
+    let before = fx.s.debug_document_json();
+    doc.set_status(None);
+    doc.drum_stroke_began(at, 0, 100, 0, 384, None, false);
+    doc.drum_stroke_moved(20_000, 384, None);
+    doc.drum_stroke_ended(20_000, 384, None);
+    assert_eq!(doc.status(), Some(PATTERN_REFUSAL));
+    assert_eq!(fx.s.debug_document_json(), before);
+}
+
+#[test]
+fn the_offer_converts_in_one_undo_step() {
+    let (fx, mut doc) = song();
+    assert!(!doc.convert_offered_pattern(), "nothing is offered yet");
+    insert_into_the_pattern(&fx, &mut doc);
+    let before = fx.s.debug_document_json();
+    assert_eq!(doc.pattern_offer(), Some(fx.pattern));
+    assert!(doc.convert_offered_pattern());
+    assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
+    assert!(!doc.has_pattern());
+    let label = doc.snapshot().undo_label.clone();
+    assert_eq!(label.as_deref(), Some("Convert to Notes"));
+    // Now it takes the note.
+    doc.list_insert(Some(ListKind::Note));
+    assert_eq!(doc.status(), None);
+    doc.undo();
+    doc.undo();
+    assert_eq!(fx.s.debug_document_json(), before);
+}
+
+/// The offer is of the text shown and the pattern there.
+#[test]
+fn an_offer_goes_when_its_pattern_does() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    run("pattern.to_notes", &[int("region", fx.pattern)], &mut doc).unwrap();
+    doc.set_status(Some(PATTERN_REFUSAL.into()));
+    assert_eq!(doc.pattern_offer(), None);
+}
+
+#[test]
+fn list_and_strip_chart_say_so() {
+    let (fx, mut doc) = song();
+    let lane = fx.s.pattern_read(fx.pattern).unwrap().lane;
+    let slot = DetailSlot::Pane;
+    let says = |doc: &mut DocumentModel, target| {
+        doc.open_detail(target, Some(DetailEditorKind::List));
+        let list = doc.list_leaves_patterns_in(slot);
+        doc.open_detail(target, Some(DetailEditorKind::StripChart));
+        (list, doc.strip_leaves_patterns(ChartSlot::Pane))
+    };
+    let seq = fx.seq;
+    let on = |lane| EditorTarget::Lane { seq, lane };
+    let region = |region| EditorTarget::Region { seq, lane, region };
+    assert_eq!(says(&mut doc, on(lane)), (true, true));
+    assert_eq!(says(&mut doc, on(fx.empty)), (false, false));
+    assert_eq!(says(&mut doc, region(fx.pattern)), (true, true));
+    assert_eq!(says(&mut doc, region(fx.notes)), (false, false));
+    doc.open_detail(EditorTarget::Sequence { seq }, Some(DetailEditorKind::List));
+    assert!(
+        doc.list_leaves_patterns_in(slot),
+        "one of its tracks has one"
+    );
+    assert_eq!(
+        PATTERNS_NOT_LISTED,
+        "Patterns are not listed here. Open the Step Editor."
+    );
+}
+
+/// A new pattern plays nothing yet, and still is something on its track.
+#[test]
+fn a_take_with_only_a_pattern_counts() {
+    vizdaw_ffi::host::force_offline();
+    let s = vizdaw_ffi::Session::new_demo_audio().unwrap();
+    let mut doc = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+    assert!(doc.edit(EditCommand::Sequence {
+        edit: SequenceEdit::New { name: "New".into() },
+    }));
+    let sequences = &doc.snapshot().sequences;
+    let seq = sequences.iter().map(|q| q.id).max().unwrap();
+    let new_track = || {
+        s.new_track(seq, TrackKindRow::Midi, None).unwrap();
+        s.lanes(seq).unwrap().last().unwrap().id
+    };
+    let (track, blank) = (new_track(), new_track());
+    let mut doc = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+    doc.select(Some(seq));
+    assert!(doc.midi_import_tempo_locked(), "an empty sequence");
+    let place = [
+        int("track", track),
+        int("tick", 0),
+        int("length", BAR),
+        text("name", "Beat"),
+    ];
+    run("pattern.create", &place, &mut doc).unwrap();
+    let rows = doc.lane_rows(seq);
+    // A new track's destination and input aside: what it holds.
+    let row = |id| {
+        let mut row = rows.iter().find(|l| l.id == id).unwrap().clone();
+        (row.input, row.midi_dest, row.audio_out) = (None, None, None);
+        row
+    };
+    assert_eq!(row(track).midi_event_count, 0, "it plays nothing yet");
+    assert!(!vizdaw_ffi::tracks::row_is_blank(&row(track)));
+    assert!(vizdaw_ffi::tracks::row_is_blank(&row(blank)));
+    assert!(!doc.midi_import_tempo_locked());
+}
+
+/// Refused in the middle of a drag, converting can be tried again.
+#[test]
+fn an_offer_refused_for_now_stays() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    fx.s.begin_edit("Drag".into()).unwrap();
+    assert!(!doc.convert_offered_pattern());
+    let why = doc.status().unwrap().to_owned();
+    assert_ne!(why, PATTERN_REFUSAL);
+    assert_eq!(doc.pattern_offer(), Some(fx.pattern), "beside {why:?}");
+    fx.s.abort_edit().unwrap();
+    assert!(doc.convert_offered_pattern());
+    assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
+}
+
+#[test]
+fn an_offer_goes_when_another_sequence_is_shown() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    doc.select(None);
+    assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
+    doc.select(Some(fx.seq));
+    doc.set_status(Some(PATTERN_REFUSAL.into()));
+    assert_eq!(doc.pattern_offer(), None, "not only out of sight");
+}
+
+/// The pattern went without the app hearing of it yet.
+#[test]
+fn converting_a_pattern_that_is_gone_says_so() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    let region = vec![vizdaw_ffi::co_producer_fixture::int("region", fx.pattern)];
+    fx.s.run_translated("pattern.to_notes".into(), region)
+        .unwrap();
+    let before = fx.s.debug_document_json();
+    assert!(!doc.convert_offered_pattern());
+    assert_eq!(doc.status(), Some(PATTERN_GONE));
+    assert_eq!(doc.pattern_offer(), None);
+    assert_eq!(fx.s.debug_document_json(), before);
+}
+
+/// Only a note is refused: a controller gets a region of its own.
+#[test]
+fn the_list_puts_a_controller_over_a_pattern() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    doc.set_status(None);
+    let before = fx.s.debug_document_json();
+    doc.list_insert(Some(ListKind::Cc));
+    assert_eq!(doc.status(), None);
+    assert_ne!(fx.s.debug_document_json(), before);
 }

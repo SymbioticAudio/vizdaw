@@ -1839,6 +1839,7 @@ fn with_chords_block() -> FakeSession {
             region: None,
             loops: 1,
             name: None,
+            pattern: false,
         }],
     );
     f

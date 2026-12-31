@@ -184,6 +184,7 @@ fn each_region_is_one_block_and_loose_events_still_group() {
             region: Some(m.r1.0),
             loops: 1,
             name: None,
+            pattern: false,
         },
         BlockRow {
             start: BAR,
@@ -196,6 +197,7 @@ fn each_region_is_one_block_and_loose_events_still_group() {
             region: Some(m.r2.0),
             loops: 0,
             name: Some("Verse".into()),
+            pattern: false,
         },
         BlockRow {
             start: 4 * BAR,
@@ -208,6 +210,7 @@ fn each_region_is_one_block_and_loose_events_still_group() {
             region: None,
             loops: 1,
             name: None,
+            pattern: false,
         },
         BlockRow {
             start: 8 * BAR,
@@ -220,6 +223,7 @@ fn each_region_is_one_block_and_loose_events_still_group() {
             region: None,
             loops: 1,
             name: None,
+            pattern: false,
         },
     ];
     assert_eq!(got, want);
@@ -305,6 +309,7 @@ fn audio_regions_are_their_own_blocks() {
                 region: Some(r.id),
                 loops: 1,
                 name: r.region_name.clone(),
+                pattern: false,
             })
             .collect();
         assert_eq!(got, want, "{rule:?}");

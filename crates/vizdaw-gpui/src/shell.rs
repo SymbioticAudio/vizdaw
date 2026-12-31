@@ -39,6 +39,7 @@ use vizdaw_app::commands;
 use vizdaw_app::editor::{DetailSlot, MainView, PaneSide, PaneView, ViewLayouts};
 use vizdaw_app::marker_list::{MarkerList, MarkerListRow};
 use vizdaw_app::mixer::MixerPlacement;
+use vizdaw_app::pattern_hits::CONVERT_TO_NOTES;
 use vizdaw_app::record::PopoverHost;
 use vizdaw_app::strip_chart::ChartSlot;
 use vizdaw_app::surface_relay::RelayStep;
@@ -1663,6 +1664,7 @@ impl DocumentWindow {
 
     fn status_line(
         status: String,
+        offer: bool,
         scope: &mut RegistryScope,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1690,6 +1692,21 @@ impl DocumentWindow {
                     .whitespace_nowrap()
                     .child(status),
             )
+            // A note refused in a pattern: what to do about it.
+            .children(offer.then(|| {
+                transport_bar::button(
+                    "convert-pattern",
+                    CONVERT_TO_NOTES,
+                    true,
+                    colors::bar(),
+                    scope,
+                )
+                .h(px(20.))
+                .min_w(px(0.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.with_model(cx, |d| d.convert_offered_pattern());
+                }))
+            }))
             .child(
                 transport_bar::button("dismiss-status", "Dismiss", true, colors::bar(), scope)
                     .h(px(20.))
@@ -2914,6 +2931,9 @@ impl DocumentWindow {
         self.sync_roll_focus(roll_mounted, window, cx);
         self.follow_focus(window, cx);
         self.follow_status(&status, window, cx);
+        let offer = self
+            .read_model(cx, |d| d.pattern_offer().is_some())
+            .unwrap_or(false);
         if let Some((_, _, title)) = &shown
             && *title != self.title
         {
@@ -2961,7 +2981,7 @@ impl DocumentWindow {
             .children(menu_bar)
             .children(body)
             .when_some(status, |d, status| {
-                d.child(Self::status_line(status, &mut root.container(), cx))
+                d.child(Self::status_line(status, offer, &mut root.container(), cx))
             })
             .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
@@ -3259,6 +3279,9 @@ impl Render for DocumentWindow {
         let popover = bar.as_ref().and_then(|b| b.record_popover.as_ref());
         self.follow_record_popover(&plan, popover, window, cx);
         self.follow_status(&status, window, cx);
+        let offer = self
+            .read_model(cx, |d| d.pattern_offer().is_some())
+            .unwrap_or(false);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -3339,7 +3362,7 @@ impl Render for DocumentWindow {
             .children(bars)
             .child(regions)
             .when_some(status, |d, status| {
-                d.child(Self::status_line(status, &mut root.container(), cx))
+                d.child(Self::status_line(status, offer, &mut root.container(), cx))
             })
             .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())

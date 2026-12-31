@@ -553,6 +553,20 @@ impl DocumentModel {
         ListKind::INSERTABLE.to_vec()
     }
 
+    /// Whether a track `slot`'s list covers has a pattern in its range:
+    /// the list says it does not show it.
+    pub fn list_leaves_patterns_in(&self, slot: DetailSlot) -> bool {
+        let Some(t) = self.list_target_in(slot) else {
+            return false;
+        };
+        let lanes: Vec<u64> = match t.lane() {
+            Some(lane) => vec![lane],
+            None => self.lane_rows(t.seq()).iter().map(|l| l.id).collect(),
+        };
+        let range = self.target_ticks(&t).map(|r| r.start..r.end);
+        self.has_pattern_on(t.seq(), lanes, range)
+    }
+
     pub fn list_insert(&mut self, kind: Option<ListKind>) {
         self.list_insert_in(DetailSlot::Pane, kind);
     }
@@ -603,6 +617,13 @@ impl DocumentModel {
             );
             return;
         };
+        if k == ListKind::Note
+            && let Some(l) = lane
+            && let Some(region) = self.pattern_refusing(l.seq, l.lane, tick)
+        {
+            self.refuse_in_pattern(l.seq, l.lane, region);
+            return;
+        }
         let before: BTreeSet<u64> = self
             .list_rows_in(slot)
             .iter()

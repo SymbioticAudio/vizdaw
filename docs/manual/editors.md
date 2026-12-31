@@ -48,6 +48,12 @@ The bar at its top holds the tools (Arrow, Pencil, Eraser), the **Keyboard** tog
 
 A note sounds when you press it. Click the keyboard at the left to hear a pitch. Click the ruler to move the playhead; drag along it to select a time range. Drag along its bottom strip to draw the loop, or drag the loop's ends or middle to change it.
 
+## Patterns in the editors
+
+A pattern plays steps, not notes. The Piano Roll and the Drum Grid show what it plays dimmed, with a dashed outline, and you cannot select or change it there. A looped pattern shows its first pass only.
+Drawing, inserting or dragging a note into a pattern is refused. The status line then offers **Convert to Notes**, which makes the pattern an ordinary region, as one undo step.
+The List and the Strip Chart do not show what a pattern plays, and say so. Change a pattern in the Step Editor.
+
 ## Copy, paste, duplicate and repeat
 
 These work in the pane that has the keys: the arrange window, or an editor in the bottom pane or in its own window. Opening an editor gives it the keys, and so does a click anywhere in its pane. A thin line shows which pane has them.

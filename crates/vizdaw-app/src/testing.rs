@@ -137,6 +137,7 @@ struct State {
     output_paths: Vec<OutputPathRow>,
     lanes_reads: usize,
     event_reads: usize,
+    pattern_reads: usize,
     auditions: Vec<(String, u8, u64, u16)>,
     /// What `audition` answers when it is not refused: false is "this
     /// session does not hold the engine".
@@ -755,6 +756,7 @@ impl FakeSession {
             output_paths: vec![],
             lanes_reads: 0,
             event_reads: 0,
+            pattern_reads: 0,
             auditions: vec![],
             audition_sent: true,
             mixer: MixerSnapshot {
@@ -1510,6 +1512,11 @@ impl FakeSession {
     /// `drum_lanes` calls.
     pub fn drum_lanes_reads(&self) -> usize {
         self.st().drums.reads
+    }
+
+    /// `pattern_hits` calls.
+    pub fn pattern_reads(&self) -> usize {
+        self.st().pattern_reads
     }
 
     /// `lane_events` calls.
@@ -3453,7 +3460,9 @@ impl DocSession for FakeSession {
     }
     fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError> {
         // Of the scripted rows, worked out by the core.
-        let s = self.st();
+        let mut s = self.st();
+        s.pattern_reads += 1;
+        Self::scripted(&mut s, "pattern_hits")?;
         let mut hits = Vec::new();
         for r in s.events.get(&(seq, lane)).into_iter().flatten() {
             if r.pattern.is_some() {
@@ -5725,6 +5734,7 @@ pub fn block_row(start: i64, end: i64, events: &[u64]) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -6138,6 +6148,39 @@ pub fn note_row(id: u64, tick: i64, pitch: u8) -> EventRow {
         velocity: 0x8000,
         duration: 15_360,
         ..EventRow::blank(id, tick, EventKindRow::Note)
+    }
+}
+
+/// MIDI region `id` with a pattern, "Beat", `bars` bars long from `tick`:
+/// a bar of Kick (36) on beats 1 and 3 and Snare (38) on 2 and 4, each hit
+/// half a sixteenth, played over and over.
+pub fn beat_row(id: u64, tick: i64, bars: i64) -> EventRow {
+    use vizdaw_ffi::pattern::{StepCell, StepRowRow, StepSizeRow};
+    let row = |id: u64, name: &str, note: u8, on: [usize; 2]| StepRowRow {
+        id,
+        name: name.into(),
+        note,
+        dest: None,
+        mute: false,
+        size: StepSizeRow::Sixteenth,
+        hit_len: 50,
+        steps: (0..16)
+            .map(|i| StepCell {
+                velocity: if on.contains(&i) { 100 << 9 } else { 0 },
+                repeats: 1,
+            })
+            .collect(),
+    };
+    EventRow {
+        duration: bars * BAR,
+        ref_loops: 1,
+        region_name: Some("Beat".into()),
+        pattern: Some(PatternRow {
+            phase: 0,
+            swing: 50,
+            rows: vec![row(1, "Kick", 36, [0, 8]), row(2, "Snare", 38, [4, 12])],
+        }),
+        ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
     }
 }
 

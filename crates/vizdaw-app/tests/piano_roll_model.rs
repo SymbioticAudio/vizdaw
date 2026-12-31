@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use support::{FakeSession, block_row, lane_row, note_row, roll_fake};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
+use vizdaw_app::testing::beat_row;
 use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
@@ -519,4 +520,101 @@ fn a_vanished_lane_leaves_a_torn_window() {
     commands::run("track.delete", &[], &mut m).unwrap();
     assert_eq!(window_lanes(&m, w), None);
     assert_eq!(m.roll_shown_lanes_in(Window(w)), vec![key(31)]);
+}
+
+// MARK: Patterns
+
+/// The roll on Chords, with notes 1 and 2 and a two-bar pattern, 5, at
+/// bar 2.
+fn with_pattern() -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(roll_fake());
+    let mut rows = vec![note_row(1, 0, 60), note_row(2, 15_360, 64)];
+    rows.push(beat_row(5, 61_440, 2));
+    f.set_events(3, 31, rows);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(lane_target(31), Some(DetailEditorKind::PianoRoll));
+    (f, m)
+}
+
+#[test]
+fn a_patterns_hits_are_a_list_of_their_own() {
+    let (_, m) = with_pattern();
+    let lanes = m.roll_lane_notes();
+    let ids: Vec<u64> = lanes[0].notes().iter().map(|n| n.id).collect();
+    assert_eq!(ids, [1, 2], "no hit among the notes");
+    let hits = lanes[0].patterns().all_hits();
+    assert_eq!(hits.len(), 8, "two bars of four");
+    assert_eq!((hits[0].tick, hits[0].pitch), (61_440, 36));
+}
+
+#[test]
+fn select_all_leaves_them_out() {
+    let (_, mut m) = with_pattern();
+    assert!(m.roll_select_all_in(vizdaw_app::editor::DetailSlot::Pane));
+    assert_eq!(m.selection().events, [1, 2]);
+    // On the pattern's own region there is nothing to select.
+    m.open_detail(
+        EditorTarget::Region {
+            seq: 3,
+            lane: 31,
+            region: 5,
+        },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    assert!(!m.roll_select_all_in(vizdaw_app::editor::DetailSlot::Pane));
+    assert!(!m.roll_lane_notes()[0].patterns().is_empty());
+}
+
+#[test]
+fn hits_are_read_once_per_version() {
+    let (f, mut m) = with_pattern();
+    for _ in 0..2 {
+        assert_eq!(m.roll_lane_notes()[0].patterns().all_hits().len(), 8);
+        assert_eq!(m.shown_lane_patterns(31).all_hits().len(), 8);
+        assert_eq!(m.pattern_at(3, 31, 61_440), Some(5));
+    }
+    assert_eq!(m.piano_roll().builds(), 1);
+    assert_eq!(f.pattern_reads(), 1);
+    m.rename_track(31, "Keys");
+    m.roll_lane_notes();
+    m.shown_lane_patterns(31);
+    assert_eq!(f.pattern_reads(), 2, "a new version is read again");
+}
+
+#[test]
+fn a_song_without_patterns_reads_no_hits() {
+    let (f, m) = make(lane_target(31), None);
+    assert!(m.roll_lane_notes()[0].patterns().is_empty());
+    assert_eq!(m.pattern_at(3, 31, 0), None);
+    assert_eq!(f.pattern_reads(), 0);
+}
+
+/// A busy core's answer is asked for again.
+#[test]
+fn a_busy_read_of_hits_is_tried_again() {
+    let (f, mut m) = with_pattern();
+    m.rename_track(31, "Keys");
+    f.fail_next(
+        "pattern_hits",
+        vizdaw_ffi::VizError::Busy {
+            message: "busy".into(),
+        },
+    );
+    m.roll_lane_notes();
+    assert_eq!(m.roll_lane_notes()[0].patterns().all_hits().len(), 8);
+}
+
+#[test]
+fn a_tick_in_a_pattern_finds_it() {
+    let (f, m) = with_pattern();
+    let bar = 61_440;
+    let at = |t| m.pattern_at(3, 31, t);
+    assert_eq!(at(bar - 1), None);
+    assert_eq!(at(bar), Some(5));
+    assert_eq!(at(3 * bar - 1), Some(5));
+    assert_eq!(at(3 * bar), None);
+    // Of two, the one starting latest, as drawing picks a region.
+    f.set_events(3, 31, vec![beat_row(5, bar, 2), beat_row(6, 2 * bar, 2)]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    assert_eq!(m.pattern_at(3, 31, 2 * bar), Some(6));
 }

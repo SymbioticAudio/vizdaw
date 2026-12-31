@@ -401,6 +401,16 @@ impl DocumentModel {
             .map_or_else(|| Arc::from([]), |(s, l)| self.lane_events(s, l))
     }
 
+    /// Whether the shown track has a pattern in the target's range: the
+    /// chart says it does not show it.
+    pub fn strip_leaves_patterns(&self, slot: ChartSlot) -> bool {
+        let (Some(t), Some((seq, lane))) = (self.strip_target(slot), self.strip_lane(slot)) else {
+            return false;
+        };
+        let range = self.target_ticks(&t).map(|r| r.start..r.end);
+        self.has_pattern_on(seq, [lane], range)
+    }
+
     /// `row`'s values on the shown track (the tempo from the sequence).
     pub fn strip_values(&self, slot: ChartSlot, row: StripLane) -> Vec<StripValue> {
         let tempo = self

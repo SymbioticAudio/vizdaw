@@ -392,3 +392,19 @@ fn a_pasted_pattern_saves_and_opens() {
     assert_eq!(back.pattern_hits(seq.0, lane.0).unwrap(), hits);
     back.close().unwrap();
 }
+
+#[test]
+fn a_block_says_it_is_a_pattern() {
+    let s = song();
+    let session = Session::from_document(s.doc.clone()).unwrap();
+    let rule = vizdaw_ffi::blocks::BlockRule::WholeLane;
+    let blocks = session.blocks(s.seq.0, s.lane.0, rule).unwrap();
+    let of = |region| blocks.iter().find(|b| b.region == Some(region)).unwrap();
+    assert!(of(s.region).pattern);
+    let to_notes = vec![vizdaw_ffi::co_producer_fixture::int("region", s.region)];
+    session
+        .run_translated("pattern.to_notes".into(), to_notes)
+        .unwrap();
+    let blocks = session.blocks(s.seq.0, s.lane.0, rule).unwrap();
+    assert!(blocks.iter().all(|b| !b.pattern));
+}

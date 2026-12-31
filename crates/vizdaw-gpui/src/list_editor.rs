@@ -34,6 +34,7 @@ use vizdaw_app::list::{
     ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
     ValueResolution,
 };
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 
 use crate::detail_pane;
 use crate::registry::RegistryScope;
@@ -438,6 +439,8 @@ pub struct ListState {
     pub kinds: Vec<(ListKind, bool)>,
     /// Each destination: its ID, name and whether it shows.
     pub dests: Vec<(u64, String, bool)>,
+    /// A pattern in range is left out: the list says so.
+    pub leaves_patterns: bool,
 }
 
 impl ListState {
@@ -465,6 +468,7 @@ impl ListState {
             .collect();
         let filter = d.list_filter_in(slot);
         ListState {
+            leaves_patterns: d.list_leaves_patterns_in(slot),
             count: rows.len(),
             columns,
             first,
@@ -501,6 +505,11 @@ pub(crate) fn render(
         .flex_1()
         .min_h_0()
         .child(bar(editor, state, scope, window, cx))
+        .children(
+            state
+                .leaves_patterns
+                .then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope)),
+        )
         .child(detail_pane::divider())
         .child(table(editor, state, &mut scope.container(), cx))
         .into_any_element()

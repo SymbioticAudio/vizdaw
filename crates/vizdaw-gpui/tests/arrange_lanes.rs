@@ -700,6 +700,7 @@ fn a_co_producer_lane_paints_the_wash_under_its_blocks(cx: &mut TestAppContext) 
             region: None,
             loops: 1,
             name: None,
+            pattern: false,
         }],
     );
     let mut s = setup(cx, f);

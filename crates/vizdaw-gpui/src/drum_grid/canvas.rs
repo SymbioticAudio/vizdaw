@@ -33,8 +33,11 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     DEAD_ZONE, LoopPress, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
 };
-use vizdaw_app::drum_grid::{DrumView, MAX_TREE_ITEMS, NEW_TRACK_BAND, cell_label};
+use vizdaw_app::drum_grid::{
+    DrumView, MAX_TREE_ITEMS, NEW_TRACK_BAND, cell_label, pattern_row_label,
+};
 use vizdaw_app::editor::{DetailSlot, Tool};
+use vizdaw_app::pattern_hits::{LanePatterns, Mutes, PatternHit};
 use vizdaw_ffi::drum::{
     DrumBandKindRow, DrumBandRow, DrumCellRow, DrumGridLayoutRow, DrumHitRow, DrumRowRow,
     DrumSpotRow, drum_grid_cells, drum_row_velocity,
@@ -198,6 +201,7 @@ pub(super) fn grid_canvas(
         axis: view.axis,
         offset: view.offset,
         lanes: state.lanes.clone(),
+        patterns: state.patterns.clone(),
         layout: state.layout.clone(),
         selected_row: state.selected_row,
         selected: state.selected.clone(),
@@ -211,6 +215,7 @@ pub(super) fn grid_canvas(
     };
     let mut recorder = scope.children();
     let layout = view.layout.clone();
+    let hits_drawn = view.hits_drawn.clone();
     let (relayout, events) = (weak.clone(), weak);
     let painter = canvas(
         move |bounds, _, cx| {
@@ -223,7 +228,9 @@ pub(super) fn grid_canvas(
                 });
             }
             layout.set(bounds);
-            scene.prepare(bounds, &mut recorder)
+            let prepared = scene.prepare(bounds, &mut recorder);
+            *hits_drawn.borrow_mut() = prepared.pattern_hits();
+            prepared
         },
         move |bounds, prepared, window, cx| {
             prepared.paint(bounds, window, cx);
@@ -288,6 +295,7 @@ struct Scene {
     axis: TimeAxis,
     offset: f32,
     lanes: Arc<[vizdaw_ffi::drum::DrumLaneRow]>,
+    patterns: Vec<Arc<LanePatterns>>,
     layout: Arc<DrumGridLayoutRow>,
     selected_row: Option<vizdaw_app::drum_grid::DrumRowKey>,
     selected: Arc<std::collections::HashSet<u64>>,
@@ -348,6 +356,13 @@ struct Shape {
     outline: Option<bool>,
 }
 
+/// A pattern's hit, or the cell it falls in.
+#[derive(Clone, Copy)]
+struct PatternShape {
+    rect: Rect,
+    muted: bool,
+}
+
 /// One band laid out.
 enum BandPaint {
     Header {
@@ -358,6 +373,8 @@ enum BandPaint {
         top: f32,
         height: f32,
         tinted: bool,
+        /// What patterns play on it, under everything else.
+        pattern: Vec<PatternShape>,
         shapes: Vec<Shape>,
         velocity: Option<VelocityLane>,
     },
@@ -477,6 +494,29 @@ impl Scene {
                             false,
                         );
                     }
+                    let pattern = self.pattern_shapes(lane, r, b, w);
+                    if !pattern.is_empty() && listed < MAX_TREE_ITEMS {
+                        listed += 1;
+                        let f = Rect {
+                            x: 0.,
+                            y: top,
+                            w,
+                            h: b.cells as f32,
+                        }
+                        .clipped(w, body_h);
+                        if !f.empty() {
+                            recorder.record(
+                                "text",
+                                &pattern_row_label(
+                                    &r.name,
+                                    Mutes::of(pattern.iter().map(|s| s.muted)),
+                                ),
+                                canvas_rect(o, f.x, RULER_HEIGHT + f.y, f.w, f.h),
+                                true,
+                                false,
+                            );
+                        }
+                    }
                     let shapes = if self.matrix {
                         self.cell_shapes(r, b, w)
                     } else {
@@ -491,6 +531,7 @@ impl Scene {
                                 lane: l.lane,
                                 row: r.id,
                             }),
+                        pattern,
                         shapes,
                         velocity,
                     });
@@ -535,6 +576,67 @@ impl Scene {
         out
     }
 
+    /// What the track's patterns play on row `r` in view: in the matrix the
+    /// cells the hits start in, in the timeline the hits.
+    fn pattern_shapes(
+        &self,
+        lane: u32,
+        r: &DrumRowRow,
+        b: &DrumBandRow,
+        w: f32,
+    ) -> Vec<PatternShape> {
+        let Some(patterns) = self.patterns.get(lane as usize) else {
+            return vec![];
+        };
+        let (from, to) = (
+            self.axis.tick_at(0.),
+            self.axis.tick_at(w).saturating_add(1),
+        );
+        let step = self.step.max(1);
+        let mut out: Vec<PatternShape> = vec![];
+        for p in patterns.regions() {
+            let mine = |h: &PatternHit| h.pitch == r.note && h.dest == r.dest;
+            if self.matrix {
+                // A cell shows from its start: one step before the view too.
+                let shown = patterns.hits_in(p, from.saturating_sub(step), to);
+                // The last cell with a sounding hit, and with a muted one.
+                let mut last = [None; 2];
+                for h in shown.iter().filter(|h| mine(h)) {
+                    let cell = h.tick.div_euclid(step) * step;
+                    let last = &mut last[usize::from(h.muted)];
+                    if *last == Some(cell) {
+                        continue;
+                    }
+                    *last = Some(cell);
+                    let rect = self.cell_rect(cell, b).inset(CELL_INSET.0, CELL_INSET.1);
+                    if !rect.empty() && rect.x + rect.w > 0. && rect.x < w {
+                        out.push(PatternShape {
+                            rect,
+                            muted: h.muted,
+                        });
+                    }
+                }
+            } else {
+                for s in patterns.spans_in(p, (from, to), &self.axis, mine) {
+                    let rect = Rect {
+                        x: self.axis.x(s.start),
+                        y: self.top(b),
+                        w: self.axis.width_of_ticks(s.end - s.start).max(MIN_HIT_WIDTH),
+                        h: b.cells as f32,
+                    }
+                    .inset(0., CELL_INSET.1);
+                    if !rect.empty() && rect.x + rect.w > 0. && rect.x < w {
+                        out.push(PatternShape {
+                            rect,
+                            muted: s.muted,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The timeline's hits (`:198-206`): muted at 0.3, others at 0.85.
     fn hit_shapes(&self, r: &DrumRowRow, b: &DrumBandRow, w: f32) -> Vec<Shape> {
         r.hits
@@ -571,6 +673,28 @@ impl Scene {
 }
 
 impl Prepared {
+    /// Where the patterns' hits are drawn, from the ruler's bottom, and
+    /// whether each is muted.
+    fn pattern_hits(&self) -> Vec<(vizdaw_app::arrangement::Rect, bool)> {
+        let rows = self.bands.iter().filter_map(|b| match b {
+            BandPaint::Row { pattern, .. } => Some(pattern),
+            _ => None,
+        });
+        rows.flatten()
+            .map(|s| {
+                (
+                    vizdaw_app::arrangement::Rect {
+                        x: s.rect.x,
+                        y: s.rect.y,
+                        width: s.rect.w,
+                        height: s.rect.h,
+                    },
+                    s.muted,
+                )
+            })
+            .collect()
+    }
+
     fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let o = bounds.origin;
         let w = self.width;
@@ -600,6 +724,7 @@ impl Prepared {
                         top,
                         height,
                         tinted,
+                        pattern,
                         shapes,
                         velocity,
                     } => {
@@ -607,6 +732,18 @@ impl Prepared {
                             window.paint_quad(fill(
                                 rect(0., *top, w, *height),
                                 with_alpha(colors::selection(), SELECTED_ROW_ALPHA),
+                            ));
+                        }
+                        for s in pattern {
+                            let q = s.rect;
+                            let (face, line) = crate::detail_pane::hit_alphas(s.muted);
+                            window.paint_quad(quad(
+                                rect(q.x, q.y, q.w, q.h),
+                                px(crate::appearance::corner(colors::RADIUS.min(q.h / 2.))),
+                                face.map_or(Hsla::transparent_black(), region_fill_at),
+                                px(1.),
+                                with_alpha(colors::label(), line),
+                                BorderStyle::Dashed,
                             ));
                         }
                         for s in shapes {

@@ -47,6 +47,7 @@ use vizdaw_app::arrangement::{
 use vizdaw_app::automation_lane::{LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
 use vizdaw_app::list::PitchName;
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
@@ -553,6 +554,8 @@ pub struct StripChartState {
     /// the sequence's tracks.
     tracks: Option<(String, Vec<(u64, String)>)>,
     lane: Option<(u64, u64)>,
+    /// A pattern in range is left out: the chart says so.
+    leaves_patterns: bool,
     /// The playhead's tick, when the transport is on the chart's sequence.
     playhead: Option<f64>,
     playing: bool,
@@ -646,6 +649,7 @@ impl StripChartState {
                 .map(|s| (s.compress, settings.shape == ShapeKind::Free)),
             tracks,
             lane,
+            leaves_patterns: doc.strip_leaves_patterns(slot),
             playhead,
             playing,
             tempo,
@@ -678,7 +682,9 @@ pub(crate) fn render(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let bar = bar(chart, &state, &mut scope.container(), window, cx);
+    let leaves_patterns = state.leaves_patterns;
     let body = body(chart, state, &mut scope.container(), cx);
+    let note = leaves_patterns.then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope));
     div()
         .flex()
         .flex_col()
@@ -686,6 +692,7 @@ pub(crate) fn render(
         .min_h_0()
         .min_w_0()
         .child(bar)
+        .children(note)
         .child(detail_pane::divider())
         .child(body)
         .into_any_element()

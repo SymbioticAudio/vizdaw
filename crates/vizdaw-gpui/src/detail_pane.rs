@@ -81,6 +81,32 @@ pub(crate) fn divider() -> impl IntoElement {
     div().flex_none().h(px(DIVIDER)).bg(colors::border())
 }
 
+/// A line under an editor's bar: what of a pattern it does not show.
+pub(crate) fn patterns_note(text: &str, scope: &mut RegistryScope) -> impl IntoElement + use<> {
+    div()
+        .relative()
+        .flex_none()
+        .px_2()
+        .py_1()
+        .bg(rgb(colors::bar()))
+        .text_xs()
+        .text_color(rgb(colors::dim()))
+        .child(text.to_owned())
+        .child(scope.control("text", text, true))
+}
+
+/// A hit of a pattern as an editor draws it: its fill's alpha (`None`:
+/// outline only) and its outline's. A muted one does not sound, so it has
+/// no body.
+pub(crate) fn hit_alphas(muted: bool) -> (Option<f32>, f32) {
+    use crate::arrangement::colors;
+    if muted {
+        (None, colors::PATTERN_MUTED_LINE_ALPHA)
+    } else {
+        (Some(colors::PATTERN_HIT_ALPHA), colors::PATTERN_LINE_ALPHA)
+    }
+}
+
 /// The open detail (Swift `DetailPane`): its title and close button, a
 /// divider, then the editor.
 #[allow(clippy::too_many_arguments)]
