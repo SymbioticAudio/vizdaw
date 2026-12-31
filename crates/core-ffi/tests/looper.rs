@@ -2588,6 +2588,47 @@ fn a_take_that_another_song_cut_off_lands() {
     y.s.close().unwrap();
 }
 
+/// What ends a recording is audio that starts again. Moving the looper, or a
+/// change to another plug-in, does not (the manual says so).
+#[test]
+fn a_recording_goes_on_while_plugins_change() {
+    let _g = serial();
+    let x = song();
+    let doc = || core_model::file::from_json(&x.s.debug_document_json()).unwrap();
+    let doc_ = doc();
+    let master = doc_.mixer().master();
+    let mut strips = doc_.mixer().order().iter().copied();
+    let other = strips.find(|s| *s != master).unwrap();
+    x.press(Press::Loop(One));
+    x.wait_state(One, LoopState::Recording);
+    x.run(100);
+    let effect = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: "limiter".into(),
+        name: "Limiter".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    x.s.add_insert(master.0, Some(0), effect).unwrap();
+    x.run(300);
+    assert_eq!(x.state(One), LoopState::Recording, "one more effect");
+    let added = doc().mixer().strip(master).unwrap().inserts[0].id;
+    x.s.move_insert(x.slot, master.0, 0).unwrap();
+    x.run(300);
+    assert_eq!(x.state(One), LoopState::Recording, "moved on its strip");
+    x.s.move_insert(x.slot, other.0, 0).unwrap();
+    x.run(300);
+    assert_eq!(x.state(One), LoopState::Recording, "on another strip");
+    x.s.remove_insert(added.0).unwrap();
+    x.run(300);
+    assert_eq!(x.state(One), LoopState::Recording, "one effect less");
+    assert_eq!(x.layers(One).0, 0);
+    x.open_device_again();
+    x.wait_layers(One, 1);
+    assert_ne!(x.state(One), LoopState::Recording, "the device");
+    x.s.close().unwrap();
+}
+
 // ---- Files that cannot be written ----
 
 /// Nothing can be put into a song's folder of loops, until this is dropped.

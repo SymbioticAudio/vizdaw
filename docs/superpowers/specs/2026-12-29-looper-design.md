@@ -170,7 +170,7 @@ A MIDI press reaches the engine today up to about 16 ms plus one audio block lat
 
 **Exports:** DAWproject, AAF and MIDI leave the looper out, with a line that suggests To track.
 
-**Song format:** one new version. Songs without a looper are written as before. 27.2 will refuse a song with one, with its usual message.
+**Song format:** one new version. Every song is written in it, with a looper or without, so 27.2 will refuse any song saved by this version, with its usual message.
 
 ## 7. Tests
 

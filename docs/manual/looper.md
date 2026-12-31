@@ -14,26 +14,28 @@ It is an effect on a strip: put it on the strip of the microphone, guitar or ins
 ## Your first loop
 
 1. Click **+** in the strip's inserts and pick **Looper** in the **Built-in** folder. Its panel opens.
-2. Click the ring of **Loop 1** and play. The card says "Recording".
+2. Click the ring of **Loop 1** and play. The card says "Waiting" until the beat, then "Recording".
 3. Click the ring again where the phrase should start over. The loop plays, on the beat.
 4. Click once more to add a layer over it, and again to keep the layer. **Stop** ends it.
 
 [[cmd:looper.loop_1]] and [[cmd:looper.loop_2]] are the two rings, and [[cmd:looper.stop]] is **Stop**.
 
-If the panel says "Not hearing the input", the track's input does not reach the strip. Choose **Listen** beside it.
+If the panel says "Not hearing the input", the track's input does not reach the strip. On an audio track, choose **Listen** beside it.
 
 ## What a press does
 
 | The loop is | A press |
 |---|---|
 | Empty | Records. |
+| Waiting | Cancels the recording before it starts. |
 | Recording | Ends the recording and plays it. |
 | Playing | Starts a new layer (overdub). |
 | Overdubbing | Keeps the layer and plays on. |
-| Stopped | Plays from the top, on the nearest beat. |
+| Stopped | Plays from the top: on the nearest beat, or at once if the loop is Free or nothing else is playing. |
 
+- While a recording runs on to its bar or beat ("Finishing"), a press does nothing. A press on a loop that is running out after **Stop** makes it play on.
 - An overdub over several rounds makes one layer per round. A silent round makes none.
-- Pressing one loop while the other records ends that recording and keeps it.
+- Pressing one loop while the other records ends that recording and keeps it. The loop plays on, but not with **Take Turns**. A loop that is only waiting is cancelled.
 - **Stop** while recording keeps the loop without playing it. While overdubbing it drops the round you are in, and keeps the rounds before.
 - **Now**, **Loop End** and **Fade** choose when a stopped loop falls silent: at once, at its end, or faded out over the rest of it. A second press of **Stop** is always at once.
 - Hold **Stop** for one second to clear both loops. **Clear** on a card clears that loop. Edit ▸ Undo brings them back. [[cmd:looper.clear]] and [[cmd:looper.clear_all]] do the same by command.
@@ -47,7 +49,7 @@ Each card has a length: **Bars**, **Beats** or **Free**, with **−** and **+** 
 - With a number set, up to 32, the recording ends by itself. A press before that ends it at the nearest bar or beat.
 - **Free** keeps the exact time between your two presses, and does not follow the beat.
 
-A Bars or Beats loop starts on the nearest beat of the song. The length is fixed once the loop is recorded; clear it to choose again. [[cmd:looper.set_length]] sets the length by command.
+A Bars or Beats loop starts on the nearest beat while the song or the other loop plays, and else at once. The length is fixed once the loop is recorded; clear it to choose again. [[cmd:looper.set_length]] sets the length by command.
 
 The two loops need not be equally long. Set Loop 1 to 4 beats and Loop 2 to 6: they share one beat and drift against each other. After 12 beats, three rounds of the 4 and two of the 6, both start together again. In 4/4 the panel says "Meet every 3 bars". With a Free loop it says "Free: not in step".
 
@@ -58,7 +60,7 @@ The two loops need not be equally long. Set Loop 1 to 4 beats and Loop 2 to 6: t
 - **Half** plays it an octave lower and twice as long. [[cmd:looper.half]] switches it. A layer you add at half speed sounds as you played it, and doubles in speed when you turn Half off.
 - The level turns one loop up or down. [[cmd:looper.set_level]] sets it by command.
 
-Recording a loop, keeping an overdub, taking a layer away and clearing are each one step of Edit ▸ Undo. Starting and stopping are not.
+Recording a loop, keeping an overdub, taking a layer away, clearing and **To Track** are each one step of Edit ▸ Undo. So are changes to Reverse, Half, the level, the length and the options. Starting and stopping are not.
 
 ## With Song
 
@@ -85,7 +87,7 @@ In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the peda
 - With the song's loop on, it fills the loop range with copies and cuts the last one to fit.
 - With more than one layer, choose **Mixed** or **One Track per Layer**.
 - The loop's level, Half and Reverse are in the new audio.
-- The new track takes the strip's fader and pan. It does not take sends, VCA, solo or automation, so under a VCA or a soloed strip it can be louder or softer than the loop was. Effects after the Looper are not taken either, and the status line says so.
+- The new track takes the strip's fader and pan. It does not take sends, VCA, solo or automation, so under a VCA or a soloed strip it can be louder or softer than the loop was. Effects after the Looper are not taken either, and the status line says so. On the master, the new track plays through them anyway, and through the master's fader and pan.
 - The loop plays until the track is there. Then it stops, and is kept. One Undo takes the track away; it does not start the loop again.
 
 While you record, the new track waits until the recording ends. So does other finished work that changes the song, such as an import or a bounce added to the project.
@@ -113,7 +115,8 @@ VizDAW is heard a little after it plays, and an input arrives a little after you
 - A loop keeps the speed it was recorded at. At another tempo the card says "Recorded at 120", for example, and the panel says "Not in step".
 - After a song opens, its loops need a moment to load. The card says "Loading", and a press is refused until they are ready.
 - A Looper holds 10 minutes of stereo sound, over both loops and all their layers, and 128 layers per loop. When it is full, the recording ends as if you had pressed, and the card says "Full".
-- A recording ends, and is kept, whenever audio starts again: when the audio device, its rate or its buffer size changes, when you move the Looper to another place, or after a long bypass. Presses still waiting for their beat are dropped.
+- A recording ends, and is kept, when audio starts again: when the audio device or its sample rate changes, or when another song plays. Setting a larger buffer size can end it too, and so does removing the Looper or bypassing it for more than a second. Loop presses still waiting for their beat are then dropped.
+- Moving the Looper, or adding, moving or removing other plug-ins, does not end a recording.
 - When another song has played in between, the loops are stopped, and a press plays them from the top.
 - "Not saved" on a card means that the loop's file could not be written, and the panel says why. "Missing audio" means that a file is gone.
 - The Looper has no presets, no parameter list and nothing to automate.

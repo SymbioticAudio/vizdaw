@@ -278,14 +278,14 @@ By ear, on the Mac and on Linux, with the Looper on the strip of the live sound.
 
 | # | What to do | What should happen | Status |
 |---|---|---|---|
-| R1 | A pedal on Loop 1 alone (Settings › Keys › Learn MIDI): record, close, overdub, keep, then stop and press again | One switch does all of it. Each press takes effect on the beat you played, not late | open |
-| R2 | A microphone in time: play the song's click, clap a bar on the beat into a 1-bar loop, and listen to the loop against the click. Again with a limiter on another strip | The claps lie on the click, both times | open |
+| R1 | A pedal on Loop 1 alone (Settings › Keys › Learn MIDI): record, close, overdub, keep, then click Stop in the panel and press the pedal again | One switch does all of it. Each press takes effect on the beat you played, not late | open |
+| R2 | A microphone in time: play the song's click, set Loop 1 to Bars and **+** to 1, clap a bar on the beat into it, and listen to the loop against the click. Again with a limiter on another strip | The claps lie on the click, both times | open |
 | R3 | A synth in time: as R2, with a software instrument played from a keyboard | The notes lie on the click, as you heard them while playing | open |
 | R4 | A loop-back: send the click out and back in through a cable or the microphone, loop it, and compare | The looped click and the song's click fall together | open |
 | R5 | Loop 1 at 4 beats, Loop 2 at 6, left to play for ten minutes, also while the song loops a section | "Meet every 3 bars". They meet every 12 beats to the end, with no drift against the click | open |
 | R6 | Unplug the audio device while a loop records, then while both play; plug it back in | The recording ends and is kept. The loops are still there and play on a press. Nothing hangs | open |
-| R7 | A stage-length session: an hour of recording, overdubs, undo, clear and To Track, saving now and then | No clicks, no late presses, no slowing down. The song opens again with every loop | open |
+| R7 | A stage-length session: an hour of recording, overdubs, undo, clear and To Track, saving every ten minutes. Note the CPU meter at the start and at the end, with the same loops playing | No clicks, no late presses. The CPU meter shows about the same at the end as at the start. The song opens again with every loop | open |
 | R8 | To Track while the loop and the song play, with a short loop and with a long one | Listen at the hand-over from the loop to the track: no gap, or a short one at most; nothing sounds twice | open |
-| R9 | Key timing on the Mac: a key on Loop 1, pressed on the click, while the app is busy (a large mixer open, a bounce running) | The loop starts and ends on the beat you pressed, not later | open |
-| R10 | A single MIDI key or pad on Loop 1, on the Mac and on Linux, tapped on the click | As R9 | open |
+| R9 | Key timing on the Mac: a key on Loop 1, pressed on the click, while the app is busy: a mixer with 40 strips open while a bounce runs. Then play the loop with the song's click | The loop starts and ends on the beat you pressed, and falls together with the click | open |
+| R10 | A single MIDI key or pad on Loop 1, on the Mac and on Linux, tapped on the click, under the same load as R9 | As R9: the loop falls together with the click | open |
 | R11 | Joins of held sounds: loop a held chord, a pad that sounded before the first press, and a plucked line | The held sounds go round without a click or a bump you mind. The plucked line keeps its attacks | open |
