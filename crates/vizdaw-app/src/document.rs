@@ -2,8 +2,8 @@
 //! parts; transport comes with Task 3).
 
 mod block_drag;
-pub(crate) mod editing;
-pub use editing::PATTERNS_UNCHANGED;
+mod editing;
+pub use editing::{PATTERNS_UNCHANGED, sentences};
 mod recovery;
 
 pub use recovery::{
@@ -521,7 +521,7 @@ impl DocumentModel {
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
-            self.say(s.edit_notes.join(" "));
+            self.say(sentences(&s.edit_notes));
         }
         let gone = self
             .selected_seq

@@ -3473,19 +3473,6 @@ impl DocSession for FakeSession {
             message: "the fake reads no pattern".into(),
         })
     }
-    fn create_pattern(
-        &self,
-        track: u64,
-        tick: u64,
-        length: u64,
-        name: Option<String>,
-    ) -> Result<DocSnapshot, VizError> {
-        let mut s = self.st();
-        s.calls
-            .push(format!("create_pattern({track},{tick},{length},{name:?})"));
-        Self::scripted(&mut s, "create_pattern")?;
-        Ok(s.snap.clone())
-    }
     fn markers(&self, _seq: u64) -> Result<Vec<MarkerRow>, VizError> {
         Ok(vec![])
     }

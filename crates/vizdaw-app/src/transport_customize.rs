@@ -270,7 +270,7 @@ impl Customizer {
         let q = query.trim().to_lowercase();
         registry::COMMANDS
             .iter()
-            .filter(|c| !in_song.hides(c.id))
+            .filter(|c| in_song.offers_key(c.id))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)

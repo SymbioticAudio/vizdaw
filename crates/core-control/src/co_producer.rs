@@ -196,6 +196,7 @@ pub const TRANSLATED: &[&str] = &[
     "looper.set_length",
     "looper.set_level",
     "looper.set_option",
+    "pattern.create",
     "pattern.set_steps",
     "pattern.set_row",
     "pattern.add_row",

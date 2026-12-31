@@ -117,8 +117,8 @@ pub struct CoProducerNotesRow {
     /// (gap slice Task 19). Notes, their per-note values and controllers
     /// together are at most [`MAX_READ`], the notes first.
     pub controllers: Vec<ControllerRow>,
-    /// The patterns on the take whose region (its first pass) reaches into
-    /// the range, by start.
+    /// The patterns on the take whose region, or a repeat of its loop,
+    /// reaches into the range, by start.
     pub patterns: Vec<PatternPlaceRow>,
     /// More was in range than listed.
     pub truncated: bool,
@@ -725,7 +725,10 @@ pub fn notes_of(
             let (Some(p), EventBody::MidiRegion { length, .. }) = (e.pattern(), &e.body) else {
                 return None;
             };
-            let reaches = |(a, b)| e.tick < b && e.tick + *length > a;
+            let reaches = |(a, b)| {
+                let passes = crate::translate::pattern::passes(doc, e, *length);
+                passes.iter().any(|(from, to)| *from < b && *to > a)
+            };
             range.is_none_or(reaches).then(|| PatternPlaceRow {
                 region: e.id.0,
                 name: core_model::diff::region_name(doc, e),

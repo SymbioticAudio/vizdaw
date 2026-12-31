@@ -150,11 +150,10 @@ fn picker_by_title_and_menu() {
     assert!(ids("mix").contains(&"window.mixer"));
     let file = ids("File");
     assert!(file.contains(&"file.save"), "by menu");
-    assert_eq!(c.commands("", InSong::ALL).len(), registry::COMMANDS.len());
-    assert_eq!(
-        c.commands("  ", InSong::ALL).len(),
-        registry::COMMANDS.len()
-    );
+    // Every command but the patterns', which a button cannot aim.
+    let offered = registry::COMMANDS.len() - core_control::pattern::IDS.len();
+    assert_eq!(c.commands("", InSong::ALL).len(), offered);
+    assert_eq!(c.commands("  ", InSong::ALL).len(), offered);
     assert_eq!(ids("WINDOW.MIXER"), ["window.mixer"], "by id, any case");
     let order: Vec<_> = registry::COMMANDS.iter().map(|r| r.id).collect();
     let expect: Vec<_> = order.iter().copied().filter(|i| file.contains(i)).collect();
@@ -175,10 +174,7 @@ fn picker_by_title_and_menu() {
         0
     };
     assert_eq!((looper(true), looper(false)), (all, hidden));
-    assert_eq!(
-        c.commands("pattern.", InSong::default()).is_empty(),
-        !core_control::pattern::OFFERED
-    );
+    assert!(c.commands("pattern.", InSong::ALL).is_empty());
     let row = c.commands("window.mixer", InSong::ALL).remove(0);
     assert_eq!((row.1, row.2), ("Mixer", "Window"));
 }

@@ -703,6 +703,41 @@ fn changed_midi_region(
     parts
 }
 
+/// What happened to a row's steps, each compared with the one in its
+/// place: "2 steps on, 1 off, 1 quieter". The composer's yes rests on it.
+fn changed_steps(old: &[Step], new: &[Step]) -> Option<String> {
+    type Is = fn(&Step, &Step) -> bool;
+    let kinds: [(&str, Is); 6] = [
+        ("on", |a, b| a.velocity == 0 && b.velocity > 0),
+        ("off", |a, b| a.velocity > 0 && b.velocity == 0),
+        ("louder", |a, b| a.velocity > 0 && b.velocity > a.velocity),
+        ("quieter", |a, b| b.velocity > 0 && b.velocity < a.velocity),
+        ("with more repeats", |a, b| {
+            a.velocity > 0 && b.velocity > 0 && b.repeats > a.repeats
+        }),
+        ("with fewer repeats", |a, b| {
+            a.velocity > 0 && b.velocity > 0 && b.repeats < a.repeats
+        }),
+    ];
+    let mut parts = Vec::new();
+    for (word, is) in kinds {
+        let n = old.iter().zip(new).filter(|(a, b)| is(a, b)).count();
+        if n > 0 && parts.is_empty() {
+            parts.push(format!("{} {word}", count(n, "step", "steps")));
+        } else if n > 0 {
+            parts.push(format!("{n} {word}"));
+        }
+    }
+    let silent = old.iter().zip(new).filter(|(a, b)| a != b).count();
+    if parts.is_empty() && silent > 0 {
+        parts.push(format!(
+            "{} changed",
+            count(silent, "silent step", "silent steps")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// What changed between two versions of a pattern (step sequencer Task 6):
 /// its rows, each by its name, their order, and the swing.
 fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
@@ -725,18 +760,19 @@ fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
             ));
         }
         if (o.steps.len(), o.size) != (r.steps.len(), r.size) {
+            let cut = o.steps.iter().skip(r.steps.len());
+            let lost = match cut.filter(|s| s.velocity > 0).count() {
+                0 => String::new(),
+                n => format!(", losing {n} that were on"),
+            };
             parts.push(format!(
-                "{name} is now {} of {}",
+                "{name} is now {} of {}{lost}",
                 count(r.steps.len(), "step", "steps"),
                 r.size.label()
             ));
         }
-        let steps = o.steps.iter().zip(&r.steps).filter(|(a, b)| a != b).count();
-        if steps > 0 {
-            parts.push(format!(
-                "{} changed in {name}",
-                count(steps, "step", "steps")
-            ));
+        if let Some(steps) = changed_steps(&o.steps, &r.steps) {
+            parts.push(format!("{steps} in {name}"));
         }
         if o.hit_len != r.hit_len {
             parts.push(format!("{name} hits are now {} % long", r.hit_len));

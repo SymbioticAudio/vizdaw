@@ -13,7 +13,7 @@ use core_editor::drum::{followed_name, next_row, row_name};
 use core_model::command::pattern::{NO_ROW, NOT_A_PATTERN, PatternCmd, RowChange};
 use core_model::command::{Command, event::PATTERNS_LEFT};
 use core_model::document::Document;
-use core_model::event::Event;
+use core_model::event::{Event, EventBody};
 use core_model::ids::{EventId, LaneId, SeqId, StepRowId};
 use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::query::loop_ghosts;
@@ -60,7 +60,7 @@ fn small<T: TryFrom<i64>>(id: &str, args: &Args, name: &str) -> Result<Option<T>
     opt_int(id, args, name)?.map(fit).transpose()
 }
 
-/// A row's new name, if given.
+/// A name, if given.
 fn name(id: &str, args: &Args) -> Result<Option<String>, VizError> {
     let valid = |t| {
         core_model::lane::valid_name(t)
@@ -241,16 +241,15 @@ pub(crate) fn from_notes(
     Ok(one(PatternCmd::FromNotes { region }))
 }
 
-/// `pattern.create`, which only adds: not in the table.
+/// `pattern.create`: a region with an empty pattern on a MIDI or
+/// instrument track.
 pub(crate) fn create(
     doc: &Document,
-    lane: u64,
-    tick: u64,
-    length: u64,
-    name: Option<String>,
-) -> Result<Command, VizError> {
-    let id = "pattern.create";
-    let lane = LaneId(lane);
+    id: &str,
+    args: &Args,
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let lane = LaneId(need_id(id, args, "track")?);
     let mut seqs = doc.sequences().values();
     let seq = seqs
         .find(|s| s.lane(lane).is_some())
@@ -261,22 +260,28 @@ pub(crate) fn create(
             "{id}: `track` must be a MIDI or instrument track"
         )));
     }
-    let ticks = |name: &str, v: u64| {
-        let v = i64::try_from(v).ok();
-        v.filter(|v| *v <= core_model::rules::MAX_TICKS)
-            .map(Tick)
+    let ticks = |name: &str, min: i64| {
+        let v = need_int(id, args, name)?;
+        (min..=core_model::rules::MAX_TICKS)
+            .contains(&v)
+            .then_some(Tick(v))
             .ok_or_else(|| model(format!("{id}: `{name}` is outside the timeline")))
     };
-    if length == 0 {
-        return Err(model(format!("{id}: `length` must be at least 1 tick")));
-    }
-    Ok(Command::Pattern(PatternCmd::Create {
+    Ok(one(PatternCmd::Create {
         seq,
         lane,
-        tick: ticks("tick", tick)?,
-        length: ticks("length", length)?,
-        name,
+        tick: ticks("tick", 0)?,
+        length: ticks("length", 1)?,
+        name: name(id, args)?,
     }))
+}
+
+/// The spans pattern region `e` of `length` plays in: its own, then each
+/// repeat of its loop.
+pub(crate) fn passes(doc: &Document, e: &Event, length: Tick) -> Vec<(Tick, Tick)> {
+    let mut out = vec![(e.tick, e.tick + length)];
+    out.extend(loop_ghosts(doc, e.id).unwrap_or_default());
+    out
 }
 
 /// Whether pattern region `e` plays a hit of `pitches` (`None`: of any)
@@ -301,10 +306,11 @@ fn plays_in(
         return false;
     }
     let hits: Vec<i64> = hits.collect();
-    let later = loop_ghosts(doc, e.id).unwrap_or_default();
-    let first = (e.tick, Tick(i64::MAX));
-    std::iter::once(first)
-        .chain(later)
+    let EventBody::MidiRegion { length, .. } = &e.body else {
+        return false;
+    };
+    passes(doc, e, *length)
+        .into_iter()
         // A pass outside the range has no hit in it.
         .filter(|(from, to)| *from < end && *to > start)
         .any(|(from, to)| {

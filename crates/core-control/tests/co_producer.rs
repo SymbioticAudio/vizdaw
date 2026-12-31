@@ -84,7 +84,6 @@ const READ: &[&str] = &[
 ];
 const ADD: &[&str] = &[
     "looper.to_track",
-    "pattern.create",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -111,6 +110,7 @@ const OUTWARD: &[&str] = &[
     "file.export_for_daw",
 ];
 const CHANGE: &[&str] = &[
+    "pattern.create",
     "pattern.set_steps",
     "pattern.set_row",
     "pattern.add_row",
@@ -664,7 +664,6 @@ const CLASSIFIED_ADDS: &[&str] = &[
     "mixer.new_bus",
     "mixer.new_group",
     "mixer.new_vca",
-    "pattern.create",
     "sequence.duplicate",
     "sequence.new",
     "track.duplicate",
@@ -3339,8 +3338,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        155,
-        "the looper adds its seven changes, and the branches of its three presses and two clears; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset; step sequencer Task 7 adds the eleven pattern edits"
+        156,
+        "the looper adds its seven changes, and the branches of its three presses and two clears; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset; step sequencer Task 7 adds the eleven pattern edits and pattern.create"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -5224,7 +5223,9 @@ fn the_steps_text_reads_and_writes() {
 /// the row: a row's ID is unique in its pattern only.
 #[test]
 fn pattern_edits_name_their_region_and_row() {
+    let new = json!({"track": 2, "tick": 0, "length": 61440, "name": "Beat"});
     for (id, params) in [
+        ("pattern.create", new),
         (
             "pattern.set_steps",
             json!({"region": 3, "row": 1, "steps": "100 ."}),
@@ -5254,7 +5255,7 @@ fn pattern_edits_name_their_region_and_row() {
             Ok(()),
             "{id}"
         );
-        for name in ["region", "row"] {
+        for name in ["region", "row", "track", "tick", "length"] {
             let mut p = params.clone();
             if p.as_object_mut().unwrap().remove(name).is_some() {
                 let e = preview(json!([{"id": id, "params": p}])).unwrap_err();
@@ -5263,20 +5264,15 @@ fn pattern_edits_name_their_region_and_row() {
             }
         }
     }
-    // The read and the add run without a preview, their targets named too.
-    let new = json!({"track": 2, "tick": 0, "length": 61440, "name": "Beat"});
-    for (id, params, named) in [
-        ("pattern.get", json!({"region": 3}), vec!["region"]),
-        ("pattern.create", new, vec!["track", "tick", "length"]),
-    ] {
-        assert_eq!(gate("command.run", run(id, params.clone())), Ok(()), "{id}");
-        for name in named {
-            let mut p = params.clone();
-            p.as_object_mut().unwrap().remove(name);
-            let m = assert_code("command.run", run(id, p), ErrorCode::InvalidParams);
-            assert!(m.contains(&format!("`{name}`")), "{id}: {m}");
-        }
-    }
+    // The read runs without a preview, its target named too.
+    let get = |params| gate("command.run", run("pattern.get", params));
+    assert_eq!(get(json!({"region": 3})), Ok(()));
+    let m = assert_code(
+        "command.run",
+        run("pattern.get", json!({})),
+        ErrorCode::InvalidParams,
+    );
+    assert!(m.contains("`region`"), "{m}");
 }
 
 #[test]

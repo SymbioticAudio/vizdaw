@@ -109,7 +109,7 @@ fn groups(
     in_song: InSong,
 ) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    let shown = |id| !in_song.hides(id);
+    let shown = |id| in_song.offers_key(id);
     for c in keymap.table().iter().filter(|c| shown(c.id)) {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();
