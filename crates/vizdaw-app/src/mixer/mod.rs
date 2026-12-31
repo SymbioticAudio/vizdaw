@@ -7,6 +7,7 @@ mod browser;
 pub mod commands;
 pub mod gesture;
 mod groups;
+mod hidden;
 pub mod layout;
 mod loudness;
 pub mod math;
@@ -30,6 +31,7 @@ pub use browser::{
     InstrumentMaker, InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
 };
 pub use groups::{GROUP_FAILED, GroupLabels, UNGROUP_FAILED, strips_text};
+pub use hidden::{NAME_NOT_CHANGED, channels_left_out_text};
 pub use loudness::{LOUDNESS_HELP, Loudness};
 pub use math::{AutomationModes, MixerMath, StripEntry};
 pub use meters::{MeterLevel, Meters};
@@ -52,6 +54,7 @@ pub use vca::{DELETE_VCA_FAILED, NEW_VCA_FAILED, VCA_FAILED, VcaStripLabels};
 
 use crate::alerts::AlertItem;
 use crate::document::DocumentModel;
+use hidden::HiddenChannels;
 
 /// The document's mixer state (held by [`DocumentModel`]).
 #[derive(Default)]
@@ -66,6 +69,9 @@ pub(crate) struct DocMixer {
     alerted: bool,
     /// The mixer's selected strips; the core hears every change.
     pub(crate) selected: BTreeSet<u64>,
+    /// Those of them that were hidden when they were selected (from a
+    /// controller, or in a hidden track's editor).
+    picked_hidden: BTreeSet<u64>,
     /// What each placement shows first: its first audio strip and that
     /// strip's place among the audio strips.
     shown: BTreeMap<MixerPlacement, (Option<u64>, usize)>,
@@ -155,6 +161,27 @@ impl DocumentModel {
     /// Sets the mixer's selected strips; a change reaches the core (the
     /// surfaces show it).
     pub fn set_selected_strips(&mut self, strips: BTreeSet<u64>) {
+        self.mixer.picked_hidden = match self.hidden_channels() {
+            Some(h) => strips.intersection(&h.strips).copied().collect(),
+            None => BTreeSet::new(),
+        };
+        self.hold_strips(strips);
+    }
+
+    /// The selection loses the strips the mixer no longer has (`exists`)
+    /// and those that hid since they were selected.
+    fn prune_strips(&mut self, exists: impl Fn(u64) -> bool, hidden: Option<&HiddenChannels>) {
+        let mut kept = self.mixer.selected.clone();
+        kept.retain(|s| exists(*s));
+        if let Some(hidden) = hidden {
+            let picked = &mut self.mixer.picked_hidden;
+            picked.retain(|s| hidden.strips.contains(s));
+            kept.retain(|s| !hidden.strips.contains(s) || picked.contains(s));
+        }
+        self.hold_strips(kept);
+    }
+
+    fn hold_strips(&mut self, strips: BTreeSet<u64>) {
         if strips == self.mixer.selected {
             return;
         }
@@ -225,8 +252,8 @@ impl DocumentModel {
     }
 
     /// The selected strips the mixer still has, in ID order; the others
-    /// leave the selection (a strip can go while no mixer shows, an Undo of
-    /// Add Bus, and no refetch prunes it then).
+    /// leave the selection, as do those that hid (a strip can go while no
+    /// mixer shows, an Undo of Add Bus, and no refetch prunes it then).
     pub fn selected_strips_that_exist(&mut self) -> Result<Vec<u64>, VizError> {
         let ids: BTreeSet<u64> = self
             .session()
@@ -235,10 +262,9 @@ impl DocumentModel {
             .iter()
             .map(|s| s.id)
             .collect();
-        let kept: BTreeSet<u64> = self.mixer.selected.intersection(&ids).copied().collect();
-        let out = kept.iter().copied().collect();
-        self.set_selected_strips(kept);
-        Ok(out)
+        let hidden = self.hidden_channels();
+        self.prune_strips(|s| ids.contains(&s), hidden.as_ref());
+        Ok(self.mixer.selected.iter().copied().collect())
     }
 
     /// A mixer release waits on Busy.

@@ -547,7 +547,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     // The views and panes can change at any time; the mixer's commands
     // need only the document, the mode commands a strip selection.
     if mode_of(id).is_some() {
-        return !doc.selected_strips().is_empty();
+        return !doc.acted_strips().is_empty();
     }
     if crate::looper::is_command(id) {
         return doc.has_looper();

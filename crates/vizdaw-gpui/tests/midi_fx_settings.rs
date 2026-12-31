@@ -805,3 +805,36 @@ fn euclidean_gate_drag_is_one_edit_and_steps_clamp(cx: &mut TestAppContext) {
     assert!(has(&mut s, "text", "Hits 1"));
     assert!(!s.element("button", "Decrease Steps").enabled);
 }
+
+/// The track hides while a slider is held: the popover closes with one
+/// edit where the slider was, and the moves after it send nothing.
+#[gpui::test]
+fn a_slider_held_as_its_strip_hides_is_one_edit(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![arp()]));
+    s.click("button", &slot(&arp()));
+    let start = on_slider(&mut s, "Gate", 0.2);
+    let mid = on_slider(&mut s, "Gate", 0.4);
+    s.down(start);
+    s.move_to(mid, true);
+    let held = draft(&mut s).expect("a draft");
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| {
+            d.edit(EditCommand::Lane {
+                edit: LaneEdit::SetHidden {
+                    seq: 3,
+                    lanes: vec![31],
+                    hidden: true,
+                },
+            });
+            d.with_mixer(|m, d| m.refresh_if_needed(d));
+        });
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    assert!(s.model(|d| d.input_fx().settings().is_none()), "closed");
+    assert_eq!(sent(&s), [(31, vec![held])]);
+    s.move_to(point(mid.x + px(40.), mid.y), true);
+    s.up(point(mid.x + px(40.), mid.y), 1);
+    assert_eq!(sent(&s).len(), 1, "one edit in all");
+}

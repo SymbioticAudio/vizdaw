@@ -511,7 +511,7 @@ impl MixerModel {
     /// [`MIN_DRAG_DISTANCE`] every move previews.
     pub fn midi_drag(
         &mut self,
-        doc: &DocumentModel,
+        doc: &mut DocumentModel,
         p: MixerPlacement,
         dx: f64,
         dy: f64,
@@ -521,6 +521,11 @@ impl MixerModel {
         let Some(press) = self.midi.presses.get(&p).copied() else {
             return;
         };
+        if self.hides_dest(press.dest, p) {
+            // Its channel hid: the drag ends where it was.
+            self.midi_lift(doc, p, now);
+            return;
+        }
         let start = self.midi_position(press.dest, press.control);
         let Some(g) = self.midi.gestures.get_mut(&(p, press.dest, press.control)) else {
             return;

@@ -15,6 +15,14 @@ You can see it in four places:
 - its own window: [[cmd:window.mixer]] opens "Mixer — <song>". It has no transport bar of its own: press Space there to play and stop, as in the song window;
 - the left pane's **Channel Strip**, which shows the focused track's strip alone.
 
+## Channels of hidden tracks
+
+When you hide a track, its channel leaves the mixer too. It still plays, and comes back when you show the track. See [Tracks](tracks.md).
+- A channel stays while any track you can see uses it, in this sequence or another.
+- Buses, VCAs, the master and channels that no track uses never hide. An instrument's extra outputs hide with it.
+- A channel is deselected when it hides, so what you do to the selected strips leaves it alone. **Set All Strips to ▸** leaves it out too, and the status line says how many were left out.
+- Its group and its VCAs still move it, and a MIDI controller still has every channel.
+
 ## The mixer bar
 
 The bar above the strips shows the DSP load and has four buttons.

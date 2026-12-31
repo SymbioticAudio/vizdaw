@@ -18,7 +18,9 @@ use vizdaw_ffi::mixer::{
 };
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
+use super::browser::BrowserTarget;
 use super::gesture::{ControlGesture, MIN_DRAG_DISTANCE};
+use super::hidden::{HiddenChannels, NAME_NOT_CHANGED, channels_left_out_text};
 use super::loudness::Loudness;
 use super::math::{AutomationModes, MixerMath, StripEntry};
 use super::meters::{Meters, POLL_INTERVAL};
@@ -89,6 +91,8 @@ struct PendingRelease {
 pub struct MixerModel {
     snapshot: MixerSnapshot,
     pub(super) destinations: Vec<DestRow>,
+    /// The channels of hidden tracks, worked out with each read.
+    pub(super) hidden: HiddenChannels,
     /// The slots safe mode holds off.
     pub(super) held: BTreeSet<u64>,
     /// The document version the mixer was last read at.
@@ -165,14 +169,16 @@ impl MixerModel {
         let snapshot = session.mixer()?;
         let destinations = session.destinations().unwrap_or_default();
         let held = session.held_slots().unwrap_or_default();
+        let hidden = HiddenChannels::read(doc, &destinations, &snapshot.strips);
         Ok(MixerModel {
+            refetch_owed: hidden.is_none(),
+            hidden: hidden.unwrap_or_default(),
             snapshot,
             destinations,
             held: held.into_iter().collect(),
             seen: doc.snapshot().version,
             seen_slots: doc.slots_version(),
             midi: MidiDrags::default(),
-            refetch_owed: false,
             fetches: 1,
             meters: Meters::default(),
             loudness: Loudness::default(),
@@ -236,7 +242,8 @@ impl MixerModel {
         &self.destinations
     }
 
-    /// The columns, left to right: the strips in the document's order,
+    /// The columns, left to right, without the hidden tracks' channels
+    /// ([`MixerModel::is_hidden`]): the strips in the document's order,
     /// with every external destination's MIDI strip inserted before the
     /// first bus (at the end when there is none), then the VCAs. Master is
     /// not one: it is drawn after a divider.
@@ -253,6 +260,7 @@ impl MixerModel {
             .map(MixerColumn::Midi);
         out.splice(at..at, midi);
         out.extend(self.snapshot.vcas.iter().map(MixerColumn::Vca));
+        out.retain(|c| !self.is_hidden(c));
         out
     }
 
@@ -823,6 +831,11 @@ impl MixerModel {
             return;
         };
         let t = press.target;
+        if strip_of(t).is_some_and(|s| self.hides_strip(s, p)) {
+            // Its channel hid: the drag ends where it was.
+            self.lift(doc, p, now);
+            return;
+        }
         let start = self.position(t);
         let Some(g) = self.gestures.get_mut(&(p, t)) else {
             return;
@@ -1065,12 +1078,16 @@ impl MixerModel {
         });
     }
 
-    /// Every strip, master included, in the snapshot's order.
+    /// Every strip, master included, in the snapshot's order. Hidden ones
+    /// are left out, and the status line says how many.
     pub fn set_all_modes(&mut self, doc: &mut DocumentModel, mode: AutomationModeRow) {
-        let all: Vec<u64> = self.snapshot.strips.iter().map(|s| s.id).collect();
-        self.command(doc, AutomationModes::FAILED, |s| {
+        let (all, away) = self.strips_in_sight(doc);
+        let set = self.command(doc, AutomationModes::FAILED, |s| {
             s.set_automation_mode(all, mode)
         });
+        if set && away > 0 {
+            doc.say(channels_left_out_text(away));
+        }
     }
 
     /// A click selects `strip` alone; ⌘-click (`adding`) adds or removes
@@ -1194,9 +1211,14 @@ impl MixerModel {
                 self.snapshot = snap;
                 self.held = held.into_iter().collect();
                 self.destinations = dests;
+                let hidden = HiddenChannels::read(doc, &self.destinations, &self.snapshot.strips);
+                self.refetch_owed = hidden.is_none();
                 self.prune_midi_drafts(doc);
                 self.fetches += 1;
                 self.forget_gone(doc);
+                if let Some(hidden) = hidden {
+                    self.hide_channels(doc, hidden);
+                }
             }
             Err(VizError::Busy { .. }) => {
                 self.refetch_owed = true;
@@ -1206,9 +1228,9 @@ impl MixerModel {
                 if doc.alert.is_none() {
                     doc.alert = Some(AlertItem::from_error(&e, MIXER_UNAVAILABLE));
                 }
+                self.refetch_owed = false;
             }
         }
-        self.refetch_owed = false;
         self.seen = doc.snapshot().version;
         self.seen_slots = doc.slots_version();
     }
@@ -1246,15 +1268,42 @@ impl MixerModel {
         {
             self.renaming_vca = None;
         }
-        let kept: BTreeSet<u64> = doc
-            .selected_strips()
-            .iter()
-            .copied()
-            .filter(|id| self.strip(*id).is_some())
-            .collect();
-        if &kept != doc.selected_strips() {
-            doc.set_selected_strips(kept);
+        doc.prune_strips(|id| self.strip(id).is_some(), None);
+    }
+
+    /// Takes `hidden` as the hidden channels. What was open on a channel
+    /// that just hid ends: its selection, its name field (the name stays,
+    /// and the status line says so) and its plug-in browser. A drag on it
+    /// ends at its next move or the next draw.
+    fn hide_channels(&mut self, doc: &mut DocumentModel, hidden: HiddenChannels) {
+        doc.prune_strips(|_| true, Some(&hidden));
+        let before = std::mem::replace(&mut self.hidden, hidden);
+        let hid = |s: u64| self.hidden.strips.contains(&s) && !before.strips.contains(&s);
+        if let Some((id, _)) = self.renaming.filter(|(id, _)| hid(*id)) {
+            let name = self.rename_draft.trim();
+            if !name.is_empty() && name != self.strip_name(id) {
+                doc.say(NAME_NOT_CHANGED.to_owned());
+            }
+            self.renaming = None;
         }
+        if let Some(BrowserTarget::Insert { strip } | BrowserTarget::Eq { strip }) =
+            self.browser_target()
+            && hid(strip)
+        {
+            self.browser = None;
+        }
+    }
+}
+
+/// The strip whose control `t` is; none for a VCA's or a plug-in's.
+fn strip_of(t: Target) -> Option<u64> {
+    match t {
+        Target::StripFader { strip }
+        | Target::StripPan { strip }
+        | Target::StripMute { strip }
+        | Target::StripSolo { strip }
+        | Target::SendLevel { strip, .. } => Some(strip),
+        Target::PluginParam { .. } | Target::VelocityScale { .. } | Target::VcaFader { .. } => None,
     }
 }
 

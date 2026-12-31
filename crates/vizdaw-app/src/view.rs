@@ -509,7 +509,7 @@ pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> 
     }
     let m = doc.mixer().ok_or(PANE_NO_MIXER)?;
     let master = m.master().map(|s| s.id);
-    let picked = doc.selected_strips();
+    let picked = m.acted_strips(doc);
     let selected = (picked.len() == 1)
         .then(|| picked.first().copied())
         .flatten()
