@@ -873,11 +873,9 @@ impl Inner {
         changed
     }
 
-    /// The plugin parameters touched or written in an open pass, or
-    /// written by a pass not landed yet (plan 5e-1 Task 9b): a capture
-    /// keeps their static values like an automated parameter's, since
-    /// their lane may not exist yet (a mid-pass autosave).
-    fn riding_params(&self) -> std::collections::BTreeSet<(PluginInstanceId, ParamId)> {
+    /// What is touched or written in an open pass, or written by a pass not
+    /// landed yet.
+    fn riding(&self) -> Vec<AutomationTarget> {
         let mut targets: Vec<AutomationTarget> = self
             .touches
             .iter()
@@ -897,6 +895,13 @@ impl Inner {
             targets.extend(pass.automation.iter().map(|w| w.target));
         }
         targets
+    }
+
+    /// The plugin parameters in [`Inner::riding`] (plan 5e-1 Task 9b): a
+    /// capture keeps their static values like an automated parameter's,
+    /// since their lane may not exist yet (a mid-pass autosave).
+    fn riding_params(&self) -> std::collections::BTreeSet<(PluginInstanceId, ParamId)> {
+        self.riding()
             .into_iter()
             .filter_map(|t| match t {
                 AutomationTarget::PluginParam(slot, p) => Some((slot, p)),

@@ -407,7 +407,14 @@ fn lacking(job: &Job, pass: &Pass, lacks: &Lacks) -> Result<Option<String>, Mode
     .into_iter()
     .filter_map(|(of, what)| {
         let names = super::once(of.names(&pass.doc));
-        (!names.is_empty()).then(|| format!("{} {what}, so nothing was added.", listed(&names)))
+        let it = if names.len() == 1 { "it" } else { "them" };
+        let way_out = if of.slots.is_empty() {
+            String::new()
+        } else {
+            format!(" To bounce without {it}, bypass {it} first.")
+        };
+        let names = (!names.is_empty()).then(|| listed(&names))?;
+        Some(format!("{names} {what}, so nothing was added.{way_out}"))
     })
     .collect();
     Ok((!whys.is_empty()).then(|| whys.join(" ")))

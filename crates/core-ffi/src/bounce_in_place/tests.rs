@@ -556,6 +556,40 @@ fn depends_ignores() {
     );
 }
 
+/// What is written as automation and not in the song yet.
+#[test]
+fn what_is_written_is_heard() {
+    use AutomationTarget as T;
+    let mut x = ducked();
+    let (kick, bass, other) = (x.kick.strip, x.bass.strip, x.other.strip);
+    x.s.send(kick, x.room);
+    let hall = x.s.b.bus("Hall").unwrap();
+    x.s.send(kick, hall);
+    let (on_key, on_other) = (x.s.vca(kick), x.s.vca(other));
+    let heard = |parts: &[Part], target| ridden(x.s.doc(), x.s.seq, parts, TAIL, &[target]);
+    for (what, target, want) in [
+        ("a key's fader", T::StripFader(kick), true),
+        ("a key's pan", T::StripPan(kick), true),
+        ("a key's mute", T::StripMute(kick), true),
+        ("a send to a key", T::SendLevel(kick, SendIndex(0)), true),
+        ("another send", T::SendLevel(kick, SendIndex(1)), false),
+        ("a VCA on a key", T::VcaFader(on_key), true),
+        ("another VCA", T::VcaFader(on_other), false),
+        ("any solo", T::StripSolo(other), true),
+        ("its own fader", T::StripFader(bass), false),
+        ("another fader", T::StripFader(other), false),
+    ] {
+        let parts: BTreeSet<usize> = want.then_some(0).into_iter().collect();
+        assert_eq!(heard(&x.parts, target), parts, "{what}");
+    }
+    let alone = [Part {
+        lane: x.other.lane,
+        regions: None,
+    }];
+    let solo = heard(&alone, T::StripSolo(kick));
+    assert!(solo.is_empty(), "a solo, with no key");
+}
+
 #[test]
 fn depends_sees() {
     assert!(

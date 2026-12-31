@@ -42,7 +42,7 @@ mod files;
 mod landed;
 mod stale;
 
-pub(crate) use depends::{Depends, depends};
+pub(crate) use depends::{Depends, depends, ridden};
 pub use files::Made;
 pub(crate) use files::{Job, run};
 pub(crate) use landed::{Landed, command, made_no_sound};

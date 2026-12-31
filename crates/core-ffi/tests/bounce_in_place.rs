@@ -297,7 +297,8 @@ fn a_plugin_that_does_not_load_fails_the_bounce() {
     let before = d.on_disk();
     let row = d.wait(d.start(&[vox, pad]).unwrap());
     assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
-    let why = "Test Synth 4-Out and Test Gain could not load for the bounce, so nothing was added.";
+    let why = "Test Synth 4-Out and Test Gain could not load for the bounce, so nothing was \
+               added. To bounce without them, bypass them first.";
     assert_eq!(row.message.as_deref(), Some(why));
     assert_eq!(d.on_disk(), before);
     assert_eq!(vizdaw_ffi::plugins::bounce_hosts(), 0);
@@ -319,7 +320,8 @@ fn a_plugin_that_goes_wrong_fails_the_bounce() {
     let before = d.on_disk();
     let row = d.wait(d.start(&[vox, pad]).unwrap());
     assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
-    let why = "Test NaN stopped working during the bounce, so nothing was added.";
+    let why = "Test NaN stopped working during the bounce, so nothing was added. \
+               To bounce without it, bypass it first.";
     assert_eq!(row.message.as_deref(), Some(why));
     assert_eq!(d.on_disk(), before);
     assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
@@ -793,6 +795,47 @@ fn a_knob_that_is_being_written_makes_it_stale() {
             assert_eq!(d.on_disk(), before);
         }
         s.gesture(knob, GesturePhaseRow::Release).unwrap();
+        s.stop().unwrap();
+    }
+    done(d.x);
+}
+
+/// The same for a fader held on a channel that the pad listens to. Another
+/// channel's changes nothing.
+#[test]
+fn a_keys_fader_that_is_being_written_makes_it_stale() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let instrument = plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+    let (dest, _) = s.b.plugin_dest("Kick", instrument).unwrap();
+    let lane = s.b.lane(seq, "Kick", Some(dest)).unwrap();
+    s.notes(lane, vec![note(0, 1)]);
+    let kick = s.b.strip_of(StripKind::Instrument(dest)).unwrap();
+    s.key(strip, kick, plugin("vizdaw.test.ducker", "Test Ducker"));
+    let lane = s.b.lane(seq, "Vox", None).unwrap();
+    s.audio(lane, "vox", 0);
+    let path = s.b.doc().lane(seq, lane).unwrap().audio_out.unwrap();
+    let vox = s.b.strip_of(StripKind::AudioPath(path)).unwrap();
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
+    let s = &d.x.s;
+    s.set_automation_mode(vec![kick.0, vox.0], AutomationModeRow::Touch)
+        .unwrap();
+    for (held, want) in [(kick, JobStateRow::Failed), (vox, JobStateRow::Done)] {
+        let fader = AutomationTargetRow::StripFader { strip: held.0 };
+        let row = meanwhile(&d, pad, |s| {
+            s.play(seq.0).unwrap();
+            d.x.until("the song", || s.transport().unwrap().tick > Q / 2);
+            s.gesture(fader, GesturePhaseRow::Touch { value: None })
+                .unwrap();
+            s.gesture(fader, GesturePhaseRow::Value { value: 0.2 })
+                .unwrap();
+        });
+        assert_eq!(row.state, want, "{row:?}");
+        if held == kick {
+            assert_eq!(row.message.as_deref(), Some(CHANGED));
+        }
+        s.gesture(fader, GesturePhaseRow::Release).unwrap();
         s.stop().unwrap();
     }
     done(d.x);

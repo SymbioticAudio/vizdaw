@@ -13,7 +13,8 @@ use super::{
 use crate::bounce::{BLOCK, bounce_settings, tail_frames};
 use crate::bounce_in_place::{
     Alike, Gone, InPlaceCheckRow, InPlacePlan, InPlaceReportRow, InPlaceRequestRow, Job, Landed,
-    Made, changed, check, command, depends, listed, made_no_sound, plan, refused, run, track_name,
+    Made, changed, check, command, depends, listed, made_no_sound, plan, refused, ridden, run,
+    track_name,
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
@@ -364,7 +365,16 @@ impl Session {
             plan.tail_cap,
             &gone,
         );
-        let names: Vec<String> = changed(&plan.depends, now, &run.alike, &touched)
+        // A fader that is held on one of its keys, say.
+        let mut stale = ridden(
+            inner.doc(),
+            plan.seq,
+            &plan.parts,
+            plan.tail_cap,
+            &inner.riding(),
+        );
+        stale.extend(changed(&plan.depends, now, &run.alike, &touched));
+        let names: Vec<String> = stale
             .into_iter()
             .filter_map(|i| run.names.get(i).cloned())
             .collect();

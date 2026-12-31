@@ -88,6 +88,24 @@ pub(crate) fn depends(
     }
 }
 
+/// The `parts`, by their index, whose sound one of `targets` changes: what is
+/// being written as automation comes in the song only later.
+pub(crate) fn ridden(
+    doc: &Document,
+    seq: SeqId,
+    parts: &[Part],
+    tail_cap: u64,
+    targets: &[AutomationTarget],
+) -> BTreeSet<usize> {
+    if targets.is_empty() {
+        return BTreeSet::new();
+    }
+    let heard = hear(doc, seq, parts, tail_cap).unwrap_or_default();
+    let hears = |h: &Heard| targets.iter().any(|t| h.hears_target(*t));
+    let heard = heard.iter().enumerate();
+    heard.filter(|(_, h)| hears(h)).map(|(i, _)| i).collect()
+}
+
 /// `p` without what is not heard.
 fn plain(p: &PluginSlot) -> PluginSlot {
     PluginSlot {
