@@ -1006,3 +1006,44 @@ fn a_run_stops_at_a_pattern() {
     assert_eq!(m.status(), Some(PATTERN_REFUSAL));
     assert!(m.gesture().is_none());
 }
+
+/// The eraser takes the track's own hit inside a pattern's range.
+#[test]
+fn erasing_a_hit_over_a_pattern_is_not_refused() {
+    let f = Arc::new(drum_fake());
+    f.set_events(3, 40, vec![vizdaw_app::testing::beat_row(5, 0, 1)]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(lane(3, 40), DRUM);
+    m.drum_stroke_began(0, 0, Q + 9, Q, 1, None, true);
+    m.drum_stroke_ended(Q + 9, 1, None);
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::Delete { events: vec![12] }
+        })
+    );
+    assert_eq!(m.status(), None);
+}
+
+/// Hits the grid has no row for are named by track.
+#[test]
+fn a_track_with_a_hit_without_a_row_is_named() {
+    let named = |change: &dyn Fn(&mut vizdaw_ffi::pattern::PatternRow)| {
+        let f = Arc::new(drum_fake());
+        let mut beat = vizdaw_app::testing::beat_row(5, BAR, 1);
+        change(beat.pattern.as_mut().unwrap());
+        f.set_events(3, 40, vec![beat]);
+        let mut m = DocumentModel::new(f).unwrap();
+        m.open_detail(lane(3, 40), DRUM);
+        m.drum_notes_without_row_in(DetailSlot::Pane)
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(named(&|_| ()), none);
+    assert_eq!(named(&|p| p.rows[1].note = 50), ["Drums"]);
+    assert_eq!(named(&|p| p.rows[1].dest = Some(77)), ["Drums"]);
+    // A muted row plays nothing.
+    let muted = |p: &mut vizdaw_ffi::pattern::PatternRow| {
+        (p.rows[1].note, p.rows[1].mute) = (50, true);
+    };
+    assert_eq!(named(&muted), none);
+}

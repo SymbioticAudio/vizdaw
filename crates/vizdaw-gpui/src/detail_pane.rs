@@ -11,7 +11,6 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::DetailEditorKind;
-use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 
 use crate::drum_grid::{self, DrumGridState, DrumGridView};
 use crate::icons::{self, Face};
@@ -82,8 +81,8 @@ pub(crate) fn divider() -> impl IntoElement {
     div().flex_none().h(px(DIVIDER)).bg(colors::border())
 }
 
-/// The line under the bar of an editor that leaves a track's patterns out.
-pub(crate) fn patterns_note(scope: &mut RegistryScope) -> impl IntoElement + use<> {
+/// A line under an editor's bar: what of a pattern it does not show.
+pub(crate) fn patterns_note(text: &str, scope: &mut RegistryScope) -> impl IntoElement + use<> {
     div()
         .relative()
         .flex_none()
@@ -92,8 +91,20 @@ pub(crate) fn patterns_note(scope: &mut RegistryScope) -> impl IntoElement + use
         .bg(rgb(colors::bar()))
         .text_xs()
         .text_color(rgb(colors::dim()))
-        .child(PATTERNS_NOT_LISTED)
-        .child(scope.control("text", PATTERNS_NOT_LISTED, true))
+        .child(text.to_owned())
+        .child(scope.control("text", text, true))
+}
+
+/// A hit of a pattern as an editor draws it: its fill's alpha (`None`:
+/// outline only) and its outline's. A muted one does not sound, so it has
+/// no body.
+pub(crate) fn hit_alphas(muted: bool) -> (Option<f32>, f32) {
+    use crate::arrangement::colors;
+    if muted {
+        (None, colors::PATTERN_MUTED_LINE_ALPHA)
+    } else {
+        (Some(colors::PATTERN_HIT_ALPHA), colors::PATTERN_LINE_ALPHA)
+    }
 }
 
 /// The open detail (Swift `DetailPane`): its title and close button, a

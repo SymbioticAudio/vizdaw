@@ -34,6 +34,7 @@ use vizdaw_app::list::{
     ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
     ValueResolution,
 };
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 
 use crate::detail_pane;
 use crate::registry::RegistryScope;
@@ -507,7 +508,7 @@ pub(crate) fn render(
         .children(
             state
                 .leaves_patterns
-                .then(|| detail_pane::patterns_note(scope)),
+                .then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope)),
         )
         .child(detail_pane::divider())
         .child(table(editor, state, &mut scope.container(), cx))

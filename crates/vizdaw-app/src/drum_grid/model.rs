@@ -6,6 +6,7 @@
 //! (the pane, or a torn-off window) has a grid of its own (Ruling 2); the
 //! `*_in` methods take the slot, and the plain names are the pane's.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use vizdaw_ffi::VizError;
@@ -245,6 +246,21 @@ impl DocumentModel {
         self.drum_lanes_in(slot)
             .iter()
             .map(|l| self.lane_patterns(seq, l.lane))
+            .collect()
+    }
+
+    /// The names of `slot`'s drum tracks with a pattern that sounds a note
+    /// no row of the track plays: the grid cannot show it, so it says so.
+    pub fn drum_notes_without_row_in(&self, slot: DetailSlot) -> Vec<String> {
+        let patterns = self.drum_patterns_in(slot);
+        self.drum_lanes_in(slot)
+            .iter()
+            .zip(&patterns)
+            .filter(|(l, p)| {
+                let rows: BTreeSet<_> = l.rows.iter().map(|r| (r.note, r.dest)).collect();
+                p.regions().iter().any(|r| !r.sounds().is_subset(&rows))
+            })
+            .map(|(l, _)| l.name.clone())
             .collect()
     }
 

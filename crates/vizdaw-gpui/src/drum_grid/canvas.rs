@@ -37,7 +37,7 @@ use vizdaw_app::drum_grid::{
     DrumView, MAX_TREE_ITEMS, NEW_TRACK_BAND, cell_label, pattern_row_label,
 };
 use vizdaw_app::editor::{DetailSlot, Tool};
-use vizdaw_app::pattern_hits::{LanePatterns, hit_spans};
+use vizdaw_app::pattern_hits::{LanePatterns, Mutes, PatternHit};
 use vizdaw_ffi::drum::{
     DrumBandKindRow, DrumBandRow, DrumCellRow, DrumGridLayoutRow, DrumHitRow, DrumRowRow,
     DrumSpotRow, drum_grid_cells, drum_row_velocity,
@@ -356,12 +356,11 @@ struct Shape {
     outline: Option<bool>,
 }
 
-/// A pattern's hit, or the cell it falls in: its rect and its fill's
-/// alpha.
+/// A pattern's hit, or the cell it falls in.
 #[derive(Clone, Copy)]
 struct PatternShape {
     rect: Rect,
-    alpha: f32,
+    muted: bool,
 }
 
 /// One band laid out.
@@ -508,7 +507,10 @@ impl Scene {
                         if !f.empty() {
                             recorder.record(
                                 "text",
-                                &pattern_row_label(&r.name),
+                                &pattern_row_label(
+                                    &r.name,
+                                    Mutes::of(pattern.iter().map(|s| s.muted)),
+                                ),
                                 canvas_rect(o, f.x, RULER_HEIGHT + f.y, f.w, f.h),
                                 true,
                                 false,
@@ -590,34 +592,32 @@ impl Scene {
             self.axis.tick_at(0.),
             self.axis.tick_at(w).saturating_add(1),
         );
-        let alpha =
-            |muted: bool| colors::PATTERN_HIT_ALPHA * if muted { colors::MUTED_ALPHA } else { 1. };
         let step = self.step.max(1);
         let mut out: Vec<PatternShape> = vec![];
         for p in patterns.regions() {
-            // A cell shows from its start: one step before the view too.
-            let shown = patterns
-                .hits_in(p, from.saturating_sub(step), to)
-                .iter()
-                .filter(|h| h.pitch == r.note && h.dest == r.dest);
+            let mine = |h: &PatternHit| h.pitch == r.note && h.dest == r.dest;
             if self.matrix {
-                let mut last = None;
-                for h in shown {
+                // A cell shows from its start: one step before the view too.
+                let shown = patterns.hits_in(p, from.saturating_sub(step), to);
+                // The last cell with a sounding hit, and with a muted one.
+                let mut last = [None; 2];
+                for h in shown.iter().filter(|h| mine(h)) {
                     let cell = h.tick.div_euclid(step) * step;
-                    if last == Some(cell) {
+                    let last = &mut last[usize::from(h.muted)];
+                    if *last == Some(cell) {
                         continue;
                     }
-                    last = Some(cell);
+                    *last = Some(cell);
                     let rect = self.cell_rect(cell, b).inset(CELL_INSET.0, CELL_INSET.1);
-                    if !rect.empty() && rect.x + rect.w > 0. {
+                    if !rect.empty() && rect.x + rect.w > 0. && rect.x < w {
                         out.push(PatternShape {
                             rect,
-                            alpha: alpha(h.muted),
+                            muted: h.muted,
                         });
                     }
                 }
             } else {
-                for s in hit_spans(shown, &self.axis) {
+                for s in patterns.spans_in(p, (from, to), &self.axis, mine) {
                     let rect = Rect {
                         x: self.axis.x(s.start),
                         y: self.top(b),
@@ -625,10 +625,10 @@ impl Scene {
                         h: b.cells as f32,
                     }
                     .inset(0., CELL_INSET.1);
-                    if !rect.empty() && rect.x + rect.w > 0. {
+                    if !rect.empty() && rect.x + rect.w > 0. && rect.x < w {
                         out.push(PatternShape {
                             rect,
-                            alpha: alpha(s.muted),
+                            muted: s.muted,
                         });
                     }
                 }
@@ -673,18 +673,24 @@ impl Scene {
 }
 
 impl Prepared {
-    /// Where the patterns' hits are drawn, from the ruler's bottom.
-    fn pattern_hits(&self) -> Vec<vizdaw_app::arrangement::Rect> {
+    /// Where the patterns' hits are drawn, from the ruler's bottom, and
+    /// whether each is muted.
+    fn pattern_hits(&self) -> Vec<(vizdaw_app::arrangement::Rect, bool)> {
         let rows = self.bands.iter().filter_map(|b| match b {
             BandPaint::Row { pattern, .. } => Some(pattern),
             _ => None,
         });
         rows.flatten()
-            .map(|s| vizdaw_app::arrangement::Rect {
-                x: s.rect.x,
-                y: s.rect.y,
-                width: s.rect.w,
-                height: s.rect.h,
+            .map(|s| {
+                (
+                    vizdaw_app::arrangement::Rect {
+                        x: s.rect.x,
+                        y: s.rect.y,
+                        width: s.rect.w,
+                        height: s.rect.h,
+                    },
+                    s.muted,
+                )
             })
             .collect()
     }
@@ -730,12 +736,13 @@ impl Prepared {
                         }
                         for s in pattern {
                             let q = s.rect;
+                            let (face, line) = crate::detail_pane::hit_alphas(s.muted);
                             window.paint_quad(quad(
                                 rect(q.x, q.y, q.w, q.h),
                                 px(crate::appearance::corner(colors::RADIUS.min(q.h / 2.))),
-                                region_fill_at(s.alpha),
+                                face.map_or(Hsla::transparent_black(), region_fill_at),
                                 px(1.),
-                                with_alpha(colors::label(), colors::PATTERN_LINE_ALPHA),
+                                with_alpha(colors::label(), line),
                                 BorderStyle::Dashed,
                             ));
                         }

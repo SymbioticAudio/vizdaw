@@ -2608,7 +2608,7 @@ fn the_piano_roll_shows_a_patterns_hits_dimmed(cx: &mut TestAppContext) {
     );
     // A click on one selects nothing.
     let o = s.canvas().origin;
-    let at = point(o.x + px(hits[0].x + 2.), o.y + px(hits[0].y + 4.));
+    let at = point(o.x + px(hits[0].0.x + 2.), o.y + px(hits[0].0.y + 4.));
     s.click_at(at);
     assert!(s.model(|d| d.selection().events.is_empty()));
 }
@@ -2635,4 +2635,60 @@ fn a_refused_note_offers_convert_to_notes(cx: &mut TestAppContext) {
     s.update_model(|d| d.set_status(Some("Nothing to split here".into())));
     assert!(s.find("button", CONVERT_TO_NOTES).is_none());
     assert!(s.find("button", "Dismiss").is_some());
+}
+
+/// The roll on Chords holding only `beat`.
+fn only_pattern(cx: &mut TestAppContext, beat: EventRow) -> Setup {
+    let f = roll_fake();
+    f.set_events(3, 31, vec![beat]);
+    roll_on(cx, f, EditorTarget::Lane { seq: 3, lane: 31 })
+}
+
+impl Setup {
+    fn pattern_hits(&mut self) -> Vec<(vizdaw_app::arrangement::Rect, bool)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.piano_roll().hits_drawn())
+            .unwrap()
+    }
+}
+
+/// Muted hits are drawn apart, and the pattern's text says so.
+#[gpui::test]
+fn the_piano_roll_tells_muted_hits(cx: &mut TestAppContext) {
+    let label = |said: &str| format!("Pattern Beat{said}, bar 1, changed in the Step Editor");
+    let mut beat = beat_row(5, 0, 1);
+    beat.pattern.as_mut().unwrap().rows[1].mute = true;
+    let mut s = only_pattern(cx, beat.clone());
+    let muted: Vec<bool> = s.pattern_hits().iter().map(|h| h.1).collect();
+    assert_eq!(muted, [false, true, false, true]);
+    assert!(s.find("text", &label(", partly muted")).is_some());
+    beat.mute = true;
+    let mut s = only_pattern(cx, beat);
+    assert!(s.pattern_hits().iter().all(|h| h.1));
+    assert!(s.find("text", &label(", muted")).is_some());
+}
+
+/// Only a pattern to show, far from middle C: the roll opens on it.
+#[gpui::test]
+fn the_roll_opens_on_a_patterns_hits(cx: &mut TestAppContext) {
+    let mut beat = beat_row(5, 0, 1);
+    for row in &mut beat.pattern.as_mut().unwrap().rows {
+        row.note += 70;
+    }
+    let mut s = only_pattern(cx, beat);
+    assert_eq!(s.pattern_hits().len(), 4);
+}
+
+#[gpui::test]
+fn a_hit_that_starts_before_the_view_shows(cx: &mut TestAppContext) {
+    let mut beat = beat_row(5, 0, 1);
+    for row in &mut beat.pattern.as_mut().unwrap().rows {
+        row.hit_len = 100;
+    }
+    let mut s = only_pattern(cx, beat);
+    let first = s.pattern_hits()[0].0;
+    let at = s.canvas().center();
+    s.wheel(at, -first.width * 0.8 - first.x, 0., Modifiers::none());
+    let cut = s.pattern_hits()[0].0;
+    assert!(cut.x < 0. && cut.x + cut.width > 0., "{cut:?}");
 }

@@ -13,7 +13,7 @@ use vizdaw_app::arrangement::{
     grid_lines_between, label_every, pattern_sketch, sketch,
 };
 use vizdaw_app::editor::{Division, Snap};
-use vizdaw_app::pattern_hits::hit_spans;
+use vizdaw_app::pattern_hits::{Mutes, hit_spans};
 use vizdaw_app::testing::beat_row;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
@@ -941,4 +941,119 @@ fn a_crowded_box_draws_two_shapes_a_point_at_most() {
             r.width
         );
     }
+}
+
+/// The box and its shapes for a pattern on Groove, the whole of it seen.
+fn drawn_in_box(beat: EventRow, axis: &TimeAxis) -> Vec<Rect> {
+    let f = Arc::new(editor_fake());
+    f.set_events(3, 30, vec![beat]);
+    f.set_blocks(3, 30, vec![]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let b = m.blocks(30)[0].clone();
+    let r = Geometry::default().block_rect(&b, 0, axis);
+    let patterns = m.shown_lane_patterns(30);
+    pattern_sketch(&b, &r, &patterns, axis, (b.start, b.end))
+}
+
+/// What is drawn is what plays: a muted row goes, and the others stay at
+/// their heights.
+#[test]
+fn a_muted_row_is_left_out_of_the_box() {
+    let axis = TimeAxis::new(384., 0);
+    let full = drawn_in_box(beat_row(5, BAR, 1), &axis);
+    assert_eq!(full.len(), 4);
+    let mut beat = beat_row(5, BAR, 1);
+    beat.pattern.as_mut().unwrap().rows[1].mute = true;
+    let kicks = drawn_in_box(beat.clone(), &axis);
+    assert_eq!(kicks, [full[0], full[2]]);
+    // The whole region muted: its box says so, and shows what it holds.
+    beat.mute = true;
+    assert_eq!(drawn_in_box(beat, &axis), full);
+}
+
+/// Crowded as it is, a box draws the same shapes wherever the view is.
+#[test]
+fn scrolling_a_crowded_box_changes_no_shape() {
+    let f = Arc::new(editor_fake());
+    let mut beat = beat_row(5, 0, 40);
+    let p = beat.pattern.as_mut().unwrap();
+    let kick = p.rows[0].clone();
+    p.rows = (0..32u8)
+        .map(|i| {
+            let mut row = kick.clone();
+            (row.id, row.note) = (u64::from(i) + 1, 36 + i);
+            // Lines with gaps of many lengths, two pitches on some.
+            row.steps.truncate(usize::from(5 + i % 11));
+            for (n, step) in row.steps.iter_mut().enumerate() {
+                step.velocity = if n < 2 { 100 << 9 } else { 0 };
+            }
+            row
+        })
+        .collect();
+    f.set_events(3, 30, vec![beat]);
+    f.set_blocks(3, 30, vec![]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let b = m.blocks(30)[0].clone();
+    let patterns = m.shown_lane_patterns(30);
+    let axis = TimeAxis::new(2_000., 0);
+    let r = Geometry::default().block_rect(&b, 0, &axis);
+    // The parts of the shapes between two ticks, by line and place.
+    let seen = |shapes: Vec<Rect>, from: i64, to: i64| {
+        let view = Rect {
+            x: axis.x(from),
+            width: axis.width_of_ticks(to - from),
+            ..r
+        };
+        let mut parts: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| s.intersection(&view))
+            .filter(|s| s.width > 0.01)
+            .map(|s| [s.y, s.x, s.width].map(|v| (v * 100.).round() as i64))
+            .collect();
+        parts.sort_unstable();
+        parts
+    };
+    let whole = pattern_sketch(&b, &r, &patterns, &axis, (b.start, b.end));
+    assert!(whole.len() < patterns.all_hits().len() / 2, "it is joined");
+    for i in 0..300 {
+        let from = i * 7_001;
+        let to = from + 200_000;
+        let part = pattern_sketch(&b, &r, &patterns, &axis, (from, to));
+        let (part, whole) = (seen(part, from, to), seen(whole.clone(), from, to));
+        // To a fiftieth of a point: the parts are cut in two ways.
+        let near = |a: &[i64; 3], b: &[i64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2);
+        let same = part.len() == whole.len() && part.iter().zip(&whole).all(|(a, b)| near(a, b));
+        assert!(same, "scrolled to {from}: {part:?}, not {whole:?}");
+    }
+}
+
+#[test]
+fn muted_and_sounding_hits_are_never_one_shape() {
+    let f = Arc::new(editor_fake());
+    let mut beat = beat_row(5, 0, 100);
+    // Two rows on one note, the second muted.
+    let row = &mut beat.pattern.as_mut().unwrap().rows[1];
+    (row.note, row.mute) = (36, true);
+    f.set_events(3, 30, vec![beat]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let patterns = m.shown_lane_patterns(30);
+    let p = &patterns.regions()[0];
+    let axis = TimeAxis::new(61_440., 0);
+    let far = patterns.spans_in(p, (0, p.end), &axis, |_| true);
+    let muted: Vec<bool> = far.iter().map(|s| s.muted).collect();
+    assert_eq!(muted, [false, true], "{far:?}");
+    assert_eq!(p.mutes, Mutes::Some);
+}
+
+/// A hit the region's end cuts is as long as it sounds.
+#[test]
+fn a_hit_stops_at_the_regions_end() {
+    let f = Arc::new(editor_fake());
+    let mut beat = beat_row(5, BAR, 1);
+    beat.duration = 2 * Q + 500;
+    f.set_events(3, 30, vec![beat]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    let hits = m.shown_lane_patterns(30);
+    let lengths: Vec<i64> = hits.all_hits().iter().map(|h| h.length).collect();
+    assert_eq!(lengths, [Q / 8, Q / 8, 500]);
 }

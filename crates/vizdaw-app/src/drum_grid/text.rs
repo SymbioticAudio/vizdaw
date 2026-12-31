@@ -1,6 +1,7 @@
 //! The Drum Grid's words: its tree labels, header text, captions and
 //! messages, each copied from the Swift file:line beside it.
 
+use crate::pattern_hits::Mutes;
 use vizdaw_ffi::drum::{DrumLaneRow, DrumRowRow};
 use vizdaw_ffi::events::MeterEntryRow;
 
@@ -69,9 +70,15 @@ pub fn cell_label(
 }
 
 /// What the tree says of a row a pattern plays on: "Kick, notes of a
-/// pattern, changed in the Step Editor".
-pub fn pattern_row_label(row: &str) -> String {
-    format!("{row}, notes of a pattern, changed in the Step Editor")
+/// pattern, muted, changed in the Step Editor".
+pub fn pattern_row_label(row: &str, mutes: Mutes) -> String {
+    let muted = mutes.words();
+    format!("{row}, notes of a pattern{muted}, changed in the Step Editor")
+}
+
+/// The line under the bar for a track with a pattern's note no row plays.
+pub fn no_row_note(track: &str) -> String {
+    format!("A pattern on {track} plays notes that have no row here.")
 }
 
 /// A row header's label: "‹name›, ‹note›, ‹track›, ‹destination›"

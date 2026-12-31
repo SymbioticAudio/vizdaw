@@ -14,7 +14,7 @@ use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
 use vizdaw_app::list::ListKind;
 use vizdaw_app::manual_view::ManualModel;
 use vizdaw_app::pattern_commands::get;
-use vizdaw_app::pattern_hits::{PATTERN_REFUSAL, PATTERNS_NOT_LISTED};
+use vizdaw_app::pattern_hits::{PATTERN_GONE, PATTERN_REFUSAL, PATTERNS_NOT_LISTED};
 use vizdaw_app::strip_chart::ChartSlot;
 use vizdaw_app::{DocSession, DocumentModel};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
@@ -314,4 +314,57 @@ fn a_take_with_only_a_pattern_counts() {
     assert!(!vizdaw_ffi::tracks::row_is_blank(&row(track)));
     assert!(vizdaw_ffi::tracks::row_is_blank(&row(blank)));
     assert!(!doc.midi_import_tempo_locked());
+}
+
+/// Refused in the middle of a drag, converting can be tried again.
+#[test]
+fn an_offer_refused_for_now_stays() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    fx.s.begin_edit("Drag".into()).unwrap();
+    assert!(!doc.convert_offered_pattern());
+    let why = doc.status().unwrap().to_owned();
+    assert_ne!(why, PATTERN_REFUSAL);
+    assert_eq!(doc.pattern_offer(), Some(fx.pattern), "beside {why:?}");
+    fx.s.abort_edit().unwrap();
+    assert!(doc.convert_offered_pattern());
+    assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
+}
+
+#[test]
+fn an_offer_goes_when_another_sequence_is_shown() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    doc.select(None);
+    assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
+    doc.select(Some(fx.seq));
+    doc.set_status(Some(PATTERN_REFUSAL.into()));
+    assert_eq!(doc.pattern_offer(), None, "not only out of sight");
+}
+
+/// The pattern went without the app hearing of it yet.
+#[test]
+fn converting_a_pattern_that_is_gone_says_so() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    let region = vec![vizdaw_ffi::co_producer_fixture::int("region", fx.pattern)];
+    fx.s.run_translated("pattern.to_notes".into(), region)
+        .unwrap();
+    let before = fx.s.debug_document_json();
+    assert!(!doc.convert_offered_pattern());
+    assert_eq!(doc.status(), Some(PATTERN_GONE));
+    assert_eq!(doc.pattern_offer(), None);
+    assert_eq!(fx.s.debug_document_json(), before);
+}
+
+/// Only a note is refused: a controller gets a region of its own.
+#[test]
+fn the_list_puts_a_controller_over_a_pattern() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    doc.set_status(None);
+    let before = fx.s.debug_document_json();
+    doc.list_insert(Some(ListKind::Cc));
+    assert_eq!(doc.status(), None);
+    assert_ne!(fx.s.debug_document_json(), before);
 }

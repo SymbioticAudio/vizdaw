@@ -47,6 +47,7 @@ use vizdaw_app::arrangement::{
 use vizdaw_app::automation_lane::{LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
 use vizdaw_app::list::PitchName;
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
@@ -683,7 +684,7 @@ pub(crate) fn render(
     let bar = bar(chart, &state, &mut scope.container(), window, cx);
     let leaves_patterns = state.leaves_patterns;
     let body = body(chart, state, &mut scope.container(), cx);
-    let note = leaves_patterns.then(|| detail_pane::patterns_note(scope));
+    let note = leaves_patterns.then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope));
     div()
         .flex()
         .flex_col()

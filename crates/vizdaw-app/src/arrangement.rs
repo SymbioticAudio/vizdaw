@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::editor::Snap;
-use crate::pattern_hits::{LanePatterns, spans_by};
+use crate::pattern_hits::LanePatterns;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -561,44 +561,55 @@ const DENSE: f32 = 2.;
 
 /// The mini notes of a pattern's box, placed as [`sketch`] places notes:
 /// what `patterns` says region `b` plays within the ticks `[from, to)` of
-/// its first pass. A note is two points high, so near hits on one such line
-/// are one shape. A pattern of more than [`DENSE`] hits a point counts
-/// hits further apart as near, so a point across draws two shapes at most.
+/// its first pass. Muted rows are left out, unless the region is muted: its
+/// box says so. A note is two points high, so near hits on one such line are
+/// one shape. A pattern of more than [`DENSE`] hits a point counts hits
+/// further apart as near, so a point across draws about two shapes at most.
 pub fn pattern_sketch(
     b: &BlockRow,
     r: &Rect,
     patterns: &LanePatterns,
     axis: &TimeAxis,
-    (from, to): (i64, i64),
+    seen: (i64, i64),
 ) -> Vec<Rect> {
+    const LINE: f32 = 2.;
     let Some(p) = b.region.and_then(|id| patterns.region(id)) else {
         return vec![];
     };
-    // The heights are the whole pattern's: scrolling moves no note.
+    // Heights and nearness are the whole pattern's, never of the hits in
+    // view: scrolling changes no shape, and a row's mute moves none.
     let Some((lo, hi)) = patterns.pitches(p) else {
         return vec![];
     };
     let range = f32::from(hi.saturating_sub(lo));
     let tall = (r.height - 10.).max(0.);
     let up = |pitch: u8| f32::from(pitch.saturating_sub(lo)) / range.max(1.) * tall;
-    // Of the whole pattern, not of the hits in view: scrolling changes no
-    // shape.
+    let line = |pitch: u8| (up(pitch) / LINE) as u8;
+    // Where pitches share a line, a shape lies at the line's height.
+    let shared = range * LINE > tall;
+    let height = |pitch: u8| {
+        if shared {
+            f32::from(line(pitch)) * LINE
+        } else {
+            up(pitch)
+        }
+    };
     let width = axis.width_of_ticks(p.end.saturating_sub(p.start)).max(1.);
     let near = if patterns.hits(p).len() as f32 / width > DENSE {
-        (range.min(tall / 2.) + 1.) / 2.
+        (range.min(tall / LINE) + 1.) / 2.
     } else {
         0.
     };
-    let line = |pitch: u8| (up(pitch) / 2.) as u8;
-    spans_by(patterns.hits_in(p, from, to), axis, near.into(), line)
+    patterns
+        .spans_by(p, seen, axis, near.into(), line, |h| p.muted || !h.muted)
         .iter()
         .filter_map(|n| {
-            let y = r.max_y() - 5. - up(n.pitch);
+            let y = r.max_y() - 5. - height(n.pitch);
             Rect {
                 x: axis.x(n.start),
                 y: y - 1.,
                 width: axis.width_of_ticks(n.end - n.start).max(1.),
-                height: 2.,
+                height: LINE,
             }
             .intersection(r)
         })

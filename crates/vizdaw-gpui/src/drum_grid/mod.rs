@@ -33,6 +33,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{MeterBars, TimeAxis};
+use vizdaw_app::drum_grid::no_row_note;
 use vizdaw_app::drum_grid::{
     CHOOSE_TEXT, CHOOSE_TITLE, DrumGridSettings, DrumRowKey, DrumView, NO_TRACKS_TEXT,
     NO_TRACKS_TITLE, drum_quantize_choices, drum_quantize_title, lengths_including, nudge_title,
@@ -134,8 +135,8 @@ pub struct DrumGridView {
     /// The loop brace the last frame drew, and whether it was bright.
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// Where the last frame drew what patterns play, from the ruler's
-    /// bottom.
-    hits_drawn: Rc<RefCell<Vec<vizdaw_app::arrangement::Rect>>>,
+    /// bottom, and whether each is muted.
+    hits_drawn: Rc<RefCell<Vec<(vizdaw_app::arrangement::Rect, bool)>>>,
     /// The grid showed at the last draw.
     mounted: bool,
     /// The target the view last scrolled to.
@@ -158,8 +159,8 @@ pub struct DrumGridView {
 
 impl DrumGridView {
     /// Where the last frame drew what patterns play, from the ruler's
-    /// bottom.
-    pub fn hits_drawn(&self) -> Vec<vizdaw_app::arrangement::Rect> {
+    /// bottom, and whether each is muted.
+    pub fn hits_drawn(&self) -> Vec<(vizdaw_app::arrangement::Rect, bool)> {
         self.hits_drawn.borrow().clone()
     }
 
@@ -287,6 +288,8 @@ pub struct DrumGridState {
     settings: DrumGridSettings,
     erasing: bool,
     lanes: Arc<[DrumLaneRow]>,
+    /// The tracks with a pattern's note that has no row.
+    without_row: Vec<String>,
     /// What each track's patterns play (empty: no track has one).
     patterns: Vec<Arc<LanePatterns>>,
     /// The tracks the empty state offers (id, name).
@@ -350,6 +353,7 @@ impl DrumGridState {
             settings: *doc.drum_settings(),
             erasing: doc.tool() == Tool::Eraser,
             layout: doc.drum_layout_in(slot),
+            without_row: doc.drum_notes_without_row_in(slot),
             patterns: doc.drum_patterns_in(slot),
             lanes,
             tracks,
@@ -400,6 +404,11 @@ pub(crate) fn render(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let bar = bar(view, &state, &mut scope.container(), window, cx);
+    let notes: Vec<_> = state
+        .without_row
+        .iter()
+        .map(|track| detail_pane::patterns_note(&no_row_note(track), scope))
+        .collect();
     let body = if state.lanes.is_empty() {
         empty_state(&state, &view.focus, &mut scope.container(), cx)
     } else {
@@ -412,6 +421,7 @@ pub(crate) fn render(
         .min_h_0()
         .min_w_0()
         .child(bar)
+        .children(notes)
         .child(detail_pane::divider())
         .child(body)
         .into_any_element()

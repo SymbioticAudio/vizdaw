@@ -39,6 +39,7 @@ The **View** setting chooses how the grid draws hits.
 
 A pattern's hits show dimmed, with a dashed outline, on the rows that play the same notes. You cannot select, move or erase them here: a pattern is changed in the Step Editor. Painting inside a pattern is refused, and the status line offers **Convert to Notes**, which makes the pattern an ordinary region you can edit here.
 A track that becomes a drum track gets a row for each of its patterns' notes, with the pattern's row names.
+If a pattern plays a note that no row plays, a line under the bar says so. Muted hits are only an outline.
 
 ## Velocity
 

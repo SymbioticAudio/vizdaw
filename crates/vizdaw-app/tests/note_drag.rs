@@ -1111,3 +1111,42 @@ fn a_patterns_hit_cannot_be_selected_dragged_or_deleted() {
     v.up(right_by(at, 60.), NONE);
     assert!(v.f.gesture_edits().is_empty());
 }
+
+/// A note on its own inside a pattern's range moves there, but a copy of
+/// it is a new note.
+#[test]
+fn a_copy_inside_a_pattern_is_refused() {
+    let f = roll_fake();
+    let beat = vizdaw_app::testing::beat_row(5, 30_720, 2);
+    f.set_events(3, 31, vec![beat, support::note_row(2, 46_080, 64)]);
+    let mut v = Roll::on(f, EditorTarget::Lane { seq: 3, lane: 31 }, None);
+    let p = v.point(2, NoteZone::Move);
+    v.down(p, NONE);
+    v.drag(right_by(p, 160.), NONE);
+    v.up(right_by(p, 160.), NONE);
+    assert_eq!(v.m.status(), None);
+    v.down(p, OPTION);
+    v.drag(right_by(p, 160.), OPTION);
+    v.up(right_by(p, 160.), OPTION);
+    assert_refused(&v, "copy");
+}
+
+/// It is where the note starts that counts, not where the press is.
+#[test]
+fn a_pencil_note_that_starts_before_a_pattern_is_drawn() {
+    let f = roll_fake();
+    f.set_events(3, 31, vec![vizdaw_app::testing::beat_row(5, 51_080, 1)]);
+    let mut v = Roll::on(f, EditorTarget::Lane { seq: 3, lane: 31 }, None);
+    v.m.set_tool(Tool::Pencil);
+    // Tick 53 760, inside; the note starts on the quarter at 46 080.
+    let p = Point {
+        x: 560.,
+        y: v.frame.pitch.center(67),
+    };
+    v.click(p, NONE);
+    assert_eq!(v.m.status(), None);
+    assert_eq!(
+        v.f.gesture_edits().last(),
+        Some(&Pencil::command(CHORDS, 46_080, 67, 15_360))
+    );
+}

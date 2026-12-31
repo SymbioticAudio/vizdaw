@@ -21,5 +21,6 @@ pub use settings::{DrumGridSettings, DrumView, LENGTHS, lengths_including, stepp
 pub use text::{
     CHOOSE_TEXT, CHOOSE_TITLE, ERASE_LABEL, MAX_TREE_ITEMS, NEW_TRACK_BAND, NO_DRUM_TRACK, NO_GRID,
     NO_ROW, NO_TRACK_TO_ADD, NO_TRACKS_TEXT, NO_TRACKS_TITLE, PAINT_LABEL, REFUSED, caption,
-    cell_label, every_note_taken, header_text, nudge_title, pattern_row_label, row_label,
+    cell_label, every_note_taken, header_text, no_row_note, nudge_title, pattern_row_label,
+    row_label,
 };

@@ -534,6 +534,7 @@ impl DocumentModel {
             .is_none_or(|id| !s.sequences.iter().any(|q| q.id == id));
         if gone {
             self.selected_seq = first_sequence(&s);
+            self.drop_pattern_offer();
             // The MIDI FX editor closes with the sequence it showed.
             self.input_fx.close();
         }
@@ -774,6 +775,7 @@ impl DocumentModel {
             return;
         }
         self.selected_seq = seq;
+        self.drop_pattern_offer();
         self.input_fx.close();
         self.refresh_lanes();
         // Step entry ends the moment another sequence is shown.

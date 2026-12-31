@@ -4075,3 +4075,31 @@ fn a_long_looped_pattern_far_out_draws_what_shows(cx: &mut TestAppContext) {
     assert!(shapes as f32 <= rows as f32 * width, "{shapes}");
     assert_eq!(s.fake.pattern_reads(), reads.max(rows));
 }
+
+/// Scrolled past the first pass, the repeats in view still draw its hits.
+#[gpui::test]
+fn scrolled_repeats_draw_their_hits(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_pattern(12));
+    // The pattern starts at 160 points, a pass is 160 long.
+    let at = s.at(300., 60.);
+    s.scroll(
+        at,
+        ScrollDelta::Pixels(point(px(-840.), px(0.))),
+        Modifiers::none(),
+    );
+    let width = f32::from(s.canvas().bounds.size.width);
+    let drawn = s.drawn();
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    let whole = |r: &Rect| r.x >= 0. && r.x + r.width <= width;
+    assert!(ghosts.iter().filter(|g| whole(&g.rect)).count() >= 3);
+    for g in &ghosts {
+        let xs: Vec<f32> = g.notes.iter().map(|n| (n.x - g.rect.x).round()).collect();
+        if whole(&g.rect) {
+            assert_eq!(xs, [0., 40., 80., 120.], "{g:?}");
+        }
+    }
+    assert!(
+        !drawn.iter().any(|b| b.label.as_deref() == Some("Beat")),
+        "the first pass is out of view"
+    );
+}

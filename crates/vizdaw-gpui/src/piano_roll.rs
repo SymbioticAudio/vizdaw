@@ -47,7 +47,7 @@ use vizdaw_app::arrangement::{
     Rect, TimeAxis, WheelScroll,
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
-use vizdaw_app::pattern_hits::{hit_spans, pattern_label};
+use vizdaw_app::pattern_hits::pattern_label;
 use vizdaw_app::piano_roll::{
     CursorKind, EXPRESSION, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame,
     RollGeometry, RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
@@ -185,8 +185,9 @@ pub struct PianoRoll {
     /// The detail was a Piano Roll at the last draw.
     mounted: bool,
     notes_drawn: Rc<Cell<usize>>,
-    /// The patterns' hits the last frame drew, in canvas points.
-    hits_drawn: Rc<RefCell<Vec<Rect>>>,
+    /// The patterns' hits the last frame drew, in canvas points, and
+    /// whether each is muted.
+    hits_drawn: Rc<RefCell<Vec<(Rect, bool)>>>,
     playhead: Rc<Cell<Option<f32>>>,
     /// The loop brace the last frame drew, and whether it was bright.
     brace: Rc<Cell<Option<(TickRange, bool)>>>,
@@ -293,8 +294,9 @@ impl PianoRoll {
         self.notes_drawn.get()
     }
 
-    /// The patterns' hits the last frame drew, in canvas points.
-    pub fn hits_drawn(&self) -> Vec<Rect> {
+    /// The patterns' hits the last frame drew, in canvas points, and
+    /// whether each is muted.
+    pub fn hits_drawn(&self) -> Vec<(Rect, bool)> {
         self.hits_drawn.borrow().clone()
     }
 
@@ -1060,7 +1062,7 @@ fn note_canvas(
             layout.set(bounds);
             let prepared = scene.prepare(bounds, &mut recorder);
             drawn.set(prepared.count);
-            *hits_drawn.borrow_mut() = prepared.hits.iter().map(|h| h.rect).collect();
+            *hits_drawn.borrow_mut() = prepared.hits.iter().map(|h| (h.rect, h.muted)).collect();
             playhead.set(prepared.time.playhead);
             prepared
         },
@@ -1153,7 +1155,7 @@ struct Prepared {
     /// Each pitch row in view: its top, a black key's, a C's.
     rows: Vec<(f32, bool, bool)>,
     /// What patterns play in view, under every note.
-    hits: Vec<NoteDraw>,
+    hits: Vec<HitDraw>,
     /// The notes in view, in paint order (the edit track's last).
     notes: Vec<NoteDraw>,
     count: usize,
@@ -1166,6 +1168,14 @@ struct NoteDraw {
     colour: usize,
     alpha: f32,
     selected: bool,
+}
+
+/// A pattern's hit laid out.
+#[derive(Clone, Copy)]
+struct HitDraw {
+    rect: Rect,
+    colour: usize,
+    muted: bool,
 }
 
 impl Scene {
@@ -1273,7 +1283,7 @@ impl Scene {
         body: &Rect,
         bounds: Bounds<Pixels>,
         recorder: &mut ChildRecorder,
-        out: &mut Vec<NoteDraw>,
+        out: &mut Vec<HitDraw>,
     ) {
         let (axis, pitch) = (&self.axis, &self.pitch);
         let visible = pitch.visible(body.height);
@@ -1283,12 +1293,9 @@ impl Scene {
             if p.end <= from || p.start >= to {
                 continue;
             }
-            let shown = patterns
-                .hits_in(p, from, to)
-                .iter()
-                .filter(|h| visible.contains(&h.pitch));
+            let shown = patterns.spans_in(p, (from, to), axis, |h| visible.contains(&h.pitch));
             let before = out.len();
-            for s in hit_spans(shown, axis) {
+            for s in shown {
                 let r = Rect {
                     x: axis.x(s.start),
                     y: pitch.top(s.pitch),
@@ -1298,15 +1305,13 @@ impl Scene {
                 if !r.intersects(body) {
                     continue;
                 }
-                let alpha = if s.muted { colors::MUTED_ALPHA } else { 1. };
-                out.push(NoteDraw {
+                out.push(HitDraw {
                     rect: Rect {
                         y: r.y + RULER_HEIGHT,
                         ..r
                     },
                     colour: l.colour,
-                    alpha: colors::PATTERN_HIT_ALPHA * alpha,
-                    selected: false,
+                    muted: s.muted,
                 });
             }
             if out.len() == before {
@@ -1352,14 +1357,15 @@ impl Prepared {
                 }
             }
             for n in &self.hits {
+                let (face, line) = detail_pane::hit_alphas(n.muted);
                 let r = n.rect;
                 let (nw, nh) = ((r.width - 1.).max(0.), (r.height - 1.).max(0.));
                 window.paint_quad(quad(
                     rect(r.x + 0.5, r.y + 0.5, nw, nh),
                     px(crate::appearance::corner(colors::RADIUS.min(nh / 2.))),
-                    with_alpha(colors::swatch(n.colour), n.alpha),
+                    with_alpha(colors::swatch(n.colour), face.unwrap_or(0.)),
                     px(1.),
-                    with_alpha(colors::label(), colors::PATTERN_LINE_ALPHA),
+                    with_alpha(colors::label(), line),
                     BorderStyle::Dashed,
                 ));
             }

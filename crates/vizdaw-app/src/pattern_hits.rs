@@ -5,7 +5,7 @@
 //! version, the first pass of a loop only. Writing a note into a pattern
 //! is refused with [`PATTERN_REFUSAL`], which offers to convert it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -22,6 +22,8 @@ pub const PATTERN_REFUSAL: &str =
     "This is a pattern. Change it in the Step Editor, or convert it to notes.";
 /// The button beside [`PATTERN_REFUSAL`].
 pub const CONVERT_TO_NOTES: &str = "Convert to Notes";
+/// What Convert to Notes says when the pattern went meanwhile.
+pub const PATTERN_GONE: &str = "That pattern is no longer in the song.";
 /// What the List and the Strip Chart say of a track with a pattern.
 pub const PATTERNS_NOT_LISTED: &str = "Patterns are not listed here. Open the Step Editor.";
 
@@ -33,6 +35,7 @@ const MERGE: f64 = 2.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternHit {
     pub tick: i64,
+    /// Up to the region's end at most, where it stops sounding.
     pub length: i64,
     pub pitch: u8,
     /// Its row's destination (`None`: the track's).
@@ -53,8 +56,47 @@ pub struct PatternRegion {
     hits: Range<usize>,
     /// The longest hit, in ticks.
     longest: i64,
-    /// The lowest and highest pitch.
+    /// The lowest and highest pitch, muted rows' too.
     pitches: Option<(u8, u8)>,
+    /// The region itself is muted.
+    pub muted: bool,
+    /// Which of its hits are muted, by a row's mute or the region's.
+    pub mutes: Mutes,
+    /// The notes it sounds, each with its row's destination.
+    sounds: BTreeSet<(u8, Option<u64>)>,
+}
+
+/// How much of what is shown together is muted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mutes {
+    #[default]
+    None,
+    Some,
+    All,
+}
+
+impl Mutes {
+    pub fn of(muted: impl IntoIterator<Item = bool>) -> Self {
+        let (mut on, mut off) = (false, false);
+        for m in muted {
+            on |= m;
+            off |= !m;
+        }
+        match (on, off) {
+            (false, _) => Mutes::None,
+            (true, true) => Mutes::Some,
+            (true, false) => Mutes::All,
+        }
+    }
+
+    /// The words a label puts after a name: ", muted".
+    pub fn words(self) -> &'static str {
+        match self {
+            Mutes::None => "",
+            Mutes::Some => ", partly muted",
+            Mutes::All => ", muted",
+        }
+    }
 }
 
 /// A track's patterns in time order, and their hits.
@@ -73,6 +115,13 @@ pub struct HitSpan {
     pub muted: bool,
 }
 
+impl PatternRegion {
+    /// The notes it sounds, each with its row's destination.
+    pub fn sounds(&self) -> &BTreeSet<(u8, Option<u64>)> {
+        &self.sounds
+    }
+}
+
 impl LanePatterns {
     /// The patterns among a track's `events`, with `hits` as the core
     /// gives them (region by region, each in time order).
@@ -87,10 +136,11 @@ impl LanePatterns {
                 continue;
             };
             let from = out.hits.len();
+            let end = e.tick.saturating_add(e.duration.max(0));
             let run = runs.get(&e.id).copied().unwrap_or_default();
             out.hits.extend(run.iter().map(|h| PatternHit {
                 tick: h.tick,
-                length: h.length,
+                length: h.length.min(end.saturating_sub(h.tick)).max(0),
                 pitch: h.pitch,
                 dest: p.rows.iter().find(|r| r.id == h.row).and_then(|r| r.dest),
                 velocity: h.velocity,
@@ -100,7 +150,7 @@ impl LanePatterns {
             out.regions.push(PatternRegion {
                 region: e.id,
                 start: e.tick,
-                end: e.tick.saturating_add(e.duration.max(0)),
+                end,
                 name: e.region_name.clone(),
                 longest: own.iter().map(|h| h.length).max().unwrap_or(0),
                 pitches: own.iter().map(|h| h.pitch).fold(None, |a, p| {
@@ -108,6 +158,13 @@ impl LanePatterns {
                         Some((lo.min(p), hi.max(p)))
                     })
                 }),
+                muted: e.mute,
+                mutes: Mutes::of(own.iter().map(|h| h.muted)),
+                sounds: own
+                    .iter()
+                    .filter(|h| !h.muted)
+                    .map(|h| (h.pitch, h.dest))
+                    .collect(),
                 hits: from..out.hits.len(),
             });
         }
@@ -150,6 +207,38 @@ impl LanePatterns {
         hits.get(a..b).unwrap_or_default()
     }
 
+    /// `r`'s hits of those `keep` takes that show in `[from, to)`, as few
+    /// shapes: [`hit_spans`] of them and their neighbours just outside, so
+    /// a shape is the same however far the view is scrolled.
+    pub fn spans_in(
+        &self,
+        r: &PatternRegion,
+        (from, to): (i64, i64),
+        axis: &TimeAxis,
+        keep: impl Fn(&PatternHit) -> bool,
+    ) -> Vec<HitSpan> {
+        self.spans_by(r, (from, to), axis, MERGE, |pitch| pitch, keep)
+    }
+
+    /// [`spans_in`](Self::spans_in) where hits of one `line` (of their
+    /// pitch) that start less than `near` points apart are one shape, at
+    /// the pitch of one of them.
+    pub(crate) fn spans_by(
+        &self,
+        r: &PatternRegion,
+        (from, to): (i64, i64),
+        axis: &TimeAxis,
+        near: f64,
+        line: impl Fn(u8) -> u8,
+        keep: impl Fn(&PatternHit) -> bool,
+    ) -> Vec<HitSpan> {
+        let near = (near.max(MERGE) * axis.ticks_per_point()) as i64;
+        let hits = self.hits_in(r, from.saturating_sub(near), to.saturating_add(near));
+        let mut spans = join(hits.iter().filter(|h| keep(h)), near, line);
+        spans.retain(|s| s.start < to);
+        spans
+    }
+
     /// The pattern whose window holds `tick`; of several the one starting
     /// latest, as a drawn note picks its region.
     pub fn at(&self, tick: i64) -> Option<&PatternRegion> {
@@ -166,18 +255,16 @@ pub fn hit_spans<'a>(
     hits: impl IntoIterator<Item = &'a PatternHit>,
     axis: &TimeAxis,
 ) -> Vec<HitSpan> {
-    spans_by(hits, axis, MERGE, |pitch| pitch)
+    join(hits, (MERGE * axis.ticks_per_point()) as i64, |pitch| pitch)
 }
 
-/// [`hit_spans`] where hits of one `line` (of their pitch) that start less
-/// than `near` points apart are one span, at the pitch of its first.
-pub(crate) fn spans_by<'a>(
+/// `hits` (in time order) with those of one `line` that start less than
+/// `near` ticks apart as one span; muted and sounding ones stay apart.
+fn join<'a>(
     hits: impl IntoIterator<Item = &'a PatternHit>,
-    axis: &TimeAxis,
-    near: f64,
+    near: i64,
     line: impl Fn(u8) -> u8,
 ) -> Vec<HitSpan> {
-    let near = (near.max(MERGE) * axis.ticks_per_point()) as i64;
     let mut out: Vec<HitSpan> = vec![];
     // Each line's open span and its last hit's start; muted ones apart.
     let mut open: [Option<(usize, i64)>; 256] = [None; 256];
@@ -208,8 +295,8 @@ pub(crate) fn spans_by<'a>(
 }
 
 /// What an editor that cannot change pattern `p` calls it: "Pattern Beat
-/// on Drums, bars 1 to 2, changed in the Step Editor" (`track` only where
-/// several show).
+/// on Drums, partly muted, bars 1 to 2, changed in the Step Editor" (`track`
+/// only where several show).
 pub fn pattern_label(p: &PatternRegion, track: Option<&str>, bars: &MeterBars) -> String {
     let first = bars.bar_at(p.start).number;
     let last = bars.bar_at((p.end - 1).max(p.start)).number;
@@ -223,7 +310,8 @@ pub fn pattern_label(p: &PatternRegion, track: Option<&str>, bars: &MeterBars) -
     } else {
         format!("bars {first} to {last}")
     };
-    format!("Pattern{name}{track}, {bars}, changed in the Step Editor")
+    let muted = p.mutes.words();
+    format!("Pattern{name}{track}{muted}, {bars}, changed in the Step Editor")
 }
 
 /// A track's patterns and ordinary regions, held through a drag: what the
@@ -245,12 +333,15 @@ impl PatternGround {
     }
 }
 
-/// A refused note's pattern, while the refusal shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A refused note's pattern, while `said` shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PatternOffer {
     seq: u64,
     lane: u64,
     region: u64,
+    /// The status line it goes with: the refusal, or why converting did
+    /// not work yet.
+    said: String,
 }
 
 /// The patterns read at a snapshot version.
@@ -331,31 +422,59 @@ impl DocumentModel {
     /// it.
     pub(crate) fn refuse_in_pattern(&mut self, seq: u64, lane: u64, region: u64) {
         self.say(PATTERN_REFUSAL.to_owned());
-        self.pattern_offer = Some(PatternOffer { seq, lane, region });
+        self.pattern_offer = Some(PatternOffer {
+            seq,
+            lane,
+            region,
+            said: PATTERN_REFUSAL.to_owned(),
+        });
+    }
+
+    /// Another sequence shows: the offer and its text go.
+    pub(crate) fn drop_pattern_offer(&mut self) {
+        if let Some(o) = self.pattern_offer.take()
+            && self.status() == Some(o.said.as_str())
+        {
+            self.set_status(None);
+        }
     }
 
     /// The pattern the status line offers to convert, while it shows the
-    /// refusal and the region is still a pattern.
+    /// offer's text and the region is still a pattern.
     pub fn pattern_offer(&self) -> Option<u64> {
-        let o = self.pattern_offer?;
-        (self.status() == Some(PATTERN_REFUSAL)
+        let o = self.pattern_offer.as_ref()?;
+        (self.status() == Some(o.said.as_str())
             && self.lane_patterns(o.seq, o.lane).region(o.region).is_some())
         .then_some(o.region)
     }
 
     /// The offer's button: the pattern becomes ordinary notes, one undo
-    /// step. A refusal is the status. Whether it did.
+    /// step. A refusal is the status, and the offer stays with it as
+    /// long as the pattern is there. Whether it did.
     pub fn convert_offered_pattern(&mut self) -> bool {
         let Some(region) = self.pattern_offer() else {
             return false;
         };
-        self.pattern_offer = None;
-        self.set_status(None);
         let args = [("region".to_owned(), ArgValue::Int(region as i64))];
         match crate::commands::run("pattern.to_notes", &args, self) {
-            Ok(_) => true,
+            Ok(_) => {
+                self.drop_pattern_offer();
+                true
+            }
             Err(e) => {
-                self.say(e.message);
+                let gone = matches!(
+                    self.session().pattern_read(region),
+                    Err(VizError::Model { .. })
+                );
+                if gone {
+                    self.pattern_offer = None;
+                    self.say(PATTERN_GONE.to_owned());
+                } else {
+                    self.say(e.message.clone());
+                    if let Some(o) = &mut self.pattern_offer {
+                        o.said = e.message;
+                    }
+                }
                 false
             }
         }

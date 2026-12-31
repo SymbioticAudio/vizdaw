@@ -325,6 +325,8 @@ pub mod colors {
     /// fill, and a dashed outline that no note of the track has.
     pub const PATTERN_HIT_ALPHA: f32 = 0.25;
     pub const PATTERN_LINE_ALPHA: f32 = 0.6;
+    /// The outline of a muted one, which has no fill.
+    pub const PATTERN_MUTED_LINE_ALPHA: f32 = 0.3;
 }
 
 /// How often auto-scroll steps while a ruler drag is near an edge.
