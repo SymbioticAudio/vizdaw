@@ -201,6 +201,8 @@ pub fn apply(doc: &Document, cmd: &Command) -> Result<Applied> {
 
 /// Applies a command in the context of a selection and view filter. Pure:
 /// `doc` is never changed; on error nothing is returned but the error.
+/// Refused with [`crate::ModelError::TrackLocked`] when it would change a
+/// locked track ([`crate::lock`]).
 pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Applied> {
     let mut d = doc.clone();
     let mut report = Report::default();
@@ -307,6 +309,9 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
             None
         }
     };
+    // Before the crossfades settle: a crossfade fixed on a locked track is
+    // no reason to refuse, nor may it hide one.
+    crate::lock::check(doc, &d, cmd)?;
     crate::crossfade::settle(doc, &mut d, &mut report)?;
     Ok(Applied {
         doc: d,

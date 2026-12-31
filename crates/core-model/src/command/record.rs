@@ -689,13 +689,18 @@ pub(crate) fn check_write(d: &Document, w: &AutomationWrite) -> Result<()> {
 /// A new lane is not soloed (owner ruling 2026-10-29): under another
 /// lane's solo it is silent until the solo clears.
 /// Automation inside referenced sequences is left: their lanes cannot
-/// record (spec Ruling 15).
+/// record (spec Ruling 15). Refused when a locked track keeps it from
+/// being written ([`crate::lock::blocks_automation`]).
 pub(crate) fn write_automation(
     d: &mut Document,
     w: &AutomationWrite,
     r: &mut Report,
 ) -> Result<()> {
     check_write(d, w)?;
+    // A new lane for the points would leave the locked track as it was.
+    if let Some(name) = crate::lock::blocks_automation(d, w.seq, w.target) {
+        return Err(ModelError::TrackLocked { name });
+    }
     let is_target =
         |b: &EventBody| matches!(b, EventBody::Automation { target, .. } if *target == w.target);
     let mut first: Option<LaneId> = None;

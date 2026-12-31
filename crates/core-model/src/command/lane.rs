@@ -596,6 +596,8 @@ fn track_synth(
         ModelError::invalid("Track Synth needs a track that plays an external MIDI destination")
     })?;
     super::routing::check_external(d, dest)?;
+    // Even when it would leave the MIDI track's arm as it is.
+    crate::lock::refuse_locked(d, seq, lane)?;
     let input = LaneInput::Audio {
         channels,
         return_of: Some(dest),
@@ -611,7 +613,10 @@ fn track_synth(
         .lane_index(lane)
         .ok_or(ModelError::UnknownId(AnyId::Lane(lane)))?;
     let audio = match s.return_lane(dest, Some(lane)) {
-        Some(id) => id,
+        Some(id) => {
+            crate::lock::refuse_locked(d, seq, id)?;
+            id
+        }
         None => {
             let c = d.counters_mut();
             let (id, take) = (c.alloc_lane(), c.alloc_take());
