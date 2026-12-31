@@ -19,7 +19,7 @@ use core_model::format::AudioFormat;
 use core_model::history::History;
 use core_model::ids::{
     AnyId, DestId, DrumRowId, EventId, GroupId, LaneId, MediaId, OutputPathId, PluginInstanceId,
-    SeqId, StripId, TakeId, VcaId,
+    SeqId, StepRowId, StripId, TakeId, VcaId,
 };
 use core_model::input_fx::{InputFx, InputFxKind};
 use core_model::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
@@ -30,6 +30,7 @@ use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind, Swatch};
 use core_model::modify::Modify;
 use core_model::mpe::MpeConfig;
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::rule::{Rule, SelectMode};
 use core_model::rules::validate;
 use core_model::selection::{Selection, ViewFilter};
@@ -38,8 +39,10 @@ use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap};
 use core_model::thin::Thinning;
 use core_model::time::{PPQ, Tick};
+use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const Q: i64 = PPQ;
 /// The sequence most of the song is in.
@@ -1651,6 +1654,18 @@ fn locked_tracks(doc: &Document, of: &Document, rescaled: bool) -> Vec<Lane> {
     out
 }
 
+/// The armed tracks among those locked in `of`. A lock lets one leave the
+/// list, not join it.
+fn locked_and_armed(doc: &Document, of: &Document) -> BTreeSet<LaneId> {
+    let locked = |s: SeqId, l: LaneId| of.lane(s, l).is_ok_and(|l| l.locked);
+    doc.sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
+        .filter(|(s, l)| l.arm && locked(*s, l.id))
+        .map(|(_, l)| l.id)
+        .collect()
+}
+
 /// `doc` with every track of the main sequence unlocked.
 fn unlocked(doc: &Document) -> Document {
     let lanes = doc.sequence(MAIN).unwrap().lanes.iter().map(|l| l.id);
@@ -1691,6 +1706,9 @@ fn every_command_on_a_locked_track() {
                         != locked_tracks(&d, &s.doc, rescaled)
                     {
                         fail("changed a locked track".into());
+                    }
+                    if !locked_and_armed(&d, &s.doc).is_subset(&locked_and_armed(&s.doc, &s.doc)) {
+                        fail("armed a locked track".into());
                     }
                     // Else the case shows nothing. These two may leave
                     // the song as it was.
@@ -2180,5 +2198,240 @@ fn automation_for_a_locked_track_is_refused() {
     m.run(lock(MAIN, vec![s.bass.lane], true));
     for t in own {
         assert_eq!(refused(&m.0, t), bass);
+    }
+}
+
+/// `doc` with `f` run on every event of the active take of track `lane`.
+fn with_events(doc: &Document, lane: LaneId, f: impl Fn(&mut Event)) -> Document {
+    with_lanes(doc, |l| {
+        let active = l.active_take;
+        if l.id != lane {
+            return;
+        }
+        for t in l.takes.iter_mut().filter(|t| t.id == active) {
+            for mut e in t.events.values().cloned().collect::<Vec<_>>() {
+                f(&mut e);
+                t.events.insert(e.key(), e);
+            }
+        }
+    })
+}
+
+/// A locked track is heard through the destinations of its single notes,
+/// drum rows and pattern rows too. An unlocked one frees only the channel
+/// it plays as a whole.
+#[test]
+fn a_locked_track_is_heard_through_all_its_destinations() {
+    let s = song();
+    let plug = s.dests[2];
+    let strip = |k| s.doc.mixer().find_kind(k).unwrap();
+    let fader = AutomationTarget::StripFader(strip(StripKind::Instrument(plug)));
+    let on_plug = [fader, AutomationTarget::VelocityScale(plug)];
+    let blocked = |d: &Document, want: Option<&str>| {
+        for t in on_plug {
+            let want = want.map(String::from);
+            assert_eq!(blocks_automation(d, MAIN, t), want, "{t:?}");
+            match (apply(d, &Command::WriteAutomation(write(t))), want) {
+                (Ok(_), None) => {}
+                (Err(e), Some(name)) => assert_eq!(e, ModelError::TrackLocked { name }),
+                (got, want) => panic!("{t:?}: {:?}, not {want:?}", got.map(|_| ())),
+            }
+        }
+    };
+    let note_to = |d: &Document, t: &Midi| {
+        let id = t.notes[0];
+        with_events(d, t.lane, |e| {
+            if e.id == id {
+                e.dest = Some(plug);
+            }
+        })
+    };
+    let row_to = |d: &Document, t: &Midi| {
+        with_lanes(d, |l| {
+            if l.id == t.lane {
+                l.drum.as_mut().unwrap().rows[0].dest = Some(plug);
+            }
+        })
+    };
+    let pattern_to = |d: &Document, t: &Midi| {
+        with_events(d, t.lane, |e| {
+            if let EventBody::MidiRegion { pattern, .. } = &mut e.body {
+                *pattern = Some(Arc::new(StepPattern {
+                    phase: Tick(0),
+                    swing: 50,
+                    rows: vec![StepRow {
+                        id: StepRowId(0),
+                        name: "Kick".into(),
+                        note: 36,
+                        dest: Some(plug),
+                        mute: false,
+                        size: StepSize::Sixteenth,
+                        hit_len: 50,
+                        steps: vec![Step {
+                            velocity: 0,
+                            repeats: 1,
+                        }],
+                    }],
+                }));
+            }
+        })
+    };
+    blocked(&s.doc, None);
+    blocked(&note_to(&s.doc, &s.bass), Some("Bass"));
+    blocked(&row_to(&s.doc, &s.bass), Some("Bass"));
+    blocked(&pattern_to(&s.doc, &s.bass), Some("Bass"));
+    // Nothing to protect on an unlocked track, and one note there does not
+    // free the channel.
+    blocked(&note_to(&s.doc, &s.keys), None);
+    blocked(&note_to(&note_to(&s.doc, &s.bass), &s.keys), Some("Bass"));
+    // A take that does not play is not heard.
+    let silent = with_lanes(&s.doc, |l| {
+        let active = l.active_take;
+        if l.id != s.bass.lane {
+            return;
+        }
+        for t in l.takes.iter_mut().filter(|t| t.id != active) {
+            for mut e in t.events.values().cloned().collect::<Vec<_>>() {
+                e.dest = Some(plug);
+                t.events.insert(e.key(), e);
+            }
+        }
+    });
+    blocked(&silent, None);
+
+    // Keys as a whole frees it, until its output path is its channel.
+    let mut m = Maker(note_to(&s.doc, &s.bass));
+    m.run(Command::Lane(LaneCmd::SetDest {
+        seq: MAIN,
+        lane: s.keys.lane,
+        dest: Some(plug),
+    }));
+    blocked(&m.0, None);
+    m.run(Command::Lane(LaneCmd::SetOutput {
+        seq: MAIN,
+        lane: s.keys.lane,
+        output: Some(s.outs[2]),
+    }));
+    assert_eq!(blocks_automation(&m.0, MAIN, fader), Some("Bass".into()));
+    // Its notes still play the destination, whose velocities are no
+    // channel's.
+    let velocity = AutomationTarget::VelocityScale(plug);
+    assert_eq!(blocks_automation(&m.0, MAIN, velocity), None);
+}
+
+/// Co-Producer's marks settle after the check: they leave the name of a
+/// locked track alone, whatever it is.
+#[test]
+fn co_producer_does_not_rename_a_locked_track() {
+    let s = song();
+    let name = |h: &History| h.doc().lane(MAIN, s.vox.lane).unwrap().name.clone();
+    // Marked, without the ending: no command makes it, a file may hold it.
+    let mut h = History::new(s.doc.clone());
+    h.set_acting(true).unwrap();
+    let delete = |id: EventId| Command::Event(EventCmd::Delete { events: vec![id] });
+    h.execute(&delete(s.keys.notes[0]), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(name(&h), "Vox");
+    assert!(h.doc().lane(MAIN, s.vox.lane).unwrap().co_producer);
+    // An unlocked one still gets it.
+    let keys = &h.doc().lane(MAIN, s.keys.lane).unwrap().name;
+    assert_eq!(keys, "Keys (Co-Producer)");
+    h.execute(&lock(MAIN, vec![s.vox.lane], false), &ViewFilter::default())
+        .unwrap();
+    h.execute(&delete(s.keys.notes[1]), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(name(&h), "Vox (Co-Producer)");
+}
+
+// ----------------------------------------------------------- random orders
+
+thread_local! {
+    static SONG: (Song, Vec<Case>) = {
+        let s = song();
+        let cases = cases(&s);
+        (s, cases)
+    };
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    /// One of [`cases`], by index.
+    Run(prop::sample::Index),
+    /// Locks or unlocks one track of any sequence.
+    Lock(prop::sample::Index, bool),
+    Undo,
+}
+
+fn random_ops() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        8 => any::<prop::sample::Index>().prop_map(Op::Run),
+        3 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(|(i, on)| Op::Lock(i, on)),
+        1 => Just(Op::Undo),
+    ];
+    prop::collection::vec(op, 1..16)
+}
+
+/// What works changes no locked track, and what is refused changes nothing.
+fn run_in_order(s: &Song, cases: &[Case], ops: &[Op], acting: bool) -> Result<(), TestCaseError> {
+    let mut h = History::new(s.doc.clone());
+    h.set_acting(acting).unwrap();
+    for op in ops {
+        let cmd = match op {
+            Op::Run(i) => {
+                let case = i.get(cases);
+                h.set_selection(case.selection.clone());
+                case.cmd.clone()
+            }
+            Op::Lock(i, on) => {
+                let seqs = h.doc().sequences().values();
+                let all: Vec<(SeqId, LaneId)> = seqs
+                    .flat_map(|s| s.lanes.iter().map(|l| (s.id, l.id)))
+                    .collect();
+                if all.is_empty() {
+                    continue;
+                }
+                let (seq, lane) = *i.get(&all);
+                lock(seq, vec![lane], *on)
+            }
+            Op::Undo => {
+                let _ = h.undo();
+                continue;
+            }
+        };
+        let was = h.doc().clone();
+        let (selection, depth) = (h.selection().clone(), h.undo_depth());
+        if h.execute(&cmd, &ViewFilter::default()).is_err() {
+            prop_assert!(h.doc() == &was, "refused, but changed the song: {:?}", cmd);
+            prop_assert_eq!(h.selection(), &selection, "refused: {:?}", cmd);
+            prop_assert_eq!(h.undo_depth(), depth, "refused: {:?}", cmd);
+            continue;
+        }
+        let (armed, now) = (
+            locked_and_armed(&was, &was),
+            locked_and_armed(h.doc(), &was),
+        );
+        prop_assert!(now.is_subset(&armed), "armed a locked track: {:?}", cmd);
+        // The tempo is free, and settles crossfades on locked tracks.
+        if matches!(cmd, Command::Sequence(SequenceCmd::SetTempo { .. })) {
+            continue;
+        }
+        let rescaled = rule(&cmd) == LockRule::Rescales;
+        prop_assert!(
+            locked_tracks(&was, &was, rescaled) == locked_tracks(h.doc(), &was, rescaled),
+            "changed a locked track: {:?}",
+            cmd
+        );
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    /// Every command there is, in any order and with any tracks locked, by
+    /// hand or by Co-Producer.
+    #[test]
+    fn no_order_of_commands_changes_a_locked_track(ops in random_ops(), acting: bool) {
+        SONG.with(|(s, cases)| run_in_order(s, cases, &ops, acting))?;
     }
 }
