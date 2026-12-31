@@ -1235,7 +1235,8 @@ impl DocumentModel {
     /// selected first), on a segment moves both its ends, with Option on
     /// a segment bends it (a lane that cannot curve does nothing), and on
     /// empty space draws a rubber band; the Pencil draws freehand and the
-    /// Eraser sweeps. Nothing is sent before release.
+    /// Eraser sweeps. Nothing is sent before release. A drag whose track
+    /// hid does nothing more, even once the track shows again.
     pub fn lane_drag(
         &mut self,
         seq: u64,
@@ -1258,6 +1259,9 @@ impl DocumentModel {
             self.arrange_lanes.drag = None;
             return;
         };
+        if self.lane_hidden(seq, lane) {
+            d.kind = LaneDragKind::Nothing;
+        }
         d.to = to;
         let snap = self.layout().snap;
         follow(&mut d, view, &snap, &self.lane_meter(seq));
@@ -1270,6 +1274,9 @@ impl DocumentModel {
         let Some(d) = self.arrange_lanes.drag.take() else {
             return false;
         };
+        if self.lane_hidden(d.seq, d.lane) {
+            return false;
+        }
         let (seq, lane, t) = (d.seq, d.lane, d.target);
         let changed = self.lane_released(d, to, view);
         self.use_lane(seq, lane, t);
@@ -1332,6 +1339,17 @@ impl DocumentModel {
         }
     }
 
+    /// The drag's track may have hidden: its drag then does nothing more
+    /// (kept, so that the held press does not begin another).
+    pub(crate) fn drop_hidden_lane_drag(&mut self) {
+        let on = self.arrange_lanes.drag.as_ref().map(|d| (d.seq, d.lane));
+        if on.is_some_and(|(seq, lane)| self.lane_hidden(seq, lane))
+            && let Some(d) = &mut self.arrange_lanes.drag
+        {
+            d.kind = LaneDragKind::Nothing;
+        }
+    }
+
     /// Escape: the drag goes, nothing sent.
     pub fn lane_cancel(&mut self) {
         self.arrange_lanes.drag = None;
@@ -1372,8 +1390,12 @@ impl DocumentModel {
         self.edit(set_shape_command(vec![id], shape))
     }
 
-    /// The target lane `slot` of track `lane` shows.
+    /// The target lane `slot` of track `lane` shows; none while the track
+    /// is hidden, so no press or menu acts on it.
     fn lane_target(&self, seq: u64, lane: u64, slot: usize) -> Option<AutomationTargetRow> {
+        if self.lane_hidden(seq, lane) {
+            return None;
+        }
         self.arrange_lanes(seq, lane).get(slot).copied()
     }
 

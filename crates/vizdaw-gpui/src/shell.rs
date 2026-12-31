@@ -347,6 +347,7 @@ impl DocumentWindow {
     ) -> Self {
         let mut subscriptions = vec![
             cx.observe_in(&app, window, move |this, app, window, cx| {
+                this.end_hidden_drum_rename(window, cx);
                 match kind {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
@@ -1736,8 +1737,9 @@ impl DocumentWindow {
     }
 
     /// Ends the open rename, renaming the track if `commit` and it is still
-    /// there. The field goes, and the keyboard returns to the window (so
-    /// the single-key shortcuts work again) unless focus moved elsewhere.
+    /// there, hidden or not. The field goes, and the keyboard returns to
+    /// the window (so the single-key shortcuts work again) unless focus
+    /// moved elsewhere.
     fn end_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.track_headers.rename.take() else {
             return;
@@ -1745,7 +1747,7 @@ impl DocumentWindow {
         let focus = rename.field.focus_handle(cx);
         let name = rename.field.read(cx).text().to_owned();
         self.with_model(cx, |d| d.end_text_editing(RENAME_OWNER));
-        if commit && self.lane(rename.lane, cx).is_some() {
+        if commit && self.has_lane(rename.lane, cx) {
             let lane = rename.lane;
             self.with_model(cx, |d| d.rename_track(lane, &name));
         }
@@ -1781,13 +1783,19 @@ impl DocumentWindow {
         }
     }
 
-    /// A rename whose track is no longer shown (Undo removed it, the
-    /// lanes were fetched again without it) ends without a command.
+    /// Whether the shown sequence has track `lane`, hidden or not.
+    fn has_lane(&self, lane: u64, cx: &App) -> bool {
+        self.read_model(cx, |d| d.lanes().iter().any(|l| l.id == lane)) == Some(true)
+    }
+
+    /// A rename whose track is no longer there (Undo removed it, the
+    /// lanes were fetched again without it) ends without a command. One
+    /// whose track hid is committed: the name was typed for it.
     fn end_stale_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lane) = self.renaming()
             && self.lane(lane, cx).is_none()
         {
-            self.end_rename(false, window, cx);
+            self.end_rename(self.has_lane(lane, cx), window, cx);
         }
     }
 

@@ -7,12 +7,16 @@ mod support;
 use std::sync::Arc;
 
 use support::{ext_dest, strip_row};
-use vizdaw_app::arrangement::{DisplayRow, Modifiers};
-use vizdaw_app::automation_lane::LaneHit;
+use vizdaw_app::arrangement::{
+    ArrangementHit, DisplayRow, LanePress, MachineEvent, Modifiers, Point, TimeAxis,
+};
+use vizdaw_app::automation_lane::{LaneHit, LaneView};
 use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, NudgeDirection, Tool};
+use vizdaw_app::hidden_tracks::NOT_CHANGED;
 use vizdaw_app::select_modify::{ConditionKind, PanelTask};
 use vizdaw_app::step_entry::TRACK_HIDDEN;
+use vizdaw_app::strip_chart::{ChartSlot, StripMode, StripPoint};
 use vizdaw_app::testing::JobRequest;
 use vizdaw_app::{DocSession, DocumentModel};
 use vizdaw_ffi::Session;
@@ -23,6 +27,7 @@ use vizdaw_ffi::events::{AutomationRow, EventKindRow, EventRow, SegmentShapeRow}
 use vizdaw_ffi::mixer::StripKindRow;
 use vizdaw_ffi::modify::ModifyRow;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
+use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow, LineTargetRow, SeriesRow};
 use vizdaw_ffi::tracks::TrackKindRow;
 
 const Q: i64 = 15_360;
@@ -116,6 +121,18 @@ impl Song {
             .iter()
             .map(|e| (e.id, e.tick, e.pitch))
             .collect()
+    }
+
+    /// Everything on the track at `at`, whole.
+    fn full(&self, at: usize) -> Vec<EventRow> {
+        self.d.lane_events(self.seq, self.lanes[at]).to_vec()
+    }
+
+    /// The editor `kind` of the whole sequence, with the keys.
+    fn whole(&mut self, kind: DetailEditorKind) {
+        self.d
+            .open_detail(EditorTarget::Sequence { seq: self.seq }, Some(kind));
+        self.d.set_edit_pane(EditPane::Detail(DetailSlot::Pane));
     }
 
     fn all(&self) -> Vec<Shape> {
@@ -804,4 +821,506 @@ fn an_input_is_a_visible_tracks_first() {
     f.set_lanes(3, rows);
     let m = DocumentModel::new(Arc::new(f)).unwrap();
     assert_eq!(m.input_lane(7).map(|l| l.id), Some(41));
+}
+
+// ---- Edits a hidden track was still in reach of ----
+
+/// A stroke in a chart of a track in sight, with a hidden track and its
+/// notes in the selection.
+#[test]
+fn a_chart_stroke_leaves_hidden_tracks_alone() {
+    let cases = [
+        (StripMode::Modify, false),
+        (StripMode::Modify, true),
+        (StripMode::Draw, false),
+        (StripMode::Draw, true),
+    ];
+    let mut reached = vec![];
+    for (mode, option) in cases {
+        let mut s = song();
+        s.hide(&[1], true);
+        let target = EditorTarget::Lane {
+            seq: s.seq,
+            lane: s.lanes[0],
+        };
+        s.d.open_detail(target, Some(DetailEditorKind::StripChart));
+        s.d.set_edit_pane(EditPane::Detail(DetailSlot::Pane));
+        s.d.update_strip_settings(|x| x.mode = mode);
+        let events = [s.notes(0), s.notes(1)].concat();
+        s.select(&[0, 1], events);
+        let before = [s.full(0), s.full(1)];
+        let at = |tick, value| StripPoint { tick, value };
+        s.d.strip_stroke_began(ChartSlot::Pane, 0, at(0, 1000), option);
+        s.d.strip_stroke_moved(ChartSlot::Pane, at(BAR, 2000));
+        s.d.strip_stroke_ended(ChartSlot::Pane, at(2 * BAR, 3000));
+        if s.full(1) != before[1] {
+            reached.push((mode, option));
+        }
+        let hidden = s.full(1);
+        assert_ne!(s.full(0), before[0], "{mode:?}, option {option}");
+        if s.d.selected_lanes().contains(&s.lanes[1]) {
+            reached.push((mode, option));
+        }
+
+        // In its own chart a stroke does change it.
+        let target = EditorTarget::Lane {
+            seq: s.seq,
+            lane: s.lanes[1],
+        };
+        s.d.open_detail(target, Some(DetailEditorKind::StripChart));
+        let events = s.notes(1);
+        s.select(&[1], events);
+        s.d.strip_stroke_began(ChartSlot::Pane, 0, at(0, 40_000), option);
+        s.d.strip_stroke_moved(ChartSlot::Pane, at(BAR, 45_000));
+        s.d.strip_stroke_ended(ChartSlot::Pane, at(2 * BAR, 50_000));
+        assert_ne!(s.full(1), hidden, "{mode:?}, its own chart");
+    }
+    assert!(reached.is_empty(), "{reached:?}");
+}
+
+/// A chart of the whole sequence: the track pressed on hides before the
+/// stroke moves. Neither it nor the one shown in its place changes.
+#[test]
+fn a_chart_stroke_ends_when_its_track_hides() {
+    let mut s = song();
+    s.whole(DetailEditorKind::StripChart);
+    s.d.update_strip_settings(|x| x.mode = StripMode::Draw);
+    let before: Vec<_> = (0..4).map(|i| s.full(i)).collect();
+    let at = |tick, value| StripPoint { tick, value };
+    s.d.strip_stroke_began(ChartSlot::Pane, 0, at(0, 1000), false);
+    s.hide(&[0], true);
+    s.d.strip_stroke_moved(ChartSlot::Pane, at(BAR, 2000));
+    s.d.strip_stroke_ended(ChartSlot::Pane, at(2 * BAR, 3000));
+    let after: Vec<_> = (0..4).map(|i| s.full(i)).collect();
+    assert_eq!(after, before);
+    assert_eq!(s.d.status(), Some(NOT_CHANGED));
+}
+
+const VIEW_TPP: f64 = 384.;
+
+fn lane_view() -> LaneView {
+    LaneView {
+        axis: TimeAxis::new(VIEW_TPP, 0),
+        top: 0.,
+        height: 100.,
+        min: 0.,
+        max: 1.,
+    }
+}
+
+/// The song with a lane open on the second track and points at bars 2, 3
+/// and 4.
+fn with_points() -> Song {
+    let mut s = song();
+    s.d.toggle_arrange_lanes(s.seq, s.lanes[1]);
+    let target = s.d.arrange_lanes(s.seq, s.lanes[1])[0];
+    let point = |tick, value| EventRow {
+        automation: Some(AutomationRow {
+            target,
+            value,
+            shape: SegmentShapeRow::Straight,
+        }),
+        ..EventRow::blank(0, tick, EventKindRow::Automation)
+    };
+    assert!(s.d.edit(EditCommand::Event {
+        edit: EventEdit::Insert {
+            seq: s.seq,
+            lane: s.lanes[1],
+            events: vec![point(BAR, 0.5), point(2 * BAR, 0.25), point(3 * BAR, 0.5)],
+        },
+    }));
+    s.d.clear_selection();
+    s
+}
+
+/// Each kind of drag on a lane: its press and where it goes.
+fn lane_drags() -> Vec<(&'static str, LanePress, (f32, f32))> {
+    let x = |tick: i64| (tick as f64 / VIEW_TPP) as f32;
+    let press = |tool, modifiers, hit, from| LanePress {
+        hit,
+        from,
+        tool,
+        modifiers,
+    };
+    let empty = |tick, value| LaneHit::Empty { tick, value };
+    let none = Modifiers::NONE;
+    let middle = (x(BAR + BAR / 2), 62.);
+    let start = (x(BAR / 2), 10.);
+    let body = empty(BAR / 2, 0.9);
+    let segment = LaneHit::Segment(0);
+    let point = press(Tool::Arrow, none, LaneHit::Point(0), (x(BAR), 50.));
+    vec![
+        ("point", point, (x(BAR + Q), 20.)),
+        (
+            "segment",
+            press(Tool::Arrow, none, segment, middle),
+            (middle.0, 30.),
+        ),
+        (
+            "bend",
+            press(Tool::Arrow, Modifiers::OPTION, segment, middle),
+            (middle.0, 30.),
+        ),
+        (
+            "Pencil",
+            press(Tool::Pencil, none, body, start),
+            (x(3 * BAR), 80.),
+        ),
+        (
+            "Eraser",
+            press(Tool::Eraser, none, body, start),
+            (x(3 * BAR + Q), 80.),
+        ),
+        (
+            "rubber band",
+            press(Tool::Arrow, none, body, start),
+            (x(3 * BAR + Q), 100.),
+        ),
+    ]
+}
+
+/// What a lane drag can change: the points and the selection.
+fn drag_state(s: &Song) -> (Vec<EventRow>, Vec<u64>) {
+    (s.full(1), s.d.selection().events.clone())
+}
+
+#[test]
+fn a_lane_drag_is_dropped_when_its_track_hides() {
+    let mut reached = vec![];
+    for (name, press, to) in lane_drags() {
+        let view = lane_view();
+        let half = ((press.from.0 + to.0) / 2., (press.from.1 + to.1) / 2.);
+        let drag = |s: &mut Song, to| {
+            s.d.lane_drag(s.seq, s.lanes[1], 0, press, to, &view);
+        };
+        // Shown throughout, it does something.
+        let mut s = with_points();
+        let before = drag_state(&s);
+        drag(&mut s, half);
+        drag(&mut s, to);
+        s.d.lane_release(to, &view);
+        assert_ne!(drag_state(&s), before, "{name}: a drag");
+
+        // Hidden before the release; before a move; and shown again.
+        for (moves, shown) in [(false, false), (true, false), (true, true)] {
+            let case = format!("{name}, moves {moves}, shown again {shown}");
+            let mut s = with_points();
+            let before = s.full(1);
+            drag(&mut s, half);
+            s.hide(&[1], true);
+            if moves {
+                drag(&mut s, to);
+            }
+            if shown {
+                s.hide(&[1], false);
+                drag(&mut s, to);
+            }
+            let changed = s.d.lane_release(to, &view);
+            if changed || s.full(1) != before || !s.d.selection().events.is_empty() {
+                reached.push(case.clone());
+            }
+            assert!(s.d.lane_drag_state().is_none(), "{case}");
+        }
+
+        // Undo of a Show hides it too.
+        let mut s = with_points();
+        s.hide(&[1], true);
+        s.hide(&[1], false);
+        let before = s.full(1);
+        drag(&mut s, half);
+        s.d.undo();
+        assert!(s.d.lanes()[1].hidden);
+        if s.d.lane_release(to, &view) || s.full(1) != before {
+            reached.push(format!("{name}, undo"));
+        }
+    }
+    assert!(reached.is_empty(), "{reached:#?}");
+}
+
+/// A click and a shape menu on the lane of a track that hid meanwhile.
+#[test]
+fn a_hidden_tracks_lane_takes_no_click() {
+    let mut s = with_points();
+    s.hide(&[1], true);
+    let before = s.full(1);
+    let (seq, lane) = (s.seq, s.lanes[1]);
+    let none = Modifiers::NONE;
+    let empty = LaneHit::Empty {
+        tick: 5 * BAR,
+        value: 0.5,
+    };
+    assert!(!s.d.lane_click(seq, lane, 0, empty, Tool::Pencil, none));
+    let point = LaneHit::Point(0);
+    assert!(!s.d.lane_click(seq, lane, 0, point, Tool::Eraser, none));
+    let at = BAR + Q;
+    assert!(!s.d.lane_set_shape(seq, lane, 0, at, SegmentShapeRow::Hold));
+    assert_eq!(s.full(1), before);
+}
+
+fn line_op(target: LineTargetRow, start: i64, end: i64) -> ModifyRow {
+    ModifyRow::Line {
+        target,
+        op: LineOpRow::Draw,
+        line: LineRow {
+            from: 0,
+            to: BAR,
+            start,
+            end,
+            step: Q,
+            shape: LineShapeRow::Straight,
+        },
+    }
+}
+
+/// Modify's Line writes no points on a hidden track, by Apply or by
+/// Modify Again; its own editor may.
+#[test]
+fn modifys_line_leaves_hidden_tracks_alone() {
+    let mut s = song();
+    s.hide(&[1], true);
+    let before = [s.full(0), s.full(1)];
+    s.select(&[0, 1], vec![]);
+    s.d.open_modify(PanelTask::Change, None);
+    let series = LineTargetRow::Series {
+        series: SeriesRow::Controller { index: 1 },
+    };
+    s.d.select_modify_mut().config.modify.op = line_op(series, 0, 1 << 30);
+    assert!(s.d.apply_modify(), "{:?}", s.d.status());
+    let mut reached = vec![];
+    if s.full(1) != before[1] {
+        reached.push("Apply");
+    }
+    let drawn = s.full(0);
+    assert_ne!(drawn, before[0]);
+
+    s.d.undo();
+    s.select(&[0, 1], vec![]);
+    s.d.modify_again().unwrap();
+    if s.full(1) != before[1] {
+        reached.push("Modify Again");
+    }
+    assert!(reached.is_empty(), "{reached:?}");
+    assert_eq!(s.full(0).len(), drawn.len());
+
+    // The hidden track alone: refused.
+    s.select(&[1], vec![]);
+    assert!(s.d.modify_again().is_err());
+    assert_eq!(s.full(1), before[1]);
+
+    s.roll(1);
+    s.select(&[1], vec![]);
+    s.d.modify_again().unwrap();
+    assert_ne!(s.full(1), before[1], "in its editor");
+}
+
+#[test]
+fn a_tempo_line_works_with_a_hidden_track_selected() {
+    let mut s = song();
+    s.hide(&[1], true);
+    s.select(&[1], vec![]);
+    s.d.open_modify(PanelTask::Change, None);
+    s.d.select_modify_mut().config.modify.op = line_op(LineTargetRow::Tempo, 90_000, 150_000);
+    let before = s.d.tempo_lane_rows(s.seq);
+    assert!(s.d.apply_modify(), "{:?}", s.d.status());
+    let drawn = s.d.tempo_lane_rows(s.seq);
+    assert_ne!(drawn, before);
+    s.d.undo();
+    s.select(&[0, 1], vec![]);
+    s.d.modify_again().unwrap();
+    assert_eq!(s.d.tempo_lane_rows(s.seq), drawn);
+}
+
+/// Cut, Copy, Duplicate and Repeat are dimmed, and say what Nudge says.
+#[test]
+fn the_edit_commands_say_what_was_left_out() {
+    let mut s = song();
+    s.hide(&[1], true);
+    let only = vec![s.region(1)];
+    s.select(&[1], only);
+    let ids = [
+        clipboard::CUT,
+        clipboard::COPY,
+        clipboard::DUPLICATE,
+        clipboard::REPEAT,
+    ];
+    for id in ids {
+        s.d.set_status(None);
+        assert!(!clipboard::enabled(id, &s.d), "{id}");
+        assert_eq!(s.run(id), Err("1 hidden track left out".into()), "{id}");
+        assert_eq!(s.d.status(), Some("1 hidden track left out"), "{id}");
+    }
+    assert!(!s.d.repeat_selection(2));
+    assert_eq!(s.d.status(), Some("1 hidden track left out"));
+    s.d.clear_selection();
+    for id in ids {
+        let said = s.run(id).unwrap_err();
+        assert_eq!(said, clipboard::NOTHING_SELECTED, "{id}");
+    }
+}
+
+/// The button went down on a region, its track hid, the pointer moves or
+/// the button comes up: nothing there is dragged, cut or deleted.
+#[test]
+fn a_press_on_a_track_that_hid_does_nothing() {
+    let mut s = song();
+    let none = Modifiers::NONE;
+    let (from, to) = (Point { x: 0., y: 0. }, Point { x: 50., y: 0. });
+    let events = |lane: u64| {
+        let hit = ArrangementHit::Block { lane, index: 0 };
+        vec![
+            MachineEvent::Begin {
+                hit: hit.clone(),
+                from,
+                modifiers: none,
+            },
+            MachineEvent::Move {
+                hit: hit.clone(),
+                from,
+                to,
+                modifiers: none,
+            },
+            MachineEvent::Click {
+                hit,
+                at: from,
+                clicks: 1,
+                modifiers: none,
+            },
+        ]
+    };
+    // An editor open on it does not make the arrangement show it.
+    s.roll(1);
+    s.hide(&[1], true);
+    let shown = events(s.lanes[0]);
+    assert_eq!(s.d.drop_hidden_presses(shown.clone()), shown);
+    let left = s.d.drop_hidden_presses(events(s.lanes[1]));
+    assert!(matches!(left[..], [MachineEvent::Move { .. }]), "{left:?}");
+    assert_eq!(s.d.status(), Some(NOT_CHANGED));
+}
+
+/// No drag opens on a hidden track that no editor shows.
+#[test]
+fn no_gesture_opens_on_a_track_out_of_sight() {
+    let mut s = song();
+    s.hide(&[1], true);
+    let (seq, lane) = (s.seq, s.lanes[1]);
+    assert!(!s.d.begin_gesture("Move Region", vec![(seq, s.lanes[0]), (seq, lane)]));
+    assert_eq!(s.d.status(), Some(NOT_CHANGED));
+    assert!(s.d.gesture().is_none());
+    s.roll(1);
+    assert!(s.d.begin_gesture("Move Notes", vec![(seq, lane)]));
+    s.d.cancel_gesture();
+}
+
+/// A Piano Roll and a Drum Grid of the whole sequence: the track of the
+/// note or hit pressed hides before the pointer moves.
+#[test]
+fn a_press_in_an_editor_ends_when_its_track_hides() {
+    use vizdaw_app::piano_roll::{NoteHit, NoteZone, PitchAxis, RollHit};
+    let mut s = song();
+    s.whole(DetailEditorKind::PianoRoll);
+    let row = s.full(0).into_iter().find(|e| e.kind == EventKindRow::Note);
+    let hit = RollHit::Note(Box::new(NoteHit {
+        lane: s.lane(0),
+        row: row.unwrap(),
+        zone: NoteZone::Move,
+    }));
+    s.hide(&[0], true);
+    let before = s.full(0);
+    let (from, to) = (Point { x: 0., y: 0. }, Point { x: 80., y: 0. });
+    let modifiers = Modifiers::NONE;
+    let (axis, pitch) = (TimeAxis::new(96., 0), PitchAxis::new(10., 0.));
+    let frame = s.d.roll_frame(axis, pitch, 800., 400.);
+    for tool in [Tool::Eraser, Tool::Arrow] {
+        s.d.set_tool(tool);
+        let click = MachineEvent::Click {
+            hit: hit.clone(),
+            at: from,
+            clicks: 1,
+            modifiers,
+        };
+        let drag = [
+            MachineEvent::Begin {
+                hit: hit.clone(),
+                from,
+                modifiers,
+            },
+            MachineEvent::Move {
+                hit: hit.clone(),
+                from,
+                to,
+                modifiers,
+            },
+            MachineEvent::End {
+                hit: hit.clone(),
+                from,
+                to,
+                modifiers,
+            },
+        ];
+        let mut held = None;
+        s.d.roll_drag_events(&frame, &mut held, &[click]);
+        s.d.roll_drag_events(&frame, &mut held, &drag);
+        assert_eq!(s.full(0), before, "{tool:?}");
+    }
+    s.d.set_tool(Tool::Arrow);
+
+    assert!(s.d.mark_drum_lane(s.seq, s.lanes[2], true));
+    s.whole(DetailEditorKind::DrumGrid);
+    let before = s.full(2);
+    for erase in [false, true] {
+        s.d.drum_stroke_began(0, 0, BAR / 2, BAR / 2, 1, None, erase);
+        assert!(s.d.drum_stroke().is_some());
+        s.hide(&[2], true);
+        s.d.drum_stroke_moved(BAR, 1, None);
+        s.d.drum_stroke_ended(BAR, 1, None);
+        assert_eq!(s.full(2), before, "erase {erase}");
+        s.hide(&[2], false);
+    }
+}
+
+/// A fade menu or a gain click whose region's track hid.
+#[test]
+fn region_handles_leave_a_hidden_track_alone() {
+    use vizdaw_app::audio_editor::handles::{FADE_SHAPES, RegionHandle};
+    use vizdaw_app::region_handles::FadePick;
+    let f = support::region_out_fake();
+    let mut rows = f.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == 33).unwrap().hidden = true;
+    f.set_lanes(3, rows);
+    let f = Arc::new(f);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let lane = LaneRef { seq: 3, lane: 33 };
+    for shape in FADE_SHAPES {
+        m.pick_fade(lane, 8, RegionHandle::FadeOut, FadePick::Shape(shape.0));
+    }
+    assert!(f.edits().is_empty());
+    assert_eq!(m.status(), Some(NOT_CHANGED));
+}
+
+// ---- Typed text ----
+
+/// A name typed before the track hid is kept: it was typed for it.
+#[test]
+fn a_typed_name_goes_to_the_track_that_hid() {
+    let mut s = song();
+    let region = s.region(1);
+    s.pick(&[1]);
+    s.d.edit_region_name(region, "Verse");
+    s.hide(&[1], true);
+    s.d.commit_region_name();
+    let name = s.d.blocks(s.lanes[1])[0].name.clone();
+    assert_eq!(name.as_deref(), Some("Verse"));
+
+    // A drum row's.
+    assert!(s.d.mark_drum_lane(s.seq, s.lanes[2], true));
+    s.whole(DetailEditorKind::DrumGrid);
+    let l = s.d.drum_lanes()[0].clone();
+    let key = vizdaw_app::drum_grid::DrumRowKey {
+        lane: l.lane,
+        row: l.rows[0].id,
+    };
+    s.hide(&[2], true);
+    assert!(s.d.drum_rename(key, "Rim"));
+    let rows = s.session.drum_lanes(s.seq).unwrap();
+    assert_eq!(rows[0].rows[0].name, "Rim");
 }

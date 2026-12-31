@@ -790,6 +790,21 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// A drum row's rename whose track hid is committed: the name was
+    /// typed for it.
+    pub(crate) fn end_hidden_drum_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (slot, key) = (self.drum_grid.slot, self.drum_renaming());
+        let hid = key.is_some_and(|k| {
+            self.read_model(cx, |d| {
+                let shown = d.drum_lanes_in(slot).iter().any(|l| l.lane == k.lane);
+                !shown && d.hidden_lanes().any(|l| l.id == k.lane)
+            }) == Some(true)
+        });
+        if hid {
+            self.end_drum_rename(true, false, window, cx);
+        }
+    }
+
     /// Ends the open rename, renaming the row if `commit` (the model
     /// sends nothing for a blank or unchanged name, or a row gone). The
     /// keyboard returns to the headers (`refocus`) or the window, unless

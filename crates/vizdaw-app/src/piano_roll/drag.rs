@@ -676,6 +676,13 @@ impl DocumentModel {
     ) -> RollOutcome {
         let mut out = RollOutcome::default();
         for e in events {
+            // A note pressed on a track that hid since is not there.
+            if let MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } = e
+                && let RollHit::Note(n) = hit
+                && self.refuse_hidden(n.lane.seq, n.lane.lane)
+            {
+                continue;
+            }
             match e {
                 MachineEvent::Click { hit, modifiers, .. } => {
                     self.roll_click(slot, hit, *modifiers, &mut out);

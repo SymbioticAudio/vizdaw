@@ -1518,6 +1518,7 @@ fn a_hidden_track_has_no_header(cx: &mut TestAppContext) {
     s.double_click("button", CHORDS);
     let renaming = |s: &mut Setup| s.window.read_with(&s.cx, |v, _| v.renaming()).unwrap();
     assert_eq!(renaming(&mut s), Some(31));
+    s.cx.simulate_input("Verse");
 
     let mut hidden = rows.to_vec();
     hidden[1].hidden = true;
@@ -1540,5 +1541,5 @@ fn a_hidden_track_has_no_header(cx: &mut TestAppContext) {
     let b = s.element("button", pad).bounds;
     assert_eq!((b.origin, b.size.height), (second, height));
     assert_eq!(renaming(&mut s), None);
-    assert!(s.renames().is_empty(), "nothing is renamed");
+    assert_eq!(s.renames(), ["Verse"], "typed for it before it hid");
 }

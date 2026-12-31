@@ -3613,6 +3613,9 @@ impl DocumentWindow {
         if events.is_empty() {
             return;
         }
+        let Some(events) = self.with_model(cx, |d| d.drop_hidden_presses(events)) else {
+            return;
+        };
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
         let mut handle = self.arrangement.handle_drag.take();

@@ -13,11 +13,16 @@ use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::snapshot::LaneRow;
 
+use crate::arrangement::{ArrangementHit, MachineEvent};
 use crate::clipboard::EditPane;
 use crate::document::DocumentModel;
 use crate::editor::{DetailEditorKind, DetailSlot};
+use crate::list::ListRow;
 use crate::strip_chart::ChartSlot;
 use crate::view::StripFocus;
+
+/// What an edit says whose track hid while it was being made.
+pub const NOT_CHANGED: &str = "Not changed: its track is hidden.";
 
 /// "3 hidden tracks left out": what an action over every track says.
 pub fn left_out_text(count: usize) -> String {
@@ -164,12 +169,57 @@ impl DocumentModel {
 
     /// Whether the arrangement or an open editor shows track `lane`.
     pub(crate) fn lane_in_sight(&self, seq: u64, lane: u64) -> bool {
-        let hidden = self.lane_rows(seq).iter().any(|l| l.id == lane && l.hidden);
-        !hidden
+        let on = (seq, lane);
+        !self.lane_hidden(seq, lane)
             || self
                 .slot_states()
                 .keys()
-                .any(|slot| self.slot_lanes(*slot).contains(&(seq, lane)))
+                .any(|slot| self.slot_lanes(*slot).contains(&on))
+            || self.strip_lane(ChartSlot::Controllers) == Some(on)
+            || self.edited_region().is_some_and(|r| r.lane == on)
+    }
+
+    pub(crate) fn lane_hidden(&self, seq: u64, lane: u64) -> bool {
+        self.lane_rows(seq).iter().any(|l| l.id == lane && l.hidden)
+    }
+
+    /// Whether an edit begun on track `lane` must not go on: the track hid
+    /// meanwhile, and no editor shows it. The status line says so.
+    pub(crate) fn refuse_hidden(&mut self, seq: u64, lane: u64) -> bool {
+        let refused = !self.lane_in_sight(seq, lane);
+        if refused {
+            self.say(NOT_CHANGED.to_owned());
+        }
+        refused
+    }
+
+    /// `events` of the arrangement without the clicks and drag begins on a
+    /// track that hid while the button was down (an editor that shows the
+    /// track does not matter: the arrangement does not).
+    pub fn drop_hidden_presses(
+        &mut self,
+        mut events: Vec<MachineEvent<ArrangementHit>>,
+    ) -> Vec<MachineEvent<ArrangementHit>> {
+        let Some(seq) = self.selected_seq() else {
+            return events;
+        };
+        let count = events.len();
+        events.retain(|e| match e {
+            MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } => {
+                hit.lane().is_none_or(|l| !self.lane_hidden(seq, l))
+            }
+            _ => true,
+        });
+        if events.len() < count {
+            self.say(NOT_CHANGED.to_owned());
+        }
+        events
+    }
+
+    /// Whether `row` left `slot`'s list because its track hid.
+    pub fn list_row_hid(&self, slot: DetailSlot, row: &ListRow) -> bool {
+        self.list_row_in(slot, row.id()).is_none()
+            && row.lane().is_some_and(|l| self.lane_hidden(l.seq, l.lane))
     }
 
     /// The sequences the selection's events can be on: its tracks', and
@@ -255,6 +305,7 @@ impl DocumentModel {
     /// A newer song arrived: tracks it hides, and their events, leave the
     /// selection, whoever hid them.
     pub(crate) fn drop_newly_hidden(&mut self) {
+        self.drop_hidden_lane_drag();
         let now = self.hidden_beside_selection();
         let seen = std::mem::replace(&mut self.hidden_seen, now);
         let new: Vec<LaneRef> = self
