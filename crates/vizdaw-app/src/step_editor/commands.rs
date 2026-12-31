@@ -607,8 +607,13 @@ impl DocumentModel {
             self.set_status(Some(GESTURE_OPEN.into()));
             return false;
         }
+        let was = self.session().pattern(region).ok().flatten();
         let edit = change.of(region, row);
-        self.plain_edit(EditCommand::Pattern { edit })
+        let done = self.plain_edit(EditCommand::Pattern { edit });
+        if let Some(was) = was.filter(|_| done) {
+            say_row_change(self, region, row, &was);
+        }
+        done
     }
 }
 

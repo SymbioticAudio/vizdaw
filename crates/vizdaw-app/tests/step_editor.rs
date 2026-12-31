@@ -1283,6 +1283,24 @@ fn selecting_a_row_by_hand_keeps_the_bar_shown() {
     assert_eq!(doc.step_bar_at(PANE, 4 * BAR as i64), None);
 }
 
+/// The size menu says what Next Step Size says.
+#[test]
+fn a_size_from_the_menu_says_where_the_row_begins() {
+    use vizdaw_app::step_editor::RowChange;
+    let (fx, mut doc) = open(4 * BAR);
+    let second = split_at(&fx, &mut doc, BAR as i64 / 2);
+    let row = fx.read().rows[0].id;
+    let change = RowChange {
+        size: Some(StepSizeRow::Eighth),
+        ..RowChange::default()
+    };
+    assert!(doc.change_step_row(second, row, change));
+    assert_eq!(
+        doc.status(),
+        Some("This pattern was split or trimmed, so Kick now begins here with step 5")
+    );
+}
+
 /// A dialog changes the row it opened on, not the one selected by then.
 #[test]
 fn a_change_names_its_row() {
