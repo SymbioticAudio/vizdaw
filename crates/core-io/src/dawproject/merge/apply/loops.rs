@@ -14,7 +14,8 @@
 //!   out as far as it played ([`settle`]): when it would stop earlier, so
 //!   nothing it played goes silent, and on a track whose notes theirs
 //!   changed also when it would run on. A loop on another track runs on
-//!   with a song theirs made longer: that is what it is for.
+//!   with a song theirs made longer: that is what it is for. It is listed
+//!   under [`text::LOOPS_LONGER`] when more of it is heard.
 //!
 //! Each region written out is listed under [`text::LOOPS_WRITTEN`]. One with
 //! more repeats than [`MAX_GHOSTS`] (as many as the export and the editors
@@ -221,6 +222,18 @@ fn unlengthed(body: &EventBody) -> (EventBody, i64) {
     (b, len)
 }
 
+/// Makes `body`, a note, `length` long, with no controller of its own past
+/// its end.
+pub(super) fn set_length(body: &mut EventBody, length: Tick) {
+    if let EventBody::Note {
+        duration, per_note, ..
+    } = body
+    {
+        *duration = length;
+        per_note.retain(|p| p.offset < length);
+    }
+}
+
 /// Whether two lists of events, each at its tick from the start of its
 /// pass, are the same within the tolerance. A list the tolerance puts in
 /// another order counts as different: the region is then written out, which
@@ -406,15 +419,9 @@ fn write_out(
             }
             let mut c = e.spec();
             c.tick = Tick(tick);
-            if let EventBody::Note {
-                duration, per_note, ..
-            } = &mut c.body
-            {
-                let room = Tick(pass_end.saturating_sub(tick));
-                if *duration > room {
-                    *duration = room;
-                    per_note.retain(|p| p.offset < room);
-                }
+            let room = Tick(pass_end.saturating_sub(tick));
+            if matches!(c.body, EventBody::Note { duration, .. } if duration > room) {
+                set_length(&mut c.body, room);
             }
             copies.push(c);
         }
@@ -496,17 +503,15 @@ pub(super) fn apply(
 }
 
 /// The MIDI events of `specs` as regions of their own on `lane`, answering
-/// the rest. On a track with a looped region the drawing rule could put
-/// them in it, and they would play on every pass.
+/// the rest. For a track that had a looped region before the merge: the
+/// drawing rule could put them in it, and they would play on every pass, or
+/// in the region it was written out as, whose end would cut them.
 pub(super) fn beside(
     h: &mut History,
     (seq, lane): (SeqId, LaneId),
     specs: Vec<EventSpec>,
 ) -> Result<Vec<EventSpec>, ModelError> {
     let l = h.doc().lane(seq, lane)?;
-    if !any(l) {
-        return Ok(specs);
-    }
     let name = l.name.clone();
     let (midi, rest): (Vec<_>, Vec<_>) = specs.into_iter().partition(|s| ownable(&s.body));
     for (r, events) in wrap_groups(&name, &midi) {
@@ -535,9 +540,23 @@ impl Fills {
     }
 }
 
+/// Whether `s`, ending at `now` instead, plays notes or MIDI events again
+/// that it did not before.
+fn more_heard(l: &Lane, s: &Span, now: i64) -> bool {
+    events(l)
+        .filter(|e| e.region == Some(s.region) && !e.mute)
+        .filter(|e| (s.start..s.start.saturating_add(s.len)).contains(&e.tick.0))
+        .any(|e| {
+            // Its first time at or after the old end.
+            let passes = s.end.saturating_sub(e.tick.0).saturating_add(s.len - 1);
+            let passes = passes.div_euclid(s.len).max(0);
+            e.tick.0.saturating_add(passes.saturating_mul(s.len)) < now
+        })
+}
+
 /// Last of all: writes out each of `before`'s loops whose end the merge
 /// moved, as far as it played before (the module's third rule). Writing one
-/// out may stop another, so until none moves.
+/// out may stop another, so until none moves. Then lists those that play on.
 pub(super) fn settle(
     h: &mut History,
     cx: &Cx<'_>,
@@ -583,7 +602,21 @@ pub(super) fn settle(
         }
         left = next;
         if !wrote {
-            return Ok(());
+            break;
         }
     }
+    for (lane, was) in left {
+        let doc = h.doc();
+        let now = doc.event(was.region).ok().and_then(|(e, _)| span(doc, e));
+        if now.is_some_and(|n| {
+            n.fill
+                && doc
+                    .lane(cx.seq, lane)
+                    .is_ok_and(|l| more_heard(l, &was, n.end))
+        }) {
+            let line = detail(doc, cx.seq, lane, &was);
+            out.loops.push((text::LOOPS_LONGER, line));
+        }
+    }
+    Ok(())
 }

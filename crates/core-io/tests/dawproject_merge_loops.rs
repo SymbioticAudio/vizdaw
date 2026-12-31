@@ -6,9 +6,10 @@
 
 mod common;
 
-use common::merge::{Trip, clap, theirs_of, trip};
+use common::merge::{Strip, Trip, clap, return_file, theirs_of, trip};
 use common::package::package_bytes;
 use core_engine::fixtures::{BAR, Builder, Q};
+use core_io::dawproject::DpTimeline;
 use core_io::dawproject::merge::apply::{LABEL, apply_merge};
 use core_io::dawproject::merge::decide::{MergePlan, Outcome, Unit, plan};
 use core_io::dawproject::merge::text;
@@ -233,6 +234,7 @@ fn merge(doc: &Document, seq: SeqId, there: &Document, ours: &Document) -> (Docu
         [
             WRITTEN,
             text::LOOPS_KEPT,
+            text::LOOPS_LONGER,
             text::LOOPS_UNROLLED,
             text::USES_AS_NOTES,
         ]
@@ -627,7 +629,11 @@ fn a_song_theirs_made_shorter_or_longer() {
         put(h, seq, &r("Keys", 5 * BAR, BAR, &[(5 * BAR, 42, Q)], ONCE));
     });
     let t = trip(&doc, seq);
-    let (h, report) = merged(&doc, &plan_for(&t, &longer, &doc));
+    let p = plan_for(&t, &longer, &doc);
+    let (h, report) = merged(&doc, &p);
+    let line = ["Track 'Loop': region 'Beat' at bar 1"];
+    assert_eq!(details(&p.report, text::LOOPS_LONGER), line);
+    assert_eq!(details(&report, text::LOOPS_LONGER), line);
     assert_eq!(details(&report, WRITTEN), Vec::<String>::new());
     assert_eq!(regions(h.doc(), seq, "Loop"), vec![(ids[0], 0, BAR, FILL)]);
     assert_eq!(plays(h.doc(), seq, "Loop").len(), 6);
@@ -673,6 +679,133 @@ fn one_pass_of_a_loop_inside_a_used_sequence() {
     });
     let (after, report) = merge(&doc, seq, &there, &doc);
     assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+    assert_eq!(details(&report, text::USES_AS_NOTES).len(), 1);
+}
+
+/// A longer song in which the loop is heard no more often has no line.
+#[test]
+fn a_longer_song_that_repeats_nothing_more_has_no_line() {
+    let x = r("Loop", 0, 2 * BAR, &[(BAR, 72, E)], FILL);
+    let y = r("Keys", 0, 4 * BAR, &[(0, 40, Q)], ONCE);
+    let (doc, seq, ids) = song(&[x.clone(), y], 0);
+    let there = changed(&doc, |h| {
+        flat(h, seq, &x, ids[0], 4 * BAR, |_| {});
+        put(h, seq, &r("Keys", 4 * BAR, Q, &[(4 * BAR, 42, E)], ONCE));
+    });
+    let (after, report) = merge(&doc, seq, &there, &doc);
+    let end = |d: &Document| core_model::query::seq_length(d, seq).unwrap().0;
+    assert_eq!((end(&doc), end(&after)), (4 * BAR, 5 * BAR));
+    assert_eq!(plays(&after, seq, "Loop").len(), 2);
+    assert_eq!(details(&report, text::LOOPS_LONGER), Vec::<String>::new());
+}
+
+/// The first note of each of `keys` one key up, in the file.
+fn raise(t: &mut DpTimeline, keys: &mut Vec<i32>) {
+    match t {
+        DpTimeline::Lanes(l) => l.items.iter_mut().for_each(|i| raise(i, keys)),
+        DpTimeline::Clips(c) => {
+            for t in c.clips.iter_mut().filter_map(|c| c.content.as_deref_mut()) {
+                raise(t, keys);
+            }
+        }
+        DpTimeline::Notes(n) => {
+            for x in &mut n.notes {
+                if let Some(i) = keys.iter().position(|k| *k == x.key) {
+                    keys.remove(i);
+                    x.key += 1;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `song`'s "Loop" with a use at `at` of a one-bar sequence whose notes ring
+/// past what cuts them: a looped region's (key 40, three passes of a beat)
+/// past its pass, a plain region's (key 60) past its region.
+fn with_ringing_use(regions: &[R], at: i64) -> (Document, SeqId) {
+    let (doc, seq, _) = song(regions, 4);
+    let mut b = Builder::from_doc(doc);
+    let (d, _) = b.plugin_dest("Riff", clap("org.example.C")).unwrap();
+    let (riff, _) = b.sequence("Riff", "Loop", Some(d)).unwrap();
+    let mut h = History::new(b.finish());
+    put(&mut h, riff, &r("Loop", 0, Q, &[(0, 40, 2 * Q)], times(3)));
+    put(&mut h, riff, &r("Loop", 3 * Q, E, &[(3 * Q, 60, Q)], ONCE));
+    lock(&mut h, riff, 1);
+    let lane = lane_id(h.doc(), seq, "Loop");
+    let events = vec![EventSpec::new(Tick(at), EventBody::reference(riff))];
+    run(
+        &mut h,
+        Command::Event(EventCmd::Insert { seq, lane, events }),
+    );
+    (h.doc().clone(), seq)
+}
+
+/// `doc` merged with its file, the first note of each of `keys` one key up
+/// there; merging that file again finds nothing to do.
+fn raised(doc: &Document, seq: SeqId, keys: &[i32]) -> (Document, Report) {
+    let t = trip(doc, seq);
+    let path = return_file(&t, Strip::Nothing, |p, _| {
+        let mut left = keys.to_vec();
+        let lanes = p.arrangement.as_mut().unwrap().lanes.as_mut().unwrap();
+        lanes.items.iter_mut().for_each(|i| raise(i, &mut left));
+        assert!(left.is_empty(), "{left:?}");
+    });
+    let plan_of = |ours: &Document| {
+        let theirs = theirs_of(&t, &path);
+        plan(t.snapshot.clone(), theirs, ours, false, &never()).expect("plans")
+    };
+    let (h, report) = merged(doc, &plan_of(doc));
+    let after = h.doc().clone();
+    assert_eq!(validate(&after), Vec::<String>::new());
+    let again = plan_of(&after);
+    let (h2, _) = merged(&after, &again);
+    assert_eq!(h2.undo_depth(), 0, "{:#?}", again.decisions);
+    assert_eq!(again.preview.conflicts, 0, "{:#?}", again.decisions);
+    (after, report)
+}
+
+/// A use turned into notes has them as long as they played, whichever of
+/// its regions theirs changed.
+#[test]
+fn a_use_turned_into_notes_keeps_the_lengths_it_played() {
+    let (doc, seq) = with_ringing_use(&[], BAR);
+    let mut want = vec![
+        (BAR, 40, Q),
+        (BAR + Q, 40, Q),
+        (BAR + 2 * Q, 40, Q),
+        (BAR + 3 * Q, 60, E),
+    ];
+    assert_eq!(plays(&doc, seq, "Loop"), want);
+    for (key, i) in [(60, 3), (40, 0)] {
+        want[i].1 += 1;
+        let (after, report) = raised(&doc, seq, &[key]);
+        assert_eq!(plays(&after, seq, "Loop"), want);
+        assert_eq!(details(&report, text::USES_AS_NOTES).len(), 1);
+        want[i].1 -= 1;
+    }
+}
+
+/// The notes of a use lying over the end of a loop written out in the same
+/// merge are not cut there.
+#[test]
+fn a_use_over_a_loop_written_out_keeps_its_notes_whole() {
+    let x = r("Loop", 0, Q, &[(0, 72, E)], FILL);
+    let next = r("Loop", 3 * BAR, Q, &[(3 * BAR, 90, E)], ONCE);
+    let at = 3 * BAR - Q - E;
+    let (doc, seq) = with_ringing_use(&[x, next], at);
+    let (after, report) = raised(&doc, seq, &[72, 40]);
+    let mut want = vec![
+        (0, 73, E),
+        (3 * BAR, 90, E),
+        (at, 41, Q),
+        (at + 3 * Q, 60, E),
+    ];
+    want.extend((1..12).map(|k| (k * Q, 72, E)));
+    want.extend((1..3).map(|k| (at + k * Q, 40, Q)));
+    want.sort();
+    assert_eq!(plays(&after, seq, "Loop"), want);
+    assert_eq!(details(&report, WRITTEN).len(), 1);
     assert_eq!(details(&report, text::USES_AS_NOTES).len(), 1);
 }
 

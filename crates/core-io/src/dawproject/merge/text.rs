@@ -43,10 +43,10 @@ pub const ADDED_BOTH: &str =
 /// [`conflict_setting`].
 pub const NOT_APPLIED: &str =
     "Changes the other DAW made that VizDAW does not apply (kept as they are here)";
-/// Conflicts: looped MIDI regions theirs changed on some repeats only, with
-/// too many repeats to write out. Detail: [`region_at`].
+/// Conflicts: looped MIDI regions to write out ([`LOOPS_WRITTEN`]) with too
+/// many repeats for it. Detail: [`region_at`].
 pub const LOOPS_KEPT: &str =
-    "Looped regions with too many repeats to write out as notes (kept as they are here)";
+    "Looped regions with too many repeats to write out as notes (their loop stays as it is here)";
 
 // ---------------------------------------------------------------- Changed
 
@@ -68,6 +68,10 @@ pub const USES_AS_NOTES: &str = "Uses of a sequence turned into the notes they p
 /// until the next region. Detail: [`region_at`].
 pub const LOOPS_WRITTEN: &str =
     "Looped regions whose repeats no longer play alike (the loop was written out as notes)";
+/// Changed: loops until the next region that play more repeats than before,
+/// on tracks whose notes theirs did not change. Detail: [`region_at`].
+pub const LOOPS_LONGER: &str =
+    "Looped regions that now repeat more often, because the song got longer";
 /// Changed: the automation of sends ours kept to a bus the other DAW
 /// removed, removed with those sends (Task 7 case B re-review, N2).
 /// Detail: "Strip '<strip>': send to '<bus>'".
@@ -124,7 +128,7 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 21] = [
+pub const LINES: [(&str, ItemKind); 22] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
     (KEPT_EMPTY, ItemKind::Conflict),
@@ -137,6 +141,7 @@ pub const LINES: [(&str, ItemKind); 21] = [
     (LOOPS_UNROLLED, ItemKind::Changed),
     (USES_AS_NOTES, ItemKind::Changed),
     (LOOPS_WRITTEN, ItemKind::Changed),
+    (LOOPS_LONGER, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
     (BUILTINS_GONE, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),
@@ -175,7 +180,7 @@ pub fn conflict_setting(what: &str, ours: &str, theirs: &str) -> String {
     format!("{what}: here {ours}, there {theirs}")
 }
 
-/// [`LOOPS_WRITTEN`]'s and [`LOOPS_KEPT`]'s detail: "Track 'Drums': region
+/// The looped regions' lines' detail: "Track 'Drums': region
 /// 'Beat' at bar 3", or "Track 'Drums': region at bar 3" without a name.
 pub fn region_at(track: &str, name: Option<&str>, bar: i32) -> String {
     match name {

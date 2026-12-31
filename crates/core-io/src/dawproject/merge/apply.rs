@@ -104,11 +104,12 @@ pub const LABEL: &str = "Merge DAWproject";
 /// The lines only an apply knows (Ruling 8's, looped regions');
 /// `decide::plan` lists them in the preview from a dry run of
 /// [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 8] = [
+pub(super) const APPLIED_LINES: [&str; 9] = [
     text::SEND_CURVES_GONE,
     text::BUILTINS_GONE,
     text::LOOPS_KEPT,
     text::LOOPS_WRITTEN,
+    text::LOOPS_LONGER,
     text::PRIVATE_COPIES,
     text::LOOPS_UNROLLED,
     text::USES_AS_NOTES,
@@ -275,8 +276,8 @@ struct Out {
     /// [`text::LOOPS_UNROLLED`] and [`text::USES_AS_NOTES`] lines, with
     /// their details.
     unrolled: Vec<(&'static str, String)>,
-    /// [`text::LOOPS_WRITTEN`] and [`text::LOOPS_KEPT`] lines, with their
-    /// details.
+    /// [`text::LOOPS_WRITTEN`], [`text::LOOPS_KEPT`] and
+    /// [`text::LOOPS_LONGER`] lines, with their details.
     loops: Vec<(&'static str, String)>,
     /// [`text::PRIVATE_COPIES`] details.
     copies: Vec<String>,
@@ -1509,6 +1510,7 @@ fn apply_edit(
             }
         }
     }
+    let looped = h.doc().lane(cx.seq, LaneId(lane)).is_ok_and(loops::any);
     // The looped regions theirs changed, before anything is deleted from
     // them ([`loops`]).
     for x in std::mem::take(&mut edit.loops) {
@@ -1568,7 +1570,10 @@ fn apply_edit(
             .filter(|(_, s)| crossfaded(s))
             .map(|(e, s)| (*e, s.clone())),
     );
-    edit.insert = loops::beside(h, (cx.seq, LaneId(lane)), std::mem::take(&mut edit.insert))?;
+    if looped {
+        let new = std::mem::take(&mut edit.insert);
+        edit.insert = loops::beside(h, (cx.seq, LaneId(lane)), new)?;
+    }
     if !edit.insert.is_empty() {
         let r = run(
             h,
@@ -1699,7 +1704,11 @@ fn unrolled(doc: &Document, cx: &Cx<'_>, lane: u64, edit: &LaneEdit, shift: i64)
         };
         for (n, at) in t.notes_played.iter().zip(&ids.notes) {
             if keep(at, n.tick) {
-                out.extend(spec(at, n.tick, Some(n.pitch)));
+                // As long as it plays: its pass, region or use may cut it.
+                out.extend(spec(at, n.tick, Some(n.pitch)).map(|mut s| {
+                    loops::set_length(&mut s.body, Tick(n.duration));
+                    s
+                }));
             }
         }
         for (m, at) in t.midi.iter().zip(&ids.midi) {
