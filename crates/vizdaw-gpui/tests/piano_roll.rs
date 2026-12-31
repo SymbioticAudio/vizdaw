@@ -2572,3 +2572,22 @@ fn the_piano_rolls_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
     assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
     assert_eq!(loop_edits(&s.fake).len(), 2);
 }
+
+/// Esc drops a run of taps first, with the roll's keyboard too; the next
+/// one is the roll's.
+#[gpui::test]
+fn esc_cancels_taps_from_any_pane(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.update_model(|d| d.tap_tempo(None));
+    assert!(s.model(|d| d.tapping()));
+    let (from, to) = (s.at(162., 64), s.at(322., 64));
+    s.down(from, Modifiers::none());
+    s.move_to(to, Modifiers::none());
+    assert!(s.model(|d| d.gesture_open()));
+    s.keys("escape");
+    assert!(!s.model(|d| d.tapping()));
+    assert_eq!(s.model(|d| d.status().map(String::from)), None);
+    assert!(s.model(|d| d.gesture_open()), "the drag goes on");
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+}

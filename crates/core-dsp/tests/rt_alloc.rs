@@ -164,7 +164,7 @@ impl Port for Host {
 #[test]
 fn the_loop_engine_never_allocates() {
     let _alone = alone();
-    let mut engine = LoopEngine::new(SR, BLOCK);
+    let mut engine = LoopEngine::new(SR);
     let mut host = Host {
         chunks: (0..60).map(|_| Chunk::silent()).collect(),
         layers: (0..40).map(|_| LayerAudio::with_capacity(100)).collect(),
@@ -282,7 +282,7 @@ fn the_loop_engine_never_allocates() {
 #[test]
 fn a_held_join_never_allocates() {
     let _alone = alone();
-    let mut engine = LoopEngine::new(SR, BLOCK);
+    let mut engine = LoopEngine::new(SR);
     let mut host = Host {
         chunks: (0..20).map(|_| Chunk::silent()).collect(),
         layers: (0..4).map(|_| LayerAudio::with_capacity(20)).collect(),

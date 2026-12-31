@@ -471,12 +471,11 @@ fn command_editor(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let beside_looper = AppState::global(cx).read(cx).store.has_looper();
     let (label_input, rows, too_long, stale) = {
         let s = state.read(cx);
         (
             s.label.clone(),
-            s.c.commands(query.read(cx).text(), beside_looper),
+            s.c.commands(query.read(cx).text()),
             s.too_long(cx),
             s.c.stale(n),
         )

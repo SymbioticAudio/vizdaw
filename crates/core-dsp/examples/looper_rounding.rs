@@ -125,7 +125,7 @@ fn plucked(t: f64) -> [f64; 2] {
 /// Plays `sound` into a loop with presses `off` frames from the beat, and
 /// gives what is heard: the player, then the loop.
 fn render(sound: Sound, off: i64) -> [Vec<f32>; 2] {
-    let mut engine = LoopEngine::new(f64::from(RATE), BLOCK);
+    let mut engine = LoopEngine::new(f64::from(RATE));
     let auto = LengthSpec {
         unit: Unit::Beats,
         count: 0,

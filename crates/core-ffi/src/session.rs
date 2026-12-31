@@ -1037,6 +1037,13 @@ impl Inner {
     /// report lines of the edit that made it).
     fn snapshot_with(&mut self, notes: Vec<String>) -> Result<DocSnapshot, VizError> {
         self.revs.update(self.history.doc());
+        // What Undo waits for is the newest step already, and clears Redo.
+        let owed = self.owed_step();
+        let (undo, redo) = match owed {
+            Some(label) => (Some(label), None),
+            None => (self.history.undo_label(), self.history.redo_label()),
+        };
+        let (undo_label, redo_label) = (undo.map(str::to_string), redo.map(str::to_string));
         let doc = self.doc();
         Ok(DocSnapshot {
             lane_revs: self.revs.rows(),
@@ -1044,8 +1051,8 @@ impl Inner {
             step: self.history.present_serial(),
             title: title(self.path.as_deref(), self.copy_title.as_deref()),
             dirty: self.unsaved(),
-            undo_label: self.history.undo_label().map(str::to_string),
-            redo_label: self.history.redo_label().map(str::to_string),
+            undo_label,
+            redo_label,
             sequences: seq_rows(doc)?,
             warnings: warnings(doc),
             edit_notes: notes,
@@ -1606,11 +1613,21 @@ impl Session {
     /// one into its folder in the music folder, owner 2026-12-23),
     /// every [`recovery::autosave_interval`] and right after a plugin
     /// loaded; never inside an open edit (a drag). A busy plugin registry
-    /// skips this autosave; it stays due and is retried.
+    /// skips this autosave; it stays due and is retried. So does a looper
+    /// that records or overdubs, or whose layer is not in the song yet, for
+    /// [`recovery::autosave_loop_wait`] at most: an overdub in which nothing
+    /// sounds has no end. A layer that could not be written is not waited
+    /// for: it may stay so.
     fn maybe_autosave(&self, inner: &mut Inner) {
         let due =
             inner.autosave_soon || inner.last_autosave.elapsed() >= recovery::autosave_interval();
         if !due || inner.closed || inner.history.in_transaction() {
+            return;
+        }
+        // It would hold up the press that ends the loop, or lack the layer.
+        let late = recovery::autosave_interval() + recovery::autosave_loop_wait();
+        let comes = inner.loops.is_owed() && !inner.loops.has_bad();
+        if (inner.loops.any_records() || comes) && inner.last_autosave.elapsed() < late {
             return;
         }
         if !inner.unsaved() {
@@ -1924,6 +1941,9 @@ impl Session {
     /// [`Session::execute`] with a view filter (editor commands that act
     /// on the selection).
     fn execute_with(&self, cmd: Command, filter: &ViewFilter) -> Result<DocSnapshot, VizError> {
+        if crate::edit::waits_for_loops_cmd(&cmd) {
+            self.settle_before_edit();
+        }
         let next = core_model::command::apply(self.lock_inner().doc(), &cmd)
             .ok()
             .map(|n| n.doc);
@@ -3598,6 +3618,7 @@ impl Session {
     /// leaves no bus and no step. `Busy` while an edit is open.
     pub fn new_bus_from(&self, strip: u64, name: String) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             let name = name.trim().to_string();
             if name.is_empty() {
                 return Err(VizError::Model {
@@ -4019,6 +4040,7 @@ impl Session {
         channel: u8,
     ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             let name = name.trim().to_string();
             check_midi_fields(&name, &port, channel)?;
             let id = DestId(dest);
@@ -5111,6 +5133,7 @@ impl Session {
             self.check_records(std::slice::from_ref(&cmd))?;
             let filter = crate::edit::view_filter(filter.as_ref());
             if matches!(cmd, crate::edit::EditCommand::ModifyAgain) {
+                self.settle_before_edit();
                 return self.modify_again_with(&filter);
             }
             if let crate::edit::EditCommand::Settings { edit } = &cmd {
@@ -5127,6 +5150,7 @@ impl Session {
                 false,
             ) = (&cmd, monitor == core_model::lane::MonitorMode::Auto)
             {
+                self.settle_before_edit();
                 return self.add_lane_monitored(c, SeqId(*seq), monitor, &filter);
             }
             let snapshot = self.execute_with(c, &filter)?;
@@ -5169,6 +5193,9 @@ impl Session {
                     _ => {}
                 }
                 core.push(crate::edit::to_command(cmd)?);
+            }
+            if core.iter().any(crate::edit::waits_for_loops_cmd) {
+                self.settle_before_edit();
             }
             {
                 let mut inner = self.lock_inner();
@@ -6303,6 +6330,7 @@ impl Session {
         use core_model::command::EventCmd;
         use core_model::event::{EventBody, EventSpec};
         ffi_guard(|| {
+            self.settle_before_edit();
             let (seq_id, lane_id, next, effect, live) = {
                 let inner = self.lock_inner();
                 if inner.edit_label.is_some() {
@@ -6526,6 +6554,7 @@ impl Session {
         template: crate::templates::SequenceTemplate,
     ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             let mut inner = self.lock_inner();
             if inner.history.in_transaction() {
                 return Err(edit_open_busy());
@@ -6560,6 +6589,7 @@ impl Session {
         after: Option<u64>,
     ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             let monitor = crate::audio::default_monitor();
             let mut inner = self.lock_inner();
             if inner.edit_label.is_some() || inner.history.in_transaction() {
@@ -6602,6 +6632,7 @@ impl Session {
     /// open or recording.
     pub fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             let mut inner = self.lock_inner();
             if inner.edit_label.is_some() || inner.history.in_transaction() {
                 return Err(edit_open_busy());
@@ -8321,6 +8352,9 @@ impl Session {
         co_producer: bool,
     ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            if !co_producer {
+                self.settle_before_edit();
+            }
             use core_media::overview::{Overview, Stamp, exact_peak};
             use core_model::event::EventBody;
             if !(peak_db.is_finite() && (-96.0..=0.0).contains(&peak_db)) {
@@ -9425,6 +9459,9 @@ impl Session {
             inner.save_after_pass = false;
             return;
         };
+        // Work that waited for the take lands first, as its own step: a close
+        // after this save would drop it.
+        self.apply_jobs_after_edit(inner);
         match self.save_to(inner, &path) {
             Err(VizError::Busy { .. }) if plugins::is_busy() => {}
             Err(e) => {
@@ -9487,6 +9524,7 @@ impl Session {
         mute_after: bool,
     ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             // One lock from the checks to the bookkeeping, as Record start
             // holds it (Task 8 review M2): a Record from another thread
             // runs wholly before or after. Track Synth removes no plugin,
@@ -13794,6 +13832,7 @@ impl Session {
     /// step "Remove Media" (the app asks first; Ruling 13).
     pub fn remove_media(&self, media: u64) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
+            self.settle_before_edit();
             use core_model::command::{EventCmd, MediaCmd};
             let id = core_model::ids::MediaId(media);
             self.media_item(media)?;

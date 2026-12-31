@@ -21,8 +21,13 @@ pub const LOOPER_ID: &str = "looper";
 pub const MAX_LAYERS: usize = 128;
 /// The sample rates a loop may be made at.
 const RATES: RangeInclusive<f64> = 8_000.0..=768_000.0;
-/// The longest loop, in seconds.
-const MAX_SECONDS: f64 = 600.0;
+/// The sound a looper's memory holds, over both loops and all their layers,
+/// in seconds. It comes in whole chunks, so a little more fits.
+pub const LOOPER_SECONDS: f64 = 600.0;
+/// The longest loop, and the longest layer of one, in seconds: longer than
+/// the memory, for what is left out as silent, and Half, can make a layer
+/// longer.
+pub const LONGEST_LOOP_SECONDS: u32 = 40 * 60;
 /// The farthest a loop may be from its looper's origin, in quarter notes.
 const MAX_OFFSET: f64 = 1_000_000.0;
 
@@ -203,6 +208,34 @@ pub fn loop_sets(d: &Document) -> impl Iterator<Item = (PluginInstanceId, &LoopS
         .filter_map(|(_, p)| Some((p.id, p.looper.as_deref()?)))
 }
 
+/// After an undo or a redo from `left` to `now`: starting and stopping are not
+/// steps, so a loop that both have stands as it did. It is the same loop if
+/// its first layer is.
+pub(crate) fn keep_places(left: &Document, now: &mut Document) {
+    let mut kept = Vec::new();
+    for (slot, was) in loop_sets(left) {
+        let Some(is) = now.plugin_slot(slot).and_then(|p| p.looper.as_deref()) else {
+            continue;
+        };
+        let mut set = is.clone();
+        for (to, from) in set.loops.iter_mut().zip(&was.loops) {
+            let first = |l: &LoopRow| l.layers.front().map(|x| x.media);
+            if first(from).is_some() && first(from) == first(to) {
+                to.on = from.on;
+                to.offset_beats = from.offset_beats;
+            }
+        }
+        if set != *is {
+            kept.push((slot, set));
+        }
+    }
+    for (slot, set) in kept {
+        if let Ok(p) = now.slot_mut(slot) {
+            p.looper = Some(std::sync::Arc::new(set));
+        }
+    }
+}
+
 /// Every media item some loop uses, undone layers included.
 pub fn looped_media(d: &Document) -> BTreeSet<MediaId> {
     loop_sets(d).flat_map(|(_, s)| s.media()).collect()
@@ -333,7 +366,7 @@ fn check_row(d: &Document, l: &LoopRow) -> Result<()> {
     )?;
     let full = !l.layers.is_empty();
     // Only an empty loop has no rate, length or tempo.
-    let frames = 1.0..=l.rate * MAX_SECONDS;
+    let frames = 1.0..=l.rate * f64::from(LONGEST_LOOP_SECONDS);
     let tempos = Bpm::MIN.as_f64()..=Bpm::MAX.as_f64();
     for (field, v, range) in [
         ("loop.rate", l.rate, RATES),

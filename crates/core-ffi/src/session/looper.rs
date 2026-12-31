@@ -43,7 +43,7 @@ use core_model::command::looper::{LooperCmd, NewLoop};
 use core_model::command::{Command, NewMedia};
 use core_model::document::Document;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
-use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
+use core_model::looper::{LOOPER_SECONDS, LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
 use core_model::selection::ViewFilter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,9 @@ use std::time::{Duration, Instant};
 pub(super) const WAIT: Duration = crate::record::FINISH_WAIT;
 /// How often it looks meanwhile.
 const LOOK: Duration = Duration::from_millis(5);
+/// The longest that a plain edit by hand waits for a loop's step. A layer is
+/// handed out half a second after its end.
+const EDIT_WAIT: Duration = Duration::from_millis(600);
 /// No block came for this long: the device stands still, and what has to wait
 /// for a layer no longer waits for blocks. For a bypassed looper it does not
 /// even begin to.
@@ -64,8 +67,6 @@ const STILL: Duration = Duration::from_millis(250);
 const GAP: Duration = Duration::from_millis(1_100);
 /// How long after a writer could not start the next try is.
 const AGAIN: Duration = Duration::from_secs(1);
-/// The longest a looper records, over all its layers, in seconds.
-const LIMIT_SECONDS: f64 = 600.0;
 
 pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 
@@ -169,6 +170,8 @@ pub(super) struct Loops {
     pub peaks: Peaks,
     /// The song closed: nothing is looked for any more.
     closed: bool,
+    /// The step of a loop's that the app was last told is to come.
+    told_step: Option<&'static str>,
     /// Save again once the loops that record now are in the song.
     pub save_after: bool,
     /// Test hook: no chunk goes to the writer.
@@ -331,6 +334,12 @@ impl Loops {
         self.slots.get(&slot).is_some_and(|s| s.records(id))
     }
 
+    /// Whether any loop of the song recorded in the last block.
+    pub(super) fn any_records(&self) -> bool {
+        let mut there = self.slots.values().filter(|s| s.present);
+        there.any(|s| BOTH.into_iter().any(|id| s.records(id)))
+    }
+
     /// Why the song does not have all of loop `id` of looper `slot` yet.
     pub(super) fn not_whole(&self, slot: PluginInstanceId, id: LoopId) -> Option<VizError> {
         if self.records(slot, id) {
@@ -345,8 +354,7 @@ impl Loops {
         })
     }
 
-    /// How many layers of a loop are in line, and whether one of them has no
-    /// file because writing it failed.
+    /// The layers of a loop that are in line.
     fn in_line(&self, slot: PluginInstanceId, id: LoopId) -> impl Iterator<Item = &Layer> {
         self.queue.iter().filter_map(move |i| match i {
             Item::Layer(l) if l.slot == slot && l.id == id => Some(l),
@@ -543,8 +551,11 @@ impl Loops {
                 }));
             }
         }
-        // No more than a looper holds.
-        while self.aside.iter().map(Aside::seconds).sum::<f64>() > LIMIT_SECONDS {
+        // No more than a looper holds, but always the newest: a loop that
+        // filled the memory is a little longer than that.
+        while self.aside.len() > 1
+            && self.aside.iter().map(Aside::seconds).sum::<f64>() > LOOPER_SECONDS
+        {
             self.aside.remove(0);
         }
         gone
@@ -1074,6 +1085,11 @@ impl Session {
             inner.loops.bring_back(now);
         }
         let landed = self.land_loops(inner);
+        // The menu names it before it is a step.
+        let owed = inner.owed_step();
+        if std::mem::replace(&mut inner.loops.told_step, owed) != owed {
+            inner.news.doc_changed = true;
+        }
         self.keep_places(inner);
         inner.show_loops(self.id, None);
         inner.read_loops(self.id);
@@ -1296,6 +1312,16 @@ impl Session {
                 return Err(still_saving());
             }
             std::thread::sleep(LOOK);
+        }
+    }
+
+    /// Before a plain edit by hand makes its step: a layer or a Clear of a
+    /// moment ago makes its own first, so that the next Undo takes back the
+    /// edit. After [`EDIT_WAIT`] the edit goes on without that; inside an open
+    /// edit, and in a recording, it does not wait at all.
+    pub(super) fn settle_before_edit(&self) {
+        if self.lock_inner().waits_for_loops(|_| true) {
+            let _ = self.settle_loops(Instant::now() + EDIT_WAIT);
         }
     }
 
@@ -1583,7 +1609,9 @@ impl Session {
                     position: 0.0,
                     layers: u16::try_from(row.layers.len()).unwrap_or(u16::MAX),
                     shown: row.shown,
-                    len_beats: row.beats.map(|b| if row.half { 2 * b } else { b }),
+                    len_beats: row
+                        .beats
+                        .map(|b| if row.half { b.saturating_mul(2) } else { b }),
                     frames: v.frames,
                     bpm: row.bpm,
                     offset_beats: row.offset_beats,
@@ -1870,6 +1898,62 @@ impl Inner {
         slots.any(|(_, s)| BOTH.into_iter().any(|id| s.store.is_due(id)))
     }
 
+    /// The undo label of the last step that loops will have made when nothing
+    /// waits any more ([`Inner::waits_for_loops`]): what an Undo now undoes.
+    /// `None` if none is to come, or none can be made now.
+    pub(super) fn owed_step(&self) -> Option<&'static str> {
+        if !self.takes_steps() || self.loops.slots.is_empty() {
+            return None;
+        }
+        // Whether a loop has layers by then.
+        let mut full: BTreeMap<(PluginInstanceId, usize), bool> = BTreeMap::new();
+        let has = |full: &BTreeMap<_, bool>, slot, id| {
+            let there = full.get(&(slot, index(id))).copied();
+            there.unwrap_or_else(|| {
+                row_of(self.doc(), slot, id).is_some_and(|r| !r.layers.is_empty())
+            })
+        };
+        let layer = |full| if full { "Overdub Loop" } else { "Record Loop" };
+        let mut label = None;
+        let mut bad = BTreeSet::new();
+        for i in &self.loops.queue {
+            let is_bad = matches!(i, Item::Layer(l) if self.loops.is_bad(l));
+            if is_bad || i.loops().iter().any(|l| bad.contains(l)) {
+                bad.extend(i.loops());
+                continue;
+            }
+            match i {
+                Item::Layer(l) => {
+                    label = Some(layer(has(&full, l.slot, l.id)));
+                    full.insert((l.slot, index(l.id)), true);
+                }
+                Item::Clear(c) => {
+                    let mut any = false;
+                    for id in BOTH.into_iter().filter(|id| of(&c.loops, *id)) {
+                        any |= of(&c.open, id) || has(&full, c.slot, id);
+                        full.insert((c.slot, index(id)), false);
+                    }
+                    if any {
+                        let (slot, loops) = (c.slot, c.loops);
+                        label = Some(LooperCmd::Clear { slot, loops }.name());
+                    }
+                }
+            }
+        }
+        for (slot, s) in &self.loops.slots {
+            for id in BOTH {
+                // One that a Clear waits for comes before it.
+                let before =
+                    |i: &Item| matches!(i, Item::Clear(c) if c.slot == *slot && of(&c.open, id));
+                let ends = s.store.ends(id) && !self.loops.queue.iter().any(before);
+                if ends && !bad.contains(&(*slot, index(id))) {
+                    label = Some(layer(has(&full, *slot, id)));
+                }
+            }
+        }
+        label
+    }
+
     /// Refused when what looper `slot` holds beside its engine, because it
     /// could not be written, leaves no room for another recording.
     fn has_room(&self, slot: PluginInstanceId) -> Result<(), VizError> {
@@ -1886,7 +1970,7 @@ impl Inner {
             .filter_map(|m| media.get(&m))
             .map(|i| i.length_frames as f64 / f64::from(i.sample_rate.max(1)))
             .sum();
-        if kept + song < LIMIT_SECONDS {
+        if kept + song < LOOPER_SECONDS {
             return Ok(());
         }
         Err(VizError::Busy {
@@ -2013,5 +2097,64 @@ mod tests {
                 "Loop 1 could not be saved (The disk is full). It is kept in memory; save the song to try again."
             )
         );
+    }
+
+    /// Records a loop of `frames` at 48 kHz that is not written yet, and
+    /// clears it. `before` is the song's step before that Clear.
+    fn record_and_clear(loops: &mut Loops, token: u32, frames: u64, before: u64) {
+        let (slot, id, rate) = (PluginInstanceId(1), LoopId::One, 48_000.0);
+        let mut o = Open::new(slot, id, rate);
+        o.frames = Some(frames);
+        loops.open.insert(token, o);
+        let facts = LayerFacts {
+            first: true,
+            spec: core_dsp::looper::LengthSpec {
+                unit: core_dsp::looper::Unit::Free,
+                count: 0,
+            },
+            beats: None,
+            frames_exact: frames as f64,
+            bpm: 120.0,
+            speed: 1.0,
+            reversed: false,
+            offset_beats: 0.0,
+            beats_per_bar: 4,
+        };
+        loops.queue.push(Item::Layer(Layer {
+            slot,
+            token,
+            id,
+            frames,
+            rate,
+            facts,
+            seq: None,
+        }));
+        let gone = loops.lay_aside(1, &[(slot, 0)], Some(before));
+        assert!(gone.is_empty() && loops.queue.is_empty());
+    }
+
+    /// The tokens of the layers in line.
+    fn in_line(loops: &Loops) -> Vec<u32> {
+        let layers = loops.queue.iter().filter_map(|i| match i {
+            Item::Layer(l) => Some(l.token),
+            Item::Clear(_) => None,
+        });
+        layers.collect()
+    }
+
+    #[test]
+    fn a_loop_that_filled_the_memory_comes_back_with_undo() {
+        let full = core_host::builtin::looper::longest_loop(48_000.0);
+        assert!(full as f64 / 48_000.0 > LOOPER_SECONDS);
+        let mut loops = Loops::default();
+        record_and_clear(&mut loops, 1, 48_000, 10);
+        record_and_clear(&mut loops, 2, full, 20);
+        loops.bring_back(20);
+        assert_eq!(in_line(&loops), [2]);
+        assert_eq!(loops.open[&2].frames, Some(full));
+        // The older one had to go for it.
+        loops.queue.clear();
+        loops.bring_back(10);
+        assert_eq!(in_line(&loops), [0; 0]);
     }
 }

@@ -378,6 +378,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "edit.rename_region",
         "acts on the selection; Co-Producer names the region with region.rename",
     ),
+    (
+        "transport.tap_tempo",
+        "is tapped by hand: use transport.set_tempo",
+    ),
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].
@@ -1376,7 +1380,6 @@ pub fn list_json() -> Value {
 pub fn list_json_with(loopers: &[Value]) -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
-        .filter(|c| !crate::looper::is_hidden(c.id, !loopers.is_empty()))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);

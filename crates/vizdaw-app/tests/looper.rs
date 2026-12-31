@@ -118,6 +118,19 @@ fn a_looper_added_or_removed_is_seen() {
     assert_eq!(got, Ok(vec!["looper.stop slot=30".to_owned()]));
 }
 
+/// A looper picked for a strip's EQ slot is one as any other.
+#[test]
+fn a_looper_in_the_eq_slot_is_found() {
+    let (f, mut m) = song(&[10]);
+    f.edit_mixer(|m| {
+        let strip = &mut m.strips[0];
+        strip.eq = strip.inserts.pop();
+    });
+    m.undo();
+    let got = key("looper.loop_1", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.loop_1 slot=10".to_owned()]));
+}
+
 #[test]
 fn layer_commands_use_the_last_pressed_loop() {
     let (f, mut m) = song(&[10, 20]);
@@ -497,6 +510,12 @@ fn the_channels_command_leaves_the_active_looper() {
     commands::run("looper.loop_1", &args[..1], &mut m).unwrap();
     let got = key("looper.reverse", &f, &mut m);
     assert_eq!(got, Ok(vec!["looper.reverse slot=10 loop=2".to_owned()]));
+    // Nor does its press of the other loop of the same looper.
+    let mine = vec![("slot".to_owned(), ArgValue::Int(10))];
+    commands::run("looper.loop_1", &mine, &mut m).unwrap();
+    assert_eq!(m.armed_loop(10), Some(LoopId::Two));
+    let got = key("looper.clear", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.clear slot=10 loop=2".to_owned()]));
     // Without a slot it means the active one too.
     f.clear_calls();
     commands::run("looper.stop", &[], &mut m).unwrap();

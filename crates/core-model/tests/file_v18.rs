@@ -174,8 +174,8 @@ fn bad_loops_are_refused_with_the_slot_named() {
         ("under a frame", |l| {
             l["loops"][0]["frames_exact"] = json!(0.9)
         }),
-        ("over 10 minutes", |l| {
-            l["loops"][0]["frames_exact"] = json!(44_100.0 * 600.0 + 1.0)
+        ("over 40 minutes", |l| {
+            l["loops"][0]["frames_exact"] = json!(44_100.0 * 2_400.0 + 1.0)
         }),
         ("too slow", |l| l["loops"][0]["bpm"] = json!(4.9)),
         ("too fast", |l| l["loops"][0]["bpm"] = json!(999.1)),

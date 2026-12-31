@@ -16,7 +16,7 @@ mod store;
 pub use board::LooperView;
 pub use resample::layer_at_rate;
 pub use sounds::LayerSound;
-pub use store::{LayerChunk, LoopStore, StoreEvent, loop_level};
+pub use store::{LayerChunk, LoopStore, StoreEvent, longest_loop, loop_level};
 
 use super::state;
 use crate::error::HostError;
@@ -30,11 +30,8 @@ use std::sync::Arc;
 
 pub use core_model::looper::LOOPER_ID;
 
-/// Whether the looper can be picked. A song that has one opens either way.
-pub const LOOPER_OFFERED: bool = false;
-
 /// The looper as a unit: nothing to automate and no presets.
-const LOOPER: UnitDescriptor = UnitDescriptor {
+pub(super) const LOOPER: UnitDescriptor = UnitDescriptor {
     id: LOOPER_ID,
     name: "Looper",
     category: Category::Delay,
@@ -81,12 +78,12 @@ impl PluginInstance for LooperInstance {
     fn activate(
         &mut self,
         sample_rate: f64,
-        max_frames: u32,
+        _max_frames: u32,
     ) -> Result<Box<dyn AudioProcessor>, HostError> {
         if self.active {
             return Err(HostError::ActivateFailed("already active".into()));
         }
-        let plays = self.store.start(sample_rate, max_frames.max(1) as usize);
+        let plays = self.store.start(sample_rate);
         self.active = true;
         self.without = !plays;
         Ok(Box::new(LooperProcessor {

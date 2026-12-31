@@ -472,7 +472,8 @@ impl LooperPanel {
     }
 
     /// What a screen reader is told when `before` became this: each loop
-    /// whose state changed, or that has a new notice.
+    /// whose state changed, or that has a new notice, and what is new to know
+    /// about the looper.
     pub fn news_since(&self, before: &LooperPanel) -> Option<String> {
         let mut said = vec![];
         for (now, was) in self.cards.iter().zip(&before.cards) {
@@ -483,6 +484,9 @@ impl LooperPanel {
             if let Some(n) = notice.filter(|n| Some(*n) != was.notice.as_ref()) {
                 said.push(format!("{}: {n}", now.title));
             }
+        }
+        if self.message != before.message {
+            said.extend(self.message.clone());
         }
         (!said.is_empty()).then(|| said.join(". "))
     }
@@ -742,14 +746,18 @@ impl<'a> Loop<'a> {
         ];
         let faint = self.loading || self.state == LoopState::Stopped;
         let shown = &self.peaks[..self.peaks.len().min(self.shown.into())];
-        for (n, peaks) in shown[shown.len().saturating_sub(RINGS)..]
-            .iter()
-            .enumerate()
-        {
-            let radius = 90. - n as f32 * 10.;
+        let newest = &shown[shown.len().saturating_sub(RINGS)..];
+        // Four lie closer, so that the words inside keep clear of them.
+        let (step, tall) = if newest.len() < RINGS {
+            (10., 4.)
+        } else {
+            (7., 3.)
+        };
+        for (n, peaks) in newest.iter().enumerate() {
+            let radius = 90. - n as f32 * step;
             let lines = peaks.iter().enumerate().map(|(i, peak)| {
                 let half = if peak.is_finite() {
-                    peak.clamp(0., 1.) * 4.
+                    peak.clamp(0., 1.) * tall
                 } else {
                     0.
                 };

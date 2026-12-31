@@ -88,6 +88,7 @@ pub mod surface_commands;
 pub mod surface_relay;
 pub mod surface_settings;
 pub mod take_commands;
+pub mod tap_tempo;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod theme;

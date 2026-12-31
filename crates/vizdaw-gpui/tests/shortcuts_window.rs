@@ -209,15 +209,13 @@ fn help_shortcuts_opens_one_window(cx: &mut TestAppContext) {
     assert_eq!(PRINT, "Print or Save as PDF\u{2026}");
     assert_eq!(does(EDIT), Some(Does::Command("keys.edit")));
     assert_eq!(does(PRINT), Some(Does::Command("help.print_shortcuts")));
-    // Every command (the looper's only beside a looper) is a row, under its menu's heading; Play shows Space.
+    // Every command is a row, under its menu's heading; Play shows Space.
     let rows: Vec<&Element> = els
         .iter()
         .map(|(e, _)| e)
         .filter(|e| e.role == "row")
         .collect();
-    let hidden = |id| core_control::looper::is_hidden(id, false);
-    let shown = core_control::registry::COMMANDS.iter();
-    assert_eq!(rows.len(), shown.filter(|c| !hidden(c.id)).count());
+    assert_eq!(rows.len(), core_control::registry::COMMANDS.len());
     assert!(
         els.iter()
             .any(|(e, _)| e.role == "heading" && e.label == "Window")

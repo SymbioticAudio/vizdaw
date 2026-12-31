@@ -272,6 +272,9 @@ impl ModifyPanel {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
+                if !active {
+                    crate::press_time::all_up(cx);
+                }
                 let (doc, token) = (this.doc, this.token);
                 this.app.update(cx, |s, cx| {
                     if active {
@@ -1146,6 +1149,7 @@ impl Render for ModifyPanel {
             .track_focus(&self.focus)
             .key_context(MODIFY_PANEL_CONTEXT)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_key_up(|e, _, cx| crate::press_time::up(e, cx))
             .on_action(cx.listener(Self::apply));
         let root = self
             .forwarded(root, cx)

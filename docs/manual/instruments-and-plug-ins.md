@@ -25,7 +25,7 @@ The right pane's **Plug-ins** view is the same browser at full height: a pick go
 ## The plug-in browser
 
 The browser has a **Search** field at the top, then the **Built-in** folder, then one folder per plug-in format, each with a section per maker.
-The Built-in folder holds VizDAW's own effects: Channel EQ, Compressor, Delay, Gate, Limiter, Modulation, Reverb, Saturator and Utility. They are always there, on every system, and need no scan. See [Built-in Effects](built-in-effects.md).
+The Built-in folder holds VizDAW's own effects: Channel EQ, Compressor, Delay, Gate, Limiter, Looper, Modulation, Reverb, Saturator and Utility. They are always there, on every system, and need no scan. See [Built-in Effects](built-in-effects.md).
 Click a folder to open or close it; VizDAW remembers which are open. Typing in Search shows matches from every format. Click a row to pick it, or press Return when the search leaves one row. Escape closes the browser.
 
 ## Plug-in windows

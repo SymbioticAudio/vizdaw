@@ -61,13 +61,27 @@ fn shown_name(p: &PluginRef) -> &str {
     }
 }
 
+/// Every built-in effect that can be picked, in name order: `core_dsp`'s
+/// units, and the looper.
+pub fn units() -> Vec<&'static UnitDescriptor> {
+    let mut all = core_dsp::registry().to_vec();
+    all.push(&looper::LOOPER);
+    all.sort_by_key(|d| d.name);
+    all
+}
+
 /// The reference a slot holding unit `id` saves: format `Builtin`, the
 /// unit's name, vendor "VizDAW" and its state version.
 pub fn builtin_ref(id: &str) -> Option<PluginRef> {
-    core_dsp::descriptor(id).map(reference)
+    unit(id).map(reference)
 }
 
-fn reference(d: &UnitDescriptor) -> PluginRef {
+/// The one of [`units`] with this id.
+fn unit(id: &str) -> Option<&'static UnitDescriptor> {
+    units().into_iter().find(|d| d.id == id)
+}
+
+pub(crate) fn reference(d: &UnitDescriptor) -> PluginRef {
     PluginRef {
         format: Format::Builtin,
         id: d.id.to_owned(),
@@ -194,7 +208,7 @@ pub fn preset_names(id: &str) -> Vec<String> {
 /// `modulation`, `distortion` or `utility`; `None` for an unknown unit.
 pub fn category_word(id: &str) -> Option<&'static str> {
     use core_dsp::Category;
-    Some(match core_dsp::descriptor(id)?.category {
+    Some(match unit(id)?.category {
         Category::Eq => "eq",
         Category::Dynamics => "dynamics",
         Category::Reverb => "reverb",

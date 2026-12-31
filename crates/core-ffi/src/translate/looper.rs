@@ -15,10 +15,6 @@ use core_model::document::Document;
 use core_model::ids::{PluginInstanceId, SeqId};
 use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit, is_looper};
 
-// A looper that the app offers has its commands in every list, and one that
-// it does not offer has none there.
-const _: () = assert!(core_control::looper::OFFERED == core_host::builtin::looper::LOOPER_OFFERED);
-
 type Args = [(String, ArgValue)];
 
 /// The looper `slot` names, and its loops: a new looper's if it has none.

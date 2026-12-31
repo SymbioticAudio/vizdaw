@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 341. Covered: 341. Flagged: 9.
+Commands: 354. Covered: 354. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -126,6 +126,7 @@ Commands: 341. Covered: 341. Flagged: 9.
 | `transport.loop_to_selection` | Transport | Set Loop to Selection | [transport-and-click.md](transport-and-click.md) |  |
 | `transport.insert_tempo` | Transport | Insert Tempo Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.insert_meter` | Transport | Insert Meter Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
+| `transport.tap_tempo` | Transport | Tap Tempo | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.overdub` | Transport | Overdub | [recording.md](recording.md) |  |
 | `transport.punch` | Transport | Punch | [recording.md](recording.md) |  |
 | `transport.click` | Transport | Click | [transport-and-click.md](transport-and-click.md) |  |
@@ -320,7 +321,7 @@ Commands: 341. Covered: 341. Flagged: 9.
 | `mixer.add_send` | Mixer | Add Send | [mixer.md](mixer.md) |  |
 | `mixer.set_send` | Mixer | Set Send | [mixer.md](mixer.md) |  |
 | `mixer.remove_send` | Mixer | Remove Send | [mixer.md](mixer.md) |  |
-| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [looper.md](looper.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
 | `mixer.remove_insert` | Mixer | Remove Insert | [mixer.md](mixer.md) |  |
 | `mixer.move_insert` | Mixer | Move Insert | [mixer.md](mixer.md) |  |
 | `mixer.set_bypass` | Mixer | Bypass Insert | [mixer.md](mixer.md) |  |
@@ -352,6 +353,19 @@ Commands: 341. Covered: 341. Flagged: 9.
 | `file.open_copy` | File | Open Co-Producer Copy… | [co-producer.md](co-producer.md) |  |
 | `settings.co_producer_metrics` | Settings | Count Where My Time Goes | [co-producer.md](co-producer.md) |  |
 | `settings.delete_time_records` | Settings | Delete All Time Records | [co-producer.md](co-producer.md) |  |
+| `looper.loop_1` | Looper | Loop 1 | [looper.md](looper.md) |  |
+| `looper.loop_2` | Looper | Loop 2 | [looper.md](looper.md) |  |
+| `looper.stop` | Looper | Stop Loops | [looper.md](looper.md) |  |
+| `looper.clear` | Looper | Clear Loop | [looper.md](looper.md) |  |
+| `looper.clear_all` | Looper | Clear Both Loops | [looper.md](looper.md) |  |
+| `looper.undo_layer` | Looper | Undo Layer | [looper.md](looper.md) |  |
+| `looper.redo_layer` | Looper | Redo Layer | [looper.md](looper.md) |  |
+| `looper.reverse` | Looper | Reverse Loop | [looper.md](looper.md) |  |
+| `looper.half` | Looper | Half Speed | [looper.md](looper.md) |  |
+| `looper.to_track` | Looper | Loop to Track | [looper.md](looper.md) |  |
+| `looper.set_length` | Looper | Set Loop Length | [looper.md](looper.md) |  |
+| `looper.set_level` | Looper | Set Loop Level | [looper.md](looper.md) |  |
+| `looper.set_option` | Looper | Set Looper Option | [looper.md](looper.md) |  |
 
 ## Planned commands (upcoming pages)
 

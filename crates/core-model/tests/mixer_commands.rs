@@ -563,6 +563,8 @@ fn arb_cmd() -> impl Strategy<Value = MixerCmd> {
             .prop_map(|slot| MixerCmd::RemoveInsert { slot }),
         (slot.clone(), strip.clone(), 0usize..3)
             .prop_map(|(slot, strip, index)| MixerCmd::MoveInsert { slot, strip, index }),
+        slot.clone().prop_map(|slot| MixerCmd::InsertToEq { slot }),
+        (strip.clone(), 0usize..3).prop_map(|(strip, index)| MixerCmd::EqToInsert { strip, index }),
         (slot.clone(), any::<bool>())
             .prop_map(|(slot, bypass)| MixerCmd::SetBypass { slot, bypass }),
         (slot.clone(), proptest::option::of(strip.clone()))
@@ -915,6 +917,54 @@ fn the_eq_slot_stays_first_when_inserts_move() {
     let n = PluginInstanceId(5);
     assert_eq!(r.report.created, vec![AnyId::Plugin(n)]);
     assert_eq!(chain_ids(&r.doc, s), vec![eq, n, c, a, b]);
+}
+
+/// A slot moves between the EQ slot and the inserts whole, with its ID; a
+/// filled EQ slot takes none, an empty one has none to give, and an
+/// instrument's own slot or an unknown one is no insert.
+#[test]
+fn a_slot_moves_between_the_eq_slot_and_the_inserts() {
+    let s = StripId(1);
+    let mut d = apply(&base(), &set_eq(s, Some("eq"))).unwrap().doc;
+    for n in ["a", "b"] {
+        d = mx(
+            &d,
+            MixerCmd::AddInsert {
+                strip: s,
+                index: None,
+                plugin: plug(n),
+            },
+        )
+        .unwrap();
+    }
+    let (eq, a, b) = (
+        PluginInstanceId(1),
+        PluginInstanceId(2),
+        PluginInstanceId(3),
+    );
+    let d = mx(
+        &d,
+        MixerCmd::SetBypass {
+            slot: eq,
+            bypass: true,
+        },
+    )
+    .unwrap();
+    let whole = d.plugin_slot(eq).unwrap().clone();
+    assert!(mx(&d, MixerCmd::InsertToEq { slot: a }).is_err());
+
+    let out = mx(&d, MixerCmd::EqToInsert { strip: s, index: 1 }).unwrap();
+    assert_eq!(out.mixer().strip(s).unwrap().eq, None);
+    assert_eq!(chain_ids(&out, s), vec![a, eq, b]);
+    assert_eq!(out.plugin_slot(eq), Some(&whole));
+    assert!(mx(&out, MixerCmd::EqToInsert { strip: s, index: 0 }).is_err());
+    let end = mx(&d, MixerCmd::EqToInsert { strip: s, index: 9 }).unwrap();
+    assert_eq!(chain_ids(&end, s), vec![a, b, eq]);
+
+    let back = mx(&out, MixerCmd::InsertToEq { slot: eq }).unwrap();
+    assert_eq!(back, d);
+    let gone = PluginInstanceId(99);
+    assert!(mx(&out, MixerCmd::InsertToEq { slot: gone }).is_err());
 }
 
 /// Ruling 7: the EQ is not an insert (no move, no remove), but bypass,

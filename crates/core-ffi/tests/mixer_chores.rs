@@ -109,7 +109,7 @@ fn kind_of(tag: PluginKindTag) -> PluginKind {
 /// The built-in effects' references, in the list's order (plugin-suite
 /// Task 7: they come first).
 fn builtins() -> Vec<String> {
-    core_dsp::registry()
+    core_host::builtin::units()
         .iter()
         .map(|d| format!("builtin:{}", d.id))
         .collect()
@@ -4376,6 +4376,8 @@ mod builtin_refs {
             (PluginFormat::Builtin, "test-gain", "Test Gain")
         );
         assert_eq!(plugin_ref_text(&r), "builtin:test-gain");
+        let looper = resolve_plugin("builtin:looper", PluginKind::Effect).unwrap();
+        assert_eq!(looper, core_host::builtin::looper::looper_ref());
         assert_eq!(
             refusal(resolve_plugin("builtin:nope", PluginKind::Effect)),
             "No built-in effect is builtin:nope."

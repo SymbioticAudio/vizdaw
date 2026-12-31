@@ -246,7 +246,7 @@ fn place(info: &BlockInfo, run: u64, rate: f64) -> BlockFacts {
 }
 
 /// Whether a loop takes in sound, or is about to. // RT
-fn records(state: LoopState) -> bool {
+pub fn records(state: LoopState) -> bool {
     matches!(
         state,
         LoopState::Waiting | LoopState::Recording | LoopState::Finishing | LoopState::Overdubbing
@@ -485,11 +485,10 @@ impl Deck {
     pub fn replace(
         &mut self,
         rate: f64,
-        max_frames: usize,
         settings: &Settings,
         loops: [Option<Taken>; 2],
     ) -> Option<LoopEngine> {
-        let mut engine = LoopEngine::new(rate, max_frames);
+        let mut engine = LoopEngine::new(rate);
         engine.set_options(settings.options);
         self.switches = settings.switches;
         for ((id, taken), (spec, s)) in BOTH

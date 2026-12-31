@@ -62,6 +62,11 @@ pub fn bar_ticks(tick: i64, meter: &[MeterEntryRow]) -> i64 {
     meter_map(meter).entry_at(Tick(tick)).meter.bar_ticks()
 }
 
+/// One beat's length at `tick`.
+pub fn beat_ticks(tick: i64, meter: &[MeterEntryRow]) -> i64 {
+    meter_map(meter).entry_at(Tick(tick)).meter.beat_ticks()
+}
+
 impl Bbu {
     /// The position of `tick`.
     pub fn of(tick: i64, meter: &[MeterEntryRow]) -> Self {

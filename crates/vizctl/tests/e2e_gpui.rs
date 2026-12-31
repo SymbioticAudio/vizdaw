@@ -12341,3 +12341,117 @@ fn gpui_manual_search_over_the_channel() {
     }
     app.quit();
 }
+
+/// The looper (looper plan Task 15): picked in the plug-in browser, its
+/// Loop 1 button recorded and closed over the channel, saved, opened by a new
+/// app, put on a track and bounced. The bounce holds only that track: its
+/// range lies after the imported tone, and the looper is gone by then.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_loop_is_recorded_saved_and_sent_to_a_track() {
+    const BAR: i64 = 4 * 15_360;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let src = home.path().join("tone.caf");
+    // Four bars at 120 BPM.
+    audio_file(&src, 4 * 96_000);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = d["selected_seq"].as_u64().unwrap();
+    let params = json!({"path": src, "seq": seq, "tick": 0});
+    let r = run_in(&mut app, &w, "media.import", params);
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let add = "Add an effect to Audio 1";
+    let plus = wait_in_tree(&mut app, &mixer, add, |n| find_role(n, "button", add));
+    app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    let pick = wait_in_tree(&mut app, &mixer, "the browser's Looper row", |n| {
+        find_role(&children_of(n, "Plugin Browser")?, "button", "Looper")
+    });
+    app.call("ui.click", json!({"window": mixer, "element": pick["id"]}));
+    let m = wait_for_state(&mut app, &w, "mixer", |m| {
+        inserts_on(m, "Audio 1").len() == 1
+    });
+    let insert = inserts_on(&m, "Audio 1").remove(0);
+    assert_eq!(insert["plugin"], "builtin:looper", "{m}");
+    let slot = insert["slot"].clone();
+    wait_for_insert(&mut app, &w, slot.as_u64().unwrap(), |i| {
+        i["status"] == "live"
+    });
+
+    // The picked looper's own window shows what its loops do.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let panel = loop {
+        if let Some(row) = plugin_windows(&mut app).first() {
+            break row["number"].clone();
+        }
+        assert!(Instant::now() < deadline, "no window for the looper");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let loop_is = |app: &mut App, state: &str| {
+        wait_in_tree(app, &panel, &format!("Loop 1 {state}"), |n| {
+            let button = find_role(n, "button", "Loop 1")?;
+            let now = button["value"].as_str()?;
+            now.starts_with(state).then_some(())
+        });
+    };
+    loop_is(&mut app, "Empty");
+    let params = json!({"slot": slot, "loop": 1, "unit": "beats"});
+    run_in(&mut app, &w, "looper.set_length", params);
+    run_in(&mut app, &w, "transport.play_stop", json!({}));
+    // Past the tone's own fade in.
+    app.wait(&w, json!({"condition": "tick_at_least", "tick": BAR / 2}));
+    run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
+    loop_is(&mut app, "Recording");
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    let beat_on = t["tick"].as_i64().unwrap() + BAR / 4;
+    app.wait(&w, json!({"condition": "tick_at_least", "tick": beat_on}));
+    run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
+    loop_is(&mut app, "Playing");
+    wait_for_undo(&mut app, &w, "Record Loop");
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+    let saved = home.path().join("Looped.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    // One bar long after the tone, which To Track fills.
+    let range = json!({"start": 8 * BAR, "end": 9 * BAR});
+    run_in(&mut app, &w, "transport.set_loop_range", range.clone());
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
+    let r = run_in(
+        &mut app,
+        &w,
+        "looper.to_track",
+        json!({"slot": slot, "loop": 1}),
+    );
+    let said = r["status"].as_str().unwrap_or_default();
+    assert!(said.starts_with("Loop 1 is on a new track"), "{r}");
+    let tracks = track_list(&mut app, &w);
+    assert!(
+        tracks.iter().any(|(_, name)| name == "Loop 1"),
+        "{tracks:?}"
+    );
+    run_in(&mut app, &w, "mixer.remove_insert", json!({"slot": slot}));
+
+    let mix = home.path().join("loop.wav");
+    let mut params = range;
+    params["path"] = json!(mix);
+    params["bits"] = json!("16");
+    params["rate"] = json!(48_000);
+    params["range"] = json!("selection");
+    run_in(&mut app, &w, "file.bounce", params);
+    let (_, _, _, frames, samples) = read_wav16(&mix);
+    assert!(frames >= 96_000, "{frames} frames of a bar's 96,000");
+    // The loop is a steady tone; its joins are inside it, so only the bar's
+    // own ends may be faded.
+    let quiet = |s: &&i16| s.unsigned_abs() < 1_000;
+    let inside = &samples[2 * 480..2 * 95_500];
+    assert_eq!(inside.iter().filter(quiet).count(), 0, "the loop is heard");
+    app.quit();
+}

@@ -253,6 +253,11 @@ impl FakeApp {
         self.script.lock().unwrap().push_back(a);
     }
 
+    /// The song's loopers, as the app tells its server.
+    pub fn set_loopers(&self, loopers: Vec<Value>) {
+        self.server.lock().unwrap().set_loopers(loopers);
+    }
+
     /// Every call that reached the app, in order.
     pub fn seen(&self) -> Vec<Command> {
         self.seen.lock().unwrap().clone()

@@ -399,7 +399,7 @@ impl DocumentWindow {
                     this.end_shuttle(cx);
                     // A step key let go elsewhere still counts as up.
                     this.step_key_down = None;
-                    crate::looper_keys::all_up(cx);
+                    crate::press_time::all_up(cx);
                     this.cancel_ruler_drag(cx);
                     this.cancel_pane_drag(cx);
                     this.end_lane_resize();
@@ -717,6 +717,11 @@ impl DocumentWindow {
                 crate::looper_keys::run(&c.id, doc, c.host_time_ns, cx);
                 continue;
             }
+            // So does a tap.
+            if c.id == commands::TAP_TEMPO {
+                self.with_model(cx, |d| d.tap_tempo(c.host_time_ns));
+                continue;
+            }
             let rest: Vec<RelayStep> = steps.collect();
             if c.programmatic {
                 // Outside this window's update, as the channel runs it
@@ -748,6 +753,11 @@ impl DocumentWindow {
                 });
             }
             return;
+        }
+        // No tap waits any more: a run that is over ends.
+        if self.read_model(cx, DocumentModel::tapping) == Some(true) {
+            let now = vizdaw_app::looper::host_ns(Instant::now());
+            self.with_model(cx, |d| d.tap_poll(now));
         }
     }
 
@@ -949,6 +959,12 @@ impl DocumentWindow {
         }
         if vizdaw_app::looper::is_command(&action.id) {
             crate::looper_keys::down(&action.id, self.doc, cx);
+            return;
+        }
+        if action.id.as_ref() == commands::TAP_TEMPO {
+            if let Some(pressed) = crate::press_time::down(cx) {
+                self.with_model(cx, |d| d.tap_tempo(Some(pressed)));
+            }
             return;
         }
         // A Region command asks as its menu item does.
@@ -1954,12 +1970,14 @@ impl DocumentWindow {
         crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), reserve)
     }
 
-    /// Escape's first work: a key held on the roll's keyboard strip is
-    /// let go, else every open menu list and popover closes. True when
-    /// there was something to do (the key goes no further; a waiting MIDI
-    /// learn is cancelled only by the next Esc).
+    /// Escape's first work: a run of taps is dropped, or a key held on the
+    /// roll's keyboard strip is let go, else every open menu list and
+    /// popover closes. True when there was something to do (the key goes no
+    /// further; a waiting MIDI learn is cancelled only by the next Esc).
     pub(crate) fn escape_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.release_roll_key(cx) {
+        if self.with_model(cx, DocumentModel::cancel_taps) == Some(true)
+            || self.release_roll_key(cx)
+        {
             return true;
         }
         let headers = std::mem::take(&mut self.track_headers.add_menu_open)
@@ -2006,7 +2024,7 @@ impl DocumentWindow {
     /// The held key is up: one landing if it stepped.
     fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.step_key_down = None;
-        crate::looper_keys::up(e, cx);
+        crate::press_time::up(e, cx);
         // Any key up ends a hold (a landing only if a key step happened):
         // the held keys are whatever the keymap says.
         self.with_shuttle(cx, |sh, d| sh.key_up(d));
@@ -3433,6 +3451,7 @@ fn bar_state(
 ) -> Option<BarState> {
     Some(BarState {
         readout: s.readout(doc)?,
+        tapping: d.tapping(),
         can_play: s.can_play(doc),
         has_sequence: d.selected_seq().is_some(),
         looping: d.looping(),

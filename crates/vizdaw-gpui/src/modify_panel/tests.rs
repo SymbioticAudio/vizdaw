@@ -696,6 +696,24 @@ fn undo_in_the_panel_reaches_its_document(cx: &mut TestAppContext) {
     );
 }
 
+/// Tap Tempo's key works from the panel, so its Esc does too.
+#[gpui::test]
+fn escape_in_the_panel_drops_taps(cx: &mut TestAppContext) {
+    let s = setup_with(cx, || {
+        let f = vizdaw_app::testing::demo_fake();
+        f.set_info(3, vizdaw_app::testing::four_four(3));
+        f
+    });
+    let (n, doc) = open_panel(&s, cx, "modify.transpose");
+    edit_doc(cx, doc, |d| d.tap_tempo(None));
+    assert!(with_doc(cx, doc, |d| d.tapping()));
+    let panel = panel_of(cx, doc).unwrap();
+    assert_eq!(control::number(panel), n);
+    cx.simulate_keystrokes(panel, "escape");
+    assert!(!with_doc(cx, doc, |d| d.tapping()));
+    assert!(panel_of(cx, doc).is_some(), "the panel stays");
+}
+
 /// Modify › Templates › ‹name› runs that template, from the document
 /// window and from its panel (`RunModifyTemplate`).
 #[gpui::test]

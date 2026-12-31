@@ -57,6 +57,7 @@ pub mod plugin_manager_window;
 pub mod plugin_windows;
 pub mod plugins_pane;
 pub(crate) mod popup_list;
+pub mod press_time;
 pub mod record_popover;
 pub mod region_drawing;
 pub mod region_strip;
@@ -106,10 +107,15 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     // sheet still up (its Esc is the sheet's) before the sheet's Esc
     // closes it.
     learn_banner::install(cx);
+    // Esc drops the taps of Tap Tempo whichever pane has the keyboard. After
+    // the learn's, which lets it do that first, and before the sheet host's
+    // for the learn's reason.
+    learn_banner::install_taps(cx);
     // A window's keys stay in its sheet while one is up.
     sheet_host::install(cx);
-    // A looper's key presses once, from the moment it went down.
-    looper_keys::install(cx);
+    // A looper's or Tap Tempo's key presses once, from the moment it went
+    // down.
+    press_time::install(cx);
     // Alerts and questions show as prompts when the state changes.
     alerts::install(&state, cx);
     // Any quit closes every plug-in editor before a session drops.
