@@ -286,6 +286,10 @@ struct Live {
     /// It said that something changed ([`IdleReport::state_dirty`]) since
     /// its state was last stored in the document or loaded from it.
     unstored: bool,
+    /// The values (as [`Live::base`]) it had with an older state: of the
+    /// version undo of the open group goes back to, when a capture went
+    /// into a later version only.
+    before_group: Option<(Option<StateBlobId>, BTreeMap<ParamId, f64>)>,
     /// When it last changed its own values, until the change is reported
     /// ([`IdleReport::own_changes`], after the quiet time).
     own_at: Option<Instant>,
@@ -1314,6 +1318,7 @@ impl PluginHost {
             own_pending: false,
             own_at: None,
             unstored: false,
+            before_group: None,
         });
         // State first, then the overlay (spec §4).
         if let Some((sid, bytes)) = &want.state {
@@ -1859,6 +1864,7 @@ impl PluginHost {
         }
         let overlay = overlay_of(history.doc(), id);
         let keep = keep_for(live, overlay.as_ref(), automated);
+        let group = GroupBase::of(live, history, id, &keep);
         let bytes = live.inst.save_state()?;
         crate::plugin_trace!(
             "host",
@@ -1870,7 +1876,15 @@ impl PluginHost {
         let blob = history
             .capture_state_keeping(id, &bytes, &keep)
             .map_err(|e| HostError::StateRejected(e.to_string()))?;
+        let unstored = live.unstored;
         adopt_blob(live, want, history, blob, keep);
+        // What it changed without a step would go with the open group: it
+        // belongs to the version before it too.
+        if let Some(g) = group
+            && !(unstored && history.capture_state_in_group_base(id, &g.keep))
+        {
+            live.before_group = Some((g.state, g.values));
+        }
         Ok(blob)
     }
 
@@ -1971,32 +1985,6 @@ impl PluginHost {
         riding: &BTreeSet<(PluginInstanceId, ParamId)>,
     ) -> Vec<(PluginInstanceId, HostError)> {
         let ids: Vec<PluginInstanceId> = self.slots.keys().copied().collect();
-        self.capture_each(ids, history, riding)
-    }
-
-    /// [`PluginHost::capture_all`] for the instances that said something
-    /// changed since their state was last stored; the others are not asked
-    /// for theirs, which can take long.
-    pub fn capture_changed(
-        &mut self,
-        history: &mut History,
-        riding: &BTreeSet<(PluginInstanceId, ParamId)>,
-    ) -> Vec<(PluginInstanceId, HostError)> {
-        let changed = |s: &Slot| matches!(&s.state, State::Live(l) if l.unstored);
-        let slots = self.slots.iter().filter(|(_, s)| changed(s));
-        let ids: Vec<PluginInstanceId> = slots.map(|(id, _)| *id).collect();
-        self.capture_each(ids, history, riding)
-    }
-
-    fn capture_each(
-        &mut self,
-        ids: Vec<PluginInstanceId>,
-        history: &mut History,
-        riding: &BTreeSet<(PluginInstanceId, ParamId)>,
-    ) -> Vec<(PluginInstanceId, HostError)> {
-        if ids.is_empty() {
-            return Vec::new();
-        }
         // One scan of the document for every slot (Task 9b review m4).
         let all = automated_and(history.doc(), riding);
         ids.into_iter()
@@ -2095,6 +2083,54 @@ fn keep_for(
     keep
 }
 
+/// An instance as the version undo of the open group goes back to has it.
+struct GroupBase {
+    /// Its state there.
+    state: Option<StateBlobId>,
+    /// Its values there before the overlay.
+    values: BTreeMap<ParamId, f64>,
+    /// The overlay that brings its present state to its values there.
+    keep: BTreeMap<ParamId, f64>,
+}
+
+impl GroupBase {
+    /// For a capture of `live` that keeps `keep`; call it before the
+    /// capture. None without such a version, and when the state there is
+    /// not one that `live` came from by captures alone: a step in the group
+    /// gave it another, and undo has to bring back the old one.
+    fn of(
+        live: &Live,
+        history: &History,
+        id: PluginInstanceId,
+        keep: &BTreeMap<ParamId, f64>,
+    ) -> Option<GroupBase> {
+        let slot = history.group_base_slot(id)?;
+        let values = match &live.before_group {
+            Some((state, values)) if *state == slot.state => values,
+            _ if live.applied_state == slot.state => &live.base,
+            _ => return None,
+        };
+        let there: BTreeMap<ParamId, f64> = slot.params.iter().map(|(p, v)| (*p, *v)).collect();
+        // What a step, a capture or a held control may have moved since.
+        let folded = values.iter().filter(|(p, v)| live.base.get(p) != Some(v));
+        let moved: BTreeSet<ParamId> = (keep.keys().chain(live.sent.keys()))
+            .chain(live.pending.keys())
+            .chain(folded.map(|(p, _)| p))
+            .copied()
+            .collect();
+        let mut back: BTreeMap<ParamId, f64> = moved
+            .into_iter()
+            .filter_map(|p| values.get(&p).map(|v| (p, *v)))
+            .collect();
+        back.extend(there);
+        Some(GroupBase {
+            state: slot.state,
+            values: values.clone(),
+            keep: back,
+        })
+    }
+}
+
 /// After state blob `blob` holding `live`'s state, with overlay `keep`,
 /// went into the document: the host counts it as loaded, and `keep` as
 /// sent, so `apply_want` neither loads it again nor sends anything.
@@ -2107,6 +2143,7 @@ fn adopt_blob(
 ) {
     live.applied_state = Some(blob);
     live.unstored = false;
+    live.before_group = None;
     live.applied_bytes = history.doc().state_arc(blob);
     live.refused = None;
     live.refused_bytes = None;
@@ -2440,6 +2477,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     l.keep_refused = false;
                     l.applied_state = Some(*sid);
                     l.unstored = false;
+                    l.before_group = None;
                     l.applied_bytes = Some(bytes.clone());
                     l.base = current_values(l.inst.as_mut());
                     l.sent.clear();
@@ -2468,6 +2506,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     }
                     if all {
                         l.applied_state = None;
+                        l.before_group = None;
                         l.applied_bytes = None;
                         l.base = defaults;
                         l.pending.clear();

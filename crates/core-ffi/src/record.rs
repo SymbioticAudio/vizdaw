@@ -352,9 +352,6 @@ pub struct Recording {
     warned_low: bool,
     /// The streamer's `(underruns, late starts)` when it started.
     stream_base: (u64, u64),
-    /// The transport was not seen rolling yet: what plug-ins changed until
-    /// then belongs to the song before the recording.
-    pub before_roll: bool,
 }
 
 impl std::fmt::Debug for Recording {
@@ -644,7 +641,6 @@ impl Recording {
         };
         Ok(Recording {
             stream_base: crate::host::stream_counters(plan.owner).unwrap_or((0, 0)),
-            before_roll: true,
             owner: plan.owner,
             seq: plan.seq,
             spec: plan.spec,

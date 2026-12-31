@@ -6,7 +6,7 @@ use crate::command::{Command, Context, Report, apply_in};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::ids::{AnyId, PluginInstanceId, StateBlobId};
-use crate::mixer::PluginRef;
+use crate::mixer::{ParamId, PluginRef, PluginSlot};
 use crate::modify::Modify;
 use crate::rule::SelectMode;
 use crate::selection::{Selection, ViewFilter};
@@ -420,13 +420,6 @@ impl History {
         self.group
             .as_ref()
             .is_some_and(|g| g.kind == GroupKind::Record)
-    }
-
-    /// Whether the open group has a step.
-    pub fn group_made_step(&self) -> bool {
-        self.group
-            .as_ref()
-            .is_some_and(|g| self.past.len() > g.start)
     }
 
     /// Whether a Co-Producer request's group is open.
@@ -988,5 +981,44 @@ impl History {
         let (doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
         self.present.doc = doc;
         Ok(id)
+    }
+
+    /// Plug-in instance `slot` in the version undo of the open group goes
+    /// back to. None when no group is open or it has no step (that version
+    /// is then the present one), and when that version has no such slot or
+    /// another plug-in in it.
+    pub fn group_base_slot(&self, slot: PluginInstanceId) -> Option<&PluginSlot> {
+        let base = self.past.get(self.group.as_ref()?.start)?;
+        let there = base.doc.plugin_slot(slot)?;
+        let here = self.present.doc.plugin_slot(slot)?;
+        (there.plugin == here.plugin).then_some(there)
+    }
+
+    /// Gives plug-in instance `slot` the state it has in the present
+    /// version, with the overlay `keep`, also in the version undo of the
+    /// open group goes back to ([`History::group_base_slot`]), without an
+    /// undo step: what the plug-in changed without a step is in no other
+    /// version once the group has ended. False, changing nothing, when
+    /// there is no such version, inside a transaction, and when the state
+    /// cannot go there (see [`crate::state`]).
+    pub fn capture_state_in_group_base(
+        &mut self,
+        slot: PluginInstanceId,
+        keep: &BTreeMap<ParamId, f64>,
+    ) -> bool {
+        if self.txn.is_some() || self.group_base_slot(slot).is_none() {
+            return false;
+        }
+        let here = &self.present.doc;
+        // The same blob, not a copy: the byte budget counts it once.
+        let state = here.plugin_slot(slot).and_then(|s| s.state);
+        let Some(bytes) = state.and_then(|id| here.state_arc(id)) else {
+            return false;
+        };
+        let start = self.group.as_ref().map(|g| g.start);
+        let Some(base) = start.and_then(|i| self.past.get_mut(i)) else {
+            return false;
+        };
+        crate::state::store(&mut base.doc, slot, bytes, keep).is_ok()
     }
 }

@@ -445,7 +445,8 @@ mod ix {
     pub const CONTROLLER_SET_STATES: usize = 74;
     pub const LAST_CONTROLLER_SET_STATE: usize = 75;
     pub const LAST_MEMO: usize = 76;
-    pub const N: usize = 77;
+    pub const CONTROLLER_GET_STATES: usize = 77;
+    pub const N: usize = 78;
 }
 
 static COUNTERS: [AtomicU64; ix::N] = [const { AtomicU64::new(0) }; ix::N];
@@ -940,6 +941,7 @@ impl Ctl {
         let Some(s) = (unsafe { ComRef::from_raw(state) }) else {
             return kInvalidArgument;
         };
+        bump(ix::CONTROLLER_GET_STATES);
         let mut b = [0u8; 12];
         b[..4].copy_from_slice(CONTROLLER_STATE_TAG);
         let picked = PICKED_MEMO.swap(0, Ordering::SeqCst);
@@ -2352,6 +2354,8 @@ pub struct Vst3Counters {
     pub last_controller_set_state: u64,
     /// The memo the latest controller `setState` took.
     pub last_memo: u64,
+    /// Controller `getState` calls.
+    pub controller_get_states: u64,
 }
 
 impl Vst3Counters {
@@ -2498,6 +2502,7 @@ impl Vst3Probe {
             controller_set_states: v[ix::CONTROLLER_SET_STATES],
             last_controller_set_state: v[ix::LAST_CONTROLLER_SET_STATE],
             last_memo: v[ix::LAST_MEMO],
+            controller_get_states: v[ix::CONTROLLER_GET_STATES],
         }
     }
 

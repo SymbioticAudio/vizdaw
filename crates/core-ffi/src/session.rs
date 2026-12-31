@@ -38,7 +38,7 @@ use core_model::document::DestKind;
 use core_model::document::Document;
 use core_model::file;
 use core_model::history::{History, Timestamp};
-use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StateBlobId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -340,6 +340,29 @@ fn kept_overlay(doc: &Document, id: PluginInstanceId) -> std::collections::BTree
     doc.plugin_slot(id)
         .map(|s| s.params.iter().map(|(k, v)| (*k, *v)).collect())
         .unwrap_or_default()
+}
+
+/// Stores in `history` what the capture of slot `id` as `blob` stored in
+/// its copy `scratch`, also in the version undo of the open group goes back
+/// to. False when the copy has no such blob.
+fn take_capture(
+    history: &mut History,
+    scratch: &History,
+    id: PluginInstanceId,
+    blob: StateBlobId,
+) -> core_model::error::Result<bool> {
+    let Some(bytes) = scratch.doc().state_blob(blob) else {
+        return Ok(false);
+    };
+    // The overlay the capture kept (Task 9b).
+    history.capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))?;
+    if let Some(base) = scratch.group_base_slot(id)
+        && base.state == Some(blob)
+    {
+        let keep = base.params.iter().map(|(p, v)| (*p, *v)).collect();
+        history.capture_state_in_group_base(id, &keep);
+    }
+    Ok(true)
 }
 
 /// The plugins the crash marker names: those loading now, and with
@@ -1347,31 +1370,6 @@ impl Session {
     /// plugin call is on the stack: nothing is captured, and the caller
     /// must not write a half-captured file.
     fn capture_all(&self, inner: &mut Inner) -> Result<bool, VizError> {
-        self.capture(inner, false)
-    }
-
-    /// Once more when the transport rolls, also after a count-in: what
-    /// plug-ins said since Record. Not when the recording has a step by
-    /// then: Undo goes back to before that.
-    fn capture_at_roll(&self, inner: &mut Inner) {
-        let waits = inner.recording.as_ref().is_some_and(|r| r.before_roll);
-        if !waits || inner.history.in_transaction() || host::counting_in(self.id) {
-            return;
-        }
-        if !inner.history.group_made_step() {
-            // `Busy`: the next timer step tries again.
-            if self.capture(inner, true).is_err() {
-                return;
-            }
-        }
-        if let Some(r) = &mut inner.recording {
-            r.before_roll = false;
-        }
-    }
-
-    /// Stores the running plug-ins' states without a step, or only those
-    /// of the ones that said they changed. True when no slot failed.
-    fn capture(&self, inner: &mut Inner, only_changed: bool) -> Result<bool, VizError> {
         #[cfg(feature = "test-hooks")]
         if inner.capture_busy {
             return Err(VizError::Busy {
@@ -1382,11 +1380,8 @@ impl Session {
         let riding = inner.riding_params();
         let history = &mut inner.history;
         let failed = plugins::with(self.id, |p| {
-            p.map(|p| match only_changed {
-                true => p.capture_changed(history, &riding),
-                false => p.capture_all(history, &riding),
-            })
-            .unwrap_or_default()
+            p.map(|p| p.capture_all(history, &riding))
+                .unwrap_or_default()
         })?;
         let all = failed.is_empty();
         for (id, e) in failed {
@@ -1929,12 +1924,7 @@ impl Session {
                     continue;
                 }
             };
-            if let Some(bytes) = scratch.doc().state_blob(blob) {
-                // The overlay the capture kept (Task 9b), as in `scratch`.
-                inner
-                    .history
-                    .capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))?;
-            }
+            take_capture(&mut inner.history, &scratch, id, blob)?;
         }
         Ok(())
     }
@@ -1970,14 +1960,11 @@ impl Session {
         let mut inner = self.lock_inner();
         for (id, captured) in unloaded {
             let stored = captured.map_err(|e| e.to_string()).and_then(|blob| {
-                let bytes = scratch
-                    .doc()
-                    .state_blob(blob)
-                    .ok_or_else(|| "captured state missing".to_string())?;
-                inner
-                    .history
-                    .capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))
-                    .map_err(|e| e.to_string())
+                match take_capture(&mut inner.history, &scratch, id, blob) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err("captured state missing".to_string()),
+                    Err(e) => Err(e.to_string()),
+                }
             });
             // Reported like a save's capture failure; the document keeps
             // the state it had.
@@ -3152,7 +3139,6 @@ impl Session {
                 inner.reload_host(self.id);
             }
             let changed = self.pump(&mut inner);
-            self.capture_at_roll(&mut inner);
             // Every other path that changes a plugin parameter's
             // automation (Task 9 review I-1).
             self.resync_plugin_automation(&mut inner, None);
@@ -8761,13 +8747,6 @@ impl Session {
                 "the record range is empty (an empty loop, or a punch outside it)",
             ));
         }
-        // The recording is one undo step, so what plug-ins changed and the
-        // song does not have yet goes into the song before it, without a
-        // step: a plug-in removed meanwhile, after another edit, would come
-        // back without it. Only plug-ins that said so are asked, as asking
-        // can take long.
-        self.capture(&mut inner, true)?;
-        let doc = inner.doc().clone();
         inner.news.problems.extend(unheard.lines);
         // MIDI sources plugged in since the engine started are heard too
         // (a live host only: pre-flight M7).

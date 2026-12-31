@@ -5,6 +5,7 @@ use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId};
+use core_model::mixer::ParamId;
 use core_model::modify::{Modify, Transpose};
 use core_model::rule::{Rule, SelectMode};
 use core_model::selection::{Selection, ViewFilter};
@@ -162,6 +163,71 @@ fn shared_blobs_count_once() {
         h.execute(&new_seq(&format!("s{i}")), &f()).unwrap();
     }
     assert_eq!(h.undo_depth(), base + 10);
+}
+
+/// What a plug-in changed without a step goes also into the version undo of
+/// the open group goes back to, with the values that version has; and the
+/// budget counts the bytes once.
+#[test]
+fn a_state_goes_into_the_version_before_an_open_group() {
+    let pad = PluginInstanceId(0);
+    let was = std::collections::BTreeMap::from([(ParamId(1), 0.25)]);
+    let slot = |h: &History| {
+        let s = h.doc().plugin_slot(pad).unwrap();
+        let bytes = s.state.and_then(|id| h.doc().state_blob(id)).unwrap()[0];
+        (bytes, s.params.iter().map(|(p, v)| (p.0, *v)).collect())
+    };
+    let old: (u8, Vec<(u64, f64)>) = (1, vec![]);
+    let new = (2, vec![(1, 0.25)]);
+    let mut h = plugin_hist();
+    h.execute(&set_state(blob(1, 400 * 1024)), &f()).unwrap();
+    h.execute(&new_seq("before"), &f()).unwrap();
+    let depth = h.undo_depth();
+    // No group, and a group without a step: nothing to do.
+    assert!(!h.capture_state_in_group_base(pad, &was));
+    h.begin_group().unwrap();
+    assert!(!h.capture_state_in_group_base(pad, &was));
+    h.execute(&new_seq("one"), &f()).unwrap();
+    h.execute(&new_seq("two"), &f()).unwrap();
+    h.capture_state(pad, &blob(2, 400 * 1024)).unwrap();
+    // Not inside a drag, nor for a slot that is not there.
+    h.begin("Drag").unwrap();
+    assert!(!h.capture_state_in_group_base(pad, &was));
+    h.abort().unwrap();
+    assert!(!h.capture_state_in_group_base(PluginInstanceId(9), &was));
+    assert!(h.capture_state_in_group_base(pad, &was));
+    assert_eq!(slot(&h), (2, vec![]));
+    assert_eq!(h.undo_depth(), depth + 2, "no step");
+    h.end_group("Record").unwrap();
+    // 400 KiB of each state: all fits in 1 MiB, so no step was dropped.
+    assert_eq!(h.undo_depth(), depth + 1);
+    h.undo().unwrap();
+    assert_eq!(slot(&h), new);
+    h.undo().unwrap();
+    assert_eq!(slot(&h), old, "older versions keep theirs");
+    h.redo().unwrap();
+    assert_eq!(slot(&h), new);
+    h.redo().unwrap();
+    assert_eq!(slot(&h), (2, vec![]));
+}
+
+/// So its state goes nowhere else.
+#[test]
+fn a_plugin_added_in_the_group_is_not_in_the_version_before_it() {
+    let mut h = History::new(Document::new());
+    h.begin_group().unwrap();
+    h.execute(
+        &Command::Routing(RoutingCmd::AddDestination {
+            name: "Pad".into(),
+            kind: DestKind::plugin("au:pad"),
+            default_patch: None,
+        }),
+        &f(),
+    )
+    .unwrap();
+    h.capture_state(PluginInstanceId(0), b"new").unwrap();
+    assert!(h.group_base_slot(PluginInstanceId(0)).is_none());
+    assert!(!h.capture_state_in_group_base(PluginInstanceId(0), &Default::default()));
 }
 
 #[test]
