@@ -682,9 +682,11 @@ fn the_count_says_whose_channel_is_soloed() {
     let f = Arc::new(f);
     let mut m = DocumentModel::new(f.clone()).unwrap();
     m.select(Some(3));
+    m.read_hidden_channels();
     assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 1 soloed"));
     f.edit_mixer(|m| m.strips.iter_mut().for_each(|s| s.solo = s.id == 500));
-    let m = DocumentModel::new(f).unwrap();
+    let mut m = DocumentModel::new(f).unwrap();
+    m.read_hidden_channels();
     assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 2 soloed"));
 }
 
@@ -1484,4 +1486,214 @@ fn a_typed_name_goes_to_the_track_that_hid() {
     assert!(s.d.drum_rename(key, "Rim"));
     let rows = s.session.drum_lanes(s.seq).unwrap();
     assert_eq!(rows[0].rows[0].name, "Rim");
+}
+
+// ---- The list of hidden tracks, and the header's menu ----
+
+/// The list has each hidden track with its kind and state, by the track's
+/// own flags or its channel's, and agrees with the count.
+#[test]
+fn the_list_has_each_hidden_track() {
+    let f = support::mixer_fake();
+    let mut a = support::lane_row(30, "Guitar DI", false);
+    a.kind = TrackKindRow::Audio;
+    a.audio_out = Some(77);
+    let seen = support::lane_row(31, "Bass", false);
+    let mut b = support::lane_row(32, "Vocal guide", true);
+    b.kind = TrackKindRow::Audio;
+    b.solo = true;
+    let mut c = support::lane_row(33, "Strings old", false);
+    c.kind = TrackKindRow::Instrument;
+    c.locked = true;
+    for l in [&mut a, &mut b, &mut c] {
+        l.hidden = true;
+    }
+    f.set_lanes(3, vec![a, seen, b, c]);
+    f.edit_mixer(|m| {
+        let mut strip = strip_row(500, "DI", StripKindRow::AudioPath { path: 77 });
+        (strip.solo, strip.mute) = (true, true);
+        m.strips.push(strip);
+    });
+    let mut m = DocumentModel::new(Arc::new(f)).unwrap();
+    m.select(Some(3));
+    let check = |m: &DocumentModel| {
+        let rows = m.hidden_rows();
+        let labels: Vec<String> = rows.iter().map(|r| r.label()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Guitar DI, soloed, muted",
+                "Vocal guide, soloed, muted",
+                "Strings old, locked"
+            ]
+        );
+        let ids: Vec<_> = rows.iter().map(|r| (r.seq, r.lane, r.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                (3, 30, TrackKindRow::Audio),
+                (3, 32, TrackKindRow::Audio),
+                (3, 33, TrackKindRow::Instrument)
+            ]
+        );
+        assert_eq!(m.hidden_count_text().as_deref(), Some("3 hidden, 2 soloed"));
+    };
+    m.read_hidden_channels();
+    check(&m);
+}
+
+/// Show in the list shows one track, in one undo step.
+#[test]
+fn show_brings_one_track_back() {
+    use vizdaw_app::track_flags;
+    let mut s = song();
+    s.hide(&[1, 2], true);
+    track_flags::show(s.seq, s.lanes[2], &mut s.d);
+    let hidden: Vec<u64> = s.d.hidden_rows().iter().map(|r| r.lane).collect();
+    assert_eq!(hidden, [s.lanes[1]]);
+    s.d.undo();
+    assert_eq!(s.d.hidden_rows().len(), 2, "one step");
+}
+
+/// The header menu acts on the clicked track, or on the whole selection
+/// when the track is part of it; the selection stays.
+#[test]
+fn the_menu_acts_on_the_clicked_track_or_the_selection() {
+    use vizdaw_app::track_flags::{self, targets};
+    let mut s = song();
+    let l = s.lanes.clone();
+    s.d.select_track(l[0], false);
+    s.d.select_track(l[1], true);
+    assert_eq!(targets(&s.d, l[2]), [l[2]]);
+    assert_eq!(targets(&s.d, l[1]), [l[0], l[1]]);
+    let locked = |s: &Song| s.d.lanes().iter().map(|l| l.locked).collect::<Vec<_>>();
+    assert_eq!(track_flags::lock_title_on(&s.d, &[l[2]]), "Lock Track");
+    track_flags::perform_on("track.lock", &[l[2]], &mut s.d).unwrap();
+    assert_eq!(locked(&s), [false, false, true, false]);
+    assert_eq!(s.d.selected_lanes(), l[..2]);
+    assert_eq!(track_flags::lock_title_on(&s.d, &[l[2]]), "Unlock Track");
+    let both = targets(&s.d, l[0]);
+    track_flags::perform_on("track.lock", &both, &mut s.d).unwrap();
+    assert_eq!(locked(&s), [true, true, true, false]);
+    s.d.undo();
+    assert_eq!(locked(&s), [false, false, true, false], "one step");
+    track_flags::perform_on("track.hide", &[l[3]], &mut s.d).unwrap();
+    assert_eq!(s.d.hidden_rows()[0].lane, l[3]);
+    assert_eq!(s.d.selected_lanes(), l[..2]);
+}
+
+/// Nothing is offered in a song without hidden or locked tracks until the
+/// switch is on; a song that has one gets the ways to undo it.
+#[test]
+fn hide_and_lock_are_offered_where_a_track_has_them() {
+    use vizdaw_app::track_flags::offered_in;
+    let on = core_control::track_flags::OFFERED;
+    let mut s = song();
+    assert_eq!(offered_in(&s.d), on);
+    s.hide(&[1], true);
+    assert!(offered_in(&s.d));
+    s.hide(&[1], false);
+    assert_eq!(offered_in(&s.d), on);
+    vizdaw_app::track_flags::perform_on("track.lock", &[s.lanes[0]], &mut s.d).ok();
+    assert!(offered_in(&s.d));
+}
+
+/// A locked track's name does not change, and a name already typed is told.
+#[test]
+fn a_locked_track_is_not_renamed() {
+    let mut s = song();
+    let lane = s.lanes[0];
+    let name = s.d.lanes()[0].name.clone();
+    s.d.select_track(lane, false);
+    assert!(vizdaw_app::commands::enabled("track.rename", &s.d));
+    assert!(s.d.edit(EditCommand::Lane {
+        edit: LaneEdit::SetLocked {
+            seq: s.seq,
+            lanes: vec![lane],
+            locked: true,
+        },
+    }));
+    assert!(!vizdaw_app::commands::enabled("track.rename", &s.d));
+    let e = vizdaw_app::commands::perform_from_menu("track.rename", &mut s.d).unwrap_err();
+    assert_eq!(e.dialog, None, "no field opens");
+    let said = format!("{name} is locked. Nothing was changed.");
+    assert_eq!(s.d.status(), Some(said.as_str()));
+    s.d.rename_track(lane, " Verse ");
+    let said = format!("{name} is locked. The new name \u{201C}Verse\u{201D} was not kept.");
+    assert_eq!(s.d.status(), Some(said.as_str()));
+    assert_eq!(s.d.lanes()[0].name, name);
+    // Nothing typed, nothing said.
+    s.d.set_status(None);
+    s.d.rename_track(lane, &name);
+    assert_eq!(s.d.status(), None);
+}
+
+/// The count and the list follow the channel of a hidden track by the
+/// document's versions, whoever changed it, and through Undo.
+#[test]
+fn a_hidden_tracks_channel_is_followed() {
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    let mut s = song();
+    let after = s.lanes.last().copied();
+    let next = s.session.new_track(s.seq, TrackKindRow::Audio, after);
+    s.d.apply(next.unwrap());
+    s.lanes.push(s.d.lanes().last().unwrap().id);
+    assert!(!s.d.hidden_channels_stale(), "none is hidden");
+    s.d.read_hidden_channels();
+    assert!(s.d.mixer().is_none(), "nothing is read for none");
+    s.hide(&[4], true);
+    assert!(s.d.hidden_channels_stale());
+    s.d.read_hidden_channels();
+    let path = s.d.lanes()[4].audio_out.expect("a channel");
+    let strips = &s.d.mixer().unwrap().snapshot().strips;
+    let kind = StripKindRow::AudioPath { path };
+    let strip = strips.iter().find(|x| x.kind == kind).unwrap().id;
+    let look = |s: &mut Song| {
+        assert!(s.d.hidden_channels_stale(), "the document moved");
+        s.d.read_hidden_channels();
+        assert!(!s.d.hidden_channels_stale());
+        let row = s.d.hidden_rows().remove(0);
+        (row.solo, row.mute)
+    };
+    let set = |s: &mut Song, what: &str, on: bool| {
+        let arg = |name: &str, value| ControlArg {
+            name: name.into(),
+            value,
+        };
+        let id = ControlValue::Int {
+            value: strip as i64,
+        };
+        let args = vec![
+            arg("strip", id),
+            arg(what, ControlValue::Flag { value: on }),
+        ];
+        let next = s.d.session().run_mixer("mixer.set_strip", args).unwrap();
+        s.d.apply(next);
+    };
+    set(&mut s, "solo", true);
+    assert_eq!(look(&mut s), (true, false));
+    assert_eq!(s.d.hidden_count_text().unwrap(), "1 hidden, 1 soloed");
+    s.d.undo();
+    assert_eq!(look(&mut s), (false, false), "undone");
+    assert_eq!(s.d.hidden_count_text().unwrap(), "1 hidden");
+    set(&mut s, "mute", true);
+    assert_eq!(look(&mut s), (false, true));
+    set(&mut s, "mute", false);
+    assert_eq!(look(&mut s), (false, false));
+}
+
+/// Make Mine changes the track, so a lock dims it.
+#[test]
+fn make_mine_is_off_on_a_locked_track() {
+    for locked in [false, true] {
+        let f = support::mixer_fake();
+        let mut l = support::lane_row(30, "Strings", false);
+        (l.co_producer, l.locked) = (true, locked);
+        f.set_lanes(3, vec![l]);
+        let mut m = DocumentModel::new(Arc::new(f)).unwrap();
+        m.select(Some(3));
+        m.select_track(30, false);
+        let on = vizdaw_app::commands::enabled("track.make_mine", &m);
+        assert_eq!(on, !locked);
+    }
 }

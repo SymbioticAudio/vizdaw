@@ -23,9 +23,15 @@
 //! the document window owns (see [`DocumentWindow::begin_rename`]).
 //!
 //! A right press on a row opens its menu ([`header_menu`]: Takes ▸,
-//! Colour ▸ and, on a Co-Producer track, Make Mine) and leaves the
-//! selection as it is (Swift `menu(for:)`, `E/LaneHeaderView.swift:378-
-//! 385`). Its picks act on this window's document.
+//! Colour ▸, Lock Track, Hide Track and, on a Co-Producer track, Make
+//! Mine) and leaves the selection as it is (Swift `menu(for:)`,
+//! `E/LaneHeaderView.swift:378-385`). Its picks act on this window's
+//! document.
+//!
+//! A locked track has a lock (`image` "Locked") before its name and a
+//! dimmed R that does nothing. Above the rows, in the ruler's height, is
+//! the count of hidden tracks while there are any ([`crate::hidden_list`]);
+//! it is the column's first child then.
 //!
 //! A row's Automation button ("Automation of <track>", value "on" while
 //! its lanes show) opens or closes the track's automation lanes. Each open
@@ -60,6 +66,7 @@ use vizdaw_app::mixer::StripPalette;
 use vizdaw_app::mixer::{AutomationModes, MixerMath, VcaStripLabels};
 use vizdaw_app::take_commands::{self, takes_menu};
 use vizdaw_app::theme::{Theme, TypeStyle, TypeWeight};
+use vizdaw_app::track_flags;
 use vizdaw_app::track_routing::RoutingRow;
 use vizdaw_app::track_routing::mpe::{self, MpeChoice};
 use vizdaw_app::view::StripFocus;
@@ -72,6 +79,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::control;
+use crate::hidden_list::{self, HiddenState};
 use crate::icons::{SIZE, icon};
 use crate::input_picker::{self, Picked, PickerRow};
 use crate::legend::Typed as _;
@@ -92,7 +100,7 @@ pub const ROW_HEIGHT: f32 = 48.;
 
 /// The selected row's fill: `surface.selection` at 0.22 (Swift
 /// `LaneHeaderView.swift:189`).
-const SELECTED_ALPHA: f32 = 0.22;
+pub const SELECTED_ALPHA: f32 = 0.22;
 /// The strip colour bar down a row's left edge (Swift
 /// `LaneHeaderLayout.colourBar`): x, y from the row's top, width, and the
 /// height less this.
@@ -115,6 +123,28 @@ pub fn monitor_colours(m: MonitorModeRow) -> (u32, u32) {
             crate::appearance::legend_on(crate::appearance::current(), t.state_play),
         ),
     }
+}
+
+/// The R of a locked track, which cannot be armed: its key's face faded,
+/// and the faintest ink that still reads on it. `selected` and
+/// `co_producer` say what the row has behind it.
+pub fn dimmed_arm_ink(selected: bool, co_producer: bool) -> (u32, u32) {
+    use crate::appearance::{composite, contrast};
+    let t = crate::appearance::current();
+    let mut row = colors::bar();
+    if selected {
+        row = composite(t.surface.selection.rgb, SELECTED_ALPHA, row);
+    }
+    if co_producer {
+        let alpha = crate::co_producer_mark::wash_alpha(&t.id);
+        row = composite(tokens().accent, alpha, row);
+    }
+    let fill = composite(colors::button(), colors::DISABLED_OPACITY, row);
+    let ink = (0..50)
+        .map(|i| composite(colors::text(), i as f32 / 50., fill))
+        .find(|ink| contrast(*ink, fill) >= 4.5)
+        .unwrap_or_else(colors::text);
+    (fill, ink)
 }
 
 /// Each track's colour bar (Swift `LaneHeaderView.colourBar` over
@@ -179,6 +209,8 @@ pub struct TrackHeaders {
     pub(crate) lane_menu: Option<LaneMenu>,
     /// The row whose lower edge is being dragged.
     pub(crate) lane_resize: Option<LaneResize>,
+    /// The list of hidden tracks is open (see [`crate::hidden_list`]).
+    pub(crate) hidden_open: bool,
 }
 
 /// A header whose lower edge sets how tall it is: a track's, that of its
@@ -303,6 +335,13 @@ pub enum HeaderAction {
         seq: u64,
         lane: u64,
     },
+    /// `track.hide` or `track.lock` on track `lane`, or on the selected
+    /// tracks when it is one of them.
+    Flag {
+        command: &'static str,
+        seq: u64,
+        lane: u64,
+    },
     /// Track Synth…: the Track Synth sheet.
     TrackSynth {
         seq: u64,
@@ -365,9 +404,11 @@ impl HeaderEntry {
 /// "Takes ▸" of track `lane` of sequence `seq` (`E/TakesMenu.swift`):
 /// one item per take, the playing one checked, a separator, then
 /// Rename “…”… and Delete “…” of the playing take, enabled as
-/// [`takes_menu`] says. Built from the row held: no session call.
+/// [`takes_menu`] says. A locked track's is dimmed whole. Built from the
+/// row held: no session call.
 pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
     let menu = takes_menu(lane);
+    let free = !lane.locked;
     let id = lane.id;
     let take = menu.playing.as_ref().map_or(lane.active_take_id, |p| p.0);
     let mut items: Vec<HeaderEntry> = menu
@@ -377,7 +418,7 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
             HeaderEntry::item(
                 name.clone(),
                 *playing,
-                true,
+                free,
                 HeaderAction::ChooseTake {
                     seq,
                     lane: id,
@@ -390,7 +431,7 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
     items.push(HeaderEntry::item(
         menu.rename_title,
         false,
-        menu.rename_enabled,
+        menu.rename_enabled && free,
         HeaderAction::RenameTake {
             seq,
             lane: id,
@@ -400,7 +441,7 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
     items.push(HeaderEntry::item(
         menu.delete_title,
         false,
-        menu.delete_enabled,
+        menu.delete_enabled && free,
         HeaderAction::DeleteTake {
             seq,
             lane: id,
@@ -409,7 +450,7 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
     ));
     HeaderEntry::Submenu {
         title: "Takes".into(),
-        enabled: true,
+        enabled: free,
         items,
     }
 }
@@ -420,8 +461,10 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
 /// MIDI Destination… (always enabled; `:396-407`), then Takes ▸, a
 /// separator, Colour ▸ (None, a separator and the eight swatches, the
 /// strip's checked; disabled when the track plays through no strip,
-/// `:432-453`), Remove from each VCA holding the strip, then, on a
-/// Co-Producer track, a separator and Make Mine.
+/// `:432-453`), Remove from each VCA holding the strip, then, where they
+/// are offered, a separator, Lock Track (Unlock Track) and Hide Track,
+/// then, on a Co-Producer track, a separator and Make Mine. What a lock
+/// refuses is dimmed on a locked track.
 /// Pure: built from the rows `d` holds.
 pub fn header_menu(
     d: &DocumentModel,
@@ -464,17 +507,18 @@ pub fn header_menu(
         }
     };
     let synth = synth_of(lane, dests);
+    let free = !lane.locked;
     let mut out = vec![
         HeaderEntry::item(
             "Track Synth\u{2026}",
             false,
-            synth.is_some(),
+            synth.is_some() && free,
             HeaderAction::TrackSynth { seq, lane: lane.id },
         ),
         HeaderEntry::item(
             "Edit Destination\u{2026}",
             false,
-            synth.is_some(),
+            synth.is_some() && free,
             HeaderAction::EditDestination {
                 dest: synth.as_ref().map_or(0, |d| d.id),
             },
@@ -482,7 +526,7 @@ pub fn header_menu(
         HeaderEntry::item(
             "New MIDI Destination\u{2026}",
             false,
-            true,
+            free,
             HeaderAction::NewDestination { seq, lane: lane.id },
         ),
         takes_entries(seq, lane),
@@ -503,12 +547,27 @@ pub fn header_menu(
             )
         }));
     }
+    if track_flags::offered_in(d) {
+        out.push(HeaderEntry::Separator);
+        let lanes = track_flags::targets(d, lane.id);
+        for (command, title) in [
+            ("track.lock", track_flags::lock_title_on(d, &lanes)),
+            ("track.hide", "Hide Track"),
+        ] {
+            let action = HeaderAction::Flag {
+                command,
+                seq,
+                lane: lane.id,
+            };
+            out.push(HeaderEntry::item(title, false, true, action));
+        }
+    }
     if lane.co_producer {
         out.push(HeaderEntry::Separator);
         out.push(HeaderEntry::item(
             "Make Mine",
             false,
-            true,
+            free,
             HeaderAction::MakeMine { seq, lane: lane.id },
         ));
     }
@@ -553,6 +612,17 @@ impl HeaderAction {
             }
             HeaderAction::MakeMine { seq, lane } => {
                 view.with_model(cx, |d| commands::make_mine_track(d, seq, lane).ok());
+            }
+            HeaderAction::Flag { command, seq, lane } => {
+                // A name still being typed comes first: a lock refuses it.
+                view.commit_rename(window, cx);
+                view.with_model(cx, |d| {
+                    if d.selected_seq() == Some(seq) {
+                        let lanes = track_flags::targets(d, lane);
+                        // A refusal is the status line.
+                        track_flags::perform_on(command, &lanes, d).ok();
+                    }
+                });
             }
             HeaderAction::TrackSynth { seq, lane } => {
                 crate::sheets::track_synth::show(view, seq, lane, window, cx);
@@ -638,6 +708,16 @@ pub(crate) struct Rename {
 }
 
 impl TrackHeaders {
+    /// Closes the column's menus and lists. Whether one was open.
+    pub(crate) fn close_menus(&mut self) -> bool {
+        std::mem::take(&mut self.add_menu_open)
+            | self.input_picker.take().is_some()
+            | self.routing_picker.take().is_some()
+            | self.menu.take().is_some()
+            | self.lane_menu.take().is_some()
+            | std::mem::take(&mut self.hidden_open)
+    }
+
     /// The track whose name is being edited.
     pub fn renaming(&self) -> Option<u64> {
         self.rename.as_ref().map(|r| r.lane)
@@ -966,6 +1046,9 @@ pub fn header(lane: &LaneRow, return_of: Option<&str>) -> String {
     if lane.arm {
         parts.push("armed".into());
     }
+    if lane.locked {
+        parts.push("locked".into());
+    }
     if lane.input.is_some() {
         parts.push(format!("input {}", LaneInputs::title_of(lane)));
     }
@@ -1027,6 +1110,8 @@ pub struct HeadersState<'a> {
     pub picker: Option<(u64, Vec<PickerRow>)>,
     /// The open header menu's entries (see [`TrackHeaders::menu_entries`]).
     pub menu: Option<Vec<HeaderEntry>>,
+    /// The hidden tracks (`None`: none is).
+    pub hidden: Option<HiddenState>,
     /// The rows' scroll, shared with the arrangement canvas.
     pub vertical_offset: f32,
     /// The band above the rows (the tempo lane when it shows, else 0),
@@ -1060,6 +1145,9 @@ pub fn header_type(t: &Theme) -> HeaderType {
         },
     }
 }
+
+/// The lock's side, before a locked track's name.
+const LOCK_SIDE: f32 = 13.;
 
 /// A row's controls (Swift `LaneHeaderLayout.controls`): x, y from the
 /// row's top, width, height.
@@ -1193,6 +1281,8 @@ impl TrackHeaders {
         // then the rows, moved by the vertical offset the canvas shares
         // (the wheel is the arrangement's). The group records the column
         // itself, the rows where they are drawn.
+        let hidden = state.hidden.as_ref();
+        let count = hidden.map(|h| hidden_list::count(h, self.hidden_open, scope, cx));
         let mut rows = div()
             .id("track-headers")
             .absolute()
@@ -1256,6 +1346,9 @@ impl TrackHeaders {
             (Some(open), Some(entries)) => self.menu_elements(open, entries.clone(), scope, cx),
             _ => vec![],
         };
+        let hidden_list = hidden
+            .filter(|_| self.hidden_open)
+            .map(|h| hidden_list::list(h, scope, window, cx));
         let column = div()
             .relative()
             .w(px(WIDTH))
@@ -1268,10 +1361,16 @@ impl TrackHeaders {
             .child(scope.this("group", "Track Headers", true))
             .child(
                 div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .px(px(4.))
                     .h(px(RULER_HEIGHT))
                     .flex_none()
                     .border_b_1()
-                    .border_color(colors::border()),
+                    .border_color(colors::border())
+                    .children(count)
+                    .children(hidden_list.into_iter().flatten()),
             )
             // The tempo lane's header: a spacer as tall as the canvas's
             // band, which does not scroll, so the rows stay level.
@@ -1339,16 +1438,22 @@ impl TrackHeaders {
                 .gap(px(4.))
                 .overflow_hidden()
                 .type_size(ty.name)
+                .children(lane.locked.then(|| hidden_list::lock(LOCK_SIDE, &mut rs)))
                 // The compact label takes its own width; the name keeps
                 // the rest.
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(name_text(lane)),
+                    // Under the pointer, the name in full.
+                    with_help(
+                        div()
+                            .id(("track-name-text", id))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(name_text(lane)),
+                        name_text(lane),
+                    ),
                 )
                 .children(
                     lane.co_producer
@@ -1550,18 +1655,23 @@ impl TrackHeaders {
                     this.set_flags(id, None, solo, None, cx);
                 },
             ))
-            .child(toggle(
-                ("arm", id),
-                place::ARM,
-                "R",
-                lane.arm,
-                tokens().state_record,
-                cx,
-                move |this, cx| {
-                    let arm = this.lane(id, cx).map(|l| !l.arm);
-                    this.set_flags(id, None, None, arm, cx);
-                },
-            ))
+            .child(if lane.locked {
+                dimmed_arm(id, selected, lane.co_producer).into_any_element()
+            } else {
+                toggle(
+                    ("arm", id),
+                    place::ARM,
+                    "R",
+                    lane.arm,
+                    tokens().state_record,
+                    cx,
+                    move |this, cx| {
+                        let arm = this.lane(id, cx).map(|l| !l.arm);
+                        this.set_flags(id, None, None, arm, cx);
+                    },
+                )
+                .into_any_element()
+            })
             .child(routing)
             .child(input_row);
         if let Some(m) = input.meter.filter(|_| shows_meter(height)) {
@@ -1968,6 +2078,28 @@ fn row_grip(
         )
 }
 
+/// The help of a locked track's R.
+pub const ARM_LOCKED_HELP: &str = "A locked track cannot be recorded";
+
+/// The R of a locked track: dimmed, and a click on it does nothing.
+fn dimmed_arm(id: u64, selected: bool, co_producer: bool) -> impl IntoElement {
+    let (fill, ink) = dimmed_arm_ink(selected, co_producer);
+    with_help(
+        at(place::ARM)
+            .id(("arm", id))
+            .flex()
+            .items_center()
+            .justify_center()
+            .round_sm()
+            .type_size(header_type(crate::appearance::current()).toggles)
+            .bg(rgb(fill))
+            .text_color(rgb(ink))
+            .child("R")
+            .on_click(|_, _, cx| cx.stop_propagation()),
+        ARM_LOCKED_HELP,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn toggle(
     id: (&'static str, u64),
@@ -2216,6 +2348,7 @@ impl DocumentWindow {
         headers.input_picker = None;
         headers.routing_picker = None;
         headers.menu = None;
+        headers.hidden_open = false;
         cx.notify();
     }
 
@@ -2242,6 +2375,7 @@ impl DocumentWindow {
         headers.add_menu_open = false;
         headers.input_picker = None;
         headers.routing_picker = None;
+        headers.hidden_open = false;
         // Colour ▸ needs the mixer's strips: made now, once, if no mixer
         // was drawn yet (never while drawing).
         self.with_model(cx, |d| {
@@ -2260,6 +2394,7 @@ impl DocumentWindow {
             headers.input_picker = Some(lane);
             headers.add_menu_open = false;
             headers.routing_picker = None;
+            headers.hidden_open = false;
             self.refresh_inputs(cx);
         }
         cx.notify();
