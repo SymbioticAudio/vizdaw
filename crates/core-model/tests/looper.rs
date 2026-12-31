@@ -11,7 +11,7 @@ use core_model::event::{Fade, LoopCount};
 use core_model::history::History;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS};
-use core_model::mixer::{PluginFormat, PluginRef, PluginSlot};
+use core_model::mixer::{Output, PluginFormat, PluginRef, PluginSlot};
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
 use core_model::time::Tick;
@@ -1003,6 +1003,7 @@ fn a_change_to_a_looper_is_put_in_words() {
     s.add(0, 0);
     s.add(0, 0);
     let slot = s.slot;
+    let echo = Output::Bus(s.bus("Echo"));
     let set = |loop_, change| LooperCmd::Set {
         slot,
         loop_,
@@ -1048,6 +1049,14 @@ fn a_change_to_a_looper_is_put_in_words() {
             "insert Looper Loop 1 plays at half speed",
         ),
         (
+            set(0, LoopChange::Output(Some(echo))),
+            "insert Looper Loop 1 output This channel → Echo",
+        ),
+        (
+            set(0, LoopChange::Output(Some(Output::Master))),
+            "insert Looper Loop 1 output Echo → Master",
+        ),
+        (
             options(true, LoopStopAt::Fade, false),
             "insert Looper Take Turns on, insert Looper Stop At Now → Fade, insert Looper With Song off",
         ),
@@ -1067,6 +1076,24 @@ fn a_change_to_a_looper_is_put_in_words() {
         assert_eq!(said.join("; "), words);
         assert_eq!(items[0].thing, "Strip Bus");
     }
+    // A bus that is gone has its name from the song before.
+    s.set(0, LoopChange::Output(Some(echo)));
+    let before = s.h.doc().clone();
+    let Output::Bus(strip) = echo else {
+        panic!("a bus");
+    };
+    s.run(Command::Mixer(MixerCmd::RemoveBus { strip }));
+    let items = core_model::diff::describe(&before, s.h.doc());
+    let said: Vec<_> = (items.iter())
+        .map(|i| (i.thing.as_str(), i.change.as_str()))
+        .collect();
+    assert!(
+        said.contains(&(
+            "Strip Bus",
+            "insert Looper Loop 1 output Echo → This channel"
+        )),
+        "{said:?}"
+    );
 }
 
 /// A new file on a new track, with `copies` at (tick, offset, length).
@@ -1178,4 +1205,81 @@ fn to_track_is_one_step() {
     let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
     assert!(s.try_run(cmd).is_err());
     assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn an_output_is_one_step_and_undo_restores_it() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    s.set(0, LoopChange::Output(Some(echo)));
+    assert_eq!((s.row(0).output, s.row(1).output), (Some(echo), None));
+    assert_eq!(s.label(), "Change Looper");
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+    s.h.redo().unwrap();
+    assert_eq!(s.row(0).output, Some(echo));
+    s.set(0, LoopChange::Output(None));
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn clear_keeps_the_output() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    s.add(0, 0);
+    s.add(1, 0);
+    s.set(0, LoopChange::Output(Some(echo)));
+    s.set(1, LoopChange::Output(Some(Output::Master)));
+    s.clear([true, true]);
+    assert!(s.loops().unwrap().is_empty());
+    assert_eq!(s.row(0).output, Some(echo));
+    assert_eq!(s.row(1).output, Some(Output::Master));
+}
+
+#[test]
+fn an_output_that_closes_a_circle_is_refused() {
+    let mut s = Song::new();
+    let feeds = s.bus("Feeds");
+    s.run(Command::Mixer(MixerCmd::SetOutput {
+        strip: feeds,
+        output: Output::Bus(s.strip),
+    }));
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    let set = |to| {
+        Command::Looper(LooperCmd::Set {
+            slot: s.slot,
+            loop_: 0,
+            change: LoopChange::Output(Some(to)),
+        })
+    };
+    let (circle, itself) = (set(Output::Bus(feeds)), set(Output::Bus(s.strip)));
+    let r = s.try_run(circle);
+    assert!(matches!(r, Err(ModelError::RoutingCycle { .. })), "{r:?}");
+    let r = s.try_run(itself);
+    assert!(
+        matches!(r, Err(ModelError::InvalidRoutingTarget { .. })),
+        "{r:?}"
+    );
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn an_output_may_be_set_on_an_empty_loop_and_while_it_has_layers() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    // To where it goes already: still nothing to keep.
+    s.set(0, LoopChange::Output(None));
+    assert!(s.loops().is_none());
+    s.set(0, LoopChange::Output(Some(echo)));
+    assert_eq!(s.row(0).output, Some(echo));
+    // Recording keeps it.
+    s.add(0, 0);
+    s.add(0, 0);
+    assert_eq!(s.row(0).output, Some(echo));
+    s.set(0, LoopChange::Output(Some(Output::Master)));
+    assert_eq!(s.row(0).output, Some(Output::Master));
+    assert_eq!(s.layers(0).len(), 2);
 }

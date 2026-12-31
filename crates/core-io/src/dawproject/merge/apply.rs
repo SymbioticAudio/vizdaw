@@ -79,6 +79,7 @@ use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId,
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot, Strip};
+use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -95,9 +96,10 @@ pub const LABEL: &str = "Merge DAWproject";
 
 /// The Ruling 8 lines only an apply knows; `decide::plan` lists them in the
 /// preview from a dry run of [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 6] = [
+pub(super) const APPLIED_LINES: [&str; 7] = [
     text::SEND_CURVES_GONE,
     text::BUILTINS_GONE,
+    text::LOOPS_BACK,
     text::PRIVATE_COPIES,
     text::LOOPS_UNROLLED,
     text::USES_AS_NOTES,
@@ -2510,11 +2512,31 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                 }
             }
             let held = builtin_strips(h.doc());
+            let loops = loops_to(h.doc(), strip);
             run(h, Command::Mixer(MixerCmd::RemoveBus { strip }))?;
             builtins_gone(h.doc(), held, None, out);
+            for l in loops {
+                let detail = Some(format!("{l} to '{bus}'"));
+                out.report.add(ItemKind::Changed, text::LOOPS_BACK, detail);
+            }
         }
     }
     Ok(())
+}
+
+/// The loops that go to `bus`, each once: "Strip '<strip>': Loop 1".
+fn loops_to(doc: &Document, bus: StripId) -> BTreeSet<String> {
+    let m = doc.mixer();
+    let edges = routing_edges(m).into_iter();
+    edges
+        .filter_map(|(from, to, kind)| match kind {
+            EdgeKind::Loop(_, i) if to == bus => {
+                let name = &m.strip(from).ok()?.name;
+                Some(format!("Strip '{name}': Loop {}", i + 1))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The strips holding built-in effects, with their names.

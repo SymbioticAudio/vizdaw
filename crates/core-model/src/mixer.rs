@@ -10,7 +10,7 @@ use crate::groups::{Group, Vca};
 use crate::ids::{
     AnyId, Counters, DestId, GroupId, OutputPathId, PluginInstanceId, StateBlobId, StripId, VcaId,
 };
-use crate::looper::LoopSet;
+use crate::looper::{LoopRow, LoopSet};
 use im::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -539,13 +539,16 @@ impl Mixer {
     }
 
     /// Removes a strip (never master): outputs to it go to master, sends to
-    /// it are dropped, sidechains from it are cleared and it leaves its
-    /// group and its VCAs (an emptied group or VCA stays, spec §2a).
-    pub(crate) fn remove(&mut self, id: StripId) -> Option<Strip> {
+    /// it are dropped, sidechains from it are cleared, loops to it go back to
+    /// their looper's channel and it leaves its group and its VCAs (an
+    /// emptied group or VCA stays, spec §2a). Returns those loops, each as
+    /// its strip and 0 for Loop 1; none if there is no such strip.
+    pub(crate) fn remove(&mut self, id: StripId) -> Option<Vec<(StripId, u8)>> {
         if id == self.master {
             return None;
         }
-        let s = self.strips.remove(&id)?;
+        self.strips.remove(&id)?;
+        let mut loops = Vec::new();
         self.order.retain(|x| *x != id);
         let ids: Vec<StripId> = self.strips.keys().copied().collect();
         for k in ids {
@@ -557,6 +560,14 @@ impl Mixer {
                 for slot in st.chain_mut() {
                     if slot.sidechain == Some(id) {
                         slot.sidechain = None;
+                    }
+                    let to = |l: &LoopRow| l.output == Some(Output::Bus(id));
+                    if let Some(set) = slot.looper.as_mut().filter(|s| s.loops.iter().any(to)) {
+                        let rows = Arc::make_mut(set).loops.iter_mut();
+                        for (i, l) in (0u8..).zip(rows).filter(|(_, l)| to(l)) {
+                            l.output = None;
+                            loops.push((k, i));
+                        }
                     }
                 }
             }
@@ -583,7 +594,7 @@ impl Mixer {
                 v.members.retain(|x| *x != id);
             }
         }
-        Some(s)
+        Some(loops)
     }
 }
 

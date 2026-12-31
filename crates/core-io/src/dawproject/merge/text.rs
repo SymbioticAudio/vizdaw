@@ -70,6 +70,10 @@ pub const SEND_CURVES_GONE: &str =
 /// its track has another name.
 pub const BUILTINS_GONE: &str =
     "Strips the other DAW deleted that held built-in effects (removed with them)";
+/// Changed: ours' loops with an output of their own to a bus the other DAW
+/// removed, which play through their looper's channel again. Detail:
+/// "Strip '<strip>': Loop <1 or 2> to '<bus>'".
+pub const LOOPS_BACK: &str = "Loops to buses the other DAW removed (back on their channel)";
 
 // ---------------------------------------------------------------- Left out
 
@@ -115,7 +119,7 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 19] = [
+pub const LINES: [(&str, ItemKind); 20] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
     (KEPT_EMPTY, ItemKind::Conflict),
@@ -128,6 +132,7 @@ pub const LINES: [(&str, ItemKind); 19] = [
     (USES_AS_NOTES, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
     (BUILTINS_GONE, ItemKind::Changed),
+    (LOOPS_BACK, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),
     (MERGED, ItemKind::Note),
     (BY_NAME, ItemKind::Note),

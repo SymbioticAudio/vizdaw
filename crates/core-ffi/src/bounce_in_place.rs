@@ -179,6 +179,9 @@ fn upstream(m: &Mixer, from: impl IntoIterator<Item = StripId>) -> BTreeSet<Stri
             EdgeKind::Sidechain(id) => m
                 .strip(b)
                 .is_ok_and(|s| s.chain().any(|p| p.id == id && !p.bypass)),
+            // Task 8 of the loop outputs plan: live when the looper is not
+            // bypassed and the loop has layers.
+            EdgeKind::Loop(..) => false,
         };
         if live {
             into.entry(b).or_default().push(a);

@@ -13,7 +13,8 @@ use crate::ids::{AnyId, PluginInstanceId, SeqId, StripId};
 use crate::looper::{
     LoopLayer, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS, check, is_looper, next_shown,
 };
-use crate::mixer::StripKind;
+use crate::mixer::{Output, StripKind};
+use crate::mixer_rules::check_routing;
 use crate::time::Tick;
 use std::sync::Arc;
 
@@ -61,6 +62,8 @@ pub enum LoopChange {
     Reverse(bool),
     /// Half speed or not.
     Half(bool),
+    /// Where the loop goes; none is the looper's channel.
+    Output(Option<Output>),
 }
 
 /// One new track that a loop is put on.
@@ -113,7 +116,8 @@ pub enum LooperCmd {
         /// How many layers.
         shown: u16,
     },
-    /// Empty the loops marked true. Their length setting and level stay.
+    /// Empty the loops marked true. Their length setting, level and
+    /// output stay.
     Clear {
         /// The looper.
         slot: PluginInstanceId,
@@ -353,12 +357,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
         }),
         LooperCmd::Clear { slot, loops } => edit(d, *slot, |set| {
             for (l, _) in set.loops.iter_mut().zip(loops).filter(|(_, c)| **c) {
-                *l = LoopRow {
-                    unit: l.unit,
-                    count: l.count,
-                    level_db: l.level_db,
-                    ..LoopRow::default()
-                };
+                *l = l.cleared();
             }
             Ok(())
         }),
@@ -366,23 +365,30 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             slot,
             loop_,
             change,
-        } => edit(d, *slot, |set| {
-            let l = row_mut(set, *loop_)?;
-            match *change {
-                LoopChange::Length { unit, count } => {
-                    let same = (l.unit, l.count) == (unit, count);
-                    if !l.layers.is_empty() && !same {
-                        return Err(ModelError::invalid("clear the loop to change its length"));
+        } => {
+            edit(d, *slot, |set| {
+                let l = row_mut(set, *loop_)?;
+                match *change {
+                    LoopChange::Length { unit, count } => {
+                        let same = (l.unit, l.count) == (unit, count);
+                        if !l.layers.is_empty() && !same {
+                            return Err(ModelError::invalid("clear the loop to change its length"));
+                        }
+                        l.unit = unit;
+                        l.count = count;
                     }
-                    l.unit = unit;
-                    l.count = count;
+                    LoopChange::Level(db) => l.level_db = db,
+                    LoopChange::Reverse(on) => l.reverse = on,
+                    LoopChange::Half(on) => l.half = on,
+                    LoopChange::Output(to) => l.output = to,
                 }
-                LoopChange::Level(db) => l.level_db = db,
-                LoopChange::Reverse(on) => l.reverse = on,
-                LoopChange::Half(on) => l.half = on,
+                Ok(())
+            })?;
+            if matches!(change, LoopChange::Output(_)) {
+                check_routing(d.mixer())?;
             }
             Ok(())
-        }),
+        }
         LooperCmd::SetOptions {
             slot,
             take_turns,

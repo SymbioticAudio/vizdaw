@@ -7,7 +7,8 @@ use crate::document::{DestKind, Document};
 use crate::error::{ModelError, Result};
 use crate::event::EventBody;
 use crate::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
-use crate::mixer::{PluginFormat, PluginRef, PluginSlot};
+use crate::mixer::{Output, PluginFormat, PluginRef, PluginSlot};
+use crate::mixer_rules::{Feeders, check_loop_output};
 use crate::tempo::Bpm;
 use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -110,6 +111,9 @@ pub struct LoopRow {
     /// Level in dB.
     #[serde(deserialize_with = "number")]
     pub level_db: f32,
+    /// Where it goes. None: this channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Output>,
     /// Plays backward.
     pub reverse: bool,
     /// Plays at half speed, an octave down.
@@ -167,11 +171,26 @@ impl Default for LoopRow {
             beats_per_bar: 0,
             offset_beats: 0.0,
             level_db: 0.0,
+            output: None,
             reverse: false,
             half: false,
             on: false,
             shown: 0,
             layers: Vector::new(),
+        }
+    }
+}
+
+impl LoopRow {
+    /// This loop after a Clear: empty, with its length setting, level and
+    /// output.
+    pub fn cleared(&self) -> LoopRow {
+        LoopRow {
+            unit: self.unit,
+            count: self.count,
+            level_db: self.level_db,
+            output: self.output,
+            ..LoopRow::default()
         }
     }
 }
@@ -396,21 +415,24 @@ fn check_row(d: &Document, l: &LoopRow) -> Result<()> {
 /// [`crate::rules::validate`].
 pub(crate) fn problems(d: &Document) -> Vec<String> {
     let instruments = d.instruments().values().filter_map(|x| match &x.kind {
-        DestKind::PluginInstrument { slot } => Some((x.id.to_string(), slot, false)),
+        DestKind::PluginInstrument { slot } => Some((x.id.to_string(), slot, None)),
         DestKind::MidiEndpoint { .. } => None,
     });
     let chains = d
         .mixer()
         .slots()
-        .map(|(s, p)| (s.to_string(), p, is_looper(&p.plugin)));
+        .map(|(s, p)| (s.to_string(), p, is_looper(&p.plugin).then_some(s)));
+    let mut feeders = Feeders::new(d.mixer());
     instruments
         .chain(chains)
-        .filter_map(|(owner, p, looper)| {
+        .filter_map(|(owner, p, strip)| {
             let set = p.looper.as_deref()?;
-            let r = if looper {
-                check(d, set)
-            } else {
-                Err(ModelError::invalid("loops on a slot that is not a looper"))
+            let r = match strip {
+                Some(strip) => check(d, set).and_then(|()| {
+                    let mut outputs = set.loops.iter().filter_map(|l| l.output);
+                    outputs.try_for_each(|o| check_loop_output(d.mixer(), strip, o, &mut feeders))
+                }),
+                None => Err(ModelError::invalid("loops on a slot that is not a looper")),
             };
             r.err().map(|e| format!("{owner}/{}: {e}", p.id))
         })
