@@ -366,6 +366,12 @@ impl History {
         self.past.last().map(|v| &v.doc)
     }
 
+    /// The document right before the newest step, which may be inside a
+    /// group [`History::undo`] takes back as one.
+    pub fn before_last_step(&self) -> Option<&Document> {
+        self.past.last().map(|v| &v.doc)
+    }
+
     /// The document [`History::redo`] would bring back (none while a
     /// transaction is open).
     pub fn peek_redo(&self) -> Option<&Document> {

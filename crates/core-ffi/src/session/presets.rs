@@ -833,9 +833,13 @@ impl Session {
                     "This preset is large: the {n} oldest undo steps were dropped."
                 )),
             }
-            // The old sound went into the song without a step: what Undo
-            // comes back to.
-            if let (Some(was), Some(before)) = (was, inner.history.peek_undo()) {
+            // The old sound went into the song without a step. Undo of a
+            // whole request may come back to another one, without this name.
+            let old = inner.history.before_last_step();
+            let old = old.and_then(|d| Settings::of(d, slot));
+            if let (Some(was), Some(before)) = (was, inner.history.peek_undo())
+                && Settings::of(before, slot) == old
+            {
                 inner.presets.put_in(before, slot, was);
             }
             inner.version += 1;
