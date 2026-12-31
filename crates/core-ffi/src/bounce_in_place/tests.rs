@@ -7,11 +7,12 @@ use core_model::automation::fader_norm;
 use core_model::command::{GroupCmd, LaneCmd, MixerCmd, NewLoop, NewMedia, RegionCmd, SequenceCmd};
 use core_model::event::{EventSpec, Fade};
 use core_model::ids::{AnyId, DestId};
-use core_model::input_fx::{Arp, InputFxKind};
+use core_model::input_fx::{Arp, InputFx, InputFxKind};
 use core_model::lane::FxActsOn;
 use core_model::looper::LoopUnit;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
 use core_model::sequence::Marker;
+use core_model::time::Tick;
 
 struct Song {
     b: Builder,
