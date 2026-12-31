@@ -3,6 +3,7 @@
 
 mod block_drag;
 mod editing;
+pub(crate) use editing::plain_refusal;
 pub use editing::{PATTERNS_UNCHANGED, sentences};
 mod recovery;
 
@@ -271,6 +272,8 @@ pub struct DocumentModel {
     /// The grid last pressed in, which the Drum menu acts on
     /// (`M/DocumentModel.swift:396`).
     pub(crate) active_drum_grid: Option<crate::editor::DetailSlot>,
+    /// What each Step Editor has selected, and its drag.
+    pub(crate) step_editors: crate::step_editor::StepEditors,
     /// The extend every grid's strokes call (`None`: the core's; a test
     /// seam).
     pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
@@ -489,6 +492,7 @@ impl DocumentModel {
             arrange_lanes: Default::default(),
             drum_grids: Default::default(),
             active_drum_grid: None,
+            step_editors: Default::default(),
             drum_extend: None,
             clipboard: Default::default(),
             clip_home: crate::clipboard::new_home(),

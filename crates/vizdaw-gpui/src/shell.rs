@@ -2861,6 +2861,7 @@ impl DocumentWindow {
                     w.detail.kind,
                     d.target_title(&w.detail.target),
                     crate::app_state::editor_window_title(d, id).unwrap_or_default(),
+                    d.has_pattern(),
                 ))
             });
             (
@@ -2934,7 +2935,7 @@ impl DocumentWindow {
         let offer = self
             .read_model(cx, |d| d.pattern_offer().is_some())
             .unwrap_or(false);
-        if let Some((_, _, title)) = &shown
+        if let Some((_, _, title, _)) = &shown
             && *title != self.title
         {
             window.set_window_title(title);
@@ -2952,9 +2953,9 @@ impl DocumentWindow {
             .menu_bar
             .as_ref()
             .map(|b| b.render(&mut root.container(), window, cx));
-        let body = shown.map(|(kind, target, _)| {
+        let body = shown.map(|(kind, target, _, in_song)| {
             let mut scope = root.container();
-            let header = crate::editor_windows::header(id, kind, &target, &mut scope, cx);
+            let header = crate::editor_windows::header(id, kind, &target, in_song, &mut scope, cx);
             let editor = detail_pane::editor_area(
                 kind,
                 listed.as_ref().map(|l| (&self.list_editor, l)),

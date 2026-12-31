@@ -169,6 +169,9 @@ impl DocumentModel {
     /// `pane` took the keys.
     pub fn set_edit_pane(&mut self, pane: EditPane) {
         self.edit_pane = pane;
+        if let EditPane::Detail(slot) = pane {
+            self.step_editor_used(slot);
+        }
     }
 
     /// Whether Paste has something to paste.
@@ -468,7 +471,7 @@ impl DocumentModel {
                 match detail.kind {
                     DetailEditorKind::PianoRoll => self.roll_edit_lane_in(slot),
                     DetailEditorKind::StripChart => self.chart_lane(slot.into()),
-                    DetailEditorKind::List => whole(),
+                    DetailEditorKind::List | DetailEditorKind::StepEditor => whole(),
                     DetailEditorKind::DrumGrid => whole().or_else(|| {
                         let lane = self.drum_lanes_in(slot).first()?.lane;
                         Some(LaneRef {
@@ -527,6 +530,8 @@ impl DocumentModel {
                 Some(DetailEditorKind::PianoRoll) => self.roll_select_all_in(slot),
                 Some(DetailEditorKind::StripChart) => self.strip_select_all(slot.into()),
                 Some(DetailEditorKind::DrumGrid) => self.drum_select_all_in(slot),
+                // Steps are not events: there is nothing to select.
+                Some(DetailEditorKind::StepEditor) => false,
                 Some(DetailEditorKind::List) => {
                     let ids: Vec<String> = self
                         .list_rows_in(slot)

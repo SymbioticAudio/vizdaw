@@ -18,7 +18,7 @@ use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::drum::DrumEdit;
 use vizdaw_ffi::edit::EditCommand;
 
-use DetailEditorKind::{DrumGrid, List, PianoRoll, StripChart};
+use DetailEditorKind::{DrumGrid, List, PianoRoll, StepEditor, StripChart};
 
 fn model(f: &Arc<FakeSession>) -> DocumentModel {
     DocumentModel::new(f.clone()).unwrap()
@@ -216,10 +216,11 @@ fn windows_decode_tolerantly() {
         {"id": 6, "detail": ok, "frame": [0, 0, 1e308, 9]},
     ]}));
     let kept: Vec<_> = windows.iter().map(|w| w.id.0).collect();
-    assert_eq!(kept, [3, 4, 5, 6]);
+    assert_eq!(kept, [2, 3, 4, 5, 6]);
+    assert_eq!(windows[0].detail.kind, PianoRoll, "an unknown editor");
     assert!(windows.iter().all(|w| w.frame.is_none()));
     assert_eq!(
-        windows[0].detail.kind, PianoRoll,
+        windows[1].detail.kind, PianoRoll,
         "the first of a duplicate"
     );
 
@@ -544,13 +545,15 @@ fn the_window_commands_are_editor_commands() {
             "editors.list_window",
             "editors.strip_chart_window",
             "editors.drum_grid_window",
+            "editors.step_editor_window",
         ]
     );
     let kinds: Vec<_> = commands::WINDOW_COMMANDS.iter().map(|(_, k)| *k).collect();
-    assert_eq!(kinds, [PianoRoll, List, StripChart, DrumGrid]);
+    assert_eq!(kinds, [PianoRoll, List, StripChart, DrumGrid, StepEditor]);
     for id in ids {
         assert!(commands::EDITOR_COMMANDS.contains(&id), "{id}");
         assert!(core_control::registry::find(id).is_some(), "{id}");
-        assert!(commands::enabled(id, &m), "{id}");
+        let hidden = core_control::pattern::is_hidden(id, false);
+        assert_eq!(commands::enabled(id, &m), !hidden, "{id}");
     }
 }

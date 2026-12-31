@@ -1,7 +1,7 @@
 ---
 title: The Step Editor
 topic: step-editor
-commands: [pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes]
+commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.swing_up, pattern.swing_down]
 ---
 
 # The Step Editor
@@ -17,6 +17,37 @@ A pattern plays for as long as its region does. Move, trim, split, loop, mute, r
 [[cmd:pattern.create]] puts an empty pattern on a MIDI or instrument track. Its rows are the track's drum rows, or kick, snare and hi-hat, with 16 steps each.
 [[cmd:pattern.from_notes]] turns a MIDI region into a pattern. Every hit goes to the nearest step, and VizDAW says what had to change, such as "3 hits moved onto steps". A region with controllers, pitch bends or muted notes cannot become a pattern.
 
+## Open the editor
+
+Double-click a pattern to open it in the Step Editor.
+- [[cmd:editors.step_editor]] shows the Step Editor in the bottom pane: the selected pattern, or the one at the playhead on the selected track. On a track without one it offers to create it.
+- [[cmd:editors.step_editor_window]] opens it in a window of its own.
+
+The editor shows one bar of the pattern at a time, and the whole region small above it. It says when all rows start together again, such as "Rows meet every 3 bars". When a row starts over inside the region, its steps come again. They are the same steps, so a change to one changes it in every pass.
+What you select and the bar you look at are not part of the song, and undo leaves them alone. When the pattern is deleted, the editor closes.
+
+## Select a step
+
+The pattern commands act on the row and step selected in the Step Editor you used last.
+- [[cmd:pattern.next_step]] and [[cmd:pattern.previous_step]] move along the row, and go round at its ends.
+- [[cmd:pattern.next_row]] and [[cmd:pattern.previous_row]] move between rows.
+- [[cmd:pattern.next_bar]] and [[cmd:pattern.previous_bar]] show another bar.
+- [[cmd:pattern.select]] selects a row and step by number.
+
+## Change the selected step
+
+- [[cmd:pattern.toggle_step]] turns it on or off.
+- [[cmd:pattern.velocity_up]] and [[cmd:pattern.velocity_down]] change its velocity by 5.
+- [[cmd:pattern.repeats_up]] and [[cmd:pattern.repeats_down]] change how many even hits it plays, from 1 to 8.
+- [[cmd:pattern.show_repeats]] shows the row's repeats under the steps instead of its velocity.
+
+## Change the selected row
+
+- [[cmd:pattern.longer]] and [[cmd:pattern.shorter]] add a step at its end or take one away. The rest of the row stays.
+- [[cmd:pattern.next_size]] gives it the next step size, from 1/4 to 1/32T.
+- [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
+- [[cmd:pattern.mute_row]] mutes it, or lets it play again.
+
 ## Steps
 
 [[cmd:pattern.set_steps]] gives a row all its steps at once, as text with one entry for each step:
@@ -31,11 +62,11 @@ So `100 . . . 80x2 . . .` is a row of eight steps with a strong hit on the first
 ## Rows
 
 - [[cmd:pattern.add_row]] adds an empty row, with the next free drum note if you give none. A pattern has at most 32 rows.
-- [[cmd:pattern.set_row]] changes a row's name, its note, how many steps it has (1 to 64), how long each step is (1/4 to 1/32, and their triplets), how long its hits are, and its mute. Two rows cannot play the same note on the same destination.
+- [[cmd:pattern.set_row]] changes several things of a row at once: its name, its note, how many steps it has (1 to 64), how long each step is (1/4 to 1/32, and their triplets), how long its hits are, and its mute. Two rows cannot play the same note on the same destination.
 - [[cmd:pattern.row_up]] and [[cmd:pattern.row_down]] move a row.
 - [[cmd:pattern.remove_row]] removes a row and its hits. The last row stays.
 
-[[cmd:pattern.set_swing]] sets how late the off-beat sixteenths of the whole pattern play: 50 is straight, 67 a triplet feel, 75 the most.
+[[cmd:pattern.set_swing]] sets how late the off-beat sixteenths of the whole pattern play: 50 is straight, 67 a triplet feel, 75 the most. [[cmd:pattern.swing_up]] and [[cmd:pattern.swing_down]] change it by one.
 
 ## Read a pattern
 

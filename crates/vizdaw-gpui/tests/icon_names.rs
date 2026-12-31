@@ -69,7 +69,9 @@ fn the_names_are_the_ones_before_the_icons(cx: &mut TestAppContext) {
         &mut names,
         &scenes::no_sequence,
     );
-    for kind in DetailEditorKind::ALL {
+    // The Step Editor is drawn from step sequencer plan Task 11 on.
+    let drawn = |k: &DetailEditorKind| *k != DetailEditorKind::StepEditor;
+    for kind in DetailEditorKind::ALL.into_iter().filter(drawn) {
         scene(&format!("Detail: {}", kind.title()), &mut names, &|cx| {
             scenes::editor(cx, kind)
         });

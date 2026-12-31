@@ -306,7 +306,9 @@ fn each_pattern_edit_is_previewed() {
     ];
     let ids: Vec<&str> = edits.iter().map(|e| e.0).collect();
     let all = core_control::pattern::IDS.iter().copied();
-    let want: Vec<&str> = all.filter(|id| *id != "pattern.get").collect();
+    let want: Vec<&str> = all
+        .filter(|id| core_control::co_producer::TRANSLATED.contains(id))
+        .collect();
     assert_eq!(ids, want);
     let before = s.debug_document_json();
     for (id, args, words) in edits {

@@ -22,17 +22,68 @@ pub const IDS: &[&str] = &[
     "pattern.set_swing",
     "pattern.to_notes",
     "pattern.from_notes",
+    "pattern.select",
+    "pattern.next_row",
+    "pattern.previous_row",
+    "pattern.next_step",
+    "pattern.previous_step",
+    "pattern.next_bar",
+    "pattern.previous_bar",
+    "pattern.show_repeats",
+    "pattern.toggle_step",
+    "pattern.velocity_up",
+    "pattern.velocity_down",
+    "pattern.repeats_up",
+    "pattern.repeats_down",
+    "pattern.longer",
+    "pattern.shorter",
+    "pattern.next_size",
+    "pattern.rename_row",
+    "pattern.change_note",
+    "pattern.hit_length",
+    "pattern.mute_row",
+    "pattern.swing_up",
+    "pattern.swing_down",
 ];
+
+/// The commands that open the Step Editor.
+pub const EDITOR_IDS: &[&str] = &["editors.step_editor", "editors.step_editor_window"];
+
+/// The commands that change the step or row selected in the Step Editor,
+/// which Co-Producer never runs: it cannot see what is selected.
+pub const SELECTED_IDS: &[&str] = &[
+    "pattern.toggle_step",
+    "pattern.velocity_up",
+    "pattern.velocity_down",
+    "pattern.repeats_up",
+    "pattern.repeats_down",
+    "pattern.longer",
+    "pattern.shorter",
+    "pattern.next_size",
+    "pattern.rename_row",
+    "pattern.change_note",
+    "pattern.hit_length",
+    "pattern.mute_row",
+    "pattern.swing_up",
+    "pattern.swing_down",
+];
+
+/// Why Co-Producer cannot run one of [`SELECTED_IDS`], after its ID.
+pub const SELECTED_REFUSED: &str =
+    "acts on the selected step or row: use pattern.set_steps, pattern.set_row or pattern.set_swing";
 
 /// Whether lists leave command `id` out; `in_song`: the song has a pattern.
 pub fn is_hidden(id: &str, in_song: bool) -> bool {
-    !OFFERED && !in_song && IDS.contains(&id)
+    !OFFERED && !in_song && (IDS.contains(&id) || EDITOR_IDS.contains(&id))
 }
 
-/// Whether command `id` needs its pattern named, which a key or a button
-/// cannot do: all of them, until the Step Editor says which.
+/// Whether command `id` needs values which a key or a button cannot give.
+/// The others act on what the Step Editor used last has selected.
 pub fn needs_targets(id: &str) -> bool {
-    IDS.contains(&id)
+    matches!(
+        id,
+        "pattern.set_steps" | "pattern.set_row" | "pattern.set_swing"
+    )
 }
 
 /// The step sizes, longest first, as the core labels them.
@@ -239,6 +290,40 @@ pub(crate) const SET_SWING: &[ParamSpec] = &[
         "50 is straight, 67 a triplet feel.",
     )),
 ];
+
+pub(crate) const SELECT: &[ParamSpec] = &[
+    param(
+        "region",
+        ID,
+        "The pattern's region: its `event` in state.get regions (default: the pattern open in the Step Editor).",
+    ),
+    param(
+        "row",
+        ID,
+        "The row's ID in that pattern, from pattern.get (default: the selected row).",
+    ),
+    param(
+        "step",
+        ParamKind::Int { min: 1, max: 64 },
+        "The step, counted from 1 as the Step Editor names it (default: the selected step).",
+    ),
+];
+
+pub(crate) const SHOW_REPEATS: &[ParamSpec] = &[param(
+    "on",
+    ParamKind::Flag,
+    "Show the repeats, or the velocity (default: the other one).",
+)];
+
+pub(crate) const RENAME_ROW: &[ParamSpec] = &[param("name", ParamKind::Text, "The row's name.")];
+
+pub(crate) const CHANGE_NOTE: &[ParamSpec] = &[param("note", NOTE, "The note the row plays.")];
+
+pub(crate) const HIT_LENGTH: &[ParamSpec] = &[param(
+    "percent",
+    ParamKind::Int { min: 1, max: 100 },
+    "How long a hit is, in percent of its step.",
+)];
 
 /// What is wrong with the arguments of `id`, beyond each one's kind.
 pub(crate) fn problem(id: &str, args: &[(String, ArgValue)]) -> Option<String> {

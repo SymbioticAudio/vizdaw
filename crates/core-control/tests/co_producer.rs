@@ -81,6 +81,14 @@ const READ: &[&str] = &[
     "sequence.show",
     "media.users",
     "pattern.get",
+    "pattern.select",
+    "pattern.next_row",
+    "pattern.previous_row",
+    "pattern.next_step",
+    "pattern.previous_step",
+    "pattern.next_bar",
+    "pattern.previous_bar",
+    "pattern.show_repeats",
 ];
 const ADD: &[&str] = &[
     "looper.to_track",
@@ -338,8 +346,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        364 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; patterns add pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes and pattern.from_notes"
+        388 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; patterns add pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes and pattern.from_notes; the Step Editor adds editors.step_editor, editors.step_editor_window, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.swing_up and pattern.swing_down"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -385,6 +393,48 @@ fn every_command_has_the_spec_class() {
     ] {
         assert_eq!(registry::find(id).unwrap().class, Class::Refused, "{id}");
     }
+}
+
+/// What acts on the selected step or row is refused, run or previewed, and
+/// says what to use; opening the editor and looking round in it are reads.
+#[test]
+fn the_step_editors_selection_is_the_composers() {
+    let selected: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|c| c.id.starts_with("pattern.") && c.class == Class::Refused)
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(selected, pattern::SELECTED_IDS);
+    assert_eq!(selected.len(), 14);
+    for id in selected {
+        let params = match id {
+            "pattern.rename_row" => json!({"name": "Kick"}),
+            "pattern.change_note" => json!({"note": 36}),
+            "pattern.hit_length" => json!({"percent": 50}),
+            _ => json!({}),
+        };
+        let want = format!(
+            "{id} acts on the selected step or row: use pattern.set_steps, pattern.set_row or pattern.set_swing."
+        );
+        let ran = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(ran, want);
+        let plan = json!({"commands": [run(id, params)]});
+        let planned = refused("co_producer.preview", plan).message;
+        assert!(planned.contains(&want), "{planned}");
+    }
+    for id in pattern::EDITOR_IDS {
+        let spec = registry::find(id).unwrap();
+        assert_eq!(effective_class(spec, &[]), Class::Read, "{id}");
+        gate("command.run", run(id, json!({}))).unwrap();
+        assert_eq!(pattern::is_hidden(id, false), !pattern::OFFERED);
+        assert!(!pattern::is_hidden(id, true));
+    }
+    let at = json!({"region": 7, "row": 1, "step": 5});
+    gate("command.run", run("pattern.select", at)).unwrap();
 }
 
 #[test]
@@ -5327,7 +5377,17 @@ fn pattern_commands_show_only_beside_a_pattern() {
     let beside = co_producer::list_json_with(&[looper], false);
     assert_eq!(ids(&beside).is_empty(), !pattern::OFFERED);
     let with = co_producer::list_json_with(&[], true);
-    assert_eq!(ids(&with), pattern::IDS);
+    // Not the ones on the Step Editor's selection, which it cannot see.
+    let all = pattern::IDS.iter().copied();
+    let offered: Vec<&str> = all
+        .filter(|id| !pattern::SELECTED_IDS.contains(id))
+        .collect();
+    assert_eq!(ids(&with), offered);
+    let opens = |list: &Value| {
+        let mut all = list["commands"].as_array().unwrap().iter();
+        all.any(|c| c["id"] == "editors.step_editor")
+    };
+    assert_eq!((opens(&without), opens(&with)), (pattern::OFFERED, true));
     assert!(with.get("loopers").is_none());
     let listed = with["commands"].as_array().unwrap().iter();
     let listed: Vec<&str> = listed.filter_map(|c| c["id"].as_str()).collect();

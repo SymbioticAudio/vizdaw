@@ -1060,11 +1060,13 @@ pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class
         | "editors.list"
         | "editors.strip_chart"
         | "editors.drum_grid"
+        | "editors.step_editor"
         | "editors.audio_editor"
         | "editors.piano_roll_window"
         | "editors.list_window"
         | "editors.strip_chart_window"
         | "editors.drum_grid_window"
+        | "editors.step_editor_window"
         | "editors.close_detail"
         | "window.mixer"
         | "window.media_pool"
@@ -1239,6 +1241,10 @@ fn never_replaces(args: &[(String, ArgValue)]) -> Result<(), ControlError> {
 }
 
 fn cannot_run(id: &str) -> ControlError {
+    if crate::pattern::SELECTED_IDS.contains(&id) {
+        let why = crate::pattern::SELECTED_REFUSED;
+        return ControlError::not_allowed(format!("{id} {why}."));
+    }
     ControlError::not_allowed(format!("Co-Producer cannot run {id}."))
 }
 
