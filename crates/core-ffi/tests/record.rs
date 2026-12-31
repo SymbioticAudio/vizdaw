@@ -4784,6 +4784,10 @@ fn undo_of_a_recording_turns_a_knob_back_and_keeps_the_patch() {
                 // The save stored the knob only, so Undo loads the settings
                 // from before it, as without a recording.
                 assert!(given > before, "{order:?}");
+            } else if i == 3 {
+                // Stop saves again, now with the knob turned: Undo loads the
+                // patch that was saved before that.
+                assert_eq!(now, patch, "{order:?}");
             } else {
                 assert_eq!(given, before, "{order:?}: it plays on");
             }
