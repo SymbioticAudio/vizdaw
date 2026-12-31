@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use core_model::pattern::{MAX_STEPS, NEW_HIT, StepSize};
+use core_model::pattern::{MAX_REPEATS, MAX_STEPS, NEW_HIT, StepSize};
 use core_model::time::Tick;
 use vizdaw_ffi::edit::EditCommand;
 use vizdaw_ffi::pattern::{
@@ -34,6 +34,8 @@ pub(crate) struct StepEditors {
     active: Option<DetailSlot>,
     /// The drag in progress. There is one: it holds the open edit.
     stroke: Option<StepStroke>,
+    /// What it last said of an edit.
+    said: Option<String>,
     /// The hits last worked out, by region, with the song's version.
     hits: Mutex<HashMap<u64, (u64, Hits)>>,
 }
@@ -90,6 +92,22 @@ impl OpenPattern {
     /// Where row `r` first starts over in the region (or past its end).
     pub fn first_end(&self, r: &StepRowRow) -> i64 {
         self.start + row_ticks(r) - self.row_phase(r)
+    }
+
+    /// The end of row `r` that a drag takes: only the pattern's own start
+    /// stays where it is while the row changes.
+    pub fn dragged_end(&self, r: &StepRowRow) -> Option<i64> {
+        (self.rows.phase == 0).then(|| self.first_end(r))
+    }
+
+    /// The step of row `r` the region starts with, were the row `steps`
+    /// steps long; from 0.
+    pub fn first_step(&self, r: &StepRowRow, steps: usize) -> i64 {
+        let size = StepSize::from(r.size).ticks();
+        self.rows
+            .phase
+            .div_euclid(size)
+            .rem_euclid(steps.max(1) as i64)
     }
 
     fn last_bar(&self) -> i64 {
@@ -549,7 +567,8 @@ impl DocumentModel {
         }
     }
 
-    /// A press on step `step` of row `row` in `slot`: it paints when the
+    /// A press of the left button (as for every gesture here) on step
+    /// `step` of row `row` in `slot`: it paints when the
     /// step was off and erases when it was on, over every step the pointer
     /// then crosses.
     pub fn begin_step_stroke(&mut self, slot: DetailSlot, row: u64, step: u32) {
@@ -562,6 +581,37 @@ impl DocumentModel {
             .is_some_and(|s| s.velocity > 0);
         if self.open_step_stroke(slot, p, row, StrokeKind::Paint(!was_on)) {
             self.extend_step_stroke(slot, row, step);
+        }
+    }
+
+    /// A Shift-click on step `step` of row `row`: an off step turns on, an
+    /// on step gets one more repeat, up to the most. One undo step.
+    pub fn add_step_repeat(&mut self, slot: DetailSlot, row: u64, step: u32) {
+        let Some(p) = self.press(slot, row, Some(step)) else {
+            return;
+        };
+        let cell = p.row(row).and_then(|r| r.steps.get(step as usize));
+        let Some(&cell) = cell else { return };
+        let mut value = switched(cell, true);
+        if cell.velocity > 0 {
+            value.repeats = (cell.repeats + 1).min(MAX_REPEATS);
+        }
+        if value != cell {
+            let edit = PatternEdit::SetSteps {
+                region: p.region,
+                row,
+                steps: vec![StepValueRow { step, value }],
+            };
+            self.plain_edit(EditCommand::Pattern { edit });
+        }
+    }
+
+    /// Says `text` in the status line; `None` takes away what this said
+    /// last, if it still shows.
+    pub(super) fn step_note(&mut self, text: Option<String>) {
+        let last = std::mem::replace(&mut self.step_editors.said, text.clone());
+        if text.is_some() || (last.is_some() && self.status() == last.as_deref()) {
+            self.set_status(text);
         }
     }
 
@@ -621,12 +671,13 @@ impl DocumentModel {
         });
     }
 
-    /// A press on the end of row `row`.
+    /// A press on the end of row `row`; nothing without one
+    /// ([`super::RowFrame::end`]).
     pub fn begin_row_end_drag(&mut self, slot: DetailSlot, row: u64) {
         let Some(p) = self.press(slot, row, None) else {
             return;
         };
-        let Some(end) = p.row(row).map(|r| p.first_end(r)) else {
+        let Some(end) = p.row(row).and_then(|r| p.dragged_end(r)) else {
             return;
         };
         self.open_step_stroke(slot, p, row, StrokeKind::RowEnd(end));

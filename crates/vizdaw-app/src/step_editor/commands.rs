@@ -5,7 +5,7 @@
 
 use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, pattern};
-use core_model::pattern::{MAX_STEPS, StepSize};
+use core_model::pattern::{MAX_REPEATS, MAX_STEPS, StepSize};
 use vizdaw_ffi::edit::EditCommand;
 use vizdaw_ffi::pattern::{PatternEdit, StepCell, StepRowRow, StepValueRow, velocity7};
 
@@ -25,7 +25,6 @@ const REFUSED: &str = "The edit was refused.";
 
 /// How much louder or softer one press makes a step.
 const VELOCITY_STEP: u8 = 5;
-const MAX_REPEATS: u8 = 8;
 const SWING: std::ops::RangeInclusive<u8> = 50..=75;
 /// How many bars a new pattern has when no time is selected.
 const NEW_BARS: i64 = 4;
@@ -336,10 +335,28 @@ fn run_own(
         // At its limit: nothing to change, and nothing to undo.
         return Ok(ran(d));
     };
+    let note = moves(&s.pattern, row, &edit);
     if !d.plain_edit(EditCommand::Pattern { edit }) {
         return Err(failed(d.status().unwrap_or(REFUSED)));
     }
+    d.step_note(note);
     Ok(ran(d))
+}
+
+/// A longer or shorter row starts elsewhere in a pattern that was split or
+/// trimmed at its start: what to say of it.
+fn moves(p: &OpenPattern, row: &StepRowRow, edit: &PatternEdit) -> Option<String> {
+    let PatternEdit::SetRow {
+        steps: Some(steps), ..
+    } = edit
+    else {
+        return None;
+    };
+    let now = p.first_step(row, usize::from(*steps));
+    (now != p.first_step(row, row.steps.len())).then(|| {
+        let (name, step) = (&row.name, now + 1);
+        format!("This pattern was split or trimmed, so {name} now begins here with step {step}")
+    })
 }
 
 /// Moves the selection or the bar shown.

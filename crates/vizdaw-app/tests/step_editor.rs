@@ -427,7 +427,7 @@ fn a_split_pattern_shows_its_steps_in_place() {
     assert_eq!((c[0].start, c[0].end), (30_720, 34_560));
     assert_eq!(c[0].velocity, 90);
     assert!(c.iter().all(|c| !c.later_pass));
-    assert_eq!(shown(&doc).rows[0].end, Some(61_440));
+    assert_eq!(shown(&doc).rows[0].end, None);
     key("pattern.next_bar", &mut doc);
     let c = cells(&doc, 0);
     assert_eq!((c[0].step, c[0].start, c[0].velocity), (0, 61_440, 100));
@@ -1101,4 +1101,119 @@ fn the_view_is_not_in_the_song() {
     let layout = doc.layout().encoded();
     assert!(!layout.contains("\"bar\"") && !layout.contains("lower"));
     assert!(doc.layout().views.current().pane(PaneSide::Bottom).shown);
+}
+
+// Fix round 1
+
+fn split_at(fx: &Song, doc: &mut DocumentModel, at: i64) -> u64 {
+    let edit = RegionEdit::Split {
+        regions: vec![fx.pattern],
+        at,
+    };
+    assert!(doc.edit(EditCommand::Region { edit }), "{:?}", doc.status());
+    fx.s.regions(fx.seq, Some(fx.track)).unwrap()[1].event
+}
+
+fn select(doc: &mut DocumentModel, region: u64) {
+    run("pattern.select", &[int("region", region)], doc).unwrap();
+}
+
+/// Row 1 of `region` has no end to drag, and − and + say how it moves.
+fn no_end_to_drag(fx: &Song, doc: &mut DocumentModel, region: u64, says: [&str; 2]) {
+    for bar in 0..shown(doc).bar.count {
+        doc.show_step_bar(PANE, bar);
+        assert!(shown(doc).rows.iter().all(|r| r.end.is_none()), "bar {bar}");
+    }
+    let row = shown(doc).rows[0].id;
+    let before = fx.json();
+    doc.begin_row_end_drag(PANE, row);
+    assert!(!doc.gesture_open());
+    doc.extend_row_end_drag(PANE, 0);
+    doc.end_step_gesture();
+    assert_eq!(fx.json(), before);
+    let count = || fx.s.pattern(region).unwrap().unwrap().rows[0].steps.len();
+    let was = count();
+    key("pattern.longer", doc);
+    assert_eq!(count(), was + 1);
+    assert_eq!(doc.status(), Some(says[0]));
+    one_undo(fx, doc, &before);
+    key("pattern.shorter", doc);
+    assert_eq!(count(), was - 1);
+    assert_eq!(doc.status(), Some(says[1]));
+}
+
+#[test]
+fn a_split_pattern_has_no_row_end_to_drag() {
+    let (fx, mut doc) = open(8 * BAR);
+    shape(&fx, &mut doc, 0, 4, StepSizeRow::Quarter);
+    let second = split_at(&fx, &mut doc, 2 * BAR as i64);
+    select(&mut doc, second);
+    // 8 quarters in: 8 mod 5 is 3, 8 mod 3 is 2.
+    let says = [
+        "This pattern was split or trimmed, so Kick now begins here with step 4",
+        "This pattern was split or trimmed, so Kick now begins here with step 3",
+    ];
+    no_end_to_drag(&fx, &mut doc, second, says);
+    // The first piece starts with the pattern, and keeps its ends.
+    select(&mut doc, fx.pattern);
+    assert_eq!(shown(&doc).rows[0].end, Some(BAR as i64));
+    key("pattern.longer", &mut doc);
+    assert_eq!(doc.status(), None, "nothing moves");
+}
+
+#[test]
+fn a_left_trimmed_pattern_has_no_row_end_to_drag() {
+    let (fx, mut doc) = open(4 * BAR);
+    shape(&fx, &mut doc, 0, 4, StepSizeRow::Quarter);
+    let q = 15_360;
+    let edit = RegionEdit::Trim {
+        region: fx.pattern,
+        start: 6 * q,
+        length: 10 * q,
+    };
+    assert!(doc.edit(EditCommand::Region { edit }), "{:?}", doc.status());
+    assert_eq!(fx.read().phase, 6 * q);
+    // 6 mod 5 is 1, 6 mod 3 is 0.
+    let says = [
+        "This pattern was split or trimmed, so Kick now begins here with step 2",
+        "This pattern was split or trimmed, so Kick now begins here with step 1",
+    ];
+    no_end_to_drag(&fx, &mut doc, fx.pattern, says);
+}
+
+#[test]
+fn a_cut_cell_knows_its_whole_step() {
+    let (fx, mut doc) = open(2 * BAR);
+    shape(&fx, &mut doc, 0, 5, StepSizeRow::QuarterT);
+    meter(&fx, &mut doc, &[(0, 5, 8)]);
+    let whole = |c: &Cell| (c.step, c.start, c.end, c.whole_start, c.whole_end);
+    let c = cells(&doc, 0);
+    assert_eq!(whole(&c[0]), (0, 0, 10_240, 0, 10_240));
+    assert_eq!(whole(&c[3]), (3, 30_720, 38_400, 30_720, 40_960));
+    key("pattern.next_bar", &mut doc);
+    let c = cells(&doc, 0);
+    assert_eq!(whole(&c[0]), (3, 38_400, 40_960, 30_720, 40_960));
+}
+
+#[test]
+fn a_shift_click_adds_a_repeat() {
+    let (fx, mut doc) = open(2 * BAR);
+    let row = fx.read().rows[1].id;
+    let first = |fx: &Song| fx.steps(1).split(' ').nth(2).unwrap().to_owned();
+    for want in [
+        "100", "100x2", "100x3", "100x4", "100x5", "100x6", "100x7", "100x8",
+    ] {
+        let before = fx.json();
+        doc.add_step_repeat(PANE, row, 2);
+        assert!(!doc.gesture_open());
+        assert_eq!(first(&fx), want);
+        one_undo(&fx, &mut doc, &before);
+        doc.redo();
+    }
+    assert_eq!((shown(&doc).view.row, shown(&doc).view.step), (row, 2));
+    let (json, step) = (fx.json(), doc.snapshot().step);
+    doc.add_step_repeat(PANE, row, 2);
+    doc.add_step_repeat(PANE, row, 99);
+    doc.add_step_repeat(PANE, 99, 2);
+    assert_eq!((fx.json(), doc.snapshot().step), (json, step));
 }
