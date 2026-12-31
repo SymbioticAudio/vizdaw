@@ -503,9 +503,10 @@ pub(super) fn apply(
 }
 
 /// The MIDI events of `specs` as regions of their own on `lane`, answering
-/// the rest. For a track that had a looped region before the merge: the
-/// drawing rule could put them in it, and they would play on every pass, or
-/// in the region it was written out as, whose end would cut them.
+/// the rest. For a track that had a looped region before the merge, or a use
+/// that became notes. The drawing rule could put them in a region they start
+/// in: a looped one plays them on every pass, any other cuts them at its end,
+/// and a muted one silences them.
 pub(super) fn beside(
     h: &mut History,
     (seq, lane): (SeqId, LaneId),

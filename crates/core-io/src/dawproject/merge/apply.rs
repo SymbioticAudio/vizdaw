@@ -1510,7 +1510,9 @@ fn apply_edit(
             }
         }
     }
-    let looped = h.doc().lane(cx.seq, LaneId(lane)).is_ok_and(loops::any);
+    // Whether new MIDI events go into regions of their own ([`loops::beside`]):
+    // asked before a looped region here is written out.
+    let apart = !edit.unroll.is_empty() || h.doc().lane(cx.seq, LaneId(lane)).is_ok_and(loops::any);
     // The looped regions theirs changed, before anything is deleted from
     // them ([`loops`]).
     for x in std::mem::take(&mut edit.loops) {
@@ -1570,7 +1572,7 @@ fn apply_edit(
             .filter(|(_, s)| crossfaded(s))
             .map(|(e, s)| (*e, s.clone())),
     );
-    if looped {
+    if apart {
         let new = std::mem::take(&mut edit.insert);
         edit.insert = loops::beside(h, (cx.seq, LaneId(lane)), new)?;
     }

@@ -722,8 +722,9 @@ fn raise(t: &mut DpTimeline, keys: &mut Vec<i32>) {
 
 /// `song`'s "Loop" with a use at `at` of a one-bar sequence whose notes ring
 /// past what cuts them: a looped region's (key 40, three passes of a beat)
-/// past its pass, a plain region's (key 60) past its region.
-fn with_ringing_use(regions: &[R], at: i64) -> (Document, SeqId) {
+/// past its pass, a plain region's (key 60) past its region. The use plays
+/// `passes` times.
+fn with_ringing_use(regions: &[R], at: i64, passes: u32) -> (Document, SeqId) {
     let (doc, seq, _) = song(regions, 4);
     let mut b = Builder::from_doc(doc);
     let (d, _) = b.plugin_dest("Riff", clap("org.example.C")).unwrap();
@@ -733,7 +734,11 @@ fn with_ringing_use(regions: &[R], at: i64) -> (Document, SeqId) {
     put(&mut h, riff, &r("Loop", 3 * Q, E, &[(3 * Q, 60, Q)], ONCE));
     lock(&mut h, riff, 1);
     let lane = lane_id(h.doc(), seq, "Loop");
-    let events = vec![EventSpec::new(Tick(at), EventBody::reference(riff))];
+    let mut body = EventBody::reference(riff);
+    if let EventBody::Reference { loop_count, .. } = &mut body {
+        *loop_count = times(passes);
+    }
+    let events = vec![EventSpec::new(Tick(at), body)];
     run(
         &mut h,
         Command::Event(EventCmd::Insert { seq, lane, events }),
@@ -769,7 +774,7 @@ fn raised(doc: &Document, seq: SeqId, keys: &[i32]) -> (Document, Report) {
 /// its regions theirs changed.
 #[test]
 fn a_use_turned_into_notes_keeps_the_lengths_it_played() {
-    let (doc, seq) = with_ringing_use(&[], BAR);
+    let (doc, seq) = with_ringing_use(&[], BAR, 1);
     let mut want = vec![
         (BAR, 40, Q),
         (BAR + Q, 40, Q),
@@ -793,7 +798,7 @@ fn a_use_over_a_loop_written_out_keeps_its_notes_whole() {
     let x = r("Loop", 0, Q, &[(0, 72, E)], FILL);
     let next = r("Loop", 3 * BAR, Q, &[(3 * BAR, 90, E)], ONCE);
     let at = 3 * BAR - Q - E;
-    let (doc, seq) = with_ringing_use(&[x, next], at);
+    let (doc, seq) = with_ringing_use(&[x, next], at, 1);
     let (after, report) = raised(&doc, seq, &[72, 40]);
     let mut want = vec![
         (0, 73, E),
@@ -807,6 +812,69 @@ fn a_use_over_a_loop_written_out_keeps_its_notes_whole() {
     assert_eq!(plays(&after, seq, "Loop"), want);
     assert_eq!(details(&report, WRITTEN).len(), 1);
     assert_eq!(details(&report, text::USES_AS_NOTES).len(), 1);
+}
+
+/// `doc`, whose "Loop" has [`with_ringing_use`]'s use at `Q` playing twice,
+/// merged with a song in which the first note of the first pass is one key
+/// up. The track then plays what it plays there, "Loop"'s `kept` regions are
+/// as they were, and the report has one line for the use.
+#[track_caller]
+fn one_pass_of_a_use(doc: &Document, seq: SeqId, kept: &[(EventId, i64, i64, LoopCount)]) {
+    let lane = lane_id(doc, seq, "Loop");
+    let there = changed(doc, |h| {
+        let l = h.doc().lane(seq, lane).unwrap();
+        let used = l.active().unwrap().events.values();
+        let uses = used.filter(|e| matches!(e.body, EventBody::Reference { .. }));
+        let events = uses.map(|e| e.id).collect();
+        run(h, Command::Event(EventCmd::Delete { events }));
+        let mut notes = Vec::new();
+        for at in [Q, BAR + Q] {
+            notes.extend((0..3).map(|k| (at + k * Q, 40, Q)));
+            notes.push((at + 3 * Q, 60, E));
+        }
+        notes[0].1 = 41;
+        put(h, seq, &r("Loop", Q, 2 * BAR, &notes, ONCE));
+    });
+    let want = plays(&there, seq, "Loop");
+    assert_eq!(
+        want.iter().filter(|n| [40, 41, 60].contains(&n.1)).count(),
+        8
+    );
+    let (after, report) = merge(doc, seq, &there, doc);
+    assert_eq!(plays(&after, seq, "Loop"), want);
+    let now = regions(&after, seq, "Loop");
+    for x in kept {
+        assert!(now.contains(x), "{x:?} in {now:?}");
+        let mute = |d: &Document| d.event(x.0).unwrap().0.mute;
+        assert_eq!(mute(&after), mute(doc));
+    }
+    assert_eq!(details(&report, text::USES_AS_NOTES).len(), 1);
+}
+
+/// The notes of a use that starts inside a muted region are heard, and the
+/// region stays as it is.
+#[test]
+fn a_use_over_a_muted_region_is_heard_as_notes() {
+    let x = r("Loop", 0, BAR, &[(0, 72, E)], ONCE);
+    let (doc, seq) = with_ringing_use(&[x], Q, 2);
+    let kept = regions(&doc, seq, "Loop");
+    let doc = changed(&doc, |h| {
+        let events = vec![kept[0].0];
+        run(h, Command::Event(EventCmd::SetMute { events, mute: true }));
+    });
+    assert_eq!(plays(&doc, seq, "Loop").len(), 8);
+    one_pass_of_a_use(&doc, seq, &kept);
+}
+
+/// The notes of a use that starts inside a region that is heard are not cut
+/// at its end, where the next region keeps it from growing.
+#[test]
+fn a_use_over_a_plain_region_keeps_its_notes_whole() {
+    let end = 3 * Q + E;
+    let x = r("Loop", 0, end, &[(0, 72, E)], ONCE);
+    let next = r("Loop", end, E, &[(end, 90, E)], ONCE);
+    let (doc, seq) = with_ringing_use(&[x, next], Q, 2);
+    one_pass_of_a_use(&doc, seq, &regions(&doc, seq, "Loop"));
 }
 
 /// Too many repeats to write out: ours stays whole and is listed.
