@@ -1567,11 +1567,16 @@ impl Session {
     /// one into its folder in the music folder, owner 2026-12-23),
     /// every [`recovery::autosave_interval`] and right after a plugin
     /// loaded; never inside an open edit (a drag). A busy plugin registry
-    /// skips this autosave; it stays due and is retried.
+    /// skips this autosave; it stays due and is retried. So does a looper
+    /// that records or overdubs.
     fn maybe_autosave(&self, inner: &mut Inner) {
         let due =
             inner.autosave_soon || inner.last_autosave.elapsed() >= recovery::autosave_interval();
         if !due || inner.closed || inner.history.in_transaction() {
+            return;
+        }
+        // It would hold up the press that ends the loop.
+        if inner.loops.any_records() {
             return;
         }
         if !inner.unsaved() {

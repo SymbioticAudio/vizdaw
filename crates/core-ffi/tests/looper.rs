@@ -2617,6 +2617,41 @@ fn undo_and_redo_leave_the_loops_on_as_they_are() {
 }
 
 #[test]
+fn no_autosave_while_a_loop_records() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    for overdubs in [false, true] {
+        x.press(Press::Loop(One));
+        let state = if overdubs {
+            LoopState::Overdubbing
+        } else {
+            LoopState::Recording
+        };
+        x.wait_state(One, state);
+        rename(&x, if overdubs { "B" } else { "A" });
+        let last = last_autosave(&pkg);
+        set_autosave_interval_ms(1);
+        x.run(400);
+        let now = last_autosave(&pkg);
+        set_autosave_interval_ms(600_000);
+        assert_eq!(now, last, "{state:?}");
+        set_autosave_interval_ms(1);
+        x.press(Press::Loop(One));
+        x.until("the autosave that is due", |_| last_autosave(&pkg) != last);
+        set_autosave_interval_ms(600_000);
+        x.until("the layer", |x| x.layers(One).0 > usize::from(overdubs));
+        x.run(100);
+    }
+    x.s.close().unwrap();
+}
+
+fn last_autosave(pkg: &Path) -> Option<PathBuf> {
+    let all = core_model::file::list_autosaves(pkg).unwrap();
+    all.into_iter().max()
+}
+
+#[test]
 fn an_overdub_held_in_a_bypass_does_not_stop_an_undo() {
     let _g = serial();
     let x = song();

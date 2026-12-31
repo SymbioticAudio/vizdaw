@@ -119,6 +119,7 @@ VizDAW is heard a little after it plays, and an input arrives a little after you
 - Moving the Looper, or adding, moving or removing other plug-ins, does not end a recording.
 - When another song has played in between, the loops are stopped, and a press plays them from the top.
 - "Not saved" on a card means that the loop's file could not be written, and the panel says why. "Missing audio" means that a file is gone.
+- While a loop records or overdubs, autosave waits, and runs right after. **Save** does not wait. If a press comes while a long Save runs, the press can be late: save before or after a **Free** loop, not during it.
 - The Looper has no presets, no parameter list and nothing to automate.
 
 ## Not in this version

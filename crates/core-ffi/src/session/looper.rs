@@ -334,6 +334,12 @@ impl Loops {
         self.slots.get(&slot).is_some_and(|s| s.records(id))
     }
 
+    /// Whether any loop of the song recorded in the last block.
+    pub(super) fn any_records(&self) -> bool {
+        let mut there = self.slots.values().filter(|s| s.present);
+        there.any(|s| BOTH.into_iter().any(|id| s.records(id)))
+    }
+
     /// Why the song does not have all of loop `id` of looper `slot` yet.
     pub(super) fn not_whole(&self, slot: PluginInstanceId, id: LoopId) -> Option<VizError> {
         if self.records(slot, id) {
