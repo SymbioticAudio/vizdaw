@@ -4687,9 +4687,12 @@ fn with_vst3(g: &Serial, d: &Doc, name: &str) -> (Arc<Session>, u64) {
 }
 
 fn add_vst3(s: &Session) -> u64 {
+    add_vst3_to(s, s.mixer().unwrap().strips[0].id)
+}
+
+fn add_vst3_to(s: &Session, strip: u64) -> u64 {
     let slots = |s: &Session| s.plugin_slots().unwrap();
     let had: Vec<u64> = slots(s).iter().map(|x| x.id).collect();
-    let strip = s.mixer().unwrap().strips[0].id;
     let unit = vizdaw_ffi::PluginRefRow {
         format: vizdaw_ffi::PluginFormatTag::Vst3,
         id: test_plugins::VST3_GAIN_ID.into(),
@@ -4795,59 +4798,311 @@ fn a_plugin_removed_while_recording_comes_back_with_its_patch() {
     }
 }
 
-/// The song is saved, and saved by itself, and other plug-ins load: a patch
-/// picked before or after that is kept all the same. Also one picked just
-/// before Record, which the plug-in says only then, or in the count-in.
+/// A song save, another plug-in that loads, a count-in and an edit in it, and
+/// the transport rolling: a patch picked before or after any of them is kept.
 #[test]
-fn a_patch_picked_at_any_time_before_the_roll_is_kept() {
+fn a_patch_picked_at_any_time_before_the_removal_is_kept() {
     let g = serial(Some(FakeInput::Signals));
     let count_in = || RecordSpecRow {
         count_in_bars: 1,
         ..spec()
     };
-    let cases = ["save", "after a save", "load", "late", "count-in"];
+    let cases = [
+        "save",
+        "after a save",
+        "load",
+        "late",
+        "count-in",
+        "count-in, after an edit",
+        "rolling",
+        "rolling, then a save",
+    ];
     for (i, case) in cases.into_iter().enumerate() {
         let d = doc(8, false, true);
         let (s, slot) = with_vst3(&g, &d, case);
         let patch = 80 + i as u64;
+        let pick = |patch| {
+            pick_patch(patch);
+            ticks(&s);
+        };
+        let edit = |name: &str| s.rename_sequence(d.seq.0, name.into()).unwrap();
         match case {
             "save" => {
-                pick_patch(patch);
-                ticks(&s);
+                pick(patch);
                 s.save().unwrap();
             }
             "after a save" => {
-                pick_patch(7);
-                ticks(&s);
+                pick(7);
                 s.save().unwrap();
                 ticks(&s);
-                pick_patch(patch);
-                ticks(&s);
+                pick(patch);
             }
             "load" => {
-                pick_patch(patch);
-                ticks(&s);
+                pick(patch);
                 add_builtin(&s);
             }
             "late" => pick_patch(patch),
-            _ => {}
+            _ => pick(7),
         }
-        if case == "count-in" {
+        if case.starts_with("count-in") {
             s.record(d.seq.0, count_in()).unwrap();
+            // Timer steps also before the audio thread knows of the count-in.
+            s.idle().unwrap();
             wait_until("the count-in", || s.transport().unwrap().counting_in);
-            ticks(&s);
-            pick_patch(patch);
+            if case != "count-in" {
+                edit("Early");
+            }
+            pick(patch);
         } else {
             s.record(d.seq.0, spec()).unwrap();
         }
         hear(&s, 4_800);
-        s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        if case.starts_with("rolling") {
+            edit("Early");
+            pick(patch);
+        }
+        if case == "rolling, then a save" {
+            s.save().unwrap();
+        }
+        edit("Renamed");
         s.remove_insert(slot).unwrap();
         s.stop().unwrap();
         ticks(&s);
         comes_back_with(&s, &d, slot, patch);
         s.close().unwrap();
     }
+}
+
+/// A patch that is in no version yet: Undo and Redo of recordings leave it
+/// playing, as no version got another patch from a recording. Record and a
+/// recording ask no plug-in for its settings, so none can delay them.
+#[test]
+fn a_recording_stores_no_patch_and_asks_for_none() {
+    let g = serial(Some(FakeInput::Signals));
+    let counters = || test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).counters();
+    for takes in 1..=2 {
+        let d = doc(8, false, true);
+        let (s, _) = with_vst3(&g, &d, &format!("takes {takes}"));
+        s.rename_sequence(d.seq.0, "First".into()).unwrap();
+        let before = counters();
+        for take in 1..=takes {
+            pick_patch(take);
+            ticks(&s);
+            s.record(d.seq.0, spec()).unwrap();
+            hear(&s, 4_800);
+            pick_patch(take);
+            ticks(&s);
+            s.stop().unwrap();
+            ticks(&s);
+        }
+        pick_patch(3);
+        ticks(&s);
+        for undo in [true, true, false, false] {
+            if undo {
+                s.undo().unwrap();
+            } else {
+                s.redo().unwrap();
+            }
+            ticks(&s);
+            let now = counters();
+            assert_eq!(now.controller_set_states, before.controller_set_states);
+            assert_eq!(now.controller_get_states, before.controller_get_states);
+        }
+        s.close().unwrap();
+    }
+}
+
+/// A knob turned while recording is a step of the recording: Undo gives its
+/// old value and the patch, also after a save that has the turned value.
+#[test]
+fn undo_of_a_recording_turns_a_knob_back_and_keeps_the_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let gain = u64::from(test_plugins::VST3_PARAM_GAIN);
+    let orders = [
+        ["knob", "patch", ""],
+        ["patch", "knob", ""],
+        ["knob", "save", "patch"],
+        ["patch", "save", "knob"],
+        ["knob and patch", "save", ""],
+        ["knob", "save", ""],
+    ];
+    for removed in [true, false] {
+        for (i, order) in orders.into_iter().enumerate() {
+            let d = doc(8, false, true);
+            let (s, slot) = with_vst3(&g, &d, &format!("knob {removed} {i}"));
+            let value = || {
+                let rows = s.params(slot).unwrap();
+                rows.iter().find(|p| p.id == gain).unwrap().value
+            };
+            let knob = |value: f64| {
+                s.set_param(slot, gain, value).unwrap();
+                let to = vizdaw_ffi::ParamValue { id: gain, value };
+                s.commit_params(slot, vec![to]).unwrap();
+                // Its processor has it, so its settings do.
+                let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
+                let norm = (value + 60.0) / 72.0;
+                wait_until("the knob's value", || {
+                    s.idle().unwrap();
+                    let got = probe.counters().param_in(test_plugins::VST3_PARAM_GAIN);
+                    got.is_some_and(|v| (v - norm).abs() < 1e-4)
+                });
+                ticks(&s);
+            };
+            let patch = 90 + i as u64;
+            s.play(d.seq.0).unwrap();
+            knob(-6.0);
+            s.stop().unwrap();
+            s.save().unwrap();
+            s.record(d.seq.0, spec()).unwrap();
+            for what in order {
+                if what.starts_with("knob") {
+                    knob(-30.0);
+                }
+                if what.ends_with("patch") {
+                    pick_patch(patch);
+                    ticks(&s);
+                }
+                if what == "save" {
+                    s.save().unwrap();
+                }
+            }
+            if removed {
+                s.remove_insert(slot).unwrap();
+            }
+            s.stop().unwrap();
+            ticks(&s);
+            let (_, before) = given_patch();
+            s.undo().unwrap();
+            units_live(&s);
+            let (now, given) = given_patch();
+            if removed {
+                // Without a patch, the settings from before the recording.
+                let want = if i == 5 { 0 } else { patch };
+                assert_eq!(now, want, "{order:?}");
+            } else if i == 2 || i == 5 {
+                // The save stored the knob only, so Undo loads the settings
+                // from before it, as without a recording.
+                assert!(given > before, "{order:?}");
+            } else {
+                assert_eq!(given, before, "{order:?}: it plays on");
+            }
+            assert!((value() + 6.0).abs() < 0.01, "{order:?}: {}", value());
+            s.close().unwrap();
+        }
+    }
+}
+
+/// Undo and Redo while recording, and then of the recording.
+#[test]
+fn undo_and_redo_inside_a_recording_keep_the_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "inside");
+    let here = || s.plugin_slots().unwrap().iter().any(|x| x.id == slot);
+    s.record(d.seq.0, spec()).unwrap();
+    hear(&s, 4_800);
+    s.rename_sequence(d.seq.0, "One".into()).unwrap();
+    s.rename_sequence(d.seq.0, "Two".into()).unwrap();
+    pick_patch(60);
+    ticks(&s);
+    s.remove_insert(slot).unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    units_live(&s);
+    assert!(here());
+    assert_eq!(given_patch().0, 60);
+    s.redo().unwrap();
+    ticks(&s);
+    assert!(!here());
+    // Back to the start of the recording, and forth again.
+    for _ in 0..3 {
+        s.undo().unwrap();
+        units_live(&s);
+    }
+    assert!(s.undo().is_err(), "not past the recording");
+    assert_eq!(given_patch().0, 60);
+    for _ in 0..3 {
+        s.redo().unwrap();
+        ticks(&s);
+    }
+    s.stop().unwrap();
+    ticks(&s);
+    comes_back_with(&s, &d, slot, 60);
+    s.close().unwrap();
+}
+
+/// A bus removed with its plug-in; and a plug-in added while recording,
+/// which the version before the recording does not have.
+#[test]
+fn a_bus_removed_while_recording_comes_back_with_its_plugins_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, first) = with_vst3(&g, &d, "bus");
+    s.remove_insert(first).unwrap();
+    s.add_bus("Room".into()).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let bus = strips.iter().find(|x| x.name == "Room").unwrap().id;
+    let slot = add_vst3_to(&s, bus);
+    s.record(d.seq.0, spec()).unwrap();
+    hear(&s, 4_800);
+    s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+    pick_patch(61);
+    ticks(&s);
+    s.remove_bus(bus).unwrap();
+    s.stop().unwrap();
+    ticks(&s);
+    comes_back_with(&s, &d, slot, 61);
+
+    s.record(d.seq.0, spec()).unwrap();
+    let added = add_vst3(&s);
+    pick_patch(62);
+    ticks(&s);
+    s.remove_insert(added).unwrap();
+    s.stop().unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    ticks(&s);
+    assert!(s.plugin_slots().unwrap().iter().all(|x| x.id != added));
+    s.close().unwrap();
+}
+
+/// A Co-Producer request is one undo step too: a patch the user picks
+/// between its calls is not Co-Producer's.
+#[test]
+fn a_plugin_co_producer_removes_comes_back_with_the_patch_picked_meanwhile() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "request");
+    let call = |f: &dyn Fn()| {
+        s.co_producer_enter("2026-12-30 10-00".into()).unwrap();
+        f();
+        s.co_producer_leave();
+    };
+    s.co_producer_begin("tidy up".into()).unwrap();
+    call(&|| {
+        s.rename_sequence(d.seq.0, "Tidy".into()).unwrap();
+    });
+    pick_patch(63);
+    ticks(&s);
+    call(&|| {
+        let slot = vizdaw_ffi::control::ControlArg {
+            name: "slot".into(),
+            value: vizdaw_ffi::control::ControlValue::Int { value: slot as i64 },
+        };
+        s.run_mixer("mixer.remove_insert".into(), vec![slot])
+            .unwrap();
+    });
+    s.co_producer_end().unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    units_live(&s);
+    assert!(s.plugin_slots().unwrap().iter().any(|x| x.id == slot));
+    assert_eq!(given_patch().0, 63);
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some("Add Plugin")
+    );
+    s.close().unwrap();
 }
 
 fn add_builtin(s: &Session) {
