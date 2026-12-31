@@ -166,7 +166,7 @@ impl DocumentModel {
     /// The selected events as a clip: a selected region brings the events
     /// it owns. `None` with none selected.
     fn selected_clip(&self) -> Option<Clip> {
-        let selection = self.selection();
+        let selection = self.acted_selection();
         if selection.events.is_empty() {
             return None;
         }
@@ -179,7 +179,7 @@ impl DocumentModel {
         for seq in seqs {
             let mut tracks: Vec<ClipTrack> = Vec::new();
             let mut first = None;
-            for (index, lane) in self.lane_rows(seq).iter().enumerate() {
+            for (index, lane) in self.lanes_in_sight(seq).iter().enumerate() {
                 let rows: Vec<EventRow> = self
                     .lane_events(seq, lane.id)
                     .iter()
@@ -352,7 +352,7 @@ impl DocumentModel {
         let Some(first) = first else {
             return self.no_clip(NO_TRACK);
         };
-        let rows = self.lane_rows(first.seq);
+        let rows = self.lanes_in_sight(first.seq);
         let Some(base) = rows.iter().position(|l| l.id == first.lane) else {
             return self.no_clip(NO_TRACK);
         };
@@ -436,7 +436,7 @@ impl DocumentModel {
                     match detail.target.lane() {
                         Some(lane) => Some(LaneRef { seq, lane }),
                         None => self
-                            .selection()
+                            .acted_selection()
                             .lanes
                             .iter()
                             .find(|l| l.seq == seq)

@@ -653,8 +653,21 @@ impl Arrangement {
     ) -> Option<crate::track_headers::HeaderEntry> {
         let lane = self.block_menu.as_ref()?.lane;
         let seq = d.selected_seq()?;
-        let row = d.lanes().iter().find(|l| l.id == lane)?;
+        let row = d.visible_lanes().find(|l| l.id == lane)?;
         Some(crate::track_headers::takes_entries(seq, row))
+    }
+
+    /// Closes the block, fade and lane menus whose track is not among
+    /// `shown`, the tracks with a row: their items would edit what is out
+    /// of sight.
+    pub(crate) fn close_stale_menus(&mut self, shown: &[LaneRow]) {
+        let gone = |lane: u64| !shown.iter().any(|l| l.id == lane);
+        self.block_menu.take_if(|m| gone(m.lane));
+        self.fade_menu.take_if(|m| gone(m.lane.lane));
+        self.lane_menu.take_if(|m| match m.on {
+            LaneOn::Lane { lane, .. } => gone(lane),
+            LaneOn::Tempo => false,
+        });
     }
 
     /// How many rows the last frame built state for (only the visible

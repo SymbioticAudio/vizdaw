@@ -87,12 +87,12 @@ impl DocumentModel {
     /// new sequence and puts one reference in their place (rounded to
     /// bars). Without a range, the status says so.
     pub fn make_reference_from_selection(&mut self, seq: u64) -> bool {
-        let sel = self.selection();
+        let sel = self.acted_selection();
         if sel.time_range.is_none() || !sel.lanes.iter().any(|l| l.seq == seq) {
             self.set_status(Some(NEEDS_RANGE.into()));
             return false;
         }
-        self.edit(EditCommand::Reference {
+        self.edit_in_sight(EditCommand::Reference {
             edit: ReferenceEdit::FromSelection {
                 seq,
                 per_lane: false,

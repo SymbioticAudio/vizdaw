@@ -35,7 +35,7 @@ impl DocumentModel {
     /// tick 0, as `(seq, tick)`; `None` without selected tracks
     /// (`Nudge.swift:140-150`).
     pub fn nudge_anchor(&self) -> Option<(u64, i64)> {
-        let s = self.selection();
+        let s = self.acted_selection();
         let first = s.lanes.first()?;
         if let Some(r) = s.time_range {
             return Some((first.seq, r.start));
@@ -58,8 +58,11 @@ impl DocumentModel {
     /// when nothing is selected or the edit was refused (the refusal is
     /// the status).
     pub fn nudge(&mut self, dir: NudgeDirection, settings: &NudgeSettings) -> bool {
-        let events = self.selection().events.clone();
+        let events = self.acted_selection().events.clone();
         if events.is_empty() {
+            if !self.selection().events.is_empty() {
+                self.say_left_out();
+            }
             return false;
         }
         let anchor = self.nudge_anchor();

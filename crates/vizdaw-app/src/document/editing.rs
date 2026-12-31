@@ -215,8 +215,7 @@ impl DocumentModel {
     /// edit applied.
     pub fn arrangement_delete_selected(&mut self) -> bool {
         let shown: BTreeSet<u64> = self
-            .lanes()
-            .iter()
+            .visible_lanes()
             .flat_map(|l| {
                 self.blocks(l.id)
                     .iter()
@@ -241,14 +240,15 @@ impl DocumentModel {
     }
 
     /// Select All in the arrangement: every event of every track of the
-    /// shown sequence, with the tracks that have events and their whole
-    /// time range. Whether there was anything to select.
+    /// shown sequence that is not hidden, with the tracks that have events
+    /// and their whole time range. The status line says how many hidden
+    /// tracks it left out. Whether there was anything to select.
     pub fn arrangement_select_all(&mut self) -> bool {
         let Some(seq) = self.selected_seq else {
             return false;
         };
         let mut s = empty_selection();
-        for lane in self.lanes().iter().map(|l| l.id).collect::<Vec<_>>() {
+        for lane in self.visible_lanes().map(|l| l.id).collect::<Vec<_>>() {
             let mut any = false;
             for b in self.blocks(lane).iter() {
                 for id in &b.events {
@@ -277,6 +277,7 @@ impl DocumentModel {
             return false;
         }
         self.set_selection(s);
+        self.say_left_out();
         true
     }
 
@@ -650,8 +651,7 @@ impl DocumentModel {
         let t = self.last_transport();
         let at = if t.seq == Some(seq) { t.tick } else { 0 };
         let regions: Vec<BlockRow> = self
-            .lanes()
-            .iter()
+            .visible_lanes()
             .flat_map(|l| self.blocks(l.id).to_vec())
             .filter(|b| matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion))
             .collect();
@@ -673,7 +673,7 @@ impl DocumentModel {
     /// once, in track and block order.
     pub fn selected_regions(&self) -> Vec<u64> {
         let mut out = Vec::new();
-        for l in self.lanes() {
+        for l in self.visible_lanes() {
             for b in self.blocks(l.id).iter() {
                 if !matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion) {
                     continue;
@@ -785,8 +785,7 @@ impl DocumentModel {
     /// `first`'s block first.
     fn selected_region_blocks(&self, first: u64) -> Vec<BlockRow> {
         let mut out: Vec<BlockRow> = self
-            .lanes()
-            .iter()
+            .visible_lanes()
             .flat_map(|l| self.blocks(l.id).to_vec())
             .filter(|b| {
                 matches!(b.kind, BlockKind::MidiRegion | BlockKind::AudioRegion)

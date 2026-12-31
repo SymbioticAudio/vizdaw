@@ -51,7 +51,7 @@ impl NormalizeSheet {
             s.store.with_document(doc, |d, _| match peak {
                 None => d.alert = Some(AlertItem::new(NORMALIZE_TITLE, NORMALIZE_BAD_LEVEL)),
                 Some(peak) => {
-                    let events = d.selection().events.clone();
+                    let events = d.acted_selection().events.clone();
                     if let Err(message) = d.normalize_events(&events, peak) {
                         d.set_status(Some(message));
                     }

@@ -322,10 +322,11 @@ fn follow(
 // MARK: Rows and lanes
 
 impl DocumentModel {
-    /// The shown sequence's display rows: each track, then its open lanes.
-    /// With no lane open anywhere, one row per track (no reads).
+    /// The shown sequence's display rows: each track that is not hidden,
+    /// then its open lanes. With no lane open anywhere, one row per track
+    /// (no reads).
     pub fn arrange_rows(&self) -> Vec<DisplayRow> {
-        let tracks: Vec<u64> = self.lanes().iter().map(|l| l.id).collect();
+        let tracks: Vec<u64> = self.visible_lanes().map(|l| l.id).collect();
         let open = match self.selected_seq() {
             Some(seq) if !self.layout().automation_lanes.is_empty() => tracks
                 .iter()
@@ -1063,7 +1064,9 @@ impl DocumentModel {
     /// The lane in use, while it is open in the shown sequence.
     pub(crate) fn used_lane(&self) -> Option<UsedLane> {
         self.arrange_lanes.used.filter(|u| {
-            self.selected_seq() == Some(u.seq) && self.arrange_lane_shows(u.seq, u.lane, u.target)
+            self.selected_seq() == Some(u.seq)
+                && self.visible_lanes().any(|l| l.id == u.lane)
+                && self.arrange_lane_shows(u.seq, u.lane, u.target)
         })
     }
 

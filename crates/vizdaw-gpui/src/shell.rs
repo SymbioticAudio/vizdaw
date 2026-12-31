@@ -1568,11 +1568,12 @@ impl DocumentWindow {
         }
     }
 
-    /// Track `lane` of the shown sequence, as last fetched.
+    /// Track `lane` of the shown sequence, as last fetched; `None` while
+    /// it is hidden (it has no header then).
     pub(crate) fn lane(&self, lane: u64, cx: &App) -> Option<LaneRow> {
         let s = self.app.read(cx);
         let d = s.store.document(self.doc)?;
-        d.lanes().iter().find(|l| l.id == lane).cloned()
+        d.visible_lanes().find(|l| l.id == lane).cloned()
     }
 
     pub(crate) fn select_track(&mut self, lane: u64, extend: bool, cx: &mut Context<Self>) {
@@ -3018,13 +3019,17 @@ impl Render for DocumentWindow {
             let mixer = self.audio_mixer_ref();
             let s = self.app.read(cx);
             let d = s.store.document(doc);
+            // The headers, one per track row of the canvas.
+            let lanes: Vec<LaneRow> = d
+                .map(|d| d.visible_lanes().cloned().collect())
+                .unwrap_or_default();
             (
                 s.title(doc).unwrap_or_default(),
                 s.is_dirty(doc),
                 d.and_then(|d| bar_state(s, doc, d, true)),
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
-                d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
+                lanes.clone(),
                 d.map(|d| self.track_headers.lane_headers(d))
                     .unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
@@ -3032,13 +3037,13 @@ impl Render for DocumentWindow {
                     let bars = crate::appearance::colour_bars();
                     match d.mixer() {
                         Some(m) => track_headers::lane_bars(
-                            d.lanes(),
+                            &lanes,
                             m.destinations(),
                             &m.snapshot().strips,
                             bars,
                         ),
                         // No mixer: no strip colours (Swift `laneColour`).
-                        None => vec![None; d.lanes().len()],
+                        None => vec![None; lanes.len()],
                     }
                 })
                 .unwrap_or_default(),
@@ -3154,6 +3159,8 @@ impl Render for DocumentWindow {
             self.audio_editor.end_stale_box_edits(window, cx);
             self.audio_check_press(cx);
         }
+        // A menu goes with its track, deleted or hidden.
+        self.arrangement.close_stale_menus(&lanes);
         // The picker's track went: so does the picker.
         if picker.is_none() {
             self.track_headers.input_picker = None;

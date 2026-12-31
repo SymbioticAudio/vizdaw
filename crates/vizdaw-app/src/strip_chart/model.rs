@@ -261,7 +261,7 @@ impl DocumentModel {
         {
             return Some(c);
         }
-        rows.first().map(|r| (seq, r.id))
+        rows.iter().find(|r| !r.hidden).map(|r| (seq, r.id))
     }
 
     /// For a sequence target: shows `lane`.

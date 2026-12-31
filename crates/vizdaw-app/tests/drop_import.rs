@@ -549,3 +549,19 @@ fn off_a_line_a_file_of_another_kind_goes_on_a_new_track() {
     assert_eq!(last_target(&f).lane, Some(33));
     assert_eq!(imports(&f).pop().unwrap().lane, Some(33));
 }
+
+/// With track 2 of 4 hidden, the second row is track 3.
+#[test]
+fn a_file_dropped_on_row_2_goes_to_track_3() {
+    let f = demo_fake();
+    let mut rows: Vec<_> = [41, 42, 43, 44]
+        .iter()
+        .map(|id| support::lane_row(*id, "Track", false))
+        .collect();
+    rows[1].hidden = true;
+    f.set_lanes(3, rows);
+    let f = Arc::new(f);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.drop_on_arrangement(vec!["/in/a.mid".into()], Some(1), 0));
+    assert_eq!(imports(&f)[0].lane, Some(43));
+}

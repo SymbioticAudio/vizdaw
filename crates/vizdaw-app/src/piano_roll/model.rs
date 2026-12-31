@@ -232,7 +232,7 @@ impl DocumentModel {
         let wanted = |row: &LaneRow| match (key.target.lane(), extra) {
             (Some(lane), _) => row.id == lane || extra.is_some_and(|e| e.contains(&row.id)),
             (None, Some(exact)) => exact.contains(&row.id),
-            (None, None) => shown_by_default(row),
+            (None, None) => !row.hidden && shown_by_default(row),
         };
         let rows = self.lane_rows_read(seq);
         let mut fresh = rows.fresh;

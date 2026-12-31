@@ -1601,3 +1601,17 @@ fn builtin_slots_are_left_out_of_dawproject_with_a_line() {
     assert!(!devices.contains(&"Compressor"), "{devices:?}");
     assert!(devices.contains(&"Delay"), "{devices:?}");
 }
+
+/// Hiding a track changes nothing in the project: it still plays.
+#[test]
+fn a_hidden_track_is_exported_like_any_other() {
+    let (doc, seq, lane) = mixed_fixture();
+    let mut b = Builder::from_doc(doc.clone());
+    b.run(Command::Lane(LaneCmd::SetHidden {
+        seq,
+        lanes: vec![lane],
+        hidden: true,
+    }))
+    .unwrap();
+    assert_eq!(run(b.doc(), seq).project_xml, run(&doc, seq).project_xml);
+}

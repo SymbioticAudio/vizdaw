@@ -28,6 +28,8 @@ pub const OFF: &str = "Step entry is off (MIDI > Step Entry).";
 pub const SEQUENCE_CHANGED: &str = "Step entry ended: the sequence changed.";
 /// Step entry ended because its track was deleted.
 pub const TRACK_GONE: &str = "Step entry ended: its track is gone.";
+/// Step entry ended: its track was hidden, and no editor shows it.
+pub const TRACK_HIDDEN: &str = "Step entry ended: its track is hidden.";
 /// Step entry has no track to start on.
 pub const NO_TRACK: &str = "Select a sequence with a track first.";
 
@@ -172,9 +174,10 @@ impl DocumentModel {
     /// shown sequence, else its first track.
     pub fn step_lane(&self) -> Option<LaneRef> {
         let seq = self.selected_seq()?;
-        let lane = self
-            .selected_lane()
-            .or_else(|| self.lanes().first().map(|l| l.id))?;
+        let selected = self.selected_lanes().first().copied();
+        let lane = selected
+            .filter(|&l| self.lanes().iter().any(|r| r.id == l) && self.lane_in_sight(seq, l))
+            .or_else(|| self.visible_lanes().next().map(|l| l.id))?;
         Some(LaneRef { seq, lane })
     }
 
@@ -209,11 +212,14 @@ impl DocumentModel {
         if !self.lanes().iter().any(|l| l.id == t.lane) {
             return Some(TRACK_GONE);
         }
+        if !self.lane_in_sight(t.seq, t.lane) {
+            return Some(TRACK_HIDDEN);
+        }
         None
     }
 
     /// Ends step entry, saying why in the status line, once its target is
-    /// gone (the shown sequence changed, its track was deleted). The
+    /// gone (the shown sequence changed, its track was deleted or hidden). The
     /// document calls it whenever either changes.
     pub(crate) fn check_step_target(&mut self) {
         if let Some(why) = self.step_end_reason() {

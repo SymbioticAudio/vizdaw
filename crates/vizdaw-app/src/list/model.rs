@@ -337,6 +337,7 @@ impl DocumentModel {
             Some(lane) => vec![LaneRef { seq, lane }],
             None => lane_rows
                 .iter()
+                .filter(|l| !l.hidden)
                 .map(|l| LaneRef { seq, lane: l.id })
                 .collect(),
         };
@@ -587,7 +588,8 @@ impl DocumentModel {
                 .and_then(|r| r.lane())
                 .or_else(|| {
                     self.lane_rows(seq)
-                        .first()
+                        .iter()
+                        .find(|l| !l.hidden)
                         .map(|l| LaneRef { seq, lane: l.id })
                 }),
         };
