@@ -134,7 +134,7 @@ All of these are new `RegionCmd` variants, unless they extend `AudioCmd`. Each i
 ### Recording
 
 - At Stop, recorded MIDI on each lane goes into a region per kept pass, through `passes::plan` and `record::apply`. The region spans the recorded range rounded out to bar lines.
-- **Merge (overdub).** If the pass window overlaps an existing region on that take, the recorded events join that region, which grows to cover them. If the window overlaps several regions, they go to the one that starts latest, which grows.
+- **Merge (overdub).** If the pass window overlaps an existing region on that take, the recorded events join that region, which grows to cover them. If the window overlaps several regions, they go to the one that starts latest, which grows. A muted or looped region never takes them. Growing must not change what already plays: a region does not grow if that would uncover events it hides, lengthen a note its end cuts, or let a loop until the next region play on. Such a region still takes a recording that lies wholly inside it, without growing. Otherwise the next region by start is tried, and only if none can take the recording does it get a new region.
 - **Replace.** The cleared range trims or splits the regions in it, then the new region goes in.
 - **Passes as takes.** Each new take gets one region.
 - Step entry and Co-Producer `midi.write_notes` follow the "drawing" rule.

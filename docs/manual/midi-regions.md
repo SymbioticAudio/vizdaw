@@ -56,7 +56,7 @@ Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI fil
 - A note drawn inside a region joins it. A note drawn in empty space gets a new region spanning the bars it covers.
 - The arrangement's Pencil on empty space makes an empty one-bar region.
 - A note moved out of its region joins the region it lands in, or its region grows to cover it.
-- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, but a muted or looped region is left as it is and the overdub gets a region of its own. Over a region that loops until the next one, or over its repeats, that new region starts where the loop starts, so the loop keeps playing. The overdub also gets its own region when making the old one longer would bring back notes or controller moves you trimmed away, or would let a loop play on past the region that ends it.
+- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, but a muted or looped region is left as it is and the overdub gets a region of its own. Over a region that loops until the next one, or over its repeats, that new region starts where the loop starts, so the loop keeps playing. An overdub that reaches past the edge of a trimmed region does not join it if that would bring back notes, ends of held notes or controller moves you trimmed away. Nor does it join a region that ends a loop if the loop would then play on. It goes into another region there that can take it, or else into a new one, and further passes like it join that region.
 
 ## For Co-Producer and scripts
 

@@ -201,10 +201,10 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 /// Inserts `content` into take `take` (the active one when `None`).
 /// Its MIDI goes into one region over the pass window (MIDI regions
 /// spec, "Recording"): with `merge`, the latest-starting region the
-/// span overlaps, muted and looped ones aside, owns it and grows to
-/// cover it, unless that would change what already plays; otherwise a new
-/// region named after the track does. Without a window each event is
-/// placed by the insert rule.
+/// span overlaps, muted and looped ones aside, that can grow to cover it
+/// without changing what already plays, or holds it as it is, owns it;
+/// otherwise a new region named after the track does. Without a window
+/// each event is placed by the insert rule.
 #[allow(clippy::too_many_arguments)]
 fn insert_content(
     d: &mut Document,
@@ -292,10 +292,10 @@ fn region_for(
         return Ok(None);
     };
     if merge {
-        // The latest-starting region the span overlaps, then the higher
-        // id. Not a muted or looped one (owner, 2026-12-23): the notes
-        // would be silent, or play in every repeat.
-        let mut latest = None;
+        // The regions the span overlaps. Not a muted or looped one
+        // (owner, 2026-12-23): the notes would be silent, or play in
+        // every repeat.
+        let mut under = Vec::new();
         let mut from = start;
         for id in d.regions_on(seq, lane, take) {
             let (e, _) = d.event(id)?;
@@ -326,20 +326,28 @@ fn region_for(
                 EventBody::MidiRegion {
                     loop_count: LoopCount::Count(1),
                     ..
-                } if !e.mute => latest = latest.max(Some((s, id, x))),
+                } if !e.mute => under.push((s, id, x)),
                 _ => {}
             }
         }
         start = from;
-        // Nor may the region that stops the loop grow back over its repeats.
-        let latest = latest.filter(|(s, ..)| *s <= lo || from >= lo);
-        if let Some((s, id, x)) = latest {
+        // The latest start first, then the higher id. One that can't take
+        // the pass leaves it to the next, so further passes join the
+        // region an earlier one made.
+        under.sort_unstable();
+        for (s, id, x) in under.into_iter().rev() {
             let (s2, x2) = (s.min(lo), x.max(hi));
             if (s2, x2) == (s, x) {
                 return Ok(Some(id));
             }
-            if !growing_is_heard(d, seq, lane, take, id, (s2, x2))? {
+            // Nor may the region that stops the loop grow back over its
+            // repeats.
+            if (s <= lo || from >= lo) && !growing_is_heard(d, seq, lane, take, id, (s2, x2))? {
                 set_window(d, id, s2, x2)?;
+                return Ok(Some(id));
+            }
+            // The bar lines are outside it, but the events are not.
+            if s <= first && reach <= x {
                 return Ok(Some(id));
             }
         }
@@ -349,8 +357,9 @@ fn region_for(
 
 /// Whether growing region `id` on `take` to `[start, end)` changes what
 /// the take already plays: the region hides an event there, which would
-/// play again, or its start is where a loop until the next region stops,
-/// and that loop would play on.
+/// play again, or cuts a note at its end, which would ring on, or its
+/// start is where a loop until the next region stops, and that loop would
+/// play on.
 fn growing_is_heard(
     d: &Document,
     seq: SeqId,
@@ -366,10 +375,17 @@ fn growing_is_heard(
         .lane(seq, lane)?
         .take(take)
         .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
-    let hidden = |t: Tick| start <= t && t < end && !(s <= t && t < x);
+    let uncovers = |e: &Event| {
+        if s <= e.tick && e.tick < x {
+            let cut = matches!(e.body, EventBody::Note { duration, .. } if e.tick + duration > x);
+            cut && end > x
+        } else {
+            start <= e.tick && e.tick < end
+        }
+    };
     if t.events
         .values()
-        .any(|e| e.region == Some(id) && hidden(e.tick))
+        .any(|e| e.region == Some(id) && uncovers(e))
     {
         return Ok(true);
     }
