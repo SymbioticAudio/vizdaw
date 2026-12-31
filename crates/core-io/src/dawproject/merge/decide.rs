@@ -40,7 +40,8 @@
 //!   own length, with play quantize or with a pattern (the reason is in the
 //!   detail): the export's transform has no inverse. Theirs' notes and
 //!   regions on such a track are a take conflict instead
-//!   ([`text::CONFLICT_TAKE`]);
+//!   ([`text::THEIRS_TAKE`], or [`text::CONFLICT_TAKE`] when ours
+//!   changed the track too);
 //! - theirs' curves on sends and plug-in parameters when the file was
 //!   matched without VizDAW's tags (a track or strip paired by name or
 //!   order, [`text::CURVES_UNMATCHED`]): ours' stay as they are (Task 7
@@ -187,6 +188,9 @@ pub struct Decision {
     pub ours: Option<String>,
     /// Theirs' value as the app shows it, when theirs has one.
     pub theirs: Option<String>,
+    /// A take conflict only theirs changed: ours plays what the merge does
+    /// not edit ([`text::THEIRS_TAKE`]).
+    pub there_only: bool,
 }
 
 /// The preview's counts (Ruling 15).
@@ -1437,6 +1441,7 @@ impl<'a> Decider<'a> {
             what,
             ours,
             theirs,
+            there_only: false,
         });
     }
 
@@ -1666,14 +1671,18 @@ impl<'a> Decider<'a> {
         // (automation), never edits (Task 6 fix round 1, C1).
         let why = self.transformed(o);
         let fixed = why.is_some();
+        // The second value: only theirs changed it.
         let take = |out: Outcome| match out {
-            Outcome::Theirs if fixed => Outcome::Conflict,
-            out => out,
+            Outcome::Theirs if fixed => (Outcome::Conflict, true),
+            out => (out, false),
         };
         // A pattern's hits look like notes that could be edited, so the
         // reason is given.
-        let part = |what: &str, out: &Outcome| {
-            let what = format!("Track '{name}': {what}");
+        let part = |what: &str, out: &Outcome, there_only: bool| {
+            let mut what = format!("Track '{name}': {what}");
+            if there_only {
+                what = text::there_only(&what);
+            }
             match why {
                 Some(why) if why == text::WITH_PATTERN && *out == Outcome::Conflict => {
                     text::track_plays(&what, why)
@@ -1683,16 +1692,16 @@ impl<'a> Decider<'a> {
         };
         let notes_of = |x: &PTrack| count(x.notes_played.len(), "note", "notes");
         if let Some(out) = outcome(notes_eq(bt, tt), notes_eq(bt, ot), || notes_eq(ot, tt)) {
-            let out = take(out);
-            let what = part("notes", &out);
-            self.push_with(
-                Unit::Notes,
+            let (outcome, there_only) = take(out);
+            self.out.push(Decision {
+                unit: Unit::Notes,
                 row,
-                out,
-                what,
-                Some(notes_of(ot)),
-                Some(notes_of(tt)),
-            );
+                what: part("notes", &outcome, there_only),
+                outcome,
+                ours: Some(notes_of(ot)),
+                theirs: Some(notes_of(tt)),
+                there_only,
+            });
         }
         let regions_of = |x: &PTrack| count(x.regions.len(), "region", "regions");
         let (rb, ro, rt) = (
@@ -1701,16 +1710,16 @@ impl<'a> Decider<'a> {
             self.regions_eq((Side::Ours, o), (Side::Theirs, t)),
         );
         if let Some(out) = outcome(rb, ro, || rt) {
-            let out = take(out);
-            let what = part("regions", &out);
-            self.push_with(
-                Unit::Regions,
+            let (outcome, there_only) = take(out);
+            self.out.push(Decision {
+                unit: Unit::Regions,
                 row,
-                out,
-                what,
-                Some(regions_of(ot)),
-                Some(regions_of(tt)),
-            );
+                what: part("regions", &outcome, there_only),
+                outcome,
+                ours: Some(regions_of(ot)),
+                theirs: Some(regions_of(tt)),
+                there_only,
+            });
         }
         let curves = [
             self.curves(Side::Base, b),

@@ -17,7 +17,8 @@ use core_io::dawproject::import::{FROM_VIZDAW, ImportEnv, MediaSource, map};
 use core_io::dawproject::merge::apply::{LABEL, apply_merge};
 use core_io::dawproject::merge::decide::{Decision, MergePlan, MergePreview, Outcome, Unit, plan};
 use core_io::dawproject::merge::text::{
-    self, CONFLICT_SETTING, CONFLICT_TAKE, DELETED_HERE, KEPT_EMPTY, NOT_APPLIED, NOTHING, summary,
+    self, CONFLICT_SETTING, CONFLICT_TAKE, DELETED_HERE, KEPT_EMPTY, NOT_APPLIED, NOTHING,
+    THEIRS_TAKE, summary,
 };
 use core_io::dawproject::merge::theirs::{Theirs, theirs};
 use core_io::dawproject::package::open;
@@ -555,7 +556,13 @@ fn both_changed_notes_become_an_alternate_take() {
             .values()
             .all(|e| !matches!(e.body, EventBody::Reference { .. }))
     );
+    assert_eq!(p.preview.conflict_lines, ["Track 'Bass': notes"]);
     let line = item(&report, ItemKind::Conflict, CONFLICT_TAKE);
+    assert_eq!(
+        line.what,
+        "Tracks changed here and in the other DAW (the other DAW's version is an alternate take)"
+    );
+    assert!(!report.items.iter().any(|i| i.what == THEIRS_TAKE));
     assert_eq!(
         line.details,
         vec!["Bass: take \u{201c}Returned 2026-11-13\u{201d}".to_owned()]
@@ -1479,7 +1486,7 @@ fn third_note<'a>(p: &'a mut DpProject, name: &str) -> &'a mut DpNote {
 /// C1: theirs changes one played note of "Loop" (its third, on the third
 /// pass when it loops). The export's tick transform has no inverse, so
 /// ours' notes stay as they are on every pass and theirs' version becomes
-/// the take "Returned 2026-11-13", listed under `CONFLICT_TAKE`.
+/// the take "Returned 2026-11-13", listed under `THEIRS_TAKE`.
 fn transformed_track_keeps_ours(doc: Document, seq: SeqId) {
     let t = trip(&doc, seq);
     let path = return_file(&t, strip(), |p, _| third_note(p, "Loop").key = 64);
@@ -1490,7 +1497,11 @@ fn transformed_track_keeps_ours(doc: Document, seq: SeqId) {
         .find(|d| d.unit == Unit::Notes)
         .unwrap_or_else(|| panic!("{:#?}", p.decisions));
     assert_eq!(notes.outcome, Outcome::Conflict, "{notes:?}");
-    assert_eq!(notes.what, "Track 'Loop': notes");
+    assert_eq!(
+        notes.what,
+        "Track 'Loop': notes, changed only in the other DAW"
+    );
+    assert_eq!(p.preview.conflict_lines, std::slice::from_ref(&notes.what));
     assert_eq!(p.preview.applied, 0, "{:?}", p.preview);
 
     let loop_of = |doc: &Document| lane(doc, seq, "Loop").clone();
@@ -1515,7 +1526,7 @@ fn transformed_track_keeps_ours(doc: Document, seq: SeqId) {
         "{returned:?}"
     );
     assert_eq!(
-        item(&report, ItemKind::Conflict, CONFLICT_TAKE).details,
+        item(&report, ItemKind::Conflict, THEIRS_TAKE).details,
         vec!["Loop: take \u{201c}Returned 2026-11-13\u{201d}".to_owned()]
     );
     assert_eq!(h.undo_label(), Some(LABEL));
@@ -2160,6 +2171,7 @@ fn an_error_midway_then_abort_restores_the_project() {
         what: "Tempo map".into(),
         ours: None,
         theirs: None,
+        there_only: false,
     });
     let mut h = History::new(t.base_doc.clone());
     h.begin(LABEL).unwrap();
@@ -4363,7 +4375,7 @@ fn regions_on_a_track_with_its_own_length_become_a_take() {
         "{returned:#?}"
     );
     assert_eq!(
-        item(&report, ItemKind::Conflict, CONFLICT_TAKE).details,
+        item(&report, ItemKind::Conflict, THEIRS_TAKE).details,
         vec!["Keys: take \u{201c}Returned 2026-11-13\u{201d}".to_owned()]
     );
 }
@@ -5709,15 +5721,27 @@ const PATTERN_TAKE: &str =
     "Loop: take \u{201c}Returned 2026-11-13\u{201d} (the track plays with a pattern)";
 
 /// Track "Loop" plays what it played in `doc`, and theirs' version is the
-/// take "Returned …", listed with the reason. Returns the take's notes.
+/// take "Returned …", listed with the reason as changed there only.
+/// Returns the take's notes.
 fn kept_with_a_take(h: &History, report: &Report, doc: &Document, seq: SeqId) -> Vec<(i64, u8)> {
+    kept_with_a_take_under(THEIRS_TAKE, h, report, doc, seq)
+}
+
+/// [`kept_with_a_take`], listed under `heading` and not under the other one.
+fn kept_with_a_take_under(
+    heading: &str,
+    h: &History,
+    report: &Report,
+    doc: &Document,
+    seq: SeqId,
+) -> Vec<(i64, u8)> {
     let (was, now) = (lane(doc, seq, "Loop"), lane(h.doc(), seq, "Loop"));
     assert_eq!(now.active_take, was.active_take);
     assert_eq!(now.active(), was.active());
-    assert_eq!(
-        details(report, ItemKind::Conflict, CONFLICT_TAKE),
-        [PATTERN_TAKE]
-    );
+    assert_eq!(details(report, ItemKind::Conflict, heading), [PATTERN_TAKE]);
+    let headings = [CONFLICT_TAKE, THEIRS_TAKE];
+    let listed = |i: &&core_io::report::Item| headings.contains(&i.what.as_str());
+    assert_eq!(report.items.iter().filter(listed).count(), 1);
     let events = &take(now, "Returned 2026-11-13").events;
     assert!(events.values().all(|e| e.pattern().is_none()));
     let mut notes: Vec<(i64, u8)> = events
@@ -5828,7 +5852,7 @@ fn their_edits_on_a_pattern_track_become_a_take() {
         assert_eq!(notes.outcome, Outcome::Conflict);
         assert_eq!(
             notes.what,
-            "Track 'Loop': notes (the track plays with a pattern)"
+            "Track 'Loop': notes, changed only in the other DAW (the track plays with a pattern)"
         );
         assert_eq!(p.preview.conflict_lines, std::slice::from_ref(&notes.what));
         assert_eq!(p.preview.applied, 0);
@@ -5836,6 +5860,64 @@ fn their_edits_on_a_pattern_track_become_a_take() {
         assert_eq!(theirs.len(), BEAT.len());
         assert!(theirs.contains(&(BAR, 50)) && theirs.contains(&(BAR + 3 * Q, 51)));
     }
+}
+
+/// `edit` made to the file of `doc`, merged into `ours`.
+fn merged_into(
+    doc: &Document,
+    seq: SeqId,
+    ours: &Document,
+    edit: impl FnOnce(&mut DpProject),
+) -> (History, Report, MergePlan) {
+    let t = trip(doc, seq);
+    let path = return_file(&t, strip(), |p, _| edit(p));
+    let p = plan_of(&t, &path, ours);
+    let (h, report) = apply_on(ours, &p);
+    (h, report, p)
+}
+
+/// The report says that the track was changed here too, so the take lacks
+/// those changes: a note added here beside the pattern, or the pattern
+/// itself changed.
+#[test]
+fn a_pattern_track_changed_on_both_sides_says_so() {
+    let (doc, seq) = with_pattern(|_, _, _| {});
+    let id = lane(&doc, seq, "Loop").id;
+    let mut with_a_note = History::new(doc.clone());
+    add_note(&mut with_a_note, seq, id, 4 * BAR, 62);
+    let mut with_a_pattern = History::new(doc.clone());
+    let more = pattern_spec(5 * BAR, beat_rows());
+    insert(&mut with_a_pattern, seq, id, vec![more]);
+    for ours in [with_a_note.doc(), with_a_pattern.doc()] {
+        let (h, report, p) = merged_into(&doc, seq, ours, |p| {
+            clip_notes(beat_clip(p))[0].key = 50;
+        });
+        assert_eq!(patterns(h.doc()), patterns(ours));
+        assert_eq!(
+            p.preview.conflict_lines,
+            ["Track 'Loop': notes (the track plays with a pattern)"]
+        );
+        let theirs = kept_with_a_take_under(CONFLICT_TAKE, &h, &report, ours, seq);
+        assert_eq!(theirs.len(), BEAT.len(), "without what was added here");
+    }
+}
+
+/// Theirs changed the notes of a split track and ours its audio: the track
+/// was changed here too.
+#[test]
+fn a_split_track_changed_here_in_its_other_half_says_so() {
+    let (doc, seq) = with_pattern(|_, _, _| {});
+    let id = lane(&doc, seq, "Loop").id;
+    let doc = with_audio(&doc, seq, id, 0);
+    let ours = with_audio(&doc, seq, id, 4 * BAR);
+    let (h, report, p) = merged_into(&doc, seq, &ours, |p| {
+        clip_notes(beat_clip(p))[0].key = 50;
+    });
+    assert_eq!(
+        p.preview.conflict_lines,
+        ["Track 'Loop': notes, changed only in the other DAW (the track plays with a pattern)"]
+    );
+    kept_with_a_take_under(CONFLICT_TAKE, &h, &report, &ours, seq);
 }
 
 #[test]
@@ -6080,17 +6162,19 @@ fn a_hidden_take_with_only_a_pattern_is_not_theirs() {
     beside_a_hidden_pattern(&[]);
 }
 
+/// `doc` with an audio region at `tick` of `lane`.
+fn with_audio(doc: &Document, seq: SeqId, lane: LaneId, tick: i64) -> Document {
+    let mut b = Builder::from_doc(doc.clone());
+    let media = *b.doc().media().keys().next().unwrap();
+    b.region(seq, lane, tick, media, 0, 48_000, 0.0, no_fade(), no_fade())
+        .unwrap();
+    b.finish()
+}
+
 /// Of a split track, only the half that holds a pattern is said to keep
 /// it.
 #[test]
 fn only_the_half_with_the_pattern_says_it_stays() {
-    let with_audio = |doc: &Document, seq, lane| {
-        let mut b = Builder::from_doc(doc.clone());
-        let media = *b.doc().media().keys().next().unwrap();
-        b.region(seq, lane, 0, media, 0, 48_000, 0.0, no_fade(), no_fade())
-            .unwrap();
-        b.finish()
-    };
     let without = |doc: Document, seq, names: &[&str]| {
         let (_, report, _) = merged_beside_patterns((doc, seq), |p| {
             for name in names {
@@ -6101,7 +6185,7 @@ fn only_the_half_with_the_pattern_says_it_stays() {
         details(&report, ItemKind::Conflict, KEPT_EMPTY)
     };
     let (doc, seq) = with_pattern(|_, _, _| {});
-    let doc = with_audio(&doc, seq, lane(&doc, seq, "Loop").id);
+    let doc = with_audio(&doc, seq, lane(&doc, seq, "Loop").id, 0);
     let (notes, audio) = ("Track 'Loop' (its patterns stay)", "Track 'Loop audio'");
     assert_eq!(without(doc.clone(), seq, &["Loop audio"]), [audio]);
     assert_eq!(without(doc.clone(), seq, &["Loop"]), [notes]);
@@ -6112,7 +6196,7 @@ fn only_the_half_with_the_pattern_says_it_stays() {
     let mut all = doc.sequences().values();
     let groove = all.find(|s| s.name == "Groove").unwrap();
     let (inner, at) = (groove.id, groove.lanes.front().unwrap().id);
-    let doc = with_audio(&doc, inner, at);
+    let doc = with_audio(&doc, inner, at, 0);
     let audio = "Track 'Loop audio' (its patterns stay)";
     assert_eq!(without(doc, seq, &["Loop audio"]), [audio]);
 }
@@ -6173,6 +6257,8 @@ stripped!(
     only_the_half_with_the_pattern_says_it_stays,
     an_unchanged_song_merges_to_the_same_song,
     their_edits_on_a_pattern_track_become_a_take,
+    a_pattern_track_changed_on_both_sides_says_so,
+    a_split_track_changed_here_in_its_other_half_says_so,
     their_deleted_clip_does_not_delete_a_pattern,
     new_notes_never_go_into_a_pattern,
     another_tracks_edits_still_merge,

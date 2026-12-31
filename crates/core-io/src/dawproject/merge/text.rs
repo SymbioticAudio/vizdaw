@@ -8,11 +8,15 @@ use crate::report::ItemKind;
 
 // ---------------------------------------------------------------- Conflicts
 
-/// Conflicts: a track part changed on both sides, or changed by theirs on a
-/// track the merge does not edit (it plays its own loop or length, with
-/// play quantize or with a pattern); theirs became an alternate take. Detail [`conflict_take`], and why when the track plays
-/// with a pattern ([`track_plays`]).
+/// Conflicts: a track's notes or regions changed on both sides; theirs
+/// became an alternate take. Detail [`conflict_take`], and why when the
+/// track plays with a pattern ([`track_plays`]).
 pub const CONFLICT_TAKE: &str =
+    "Tracks changed here and in the other DAW (the other DAW's version is an alternate take)";
+/// Conflicts: a track only theirs changed, which the merge does not edit
+/// (it plays its own loop or length, with play quantize or with a
+/// pattern); theirs became an alternate take. Detail as [`CONFLICT_TAKE`]'s.
+pub const THEIRS_TAKE: &str =
     "Tracks the other DAW changed (the other DAW's version is an alternate take)";
 /// Conflicts: a setting changed on both sides; ours was kept. Detail
 /// [`conflict_setting`].
@@ -111,8 +115,9 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 18] = [
+pub const LINES: [(&str, ItemKind); 19] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
+    (THEIRS_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
     (KEPT_EMPTY, ItemKind::Conflict),
     (DELETED_THERE, ItemKind::Conflict),
@@ -159,12 +164,17 @@ pub fn track_plays(what: &str, why: &str) -> String {
     format!("{what} (the track plays {why})")
 }
 
+/// `what` of a take conflict that ours did not change ([`THEIRS_TAKE`]).
+pub fn there_only(what: &str) -> String {
+    format!("{what}, changed only in the other DAW")
+}
+
 /// [`KEPT_EMPTY`]'s detail for a track part that plays patterns, which stay.
 pub fn patterns_stay(what: &str) -> String {
     format!("{what} (its patterns stay)")
 }
 
-/// [`CONFLICT_TAKE`]'s detail: "<track>: take “<take>”".
+/// [`CONFLICT_TAKE`]'s and [`THEIRS_TAKE`]'s detail: "<track>: take “<take>”".
 pub fn conflict_take(track: &str, take: &str) -> String {
     format!("{track}: take \u{201c}{take}\u{201d}")
 }
