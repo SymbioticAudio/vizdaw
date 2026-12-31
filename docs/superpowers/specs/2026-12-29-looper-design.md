@@ -1,6 +1,6 @@
 # Looper: design
 
-29 December 2026. For VizDAW, first release after 27.2. Approved by the owner on 29 December 2026. Nothing is built yet.
+29 December 2026. For VizDAW, first release after 27.2. Approved by the owner on 29 December 2026. Built on 29 and 30 December 2026; the manual page `docs/manual/looper.md` describes what it does.
 Mockup: `docs/mockups/looper.html`. **(owner)** marks what the owner decided; everything else is a proposal.
 
 ## 1. What it is and why
@@ -170,7 +170,7 @@ A MIDI press reaches the engine today up to about 16 ms plus one audio block lat
 
 **Exports:** DAWproject, AAF and MIDI leave the looper out, with a line that suggests To track.
 
-**Song format:** one new version. Songs without a looper are written as before. 27.2 will refuse a song with one, with its usual message.
+**Song format:** one new version. Every song is written in it, with a looper or without, so 27.2 will refuse any song saved by this version, with its usual message.
 
 ## 7. Tests
 

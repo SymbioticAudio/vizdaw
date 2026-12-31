@@ -264,13 +264,11 @@ impl Customizer {
     }
 
     /// The picker's commands, in registry order, whose title, menu or id
-    /// contains `query` (trimmed, any case); a blank query gives all. The
-    /// looper's show only `beside_looper`, while the app does not offer it.
-    pub fn commands(&self, query: &str, beside_looper: bool) -> Vec<CommandRow> {
+    /// contains `query` (trimmed, any case); a blank query gives all.
+    pub fn commands(&self, query: &str) -> Vec<CommandRow> {
         let q = query.trim().to_lowercase();
         registry::COMMANDS
             .iter()
-            .filter(|c| !core_control::looper::is_hidden(c.id, beside_looper))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)

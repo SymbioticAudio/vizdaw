@@ -644,6 +644,35 @@ pub fn sets_loop_range_cmd(cmd: &core_model::command::Command) -> bool {
     matches!(cmd, Command::Sequence(SequenceCmd::SetLoopRange { .. }))
 }
 
+/// Whether an edit by hand lets a loop that ended a moment ago make its step
+/// first. What is heard at once does not wait: levels, switches and the other
+/// moves in the mixer and on a looper's card.
+pub fn waits_for_loops_cmd(cmd: &core_model::command::Command) -> bool {
+    use core_model::command::looper::{LoopChange, LooperCmd};
+    use core_model::command::{Command, LaneCmd, MixerCmd, SettingsCmd};
+    match cmd {
+        Command::Mixer(m) => !matches!(
+            m,
+            MixerCmd::SetGain { .. }
+                | MixerCmd::SetPan { .. }
+                | MixerCmd::SetMute { .. }
+                | MixerCmd::SetSolo { .. }
+                | MixerCmd::EditSend { .. }
+                | MixerCmd::SetEq { .. }
+                | MixerCmd::SetBypass { .. }
+                | MixerCmd::SetPluginParams { .. }
+                | MixerCmd::SetPluginState { .. }
+                | MixerCmd::SetAutomationMode { .. }
+        ),
+        Command::Lane(LaneCmd::SetFlags { .. } | LaneCmd::SetMonitor { .. })
+        | Command::Settings(SettingsCmd::SetClick { .. }) => false,
+        Command::Looper(LooperCmd::Set { change, .. }) => {
+            matches!(change, LoopChange::Length { .. })
+        }
+        _ => true,
+    }
+}
+
 /// [`waits_for_recording`] for the model's command, once converted.
 pub fn waits_for_recording_cmd(cmd: &core_model::command::Command) -> bool {
     use core_model::command::{Command, lane::LaneCmd};

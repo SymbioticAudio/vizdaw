@@ -11,7 +11,7 @@
 //! long as it is, but silent, so that it keeps its place.
 
 use super::board::{Board, LooperView};
-use super::processor::{BOTH, Back, Deck, Ends, Msg, Pressed, Settings, Switches, Taken};
+use super::processor::{BOTH, Back, Deck, Ends, Msg, Pressed, Settings, Switches, Taken, records};
 use super::resample::layer_frames;
 use super::sounds::{Held, Job, Known, LayerSound, Name, Side, Sound};
 use core_dsp::looper::{
@@ -20,7 +20,7 @@ use core_dsp::looper::{
 };
 use core_engine::backend::BlockInfo;
 use core_model::ids::MediaId;
-use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
+use core_model::looper::{LOOPER_SECONDS, LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crossbeam_queue::ArrayQueue;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -39,8 +39,6 @@ const SPARE_LAYERS: usize = 16;
 /// not fit is offered again.
 const MSGS: usize = 64;
 const BACK: usize = 1_024;
-/// The longest a looper records, over all its layers.
-const LIMIT_SECONDS: f64 = 600.0;
 /// Chunks the engine keeps back while it records.
 const KEPT_BACK: i64 = 2;
 /// How often the store's thread looks while a loop records, or was just
@@ -156,7 +154,9 @@ pub(super) struct Shared {
     desk: Mutex<Desk>,
     /// The engine's one place. Whoever works with it takes it out and puts
     /// it back: the effect for a block, the store to end a take, or to give
-    /// it to a new effect. Neither waits for the other on the audio thread.
+    /// it to a new effect. The queue itself waits for one that is stopped
+    /// within the few instructions of a push or a pop; the store does that
+    /// only when blocks stand still, another song plays, or the slot goes.
     pub deck: ArrayQueue<Box<Deck>>,
     /// How many blocks there were when last looked, and since when.
     seen: Mutex<(u32, Instant)>,
@@ -202,9 +202,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How many chunks of 10 minutes there are.
+/// How many chunks of [`LOOPER_SECONDS`] there are.
 fn limit(rate: f64) -> usize {
-    ((LIMIT_SECONDS * rate).ceil() as usize).div_ceil(CHUNK_FRAMES)
+    ((LOOPER_SECONDS * rate).ceil() as usize).div_ceil(CHUNK_FRAMES)
+}
+
+/// The frames of the longest loop that a looper records at `rate`: its whole
+/// memory.
+pub fn longest_loop(rate: f64) -> u64 {
+    (limit(rate) * CHUNK_FRAMES) as u64
 }
 
 /// The chunks a layer holds.
@@ -967,6 +973,25 @@ impl LoopStore {
         self.is_owed(id, &self.shared.due)
     }
 
+    /// Whether a take of loop `id` is over whose layer is still to come, as
+    /// far as that is known: a press that waits while it records may end it.
+    pub fn ends(&self, id: LoopId) -> bool {
+        let shared = &*self.shared;
+        let i = usize::from(id == LoopId::Two);
+        let waits = shared.taken.load(Ordering::Acquire) != shared.pressed.load(Ordering::Acquire);
+        let due = shared.due.get(i).is_some_and(|d| d.load(Ordering::Acquire));
+        if due {
+            return true;
+        }
+        let state = shared.board.read().loops.get(i).map(|v| v.state);
+        if waits && state.is_some_and(records) {
+            return true;
+        }
+        let desk = lock(&shared.desk);
+        let mut events = desk.events.iter();
+        events.any(|e| matches!(e, StoreEvent::LayerDone { loop_, .. } if *loop_ == id))
+    }
+
     fn is_owed(&self, id: LoopId, flags: &[AtomicBool; 2]) -> bool {
         let shared = &*self.shared;
         // In this order: see `Deck::play`.
@@ -1057,7 +1082,7 @@ impl LoopStore {
             deck.show_on(shared);
             if deck.engine.is_some() {
                 let rate = deck.rate;
-                self.renew(&mut deck, desk, rate, 0, Some(passed));
+                self.renew(&mut deck, desk, rate, Some(passed));
                 deck.paused = paused;
                 shared.fresh.store(true, Ordering::Release);
             }
@@ -1083,7 +1108,7 @@ impl LoopStore {
         if deck.engine.is_some() {
             deck.stop();
             let rate = deck.rate;
-            self.renew(&mut deck, desk, rate, 0, None);
+            self.renew(&mut deck, desk, rate, None);
             deck.song_stopped();
             deck.show_on(shared);
             shared.fresh.store(true, Ordering::Release);
@@ -1125,7 +1150,7 @@ impl LoopStore {
 
     /// Readies the engine, with its loops, for an effect that starts at
     /// `rate`. False while another effect still has it.
-    pub(super) fn start(&self, rate: f64, max_frames: usize) -> bool {
+    pub(super) fn start(&self, rate: f64) -> bool {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         if shared.running.load(Ordering::Acquire) {
@@ -1137,7 +1162,7 @@ impl LoopStore {
         // A take ends with a restart, and one that waits is given up: a new
         // engine has neither.
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
-            self.renew(&mut deck, desk, rate, max_frames, Some(0));
+            self.renew(&mut deck, desk, rate, Some(0));
         }
         shared.fresh.store(true, Ordering::Release);
         shared.put_deck(deck);
@@ -1159,14 +1184,7 @@ impl LoopStore {
     /// Gives `deck` a new engine at `rate` with the same loops. They play on:
     /// it has run for `passed` frames after the last block. None: they are
     /// stopped.
-    fn renew(
-        &self,
-        deck: &mut Deck,
-        desk: &mut Desk,
-        rate: f64,
-        max_frames: usize,
-        passed: Option<u64>,
-    ) {
+    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, passed: Option<u64>) {
         let shared = &*self.shared;
         let from = deck.rate;
         let settled = shared.settle(deck, desk);
@@ -1188,7 +1206,7 @@ impl LoopStore {
         desk.sent = desk.wanted;
         // The old engine goes with the two chunks that each loop may have
         // kept back, so what is held is counted afresh.
-        drop(deck.replace(rate, max_frames, &desk.sent, taken));
+        drop(deck.replace(rate, &desk.sent, taken));
         desk.arriving.clear();
         let mut supply = lock(&shared.supply);
         supply.places = limit(rate);
@@ -1249,7 +1267,7 @@ mod tests {
         let mut next_look = || shared.next_look(&mut seen);
         assert!(store.press(Press::Stop, 0));
         assert_eq!(next_look(), None, "no effect runs");
-        assert!(store.start(48_000.0, 512));
+        assert!(store.start(48_000.0));
         assert_eq!(next_look(), Some(OFTEN), "a press waits");
         shared.taken.fetch_add(1, Ordering::Release);
         assert_eq!(next_look(), None);

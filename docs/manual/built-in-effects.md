@@ -8,7 +8,7 @@ commands: [mixer.add_insert, mixer.set_param, mixer.load_preset, plugins.show_pa
 
 ## What they are
 
-VizDAW comes with nine effects of its own. They need no installing and no scan, and they sound the same on macOS, Linux and Windows, so a song keeps its sound when you move it between systems.
+VizDAW comes with ten effects of its own. They need no installing and no scan, and they sound the same on macOS, Linux and Windows, so a song keeps its sound when you move it between systems.
 - [Channel EQ](channel-eq.md): a seven-band EQ with high-pass and low-pass filters. It is the EQ new channels get.
 - [Reverb](reverb.md): room, hall and plate.
 - [Delay](delay.md): echoes in time with the song, with ping-pong.
@@ -18,6 +18,9 @@ VizDAW comes with nine effects of its own. They need no installing and no scan, 
 - [Modulation](modulation.md): chorus, flanger and phaser.
 - [Gate](gate.md): silences bleed and noise, or chops a pad from a key.
 - [Saturator](saturator.md): warmth to crunch, with oversampling.
+- [Looper](looper.md): records what you play and repeats it in layers.
+
+The Looper works differently from the others: it has buttons in place of parameters, so what this page says about the parameter list, presets and automation does not apply to it.
 
 ## Add one
 
@@ -58,7 +61,7 @@ Only two built-in effects delay the sound, and VizDAW lines the rest of the mix 
 - The **Limiter** looks 5 ms ahead, always.
 - The **Saturator** delays the sound by a few samples when its **Oversampling** is on.
 
-The other seven add no delay. A bypassed effect keeps its latency, so bypassing never shifts the timing.
+The other eight add no delay. A bypassed effect keeps its latency, so bypassing never shifts the timing.
 
 ## Live and bounce sound the same
 

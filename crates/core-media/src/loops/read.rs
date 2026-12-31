@@ -3,11 +3,11 @@
 use crate::MediaError;
 use crate::caf::CafReader;
 use core_dsp::looper::{CHUNK_FRAMES, LayerPcm};
+use core_model::looper::LONGEST_LOOP_SECONDS;
 use std::path::Path;
 
-/// The longest layer that is written or read. A looper's memory holds 10
-/// minutes; what is left out as silent, and Half, can make a layer longer.
-const MOST_SECONDS: u64 = 40 * 60;
+/// The longest layer that is written or read: as long as the song takes one.
+const MOST_SECONDS: u64 = LONGEST_LOOP_SECONDS as u64;
 /// The most frames, whatever the rate: 3.7 GB in memory.
 pub(super) const MOST_FRAMES: u64 = MOST_SECONDS * 192_000;
 
@@ -45,7 +45,7 @@ fn room(frames: u64) -> Result<Vec<f32>, MediaError> {
 /// Reads a layer's file, also one a crash left: bit for bit what was written,
 /// at the file's own rate. The looper brings it to its engine's. A file of
 /// one channel gives it on both sides. Not on the main thread: a layer may be
-/// 10 minutes long.
+/// as long as [`LONGEST_LOOP_SECONDS`].
 pub fn read_layer(path: &Path) -> Result<LayerPcm, MediaError> {
     let reader = CafReader::open(path)?;
     let frames = reader.info().frames;

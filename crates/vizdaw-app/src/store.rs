@@ -320,11 +320,6 @@ impl DocumentStore {
         self.core.clone()
     }
 
-    /// Whether an open song has a looper: its commands show in the lists.
-    pub fn has_looper(&self) -> bool {
-        self.documents.values().any(DocumentModel::has_looper)
-    }
-
     pub fn document(&self, id: DocId) -> Option<&DocumentModel> {
         self.documents.get(&id)
     }
@@ -597,6 +592,12 @@ impl DocumentStore {
             .filter(|(_, d)| d.learn.is_learning())
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// Drops every run of taps. True if there was one.
+    pub fn cancel_taps(&mut self) -> bool {
+        let documents = self.documents.values_mut();
+        documents.fold(false, |any, d| d.cancel_taps() | any)
     }
 
     /// A window closed: its document goes. Closing twice is harmless.

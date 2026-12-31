@@ -71,6 +71,7 @@ pub const SOURCES: &[(&str, &str)] = &[
         "list-editor.md",
         include_str!("../../../docs/manual/list-editor.md"),
     ),
+    ("looper.md", include_str!("../../../docs/manual/looper.md")),
     (
         "markers-and-tempo.md",
         include_str!("../../../docs/manual/markers-and-tempo.md"),

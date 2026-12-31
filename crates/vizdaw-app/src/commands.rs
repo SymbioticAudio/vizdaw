@@ -37,7 +37,7 @@ use crate::step_entry::STEP_COMMANDS;
 pub use crate::take_commands::TAKE_COMMANDS;
 pub use crate::track_routing::ROUTING_COMMANDS;
 use crate::transport_bar::TransportLayout;
-use crate::transport_fields::{READOUT_RECORDING, TransportField};
+use crate::transport_fields::{READOUT_RECORDING, TransportField, readout_refusal};
 
 /// The registry IDs `run` handles.
 pub const DOCUMENT_COMMANDS: &[&str] = &[
@@ -220,6 +220,7 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
     "transport.loop_to_selection",
     "transport.insert_tempo",
     "transport.insert_meter",
+    TAP_TEMPO,
     "transport.go_position",
     "transport.go_edit_in",
     "transport.record",
@@ -331,6 +332,9 @@ const LOOP_RANGE_COMMANDS: &[&str] = &[
 /// Insert Tempo Change and Insert Meter Change (slice s88 Task 10b). They
 /// have no key of their own, so a text field never holds them.
 const MAP_CHANGE_COMMANDS: &[&str] = &["transport.insert_tempo", "transport.insert_meter"];
+/// Tap Tempo: one tap, now. The window times a key's and a learned MIDI
+/// message's itself.
+pub const TAP_TEMPO: &str = "transport.tap_tempo";
 /// An insert refused with no word from the core.
 const MAP_CHANGE_REFUSED: &str = "The change was refused.";
 
@@ -606,7 +610,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         return false;
     }
     match id {
-        "edit.undo" => doc.can_undo() && !doc.gesture_open(),
+        "edit.undo" => doc.tapping() || (doc.can_undo() && !doc.gesture_open()),
         "edit.redo" => doc.can_redo() && !doc.gesture_open(),
         // Midi-regions Task 12: any song with a shown sequence; a
         // playhead outside every region says so when it runs.
@@ -741,6 +745,11 @@ pub fn perform_from_menu_in(
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
+        // Taps go first, as with Esc: Undo means them and not the edit
+        // before them. Redo drops them and goes on.
+        if doc.cancel_taps() && undo {
+            return Ok(ran(doc));
+        }
         if !(if undo { doc.can_undo() } else { doc.can_redo() }) {
             return Err(refused(
                 doc,
@@ -1231,7 +1240,10 @@ fn select_new(doc: &mut DocumentModel, seq: u64, before: &[u64]) {
 }
 
 /// Undo or Redo over the channel: a busy core is the call's `busy` error.
+/// Taps are dropped, and the step is made all the same: a program means its
+/// step.
 fn run_step(undo: bool, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    doc.cancel_taps();
     let has = if undo { doc.can_undo() } else { doc.can_redo() };
     if !has {
         return Err(unavailable(if undo {
@@ -1402,6 +1414,7 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         _ if MAP_CHANGE_COMMANDS.contains(&id) => {
             seq && !doc.gesture_open() && !doc.map_change_waits()
         }
+        TAP_TEMPO => readout_refusal(doc).is_none(),
         // Locators need no sequence, as in `run`.
         _ if locator(id).is_some() => true,
         _ => seq,
@@ -1532,6 +1545,12 @@ fn run_transport(
         }
         _ if LOOP_RANGE_COMMANDS.contains(&id) => run_loop_range(id, args, doc)?,
         _ if MAP_CHANGE_COMMANDS.contains(&id) => run_map_change(id, args, doc)?,
+        TAP_TEMPO => {
+            doc.tap_tempo(None);
+            if !doc.tapping() {
+                return Err(unavailable(doc.status().unwrap_or_default()));
+            }
+        }
         _ if NAMED_MARKS.contains(&id) => run_named_mark(id, args, doc)?,
         _ if locator(id).is_some() => {
             if let Some(e) = text_gate(doc) {

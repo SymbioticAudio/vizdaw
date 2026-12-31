@@ -102,15 +102,10 @@ fn learn_help(document: bool, row: &Row) -> String {
     }
 }
 
-/// The rows by menu, the menus in the order they first appear. The
-/// looper's show only `beside_looper`, while the app does not offer it.
-fn groups(
-    keymap: &core_control::bindings::Keymap,
-    beside_looper: bool,
-) -> Vec<(&'static str, Vec<Row>)> {
+/// The rows by menu, the menus in the order they first appear.
+fn groups(keymap: &core_control::bindings::Keymap) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    let shown = |id| !core_control::looper::is_hidden(id, beside_looper);
-    for c in keymap.table().iter().filter(|c| shown(c.id)) {
+    for c in keymap.table() {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();
         let row = Row {
@@ -376,7 +371,7 @@ impl SettingsWindow {
         let (groups, message, pending, reserve, front) = {
             let s = AppState::global(cx).read(cx);
             (
-                groups(s.keys.keymap(), s.store.has_looper()),
+                groups(s.keys.keymap()),
                 s.keys.message().map(str::to_owned),
                 s.keys.pending().is_some(),
                 s.keys.reserve_number_row(&s.prefs),

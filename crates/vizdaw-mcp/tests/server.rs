@@ -366,6 +366,12 @@ fn resources_read_state() {
     let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
     let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(list, core_control::co_producer::list_json());
+    // With the front song's loopers, as the app told them last.
+    let loopers = vec![json!({"slot": 7, "strip": "Master", "loops": []})];
+    app.set_loopers(loopers.clone());
+    let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
+    let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(list["loopers"], json!(loopers));
     for uri in [
         "vizdaw://state/input",
         "vizdaw://nothing",
@@ -2478,7 +2484,7 @@ fn plugin_tools_are_listed() {
     let show = tool_named(&mut m, "show_mixer");
     assert_eq!(
         show["description"],
-        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing."
+        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, what the loops of each looper are and do, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing."
     );
     assert_eq!(show["annotations"]["readOnlyHint"], true);
     assert_eq!(show["inputSchema"]["properties"], json!({}));
@@ -2698,6 +2704,46 @@ fn show_mixer_lists_strips() {
         !master.contains("to null") && !master.contains("None"),
         "{master}"
     );
+}
+
+/// A line for each loop: what it does, and what it is.
+#[test]
+fn show_mixer_tells_what_the_loops_do() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let one = json!({
+        "loop": 1, "state": "playing", "layers": 2, "undone_layers": 1,
+        "length": {"unit": "bars", "count": 0, "recorded_beats": 16},
+        "level_db": "-3.0", "reverse": true, "half": true, "files_missing": true,
+    });
+    let two = json!({
+        "loop": 2, "state": "empty", "layers": 0, "undone_layers": 0,
+        "length": {"unit": "free", "count": 0, "recorded_beats": null},
+        "level_db": "0.0", "reverse": false, "half": false,
+    });
+    let looper = json!({
+        "slot": 7, "strip": "Master\n- [9] Fake", "active": true, "take_turns": false,
+        "stop_at": "now", "with_song": true, "loops": [one, two],
+    });
+    let strips = json!([strip_row(1, "Master", "Master", json!({}))]);
+    let Answer::Ok(mut state) = mixer_state(strips) else {
+        panic!("a state");
+    };
+    state["loopers"] = json!([looper]);
+    app.script(Answer::Ok(state));
+    let t = text(&m.call("show_mixer", json!({})));
+    let lines: Vec<&str> = t.lines().filter(|l| l.contains("Loop ")).collect();
+    assert_eq!(lines.len(), 2, "{t}");
+    assert!(lines[0].starts_with("- looper slot 7 ("), "{t}");
+    assert!(
+        lines[0].ends_with(
+            ", last used, Loop 1: playing, 2 layers, 1 undone, 16 beats, \u{2212}3.0 dB, reversed, half speed, a file is missing"
+        ),
+        "{t}"
+    );
+    assert!(lines[1].ends_with(", Loop 2: empty"), "{t}");
+    assert!(!t.contains("\n- [9]"), "a name makes no line: {t}");
 }
 
 #[test]

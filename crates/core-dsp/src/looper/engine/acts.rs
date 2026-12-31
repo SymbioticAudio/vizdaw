@@ -189,8 +189,28 @@ impl LoopEngine {
     pub(super) fn play_from_top(&mut self, id: LoopId, run: i64) {
         let synced = self.tape(id).made.beat > 0.0;
         let (start, offset_beats) = self.place_start(id, run, synced);
+        self.parts(id).0.made.offset_beats = offset_beats;
+        self.play_as_from(id, start);
+    }
+
+    /// Plays a stopped loop on as if its round had begun at run frame
+    /// `start`, to the frame, so that two loops lie as they did. It keeps its
+    /// distance from the origin: for the `first` one the origin moves to
+    /// where that says, and the beat with it if the song is stopped. // RT
+    pub(super) fn go_on(&mut self, id: LoopId, start: i64, first: bool) {
+        if first {
+            let synced = self.tape(id).made.beat > 0.0;
+            self.place_start(id, start, synced);
+            let here = self.clock.now();
+            let distance = self.tape(id).made.offset_beats;
+            self.origin = here.run_at(here.beats_at(start as f64) - distance);
+        }
+        self.play_as_from(id, start);
+    }
+
+    /// Plays a loop whose round begins, or began, at run frame `start`. // RT
+    fn play_as_from(&mut self, id: LoopId, start: i64) {
         let (tape, mut w) = self.parts(id);
-        tape.made.offset_beats = offset_beats;
         let rounds = Rounds {
             start,
             base: 0,

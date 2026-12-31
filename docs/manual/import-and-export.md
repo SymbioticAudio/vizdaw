@@ -55,7 +55,7 @@ Choose **Import**. The new song opens at the stems' sample rate, with progress i
 ## Merge a DAWproject back in
 
 Merge brings changes made in another program back into the song the file was exported from.
-VizDAW opens that song (or asks you to find it), reads the file and shows a preview: what will change, and any conflicts. Where both sides changed the same thing, VizDAW's version is kept. Choose **Merge** to apply it as one undo step, or **Cancel**. If the file lost its export mark, VizDAW asks which export it came from.
+VizDAW opens that song (or asks you to find it), reads the file and shows a preview: what will change, and any conflicts. Where both sides changed the same thing, VizDAW's version is kept. Choose **Merge** to apply it as one undo step, or **Cancel**. If the file lost its export mark, VizDAW asks which export it came from. Built-in effects are not in the file; on a strip whose plug-ins the other program changed, they stay with their settings and automation. A plug-in that both sides still have keeps its automation and sidechain too, wherever the other program moved it. If the other program deleted a track or bus whose strip held built-in effects, they go with it, and the report names the strip.
 
 ## AAF
 

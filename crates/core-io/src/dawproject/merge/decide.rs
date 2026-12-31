@@ -28,7 +28,8 @@
 //! Ruling 11), and each automation curve (by target, the strip given as
 //! its row in [`Matches::strips`]); a strip's level, pan, mute, solo,
 //! colour, name and output, each send (by target), its device list
-//! (formats and IDs, in order), and each device's bypass and state; each
+//! (formats and IDs, in order), and each device's bypass and state, found on
+//! each side by [`target::pair`], whatever the lists hold before it; each
 //! marker; the tempo map; the meter map; each song-info field. The import
 //! names an audio track's strip after the track, so theirs' name for it is
 //! the file's channel name (`Origins::channel_names`).
@@ -59,7 +60,7 @@
 //! keeps ours ([`Outcome::Ours`]), listed under [`text::VST_KEPT`].
 
 use super::matching::{Matched, MatchedBy, Matches, match_all, notes, regions};
-use super::target::{self, Holds, Missing, PluginAt};
+use super::target::{self, Holds, Missing, Paired, PluginAt};
 use super::text;
 use super::theirs::Theirs;
 use super::{LEVEL_DB, NOTE_TICKS, PAN, VALUE, normalised};
@@ -103,9 +104,9 @@ pub enum Unit {
     /// A track strip's instrument (format and ID). The merge never changes
     /// it: theirs' swap is listed under [`text::NOT_APPLIED`].
     Instrument,
-    /// One device's bypass, by its place in base's list.
+    /// One device's bypass, by its place in theirs' list.
     Bypass(usize),
-    /// One device's state, by its place in base's list.
+    /// One device's state, by its place in theirs' list.
     State(usize),
     /// One automation curve of a track: its target, with the strip given
     /// as its row in [`Matches::strips`] (`"fader 0"`, `"param 0 1 7"`).
@@ -227,6 +228,9 @@ pub struct MergePlan {
     /// that play elsewhere. The alternate takes are listed when the merge
     /// is applied.
     pub report: Report,
+    /// The devices of each strip ours and theirs both have, matched, by the
+    /// strip's place in theirs' projection.
+    pub(super) paired: BTreeMap<usize, Paired>,
 }
 
 /// Decides every unit (Rulings 5, 7, 11). Units unchanged on both sides
@@ -305,8 +309,10 @@ pub fn plan(
         strip_labels: Vec::new(),
         out: Vec::new(),
         vst: Vec::new(),
+        paired: BTreeMap::new(),
     };
     d.strip_labels = d.labels();
+    d.paired = d.pairs();
     for row in 0..matches.tracks.len() {
         stop(cancel)?;
         d.track(row);
@@ -354,6 +360,7 @@ pub fn plan(
         }
     }
     let decisions = d.out;
+    let paired = d.paired;
     held_lines(&settled, &theirs, &matches, &decisions, &mut report);
     let mut plan = MergePlan {
         base,
@@ -362,6 +369,7 @@ pub fn plan(
         decisions,
         preview,
         report,
+        paired,
     };
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
@@ -813,19 +821,21 @@ fn held_lines(
 /// The Ruling 8 lines (private copies, uses unrolled, edits that play
 /// elsewhere) `plan`'s merge would list, from a dry run of the apply on a
 /// clone of `ours` (Task 6b fix round 1), so the preview lists what the
-/// merge will. Only edits inside uses make them: without a `Theirs` notes,
-/// regions or curve decision there is nothing to run. A failing dry run
+/// merge will. Only edits inside uses and deletions make them: without a
+/// `Theirs` notes, regions or curve decision, or a bus or track `Removed`,
+/// there is nothing to run. A failing dry run
 /// lists nothing (the real apply reports the failure); `cancel` stops it
 /// midway (and `plan` then answers `Cancelled`). Each line keeps the real
 /// apply's count, past the details it keeps (Task 7).
 fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Report {
     let mut out = Report::default();
     // A bus removed may take ours' send curves with it
-    // (`text::SEND_CURVES_GONE`).
+    // (`text::SEND_CURVES_GONE`), and a bus or a track its strip's built-in
+    // effects (`text::BUILTINS_GONE`).
     let edits = plan.decisions.iter().any(|d| {
         (d.outcome == Outcome::Theirs
             && matches!(d.unit, Unit::Notes | Unit::Regions | Unit::Automation(_)))
-            || (d.outcome == Outcome::Removed && d.unit == Unit::Bus)
+            || (d.outcome == Outcome::Removed && matches!(d.unit, Unit::Bus | Unit::Track))
     });
     if !edits {
         return out;
@@ -1261,7 +1271,7 @@ fn target_kind(target: &str) -> &'static str {
 /// the buses theirs adds (step 1); ours' sends and those the strip step
 /// adds (a [`Unit::Send`] decided [`Outcome::Theirs`]), and an added bus's
 /// own; ours' device slots, held to the slot theirs' came from
-/// ([`target::pick`]), or theirs' device list where it lands
+/// ([`target::very_slot`]), or theirs' device list where it lands
 /// ([`Unit::Devices`] decided [`Outcome::Theirs`]).
 struct Leaves<'d, 'a>(&'d Decider<'a>);
 
@@ -1306,33 +1316,12 @@ impl Holds for Leaves<'_, '_> {
 
     fn slot(&self, (row, _): (usize, ()), at: &PluginAt) -> Option<()> {
         let d = self.0;
-        let r = d.m.strips.get(row)?;
-        let (o, t) = (r.ours?, r.theirs?);
-        let (os, ts) = (d.strip_of(Side::Ours, o)?, d.strip_of(Side::Theirs, t)?);
-        let (oi, ti) = (d.ours_strips.strips.get(o)?, d.theirs_strips.strips.get(t)?);
-        if d.decided(&Unit::Devices, row, Outcome::Theirs) {
-            // The strip step gives ours theirs' list (ours' instrument
-            // stays): the slot it makes for theirs' device.
-            let keep = os.devices.len().saturating_sub(own_devices(d.ours_doc, oi));
-            let skip = ts
-                .devices
-                .len()
-                .saturating_sub(own_devices(d.theirs_doc, ti));
-            let after = target::landed(&os.devices, keep, &ts.devices, skip);
-            let ids: Vec<u64> = (0..after.len() as u64).collect();
-            return target::find(&after, &ids, at).map(|_| ());
-        }
-        let origin = target::origin_of(ts, ti, d.theirs_origins, at);
-        target::pick(&os.devices, &oi.devices, at, origin).map(|_| ())
+        let t = d.m.strips.get(row)?.theirs?;
+        let paired = d.paired.get(&t)?;
+        let k = paired.place(at)?;
+        (paired.lands || target::very_slot(k, paired, t, d.theirs_strips, d.theirs_origins))
+            .then_some(())
     }
-}
-
-/// How many of a strip's devices are its own (EQ slot and inserts, after
-/// its track's instrument), in `doc`.
-fn own_devices(doc: &Document, ids: &StripIds) -> usize {
-    ids.strip
-        .and_then(|s| doc.mixer().strip(StripId(s)).ok())
-        .map_or(0, |s| s.eq.iter().count() + s.inserts.len())
 }
 
 /// A send's level, pre-fader and enabled.
@@ -1375,6 +1364,17 @@ struct Decider<'a> {
     /// The details for `text::VST_KEPT`, each with the name the import
     /// listed under `import::VST` (a VST2 plug-in's).
     vst: Vec<(String, Option<String>)>,
+    /// [`MergePlan::paired`].
+    paired: BTreeMap<usize, Paired>,
+}
+
+/// How theirs' device list on a strip is decided.
+struct ListChange<'a> {
+    /// The rule table's result, or [`Outcome::Ours`] with `unhosted`.
+    outcome: Option<Outcome>,
+    /// Ruling 10: the effects theirs' changed list names that VizDAW cannot
+    /// host, other than ones base already had.
+    unhosted: Vec<&'a (String, Option<String>)>,
 }
 
 impl<'a> Decider<'a> {
@@ -1517,7 +1517,15 @@ impl<'a> Decider<'a> {
         };
         let strips = &self.side(s).strips;
         for (target, points) in &t.automation {
-            let key = target::key(target, s as usize, |c| self.skey(s, c), strips);
+            let named = |c: usize| match s {
+                Side::Theirs => Some(self.paired.get(&c)?.at.as_slice()),
+                Side::Base => {
+                    let t = self.m.strips.get(self.skey(s, c)?)?.theirs?;
+                    Some(self.paired.get(&t)?.base_at.as_slice())
+                }
+                Side::Ours => None,
+            };
+            let key = target::key(target, s as usize, |c| self.skey(s, c), strips, named);
             out.entry(key).or_insert(points.as_slice());
         }
         out
@@ -1719,6 +1727,10 @@ impl<'a> Decider<'a> {
                 }
                 continue;
             }
+            // The curve went with its plug-in there; the plug-in stays here.
+            if v[1].is_none() && v[2].is_some() && self.kept_plugin(target) {
+                continue;
+            }
             let Some(out) = outcome_of(&v, eq) else {
                 continue;
             };
@@ -1733,6 +1745,18 @@ impl<'a> Decider<'a> {
                 self.push_with(unit, row, out, what, ours, theirs);
             }
         }
+    }
+
+    /// Whether curve `key` is on a plug-in theirs' list no longer has, while
+    /// the merge keeps ours' list ([`Unit::Devices`] says so).
+    fn kept_plugin(&self, key: &str) -> bool {
+        let Some((row, at)) = target::plugin_of(key) else {
+            return false;
+        };
+        let strip = self.m.strips.get(row).and_then(|r| r.theirs);
+        strip
+            .and_then(|t| self.paired.get(&t))
+            .is_some_and(|p| !p.lands && !p.at.contains(&at))
     }
 
     /// Theirs' curves decided [`Outcome::Theirs`] whose target ours, as
@@ -1992,6 +2016,92 @@ impl<'a> Decider<'a> {
             all.iter().take(n).copied().collect(),
             all.iter().skip(n).copied().collect(),
         ]
+    }
+
+    /// Every strip ours and theirs both have, its devices matched, and
+    /// whether theirs' list lands ([`Unit::Devices`] decided
+    /// [`Outcome::Theirs`]).
+    fn pairs(&self) -> BTreeMap<usize, Paired> {
+        let known: BTreeSet<u64> = self
+            .base_strips
+            .iter()
+            .flat_map(|b| b.strips.iter())
+            .flat_map(|s| s.devices.iter().copied())
+            .collect();
+        let side = |s: Side, i: usize, ids: &'a Identity, doc: &'a Document| {
+            let ids = ids.strips.get(i)?;
+            Some(target::Side {
+                strip: doc.mixer().strip(StripId(ids.strip?)).ok()?,
+                devices: &self.strip_of(s, i)?.devices,
+                ids: &ids.devices,
+            })
+        };
+        let base = |b: usize| {
+            let ids = self.base_strips.and_then(|s| s.strips.get(b));
+            Some(target::BaseSide {
+                devices: &self.strip_of(Side::Base, b)?.devices,
+                ids: ids.map(|s| s.devices.as_slice()).unwrap_or_default(),
+                instruments: self.instruments(Side::Base, b),
+            })
+        };
+        let mut out = BTreeMap::new();
+        for r in &self.m.strips {
+            let (Some(t), Some(o)) = (r.theirs, r.ours) else {
+                continue;
+            };
+            let (Some(ours), Some(theirs)) = (
+                side(Side::Ours, o, self.ours_strips, self.ours_doc),
+                side(Side::Theirs, t, self.theirs_strips, self.theirs_doc),
+            ) else {
+                continue;
+            };
+            let mut paired = Paired::new(
+                r.base.and_then(base),
+                ours,
+                theirs,
+                self.theirs_origins,
+                &known,
+            );
+            if let Some(b) = r.base {
+                paired.lands = self.list_change(b, t, &paired).outcome == Some(Outcome::Theirs);
+            }
+            out.insert(t, paired);
+        }
+        out
+    }
+
+    /// Decides the device lists of base's strip `b`, theirs' `t` and ours',
+    /// matched as `paired` says: a new order of one plug-in's slots, as the
+    /// file's tags show it, is a change too.
+    fn list_change(&self, b: usize, t: usize, paired: &Paired) -> ListChange<'a> {
+        let [bt, bo, to] = paired.same;
+        let had = |id: &String| {
+            self.strip_of(Side::Base, b)
+                .is_some_and(|bs| bs.devices.iter().any(|d| &d.1 == id))
+        };
+        let origins = self.theirs_origins;
+        let unhosted: Vec<&(String, Option<String>)> = self
+            .theirs_strips
+            .strips
+            .get(t)
+            .and_then(|s| s.strip)
+            .and_then(|id| origins.unhosted.get(&StripId(id)))
+            .filter(|_| !bt)
+            .map(|v| {
+                v.iter()
+                    .filter(|(_, id)| id.as_ref().is_none_or(|id| !had(id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ListChange {
+            outcome: if unhosted.is_empty() {
+                outcome(bt, bo, || to)
+            } else {
+                // Theirs' list names them: ours stays, listed.
+                Some(Outcome::Ours)
+            },
+            unhosted,
+        }
     }
 
     /// Whether row `k` of `m.strips` is a strip ours deleted that base and
@@ -2317,7 +2427,7 @@ impl<'a> Decider<'a> {
 
         // The instrument first: the merge never changes it, so theirs' swap
         // is listed and not applied.
-        let [[ib, db], [it, dt], [io, dov]] = [
+        let [[ib, _], [it, dt], [io, dov]] = [
             self.split_devices(Side::Base, b),
             self.split_devices(Side::Theirs, t),
             self.split_devices(Side::Ours, o),
@@ -2332,63 +2442,30 @@ impl<'a> Decider<'a> {
                 self.push_with(Unit::Instrument, row, out, what("instrument"), o, t);
             }
         }
-        let devices = [db, dt, dov];
-        let unhosted = self
-            .theirs_strips
-            .strips
-            .get(t)
-            .and_then(|s| s.strip)
-            .and_then(|id| self.theirs_origins.unhosted.get(&StripId(id)));
-        let [db, dt, dov] = &devices;
-        // Ruling 10: effects the file names that VizDAW cannot host, other
-        // than ones base already had.
-        let new_unhosted: Vec<&(String, Option<String>)> = unhosted
-            .map(|v| {
-                v.iter()
-                    .filter(|(_, id)| {
-                        id.as_ref()
-                            .is_none_or(|id| !bs.devices.iter().any(|d| &d.1 == id))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        match new_unhosted {
-            // Theirs' list changed and names them: ours stays, listed.
-            names if !names.is_empty() && db != dt => {
-                let (ours, theirs) = (Some(devices_text(dov)), Some(devices_text(dt)));
-                self.push_with(
-                    Unit::Devices,
-                    row,
-                    Outcome::Ours,
-                    what("plug-ins"),
-                    ours,
-                    theirs,
-                );
-                for (name, id) in names {
-                    let vst = id.is_none().then(|| name.clone());
-                    self.vst.push((format!("{label}: {name}"), vst));
-                }
-            }
-            _ => self.three(
-                Unit::Devices,
-                row,
-                what("plug-ins"),
-                devices.clone(),
-                |x, y| x == y,
-                |x| devices_text(x),
-            ),
+        let Some(paired) = self.paired.get(&t).cloned() else {
+            return;
+        };
+        let change = self.list_change(b, t, &paired);
+        if let Some(out) = change.outcome {
+            let (ours, theirs) = (Some(devices_text(&dov)), Some(devices_text(&dt)));
+            self.push_with(Unit::Devices, row, out, what("plug-ins"), ours, theirs);
         }
-        for (i, base_dev) in bs.devices.iter().enumerate() {
-            let same_device = |s: &PStrip| {
-                s.devices
-                    .get(i)
-                    .is_some_and(|d| d.0 == base_dev.0 && d.1 == base_dev.1)
+        for (name, id) in change.unhosted {
+            let vst = id.is_none().then(|| name.clone());
+            self.vst.push((format!("{label}: {name}"), vst));
+        }
+        for (base_dev, place) in bs.devices.iter().zip(paired.places) {
+            let Some((i, at)) = place else {
+                continue;
             };
-            if !(same_device(ts) && same_device(os)) {
+            let same_device = |d: Option<&target::Device>| {
+                d.is_some_and(|d| d.0 == base_dev.0 && d.1 == base_dev.1)
+            };
+            let (td, od) = (ts.devices.get(i), os.devices.get(at));
+            if !(same_device(td) && same_device(od)) {
                 continue;
             }
-            let dev = |s: &PStrip| s.devices.get(i).cloned();
-            let v = all.map(dev);
+            let v = [Some(base_dev), td, od].map(Option::<&target::Device>::cloned);
             let plugin = base_dev.1.clone();
             self.three(
                 Unit::Bypass(i),

@@ -8,13 +8,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Keystroke, TestAppContext, VisualTestContext};
+use gpui::{Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use mixer_support::{Setup, setup};
 use vizdaw_app::looper::{LoopId, Press};
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_ffi::surfaces::SurfaceEventRow;
-use vizdaw_gpui::looper_keys::{KeyFacts, set_key_facts};
+use vizdaw_gpui::media_pool::window::{MediaPoolWindow, open_media_pool};
+use vizdaw_gpui::modify_panel::{ModifyPanel, open_modify_panel};
+use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
 use vizdaw_gpui::{menus, plugin_windows, shortcuts_window};
 
 const ONE: Press = Press::Loop(LoopId::One);
@@ -137,6 +139,78 @@ fn the_keys_work_beside_the_panel(cx: &mut TestAppContext) {
     assert_eq!(presses(&s), [ONE, Press::Stop, ONE]);
 }
 
+/// Windows that pass the document's keys on also say when one is up: else, on
+/// a platform that does not say what repeats, the next press is lost.
+#[gpui::test]
+fn a_key_goes_up_in_the_media_pool_and_the_modify_window(cx: &mut TestAppContext) {
+    let (mut s, _) = keyed(cx);
+    let doc = s.doc();
+    s.cx.update(|_, cx| {
+        open_media_pool(doc, cx);
+        open_modify_panel(doc, cx);
+    });
+    s.cx.run_until_parked();
+    let all = s.cx.update(|_, cx| cx.windows());
+    let pool = all
+        .iter()
+        .find(|w| w.downcast::<MediaPoolWindow>().is_some());
+    let modify = all.iter().find(|w| w.downcast::<ModifyPanel>().is_some());
+    for (name, handle) in [("the pool", pool), ("modify", modify)] {
+        let handle = *handle.unwrap_or_else(|| panic!("{name}"));
+        let before = presses(&s).len();
+        let mut w = VisualTestContext::from_window(handle, &s.cx.cx);
+        w.update(|window, _| window.activate_window());
+        w.run_until_parked();
+        down(&mut w, LOOP_1);
+        down(&mut w, LOOP_1);
+        assert_eq!(presses(&s).len(), before + 1, "{name}: held");
+        up(&mut w, LOOP_1);
+        down(&mut w, LOOP_1);
+        assert_eq!(presses(&s).len(), before + 2, "{name}: pressed again");
+        // Let go of in another window.
+        s.cx.update(|window, _| window.activate_window());
+        s.cx.run_until_parked();
+        w.update(|window, _| window.activate_window());
+        w.run_until_parked();
+        down(&mut w, LOOP_1);
+        assert_eq!(presses(&s).len(), before + 3, "{name}: after another");
+        up(&mut w, LOOP_1);
+        s.cx.update(|window, _| window.activate_window());
+        s.cx.run_until_parked();
+    }
+}
+
+/// A looper's button in the transport bar presses once, when the mouse goes
+/// down, and counts from then.
+#[gpui::test]
+fn a_transport_button_presses_when_the_mouse_goes_down(cx: &mut TestAppContext) {
+    let (mut s, facts) = keyed(cx);
+    let items = "cluster,command:looper.loop_1";
+    let bar = vizdaw_app::transport_bar::TransportLayout::parse(items).unwrap();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.prefs.set_transport_bar(&bar).unwrap();
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    let late = 200_000_000;
+    facts.set(KeyFacts {
+        age: Duration::from_nanos(late),
+        repeat: None,
+    });
+    let at = s.element("button", "Loop 1").bounds.center();
+    let before = vizdaw_ffi::clock::now_ns();
+    s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    let after = vizdaw_ffi::clock::now_ns();
+    assert_eq!(presses(&s), [ONE]);
+    let time = s.fake.looper_presses()[0].2;
+    // The two clocks are read a moment apart.
+    let near = before - late - 1_000_000..=after - late + 1_000_000;
+    assert!(near.contains(&time), "{time} is not in {near:?}");
+    s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(presses(&s), [ONE], "once");
+}
+
 #[gpui::test]
 fn a_learned_press_counts_from_its_message(cx: &mut TestAppContext) {
     let (s, _) = keyed(cx);
@@ -161,29 +235,18 @@ fn a_learned_press_counts_from_its_message(cx: &mut TestAppContext) {
     assert_eq!(s.fake.looper_presses(), want, "all, in order");
 }
 
-/// A looper in the song brings its commands into the open lists.
+/// The looper's commands are in the lists of a song without one.
 #[gpui::test]
-fn the_lists_show_the_commands_beside_a_looper(cx: &mut TestAppContext) {
+fn the_lists_show_the_commands_without_a_looper(cx: &mut TestAppContext) {
     let mut s = setup(cx, mixer_fake());
-    let shown = |s: &mut Setup| {
-        s.cx.run_until_parked();
-        s.cx.update(|_, cx| {
-            let window = shortcuts_window::open_window(cx).expect("the window");
-            let view = window.read(cx).expect("the view");
-            let drawn = view.registry().borrow();
-            let mut heads = drawn.elements().iter().filter(|e| e.role == "heading");
-            heads.any(|e| e.label == "Looper")
-        })
-    };
     s.cx.update(|_, cx| shortcuts_window::open_shortcuts(cx));
-    assert!(!shown(&mut s));
-    let with = with_looper().mixer_snapshot();
-    s.fake.edit_mixer(|m| *m = with);
-    let doc = s.doc();
-    let app = s.app.clone();
-    app.update(&mut s.cx, |a, cx| {
-        a.store.with_document(doc, |d, _| d.undo());
-        cx.notify();
+    s.cx.run_until_parked();
+    let shown = s.cx.update(|_, cx| {
+        let window = shortcuts_window::open_window(cx).expect("the window");
+        let view = window.read(cx).expect("the view");
+        let drawn = view.registry().borrow();
+        let mut heads = drawn.elements().iter().filter(|e| e.role == "heading");
+        heads.any(|e| e.label == "Looper")
     });
-    assert!(shown(&mut s));
+    assert!(shown);
 }

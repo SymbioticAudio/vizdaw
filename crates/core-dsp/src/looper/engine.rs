@@ -152,12 +152,9 @@ fn of<T>(pair: &mut [T; 2], id: LoopId) -> &mut T {
 }
 
 impl LoopEngine {
-    /// Two empty loops, for blocks of up to `max_frames`. Allocates: not
-    /// for the audio thread.
-    pub fn new(sample_rate: f64, max_frames: usize) -> LoopEngine {
-        // Longer blocks would do no harm: they are worked through in
-        // pieces.
-        let _ = max_frames;
+    /// Two empty loops, for blocks of any length: they are worked through in
+    /// pieces. Allocates: not for the audio thread.
+    pub fn new(sample_rate: f64) -> LoopEngine {
         let rate = if sample_rate.is_finite() && sample_rate >= 1.0 {
             sample_rate.min(768_000.0)
         } else {
@@ -506,15 +503,8 @@ impl LoopEngine {
             let ago = of(&mut self.resume, id).take();
             if let Some(ago) = ago.filter(|_| self.rules.resumed(id)) {
                 let ago = i64::try_from(ago).map_or(FAR, |ago| ago.min(FAR));
-                let distance = self.tape(id).made.offset_beats;
-                self.play_from_top(id, (self.now - ago).max(0));
-                // It keeps its distance: the origin is where that says.
-                let made = &mut self.parts(id).0.made;
-                let off = std::mem::replace(&mut made.offset_beats, distance) - distance;
-                if std::mem::take(&mut first) {
-                    let here = self.clock.now();
-                    self.origin = here.run_at(here.beats_at(self.origin) + off);
-                }
+                let start = self.now.saturating_sub(ago);
+                self.go_on(id, start, std::mem::take(&mut first));
             }
         }
         if facts.jumped && facts.playing && !facts.song_started {

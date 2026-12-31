@@ -16,13 +16,14 @@ use mixer_support::{Setup, setup};
 use vizdaw_app::DocumentStore;
 use vizdaw_app::looper::{
     BODY, Ink, LayerPeaks, LoopId, LoopState, LoopView, LooperCommand, LooperLive, LooperPanel,
-    PEAKS, RingShape,
+    PEAKS, Press, RingShape,
 };
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_gpui::plugin_windows::{self, PluginWindowView};
+use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
 use vizdaw_gpui::registry::Element;
 
 use core_model::looper::{LoopStopAt, LoopUnit};
@@ -461,6 +462,30 @@ fn hand(p: &LooperPanel) -> Option<f32> {
     })
 }
 
+/// However many layers there are, the innermost ring keeps clear of the
+/// words inside: their lower corners are 63 points from the middle.
+#[test]
+fn the_layers_leave_room_for_the_words() {
+    for n in 1..=12 {
+        let mut l = live(made(LoopState::Playing, 4, n), NOTHING);
+        let loud: LayerPeaks = Arc::new([1.; PEAKS]);
+        l.peaks[0] = vec![loud; n.into()];
+        let p = LooperPanel::of(&row(), &l);
+        let own = Ink::Loop(LoopId::One);
+        assert_eq!(lines(&p, own, 2.2).len(), usize::from(n.min(4)));
+        let ring = p.cards[0].ring.iter();
+        let ends = ring.filter_map(|s| match s {
+            RingShape::Lines { lines, ink, .. } if *ink == own => Some(lines),
+            _ => None,
+        });
+        let near = ends
+            .flatten()
+            .map(|[from, _]| (from.0 - 110.).hypot(from.1 - 110.));
+        let near = near.fold(f32::MAX, f32::min);
+        assert!(near > 65., "{n} layers: {near}");
+    }
+}
+
 #[test]
 fn the_ring_has_beats_layers_and_a_hand() {
     let peaks: LayerPeaks = Arc::new([0.5; PEAKS]);
@@ -526,6 +551,16 @@ fn a_change_of_state_is_put_in_words() {
     full.loops[0].full = true;
     let full = LooperPanel::of(&full, &live(playing, NOTHING));
     assert_eq!(full.news_since(&before).as_deref(), Some("Loop 1: Full"));
+    // What the panel says of the looper, when it is new.
+    let mut deaf = row();
+    deaf.not_hearing = true;
+    let deaf = LooperPanel::of(&deaf, &live(over, NOTHING));
+    assert_eq!(
+        deaf.news_since(&before).as_deref(),
+        Some("Loop 1 overdub. Not hearing the input")
+    );
+    assert_eq!(deaf.news_since(&deaf), None);
+    assert_eq!(after.news_since(&deaf), None, "it hears again");
 }
 
 // The window.
@@ -738,6 +773,42 @@ fn a_loop_is_pressed_when_the_button_goes_down(cx: &mut TestAppContext) {
     assert_eq!(w.sent(), vec!["looper.loop_2 slot=10"]);
     w.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     assert_eq!(w.sent(), Vec::<String>::new());
+}
+
+/// The app was busy before it saw the click: a ring and Stop count from the
+/// click, Clear All from the end of the hold.
+#[gpui::test]
+fn a_click_counts_from_when_it_was_made(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    let age = 200_000_000;
+    w.cx.update(|_, cx| {
+        let facts = KeyFacts {
+            age: Duration::from_nanos(age),
+            repeat: None,
+        };
+        set_key_facts(move || facts, cx);
+    });
+    let left = MouseButton::Left;
+    for (label, press) in [("Loop 1", Press::Loop(LoopId::One)), ("Stop", Press::Stop)] {
+        let at = w.element("button", label).bounds.center();
+        let before = vizdaw_ffi::clock::now_ns();
+        w.cx.simulate_mouse_down(at, left, Modifiers::none());
+        let after = vizdaw_ffi::clock::now_ns();
+        let (slot, got, time) = *w.s.fake.looper_presses().last().unwrap();
+        assert_eq!((slot, got), (10, press));
+        // The two clocks are read a moment apart.
+        let near = before - age - 1_000_000..=after - age + 1_000_000;
+        assert!(near.contains(&time), "{label}: {time} is not in {near:?}");
+        if press == Press::Stop {
+            let before = vizdaw_ffi::clock::now_ns();
+            w.wait(2_000);
+            let (_, got, time) = *w.s.fake.looper_presses().last().unwrap();
+            assert_eq!(got, Press::ClearAll);
+            assert!(time + 1_000_000 >= before, "the hold ended now");
+        }
+        w.cx.simulate_mouse_up(at, left, Modifiers::none());
+    }
 }
 
 const STOP: &str = "looper.stop slot=10";
@@ -1155,6 +1226,25 @@ fn quiet() -> (LooperRow, LooperLive) {
     (r, l)
 }
 
+/// Loops with `n` layers, one playing and one stopped.
+fn layered(n: u16) -> (LooperRow, LooperLive) {
+    let (r, mut l) = demo();
+    l.view.loops = [
+        LoopView {
+            position: 0.635,
+            ..made(LoopState::Playing, 4, n)
+        },
+        LoopView {
+            position: 0.3,
+            ..made(LoopState::Stopped, 6, n)
+        },
+    ];
+    let one = l.peaks[0].clone();
+    let all: Vec<_> = one.iter().cycle().take(n.into()).cloned().collect();
+    l.peaks = [all.clone(), all];
+    (r, l)
+}
+
 #[test]
 fn the_panel_is_painted_in_all_six_themes() {
     paint(Arc::new(gpui::NoopTextSystem::new()), |_, _| ());
@@ -1163,7 +1253,13 @@ fn the_panel_is_painted_in_all_six_themes() {
 /// Draws the panel in each theme with the typefaces of `text`, and gives
 /// each picture with its name to `keep`.
 pub fn paint(text: Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(&str, &image::RgbaImage)) {
-    for (name, (r, l)) in [("demo", demo()), ("quiet", quiet())] {
+    let all = [
+        ("demo", demo()),
+        ("quiet", quiet()),
+        ("layers-4", layered(4)),
+        ("layers-12", layered(12)),
+    ];
+    for (name, (r, l)) in all {
         let session = Arc::new(fake(r, l));
         let mut cx = HeadlessAppContext::with_platform(text.clone(), Arc::new(()), || {
             Ok(gpui_platform::current_headless_renderer().ok().flatten())

@@ -122,7 +122,7 @@ struct Rig {
 impl Rig {
     /// A song playing from beat 0 at run 0.
     fn at_rate(rate: f64, input: impl Fn(u64) -> f32 + 'static) -> Rig {
-        let mut engine = LoopEngine::new(rate, 4_096);
+        let mut engine = LoopEngine::new(rate);
         engine.set_options(options());
         for id in [One, Two] {
             engine.set_length(id, AUTO_BEATS);
@@ -619,6 +619,47 @@ fn four_against_six_meets_every_twelve_beats_for_1000_rounds() {
     meets(None, 117.0);
 }
 
+/// Every wrap of a cycle of so many and a half beats leaves both loops half a
+/// beat off: they move the same way.
+#[test]
+fn a_cycle_of_half_beats_does_not_part_the_loops() {
+    for (rate, bpm, cycle) in [
+        (96_000.0, 133.33, 4.5),
+        (44_100.0, 133.33, 3.5),
+        (44_100.0, 97.0, 8.5),
+        (44_100.0, 97.0, 4.5),
+        (48_000.0, 120.0, 3.5),
+        (48_000.0, 119.7, 4.25),
+    ] {
+        let beat = rate * 60.0 / bpm;
+        let at = move |b: f64| (b * beat).round() as u64;
+        let mut rig = Rig::at_rate(rate, |_| 0.1);
+        rig.block = 1_024;
+        rig.song.bpm = bpm;
+        rig.record(One, at(4.0), 4);
+        rig.record(Two, at(9.0), 6);
+        rig.to(at(17.0));
+        // Loop 2 against Loop 1, in beats.
+        let apart = |rig: &Rig| {
+            let [one, two] = [One, Two].map(|id| f64::from(rig.engine.view(id).position));
+            // Over the 2 beats that go into both.
+            (two * 6.0 - one * 4.0).rem_euclid(2.0)
+        };
+        let before = apart(&rig);
+        rig.song.wrap = Some(cycle);
+        rig.locate(0.0);
+        for _ in 0..300 {
+            rig.to(rig.run + at(cycle));
+            let off = (apart(&rig) - before + 1.0).rem_euclid(2.0) - 1.0;
+            assert!(
+                off.abs() < 0.01,
+                "{rate} {bpm} {cycle}: {off} beats after {} beats",
+                rig.run as f64 / beat
+            );
+        }
+    }
+}
+
 #[test]
 fn a_jump_moves_a_beat_loop_by_less_than_a_beat_and_a_free_loop_not_at_all() {
     let mut rig = Rig::new(on(0, 6 * BEAT, hash));
@@ -1034,7 +1075,7 @@ fn no_step_at_any_join() {
 
 #[test]
 fn the_dry_sound_is_untouched() {
-    let mut engine = LoopEngine::new(SR, 512);
+    let mut engine = LoopEngine::new(SR);
     let mut host = Rig::new(|_| 0.0).host;
     let mut rig = Rig::new(|_| 0.0);
     let mut dry = noise(5, 512);
@@ -1499,7 +1540,7 @@ fn hostile_facts_give_finite_output() {
     let odd = [f64::NAN, 0.0, -1.0, f64::INFINITY, 1e300, 1e-300];
     let mut host = Rig::new(|_| 0.0).host;
     for rate in [48_000.0, f64::NAN, 0.0, -5.0, 1.0] {
-        let mut engine = LoopEngine::new(rate, 0);
+        let mut engine = LoopEngine::new(rate);
         let mut run = 0u64;
         for i in 0..600usize {
             let v = |k: usize| odd[(i / 7 * (k + 3) + k) % odd.len()];

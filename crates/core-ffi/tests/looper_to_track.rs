@@ -184,6 +184,13 @@ impl Song {
         ] {
             self.b.run(Command::Lane(cmd)).unwrap();
         }
+        // 200 bars: a job on a slow disk ends before the song does.
+        self.b
+            .run(Command::Sequence(SequenceCmd::SetLength {
+                seq,
+                length: core_model::sequence::SeqLength::Locked(Tick(800 * Q)),
+            }))
+            .unwrap();
     }
 
     fn range(&mut self, start: i64, end: i64) {
@@ -1064,6 +1071,31 @@ fn effects_after_the_looper_are_told_of() {
         let x = a.open();
         let made = x.put(slot, SLOT_ONE, false);
         assert_eq!(made.effects_not_copied, told, "{before} {after} {bypass}");
+        x.s.close().unwrap();
+    }
+}
+
+/// One in the EQ slot comes before every insert.
+#[test]
+fn an_insert_after_a_looper_in_the_eq_slot_is_told_of() {
+    let _g = serial();
+    for told in [false, true] {
+        let mut a = Song::new();
+        let strip = a.strip;
+        a.b.mixer(MixerCmd::SetEq {
+            strip,
+            plugin: Some(looper_ref()),
+        })
+        .unwrap();
+        let eq = a.b.doc().mixer().strip(strip).unwrap().eq.as_ref();
+        let slot = eq.unwrap().id;
+        if told {
+            let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+            a.b.insert(strip, limiter).unwrap();
+        }
+        a.plain(slot, SLOT_ONE, Long::Beats(1));
+        let x = a.open();
+        assert_eq!(x.put(slot, SLOT_ONE, false).effects_not_copied, told);
         x.s.close().unwrap();
     }
 }
