@@ -56,9 +56,14 @@ pub struct Cell {
     pub row: u64,
     /// The step's index in its row, from 0.
     pub step: u32,
-    /// In the sequence's ticks.
+    /// The part shown, in the sequence's ticks.
     pub start: i64,
     pub end: i64,
+    /// The whole step. Where this is not the part shown, the step goes on
+    /// over the end of the bar or region: it is one step, and its repeats
+    /// divide the whole of it.
+    pub whole_start: i64,
+    pub whole_end: i64,
     /// The step has come before in this region: a change here changes that
     /// one.
     pub later_pass: bool,
@@ -101,8 +106,10 @@ pub struct RowFrame {
     /// In percent of a step.
     pub hit_len: u8,
     pub selected: bool,
-    /// Where the row's first pass in the region ends, if that is in the
-    /// bar shown: the edge to drag.
+    /// The edge to drag: where the row's first pass ends, if that is in
+    /// the bar shown. None in a pattern that was split or trimmed at its
+    /// start: there the row moves as it gets longer, away from the
+    /// pointer, so only − and + change its length.
     pub end: Option<i64>,
 }
 
@@ -220,7 +227,7 @@ pub fn frame(d: &DocumentModel, slot: DetailSlot) -> Option<StepFrame> {
                 words: overview::row_words(&p, r),
                 hit_len: r.hit_len,
                 selected: r.id == view.row,
-                end: Some(p.first_end(r)).filter(|e| bar.start < *e && *e <= bar.end),
+                end: p.dragged_end(r).filter(|e| bar.start < *e && *e <= bar.end),
             })
             .collect(),
         lower: LowerFrame {
@@ -303,6 +310,8 @@ fn cells_of(p: &OpenPattern, r: &StepRowRow, bar: &BarFrame) -> Vec<Cell> {
             step,
             start: start.max(bar.start),
             end: (start + size).min(bar.end),
+            whole_start: start,
+            whole_end: start + size,
             later_pass,
             velocity: velocity7(s.velocity),
             repeats: s.repeats,

@@ -19,7 +19,7 @@ pub const MAX_HITS: u64 = 20_000;
 pub const NEW_HIT: u16 = 100 << 9;
 
 /// The most repeats a step holds.
-const MAX_REPEATS: u8 = 8;
+pub const MAX_REPEATS: u8 = 8;
 /// Straight time, and the most swing.
 const STRAIGHT: u8 = 50;
 const MAX_SWING: u8 = 75;
