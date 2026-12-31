@@ -57,6 +57,7 @@
 //!   `test-support`, the host there is a stand-in: a `NativeView` with no
 //!   container, so the editor's focus is tested.
 //!
+//! The header's Preset menu and the work it starts are `preset_menu.rs`'s.
 //! The windows' drawing (the header, the parameter list, the Built-in
 //! Synth window's sounds) is `view.rs`'s.
 
@@ -68,6 +69,7 @@ mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod other;
 mod panel;
+mod preset_menu;
 mod trace;
 mod view;
 #[cfg(windows)]
@@ -85,6 +87,7 @@ use other as platform;
 use windows as platform;
 
 pub use platform::{EditorHost, Parked};
+pub use preset_menu::{PresetAsk, load as load_preset};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 
 use std::time::{Duration, Instant};
@@ -258,6 +261,10 @@ pub struct PluginWindows {
     /// session went: kept until the process ends.
     kept: Vec<Parked>,
     ticking: bool,
+    /// The slots a preset is loading into, its file being read.
+    preset_loads: Vec<(DocId, u64)>,
+    #[cfg(feature = "test-support")]
+    preset_asks: Vec<(DocId, u64, PresetAsk)>,
 }
 
 /// What one tick found for a window.
@@ -343,6 +350,30 @@ impl PluginWindows {
         self.find(doc, Subject::Plugin(slot))
             .map(|e| e.container_calls.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether a preset is loading into (`doc`, `slot`): one at a time.
+    pub fn is_preset_loading(&self, doc: DocId, slot: u64) -> bool {
+        self.preset_loads.contains(&(doc, slot))
+    }
+
+    /// What the Preset menus asked for that needs a dialog, in order.
+    #[cfg(feature = "test-support")]
+    pub fn preset_asks(&self) -> &[(DocId, u64, PresetAsk)] {
+        &self.preset_asks
+    }
+
+    /// Preset work on `doc` ended: its windows show it now. The rest of
+    /// what it changed they read on their tick.
+    fn read_presets(&mut self, doc: DocId, store: &DocumentStore) {
+        let Some(d) = store.document(doc) else {
+            return;
+        };
+        for e in self.entries.iter_mut().filter(|e| e.doc == doc) {
+            if let Model::Plugin(m) = &mut e.model {
+                m.read_presets(d);
+            }
+        }
     }
 
     /// Whether (`doc`, `slot`)'s editor has GPUI's focus in `window` (its

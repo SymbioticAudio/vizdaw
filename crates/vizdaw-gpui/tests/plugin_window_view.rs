@@ -16,7 +16,9 @@ use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::snapshot::{ParamRow, SlotStatus};
 use vizdaw_ffi::surfaces::SurfaceStateRow;
-use vizdaw_ffi::{BuiltinSound, EditorSize};
+use vizdaw_ffi::{
+    BuiltinSound, CurrentPreset, EditorSize, OwnPresetRow, PluginPresetsRow, PresetFrom,
+};
 use vizdaw_gpui::plugin_windows::{self, PluginWindowView, Subject};
 use vizdaw_gpui::registry::Element;
 
@@ -483,34 +485,294 @@ fn builtin_fake() -> FakeSession {
     f
 }
 
+/// Insert 10 of `f` has factory presets Unity and Minus Six, and `yours`.
+fn presets(f: &FakeSession, yours: &[&str], current: Option<(PresetFrom, &str)>) {
+    let own = yours.iter().enumerate().map(|(i, name)| OwnPresetRow {
+        name: (*name).into(),
+        mark: format!("mark{i}"),
+    });
+    f.set_preset_row(
+        10,
+        PluginPresetsRow {
+            factory: vec!["Unity".into(), "Minus Six".into()],
+            yours: own.collect(),
+            current: current.map(|(from, name)| CurrentPreset {
+                from,
+                name: name.into(),
+            }),
+            offered: true,
+            ..Default::default()
+        },
+    );
+}
+
+/// The preset calls so far.
+fn preset_calls(s: &Setup) -> Vec<String> {
+    let mut calls = s.fake.calls();
+    calls.retain(|c| c.starts_with("preset"));
+    calls
+}
+
+/// The rows of the open menu, in order.
+fn menu_rows(w: &mut Win) -> Vec<Element> {
+    let mut all = w.elements();
+    all.retain(|e| e.role == "menuitem");
+    all
+}
+
 #[gpui::test]
-fn the_header_shows_a_preset_menu_for_builtins_only(cx: &mut TestAppContext) {
-    // Another format: no Preset pop-up.
+fn the_header_shows_a_preset_menu_for_every_plugin(cx: &mut TestAppContext) {
+    // A slot without presets (the looper) has none; nor the synth.
     let mut s = setup(cx, fake());
     let mut w = open(&mut s, Subject::Plugin(10));
     assert!(w.find("button", "Preset").is_none());
+    let mut w = open(&mut s, Subject::BuiltinSynth(7));
+    assert!(w.find("button", "Preset").is_none());
 
+    // Any format.
+    for f in [fake(), builtin_fake()] {
+        presets(&f, &["Bass"], Some((PresetFrom::Factory, "Unity")));
+        let mut s = setup(cx, f);
+        let mut w = open(&mut s, Subject::Plugin(10));
+        let face = w.element("button", "Preset");
+        assert!(face.enabled);
+        assert_eq!(face.value.as_deref(), Some("Unity"));
+        assert!(menu_rows(&mut w).is_empty(), "closed");
+        w.click("button", "Preset");
+        assert!(w.find("text", "Factory").is_some());
+        assert!(w.find("text", "Yours").is_some());
+        let rows = menu_rows(&mut w);
+        let labels: Vec<&str> = rows.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Unity",
+                "Minus Six",
+                "Bass",
+                "Save Preset\u{2026}",
+                "Rename",
+                "Delete",
+                "Show Presets Folder",
+            ]
+        );
+        assert!(rows.iter().all(|e| e.enabled));
+        assert!(rows[0].selected, "ticked");
+        assert!(rows[1..].iter().all(|e| !e.selected));
+    }
+    // The read-only row is a level bar: shown, not settable.
     let mut s = setup(cx, builtin_fake());
     let mut w = open(&mut s, Subject::Plugin(10));
-    let face = w.element("button", "Preset");
-    assert_eq!(face.value.as_deref(), Some("Unity"));
-    assert!(w.find("menuitem", "Minus Six").is_none(), "closed");
-    w.click("button", "Preset");
-    assert!(w.find("menuitem", "Unity").is_some());
-    w.click("menuitem", "Minus Six");
-    let runs = s.fake.run_mixers();
-    let (id, args) = runs.last().expect("a preset load");
-    assert_eq!(id, "mixer.load_preset");
-    let names: Vec<&str> = args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["slot", "preset"]);
-    assert!(
-        w.find("menuitem", "Minus Six").is_none(),
-        "the pick closes it"
-    );
-    // The read-only row is a level bar: shown, not settable.
     let gr = w.element("slider", "Gain Reduction");
     assert!(!gr.enabled);
     assert_eq!(gr.value.as_deref(), Some("-3.0 dB, read-only"));
+}
+
+#[gpui::test]
+fn a_pick_loads_the_row(cx: &mut TestAppContext) {
+    let f = fake();
+    presets(&f, &["Unity", "Bass"], None);
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    assert_eq!(
+        w.element("button", "Preset").value.as_deref(),
+        Some("Custom")
+    );
+    w.click("button", "Preset");
+    w.click("menuitem", "Minus Six");
+    assert!(menu_rows(&mut w).is_empty(), "the pick closes it");
+    w.click("button", "Preset");
+    // The user's Unity, not the factory's.
+    let own = menu_rows(&mut w)[2].clone();
+    w.cx.simulate_click(own.bounds.center(), Modifiers::none());
+    assert_eq!(
+        preset_calls(&s),
+        [
+            "preset_list slot=10",
+            "preset_finish slot=10",
+            "preset_load slot=10 name=Minus Six from=Some(Factory) mark=None",
+            "preset_finish slot=10",
+            "preset_list slot=10",
+            "preset_finish slot=10",
+            "preset_load slot=10 name=Unity from=Some(Yours) mark=Some(\"mark0\")",
+            "preset_finish slot=10",
+        ]
+    );
+    s.model(|d| assert_eq!(d.status(), Some("Load Preset")));
+}
+
+/// Another running copy saved one, which nothing told this one.
+#[gpui::test]
+fn opening_the_menu_reads_the_list_again(cx: &mut TestAppContext) {
+    let f = fake();
+    presets(&f, &["Bass"], None);
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    presets(&s.fake, &["Bass", "Lead"], None);
+    w.click("button", "Preset");
+    assert!(w.find("menuitem", "Lead").is_some());
+}
+
+#[gpui::test]
+fn a_failed_load_says_so_and_the_name_stays(cx: &mut TestAppContext) {
+    for (before, call) in ["preset_load", "preset_finish"].into_iter().enumerate() {
+        let f = fake();
+        presets(&f, &["Bass"], Some((PresetFrom::Factory, "Unity")));
+        let mut s = setup(cx, f);
+        let mut w = open(&mut s, Subject::Plugin(10));
+        w.click("button", "Preset");
+        let no = vizdaw_ffi::VizError::Model {
+            message: "Gain did not take it.".into(),
+        };
+        s.fake.set_call_error(call, Some(no));
+        w.click("menuitem", "Bass");
+        let shown = s.cx.update(|_, cx| vizdaw_gpui::alerts::showing(cx));
+        assert_eq!(shown.len(), before + 1, "{call}: one alert");
+        let Some((_, vizdaw_gpui::alerts::Showing::Alert(_, alert))) = shown.last() else {
+            panic!("{call}: {shown:?}");
+        };
+        assert_eq!(alert.title, "Preset Failed");
+        assert_eq!(alert.message, "Gain did not take it.");
+        let face = w.element("button", "Preset");
+        assert_eq!(face.value.as_deref(), Some("Unity"), "{call}");
+    }
+}
+
+#[gpui::test]
+fn a_long_name_is_cut_and_a_long_list_scrolls(cx: &mut TestAppContext) {
+    let long = "A Long Name ".repeat(9)[..100].to_owned();
+    let mut names = vec![long.clone()];
+    names.extend((1..200).map(|i| format!("Mine {i}")));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let f = panel_fake(PanelKind::Limiter);
+    presets(&f, &names, Some((PresetFrom::Yours, &long)));
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let (width, height) = PanelKind::Limiter.content();
+    w.cx.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+    let face = w.element("button", "Preset");
+    assert_eq!(face.value.as_deref(), Some(long.as_str()), "told in full");
+    let switch = w.element("radiogroup", "View").bounds;
+    assert!(face.bounds.right() <= switch.left(), "{face:?} {switch:?}");
+    assert!(switch.right() <= px(width as f32 - 8.), "{switch:?}");
+    w.click("button", "Preset");
+    let h = w.handle.downcast::<PluginWindowView>().unwrap();
+    let shown = |w: &mut Win, label: &str| {
+        let e = w.element("menuitem", label);
+        h.read_with(&w.cx, |v, _| v.registry().borrow().visible_part(&e))
+            .unwrap()
+    };
+    let row = w.element("menuitem", &long).bounds;
+    assert!(row.size.width <= px(320.), "{row:?}");
+    assert!(row.right() <= px(width as f32), "{row:?}");
+    assert!(shown(&mut w, "Mine 199").is_none());
+    let last = "Show Presets Folder";
+    assert!(shown(&mut w, last).is_none());
+    for _ in 0..400 {
+        w.cx.simulate_event(gpui::ScrollEvent {
+            position: row.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            ..Default::default()
+        });
+    }
+    assert!(shown(&mut w, last).is_some());
+}
+
+/// The submenus go by the row's mark, stay open when the list changes, and
+/// close with the menu.
+#[gpui::test]
+fn save_rename_and_delete_ask(cx: &mut TestAppContext) {
+    use vizdaw_gpui::plugin_windows::PresetAsk;
+    let f = fake();
+    presets(&f, &["Bass", "Lead"], None);
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let asked = |s: &mut Setup| {
+        s.app
+            .read_with(&s.cx, |a, _| a.plugin_windows().preset_asks().to_vec())
+    };
+    w.click("button", "Preset");
+    w.click("menuitem", "Save Preset\u{2026}");
+    for name in ["Rename", "Delete"] {
+        w.click("button", "Preset");
+        assert_eq!(menu_rows(&mut w).len(), 8, "{name}: no submenu yet");
+        w.click("menuitem", name);
+        assert_eq!(menu_rows(&mut w).len(), 10, "{name}");
+        // The submenu's rows come after the menu's.
+        let last = menu_rows(&mut w).pop().unwrap();
+        assert_eq!(last.label, "Lead");
+        w.cx.simulate_click(last.bounds.center(), Modifiers::none());
+        assert!(menu_rows(&mut w).is_empty(), "{name}: closed");
+    }
+    let doc = s.doc();
+    let lead = || OwnPresetRow {
+        name: "Lead".into(),
+        mark: "mark1".into(),
+    };
+    assert_eq!(
+        asked(&mut s),
+        [
+            (doc, 10, PresetAsk::Save),
+            (doc, 10, PresetAsk::Rename(lead())),
+            (doc, 10, PresetAsk::Delete(lead())),
+        ]
+    );
+    assert!(!preset_calls(&s).iter().any(|c| c.contains("name=")));
+}
+
+#[gpui::test]
+fn the_menu_shows_the_presets_folder(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Reveals(std::sync::Mutex<Vec<String>>);
+    impl vizdaw_app::plugin_manager::Revealer for Reveals {
+        fn reveal(&self, path: &str) {
+            self.0.lock().unwrap().push(path.to_owned());
+        }
+    }
+    let f = fake();
+    presets(&f, &[], None);
+    let mut s = setup(cx, f);
+    let shown = std::sync::Arc::new(Reveals::default());
+    let to = shown.clone();
+    s.app.update(&mut s.cx, |a, _| a.plugin_revealer = to);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    w.click("button", "Preset");
+    // None of the user's: nothing to rename or delete.
+    for name in ["Rename", "Delete"] {
+        assert!(!w.element("menuitem", name).enabled);
+    }
+    w.click("menuitem", "Show Presets Folder");
+    assert_eq!(*shown.0.lock().unwrap(), ["/presets/slot 10"]);
+}
+
+/// The open menu, the header and the grey face are painted in the colours
+/// of the theme, also when it changes while the menu is open.
+#[gpui::test]
+fn the_preset_menu_follows_the_theme(cx: &mut TestAppContext) {
+    let f = fake();
+    presets(&f, &["Bass"], Some((PresetFrom::Yours, "Bass")));
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    w.click("button", "Preset");
+    let painted = |w: &mut Win, at: gpui::Bounds<gpui::Pixels>, colour: u32| {
+        w.cx.update(|window, _| {
+            let at = at.scale(window.scale_factor());
+            let want = gpui::Background::from(gpui::rgb(colour));
+            let quads = window.painted_quads();
+            quads
+                .iter()
+                .any(|q| q.background == want && at.intersect(&q.bounds) == at)
+        })
+    };
+    for theme in vizdaw_app::theme::themes() {
+        s.app.update(&mut s.cx, |a, cx| a.set_theme(&theme.id, cx));
+        let face = w.element("button", "Preset").bounds;
+        let row = w.element("menuitem", "Bass").bounds;
+        assert!(w.element("menuitem", "Bass").selected);
+        let t = &theme.surface;
+        assert!(painted(&mut w, face, t.raised.rgb), "{} face", theme.id);
+        assert!(painted(&mut w, face, t.panel.rgb), "{} header", theme.id);
+        assert!(painted(&mut w, row, t.inset.rgb), "{} menu", theme.id);
+    }
 }
 
 #[gpui::test]
@@ -732,4 +994,218 @@ fn a_switch_and_a_choice_on_a_panel_are_one_step_each(cx: &mut TestAppContext) {
     let sent = gestures(&s);
     assert_eq!((sent[&6], sent[&2]), ([1, 1, 1], [1, 1, 1]));
     assert!(s.fake.gestures().iter().any(|g| g.0 == target(2)));
+}
+
+// Pictures.
+
+/// Each picture's name, the session it shows, and what is clicked first.
+fn scenes() -> Vec<(&'static str, FakeSession, &'static [&'static str])> {
+    const COMPRESSOR: [&str; 5] = [
+        "Gentle Bus",
+        "Vocal",
+        "Drum Smash",
+        "Bass Glue",
+        "Sidechain Pump",
+    ];
+    const YOURS: [&str; 3] = ["Bass, finger style", "Bass, pick", "Vocal, close mic"];
+    let row = |factory: &[&str], yours: &[&str], current: Option<&str>| PluginPresetsRow {
+        factory: factory.iter().map(|n| (*n).into()).collect(),
+        yours: (yours.iter())
+            .map(|n| OwnPresetRow {
+                name: (*n).into(),
+                mark: (*n).into(),
+            })
+            .collect(),
+        current: current.map(|name| CurrentPreset {
+            from: PresetFrom::Yours,
+            name: name.into(),
+        }),
+        offered: true,
+        ..Default::default()
+    };
+    // A plug-in with a view of its own.
+    let keys = |width, height, row: PluginPresetsRow| {
+        let f = mixer_fake();
+        f.edit_mixer(|m| m.strips[0].inserts = vec![slot_row(10, "Example Keys")]);
+        f.set_editor(
+            10,
+            Some(EditorSize {
+                width,
+                height,
+                resizable: false,
+            }),
+        );
+        f.set_preset_row(10, row);
+        f
+    };
+    let effect = |row: PluginPresetsRow| {
+        let f = panel_fake(PanelKind::Compressor);
+        f.set_preset_row(10, row);
+        f
+    };
+    let long: String = "Bass, finger style with the tone rolled off and the old strings on it "
+        .repeat(2)
+        .chars()
+        .take(100)
+        .collect();
+    let missing = keys(
+        300,
+        200,
+        PluginPresetsRow {
+            off_reason: Some("Example Keys is not running: Not installed.".into()),
+            ..row(&[], &YOURS, None)
+        },
+    );
+    missing.edit_mixer(|m| {
+        m.strips[0].inserts[0].status = SlotStatus::Placeholder {
+            reason: "Not installed".into(),
+        }
+    });
+    let now = Some(YOURS[0]);
+    let own = ["Slow glass pad", "Tape choir", "Low bells"];
+    vec![
+        ("effect", effect(row(&COMPRESSOR, &YOURS, now)), &["Preset"]),
+        (
+            "plugin",
+            keys(560, 300, row(&[], &own, Some(own[0]))),
+            &["Preset"],
+        ),
+        (
+            "cut",
+            effect(row(&COMPRESSOR, &[&long, "Bass, pick"], Some(&long))),
+            &["Preset"],
+        ),
+        (
+            "cut-closed",
+            effect(row(&COMPRESSOR, &[&long], Some(&long))),
+            &[],
+        ),
+        ("grey", missing, &[]),
+        (
+            "plugin-rename",
+            keys(560, 300, row(&[], &own, Some(own[0]))),
+            &["Preset", "Rename"],
+        ),
+        (
+            "smallest-delete",
+            keys(200, 100, row(&[], &own, Some(own[0]))),
+            &["Preset", "Delete"],
+        ),
+        (
+            "notes",
+            keys(
+                560,
+                300,
+                PluginPresetsRow {
+                    unreadable: 2,
+                    more: true,
+                    ..row(&[], &own, None)
+                },
+            ),
+            &["Preset"],
+        ),
+    ]
+}
+
+#[test]
+fn the_preset_menu_is_painted_in_all_six_themes() {
+    paint(std::sync::Arc::new(gpui::NoopTextSystem::new()), |_, _| ());
+}
+
+/// Draws each scene in each theme with the typefaces of `text`, and gives
+/// each picture with its name to `keep`.
+pub fn paint(
+    text: std::sync::Arc<dyn gpui::PlatformTextSystem>,
+    keep: impl Fn(&str, &image::RgbaImage),
+) {
+    use std::sync::Arc;
+    use vizdaw_app::DocumentStore;
+    for (name, session, clicks) in scenes() {
+        let session = Arc::new(session);
+        let mut cx = gpui::HeadlessAppContext::with_platform(text.clone(), Arc::new(()), || {
+            Ok(gpui_platform::current_headless_renderer().ok().flatten())
+        });
+        let store = DocumentStore::new(
+            Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+            Box::new(move || Ok(session.clone())),
+            Box::new(|_| Ok(Arc::new(mixer_fake()))),
+        );
+        let (app, handle) = cx.update(|cx| {
+            let app = vizdaw_gpui::install(store, cx);
+            let window = vizdaw_gpui::new_demo(cx).expect("a demo window");
+            let doc = window.read_with(cx, |v, _| v.doc()).unwrap();
+            let handle = plugin_windows::show_plugin_window(doc, 10, cx).expect("a window");
+            (app, handle)
+        });
+        cx.run_until_parked();
+        // The test platform resizes a window without telling it.
+        cx.update(|cx| handle.update(cx, |_, w, cx| w.bounds_changed(cx)))
+            .unwrap();
+        let view = handle.downcast::<PluginWindowView>().unwrap();
+        let find = |cx: &gpui::App, label: &str| {
+            let all = view
+                .read_with(cx, |v, _| v.registry().borrow().elements().to_vec())
+                .unwrap();
+            all.into_iter()
+                .find(|e| e.label == label)
+                .unwrap_or_else(|| panic!("{name}: no {label}"))
+        };
+        for label in clicks {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let position = find(cx, label).bounds.center();
+                let (button, click_count) = (gpui::MouseButton::Left, 1);
+                let modifiers = Modifiers::none();
+                let down = gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                };
+                let up = gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                };
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        w.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                        w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                    })
+                    .unwrap();
+            });
+        }
+        cx.run_until_parked();
+        for theme in vizdaw_app::theme::themes() {
+            let (shot, heading, width) = cx.update(|cx| {
+                app.update(cx, |a, cx| a.set_theme(&theme.id, cx));
+                let shot = handle
+                    .update(cx, |_, w, cx| {
+                        vizdaw_gpui::legend::prepare(w);
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                        (w.render_to_image().ok(), w.viewport_size().width)
+                    })
+                    .unwrap();
+                let heading = clicks.first().map(|_| find(cx, "Yours").bounds);
+                (shot.0, heading, shot.1)
+            });
+            let Some(image) = shot else {
+                // No offscreen renderer here.
+                return;
+            };
+            keep(&format!("{name}-{}", theme.id), &image);
+            // The menu's ground, left of a heading's words.
+            if let Some(heading) = heading {
+                let scale = image.width() as f32 / f32::from(width);
+                let at = |v: gpui::Pixels| (f32::from(v) * scale) as u32;
+                let p = image.get_pixel(at(heading.left() + px(4.)), at(heading.center().y));
+                let got = p.0[..3].iter().fold(0, |n, c| (n << 8) | u32::from(*c));
+                assert_eq!(got, theme.surface.inset.rgb, "{name} {}", theme.id);
+            }
+        }
+    }
 }

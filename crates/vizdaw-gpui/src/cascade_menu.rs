@@ -34,6 +34,9 @@ pub(crate) type OnOpen = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
 /// to measure).
 const BACKDROP: f32 = 16_384.;
 
+/// The most a list with [`CascadeEntry::Listed`] rows is wide.
+const LISTED_WIDTH: f32 = 320.;
+
 /// One line of a cascading menu.
 pub(crate) enum CascadeEntry {
     Item {
@@ -61,6 +64,18 @@ pub(crate) enum CascadeEntry {
         checked: Option<bool>,
         enabled: bool,
         lit: bool,
+        command: &'static str,
+        pick: Pick,
+    },
+    /// A row of a menu of the user's own names: one too long for the list
+    /// ([`LISTED_WIDTH`]) is cut with an ellipsis. In a list where a row
+    /// can be checked, the titles of all rows start behind the checks, and
+    /// its headings are section headings. Recorded as running `command`.
+    Listed {
+        title: String,
+        /// None: it is no choice, and never checked.
+        checked: Option<bool>,
+        enabled: bool,
         command: &'static str,
         pick: Pick,
     },
@@ -224,6 +239,21 @@ fn rows(
     let app_menu = entries
         .iter()
         .any(|e| matches!(e, CascadeEntry::Command { .. }));
+    let listed = entries
+        .iter()
+        .any(|e| matches!(e, CascadeEntry::Listed { .. }));
+    let ticks = entries.iter().any(|e| {
+        matches!(
+            e,
+            CascadeEntry::Listed {
+                checked: Some(_),
+                ..
+            }
+        )
+    });
+    if listed {
+        list = list.max_w(px(LISTED_WIDTH));
+    }
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("cascade-menu-item", row))
@@ -253,9 +283,50 @@ fn rows(
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(colors::dim()))
-                        .child(text.clone())
+                        .child(if ticks {
+                            crate::appearance::current().heading(&text)
+                        } else {
+                            text.clone()
+                        })
                         .child(scope.control("text", &text, true)),
                 );
+            }
+            CascadeEntry::Listed {
+                title,
+                checked,
+                enabled,
+                command,
+                pick,
+            } => {
+                let on = checked == Some(true);
+                let mut el = row_div(row, enabled)
+                    .when(ticks, |d| {
+                        let mark = on.then(|| "\u{2713}".into_any_element());
+                        d.child(crate::icons::check_slot(mark))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title.clone()),
+                    )
+                    .child(scope.control_doing(
+                        "menuitem",
+                        &title,
+                        enabled,
+                        on,
+                        Some(Does::Command(command)),
+                    ));
+                if enabled {
+                    let close = handlers.on_close.clone();
+                    el = el.on_click(move |_, window, cx| {
+                        pick(window, cx);
+                        close(window, cx);
+                    });
+                }
+                list = list.row(el, on);
             }
             CascadeEntry::Command {
                 title,
@@ -337,6 +408,7 @@ fn rows(
                     )
                 } else {
                     row_div(row, enabled)
+                        .when(ticks, |d| d.child(crate::icons::check_slot(None)))
                         .child(title.clone())
                         .child(div().flex_1())
                         .child(div().text_color(rgb(colors::dim())).child("\u{25B8}"))
