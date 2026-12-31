@@ -71,7 +71,7 @@ pub const LOOPS_WRITTEN: &str =
 /// Changed: loops until the next region that play more repeats than before,
 /// on tracks whose notes theirs did not change. Detail: [`region_at`].
 pub const LOOPS_LONGER: &str =
-    "Looped regions that now repeat more often, because the song got longer";
+    "Looped regions that now repeat more often than before (they play on to the end of the song)";
 /// Changed: the automation of sends ours kept to a bus the other DAW
 /// removed, removed with those sends (Task 7 case B re-review, N2).
 /// Detail: "Strip '<strip>': send to '<bus>'".
