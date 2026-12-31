@@ -214,7 +214,7 @@ pub fn apply_merge_until(
     tracks(h, &cx, date, &mut out)?;
     // 4. Strips.
     cx.stop()?;
-    let slots = strips(h, &cx)?;
+    let slots = strips(h, &cx, &mut out)?;
     late_curves(h, &cx, &slots, &mut out)?;
     // 5. Markers, maps and song info.
     cx.stop()?;
@@ -1906,7 +1906,7 @@ fn take_name(doc: &Document, seq: SeqId, lane: u64, date: &str) -> String {
 /// a device by its place in theirs' list: ours' slot for it, after a device
 /// list change the one `devices` left (Task 6 fix round 1, I2). Answers
 /// those.
-fn strips(h: &mut History, cx: &Cx<'_>) -> Result<Slots, ModelError> {
+fn strips(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<Slots, ModelError> {
     let mut slots = Slots::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
@@ -1964,7 +1964,7 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<Slots, ModelError> {
                 },
             },
             Unit::Send(k) => {
-                send(h, cx, strip, ts, *k)?;
+                send(h, cx, (strip, ts), *k, out)?;
                 continue;
             }
             Unit::Devices => {
@@ -2019,9 +2019,9 @@ fn theirs_state(doc: &Document, slot: PluginInstanceId) -> Option<Arc<[u8]>> {
 fn send(
     h: &mut History,
     cx: &Cx<'_>,
-    strip: StripId,
-    ts: &PStrip,
+    (strip, ts): (StripId, &PStrip),
     k: usize,
+    out: &mut Out,
 ) -> Result<(), ModelError> {
     let Some(target) = cx.ours_strip_of_row(k) else {
         return Ok(());
@@ -2052,13 +2052,23 @@ fn send(
             send: aux(s),
         },
         (None, Some(index)) => {
-            send_curves_follow(h, strip, index)?;
+            if send_curves_follow(h, strip, index)? {
+                let m = h.doc().mixer();
+                let line = send_line(&m.strip(strip)?.name, &m.strip(target)?.name);
+                out.report
+                    .add(ItemKind::Changed, text::SEND_CURVES_GONE, Some(line));
+            }
             MixerCmd::RemoveSend { strip, index }
         }
         (None, None) => return Ok(()),
     };
     run(h, Command::Mixer(cmd))?;
     Ok(())
+}
+
+/// A [`text::SEND_CURVES_GONE`] detail.
+fn send_line(strip: &str, to: &str) -> String {
+    format!("Strip '{strip}': send to '{to}'")
 }
 
 /// Before `strip`'s send `index` is removed (Task 7 case B rulings):
@@ -2549,7 +2559,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                     out.report.add(
                         ItemKind::Changed,
                         text::SEND_CURVES_GONE,
-                        Some(format!("Strip '{name}': send to '{bus}'")),
+                        Some(send_line(&name, &bus)),
                     );
                 }
             }
