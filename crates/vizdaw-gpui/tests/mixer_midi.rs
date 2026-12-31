@@ -741,3 +741,39 @@ fn the_heading_draws_the_play_icon_only_in_playback_mode(cx: &mut TestAppContext
     s.click("button", "MIDI FX mode of Keys");
     assert_eq!(plays(&mut s), 0, "back to input mode");
 }
+
+/// The strip hides in the same frame as the drop (hide and lock, Task 9):
+/// no draw ended the drag yet, and the drop itself moves nothing.
+#[gpui::test]
+fn an_effect_dropped_in_the_frame_its_strip_hides_moves_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false), velocity()]));
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    let to = point(fx.x, fx.y + px(PITCH));
+    s.down(fx);
+    s.move_to(to, true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    let mut lanes = s.fake.lanes_of(3);
+    lanes.iter_mut().find(|l| l.id == 31).unwrap().hidden = true;
+    s.fake.set_lanes(3, lanes);
+    let mut snap = s.fake.snap();
+    let (app, doc) = (s.app.clone(), s.doc());
+    s.cx.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                snap.version = snap.version.max(d.snapshot().version) + 1;
+                d.apply(snap);
+                d.with_mixer(|m, d| m.refresh_if_needed(d));
+            });
+            cx.notify();
+        });
+        let up = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: to,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+        };
+        w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    s.cx.run_until_parked();
+    assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
+}

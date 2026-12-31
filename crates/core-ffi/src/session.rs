@@ -112,6 +112,8 @@ pub(crate) struct Inner {
     closed: bool,
     /// Lane revisions (spec §3.1), refreshed whenever a snapshot is built.
     revs: crate::revs::Revisions,
+    /// Where each track plays, kept while its revision stays.
+    plays: crate::track_plays::TrackPlays,
     /// The label of the edit `begin_edit` opened (`edit_gesture` reopens
     /// it under the same label).
     edit_label: Option<String>,
@@ -404,6 +406,7 @@ impl Inner {
         Inner {
             key,
             revs: crate::revs::Revisions::new(&doc),
+            plays: crate::track_plays::TrackPlays::default(),
             edit_label: None,
             editor_layout: None,
             history: crate::bundled::history(doc.clone()),
@@ -1003,6 +1006,7 @@ impl Inner {
             sequences: seq_rows(doc)?,
             warnings: warnings(doc),
             edit_notes: notes,
+            hidden_tracks: crate::track_plays::any_hidden(doc),
         })
     }
 }
@@ -2869,6 +2873,16 @@ impl Session {
     /// The lanes of sequence `seq`.
     pub fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError> {
         ffi_guard(|| lane_rows(self.lock_inner().doc(), seq))
+    }
+
+    /// Where every track of every sequence plays, by sequence ID, then in
+    /// display order.
+    pub fn track_plays(&self) -> Result<Vec<crate::track_plays::TrackPlaysRow>, VizError> {
+        ffi_guard(|| {
+            let inner = &mut *self.lock_inner();
+            inner.revs.update(inner.history.doc());
+            Ok(inner.plays.rows(inner.history.doc(), &inner.revs))
+        })
     }
 
     /// The drum lanes of sequence `seq` with their rows and each row's

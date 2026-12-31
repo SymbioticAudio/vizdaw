@@ -504,12 +504,17 @@ impl MixerModel {
             .is_some_and(ControlGesture::is_dragging)
     }
 
+    /// A MIDI drag is under way in some placement.
+    pub(super) fn any_midi_dragging(&self) -> bool {
+        self.midi.presses.keys().any(|p| self.is_midi_dragging(*p))
+    }
+
     /// The mouse moved by (`dx`, `dy`) points from the press (down
     /// positive); `fine` is ⌥ now. From the first move of at least
     /// [`MIN_DRAG_DISTANCE`] every move previews.
     pub fn midi_drag(
         &mut self,
-        doc: &DocumentModel,
+        doc: &mut DocumentModel,
         p: MixerPlacement,
         dx: f64,
         dy: f64,
@@ -519,6 +524,11 @@ impl MixerModel {
         let Some(press) = self.midi.presses.get(&p).copied() else {
             return;
         };
+        if self.hides_dest(press.dest, p) {
+            // Its channel hid: the drag ends where it was.
+            self.midi_lift(doc, p, now);
+            return;
+        }
         let start = self.midi_position(press.dest, press.control);
         let Some(g) = self.midi.gestures.get_mut(&(p, press.dest, press.control)) else {
             return;

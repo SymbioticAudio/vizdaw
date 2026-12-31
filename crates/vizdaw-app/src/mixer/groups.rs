@@ -69,11 +69,11 @@ pub(super) fn flag_arg(name: &str, on: bool) -> ControlArg {
 impl DocumentModel {
     /// The selected strips a group or VCA may take, as the session's
     /// mixer has them now: in ID order, without master and without strips
-    /// it no longer has (the selection alone, sorted, when it cannot be
-    /// read).
+    /// it no longer has or that are hidden (the selection alone, sorted,
+    /// when it cannot be read).
     pub fn selected_member_strips(&self) -> Vec<u64> {
         let Ok(mixer) = self.session().mixer() else {
-            return self.selected_strips().iter().copied().collect();
+            return self.acted_strips().into_iter().collect();
         };
         let members: BTreeSet<u64> = mixer
             .strips
@@ -81,7 +81,7 @@ impl DocumentModel {
             .filter(|s| s.kind != StripKindRow::Master)
             .map(|s| s.id)
             .collect();
-        self.selected_strips()
+        self.acted_strips()
             .intersection(&members)
             .copied()
             .collect()
@@ -100,11 +100,10 @@ impl MixerModel {
     }
 
     /// The selected strips a group or VCA may take: those this mixer
-    /// shows but master, in ID order.
+    /// shows but master and hidden ones, in ID order.
     pub fn selected_members(&self, doc: &DocumentModel) -> Vec<u64> {
-        doc.selected_strips()
-            .iter()
-            .copied()
+        self.acted_strips(doc)
+            .into_iter()
             .filter(|id| self.strips().any(|s| s.id == *id))
             .collect()
     }

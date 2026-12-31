@@ -45,6 +45,7 @@ use vizdaw_ffi::surfaces::{
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
 use vizdaw_ffi::synth::MeasureRow;
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, AudioSettingsRow, BounceCheckRow,
@@ -107,6 +108,8 @@ pub trait DocSession: Send + Sync {
     /// steps, and whether the slots changed.
     fn idle(&self) -> Result<IdleNews, VizError>;
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError>;
+    /// Where every track plays (the mixer's hidden channels).
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError>;
     fn new_track(
         &self,
         seq: u64,
@@ -853,6 +856,9 @@ impl DocSession for Session {
     }
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError> {
         Session::lanes(self, seq)
+    }
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError> {
+        Session::track_plays(self)
     }
     fn new_track(
         &self,

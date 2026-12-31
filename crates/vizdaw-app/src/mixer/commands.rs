@@ -594,8 +594,8 @@ fn set_midi_mix(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<
 }
 
 /// `automation.mode.<mode>` from the menu, a key or the channel: the
-/// selected strips that exist now get the mode, one undo step. Arguments
-/// are ignored: the ID and the selection decide.
+/// selected strips that exist now, but hidden ones, get the mode, one
+/// undo step. Arguments are ignored: the ID and the selection decide.
 fn mode_command(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
     let Some(mode) = mode_of(id) else {
         return Err(ControlError::new(
@@ -606,15 +606,15 @@ fn mode_command(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> 
     if doc.gesture_open() {
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
-    if doc.selected_strips().is_empty() {
+    if doc.acted_strips().is_empty() {
         return Err(ControlError::new(
             ErrorCode::Unavailable,
             NO_STRIPS_SELECTED,
         ));
     }
-    let ids = doc
-        .selected_strips_that_exist()
+    doc.selected_strips_that_exist()
         .map_err(|e| thrown(&e, AutomationModes::FAILED))?;
+    let ids: Vec<u64> = doc.acted_strips().into_iter().collect();
     if ids.is_empty() {
         return Err(ControlError::new(
             ErrorCode::Unavailable,

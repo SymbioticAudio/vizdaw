@@ -416,15 +416,21 @@ impl StripFocus {
         if let Some(path) = lane.audio_out {
             return find(StripKindRow::AudioPath { path });
         }
-        let d = lane.midi_dest?;
+        StripFocus::strip_of_dest(lane.midi_dest?, dests, strips)
+    }
+
+    /// The strip destination `d` is heard through; `None` for an external
+    /// one.
+    pub(crate) fn strip_of_dest(d: u64, dests: &[DestRow], strips: &[StripRow]) -> Option<u64> {
         let dest = dests.iter().find(|x| x.id == d)?;
-        if dest.plugin.is_some() {
-            return find(StripKindRow::Instrument { dest: d });
-        }
-        if dest.external {
+        let kind = if dest.plugin.is_some() {
+            StripKindRow::Instrument { dest: d }
+        } else if dest.external {
             return None;
-        }
-        find(StripKindRow::BuiltinSynth)
+        } else {
+            StripKindRow::BuiltinSynth
+        };
+        strips.iter().find(|s| s.kind == kind).map(|s| s.id)
     }
 
     /// The first of the focused lanes decides.
@@ -509,7 +515,7 @@ pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> 
     }
     let m = doc.mixer().ok_or(PANE_NO_MIXER)?;
     let master = m.master().map(|s| s.id);
-    let picked = doc.selected_strips();
+    let picked = m.acted_strips(doc);
     let selected = (picked.len() == 1)
         .then(|| picked.first().copied())
         .flatten()

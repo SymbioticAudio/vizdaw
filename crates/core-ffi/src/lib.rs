@@ -90,6 +90,7 @@ pub mod synth_sinks;
 pub mod templates;
 #[cfg(test)]
 mod test_support;
+pub mod track_plays;
 pub mod tracks;
 pub mod translate;
 #[cfg(unix)]
@@ -205,6 +206,7 @@ pub use strip::{
 };
 pub use synth::MeasureRow;
 pub use templates::SequenceTemplate;
+pub use track_plays::TrackPlaysRow;
 pub use tracks::TrackKindRow;
 
 /// Starts loading the Built-in Synth's sounds on a thread of their own,
