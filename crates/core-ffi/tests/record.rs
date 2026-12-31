@@ -2353,6 +2353,424 @@ fn no_recording_starts_while_the_format_changes() {
     s.close().unwrap();
 }
 
+// ---- A job that ends while the song records ----
+
+/// Longer than any wait here: on a slow disk a job can take longer than the
+/// 16 s of eight bars, and the recording ends with the song.
+const BARS: i64 = 200;
+
+/// Bounces the first bar into the song.
+fn bounce_request(seq: u64) -> vizdaw_ffi::bounce::BounceRequestRow {
+    use vizdaw_ffi::bounce::{BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
+    BounceRequestRow {
+        seq,
+        source: BounceSourceRow::Mix,
+        range: BounceRangeRow::Ticks {
+            start: 0,
+            end: 4 * Q,
+        },
+        container: ContainerRow::Wav,
+        depth: vizdaw_ffi::BitDepthRow::Int24,
+        rate: 48_000,
+        dither: false,
+        path: None,
+        add_to_project: true,
+        replace: false,
+        loudness: None,
+    }
+}
+
+/// A bounce into the song that ends while the song records: its job and its
+/// state then. The song still records.
+fn bounce_meanwhile(s: &Session, seq: u64) -> (u64, vizdaw_ffi::JobStateRow) {
+    s.debug_hold_jobs(true).unwrap();
+    let job = s.bounce(bounce_request(seq)).unwrap();
+    s.record(seq, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(s);
+    (job, s.job(job).unwrap().state)
+}
+
+fn lands(s: &Session, job: u64) {
+    wait_until("the bounce to land", || {
+        s.idle().unwrap();
+        s.job(job).unwrap().state != vizdaw_ffi::JobStateRow::Running
+    });
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Done, "{row:?}");
+}
+
+fn lane_names(s: &Session, seq: u64) -> Vec<String> {
+    let lanes = s.lanes(seq).unwrap();
+    lanes.into_iter().map(|l| l.name).collect()
+}
+
+/// The bounce is a step of its own, after the take: no Undo takes both.
+#[test]
+fn undoing_a_take_leaves_a_bounce_that_ended_meanwhile() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let takes = || regions(&s, d.seq.0, d.mic.0).len();
+    let label = || s.snapshot().unwrap().undo_label;
+    let old = lane_names(&s, d.seq.0);
+    let with: Vec<String> = old.iter().cloned().chain(["Mix".into()]).collect();
+    // Undo right after Stop.
+    let (job, then) = bounce_meanwhile(&s, d.seq.0);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    assert_eq!((label().as_deref(), takes()), (Some("Record"), 1));
+    s.undo().unwrap();
+    assert_eq!(takes(), 0);
+    lands(&s, job);
+    assert_eq!(lane_names(&s, d.seq.0), with, "the bounce is there");
+    assert_eq!(then, vizdaw_ffi::JobStateRow::Running, "while it recorded");
+    s.undo().unwrap();
+    assert_eq!(lane_names(&s, d.seq.0), old);
+    // Undo once it has landed.
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    lands(&s, job);
+    assert_eq!(label().as_deref(), Some("Bounce"));
+    s.undo().unwrap();
+    assert_eq!((lane_names(&s, d.seq.0), takes()), (old, 1));
+    assert_eq!(label().as_deref(), Some("Record"));
+    s.undo().unwrap();
+    assert_eq!(takes(), 0);
+    s.close().unwrap();
+}
+
+/// However the recording ends, the bounce lands.
+#[test]
+fn a_bounce_lands_when_the_recording_fails_or_finds_nothing() {
+    for how in [
+        "nothing",
+        "the engine's stop fails",
+        "full",
+        "gone",
+        "an edit",
+    ] {
+        let g = serial(Some(FakeInput::Signals));
+        let d = doc(BARS, how == "nothing", how != "nothing");
+        let s = untitled(&g, d.doc.clone());
+        let (job, then) = bounce_meanwhile(&s, d.seq.0);
+        assert_eq!(then, vizdaw_ffi::JobStateRow::Running, "{how}");
+        if how != "nothing" {
+            wait_until("audio", || frames(&s) >= 4800);
+        }
+        match how {
+            "nothing" => s.stop().unwrap(),
+            "the engine's stop fails" => {
+                vizdaw_ffi::host::inject_stop_recording_fault(true);
+                s.stop().unwrap();
+                vizdaw_ffi::host::inject_stop_recording_fault(false);
+            }
+            "full" => set_free_bytes(Some(50 << 20)),
+            "gone" => reset_host(),
+            // The take waits for the drag, and the bounce for both.
+            _ => {
+                s.begin_edit("Drag".into()).unwrap();
+                s.stop().unwrap();
+                s.idle().unwrap();
+                assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Running);
+                s.end_edit().unwrap();
+            }
+        }
+        lands(&s, job);
+        assert!(!s.record_state().unwrap().recording, "{how}");
+        assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix", "{how}");
+        set_free_bytes(None);
+        s.close().unwrap();
+    }
+}
+
+/// Until it lands it is a job that still runs: Save As waits for it, a
+/// cancel or closing leaves nothing of it.
+#[test]
+fn a_bounce_that_waits_for_the_recording_is_a_running_job() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let mixes = || {
+        let Ok(list) = std::fs::read_dir(pkg.join("Media")) else {
+            return 0;
+        };
+        list.flatten().filter(|e| e.path().is_file()).count()
+    };
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    assert_eq!(mixes(), 1);
+    s.cancel_job(job).unwrap();
+    s.idle().unwrap();
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Cancelled);
+    assert_eq!(mixes(), 0);
+    assert!(s.record_state().unwrap().recording);
+    s.stop().unwrap();
+    s.idle().unwrap();
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Src");
+    // Save As, right after Stop and before anything else ran.
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    let other = g.dir.path().join("Q.vizdaw").display().to_string();
+    let busy = |r: Result<(), VizError>| assert!(matches!(r, Err(VizError::Busy { .. })), "{r:?}");
+    busy(s.save_as(other.clone()));
+    s.stop().unwrap();
+    s.save_as(other).unwrap();
+    assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Done);
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix");
+    s.close().unwrap();
+    // Closing.
+    let s = Session::open(pkg.display().to_string()).unwrap();
+    s.debug_set_trash_dir(Some(g.dir.path().join("Trash").display().to_string()));
+    let saved = std::fs::read(pkg.join("project.json")).unwrap();
+    // The bounce before is here too: it landed before the song moved.
+    let old = mixes();
+    bounce_meanwhile(&s, d.seq.0);
+    assert_eq!(mixes(), old + 1);
+    s.close().unwrap();
+    assert!(mixes() <= old);
+    assert_eq!(std::fs::read(pkg.join("project.json")).unwrap(), saved);
+}
+
+/// Imports and a relink wait as a bounce does, and land after the take in the
+/// order they were started, each as its own step.
+#[test]
+fn imports_and_a_relink_that_end_while_the_song_records_land_after_the_take() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let file = |name: &str, frames: usize| {
+        let p = g.dir.path().join(name);
+        let mut w = CafWriter::create(&p, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
+        w.write(&vec![0.25; frames]).unwrap();
+        w.finish().unwrap();
+        p.display().to_string()
+    };
+    let old = s.import_audio(vec![file("old.caf", 4800)], None).unwrap();
+    lands(&s, old);
+    let item = s.job(old).unwrap().created[0];
+    // One track with one quarter note.
+    let mid = g.dir.path().join("a.mid");
+    let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk\0\0\0\x0D".to_vec();
+    bytes.extend(b"\0\x90\x3C\x64\x83\x60\x80\x3C\0\0\xFF\x2F\0");
+    std::fs::write(&mid, bytes).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let jobs = [
+        s.relink_media(item, file("other.caf", 9600)).unwrap(),
+        s.import_audio(vec![file("new.caf", 4800)], None).unwrap(),
+        s.import_midi(vizdaw_ffi::MidiImportRequestRow {
+            path: mid.display().to_string(),
+            new_project: false,
+            seq: d.seq.0,
+            lane: None,
+            tick: 0,
+            channel_map: vec![],
+            split_channels: None,
+            mpe: false,
+            use_tempo: false,
+        })
+        .unwrap(),
+    ];
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    for job in jobs {
+        let state = s.job(job).unwrap().state;
+        assert_eq!(state, vizdaw_ffi::JobStateRow::Running, "job {job}");
+    }
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    for job in jobs {
+        lands(&s, job);
+    }
+    for step in ["Import MIDI File", "Import Audio", "Relink Media", "Record"] {
+        assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some(step));
+        assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 1, "{step}");
+        s.undo().unwrap();
+    }
+    assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 0);
+    s.close().unwrap();
+}
+
+/// A 0.1 s file outside the song.
+fn audio_file(g: &Serial, name: &str) -> String {
+    let p = g.dir.path().join(name);
+    let mut w = CafWriter::create(&p, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
+    w.write(&[0.25; 4800]).unwrap();
+    w.finish().unwrap();
+    p.display().to_string()
+}
+
+/// The saved song's tracks, its takes on `mic`, and how many of its media
+/// files are there.
+fn saved_song(pkg: &Path, d: &Doc) -> (Vec<String>, usize, usize) {
+    let doc = core_model::file::load(pkg).unwrap();
+    let lanes = &doc.sequence(d.seq).unwrap().lanes;
+    let takes = lanes.iter().find(|l| l.id == d.mic).unwrap();
+    let media = doc.media().values();
+    (
+        lanes.iter().map(|l| l.name.clone()).collect(),
+        takes.takes.iter().map(|t| t.events.len()).sum(),
+        media.filter(|m| pkg.join(&m.path).is_file()).count(),
+    )
+}
+
+/// A bounce or an import that finishes while the song records, a save, then
+/// the song is closed or stopped: the save the take is owed holds the work
+/// too, and nothing is left to save.
+fn save_with_finished_work(what: &str, close: bool) {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let (job, track) = if what == "bounce" {
+        (s.bounce(bounce_request(d.seq.0)).unwrap(), "Mix")
+    } else {
+        let target = vizdaw_ffi::ImportTargetRow {
+            seq: d.seq.0,
+            lane: None,
+            tick: 0,
+        };
+        let file = audio_file(&g, "Loop.caf");
+        (s.import_audio(vec![file], Some(target)).unwrap(), "Audio 4")
+    };
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    if close {
+        s.close().unwrap();
+    } else {
+        s.stop().unwrap();
+        assert!(!s.snapshot().unwrap().dirty, "{what}: saved at Stop");
+        s.idle().unwrap();
+        assert!(!s.snapshot().unwrap().dirty, "{what}: still saved");
+        lands(&s, job);
+    }
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic", "Src", track], "{what}, {close}");
+    assert_eq!((takes, media), (1, 2), "{what}, {close}");
+    if !close {
+        // Still a step of its own.
+        s.undo().unwrap();
+        assert_eq!(lane_names(&s, d.seq.0), ["Keys", "Mic", "Src"]);
+        assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 1);
+        s.close().unwrap();
+    }
+}
+
+#[test]
+fn save_and_close_while_recording_keep_a_finished_bounce() {
+    save_with_finished_work("bounce", true);
+}
+
+#[test]
+fn save_and_close_while_recording_keep_a_finished_import() {
+    save_with_finished_work("import", true);
+}
+
+#[test]
+fn save_while_recording_then_stop_saves_the_finished_work() {
+    save_with_finished_work("bounce", false);
+    save_with_finished_work("import", false);
+}
+
+/// Work still being made at Stop is not waited for: the take is saved, and
+/// the work lands when it is ready, as a change to save.
+#[test]
+fn a_save_while_recording_does_not_wait_for_work_still_being_made() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let job = s.bounce(bounce_request(d.seq.0)).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    s.stop().unwrap();
+    assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Running);
+    assert!(!s.snapshot().unwrap().dirty);
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic", "Src"]);
+    assert_eq!((takes, media), (1, 1));
+    s.debug_hold_jobs(false).unwrap();
+    lands(&s, job);
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix");
+    assert!(s.snapshot().unwrap().dirty);
+    s.close().unwrap();
+}
+
+/// Work that cannot land (its track went while the song recorded) does not
+/// keep the take from being saved.
+#[test]
+fn work_that_cannot_land_does_not_stop_the_save_at_stop() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let src = s.lanes(d.seq.0).unwrap().last().unwrap().id;
+    s.debug_hold_jobs(true).unwrap();
+    let target = vizdaw_ffi::ImportTargetRow {
+        seq: d.seq.0,
+        lane: Some(src),
+        tick: 0,
+    };
+    let file = audio_file(&g, "Loop.caf");
+    let job = s.import_audio(vec![file], Some(target)).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    let edit = vizdaw_ffi::edit::LaneEdit::Remove {
+        seq: d.seq.0,
+        lane: src,
+    };
+    s.edit(vizdaw_ffi::edit::EditCommand::Lane { edit }, None)
+        .unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    s.stop().unwrap();
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Failed, "{row:?}");
+    assert!(!s.saves_after_pass().unwrap() && !s.snapshot().unwrap().dirty);
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic"]);
+    assert_eq!((takes, media), (1, 1));
+    s.close().unwrap();
+}
+
+/// What changes no song is told at once.
+#[test]
+fn a_bounce_to_a_file_ends_while_the_song_records() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    s.debug_hold_jobs(true).unwrap();
+    let dest = g.dir.path().join("mix.wav");
+    let req = vizdaw_ffi::bounce::BounceRequestRow {
+        path: Some(dest.display().to_string()),
+        add_to_project: false,
+        ..bounce_request(d.seq.0)
+    };
+    let job = s.bounce(req).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    lands(&s, job);
+    assert!(s.record_state().unwrap().recording && dest.exists());
+    s.close().unwrap();
+}
+
 /// Review I-2: one package is open in one session at a time (a second
 /// session's save would trash the first one's recording).
 #[test]
