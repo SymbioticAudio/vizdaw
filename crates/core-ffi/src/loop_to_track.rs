@@ -386,7 +386,7 @@ impl<'a> Sound<'a> {
 fn engine(plan: &Plan, layers: Vec<Option<LoadedLayer>>) -> Result<LoopEngine, MediaError> {
     let (row, id) = (&plan.row, plan.id);
     let shown = u16::try_from(layers.len()).unwrap_or(u16::MAX);
-    let mut engine = LoopEngine::new(f64::from(plan.rate), BLOCK);
+    let mut engine = LoopEngine::new(f64::from(plan.rate));
     let loop_ = LoadedLoop {
         layers: layers.into(),
         len_beats: row.beats,

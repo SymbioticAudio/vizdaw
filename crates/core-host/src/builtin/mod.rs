@@ -62,10 +62,10 @@ fn shown_name(p: &PluginRef) -> &str {
 }
 
 /// Every built-in effect that can be picked, in name order: `core_dsp`'s
-/// units, and the looper once it is offered.
+/// units, and the looper.
 pub fn units() -> Vec<&'static UnitDescriptor> {
     let mut all = core_dsp::registry().to_vec();
-    all.extend(looper::LOOPER_OFFERED.then_some(&looper::LOOPER));
+    all.push(&looper::LOOPER);
     all.sort_by_key(|d| d.name);
     all
 }

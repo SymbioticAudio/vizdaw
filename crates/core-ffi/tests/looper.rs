@@ -3191,6 +3191,55 @@ fn a_loop_in_the_place_of_one_that_cannot_be_played_is_one_step() {
     y.s.close().unwrap();
 }
 
+/// A damaged song: twice as many beats are more than the number holds.
+#[test]
+fn a_loop_of_too_many_beats_does_not_stop_the_panel() {
+    let _g = serial();
+    let x = song();
+    x.edit(LooperCmd::Set {
+        slot: PluginInstanceId(x.slot),
+        loop_: 0,
+        change: LoopChange::Length {
+            unit: LoopUnit::Beats,
+            count: 0,
+        },
+    });
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.edit(LooperCmd::Set {
+        slot: PluginInstanceId(x.slot),
+        loop_: 0,
+        change: LoopChange::Half(true),
+    });
+    let pkg = x.save_as("P");
+    let beats = x.set().loops[0].beats.expect("in tempo");
+    x.s.close().unwrap();
+    let path = pkg.join("project.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut changed = 0;
+    change_beats(&mut json, beats, &mut changed);
+    assert_eq!(changed, 1);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let y = open(&pkg, x.slot);
+    let now = y.s.looper_now(y.slot).unwrap();
+    assert_eq!(now.view.loops[0].len_beats, Some(u32::MAX));
+    y.s.close().unwrap();
+}
+
+/// Gives every loop of `beats` beats as many as a number holds.
+fn change_beats(v: &mut serde_json::Value, beats: u32, changed: &mut usize) {
+    if let Some(o) = v.as_object_mut() {
+        if o.contains_key("frames_exact") && o["beats"] == beats {
+            o["beats"] = u32::MAX.into();
+            *changed += 1;
+        }
+        o.values_mut().for_each(|v| change_beats(v, beats, changed));
+    } else if let Some(a) = v.as_array_mut() {
+        a.iter_mut().for_each(|v| change_beats(v, beats, changed));
+    }
+}
+
 /// `text` with the number after `key` changed; it has to be there once.
 fn with_number(text: &str, key: &str, from: f64, to: f64) -> String {
     let parts: Vec<&str> = text.split(key).collect();

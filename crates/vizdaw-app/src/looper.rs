@@ -472,7 +472,8 @@ impl LooperPanel {
     }
 
     /// What a screen reader is told when `before` became this: each loop
-    /// whose state changed, or that has a new notice.
+    /// whose state changed, or that has a new notice, and what is new to know
+    /// about the looper.
     pub fn news_since(&self, before: &LooperPanel) -> Option<String> {
         let mut said = vec![];
         for (now, was) in self.cards.iter().zip(&before.cards) {
@@ -483,6 +484,9 @@ impl LooperPanel {
             if let Some(n) = notice.filter(|n| Some(*n) != was.notice.as_ref()) {
                 said.push(format!("{}: {n}", now.title));
             }
+        }
+        if self.message != before.message {
+            said.extend(self.message.clone());
         }
         (!said.is_empty()).then(|| said.join(". "))
     }

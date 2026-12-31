@@ -141,25 +141,19 @@ fn palette_is_what_is_not_on_the_bar() {
 #[test]
 fn picker_by_title_and_menu() {
     let c = model("cluster");
-    let ids =
-        |q: &str| -> Vec<&'static str> { c.commands(q, true).into_iter().map(|r| r.0).collect() };
+    let ids = |q: &str| -> Vec<&'static str> { c.commands(q).into_iter().map(|r| r.0).collect() };
     assert!(ids("mix").contains(&"window.mixer"));
     let file = ids("File");
     assert!(file.contains(&"file.save"), "by menu");
-    assert_eq!(c.commands("", true).len(), registry::COMMANDS.len());
-    assert_eq!(c.commands("  ", true).len(), registry::COMMANDS.len());
+    assert_eq!(c.commands("").len(), registry::COMMANDS.len());
+    assert_eq!(c.commands("  ").len(), registry::COMMANDS.len());
     assert_eq!(ids("WINDOW.MIXER"), ["window.mixer"], "by id, any case");
     let order: Vec<_> = registry::COMMANDS.iter().map(|r| r.id).collect();
     let expect: Vec<_> = order.iter().copied().filter(|i| file.contains(i)).collect();
     assert_eq!(file, expect, "registry order");
     assert!(ids(&"x".repeat(10_000)).is_empty());
-    let looper = |beside| {
-        let all = c.commands("looper.", beside);
-        all.len()
-    };
-    let all = core_control::looper::IDS.len();
-    assert_eq!((looper(true), looper(false)), (all, all));
-    let row = c.commands("window.mixer", true).remove(0);
+    assert_eq!(ids("looper."), core_control::looper::IDS);
+    let row = c.commands("window.mixer").remove(0);
     assert_eq!((row.1, row.2), ("Mixer", "Window"));
 }
 
@@ -217,11 +211,7 @@ fn availability_follows_menus() {
     let c = model("cluster");
     let m = DocumentModel::new(Arc::new(demo_fake())).unwrap();
     let empty = DocumentModel::new(Arc::new(FakeSession::new(vec![]))).unwrap();
-    assert!(
-        c.commands("play", true)
-            .iter()
-            .any(|r| r.0 == "transport.play")
-    );
+    assert!(c.commands("play").iter().any(|r| r.0 == "transport.play"));
     assert!(command_enabled("transport.play", Some(&m)));
     assert!(!command_enabled("transport.play", Some(&empty)));
     assert!(!command_enabled("window.mixer", None));

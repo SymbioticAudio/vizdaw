@@ -154,7 +154,9 @@ pub(super) struct Shared {
     desk: Mutex<Desk>,
     /// The engine's one place. Whoever works with it takes it out and puts
     /// it back: the effect for a block, the store to end a take, or to give
-    /// it to a new effect. Neither waits for the other on the audio thread.
+    /// it to a new effect. The queue itself waits for one that is stopped
+    /// within the few instructions of a push or a pop; the store does that
+    /// only when blocks stand still, another song plays, or the slot goes.
     pub deck: ArrayQueue<Box<Deck>>,
     /// How many blocks there were when last looked, and since when.
     seen: Mutex<(u32, Instant)>,
@@ -1080,7 +1082,7 @@ impl LoopStore {
             deck.show_on(shared);
             if deck.engine.is_some() {
                 let rate = deck.rate;
-                self.renew(&mut deck, desk, rate, 0, Some(passed));
+                self.renew(&mut deck, desk, rate, Some(passed));
                 deck.paused = paused;
                 shared.fresh.store(true, Ordering::Release);
             }
@@ -1106,7 +1108,7 @@ impl LoopStore {
         if deck.engine.is_some() {
             deck.stop();
             let rate = deck.rate;
-            self.renew(&mut deck, desk, rate, 0, None);
+            self.renew(&mut deck, desk, rate, None);
             deck.song_stopped();
             deck.show_on(shared);
             shared.fresh.store(true, Ordering::Release);
@@ -1148,7 +1150,7 @@ impl LoopStore {
 
     /// Readies the engine, with its loops, for an effect that starts at
     /// `rate`. False while another effect still has it.
-    pub(super) fn start(&self, rate: f64, max_frames: usize) -> bool {
+    pub(super) fn start(&self, rate: f64) -> bool {
         let shared = &*self.shared;
         let desk = &mut *lock(&shared.desk);
         if shared.running.load(Ordering::Acquire) {
@@ -1160,7 +1162,7 @@ impl LoopStore {
         // A take ends with a restart, and one that waits is given up: a new
         // engine has neither.
         if deck.engine.is_none() || deck.rate != rate || deck.records() {
-            self.renew(&mut deck, desk, rate, max_frames, Some(0));
+            self.renew(&mut deck, desk, rate, Some(0));
         }
         shared.fresh.store(true, Ordering::Release);
         shared.put_deck(deck);
@@ -1182,14 +1184,7 @@ impl LoopStore {
     /// Gives `deck` a new engine at `rate` with the same loops. They play on:
     /// it has run for `passed` frames after the last block. None: they are
     /// stopped.
-    fn renew(
-        &self,
-        deck: &mut Deck,
-        desk: &mut Desk,
-        rate: f64,
-        max_frames: usize,
-        passed: Option<u64>,
-    ) {
+    fn renew(&self, deck: &mut Deck, desk: &mut Desk, rate: f64, passed: Option<u64>) {
         let shared = &*self.shared;
         let from = deck.rate;
         let settled = shared.settle(deck, desk);
@@ -1211,7 +1206,7 @@ impl LoopStore {
         desk.sent = desk.wanted;
         // The old engine goes with the two chunks that each loop may have
         // kept back, so what is held is counted afresh.
-        drop(deck.replace(rate, max_frames, &desk.sent, taken));
+        drop(deck.replace(rate, &desk.sent, taken));
         desk.arriving.clear();
         let mut supply = lock(&shared.supply);
         supply.places = limit(rate);
@@ -1272,7 +1267,7 @@ mod tests {
         let mut next_look = || shared.next_look(&mut seen);
         assert!(store.press(Press::Stop, 0));
         assert_eq!(next_look(), None, "no effect runs");
-        assert!(store.start(48_000.0, 512));
+        assert!(store.start(48_000.0));
         assert_eq!(next_look(), Some(OFTEN), "a press waits");
         shared.taken.fetch_add(1, Ordering::Release);
         assert_eq!(next_look(), None);

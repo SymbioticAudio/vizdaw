@@ -1337,7 +1337,6 @@ pub fn list_json() -> Value {
 pub fn list_json_with(loopers: &[Value]) -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
-        .filter(|c| !crate::looper::is_hidden(c.id, !loopers.is_empty()))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);

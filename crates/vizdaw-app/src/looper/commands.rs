@@ -112,6 +112,9 @@ pub fn run(command: &LooperCommand, doc: &mut DocumentModel) {
         } else {
             perform(command.id, &command.args, host_ns(command.at), doc)
         };
+        if result.is_ok() {
+            doc.pressed_by_hand(command.id);
+        }
         result.map(|_| ())
     } else {
         doc.end_looper_drag();
@@ -136,14 +139,15 @@ pub fn run_key(
             if let Some(slot) = doc.active_looper() {
                 doc.loopers.active.touch(slot);
             }
+            doc.pressed_by_hand(id);
         }
         Err(e) => doc.set_status(Some(e.message.clone())),
     }
     result
 }
 
-/// Runs `id` for Co-Producer and the control channel. The active looper
-/// stays the one that the hands used last.
+/// Runs `id` for Co-Producer and the control channel. The active looper, and
+/// its loop, stay the ones that the hands used last.
 pub(crate) fn run_command(
     id: &str,
     args: &[(String, ArgValue)],
@@ -268,9 +272,6 @@ fn perform(
         session
             .looper_press(slot.0, press, host_time_ns)
             .map_err(|e| from_viz(&e))?;
-        if let Press::Loop(l) = press {
-            doc.loopers.active.press(slot, l);
-        }
         return Ok(ran(doc));
     }
     if doc.editor.gesture_open() || doc.loopers.drag == Drag::Ending {
@@ -327,6 +328,19 @@ fn drag_to(command: &LooperCommand, doc: &mut DocumentModel) -> Result<Ran, Cont
 }
 
 impl DocumentModel {
+    /// Looper command `id` ran for a hand, on the looper used last: the loop
+    /// it presses is the one that the next command without a loop is for.
+    fn pressed_by_hand(&mut self, id: &str) {
+        let loop_ = match id {
+            "looper.loop_1" => LoopId::One,
+            "looper.loop_2" => LoopId::Two,
+            _ => return,
+        };
+        if let Some(slot) = self.active_looper() {
+            self.loopers.active.press(slot, loop_);
+        }
+    }
+
     /// The song's loopers, in the mixer's order.
     pub fn loopers(&self) -> std::sync::Arc<[LooperPlace]> {
         let mut read = self.loopers.read.lock().unwrap_or_else(|e| e.into_inner());

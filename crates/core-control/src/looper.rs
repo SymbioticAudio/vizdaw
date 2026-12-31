@@ -1,11 +1,6 @@
-//! The looper's commands: their IDs, their parameters, and where they show.
+//! The looper's commands: their IDs and their parameters.
 
 use crate::registry::{ArgValue, MAX_EXACT_ID, ParamKind, ParamSpec};
-
-/// Whether the Plugin Manager and the insert menus offer the looper. While
-/// they do not, its commands show only beside a looper that is in the song.
-/// (`core-ffi` checks that it is the host's `LOOPER_OFFERED`.)
-pub const OFFERED: bool = true;
 
 /// Every looper command, in registry order.
 pub const IDS: &[&str] = &[
@@ -23,11 +18,6 @@ pub const IDS: &[&str] = &[
     "looper.set_level",
     "looper.set_option",
 ];
-
-/// Whether lists leave command `id` out; `in_song`: the song has a looper.
-pub fn is_hidden(id: &str, in_song: bool) -> bool {
-    !OFFERED && !in_song && IDS.contains(&id)
-}
 
 const SLOT: ParamSpec = ParamSpec {
     name: "slot",

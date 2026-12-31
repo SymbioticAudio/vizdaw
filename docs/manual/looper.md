@@ -78,6 +78,7 @@ With **With Song** off, only the Looper's own buttons start and stop the loops. 
 One switch is enough: put it on **Loop 1**, and it records, closes, overdubs and restarts. A second one on **Stop** makes a full pedal.
 In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the pedal, or give it a key. See [MIDI learn](midi-devices.md#midi-learn).
 - A pedal or key works the Looper you used last, or the only one in the song. With several and none used yet, it asks you to choose one first.
+- The card with the frame is the loop that a pedal's Clear, Undo, Reverse, Half and To Track act on. It is the loop you pressed last.
 - Holding a pedal on Stop does not clear. Give [[cmd:looper.clear]] a switch of its own.
 - A press counts from the moment you made it, so the loop's length does not depend on how busy the computer is.
 

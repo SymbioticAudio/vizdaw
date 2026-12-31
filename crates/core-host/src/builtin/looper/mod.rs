@@ -30,9 +30,6 @@ use std::sync::Arc;
 
 pub use core_model::looper::LOOPER_ID;
 
-/// Whether the looper can be picked. A song that has one opens either way.
-pub const LOOPER_OFFERED: bool = true;
-
 /// The looper as a unit: nothing to automate and no presets.
 pub(super) const LOOPER: UnitDescriptor = UnitDescriptor {
     id: LOOPER_ID,
@@ -81,12 +78,12 @@ impl PluginInstance for LooperInstance {
     fn activate(
         &mut self,
         sample_rate: f64,
-        max_frames: u32,
+        _max_frames: u32,
     ) -> Result<Box<dyn AudioProcessor>, HostError> {
         if self.active {
             return Err(HostError::ActivateFailed("already active".into()));
         }
-        let plays = self.store.start(sample_rate, max_frames.max(1) as usize);
+        let plays = self.store.start(sample_rate);
         self.active = true;
         self.without = !plays;
         Ok(Box::new(LooperProcessor {

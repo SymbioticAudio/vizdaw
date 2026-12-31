@@ -354,8 +354,7 @@ impl Loops {
         })
     }
 
-    /// How many layers of a loop are in line, and whether one of them has no
-    /// file because writing it failed.
+    /// The layers of a loop that are in line.
     fn in_line(&self, slot: PluginInstanceId, id: LoopId) -> impl Iterator<Item = &Layer> {
         self.queue.iter().filter_map(move |i| match i {
             Item::Layer(l) if l.slot == slot && l.id == id => Some(l),
@@ -1607,7 +1606,9 @@ impl Session {
                     position: 0.0,
                     layers: u16::try_from(row.layers.len()).unwrap_or(u16::MAX),
                     shown: row.shown,
-                    len_beats: row.beats.map(|b| if row.half { 2 * b } else { b }),
+                    len_beats: row
+                        .beats
+                        .map(|b| if row.half { b.saturating_mul(2) } else { b }),
                     frames: v.frames,
                     bpm: row.bpm,
                     offset_beats: row.offset_beats,

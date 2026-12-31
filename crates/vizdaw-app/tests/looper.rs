@@ -510,6 +510,12 @@ fn the_channels_command_leaves_the_active_looper() {
     commands::run("looper.loop_1", &args[..1], &mut m).unwrap();
     let got = key("looper.reverse", &f, &mut m);
     assert_eq!(got, Ok(vec!["looper.reverse slot=10 loop=2".to_owned()]));
+    // Nor does its press of the other loop of the same looper.
+    let mine = vec![("slot".to_owned(), ArgValue::Int(10))];
+    commands::run("looper.loop_1", &mine, &mut m).unwrap();
+    assert_eq!(m.armed_loop(10), Some(LoopId::Two));
+    let got = key("looper.clear", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.clear slot=10 loop=2".to_owned()]));
     // Without a slot it means the active one too.
     f.clear_calls();
     commands::run("looper.stop", &[], &mut m).unwrap();

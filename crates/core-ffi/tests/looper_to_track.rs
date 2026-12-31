@@ -184,6 +184,13 @@ impl Song {
         ] {
             self.b.run(Command::Lane(cmd)).unwrap();
         }
+        // 200 bars: a job on a slow disk ends before the song does.
+        self.b
+            .run(Command::Sequence(SequenceCmd::SetLength {
+                seq,
+                length: core_model::sequence::SeqLength::Locked(Tick(800 * Q)),
+            }))
+            .unwrap();
     }
 
     fn range(&mut self, start: i64, end: i64) {

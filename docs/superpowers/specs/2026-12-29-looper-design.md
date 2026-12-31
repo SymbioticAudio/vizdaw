@@ -1,6 +1,6 @@
 # Looper: design
 
-29 December 2026. For VizDAW, first release after 27.2. Approved by the owner on 29 December 2026. Nothing is built yet.
+29 December 2026. For VizDAW, first release after 27.2. Approved by the owner on 29 December 2026. Built on 29 and 30 December 2026; the manual page `docs/manual/looper.md` describes what it does.
 Mockup: `docs/mockups/looper.html`. **(owner)** marks what the owner decided; everything else is a proposal.
 
 ## 1. What it is and why

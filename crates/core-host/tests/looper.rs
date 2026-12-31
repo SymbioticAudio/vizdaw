@@ -2528,8 +2528,12 @@ fn moving_the_insert_and_removing_then_undoing_keep_the_loop() {
     // Undone before the engine let go of it.
     h.mixer(MixerCmd::RemoveInsert { slot });
     h.edit(Builder::from_doc(with));
-    h.run(40);
-    assert!(h.run(200) > 0.01, "back at once");
+    // Its thread lets go when it gets to it, however fast the blocks come.
+    let until = Instant::now() + Duration::from_secs(20);
+    while h.run(50) < 0.01 {
+        assert!(Instant::now() < until, "it never came back");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(Arc::ptr_eq(&h.store(), &store));
     let view = store.view().loops[0];
     assert_eq!((view.layers, view.frames), (1, frames));

@@ -122,7 +122,7 @@ struct Rig {
 impl Rig {
     /// A song playing from beat 0 at run 0.
     fn at_rate(rate: f64, input: impl Fn(u64) -> f32 + 'static) -> Rig {
-        let mut engine = LoopEngine::new(rate, 4_096);
+        let mut engine = LoopEngine::new(rate);
         engine.set_options(options());
         for id in [One, Two] {
             engine.set_length(id, AUTO_BEATS);
@@ -1075,7 +1075,7 @@ fn no_step_at_any_join() {
 
 #[test]
 fn the_dry_sound_is_untouched() {
-    let mut engine = LoopEngine::new(SR, 512);
+    let mut engine = LoopEngine::new(SR);
     let mut host = Rig::new(|_| 0.0).host;
     let mut rig = Rig::new(|_| 0.0);
     let mut dry = noise(5, 512);
@@ -1540,7 +1540,7 @@ fn hostile_facts_give_finite_output() {
     let odd = [f64::NAN, 0.0, -1.0, f64::INFINITY, 1e300, 1e-300];
     let mut host = Rig::new(|_| 0.0).host;
     for rate in [48_000.0, f64::NAN, 0.0, -5.0, 1.0] {
-        let mut engine = LoopEngine::new(rate, 0);
+        let mut engine = LoopEngine::new(rate);
         let mut run = 0u64;
         for i in 0..600usize {
             let v = |k: usize| odd[(i / 7 * (k + 3) + k) % odd.len()];

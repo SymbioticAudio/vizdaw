@@ -33,18 +33,15 @@ pub struct ShortcutGroup {
 }
 
 /// The commands of `table` by menu, each with its key from `keys_of`,
-/// those `filter` matches (all when it is blank); no empty group. The
-/// looper's show only `beside_looper`, while the app does not offer it.
+/// those `filter` matches (all when it is blank); no empty group.
 pub fn groups(
     table: &'static [CommandSpec],
     keys_of: impl Fn(&str) -> Option<String>,
     filter: &str,
-    beside_looper: bool,
 ) -> Vec<ShortcutGroup> {
     let needle = filter.trim().to_lowercase();
     let mut out: Vec<ShortcutGroup> = vec![];
-    let shown = |c: &&CommandSpec| !core_control::looper::is_hidden(c.id, beside_looper);
-    for c in table.iter().filter(shown) {
+    for c in table {
         let keys = keys_of(c.id);
         let matches = needle.is_empty()
             || [c.title, c.id, c.menu]

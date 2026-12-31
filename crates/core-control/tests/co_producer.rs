@@ -1294,7 +1294,6 @@ fn the_filtered_list_has_classes() {
     let want = COMMANDS
         .iter()
         .filter(|c| effective_class(c, &[]) != Class::Refused)
-        .filter(|c| !looper::is_hidden(c.id, false))
         .count();
     assert_eq!(commands.len(), want);
     let mut previewable = Vec::new();
@@ -1312,7 +1311,6 @@ fn the_filtered_list_has_classes() {
     }
     previewable.sort_unstable();
     let mut six = PREVIEWABLE.to_vec();
-    six.retain(|id| !looper::is_hidden(id, false));
     six.sort_unstable();
     assert_eq!(previewable, six);
     assert!(commands.iter().all(|c| c["id"] != "ui.theme"));
@@ -5166,7 +5164,4 @@ fn looper_commands_show_and_the_songs_loopers() {
     let press = with["commands"].as_array().unwrap().iter();
     let press = press.clone().find(|c| c["id"] == "looper.loop_1").unwrap();
     assert_eq!(press["class"], "change", "it asks");
-    assert!(!looper::is_hidden("looper.stop", false));
-    assert!(!looper::is_hidden("looper.stop", true));
-    assert!(!looper::is_hidden("transport.stop", false));
 }

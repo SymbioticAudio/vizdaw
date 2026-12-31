@@ -550,6 +550,16 @@ fn a_change_of_state_is_put_in_words() {
     full.loops[0].full = true;
     let full = LooperPanel::of(&full, &live(playing, NOTHING));
     assert_eq!(full.news_since(&before).as_deref(), Some("Loop 1: Full"));
+    // What the panel says of the looper, when it is new.
+    let mut deaf = row();
+    deaf.not_hearing = true;
+    let deaf = LooperPanel::of(&deaf, &live(over, NOTHING));
+    assert_eq!(
+        deaf.news_since(&before).as_deref(),
+        Some("Loop 1 overdub. Not hearing the input")
+    );
+    assert_eq!(deaf.news_since(&deaf), None);
+    assert_eq!(after.news_since(&deaf), None, "it hears again");
 }
 
 // The window.

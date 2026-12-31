@@ -152,12 +152,9 @@ fn of<T>(pair: &mut [T; 2], id: LoopId) -> &mut T {
 }
 
 impl LoopEngine {
-    /// Two empty loops, for blocks of up to `max_frames`. Allocates: not
-    /// for the audio thread.
-    pub fn new(sample_rate: f64, max_frames: usize) -> LoopEngine {
-        // Longer blocks would do no harm: they are worked through in
-        // pieces.
-        let _ = max_frames;
+    /// Two empty loops, for blocks of any length: they are worked through in
+    /// pieces. Allocates: not for the audio thread.
+    pub fn new(sample_rate: f64) -> LoopEngine {
         let rate = if sample_rate.is_finite() && sample_rate >= 1.0 {
             sample_rate.min(768_000.0)
         } else {
