@@ -4097,3 +4097,38 @@ fn the_diff_words_a_join() {
     );
     assert!(!deleted[0].co_producers, "{deleted:?}");
 }
+
+/// A plug-in's own settings, for a step that changes nothing else.
+#[test]
+fn a_plugins_settings_are_listed_when_nothing_else_changed() {
+    let state = |d: &Document, slot: PluginInstanceId, bytes: &[u8]| {
+        exec(
+            d,
+            vec![MixerCmd::SetPluginState {
+                slot,
+                bytes: std::sync::Arc::from(bytes),
+            }],
+        )
+    };
+    let d = mix();
+    let kick = bus(&d, "Kick");
+    let d = exec(&d, vec![add_insert(kick, "Test Comp")]);
+    let slot = inserts(&d, kick)[0];
+    let (a, b) = (state(&d, slot, b"a"), state(&d, slot, b"b"));
+    assert_eq!(
+        describe(&a, &b),
+        vec![item("Strip Kick", "insert Test Comp settings changed")]
+    );
+    // With something to say, what the song stored besides is left out.
+    let louder = exec(
+        &b,
+        vec![MixerCmd::SetGain {
+            strip: kick,
+            gain_db: -6.0,
+        }],
+    );
+    assert_eq!(
+        describe(&a, &louder),
+        vec![item("Strip Kick", "volume 0.0 dB → −6.0 dB")]
+    );
+}

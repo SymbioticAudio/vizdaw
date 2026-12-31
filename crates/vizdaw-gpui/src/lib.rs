@@ -371,7 +371,7 @@ pub fn quit_now(cx: &mut App) {
         s.close_all();
         cx.notify();
     });
-    wait_for_presets();
+    // A preset being written is waited for at the very end ([`on_quit`]).
     cx.quit();
 }
 
@@ -383,6 +383,17 @@ fn wait_for_presets() {
     if !vizdaw_ffi::wait_for_preset_writes(std::time::Duration::from_secs(12)) {
         core_fsafe::app_log!("quit while a preset was still being written");
     }
+}
+
+/// Has the app wait for a preset being written, and close the log, as it
+/// goes by any way: [`quit_now`], or the system ending it.
+pub fn on_quit(cx: &mut App) {
+    cx.on_app_quit(|_| {
+        wait_for_presets();
+        core_fsafe::app_log::finish();
+        async {}
+    })
+    .detach();
 }
 
 /// How often the plug-ins' run loop is pumped: plug-in timers are often
@@ -506,13 +517,7 @@ pub fn run() {
         // Off macOS the Built-in Synth's sounds load meanwhile (plan H5).
         vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
-        cx.on_app_quit(|_| {
-            // Also when the system ends the app, not `quit_now`.
-            wait_for_presets();
-            core_fsafe::app_log::finish();
-            async {}
-        })
-        .detach();
+        on_quit(cx);
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
         // Off macOS the platform has no prompt: GPUI's prompts are drawn

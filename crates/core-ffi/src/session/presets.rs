@@ -36,7 +36,7 @@ use core_control::registry::ArgValue;
 use core_host::builtin;
 use core_host::{PluginHost, SlotState, Sound, SoundError};
 use core_model::automation::{automated_params, slot_params};
-use core_model::diff::preset_load_item;
+use core_model::diff::{ChangeItem, preset_load_item, shown_name};
 use core_model::document::Document;
 use core_model::ids::{PluginInstanceId, StateBlobId};
 use core_model::looper::is_looper;
@@ -383,9 +383,28 @@ enum Did {
     Delete(PresetName, Option<FileMark>, Result<(), StoreError>),
 }
 
+impl Did {
+    /// A line in the log for a file that was not written: when the app is
+    /// quitting, nobody takes the result any more.
+    fn log_failure(&self, plugin: &PluginRef) {
+        let (what, name, e) = match self {
+            // No fault: the user is asked for another name.
+            Did::Save(_, _, Err(StoreError::Taken(_)))
+            | Did::Rename(_, _, _, Err(StoreError::Taken(_))) => return,
+            Did::Save(name, _, Err(e)) => ("saved", name, e),
+            Did::Rename(name, _, _, Err(e)) => ("renamed", name, e),
+            Did::Delete(name, _, Err(e)) => ("deleted", name, e),
+            _ => return,
+        };
+        let why = store_error(e.clone(), plugin, name, what == "saved");
+        core_fsafe::app_log!("a preset was not {what}: {why}");
+    }
+}
+
 impl PresetWork {
     /// Reads or writes the files. It may take a while, and waits up to 10
-    /// seconds for another running copy: never on the main thread.
+    /// seconds for another running copy: never on the main thread, but for
+    /// Co-Producer's, which waits one second.
     pub fn run(self) -> PresetDone {
         let (store, plugin) = (&self.store, &self.plugin);
         let did = match self.ask {
@@ -428,6 +447,7 @@ impl PresetWork {
                 Did::Delete(name, mark, r)
             }
         };
+        did.log_failure(plugin);
         let list = (!matches!(did, Did::Factory(_))).then(|| (next_number(), store.list(plugin)));
         PresetDone {
             slot: self.slot,
@@ -697,6 +717,7 @@ impl Session {
             Did::Save(name, id, r) => {
                 let settings = inner.presets.save_ends(slot, id);
                 let mark = r.map_err(|e| failed(e, &name, true))?;
+                Self::log_file(inner, plugin, &name, "added".into());
                 // What had the name is another sound, or was gone.
                 inner.presets.retain(plugin, |n| !n.is_yours(&name));
                 for s in settings {
@@ -711,6 +732,8 @@ impl Session {
                     _ => &name,
                 };
                 let new = r.map_err(|e| failed(e, said, false))?;
+                let change = format!("renamed to \"{}\"", shown_name(to.as_str()));
+                Self::log_file(inner, plugin, &name, change);
                 inner.presets.retain(plugin, |n| {
                     if n.is_yours(&name) && n.mark == mark {
                         *n = Named::yours(&to, new);
@@ -720,6 +743,7 @@ impl Session {
             }
             Did::Delete(name, mark, r) => {
                 r.map_err(|e| failed(e, &name, false))?;
+                Self::log_file(inner, plugin, &name, "deleted (to the Trash)".into());
                 // Two may have had the name.
                 let it = |n: &Named| n.is_yours(&name) && n.mark == mark;
                 inner.presets.retain(plugin, |n| !it(n));
@@ -728,14 +752,35 @@ impl Session {
         Ok(Vec::new())
     }
 
+    /// Puts what became of the user's preset `name` in the open request's
+    /// log, when Co-Producer did it. No song has it, so comparing the song
+    /// would not show it.
+    fn log_file(inner: &mut Inner, plugin: &PluginRef, name: &PresetName, change: String) {
+        let of = shown_name(&plugin.name);
+        let thing = format!("{of} preset \"{}\"", shown_name(name.as_str()));
+        Self::log_so_far(inner);
+        Self::log_instead(
+            inner,
+            Some(ChangeItem {
+                thing,
+                change,
+                co_producers: false,
+            }),
+        );
+    }
+
     fn preset_work(&self, inner: &Inner, slot: u64, ask: Ask) -> Result<PresetWork, VizError> {
         let (slot, plugin) = preset_slot(inner, slot)?;
         let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
+        let mut store = commands::store(trash);
+        if inner.history.acting() {
+            store = store.waiting(commands::CALL_WAIT);
+        }
         let writes = matches!(ask, Ask::Save { .. } | Ask::Rename(..) | Ask::Delete(..));
         Ok(PresetWork {
             slot,
             plugin,
-            store: commands::store(trash),
+            store,
             ask,
             shown: false,
             _writes: writes.then(commands::Underway::begin),
@@ -753,11 +798,7 @@ impl Session {
             let mut inner = self.lock_inner();
             still_there(&inner, slot, plugin).ok_or_else(|| slot_gone_text(&name))?;
             no_open_edit(&inner)?;
-            // In a plan of Co-Producer's the steps before it are its own,
-            // and the user's landed as it began.
-            if !inner.history.acting() {
-                self.land_newest(&mut inner, None)?;
-            }
+            self.land_newest(&mut inner, None)?;
         }
         let args = [
             ("slot".to_owned(), ArgValue::Int(slot.0 as i64)),
@@ -1180,6 +1221,11 @@ fn store_error(e: StoreError, plugin: &PluginRef, preset: &PresetName, saving: b
                 message: format!(
                     "The preset \"{name}\" could not be saved ({why}). The old one is in the Trash."
                 ),
+            };
+        }
+        StoreError::Busy => {
+            return VizError::Io {
+                message: "Another running copy of VizDAW is changing your presets. Wait until it is done, or quit it, and try again.".into(),
             };
         }
         StoreError::File(FileError::Io(why)) => {

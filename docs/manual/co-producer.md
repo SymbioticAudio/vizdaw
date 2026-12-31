@@ -31,7 +31,7 @@ The sheet "Allow Co-Producer to Change Your Song?" lists the changes. **Don't Al
 
 ## Always allow an app
 
-Tick **Always allow <app>** on the sheet to let that app change your songs without asking from then on.
+Tick **Always allow <app>** on the sheet to let that app change your songs without asking from then on. Renaming or deleting one of your [presets](presets.md) is still asked about every time, because Undo cannot bring the file back.
 When VizDAW cannot confirm which program is asking, such as a command-line tool, it warns first: any program you run from a terminal could use this approval. Choose **Always Allow Anyway** only if you accept that. Settings ▸ Co-Producer lists every standing approval with **Revoke**, and **Revoke All**. Approvals are kept in the system's password store. On Linux every caller counts as unconfirmed.
 
 ## One undo step per request
@@ -65,7 +65,7 @@ Co-Producer can use VizDAW's [built-in effects](built-in-effects.md) on any syst
 - Its plug-in list shows the built-in effects first, each with a category: EQ, dynamics, reverb, delay, modulation, distortion or utility. When no installed plug-in fits a job, it uses a built-in one and says so.
 - Reading an effect's parameters gives their units, choices and, for built-in effects, factory preset names. For any plug-in it gives the names of your own [presets](presets.md). It can read Gain Reduction to tell you how hard a compressor is working.
 - `mixer.load_preset` loads a factory preset or one of your own by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
-- It can save a sound as a new preset, but never replaces one. It always asks before it renames or deletes one of yours, and a deleted one goes to the Trash. Undoing a request does not take away a preset it saved.
+- It can save a sound as a new preset, but never replaces one. It always asks before it renames or deletes one of yours, also when you always allow the app, and a deleted one goes to the Trash. Undoing a request does not take away a preset it saved.
 - Recipes such as a drum bus, a shared reverb or a delay into a reverb name the built-in effects. "Keep the master from clipping" puts the Limiter on the master; the master is yours, so it asks first.
 
 ## Note writing commands

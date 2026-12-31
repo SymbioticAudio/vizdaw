@@ -1120,6 +1120,40 @@ fn a_load_during_a_co_producer_request_is_the_composers() {
     });
 }
 
+/// A save stores what the plug-in holds in the song. That is no change to
+/// tell: the notes have the new preset alone.
+#[test]
+fn the_notes_of_a_co_producer_save_have_the_preset_alone() {
+    let w = world();
+    let x = w.song(CLAP);
+    x.s.co_producer_begin("a bass".into()).unwrap();
+    let call = |f: &dyn Fn()| {
+        x.s.co_producer_enter("2026-11-17 10-00".into()).unwrap();
+        f();
+        x.s.co_producer_leave();
+    };
+    // The first call saves a copy, which stores the settings too.
+    call(&|| {});
+    x.turn(CLAP.bass);
+    let state = || {
+        let doc = core_model::file::from_json(&x.s.debug_document_json()).unwrap();
+        let slot = core_model::ids::PluginInstanceId(x.slot);
+        doc.plugin_slot(slot).unwrap().state
+    };
+    let before = state();
+    call(&|| {
+        x.save("Bass").unwrap();
+    });
+    assert_ne!(state(), before, "the song has the settings");
+    x.s.co_producer_end().unwrap();
+    let text = x.s.co_producer_notes().unwrap().text;
+    assert!(
+        text.contains("- Added: Test Gain preset \"Bass\": added\n"),
+        "{text}"
+    );
+    assert!(!text.contains("- Changed"), "{text}");
+}
+
 #[test]
 fn a_parameter_in_the_song_only_goes_into_the_preset() {
     let w = world();

@@ -7,13 +7,17 @@ use super::*;
 use crate::translate::args::{need_id, need_text, opt_flag, opt_text};
 use crate::translate::midi::{FileDigest, note_read};
 use core_control::registry::PRESET_IDS;
-use core_model::diff::shown_name;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 const LOAD: &str = "mixer.load_preset";
 const SAVE: &str = "mixer.save_preset";
 const RENAME: &str = "mixer.rename_preset";
+
+/// How long Co-Producer waits for another running copy: its calls run on
+/// the UI thread.
+pub(super) const CALL_WAIT: Duration = Duration::from_secs(1);
 
 /// Whether `id` is one of the four.
 pub fn is_command(id: &str) -> bool {
@@ -91,7 +95,7 @@ fn shown_mark(
 /// What Co-Producer hears when a preset is not the one the preview showed.
 pub(super) fn changed(name: &PresetName) -> VizError {
     bad(format!(
-        "The preset \"{}\" changed since the preview; preview again. Nothing was changed.",
+        "The preset \"{}\" changed since the preview; preview again.",
         name.as_str()
     ))
 }
@@ -104,7 +108,7 @@ fn named(plugin: &PluginRef, name: &str) -> Result<PresetName, VizError> {
 /// load it.
 pub(crate) fn read_for_preview(plugin: &PluginRef, name: &str) -> Result<PresetFile, VizError> {
     let name = named(plugin, name)?;
-    let store = store(None);
+    let store = store(None).waiting(CALL_WAIT);
     let (file, mark) = store.load(plugin, &name, None).map_err(|e| {
         let e = match e {
             StoreError::Gone => why_gone(&store, plugin, &name),
@@ -116,32 +120,96 @@ pub(crate) fn read_for_preview(plugin: &PluginRef, name: &str) -> Result<PresetF
     Ok(file)
 }
 
+/// What the steps of a plan, up to one, do to the names of the user's
+/// presets. The files are as they were while it is previewed.
+#[derive(Debug, Default)]
+pub(crate) struct Planned {
+    /// Those that are renamed or deleted ([`key_of`]).
+    gone: HashSet<PathBuf>,
+    /// The names that others get.
+    given: HashSet<PathBuf>,
+}
+
+impl Planned {
+    /// Refuses preset `name` when an earlier step touches it: the file is
+    /// not the one the preview can read.
+    fn check(&self, plugin: &PluginRef, name: &PresetName) -> Result<(), VizError> {
+        let (key, shown) = (key_of(plugin, name), shown_name(name.as_str()));
+        if self.given.contains(&key) {
+            return Err(bad(format!(
+                "The preset \"{shown}\" gets its name from an earlier step of this plan: use it in the next plan. Nothing was changed."
+            )));
+        }
+        if self.gone.contains(&key) {
+            return Err(bad(format!(
+                "The preset \"{shown}\" is renamed or deleted by an earlier step of this plan. Nothing was changed."
+            )));
+        }
+        Ok(())
+    }
+
+    /// [`Planned::check`] for a `mixer.load_preset` with `args`. What else
+    /// is wrong with them is for its translator to say.
+    pub(crate) fn check_load(
+        &self,
+        doc: &Document,
+        args: &[(String, ArgValue)],
+    ) -> Result<(), VizError> {
+        let (Ok(slot), Ok(preset)) = (need_id(LOAD, args, "slot"), need_text(LOAD, args, "preset"))
+        else {
+            return Ok(());
+        };
+        let Ok((_, plugin)) = slot_with_presets(doc, slot) else {
+            return Ok(());
+        };
+        let from = opt_text(LOAD, args, "from")?;
+        let factory = from != Some("yours") && factory_name(&plugin, preset).is_some();
+        match PresetName::new(preset) {
+            Ok(name) if !factory && from != Some("factory") => self.check(&plugin, &name),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// What `mixer.rename_preset` or `mixer.delete_preset` will do, as the sheet
-/// says it.
+/// says it, after the steps in `planned`, which it joins.
 pub(crate) fn preview(
+    planned: &mut Planned,
     doc: &Document,
     id: &str,
     args: &[(String, ArgValue)],
 ) -> Result<String, VizError> {
     let (_, plugin) = slot_with_presets(doc, need_id(id, args, "slot")?)?;
     let name = named(&plugin, need_text(id, args, "preset")?)?;
+    planned.check(&plugin, &name)?;
     let store = store(None);
-    let only = |name: &PresetName| marked(&store, &plugin, name, None);
-    let mark = only(&name).map_err(|e| store_error(e, &plugin, &name, false))?;
+    let mark =
+        marked(&store, &plugin, &name, None).map_err(|e| store_error(e, &plugin, &name, false))?;
     let of = shown_name(&plugin.name);
     let shown = shown_name(name.as_str());
     let line = if id == RENAME {
         let to = new_name(&plugin, need_text(id, args, "name")?)?;
         // Only its capitals may change.
-        if to.key() != name.key() && !matches!(store.only(&plugin, &to), Err(StoreError::Gone)) {
-            return Err(store_error(StoreError::Taken(mark), &plugin, &to, false));
+        if to.key() != name.key() {
+            let key = key_of(&plugin, &to);
+            let free = match store.only(&plugin, &to) {
+                Ok(_) => planned.gone.contains(&key),
+                Err(StoreError::Several) => false,
+                Err(StoreError::Gone) => true,
+                Err(e) => return Err(store_error(e, &plugin, &to, false)),
+            };
+            if !free || planned.given.contains(&key) {
+                return Err(store_error(StoreError::Taken(mark), &plugin, &to, false));
+            }
         }
+        planned.given.insert(key_of(&plugin, &to));
         let to = shown_name(to.as_str());
         format!("Rename the {of} preset \"{shown}\" to \"{to}\"")
     } else {
         format!("Delete the {of} preset \"{shown}\" (to the Trash)")
     };
     note_read(key_of(&plugin, &name), mark.bytes());
+    planned.gone.insert(key_of(&plugin, &name));
     Ok(line)
 }
 
