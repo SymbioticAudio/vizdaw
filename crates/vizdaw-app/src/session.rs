@@ -29,7 +29,7 @@ use vizdaw_ffi::mixer::{
     SwatchRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
-use vizdaw_ffi::pattern::{PatternHitRow, PatternRow};
+use vizdaw_ffi::pattern::{PatternHitRow, PatternReadRow, PatternRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -182,6 +182,19 @@ pub trait DocSession: Send + Sync {
     /// The hits of each pattern on the active take of a track, in the
     /// sequence's ticks: the first pass of a loop only, muted rows too.
     fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError>;
+    /// Whether any take of the song holds a pattern.
+    fn has_pattern(&self) -> bool;
+    /// `pattern.get`: the pattern of region `region` in words.
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError>;
+    /// `pattern.create`: a region with an empty pattern on track `track`,
+    /// one undo step.
+    fn create_pattern(
+        &self,
+        track: u64,
+        tick: u64,
+        length: u64,
+        name: Option<String>,
+    ) -> Result<DocSnapshot, VizError>;
     /// Sequence `seq`'s markers, in order.
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError>;
     /// The destinations, with their return latency and MIDI mix.
@@ -960,6 +973,21 @@ impl DocSession for Session {
     }
     fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError> {
         Session::pattern_hits(self, seq, lane)
+    }
+    fn has_pattern(&self) -> bool {
+        Session::has_pattern(self)
+    }
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError> {
+        Session::pattern_read(self, region)
+    }
+    fn create_pattern(
+        &self,
+        track: u64,
+        tick: u64,
+        length: u64,
+        name: Option<String>,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::create_pattern(self, track, tick, length, name)
     }
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError> {
         Session::sequence_info(self, seq).map(|i| i.markers)

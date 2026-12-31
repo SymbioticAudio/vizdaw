@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 
 use core_control::ErrorCode;
-use core_control::registry;
+use core_control::registry::{self, InSong};
 use serde_json::{Map, Value};
 use support::{FakeSession, demo_fake};
 use vizdaw_app::bar_items::{STALE_TOOLTIP, command_enabled};
@@ -141,20 +141,31 @@ fn palette_is_what_is_not_on_the_bar() {
 #[test]
 fn picker_by_title_and_menu() {
     let c = model("cluster");
-    let ids =
-        |q: &str| -> Vec<&'static str> { c.commands(q, true).into_iter().map(|r| r.0).collect() };
+    let ids = |q: &str| -> Vec<&'static str> {
+        c.commands(q, InSong::ALL)
+            .into_iter()
+            .map(|r| r.0)
+            .collect()
+    };
     assert!(ids("mix").contains(&"window.mixer"));
     let file = ids("File");
     assert!(file.contains(&"file.save"), "by menu");
-    assert_eq!(c.commands("", true).len(), registry::COMMANDS.len());
-    assert_eq!(c.commands("  ", true).len(), registry::COMMANDS.len());
+    assert_eq!(c.commands("", InSong::ALL).len(), registry::COMMANDS.len());
+    assert_eq!(
+        c.commands("  ", InSong::ALL).len(),
+        registry::COMMANDS.len()
+    );
     assert_eq!(ids("WINDOW.MIXER"), ["window.mixer"], "by id, any case");
     let order: Vec<_> = registry::COMMANDS.iter().map(|r| r.id).collect();
     let expect: Vec<_> = order.iter().copied().filter(|i| file.contains(i)).collect();
     assert_eq!(file, expect, "registry order");
     assert!(ids(&"x".repeat(10_000)).is_empty());
-    let looper = |beside| {
-        let all = c.commands("looper.", beside);
+    let looper = |looper| {
+        let in_song = InSong {
+            looper,
+            ..InSong::default()
+        };
+        let all = c.commands("looper.", in_song);
         all.len()
     };
     let all = core_control::looper::IDS.len();
@@ -164,7 +175,11 @@ fn picker_by_title_and_menu() {
         0
     };
     assert_eq!((looper(true), looper(false)), (all, hidden));
-    let row = c.commands("window.mixer", true).remove(0);
+    assert_eq!(
+        c.commands("pattern.", InSong::default()).is_empty(),
+        !core_control::pattern::OFFERED
+    );
+    let row = c.commands("window.mixer", InSong::ALL).remove(0);
     assert_eq!((row.1, row.2), ("Mixer", "Window"));
 }
 
@@ -223,7 +238,7 @@ fn availability_follows_menus() {
     let m = DocumentModel::new(Arc::new(demo_fake())).unwrap();
     let empty = DocumentModel::new(Arc::new(FakeSession::new(vec![]))).unwrap();
     assert!(
-        c.commands("play", true)
+        c.commands("play", InSong::ALL)
             .iter()
             .any(|r| r.0 == "transport.play")
     );

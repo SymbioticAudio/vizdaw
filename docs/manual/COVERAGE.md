@@ -8,7 +8,9 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 337. Covered: 337. Flagged: 9.
+The pattern commands and their page show only beside a song that has a pattern, until patterns are offered.
+
+Commands: 351. Covered: 351. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -350,6 +352,19 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `file.open_copy` | File | Open Co-Producer Copy… | [co-producer.md](co-producer.md) |  |
 | `settings.co_producer_metrics` | Settings | Count Where My Time Goes | [co-producer.md](co-producer.md) |  |
 | `settings.delete_time_records` | Settings | Delete All Time Records | [co-producer.md](co-producer.md) |  |
+| `pattern.get` | Pattern | Show Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.create` | Pattern | Create Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.set_steps` | Pattern | Change Steps | [step-editor.md](step-editor.md) |  |
+| `pattern.set_row` | Pattern | Change Row | [step-editor.md](step-editor.md) |  |
+| `pattern.add_row` | Pattern | Add Row | [step-editor.md](step-editor.md) |  |
+| `pattern.remove_row` | Pattern | Remove Row | [step-editor.md](step-editor.md) |  |
+| `pattern.row_up` | Pattern | Move Row Up | [step-editor.md](step-editor.md) |  |
+| `pattern.row_down` | Pattern | Move Row Down | [step-editor.md](step-editor.md) |  |
+| `pattern.spread` | Pattern | Spread Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.turn` | Pattern | Turn Row | [step-editor.md](step-editor.md) |  |
+| `pattern.set_swing` | Pattern | Change Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.to_notes` | Pattern | Convert to Notes | [step-editor.md](step-editor.md) |  |
+| `pattern.from_notes` | Pattern | Make Pattern | [step-editor.md](step-editor.md) |  |
 
 ## Planned commands (upcoming pages)
 

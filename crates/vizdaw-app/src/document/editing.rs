@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use core_model::command::event::PATTERNS_LEFT;
 use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
@@ -23,6 +24,19 @@ use crate::view::StripFocus;
 
 /// What the core's refusals start with (`ModelError::Invalid`).
 const INVALID: &str = "invalid: ";
+
+/// The status line when an edit of notes met only patterns.
+pub const PATTERNS_UNCHANGED: &str = "Patterns were not changed";
+
+/// The status line for the refusal `message`: the core's words, but
+/// shortly when an edit of notes met only patterns.
+pub(crate) fn refusal_status(message: String) -> String {
+    if message.contains(PATTERNS_LEFT) {
+        PATTERNS_UNCHANGED.to_owned()
+    } else {
+        message
+    }
+}
 
 impl DocumentModel {
     pub fn editor(&self) -> &EditorModel {
@@ -57,7 +71,7 @@ impl DocumentModel {
 
     /// A failure of a user action, in the status line.
     pub(crate) fn report(&mut self, e: &VizError) {
-        self.say(error_message(e));
+        self.say(refusal_status(error_message(e)));
     }
 
     /// Sends one editor command (one undo step): its snapshot is applied

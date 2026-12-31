@@ -6,8 +6,8 @@
 
 use crate::error::{ControlError, ErrorCode};
 use crate::keys::{KeyStroke, Modifiers, named_key};
-use crate::looper;
 use crate::params::{MAX_PATH, MAX_STRING, Params};
+use crate::{looper, pattern};
 use serde_json::{Map, Value, json};
 
 /// A parameter's type.
@@ -2146,7 +2146,7 @@ pub const GRIDS: &[(&str, i64)] = &[
 const GRID_NAMES: &[&str] = &["1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
 
 /// The latest tick a note chore or a marker takes.
-const MAX_TICK: i64 = 1 << 40;
+pub(crate) const MAX_TICK: i64 = 1 << 40;
 
 /// The loop range commands' sequence (slice s88 Task 10).
 const LOOP_SEQ: ParamSpec = opt_id_param("seq", "The sequence (default: the shown one).");
@@ -6708,7 +6708,151 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Patterns (step sequencer design, "Commands").
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::ONE_REGION,
+        help: "A pattern's name, swing and rows, each with its steps as pattern.set_steps takes them, and after how many beats the rows start together again.",
+        ..key_only(cmd("pattern.get", "Pattern", "Show Pattern", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: pattern::CREATE,
+        help: "A region with an empty pattern: the track's drum rows, or kick, snare and hi-hat, with 16 steps each.",
+        ..key_only(cmd(
+            "pattern.create",
+            "Pattern",
+            "Create Pattern",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_STEPS,
+        help: "Gives a row's steps, all at once.",
+        ..key_only(cmd(
+            "pattern.set_steps",
+            "Pattern",
+            "Change Steps",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_ROW,
+        help: "A row's name, note, steps, step size, hit length and mute.",
+        ..key_only(cmd("pattern.set_row", "Pattern", "Change Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ADD_ROW,
+        help: "Adds an empty row of 16 steps at the end of the pattern.",
+        ..key_only(cmd("pattern.add_row", "Pattern", "Add Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: pattern::ONE_ROW,
+        help: "Removes a row and its hits; the last row stays.",
+        ..key_only(cmd(
+            "pattern.remove_row",
+            "Pattern",
+            "Remove Row",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place up.",
+        ..key_only(cmd("pattern.row_up", "Pattern", "Move Row Up", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place down.",
+        ..key_only(cmd(
+            "pattern.row_down",
+            "Pattern",
+            "Move Row Down",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SPREAD,
+        help: "Places a number of hits in a row as evenly as they go.",
+        ..key_only(cmd("pattern.spread", "Pattern", "Spread Hits", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::TURN,
+        help: "Moves a row's steps earlier or later, round the row.",
+        ..key_only(cmd("pattern.turn", "Pattern", "Turn Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_SWING,
+        help: "How late the off-beat sixteenths of the pattern play.",
+        ..key_only(cmd(
+            "pattern.set_swing",
+            "Pattern",
+            "Change Swing",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_REGION,
+        help: "Makes the pattern an ordinary MIDI region with the notes it plays.",
+        ..key_only(cmd(
+            "pattern.to_notes",
+            "Pattern",
+            "Convert to Notes",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::FROM_NOTES,
+        help: "Makes a MIDI region's notes a pattern; the preview says what has to move.",
+        ..key_only(cmd(
+            "pattern.from_notes",
+            "Pattern",
+            "Make Pattern",
+            None,
+            true,
+        ))
+    },
 ];
+
+/// What the song holds of the features the app does not offer yet: their
+/// commands and manual pages show beside it only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InSong {
+    /// It has a looper.
+    pub looper: bool,
+    /// It has a pattern.
+    pub pattern: bool,
+}
+
+impl InSong {
+    /// Every one of them.
+    pub const ALL: InSong = InSong {
+        looper: true,
+        pattern: true,
+    };
+
+    /// Whether lists leave command `id` out.
+    pub fn hides(self, id: &str) -> bool {
+        looper::is_hidden(id, self.looper) || pattern::is_hidden(id, self.pattern)
+    }
+}
 
 /// The command with `id`.
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
@@ -6836,7 +6980,8 @@ pub fn validate_args(
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
-    if let Some(m) = looper::problem(spec.id, &out) {
+    let wrong = looper::problem(spec.id, &out).or_else(|| pattern::problem(spec.id, &out));
+    if let Some(m) = wrong {
         return Err(p.error(m));
     }
     for d in spec.dialogs.iter().filter(|d| d.always) {

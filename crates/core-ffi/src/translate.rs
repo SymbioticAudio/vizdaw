@@ -14,6 +14,7 @@ pub(crate) mod content;
 pub(crate) mod lanes;
 pub(crate) mod looper;
 pub(crate) mod midi;
+pub(crate) mod pattern;
 pub(crate) mod references;
 pub(crate) mod regions;
 pub(crate) mod routing;
@@ -212,6 +213,17 @@ pub const TABLE: &[Entry] = &[
     entry_of("looper.set_length", looper::change),
     entry_of("looper.set_level", looper::change),
     entry_of("looper.set_option", looper::change),
+    entry_of("pattern.set_steps", pattern::set_steps),
+    entry_of("pattern.set_row", pattern::set_row),
+    entry_of("pattern.add_row", pattern::add_row),
+    entry_of("pattern.remove_row", pattern::edit_row),
+    entry_of("pattern.row_up", pattern::edit_row),
+    entry_of("pattern.row_down", pattern::edit_row),
+    entry_of("pattern.spread", pattern::edit_row),
+    entry_of("pattern.turn", pattern::edit_row),
+    entry_of("pattern.set_swing", pattern::set_swing),
+    entry_of("pattern.to_notes", pattern::to_notes),
+    entry_of("pattern.from_notes", pattern::from_notes),
 ];
 
 /// The table's row for `id`.

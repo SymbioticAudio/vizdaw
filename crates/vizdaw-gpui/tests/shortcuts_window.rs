@@ -215,7 +215,7 @@ fn help_shortcuts_opens_one_window(cx: &mut TestAppContext) {
         .map(|(e, _)| e)
         .filter(|e| e.role == "row")
         .collect();
-    let hidden = |id| core_control::looper::is_hidden(id, false);
+    let hidden = |id| core_control::registry::InSong::default().hides(id);
     let shown = core_control::registry::COMMANDS.iter();
     assert_eq!(rows.len(), shown.filter(|c| !hidden(c.id)).count());
     assert!(

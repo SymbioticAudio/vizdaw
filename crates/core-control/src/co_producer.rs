@@ -69,7 +69,8 @@ use std::path::{Component, Path, PathBuf};
 /// `mixer.replace_insert` and `automation.set_mode`); MIDI regions Task 17
 /// widens the region edits to MIDI regions and adds `region.mute` and
 /// `region.create`; Task 18 adds `region.loop`; Task 19 `region.join`;
-/// plugin-suite Task 6 adds `mixer.load_preset`.
+/// plugin-suite Task 6 adds `mixer.load_preset`; step sequencer Task 7
+/// adds the pattern edits.
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -195,6 +196,17 @@ pub const TRANSLATED: &[&str] = &[
     "looper.set_length",
     "looper.set_level",
     "looper.set_option",
+    "pattern.set_steps",
+    "pattern.set_row",
+    "pattern.add_row",
+    "pattern.remove_row",
+    "pattern.row_up",
+    "pattern.row_down",
+    "pattern.spread",
+    "pattern.turn",
+    "pattern.set_swing",
+    "pattern.to_notes",
+    "pattern.from_notes",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -421,6 +433,10 @@ const LOOPER: &[&str] = &["slot"];
 const LOOPER_MESSAGE: &str = "name the looper's `slot`";
 const LOOP: &[&str] = &["slot", "loop"];
 const LOOP_MESSAGE: &str = "name the looper's `slot` and the `loop`";
+const PATTERN: &[&str] = &["region"];
+const PATTERN_MESSAGE: &str = "name the pattern's `region`";
+const PATTERN_ROW: &[&str] = &["region", "row"];
+const PATTERN_ROW_MESSAGE: &str = "name the pattern's `region` and the `row`";
 const REFERENCE: &[&str] = &["event"];
 const REFERENCE_MESSAGE: &str = "name the reference's `event`";
 
@@ -845,6 +861,71 @@ pub const TARGETS: &[Target] = &[
         params: LOOPER,
         message: LOOPER_MESSAGE,
     },
+    Target {
+        id: "pattern.get",
+        params: PATTERN,
+        message: PATTERN_MESSAGE,
+    },
+    Target {
+        id: "pattern.set_steps",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.set_row",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.add_row",
+        params: PATTERN,
+        message: PATTERN_MESSAGE,
+    },
+    Target {
+        id: "pattern.remove_row",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.row_up",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.row_down",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.spread",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.turn",
+        params: PATTERN_ROW,
+        message: PATTERN_ROW_MESSAGE,
+    },
+    Target {
+        id: "pattern.set_swing",
+        params: PATTERN,
+        message: PATTERN_MESSAGE,
+    },
+    Target {
+        id: "pattern.to_notes",
+        params: PATTERN,
+        message: PATTERN_MESSAGE,
+    },
+    Target {
+        id: "pattern.from_notes",
+        params: PATTERN,
+        message: "name the MIDI region's `region`",
+    },
+    Target {
+        id: "pattern.create",
+        params: &["track", "tick", "length"],
+        message: "name the `track`, and the region's `tick` and `length`",
+    },
 ];
 
 /// "0,20,-20": whole numbers, comma-separated, spaces around each allowed;
@@ -1175,6 +1256,10 @@ fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> 
         return Err(cannot_run(id));
     }
     never_replaces(args)?;
+    // Never the pattern the composer has open.
+    if crate::pattern::IDS.contains(&id) {
+        names_targets(id, args)?;
+    }
     match class {
         Class::Read | Class::Add => Ok(()),
         Class::Change | Class::Remove => Err(ControlError::not_allowed(format!(
@@ -1198,6 +1283,16 @@ pub const USE_TEMPO_REFUSED: &str = "Co-Producer cannot run file.import_midi wit
 /// into the open song ([`USE_TEMPO_REFUSED`]).
 fn takes_file_tempo(id: &str, args: &[(String, ArgValue)]) -> bool {
     id == "file.import_midi" && flag(args, "use_tempo") && !flag(args, "new_project")
+}
+
+/// Refuses `id` without every one of its [`TARGETS`].
+fn names_targets(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> {
+    match TARGETS.iter().find(|t| t.id == id) {
+        Some(t) if t.params.iter().any(|n| arg(args, n).is_none()) => {
+            Err(ControlError::params(id, t.message))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// One planned command (Ruling 6, P2, P3).
@@ -1224,11 +1319,7 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
             )),
         });
     }
-    if let Some(t) = TARGETS.iter().find(|t| t.id == id)
-        && t.params.iter().any(|n| arg(&p.args, n).is_none())
-    {
-        return Err(ControlError::params(id, t.message));
-    }
+    names_targets(id, &p.args)?;
     if id == "file.save" && arg(&p.args, "path").is_some() {
         return Err(ControlError::not_allowed(
             "Co-Producer saves only over the song's own file.",
@@ -1316,15 +1407,19 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
 /// its `class` and whether 8a can preview it. A command [`effective_class`]
 /// refuses with no args is not listed.
 pub fn list_json() -> Value {
-    list_json_with(&[])
+    list_json_with(&[], false)
 }
 
 /// [`list_json`] beside a song with these `loopers`, which it then shows:
-/// each with its slot and what its loops do.
-pub fn list_json_with(loopers: &[Value]) -> Value {
+/// each with its slot and what its loops do; `pattern`: the song has one.
+pub fn list_json_with(loopers: &[Value], pattern: bool) -> Value {
+    let in_song = registry::InSong {
+        looper: !loopers.is_empty(),
+        pattern,
+    };
     let commands: Vec<Value> = COMMANDS
         .iter()
-        .filter(|c| !crate::looper::is_hidden(c.id, !loopers.is_empty()))
+        .filter(|c| !in_song.hides(c.id))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);

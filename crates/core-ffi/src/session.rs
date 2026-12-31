@@ -4735,6 +4735,38 @@ impl Session {
         })
     }
 
+    /// `pattern.get`: region `region`'s pattern in words; `Model` for
+    /// anything but a pattern.
+    pub fn pattern_read(&self, region: u64) -> Result<crate::pattern::PatternReadRow, VizError> {
+        ffi_guard(|| crate::pattern::pattern_read(self.lock_inner().doc(), region))
+    }
+
+    /// Whether any take of the song holds a pattern.
+    pub fn has_pattern(&self) -> bool {
+        crate::pattern::has_pattern(self.lock_inner().doc())
+    }
+
+    /// `pattern.create`: a region with an empty pattern on MIDI or
+    /// instrument track `track`, as one undo step.
+    pub fn create_pattern(
+        &self,
+        track: u64,
+        tick: u64,
+        length: u64,
+        name: Option<String>,
+    ) -> Result<DocSnapshot, VizError> {
+        ffi_guard(|| {
+            let cmd = {
+                let inner = self.lock_inner();
+                if inner.edit_label.is_some() {
+                    return Err(edit_open_busy());
+                }
+                crate::translate::pattern::create(inner.doc(), track, tick, length, name)?
+            };
+            self.execute(cmd)
+        })
+    }
+
     /// The hits of each pattern on the active take of lane `lane` of
     /// sequence `seq`, in the sequence's ticks: the first pass of a loop
     /// only, muted rows too.
@@ -5211,9 +5243,10 @@ impl Session {
             }
             // A table command builds through the table the preview builds
             // through (gap slice spec §5.2); `marker.add` only adds.
-            let cmd = {
+            let (cmd, left) = {
                 let inner = self.lock_inner();
-                if crate::translate::entry(&id).is_some() {
+                let left = crate::translate::pattern::left(inner.doc(), &id, &args);
+                let cmd = if crate::translate::entry(&id).is_some() {
                     let host = co_producer_mixer::LiveLookup(self.id);
                     let cmds = crate::translate::translate(inner.doc(), &id, &args, &host)?;
                     // Every chore in the table builds through
@@ -5232,7 +5265,8 @@ impl Session {
                         .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
                 } else {
                     crate::chores::command_for(inner.doc(), &id, &args)?
-                }
+                };
+                (cmd, left)
             };
             let label = crate::chores::label(&id, &cmd);
             match cmd {
@@ -5295,7 +5329,9 @@ impl Session {
                     if self.lock_inner().edit_label.is_some() {
                         return Err(edit_open_busy());
                     }
-                    self.execute_with(cmd, &ViewFilter::default())
+                    let mut done = self.execute_with(cmd, &ViewFilter::default())?;
+                    done.edit_notes.extend(left.map(str::to_owned));
+                    Ok(done)
                 }
             }
         })

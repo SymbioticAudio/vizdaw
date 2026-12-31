@@ -2,7 +2,8 @@
 //! parts; transport comes with Task 3).
 
 mod block_drag;
-mod editing;
+pub(crate) mod editing;
+pub use editing::PATTERNS_UNCHANGED;
 mod recovery;
 
 pub use recovery::{
@@ -321,6 +322,8 @@ struct Reads {
     /// Whether a sequence holds loose events, and the snapshot version
     /// it was read at.
     loose: HashMap<u64, (u64, bool)>,
+    /// Whether the song holds a pattern, likewise.
+    pattern: Option<(u64, bool)>,
     /// The tracks whose events read failed (not Busy), by the snapshot
     /// version: their empty rows say nothing about what they hold.
     event_failures: HashMap<(u64, u64), u64>,
@@ -958,6 +961,21 @@ impl DocumentModel {
                 let loose = self.session.has_loose_events(seq);
                 reads.loose.insert(seq, (version, loose));
                 loose
+            }
+        }
+    }
+
+    /// Whether any take of the song holds a pattern. Read once per
+    /// snapshot version.
+    pub fn has_pattern(&self) -> bool {
+        let version = self.snapshot.version;
+        let mut reads = lock(&self.reads);
+        match reads.pattern {
+            Some((v, has)) if v == version => has,
+            _ => {
+                let has = self.session.has_pattern();
+                reads.pattern = Some((version, has));
+                has
             }
         }
     }

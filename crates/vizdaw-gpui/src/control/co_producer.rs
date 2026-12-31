@@ -130,6 +130,10 @@ impl CallSource for CoProducerCalls {
     fn set_loopers(&self, loopers: Vec<Value>) {
         self.0.set_loopers(loopers);
     }
+
+    fn set_has_pattern(&self, has: bool) {
+        self.0.set_has_pattern(has);
+    }
 }
 
 type Shared = Rc<RefCell<CoProducerCalls>>;
@@ -381,6 +385,7 @@ pub fn pump(calls: &impl CallSource, cx: &mut App) -> Tick {
     let store = &AppState::global(cx).read(cx).store;
     let front = store.front().and_then(|d| store.document(d));
     calls.set_loopers(front.map(|d| d.loopers_json()).unwrap_or_default());
+    calls.set_has_pattern(front.is_some_and(|d| d.has_pattern()));
     while tick.handled < MAX_CALLS_PER_TICK && switch_on(cx) {
         let Some(call) = calls.next_call() else { break };
         tick.handled += 1;
@@ -1211,6 +1216,12 @@ fn apply_plan(
     }))
 }
 
+/// The version of `doc`'s snapshot.
+fn version_of(doc: DocId, cx: &App) -> Option<u64> {
+    let store = &AppState::global(cx).read(cx).store;
+    store.document(doc).map(|d| d.snapshot().version)
+}
+
 fn take_and_run(
     token: &str,
     plan: &[PlannedRow],
@@ -1229,6 +1240,7 @@ fn take_and_run(
             results.push(format!("{}: {NOT_RUN}", p.id));
             continue;
         }
+        let version = version_of(doc, cx);
         let outcome = match (&entry, args_of(p)) {
             (_, Err(e)) => Err(failure(&e).message),
             (None, _) => Err(NO_DOCUMENT.to_owned()),
@@ -1242,7 +1254,15 @@ fn take_and_run(
                 let app = AppState::global(cx).read(cx);
                 let looper = app.store.document(doc).zip(args_of(p).ok());
                 let asked = looper.and_then(|(d, args)| d.looper_asked(&p.id, &args));
-                results.push(format!("{}: {}", p.id, asked.unwrap_or("done")));
+                let mut line = format!("{}: {}", p.id, asked.unwrap_or("done"));
+                // What the edit left as it was, or had to change besides.
+                let now = app.store.document(doc).map(|d| d.snapshot());
+                if let Some(s) = now.filter(|s| Some(s.version) != version)
+                    && !s.edit_notes.is_empty()
+                {
+                    line = format!("{line}. {}", s.edit_notes.join(". "));
+                }
+                results.push(line);
             }
             Err(m) => {
                 failed = true;

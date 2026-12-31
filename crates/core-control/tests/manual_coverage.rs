@@ -1,7 +1,7 @@
 //! The manual and the command registry stay in step: every command is
 //! documented, every id and link resolves, upcoming pages say so.
-use core_control::manual::{Block, Inline, Page, Status, pages};
-use core_control::registry::{COMMANDS, find};
+use core_control::manual::{Block, Inline, Page, Status, is_hidden, pages};
+use core_control::registry::{COMMANDS, InSong, find};
 use std::collections::BTreeSet;
 
 fn spans(b: &Block) -> &[Inline] {
@@ -146,6 +146,13 @@ fn upcoming_pages_say_so_in_the_index() {
                 .is_some_and(|at| l[at + link.len()..].trim() == "*(upcoming)*")
         });
         let listed = text.lines().any(|l| l.contains(&link));
+        // The index is always there, so a page Help hides is not in it.
+        if is_hidden(p, InSong::default()) {
+            if listed {
+                hits.push(format!("{}.md is hidden but in the index", p.slug));
+            }
+            continue;
+        }
         match (p.meta.status, upcoming) {
             (Status::Upcoming, false) => {
                 hits.push(format!(

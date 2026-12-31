@@ -2266,6 +2266,10 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
                 "channel": c.channel,
             })).collect::<Vec<_>>(),
+            "patterns": row.patterns.iter().map(|p| json!({
+                "region": p.region, "name": p.name, "tick": p.tick, "length": p.length,
+                "hits": p.hits,
+            })).collect::<Vec<_>>(),
             "truncated": row.truncated,
         }),
         ControlResult::CoProducerAutomation { doc, row } => json!({

@@ -14,7 +14,7 @@
 //! reaches it before the bindings and menus do.
 
 use core_control::bindings::{Chord, default_chords};
-use core_control::registry::KeyContext;
+use core_control::registry::{InSong, KeyContext};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, InteractiveElement, IntoElement, Keystroke,
@@ -102,14 +102,14 @@ fn learn_help(document: bool, row: &Row) -> String {
     }
 }
 
-/// The rows by menu, the menus in the order they first appear. The
-/// looper's show only `beside_looper`, while the app does not offer it.
+/// The rows by menu, the menus in the order they first appear. What
+/// the app does not offer yet shows only beside its kind (`in_song`).
 fn groups(
     keymap: &core_control::bindings::Keymap,
-    beside_looper: bool,
+    in_song: InSong,
 ) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    let shown = |id| !core_control::looper::is_hidden(id, beside_looper);
+    let shown = |id| !in_song.hides(id);
     for c in keymap.table().iter().filter(|c| shown(c.id)) {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();
@@ -376,7 +376,7 @@ impl SettingsWindow {
         let (groups, message, pending, reserve, front) = {
             let s = AppState::global(cx).read(cx);
             (
-                groups(s.keys.keymap(), s.store.has_looper()),
+                groups(s.keys.keymap(), s.store.in_song()),
                 s.keys.message().map(str::to_owned),
                 s.keys.pending().is_some(),
                 s.keys.reserve_number_row(&s.prefs),

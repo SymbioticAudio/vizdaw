@@ -169,6 +169,8 @@ pub trait CallSource {
     }
     /// The front song's loopers, for the channel's command list.
     fn set_loopers(&self, _loopers: Vec<Value>) {}
+    /// Whether the front song has a pattern, likewise.
+    fn set_has_pattern(&self, _has: bool) {}
 }
 
 /// The channel a call came on (Swift `Deferred.server`).
@@ -737,7 +739,8 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
 fn manual_search(query: &str, limit: u32, cx: &App) -> Value {
     let app = AppState::global(cx).read(cx);
     let keymap = app.keys.keymap();
-    let results: Vec<Value> = core_control::manual::search(query, limit as usize)
+    let in_song = app.store.in_song();
+    let results: Vec<Value> = core_control::manual::search_beside(query, limit as usize, in_song)
         .into_iter()
         .map(|h| {
             let command = h.command.map(|id| {
@@ -836,6 +839,18 @@ fn run_command(
             out["regions"] = users["regions"].clone();
             return Ok(out);
         }
+        // A pattern as text, read from the document likewise.
+        vizdaw_app::pattern_commands::GET => {
+            let pattern = app
+                .read(cx)
+                .store
+                .document(doc)
+                .ok_or_else(closed)
+                .and_then(|d| vizdaw_app::pattern_commands::get(args, d))?;
+            let mut out = ran_json(id, doc, entry, None, None);
+            out["pattern"] = pattern;
+            return Ok(out);
+        }
         // Close Detail Editor aimed at an editor window closes that window
         // too (owner ruling 2026-12-01).
         "editors.close_detail" if matches!(entry.kind, WindowKind::Editor(_)) => {
@@ -853,7 +868,8 @@ fn run_command(
         _ if menus::routed(id)
             || MODIFY_COMMANDS.contains(&id)
             || vizdaw_app::translated_commands::IDS.contains(&id)
-            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id) =>
+            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id)
+            || id == vizdaw_app::pattern_commands::CREATE =>
         {
             let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));

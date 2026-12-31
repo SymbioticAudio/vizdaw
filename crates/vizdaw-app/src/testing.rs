@@ -37,7 +37,7 @@ use vizdaw_ffi::mixer::{
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
-use vizdaw_ffi::pattern::{PatternHitRow, PatternRow};
+use vizdaw_ffi::pattern::{PatternHitRow, PatternReadRow, PatternRow};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::revs::LaneRev;
@@ -3463,6 +3463,29 @@ impl DocSession for FakeSession {
         }
         Ok(hits)
     }
+    fn has_pattern(&self) -> bool {
+        let s = self.st();
+        s.events.values().flatten().any(|r| r.pattern.is_some())
+    }
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError> {
+        self.st().calls.push(format!("pattern_read({region})"));
+        Err(VizError::Model {
+            message: "the fake reads no pattern".into(),
+        })
+    }
+    fn create_pattern(
+        &self,
+        track: u64,
+        tick: u64,
+        length: u64,
+        name: Option<String>,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        s.calls
+            .push(format!("create_pattern({track},{tick},{length},{name:?})"));
+        Self::scripted(&mut s, "create_pattern")?;
+        Ok(s.snap.clone())
+    }
     fn markers(&self, _seq: u64) -> Result<Vec<MarkerRow>, VizError> {
         Ok(vec![])
     }
@@ -5400,6 +5423,7 @@ impl DocSession for FakeSession {
             name: String::new(),
             notes: vec![],
             controllers: vec![],
+            patterns: vec![],
             truncated: false,
         })
     }

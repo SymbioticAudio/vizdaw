@@ -293,6 +293,23 @@ fn run(
     Ok(h.execute(cmd, filter)?)
 }
 
+/// What the run of `id` warns of, as lines under its title: each once, and
+/// none asks (what it changes does).
+fn warning_rows(id: &str, warnings: Vec<String>) -> Vec<ChangeItemRow> {
+    let title = registry::find(id).map_or(id, |c| c.title);
+    let mut out: Vec<ChangeItemRow> = Vec::new();
+    for change in warnings {
+        if out.iter().all(|r| r.change != change) {
+            out.push(ChangeItemRow {
+                thing: title.to_owned(),
+                change,
+                composers_work: false,
+            });
+        }
+    }
+    out
+}
+
 /// What `plan` would change (Ruling 6), worked out in order on a clone of
 /// `history` with Co-Producer acting, as the apply will run it. `package`
 /// is the song's file, if saved; `host` resolves plug-ins and reads the
@@ -413,9 +430,12 @@ pub fn preview_document_shown(
                     continue;
                 }
                 let before = h.doc().clone();
+                let mut warnings = Vec::new();
                 for cmd in &cmds {
-                    run(&mut h, cmd, &filter)?;
+                    warnings.extend(run(&mut h, cmd, &filter)?.warnings);
                 }
+                let left = crate::translate::pattern::left(&before, id, &p.args);
+                warnings.extend(left.map(str::to_owned));
                 let items = diff::describe_with(&before, h.doc(), &param_lookup(host));
                 let step = crate::co_producer_ask::Step {
                     before: &before,
@@ -423,6 +443,7 @@ pub fn preview_document_shown(
                     cmds: &cmds,
                 };
                 out.extend(crate::co_producer_ask::decide(&step, items, host));
+                out.extend(warning_rows(id, warnings));
             }
         }
     }

@@ -119,6 +119,14 @@ pub struct Fixture {
     /// A looper (looper plan Task 10) on a bus made after that. Loop 1 has
     /// three layers of which two sound, and Loop 2 none.
     pub own_looper: u64,
+    /// An instrument track of Co-Producer's made after that, with only a
+    /// pattern on it (step sequencer plan Task 7).
+    pub own_pattern_track: u64,
+    /// That pattern, "Fixture Beat": two bars at the start, its kick on
+    /// each beat.
+    pub own_pattern: u64,
+    /// Its rows: Kick, Snare and Closed Hi-Hat.
+    pub own_pattern_rows: [u64; 3],
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -391,6 +399,31 @@ fn add_region_at(s: &Session, seq: u64, lane: u64, media: u64, tick: i64) -> Res
         .find(|e| e.kind == EventKindRow::AudioRegion && e.tick == tick)
         .map(|e| e.id)
         .ok_or_else(|| bad("the fixture's region was not made"))
+}
+
+/// The pattern of [`Fixture::own_pattern`] on `lane`, and its rows.
+fn add_pattern(s: &Session, seq: u64, lane: u64) -> Result<(u64, [u64; 3]), VizError> {
+    s.create_pattern(lane, 0, 8 * Q as u64, Some("Fixture Beat".into()))?;
+    let region = s
+        .lane_events(seq, lane)?
+        .events
+        .iter()
+        .find(|e| e.kind == EventKindRow::MidiRegion)
+        .map(|e| e.id)
+        .ok_or_else(|| bad("the fixture's pattern was not made"))?;
+    let rows: Vec<u64> = s.pattern_read(region)?.rows.iter().map(|r| r.id).collect();
+    let rows: [u64; 3] = rows
+        .try_into()
+        .map_err(|_| bad("the fixture's pattern has not three rows"))?;
+    s.run_translated(
+        "pattern.set_steps".into(),
+        vec![
+            int("region", region),
+            int("row", rows[0]),
+            text("steps", "100 . . . 100 . . . 100 . . . 100 . . ."),
+        ],
+    )?;
+    Ok((region, rows))
 }
 
 /// A looper on a bus of its own ([`Fixture::own_looper`]), its layers
@@ -791,6 +824,8 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         .ok_or_else(|| bad("the fixture's built-in insert was not made"))?;
     wait_live(&s, own_builtin)?;
     let own_looper = add_looper(&s, seq, own_media)?;
+    let own_pattern_track = new_track(&s, seq, TrackKindRow::Instrument)?;
+    let (own_pattern, own_pattern_rows) = add_pattern(&s, seq, own_pattern_track)?;
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -848,6 +883,9 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_effects_bus,
             own_builtin,
             own_looper,
+            own_pattern_track,
+            own_pattern,
+            own_pattern_rows,
         },
     ))
 }
@@ -859,6 +897,9 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
     let track = |lane: u64| vec![seq.clone(), int("lane", lane)];
     let strip = |id: u64| int("strip", id);
     let bus = fx.own_bus.to_string();
+    let pattern = || int("region", fx.own_pattern);
+    let [kick, snare, hat] = fx.own_pattern_rows;
+    let row = |id: u64| vec![pattern(), int("row", id)];
     let notes = |more: Vec<ControlArg>| {
         let mut args = vec![seq.clone(), text("lanes", &fx.own_midi.to_string())];
         args.extend(more);
@@ -1459,6 +1500,36 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 text("option", "stop_at"),
                 text("value", "fade"),
             ],
+        ),
+        one("pattern.set_steps", {
+            let mut a = row(snare);
+            a.push(text("steps", ". . . . 100 . . . . . . . 90x2 . . ."));
+            a
+        }),
+        one("pattern.set_row", {
+            let mut a = row(hat);
+            a.extend([int("steps", 12), text("size", "1/8T")]);
+            a
+        }),
+        one("pattern.add_row", vec![pattern(), int("note", 39)]),
+        one("pattern.remove_row", row(hat)),
+        one("pattern.row_up", row(snare)),
+        one("pattern.row_down", row(kick)),
+        one("pattern.spread", {
+            let mut a = row(snare);
+            a.push(int("hits", 5));
+            a
+        }),
+        one("pattern.turn", {
+            let mut a = row(kick);
+            a.push(int("by", 2));
+            a
+        }),
+        one("pattern.set_swing", vec![pattern(), int("swing", 58)]),
+        one("pattern.to_notes", vec![pattern()]),
+        one(
+            "pattern.from_notes",
+            vec![int("region", fx.own_midi_region)],
         ),
     ]
 }

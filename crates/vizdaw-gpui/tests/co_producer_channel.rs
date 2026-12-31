@@ -7,7 +7,7 @@
 //! and the clock are all fakes; one test makes a real socket in a temp
 //! folder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -80,6 +80,8 @@ struct FakeCalls {
     left: RefCell<Vec<u64>>,
     /// The loopers the pump told it of last.
     loopers: RefCell<Vec<Value>>,
+    /// Whether it told that the song has a pattern.
+    has_pattern: Cell<bool>,
     extended: RefCell<Vec<(u64, Duration)>>,
     /// The audit token every call carries (a peer the server read).
     peer: RefCell<Option<[u32; 8]>>,
@@ -96,6 +98,7 @@ impl FakeCalls {
             next: RefCell::new(first),
             left: RefCell::default(),
             loopers: RefCell::default(),
+            has_pattern: Cell::default(),
             extended: RefCell::default(),
             peer: RefCell::default(),
             epoch: 1,
@@ -182,6 +185,10 @@ impl CallSource for FakeCalls {
 
     fn set_loopers(&self, loopers: Vec<Value>) {
         *self.loopers.borrow_mut() = loopers;
+    }
+
+    fn set_has_pattern(&self, has: bool) {
+        self.has_pattern.set(has);
     }
 }
 

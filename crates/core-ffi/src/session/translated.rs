@@ -147,6 +147,8 @@ impl Session {
                 }
             }
             h.commit()?;
+            let left = translate::pattern::left(&before, entry.id, &args);
+            notes.extend(left.map(str::to_owned));
             inner.version += 1;
             if cmds.iter().any(crate::edit::retries_input_cmd) {
                 host::clear_input_failure_of(self.id);

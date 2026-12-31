@@ -1,12 +1,14 @@
 //! Patterns as rows (step sequencer design, "How it lives in the song"):
-//! a region's pattern out to the app and back, and the hits it plays.
+//! a region's pattern out to the app and back, the hits it plays, and
+//! `pattern.get`.
 
 use crate::error::VizError;
 use core_model::document::Document;
 use core_model::event::{Event, EventBody};
-use core_model::ids::{DestId, LaneId, SeqId, StepRowId};
+use core_model::ids::{DestId, EventId, LaneId, SeqId, StepRowId};
 use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
-use core_model::time::Tick;
+use core_model::time::{PPQ, Tick};
+use serde_json::{Value, json};
 
 /// How long a step is (core `StepSize`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -213,4 +215,130 @@ pub fn region_hits(e: &Event) -> Vec<PatternHitRow> {
             })
         })
         .collect()
+}
+
+/// One row of `pattern.get`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PatternReadRowRow {
+    /// Row ID, unique in its pattern only.
+    pub id: u64,
+    /// Its name, safe to show.
+    pub name: String,
+    /// Note number 0–127.
+    pub note: u8,
+    /// Where the row plays (`None`: the track's destination).
+    pub dest: Option<u64>,
+    /// Row mute.
+    pub mute: bool,
+    /// How long each step is.
+    pub size: StepSizeRow,
+    /// A hit's length in percent, 1–100.
+    pub hit_length: u8,
+    /// The steps, as `pattern.set_steps` takes them.
+    pub steps: String,
+}
+
+/// What `pattern.get` answers.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PatternReadRow {
+    /// The region.
+    pub region: u64,
+    /// Its sequence.
+    pub seq: u64,
+    /// Its track.
+    pub lane: u64,
+    /// The region's name, safe to show.
+    pub name: String,
+    /// Where the region starts, in ticks.
+    pub tick: i64,
+    /// Its length in ticks.
+    pub length: i64,
+    /// The hits of one pass, muted rows counted.
+    pub hits: u64,
+    /// Swing: 50 (straight) to 75.
+    pub swing: u8,
+    /// Quarter notes until all rows start together again; `None` past 64
+    /// bars.
+    pub rows_meet_every: Option<f64>,
+    /// The rows in display order.
+    pub rows: Vec<PatternReadRowRow>,
+}
+
+/// The most bars `rows_meet_every` looks ahead.
+const MEET_BARS: i64 = 64;
+
+/// `v`, a stored velocity, of 127: the inverse of `input::upscale_velocity`,
+/// but a hit never reads as off.
+fn velocity7(v: u16) -> u8 {
+    let seven = u8::try_from(v >> 9).unwrap_or(127);
+    if v == 0 { 0 } else { seven.max(1) }
+}
+
+/// `row`'s steps as `core_control::pattern` reads and writes them.
+pub(crate) fn steps_of(row: &StepRow) -> Vec<(u8, u8)> {
+    let steps = row.steps.iter();
+    steps.map(|s| (velocity7(s.velocity), s.repeats)).collect()
+}
+
+/// `pattern.get`: region `region`'s pattern. `Model` for anything else.
+pub fn pattern_read(doc: &Document, region: u64) -> Result<PatternReadRow, VizError> {
+    let (e, at) = doc.event(EventId(region))?;
+    let (Some(p), EventBody::MidiRegion { length, .. }) = (e.pattern(), &e.body) else {
+        return Err(VizError::Model {
+            message: core_model::command::pattern::NOT_A_PATTERN.into(),
+        });
+    };
+    let meter = doc.sequence(at.seq)?.meter.entry_at(e.tick).meter;
+    let meets = p.meets_every(Tick(meter.bar_ticks() * MEET_BARS));
+    Ok(PatternReadRow {
+        region,
+        seq: at.seq.0,
+        lane: at.lane.0,
+        name: core_model::diff::region_name(doc, e),
+        tick: e.tick.0,
+        length: length.0,
+        hits: p.hit_count(*length),
+        swing: p.swing,
+        rows_meet_every: meets.map(|t| t.0 as f64 / PPQ as f64),
+        rows: p
+            .rows
+            .iter()
+            .map(|r| PatternReadRowRow {
+                id: r.id.0,
+                name: core_model::diff::shown_name(&r.name),
+                note: r.note,
+                dest: r.dest.map(|d| d.0),
+                mute: r.mute,
+                size: r.size.into(),
+                hit_length: r.hit_len,
+                steps: core_control::pattern::steps_text(&steps_of(r)),
+            })
+            .collect(),
+    })
+}
+
+/// `pattern.get`'s answer as the channel writes it.
+pub fn pattern_read_json(p: &PatternReadRow) -> Value {
+    let rows = p.rows.iter().map(|r| {
+        json!({
+            "row": r.id, "name": r.name, "note": r.note, "destination": r.dest,
+            "mute": r.mute, "size": StepSize::from(r.size).label(),
+            "hit_length": r.hit_length, "steps": r.steps,
+        })
+    });
+    json!({
+        "region": p.region, "seq": p.seq, "track": p.lane, "name": p.name,
+        "tick": p.tick, "length": p.length, "hits": p.hits, "swing": p.swing,
+        "rows_meet_every": p.rows_meet_every,
+        "rows": rows.collect::<Vec<_>>(),
+    })
+}
+
+/// Whether any take of the song holds a pattern.
+pub fn has_pattern(doc: &Document) -> bool {
+    let lanes = doc.sequences().values().flat_map(|s| s.lanes.iter());
+    let mut events = lanes
+        .flat_map(|l| l.takes.iter())
+        .flat_map(|t| t.events.values());
+    events.any(|e| e.pattern().is_some())
 }

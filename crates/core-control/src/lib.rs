@@ -31,6 +31,7 @@ pub mod keys;
 pub mod looper;
 pub mod manual;
 pub mod params;
+pub mod pattern;
 pub mod protocol;
 pub mod registry;
 pub mod request;
