@@ -16,6 +16,8 @@
 //!   says why there is no editor, else "No parameters.".
 //! - **The Built-in Synth window:** the "Sound" radio group (Piano, Bass,
 //!   Pad, Lead, Drums) and its caption; it follows every document step.
+//! - A pop-up menu closes on a pick, a click outside, Escape and the
+//!   window losing the keyboard.
 //! - ⌘W (Ctrl-W) closes the window as its close button does.
 
 use crate::appearance::ThemedCorners as _;
@@ -26,9 +28,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
-    relative, rgb,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, canvas, div, px, relative, rgb,
 };
 use vizdaw_app::builtin_synth_window::{CAPTION, SOUND, SOUNDS, sound_title};
 use vizdaw_app::looper::LooperPanel;
@@ -210,6 +212,7 @@ impl PluginWindowView {
                 if !window.is_window_active() {
                     crate::looper_keys::all_up(cx);
                     v.end_hold(cx);
+                    v.escape_menu(cx);
                 }
             }),
             cx.on_release(move |_, cx| {
@@ -351,25 +354,45 @@ impl PluginWindowView {
 
     /// Opens pop-up `menu`, or closes it when it is the one open.
     pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
-        self.menu = (self.menu != Some(menu)).then_some(menu);
-        cx.notify();
+        self.set_menu((self.menu != Some(menu)).then_some(menu), cx);
     }
 
     /// Closes the pop-up menu.
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.set_menu(None, cx);
+    }
+
+    /// Closes the pop-up menu; false when none is open.
+    pub(crate) fn escape_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some();
+        if open {
+            self.close_menu(cx);
+        }
+        open
+    }
+
+    /// Shows pop-up `menu`, or none. A header menu is drawn over the
+    /// editor (the others belong to bodies shown without one), so the
+    /// registry hears of it.
+    fn set_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
+        self.menu = menu;
+        let token = self.token;
+        self.app.update(cx, |s, _| {
+            s.plugin_windows
+                .menu_open(token, menu == Some(Menu::Preset));
+        });
         cx.notify();
     }
 
     /// The Preset pop-up's pick: `mixer.load_preset`, one undo step.
     fn pick_preset(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         self.with_plugin(cx, |m, d| m.pick_preset(d, index));
     }
 
     /// A choice pop-up's pick: one click on the parameter, one undo step.
     pub(super) fn pick_choice(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         self.with_plugin(cx, |m, d| m.pick_choice(d, id, index, Instant::now()));
     }
 
@@ -541,6 +564,12 @@ impl Render for PluginWindowView {
                         crate::looper_keys::down(&a.id, doc, cx);
                     }
                     _ => cx.propagate(),
+                }
+            }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                let esc = e.keystroke.key == "escape" && !e.keystroke.modifiers.modified();
+                if esc && this.escape_menu(cx) {
+                    cx.stop_propagation();
                 }
             }))
             .on_key_up(|e, _, cx| crate::looper_keys::up(e, cx))
@@ -795,7 +824,12 @@ fn popup_face(
                 .text_ellipsis()
                 .child(text.to_owned()),
         )
-        .child(div().text_color(rgb(colors::dim())).child("\u{25BE}"))
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(colors::dim()))
+                .child("\u{25BE}"),
+        )
         .child(scope.control_valued_doing("button", label, true, Some(text), Does::Opens))
         .on_click(move |_, _, cx| {
             opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();
@@ -841,7 +875,10 @@ fn preset_popup(
         text,
         Menu::Preset,
         scope,
-    );
+    )
+    // A long name is cut, so the header fits the least window.
+    .flex_shrink_1()
+    .min_w_0();
     if !open {
         return face.into_any_element();
     }

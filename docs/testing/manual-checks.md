@@ -193,6 +193,7 @@ its slice.
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
+| L77 | A menu over a plug-in's own window on Linux (XWayland), a build with your own presets, with plug-ins A and B and the heavy open-source instrument (CLAP and VST3), each playing. **Close it four ways:** click in the plug-in's own window, open the header's Preset menu, then pick a row; again with a click outside; again with Escape; again by clicking the document window. **Repeat:** open and close it ten times quickly. **After it:** use the mouse in the plug-in, type into a text field of its own, press Space, then Ctrl-W. **While it is open:** turn the plug-in off and on from the Mixer; close the window with its close button. **Small:** a plug-in whose own window is under 300 × 200; also one you can resize | The plug-in's window goes while the menu is open and all of the menu shows, over the window's plain colour. The menu stays open until you close it, and Escape reaches it even when the plug-in had the keyboard. The plug-in comes back at once each time, at its place and size, drawn whole and moving (not black, frozen or blank), and the sound never stops. Note any flicker, and whether you must click in the plug-in before it takes keys again. No crash on closing. The small plug-in sits at the top left of a 300 × 240 window, keeps its size, and the header fits | open |
 
 ## Windows (lab PC)
 
@@ -252,6 +253,7 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W48 | As M75–M80 (Windows; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own menu at the item; Print or Save as PDF opens the browser's print dialog and saves a PDF) | As written there | open |
 | W49 | As M81–M88 | Windows (Ctrl for ⌘). | open |
 | W50 | As M89–M91 | Windows. | open |
+| W51 | As L77: A menu over a plug-in's own window, with plug-ins A, B and D (CLAP or VST3), at the display's own scale (don't change it) | As L77. Look above all for a plug-in that stays blank or stops moving after the menu closes, and for the keyboard: Escape closes the menu when the plug-in had the keyboard, and the document window never comes to the front by itself | open |
 
 ## Built-in effects (any system)
 

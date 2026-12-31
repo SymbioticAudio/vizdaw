@@ -71,8 +71,9 @@ pub const PARAM_ROW_HEIGHT: f64 = 30.0;
 pub const PARAMS_MAX_HEIGHT: f64 = 420.0;
 /// The empty list's height.
 pub const EMPTY_PARAMS_HEIGHT: f64 = 120.0;
-/// The least content size of a window showing a resizable editor.
-pub const MIN_CONTENT: (f64, f64) = (120.0, HEADER_HEIGHT + 60.0);
+/// The least content size of a plug-in window, its header included: the
+/// header's menus fit in it.
+pub const MIN_CONTENT: (f64, f64) = (300.0, 240.0);
 /// The window's size before its content is known.
 pub const INITIAL_SIZE: (f64, f64) = (420.0, 360.0);
 
@@ -528,8 +529,14 @@ impl PluginWindowModel {
 
     /// The window's content size in points: the editor under the header,
     /// a built-in's panel, or the parameter list (400 wide, 30 a row plus 30, at most 420; 360
-    /// × 120 when empty) under it.
+    /// × 120 when empty) under it; never under [`MIN_CONTENT`].
     pub fn content_size(&self) -> (f64, f64) {
+        let (w, h) = self.shown_size();
+        (w.max(MIN_CONTENT.0), h.max(MIN_CONTENT.1))
+    }
+
+    /// The size of what the window shows, its header included.
+    fn shown_size(&self) -> (f64, f64) {
         if let Some(s) = self.editor_size {
             return (f64::from(s.width), f64::from(s.height) + HEADER_HEIGHT);
         }

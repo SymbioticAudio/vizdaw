@@ -724,10 +724,11 @@ fn the_content_is_the_editor_or_the_parameter_list_under_the_header() {
     let f = fake();
     let (mut d, mut w) = window(&f);
     assert_eq!(w.empty_text(), NO_PARAMETERS);
-    assert_eq!(w.content_size(), (360., 120. + HEADER_HEIGHT));
+    // Never under the least content size.
+    assert_eq!(w.content_size(), (360., 240.));
     f.set_params(10, (0..3).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
-    assert_eq!(w.content_size(), (400., 120. + HEADER_HEIGHT));
+    assert_eq!(w.content_size(), (400., 240.));
     f.set_params(10, (0..20).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
     assert_eq!(w.content_size(), (400., 420. + HEADER_HEIGHT));
