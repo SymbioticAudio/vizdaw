@@ -1278,6 +1278,167 @@ fn a_press_in_an_editor_ends_when_its_track_hides() {
     }
 }
 
+/// What a press in the whole song's Piano Roll began, for its Insert Into
+/// track, does not go to another track when that one hides, or is no
+/// longer Insert Into, before the first move or the release.
+#[test]
+fn a_press_for_insert_into_does_not_reach_another_track() {
+    use vizdaw_app::piano_roll::{ExpressionFrame, ExpressionStroke, PitchAxis, RollPointer, SIDE};
+    const PANE: DetailSlot = DetailSlot::Pane;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        Nothing,
+        Hide,
+        Choose,
+    }
+    let axis = TimeAxis::new(96., 0);
+    let at = |x, y| Point { x, y };
+    let mut wrong = vec![];
+    for (into, chosen) in [(0, None), (2, Some(2))] {
+        for then in [Then::Nothing, Then::Hide, Then::Choose] {
+            for pencil in [false, true] {
+                for drag in [false, true] {
+                    let mut s = song();
+                    s.whole(DetailEditorKind::PianoRoll);
+                    s.d.set_tool(Tool::Pencil);
+                    if let Some(i) = chosen {
+                        let lane = s.lane(i);
+                        s.d.roll_set_edit_lane(lane);
+                    }
+                    assert_eq!(s.d.roll_edit_lane(), Some(s.lane(into)));
+                    let change = |s: &mut Song| match then {
+                        Then::Nothing => {}
+                        Then::Hide => s.hide(&[into], true),
+                        Then::Choose => {
+                            let lane = s.lane(1);
+                            s.d.roll_set_edit_lane(lane);
+                        }
+                    };
+                    let before: Vec<_> = (0..4).map(|i| s.full(i)).collect();
+                    if pencil {
+                        let frame = s.d.roll_frame(axis, PitchAxis::new(10., 0.), 800., 400.);
+                        let (from, to) = (at(200., 25.), at(300., 25.));
+                        let mut p = RollPointer::default();
+                        s.d.roll_mouse_down(&mut p, &frame, from, 1, Modifiers::NONE);
+                        change(&mut s);
+                        if drag {
+                            s.d.roll_mouse_drag(&mut p, &frame, to, Modifiers::NONE);
+                        }
+                        let end = if drag { to } else { from };
+                        s.d.roll_mouse_up(&mut p, &frame, end, Modifiers::NONE);
+                    } else {
+                        let frame = ExpressionFrame { axis, height: 96. };
+                        let mut p = ExpressionStroke::default();
+                        s.d.expression_began_in(PANE, &mut p, at(SIDE + 2., 20.));
+                        change(&mut s);
+                        if drag {
+                            s.d.expression_moved_in(PANE, &mut p, &frame, at(SIDE + 40., 60.));
+                        }
+                        s.d.expression_ended_in(PANE, &mut p, &frame);
+                    }
+                    assert!(s.d.gesture().is_none());
+                    let changed: Vec<usize> = (0..4).filter(|i| s.full(*i) != before[*i]).collect();
+                    let wanted = match then {
+                        Then::Nothing => vec![into],
+                        _ => vec![],
+                    };
+                    let said = s.d.status() == Some(NOT_CHANGED);
+                    if changed != wanted || said != (then == Then::Hide) {
+                        let what = if pencil { "note" } else { "expression" };
+                        wrong.push(format!(
+                            "{what}, into {into}, {then:?}, drag {drag}: changed {changed:?}, said {said}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An Exact Mode drag of notes on two tracks, one of which hides while
+/// the panel is open: Apply moves the other one's only.
+#[test]
+fn exact_mode_leaves_a_track_that_hid_alone() {
+    use vizdaw_app::piano_roll::{NoteHit, NoteZone, PitchAxis, RollHit};
+    let mut s = song();
+    s.whole(DetailEditorKind::PianoRoll);
+    s.d.set_tool(Tool::Arrow);
+    s.d.set_exact_mode(true);
+    let events = vec![s.notes(0)[0], s.notes(1)[0]];
+    s.select(&[0, 1], events.clone());
+    let row = s.full(0).into_iter().find(|e| e.id == events[0]);
+    let hit = RollHit::Note(Box::new(NoteHit {
+        lane: s.lane(0),
+        row: row.unwrap(),
+        zone: NoteZone::Move,
+    }));
+    let before = s.all();
+    let (from, to) = (Point { x: 0., y: 0. }, Point { x: 160., y: 0. });
+    let modifiers = Modifiers::NONE;
+    let axis = TimeAxis::new(96., 0);
+    let frame = s.d.roll_frame(axis, PitchAxis::new(10., 0.), 800., 400.);
+    let drag = [
+        MachineEvent::Begin {
+            hit: hit.clone(),
+            from,
+            modifiers,
+        },
+        MachineEvent::Move {
+            hit: hit.clone(),
+            from,
+            to,
+            modifiers,
+        },
+        MachineEvent::End {
+            hit,
+            from,
+            to,
+            modifiers,
+        },
+    ];
+    s.d.roll_drag_events(&frame, &mut None, &drag);
+    assert!(s.d.select_modify().is_open() && s.d.modify_acts_on_dragged_events());
+    assert_eq!(s.all(), before);
+
+    s.hide(&[1], true);
+    assert!(s.d.apply_modify(), "{:?}", s.d.status());
+    assert_eq!(s.on(1), before[1]);
+    let tick = |shape: &Shape| shape.iter().find(|e| e.0 == events[0]).unwrap().1;
+    assert_eq!(tick(&s.on(0)), tick(&before[0]) + Q);
+}
+
+/// Select Next and Previous Track have nothing to go to with every track
+/// hidden.
+#[test]
+fn stepping_through_tracks_needs_one_in_sight() {
+    use vizdaw_app::commands;
+    let mut s = song();
+    s.hide(&[0, 1, 2, 3], true);
+    let mut wrong = vec![];
+    for id in commands::TRACK_STEPS {
+        if commands::enabled(id, &s.d) {
+            wrong.push(format!("{id} is enabled"));
+        }
+        let said = commands::run(id, &[], &mut s.d)
+            .map(|_| ())
+            .map_err(|e| e.message);
+        if said != Err("Every track is hidden.".to_owned()) {
+            wrong.push(format!("{id}: {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(s.d.selected_lanes().is_empty());
+
+    s.hide(&[2], false);
+    for id in commands::TRACK_STEPS {
+        assert!(commands::enabled(id, &s.d), "{id}");
+        s.d.clear_selection();
+        commands::run(id, &[], &mut s.d).unwrap();
+        assert_eq!(s.d.selected_lanes(), [s.lanes[2]], "{id}");
+    }
+}
+
 /// A fade menu or a gain click whose region's track hid.
 #[test]
 fn region_handles_leave_a_hidden_track_alone() {

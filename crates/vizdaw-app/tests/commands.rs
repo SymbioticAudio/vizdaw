@@ -450,7 +450,11 @@ fn hide_and_show_all_are_one_step_each() {
     m.select_track(ids[2], false);
     perform_from_menu("track.hide", &mut m).unwrap();
     assert_eq!(hides(&m), [true; 3]);
-    // Nothing of the selection is left to hide.
+    // Hiding deselected them.
+    let e = run("track.hide", &[], &mut m).unwrap_err();
+    assert_eq!(e.message, "Select a track in the arrangement first.");
+    // Selected again, nothing of the selection is left to hide.
+    m.select_track(ids[2], false);
     assert!(!enabled("track.hide", &m));
     let e = perform_from_menu("track.hide", &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::Unavailable);
