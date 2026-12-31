@@ -4862,3 +4862,37 @@ fn add_builtin(s: &Session) {
     s.add_insert(strip, None, unit).unwrap();
     units_live(s);
 }
+
+/// The same when the plug-in is given a preset while recording.
+#[test]
+fn a_preset_loaded_while_recording_does_not_lose_the_patch_before_it() {
+    let g = serial(Some(FakeInput::Signals));
+    let support = tempfile::tempdir().unwrap();
+    vizdaw_ffi::recovery::set_support_dir(support.path().display().to_string()).unwrap();
+    for (i, edit) in [false, true].into_iter().enumerate() {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("load {i}"));
+        let name = format!("Old {i}");
+        let done = s.preset_save(slot, name.clone(), None).unwrap().run();
+        s.preset_finish(done).unwrap();
+        let patch = 90 + i as u64;
+        pick_patch(patch);
+        ticks(&s);
+        let label = s.snapshot().unwrap().undo_label;
+        s.record(d.seq.0, spec()).unwrap();
+        if edit {
+            s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        }
+        hear(&s, 4_800);
+        let done = s.preset_load(slot, name, None, None).unwrap().run();
+        s.preset_finish(done).unwrap();
+        assert_ne!(given_patch().0, patch, "it has the preset");
+        s.stop().unwrap();
+        ticks(&s);
+        s.undo().unwrap();
+        ticks(&s);
+        assert_eq!(s.snapshot().unwrap().undo_label, label, "one step");
+        assert_eq!(given_patch().0, patch);
+        s.close().unwrap();
+    }
+}

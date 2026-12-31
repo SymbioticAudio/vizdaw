@@ -207,14 +207,15 @@ impl PresetStore {
     }
 
     /// Gives the preset `from` with this mark the name `to`: a new file
-    /// with the same sound, then the old one goes to the Trash.
+    /// with the same sound, then the old one goes to the Trash. Returns the
+    /// mark of the new one.
     pub fn rename(
         &self,
         plugin: &PluginRef,
         from: &PresetName,
         to: &PresetName,
         mark: FileMark,
-    ) -> Result<(), StoreError> {
+    ) -> Result<FileMark, StoreError> {
         let _lock = self.lock_existing(plugin)?;
         let old = pick(self.named(plugin, from)?, mark)?;
         // All of it: a damaged sound must not get a right checksum.
@@ -226,7 +227,7 @@ impl PresetStore {
             return Err(StoreError::Changed);
         }
         if preset.name == *to {
-            return Ok(());
+            return Ok(mark);
         }
         let others = self.named(plugin, to)?;
         if let Some(other) = others.iter().find(|f| f.path != old.path) {
@@ -234,11 +235,12 @@ impl PresetStore {
         }
         preset.name = to.clone();
         let part = Part::write(self.folder(Some(plugin))?, &encode(&preset)?)?;
+        let new_mark = read_header(&part.path, plugin)?.mark;
         // Where capitals make no new file name, the old file holds it.
         let new = part.place_synced(&preset, &Placing::Renamed(mark))?;
         match self.discard(plugin, &old) {
             // Gone by another hand: the new file has the sound.
-            Ok(()) | Err(StoreError::Gone) => Ok(()),
+            Ok(()) | Err(StoreError::Gone) => Ok(new_mark),
             Err(e) => {
                 let _ = fs::remove_file(new);
                 Err(e)
@@ -261,11 +263,16 @@ impl PresetStore {
     /// `plugin`'s folder, or the one of all presets; made if missing.
     pub fn folder(&self, plugin: Option<&PluginRef>) -> io::Result<PathBuf> {
         let dir = match plugin {
-            Some(p) => self.format_dir(p).join(folder_name(p)),
+            Some(p) => self.folder_path(p),
             None => self.root.clone(),
         };
         make_dir(&dir)?;
         Ok(dir)
+    }
+
+    /// The folder of `plugin`'s presets, which may not be there yet.
+    pub(crate) fn folder_path(&self, plugin: &PluginRef) -> PathBuf {
+        self.format_dir(plugin).join(folder_name(plugin))
     }
 
     fn format_dir(&self, plugin: &PluginRef) -> PathBuf {

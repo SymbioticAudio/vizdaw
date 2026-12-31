@@ -188,10 +188,10 @@ fn an_old_mark_is_changed_and_nothing_moves() {
     let (folder, trash) = (files(&d.folder()), files(&d.trash()));
     let (p, bass) = (plugin(), name("Bass"));
     let changed = Err(StoreError::Changed);
-    let r = d.store.save(&preset("Bass", 3), Some(old));
-    assert_eq!(r, Err(StoreError::Changed));
+    assert_eq!(d.store.save(&preset("Bass", 3), Some(old)), changed);
     assert_eq!(d.store.rename(&p, &bass, &name("Lead"), old), changed);
-    assert_eq!(d.store.delete(&p, &bass, old), changed);
+    let r = d.store.delete(&p, &bass, old);
+    assert_eq!(r, Err(StoreError::Changed));
     assert_eq!(files(&d.folder()), folder);
     assert_eq!(files(&d.trash()), trash);
 }
@@ -297,8 +297,11 @@ fn two_replaces_together() {
 #[test]
 fn a_replace_and_a_rename_together() {
     let _g = no_faults();
-    let rename =
-        |store: &PresetStore, mark| store.rename(&plugin(), &name("Bass"), &name("Lead"), mark);
+    let rename = |store: &PresetStore, mark| {
+        store
+            .rename(&plugin(), &name("Bass"), &name("Lead"), mark)
+            .map(drop)
+    };
     race(replace(2), rename, [Some(2), Some(1)]);
 }
 
@@ -319,6 +322,9 @@ fn a_preset_that_is_being_replaced_is_not_gone() {
         let replacing = s.spawn(|| {
             for n in 0..150 {
                 mark = d.store.save(&preset("Bass", n), Some(mark)).unwrap();
+                // A load tries again while the file is away: without a
+                // pause a slow disk can show it one gap after the other.
+                std::thread::sleep(Duration::from_millis(2));
             }
         });
         while !replacing.is_finished() {
@@ -640,9 +646,8 @@ fn rename_can_change_only_the_capitals() {
     let r = d.store.save(&preset("Bass", 2), None);
     assert_eq!(r, Err(StoreError::Taken(now)));
     // To the name it has: nothing to do.
-    d.store
-        .rename(&p, &name("bass"), &name("BASS"), now)
-        .unwrap();
+    let r = d.store.rename(&p, &name("bass"), &name("BASS"), now);
+    assert_eq!(r, Ok(now));
     assert_eq!(files(&d.trash()).len(), 1);
 }
 
@@ -720,7 +725,10 @@ fn of_two_files_with_one_name_the_mark_names_one() {
     assert_eq!(files(&d.trash()), gone);
 
     let (d, second) = setup();
-    d.store.rename(&p, &bass, &name("Lead"), second).unwrap();
+    let new = d.store.rename(&p, &bass, &name("Lead"), second).unwrap();
+    let list = d.store.list(&p);
+    let mut lead = list.presets.iter().filter(|h| h.name == name("Lead"));
+    assert_eq!(lead.next().unwrap().mark, new);
     let both = holds(&[kept.clone(), ("Lead.vizpreset", bytes("Lead", 2))]);
     assert_eq!(files(&d.folder()), both);
     assert_eq!(files(&d.trash()), gone);
@@ -744,8 +752,8 @@ fn when_the_trash_fails_nothing_changes() {
     let (p, bass) = (plugin(), name("Bass"));
     let results = [
         store.save(&preset("Bass", 2), Some(mark)).map(|_| ()),
-        store.rename(&p, &bass, &name("Lead"), mark),
-        store.rename(&p, &bass, &name("BASS"), mark),
+        store.rename(&p, &bass, &name("Lead"), mark).map(drop),
+        store.rename(&p, &bass, &name("BASS"), mark).map(drop),
         store.delete(&p, &bass, mark),
     ];
     for r in results {

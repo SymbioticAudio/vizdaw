@@ -75,6 +75,37 @@ impl PluginHost {
         })
     }
 
+    /// Reads slot `id`'s sound and stores it in the song without a step, as
+    /// a save of the song does (the overlay is [`Sound::params`]). `Busy`
+    /// in an open edit, and while a control of the plug-in is held or set
+    /// to a value that is no step yet: Undo of that step has to lead away
+    /// from this sound.
+    pub fn store_sound(
+        &mut self,
+        history: &mut History,
+        id: PluginInstanceId,
+        riding: &BTreeSet<ParamId>,
+    ) -> Result<Sound, SoundError> {
+        let automated = automated_with(history.doc(), id, riding);
+        let live = self.live_mut(id).ok_or(SoundError::NotRunning)?;
+        let unsettled = live.pending.keys().any(|p| !automated.contains(p));
+        if history.in_transaction() || !live.open.is_empty() || unsettled {
+            return Err(SoundError::Busy);
+        }
+        let sound = self.read_sound(history.doc(), id, riding)?;
+        let blob = history
+            .capture_state_keeping(id, &sound.state, &sound.params)
+            .map_err(|e| SoundError::Document(e.to_string()))?;
+        if let Some(Slot {
+            want,
+            state: State::Live(live),
+        }) = self.slots.get_mut(&id)
+        {
+            adopt_blob(live, want, history, blob, sound.params.clone());
+        }
+        Ok(sound)
+    }
+
     /// Whether slot `id` plays something else than the song's settings for
     /// it, which it refused: its defaults, or what it had before an undo.
     pub fn refuses_the_song(&mut self, history: &History, id: PluginInstanceId) -> bool {

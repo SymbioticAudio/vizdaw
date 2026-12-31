@@ -512,3 +512,31 @@ fn when_every_instance_refuses_the_old_parameter_values_are_set() {
     assert_eq!(script.made.load(Ordering::Relaxed), 2, "one restart");
     drop(engine);
 }
+
+/// A sound to save goes into the song too, without a step; not while a
+/// control is held, or has a value that is no step yet.
+#[test]
+fn a_stored_sound_is_in_the_song_without_a_step() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = playing();
+    let depth = hist.undo_depth();
+    let store =
+        |host: &mut PluginHost, hist: &mut History| host.store_sound(hist, id, &BTreeSet::new());
+    host.set_param(id, GAIN, 0.5);
+    assert_eq!(store(&mut host, &mut hist), Err(SoundError::Busy));
+    set_gain(&mut hist, id, 0.5);
+    host.sync(hist.doc());
+    script.emit(&[ParamEvent::Begin(OTHER)]);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(store(&mut host, &mut hist), Err(SoundError::Busy));
+    script.emit(&[ParamEvent::End(OTHER)]);
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    let sound = store(&mut host, &mut hist).unwrap();
+    assert_eq!(stored(&hist, id).as_bytes(), &sound.state[..]);
+    assert!(stored(&hist, id).contains("soft=0.7"));
+    assert_eq!(hist.undo_depth(), depth + 1, "only the control's step");
+    host.sync(hist.doc());
+    assert!(loads(&script).is_empty(), "it has it already");
+    drop(engine);
+}

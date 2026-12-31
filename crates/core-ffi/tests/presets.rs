@@ -262,6 +262,16 @@ impl Song {
         assert!((now - v).abs() < 1e-3, "{:?}: {now}, not {v}", self.unit);
     }
 
+    /// [`Song::plays`], once the values on their way are there.
+    #[track_caller]
+    fn comes_to_play(&self, v: f64) {
+        let start = Instant::now();
+        while (self.value() - v).abs() > 1e-3 && start.elapsed() < Duration::from_secs(5) {
+            self.settle();
+        }
+        self.plays(v);
+    }
+
     /// The user moves the control: one step.
     fn turn(&self, v: f64) {
         self.s.set_param(self.slot, self.unit.param, v).unwrap();
@@ -532,31 +542,35 @@ fn a_change_the_plugin_only_reports_takes_the_name_away() {
     assert_eq!(x.shown(), yours("Bass"));
 }
 
+/// The user rides the parameter while the song plays: it is automated.
+fn ride(x: &Song) {
+    x.s.set_automation_mode(vec![x.strip], AutomationModeRow::Touch)
+        .unwrap();
+    let t = AutomationTargetRow::PluginParam {
+        slot: x.slot,
+        param: x.unit.param,
+    };
+    let touch = |phase| {
+        x.s.gesture(t, phase).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        x.s.idle().unwrap();
+    };
+    touch(GesturePhaseRow::Touch { value: Some(0.25) });
+    touch(GesturePhaseRow::Value { value: 0.3 });
+    touch(GesturePhaseRow::Release);
+    x.s.stop().unwrap();
+    idle_until(&x.s, "the ride landed", |_| {
+        x.undo_label().as_deref() == Some("Write Automation")
+    });
+    x.settle();
+}
+
 #[test]
 fn bypass_sidechain_and_automation_are_not_in_a_preset() {
     let w = world();
     for unit in UNITS {
         let x = w.song(unit);
-        // A ride on the parameter, while the song plays.
-        x.s.set_automation_mode(vec![x.strip], AutomationModeRow::Touch)
-            .unwrap();
-        let t = AutomationTargetRow::PluginParam {
-            slot: x.slot,
-            param: unit.param,
-        };
-        let touch = |phase| {
-            x.s.gesture(t, phase).unwrap();
-            std::thread::sleep(Duration::from_millis(20));
-            x.s.idle().unwrap();
-        };
-        touch(GesturePhaseRow::Touch { value: Some(0.25) });
-        touch(GesturePhaseRow::Value { value: 0.3 });
-        touch(GesturePhaseRow::Release);
-        x.s.stop().unwrap();
-        idle_until(&x.s, "the ride landed", |_| {
-            x.undo_label().as_deref() == Some("Write Automation")
-        });
-        x.settle();
+        ride(&x);
         let resting = x.value();
         x.save("Bass").unwrap();
         let file = std::fs::read(w.only_file()).unwrap();
@@ -834,6 +848,7 @@ fn a_refused_preset_changes_nothing() {
             unit.name
         );
         refused(x.load("Bass"), &text);
+        assert!(!markers(w.support.path()).contains(unit.id), "{unit:?}");
         x.settle();
         x.plays(unit.lead);
         assert_eq!(x.undo_label(), label);
@@ -1088,4 +1103,394 @@ fn a_newer_file_says_so() {
         );
         std::fs::remove_dir_all(w.folder()).unwrap();
     }
+}
+
+/// The user picks a patch in the plug-in's window, and the plug-in only
+/// says that something changed.
+fn pick(x: &Song, memo: u64) {
+    probe().pick_memo(memo);
+    probe().edit(Vst3Edit::Dirty(true));
+    x.settle();
+}
+
+/// The patch the plug-in was given last.
+fn patch() -> u64 {
+    probe().counters().last_memo
+}
+
+#[test]
+fn a_change_between_the_parts_of_a_save_takes_the_name_away() {
+    let w = world();
+    let x = w.song(VST3);
+    x.settle();
+    let done = x.s.preset_save(x.slot, "Bass".into(), None).unwrap().run();
+    pick(&x, 77);
+    x.s.preset_finish(done).unwrap();
+    x.settle();
+    assert_eq!(x.shown(), None, "it plays another patch");
+    x.s.save().unwrap();
+    x.settle();
+    assert_eq!(x.shown(), None, "the song has the other patch");
+}
+
+/// Between the parts, the song is saved, and the plug-in gives other bytes
+/// though nothing changed.
+#[test]
+fn the_name_follows_a_song_save_between_the_parts() {
+    let w = world();
+    let x = w.song(VST3);
+    x.settle();
+    let done = x.s.preset_save(x.slot, "Bass".into(), None).unwrap().run();
+    probe().pick_memo(77);
+    x.s.save().unwrap();
+    x.s.preset_finish(done).unwrap();
+    x.settle();
+    assert_eq!(x.shown(), yours("Bass"));
+}
+
+#[test]
+fn undo_of_another_step_does_not_give_the_old_patch_the_name() {
+    let w = world();
+    let x = w.song(VST3);
+    x.s.save().unwrap();
+    x.settle();
+    x.s.set_bypass(x.slot, true).unwrap();
+    pick(&x, 77);
+    let label = x.undo_label();
+    x.save("Bass").unwrap();
+    assert_eq!(x.undo_label(), label, "no step");
+    x.settle();
+    x.s.save().unwrap();
+    x.settle();
+    assert_eq!(x.shown(), yours("Bass"));
+    x.s.undo().unwrap();
+    x.settle();
+    assert_eq!((patch(), x.shown()), (0, None), "the old patch");
+    x.s.redo().unwrap();
+    x.settle();
+    assert_eq!((patch(), x.shown()), (77, yours("Bass")));
+}
+
+#[test]
+fn a_save_waits_for_a_control_that_is_held() {
+    let w = world();
+    for unit in UNITS {
+        let x = w.song(unit);
+        x.turn(unit.lead);
+        x.s.set_param(x.slot, unit.param, unit.bass).unwrap();
+        idle_until(&x.s, "it has the value", |_| {
+            (x.value() - unit.bass).abs() < 1e-3
+        });
+        let r = x.save("Bass");
+        assert!(matches!(r, Err(VizError::Busy { .. })), "{unit:?}: {r:?}");
+        assert!(x.list().yours.is_empty(), "{unit:?}");
+        let id = unit.param;
+        x.s.commit_params(
+            x.slot,
+            vec![ParamValue {
+                id,
+                value: unit.bass,
+            }],
+        )
+        .unwrap();
+        x.save("Bass").unwrap();
+        x.settle();
+        assert_eq!(x.shown(), yours("Bass"), "{unit:?}");
+        x.s.undo().unwrap();
+        idle_until(&x.s, "the old value", |_| {
+            (x.value() - unit.lead).abs() < 1e-3
+        });
+        x.settle();
+        assert_eq!(x.shown(), None, "{unit:?}");
+        std::fs::remove_dir_all(w.folder()).unwrap();
+    }
+}
+
+/// The same for a control in the plug-in's own window; and a load.
+#[test]
+fn a_control_held_in_the_plugins_window_keeps_a_save_and_a_load_out() {
+    let w = world();
+    let x = w.song(VST3);
+    x.turn(VST3.bass);
+    x.save("Bass").unwrap();
+    x.turn(VST3.lead);
+    let work = x.s.preset_load(x.slot, "Bass".into(), None, None);
+    let done = work.unwrap().run();
+    let p = test_plugins::VST3_PARAM_GAIN;
+    probe().edit(Vst3Edit::Begin(p));
+    // -42 dB; this plug-in moves when it is let go.
+    probe().edit(Vst3Edit::Perform(p, 0.25));
+    x.settle();
+    for r in [x.s.preset_finish(done), x.save("Held")] {
+        assert!(matches!(r, Err(VizError::Busy { .. })), "{r:?}");
+    }
+    x.plays(VST3.lead);
+    probe().edit(Vst3Edit::End(p));
+    // Let go just now: its step comes first.
+    x.load("Bass").unwrap();
+    x.plays(VST3.bass);
+    x.s.undo().unwrap();
+    x.settle();
+    x.plays(-42.0);
+    x.s.undo().unwrap();
+    x.settle();
+    x.plays(VST3.lead);
+}
+
+/// Another open song, or another running copy, changes the preset: the
+/// name goes with the next list.
+#[test]
+fn a_preset_changed_elsewhere_is_no_longer_shown() {
+    let w = world();
+    for unit in UNITS {
+        let x = w.song(unit);
+        let file = |name: &str, value| {
+            let state = w
+                .store()
+                .load(&unit.plugin(), &PresetName::new("Bass").unwrap(), None);
+            PresetFile {
+                name: PresetName::new(name).unwrap(),
+                plugin: unit.plugin(),
+                state: state.unwrap().0.state,
+                params: BTreeMap::from([(ParamId(unit.param), value)]),
+            }
+        };
+        let mark = |name: &str| FileMark::from_hex(&x.mark(name)).unwrap();
+        x.turn(unit.bass);
+        x.save("Bass").unwrap();
+        // Another preset is no matter.
+        w.store().save(&file("Other", unit.lead), None).unwrap();
+        x.list();
+        assert_eq!(x.shown(), yours("Bass"), "{unit:?}");
+        // Replaced.
+        w.store()
+            .save(&file("Bass", unit.lead), Some(mark("Bass")))
+            .unwrap();
+        assert_eq!(x.shown(), yours("Bass"), "{unit:?}: it has not heard");
+        x.list();
+        assert_eq!(x.shown(), None, "{unit:?}");
+        std::fs::remove_dir_all(w.folder()).unwrap();
+    }
+}
+
+#[test]
+fn a_list_that_lacks_the_preset_takes_the_name_away() {
+    let w = world();
+    let x = w.song(CLAP);
+    let plugin = CLAP.plugin();
+    let name = |n: &str| PresetName::new(n).unwrap();
+    // Renamed.
+    x.save("Bass").unwrap();
+    let mark = FileMark::from_hex(&x.mark("Bass")).unwrap();
+    w.store()
+        .rename(&plugin, &name("Bass"), &name("Low"), mark)
+        .unwrap();
+    assert_eq!(x.shown(), yours("Bass"), "it has not heard");
+    x.list();
+    assert_eq!(x.shown(), None);
+    // Deleted.
+    x.load("Low").unwrap();
+    assert_eq!(x.shown(), yours("Low"));
+    let mark = FileMark::from_hex(&x.mark("Low")).unwrap();
+    w.store().delete(&plugin, &name("Low"), mark).unwrap();
+    // A list that is not whole does not say that it is gone.
+    let hurt = w.store().folder(Some(&plugin)).unwrap().join("x.vizpreset");
+    std::fs::write(&hurt, b"nothing").unwrap();
+    assert_eq!(x.list().unreadable, 1);
+    assert_eq!(x.shown(), yours("Low"));
+    std::fs::remove_file(&hurt).unwrap();
+    x.list();
+    assert_eq!(x.shown(), None);
+}
+
+/// A rename here keeps the name through the next list.
+#[test]
+fn a_renamed_preset_is_still_shown_after_a_list() {
+    let w = world();
+    let x = w.song(CLAP);
+    x.save("Bass").unwrap();
+    let mark = x.mark("Bass");
+    let work = x.s.preset_rename(x.slot, "Bass".into(), "Low".into(), mark);
+    finish(&x.s, work).unwrap();
+    x.list();
+    assert_eq!(x.shown(), yours("Low"));
+}
+
+#[test]
+fn the_newest_list_wins() {
+    let w = world();
+    let x = w.song(CLAP);
+    let old = x.s.preset_list(x.slot).unwrap().run();
+    x.save("Bass").unwrap();
+    x.s.preset_finish(old).unwrap();
+    assert_eq!(x.row().yours.len(), 1);
+    assert_eq!(x.shown(), yours("Bass"));
+}
+
+/// The automated parameter has one value in the song and another in the
+/// preset; what plays while stopped is its lane's, also after Undo.
+#[test]
+fn an_automated_parameter_takes_the_presets_value_under_its_lane() {
+    let w = world();
+    for unit in UNITS {
+        let x = w.song(unit);
+        x.turn(unit.bass);
+        x.save("Bass").unwrap();
+        x.turn(unit.lead);
+        ride(&x);
+        let lane = x.value();
+        assert!((lane - unit.lead).abs() > 1e-3, "{unit:?}");
+        let id = ParamId(unit.param);
+        let rests = |v: f64| {
+            x.settle();
+            let now = x.slot_params()[&id];
+            assert!((now - v).abs() < 1e-3, "{unit:?}: rests at {now}, not {v}");
+            x.comes_to_play(lane);
+        };
+        x.load("Bass").unwrap();
+        rests(unit.bass);
+        assert_eq!(x.shown(), yours("Bass"), "{unit:?}");
+        x.s.undo().unwrap();
+        rests(unit.lead);
+        x.s.redo().unwrap();
+        rests(unit.bass);
+        std::fs::remove_dir_all(w.folder()).unwrap();
+    }
+}
+
+/// The song's settings are stored again, in other bytes: the preset's
+/// values go from beside the state into it.
+#[test]
+fn the_name_stays_when_the_settings_are_stored_again() {
+    use vizdaw_ffi::catalog::{CatalogConfig, PluginCatalog, PluginKey};
+    let w = world();
+    let dir = w.songs.path().join("catalog");
+    std::fs::create_dir(&dir).unwrap();
+    let catalog = PluginCatalog::open(CatalogConfig {
+        path: dir.join("plugins.json").to_string_lossy().into_owned(),
+        scanner: test_plugins::scanner().to_string_lossy().into_owned(),
+        clap_dirs: vec![],
+        include_au: false,
+        timeout_ms: None,
+        include_vst3: false,
+        vst3_dirs: vec![],
+    })
+    .unwrap();
+    vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
+    vizdaw_ffi::catalog::add_test_vst3_bundle(&test_plugins::vst3_bundle()).unwrap();
+    // A song of its own each time: a plug-in that loads again brings an
+    // autosave, which stores them too.
+    let check = |unit: Unit, what: &str, store: &dyn Fn(&Song)| {
+        let x = w.song(unit);
+        x.turn(unit.bass);
+        x.save("Bass").unwrap();
+        let bass = PresetName::new("Bass").unwrap();
+        let (mut file, _) = w.store().load(&unit.plugin(), &bass, None).unwrap();
+        file.name = PresetName::new("Over").unwrap();
+        file.params = BTreeMap::from([(ParamId(unit.param), unit.lead)]);
+        w.store().save(&file, None).unwrap();
+        x.load("Over").unwrap();
+        x.comes_to_play(unit.lead);
+        x.settle();
+        assert_eq!(x.shown(), yours("Over"), "{unit:?}");
+        assert_eq!(x.slot_params().len(), 1, "{unit:?}: beside the state");
+        store(&x);
+        assert!(
+            x.slot_params().is_empty(),
+            "{unit:?}: {what} stored nothing"
+        );
+        until_live(&x.s, x.slot);
+        x.settle();
+        assert_eq!(x.shown(), yours("Over"), "{unit:?}: {what}");
+        std::fs::remove_dir_all(w.folder()).unwrap();
+    };
+    for unit in UNITS {
+        check(unit, "a removal and Undo", &|x| {
+            x.s.remove_insert(x.slot).unwrap();
+            x.s.undo().unwrap();
+        });
+        check(unit, "an export", &|x| {
+            let songs = x.s.snapshot().unwrap().sequences;
+            x.s.export_dawproject_check(vizdaw_ffi::DawprojectExportRequestRow {
+                seq: songs.iter().find(|q| q.name == "Song").unwrap().id,
+                path: dir.join("x.dawproject").to_string_lossy().into_owned(),
+                replace: false,
+                region_gain: vizdaw_ffi::dawproject::RegionGainRow::LeaveOut,
+                blocks: vizdaw_ffi::blocks::BlockRule::FixedBars { bars: 1 },
+            })
+            .unwrap();
+        });
+        if unit.format == PluginFormatTag::Builtin {
+            continue;
+        }
+        check(unit, "off and on", &|x| {
+            let key = || PluginKey {
+                format: unit.format,
+                id: unit.id.into(),
+            };
+            catalog.set_enabled(key(), false).unwrap();
+            x.settle();
+            assert!(x.row().off_reason.is_some());
+            catalog.set_enabled(key(), true).unwrap();
+        });
+    }
+}
+
+/// A plug-in may run the app's own events inside a call.
+#[test]
+fn inside_a_plugins_call_all_preset_calls_are_busy() {
+    let w = world();
+    let x = w.song(CLAP);
+    x.save("Bass").unwrap();
+    let mark = x.mark("Bass");
+    let done = x.s.preset_list(x.slot).unwrap().run();
+    let bass = || "Bass".to_owned();
+    vizdaw_ffi::plugins::with(0, |_| {
+        let s = &x.s;
+        let works = [
+            s.preset_list(x.slot),
+            s.preset_load(x.slot, bass(), None, None),
+            s.preset_save(x.slot, bass(), None),
+            s.preset_rename(x.slot, bass(), "Low".into(), mark.clone()),
+            s.preset_delete(x.slot, bass(), mark.clone()),
+        ];
+        for (i, r) in works.into_iter().enumerate() {
+            assert!(matches!(r, Err(VizError::Busy { .. })), "{i}: {r:?}");
+        }
+        let r = s.preset_finish(done);
+        assert!(matches!(r, Err(VizError::Busy { .. })), "{r:?}");
+        assert!(matches!(
+            s.plugin_presets(x.slot),
+            Err(VizError::Busy { .. })
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_closed_song_takes_no_preset() {
+    let w = world();
+    let x = w.song(COMPRESSOR);
+    x.save("Bass").unwrap();
+    x.turn(COMPRESSOR.lead);
+    let begin = |name: &str| {
+        let work = x.s.preset_load(x.slot, name.into(), None, None);
+        work.unwrap().run()
+    };
+    let loads = [("Bass", begin("Bass")), ("Drum Smash", begin("Drum Smash"))];
+    x.s.close().unwrap();
+    for (name, done) in loads {
+        let text =
+            format!("The song the preset \"{name}\" was for is closed. Nothing was changed.");
+        refused(x.s.preset_finish(done), &text);
+    }
+}
+
+#[test]
+fn a_preset_that_is_not_there_makes_no_folder() {
+    let w = world();
+    let x = w.song(CLAP);
+    refused(x.load("Bass"), "Test Gain has no preset \"Bass\".");
+    let folder = vizdaw_ffi::presets::folder_name(&CLAP.plugin());
+    assert!(!w.folder().join("clap").join(folder).exists());
 }

@@ -7,7 +7,8 @@
 //!
 //! 1. `preset_list`, `preset_load`, `preset_save`, `preset_rename` or
 //!    `preset_delete` (main thread) checks what can be checked at once,
-//!    reads the sound to save, and gives a [`PresetWork`];
+//!    reads the sound to save and stores it in the song (no undo step), and
+//!    gives a [`PresetWork`];
 //! 2. [`PresetWork::run`] (a worker) reads or writes the files and lists
 //!    them again;
 //! 3. [`Session::preset_finish`] (main thread) takes the result into the
@@ -31,13 +32,14 @@ use crate::recovery;
 use crate::snapshot::{CurrentPreset, DocSnapshot, OwnPresetRow, PluginPresetsRow, PresetFrom};
 use core_control::registry::ArgValue;
 use core_host::builtin;
-use core_host::{SlotState, Sound, SoundError};
+use core_host::{PluginHost, SlotState, Sound, SoundError};
 use core_model::automation::{automated_params, slot_params};
 use core_model::document::Document;
 use core_model::ids::{PluginInstanceId, StateBlobId};
 use core_model::looper::is_looper;
 use core_model::mixer::{ParamId, PluginFormat, PluginRef};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The undo step of a load.
@@ -63,12 +65,62 @@ impl Settings {
     }
 }
 
-/// `preset` is what `plugin` plays with `settings`.
+/// A preset, and the mark of its file when it is the user's.
+#[derive(Debug, Clone)]
+struct Named {
+    preset: CurrentPreset,
+    mark: Option<FileMark>,
+}
+
+impl Named {
+    fn factory(name: String) -> Named {
+        let from = PresetFrom::Factory;
+        Named {
+            preset: CurrentPreset { from, name },
+            mark: None,
+        }
+    }
+
+    fn yours(name: &PresetName, mark: FileMark) -> Named {
+        Named {
+            preset: CurrentPreset {
+                from: PresetFrom::Yours,
+                name: name.as_str().to_owned(),
+            },
+            mark: Some(mark),
+        }
+    }
+
+    /// Whether it is the user's preset `name`, whatever file it was.
+    fn is_yours(&self, name: &PresetName) -> bool {
+        self.mark.is_some() && self.preset.name.to_lowercase() == name.key()
+    }
+}
+
+/// `named` is what `plugin` plays with `settings`.
 #[derive(Debug, Clone)]
 struct Entry {
     plugin: PluginRef,
     settings: Settings,
-    preset: CurrentPreset,
+    named: Named,
+}
+
+/// A save under way: the song has the sound that is saved.
+#[derive(Debug)]
+struct Saving {
+    id: u64,
+    /// The song's settings with that sound. More than one when it was
+    /// stored again since, in other bytes.
+    settings: Vec<Settings>,
+}
+
+/// What a slot showed before its settings are stored in the song again.
+#[derive(Debug)]
+pub(super) struct Showed {
+    pub(super) slot: PluginInstanceId,
+    named: Option<Named>,
+    /// The song's settings, when the plug-in had nothing else.
+    settings: Option<Settings>,
 }
 
 /// The presets one slot showed.
@@ -76,6 +128,8 @@ struct Entry {
 struct Shown {
     /// Newest first.
     entries: Vec<Entry>,
+    /// Oldest first.
+    saving: Vec<Saving>,
     /// The song's state at the last timer step; none before the first.
     seen: Option<Option<StateBlobId>>,
     /// Since then the plug-in said that it changed something the song does
@@ -87,8 +141,15 @@ struct Shown {
 #[derive(Debug, Default)]
 pub(super) struct Presets {
     shown: BTreeMap<PluginInstanceId, Shown>,
-    /// The user's presets as last listed, by plug-in.
-    lists: BTreeMap<(PluginFormat, String), PresetList>,
+    /// The user's presets as last listed, by plug-in, and when that was
+    /// ([`next_number`]).
+    lists: BTreeMap<(PluginFormat, String), (u64, PresetList)>,
+}
+
+/// Numbers that only grow: a list begun after another one has the greater.
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn key(plugin: &PluginRef) -> (PluginFormat, String) {
@@ -100,48 +161,91 @@ fn same_plugin(a: &PluginRef, b: &PluginRef) -> bool {
 }
 
 impl Presets {
-    /// `slot` with `settings` shows `preset`.
+    /// `slot` with `settings` shows `named`.
     fn put(
         &mut self,
         slot: PluginInstanceId,
         plugin: &PluginRef,
         settings: Settings,
-        preset: CurrentPreset,
+        named: Named,
     ) {
-        let shown = self.shown.entry(slot).or_default();
-        shown.entries.retain(|e| e.settings != settings);
-        shown.entries.insert(
+        let entries = &mut self.shown.entry(slot).or_default().entries;
+        entries.retain(|e| e.settings != settings);
+        entries.insert(
             0,
             Entry {
                 plugin: plugin.clone(),
                 settings,
-                preset,
+                named,
             },
         );
-        shown.entries.truncate(MAX_SHOWN);
-        shown.seen = None;
+        entries.truncate(MAX_SHOWN);
+    }
+
+    /// [`Presets::put`] for the settings `doc` has.
+    fn put_in(&mut self, doc: &Document, slot: PluginInstanceId, named: Named) {
+        if let (Some(s), Some(now)) = (doc.plugin_slot(slot), Settings::of(doc, slot)) {
+            self.put(slot, &s.plugin, now, named);
+        }
+    }
+
+    /// The plug-in was given what `doc` has for `slot`, which is `named`.
+    /// Many then say that something changed.
+    fn given(&mut self, doc: &Document, slot: PluginInstanceId, named: Named) {
+        self.put_in(doc, slot, named);
+        if let Some(shown) = self.shown.get_mut(&slot) {
+            shown.seen = None;
+            shown.dirty = false;
+        }
+    }
+
+    /// The plug-in's sound was stored in `doc`: what it says from now on is
+    /// a change.
+    fn stored(&mut self, doc: &Document, slot: PluginInstanceId) {
+        let shown = self.shown.entry(slot).or_default();
+        shown.seen = doc.plugin_slot(slot).map(|s| s.state);
         shown.dirty = false;
     }
 
-    /// [`Presets::put`] for the settings `doc` has now.
-    fn put_now(&mut self, doc: &Document, slot: PluginInstanceId, preset: CurrentPreset) {
-        if let (Some(s), Some(now)) = (doc.plugin_slot(slot), Settings::of(doc, slot)) {
-            self.put(slot, &s.plugin, now, preset);
+    /// A save of the sound that `doc` has for `slot` begins.
+    fn save_begins(&mut self, doc: &Document, slot: PluginInstanceId, id: u64) {
+        let saving = &mut self.shown.entry(slot).or_default().saving;
+        // One whose result never came.
+        if saving.len() >= MAX_SHOWN {
+            saving.remove(0);
+        }
+        let settings = Settings::of(doc, slot).into_iter().collect();
+        saving.push(Saving { id, settings });
+    }
+
+    /// Save `id` is over: the settings of the song that have the sound.
+    fn save_ends(&mut self, slot: PluginInstanceId, id: u64) -> Vec<Settings> {
+        let Some(shown) = self.shown.get_mut(&slot) else {
+            return Vec::new();
+        };
+        match shown.saving.iter().position(|s| s.id == id) {
+            Some(at) => shown.saving.remove(at).settings,
+            None => Vec::new(),
         }
     }
 
+    /// Whether the plug-in in `slot` said that it changed something `doc`
+    /// does not have.
+    fn is_dirty(&self, doc: &Document, slot: PluginInstanceId) -> bool {
+        let now = doc.plugin_slot(slot).map(|s| s.state);
+        let shown = self.shown.get(&slot);
+        shown.is_some_and(|s| s.dirty && s.seen == now)
+    }
+
     /// The preset remembered for what `doc` has in `slot`.
-    fn get(&self, doc: &Document, slot: PluginInstanceId) -> Option<&CurrentPreset> {
+    fn get(&self, doc: &Document, slot: PluginInstanceId) -> Option<&Named> {
         let shown = self.shown.get(&slot)?;
         let plugin = &doc.plugin_slot(slot)?.plugin;
         let now = Settings::of(doc, slot)?;
-        if shown.dirty && shown.seen == Some(now.state) {
-            return None;
-        }
         let mut entries = shown.entries.iter();
         entries
             .find(|e| e.settings == now && same_plugin(&e.plugin, plugin))
-            .map(|e| &e.preset)
+            .map(|e| &e.named)
     }
 
     /// After a timer step: the plug-ins in `dirty` changed something the
@@ -159,22 +263,51 @@ impl Presets {
         }
     }
 
-    /// The user's preset `name` of `plugin` is called `to` now; none: it is
-    /// forgotten.
-    fn rename_own(&mut self, plugin: &PluginRef, name: &PresetName, to: Option<&PresetName>) {
-        let key = name.key();
+    /// Keeps the entries of `plugin` that `keep` says yes to.
+    fn retain(&mut self, plugin: &PluginRef, mut keep: impl FnMut(&mut Named) -> bool) {
         for shown in self.shown.values_mut() {
-            shown.entries.retain_mut(|e| {
-                let it = e.preset.from == PresetFrom::Yours
-                    && same_plugin(&e.plugin, plugin)
-                    && e.preset.name.to_lowercase() == key;
-                if let (true, Some(to)) = (it, to) {
-                    to.as_str().clone_into(&mut e.preset.name);
-                }
-                !it || to.is_some()
-            });
+            let entries = &mut shown.entries;
+            entries.retain_mut(|e| !same_plugin(&e.plugin, plugin) || keep(&mut e.named));
         }
     }
+
+    /// Takes `list`, begun as number `at`, unless a newer one is here.
+    fn take_list(&mut self, plugin: &PluginRef, at: u64, list: PresetList) {
+        let had = self.lists.get(&key(plugin));
+        if had.is_none_or(|(had, _)| *had < at) {
+            self.lists.insert(key(plugin), (at, list));
+        }
+    }
+
+    /// Forgets the presets of the user's that are not in the list, if it is
+    /// whole: another song or another running copy changed them.
+    fn drop_unlisted(&mut self, plugin: &PluginRef) {
+        let Some((_, list)) = self.lists.get(&key(plugin)) else {
+            return;
+        };
+        if list.more || list.unreadable > 0 {
+            return;
+        }
+        let there: Vec<(FileMark, String)> = list
+            .presets
+            .iter()
+            .map(|h| (h.mark, h.name.as_str().to_owned()))
+            .collect();
+        self.retain(plugin, |n| {
+            let file =
+                |(mark, name): &(FileMark, String)| Some(*mark) == n.mark && *name == n.preset.name;
+            n.mark.is_none() || there.iter().any(file)
+        });
+    }
+}
+
+/// The slots of both songs whose settings are not the same.
+pub(super) fn changed_slots(before: &Document, now: &Document) -> Vec<PluginInstanceId> {
+    let slots = crate::mixer::slot_ids(now).into_iter();
+    slots
+        .filter(|s| before.plugin_slot(*s).is_some())
+        .filter(|s| Settings::of(before, *s) != Settings::of(now, *s))
+        .collect()
 }
 
 impl Inner {
@@ -204,8 +337,8 @@ enum Ask {
     Save {
         file: PresetFile,
         replace: Option<FileMark>,
-        /// The song's settings when the sound was read.
-        settings: Settings,
+        /// What [`Presets`] knows it as.
+        id: u64,
     },
     Rename(PresetName, PresetName, FileMark),
     Delete(PresetName, FileMark),
@@ -217,8 +350,8 @@ enum Ask {
 pub struct PresetDone {
     slot: PluginInstanceId,
     plugin: PluginRef,
-    /// The files, listed after the work.
-    list: Option<PresetList>,
+    /// The files, listed after the work, and when ([`next_number`]).
+    list: Option<(u64, PresetList)>,
     did: Did,
 }
 
@@ -226,10 +359,15 @@ pub struct PresetDone {
 enum Did {
     List,
     Factory(String),
-    Load(PresetName, Result<PresetFile, StoreError>),
-    Save(PresetName, Settings, Result<(), StoreError>),
-    Rename(PresetName, PresetName, Result<(), StoreError>),
-    Delete(PresetName, Result<(), StoreError>),
+    Load(PresetName, Result<(PresetFile, FileMark), StoreError>),
+    Save(PresetName, u64, Result<FileMark, StoreError>),
+    Rename(
+        PresetName,
+        PresetName,
+        FileMark,
+        Result<FileMark, StoreError>,
+    ),
+    Delete(PresetName, FileMark, Result<(), StoreError>),
 }
 
 impl PresetWork {
@@ -241,31 +379,26 @@ impl PresetWork {
             Ask::List => Did::List,
             Ask::Factory(name) => Did::Factory(name),
             Ask::Load(name, mark) => {
-                let r = store.load(plugin, &name, mark).map(|(file, _)| file);
-                let r = r.map_err(|e| match e {
+                let r = store.load(plugin, &name, mark).map_err(|e| match e {
                     StoreError::Gone => why_gone(store, plugin, &name),
                     e => e,
                 });
                 Did::Load(name, r)
             }
-            Ask::Save {
-                file,
-                replace,
-                settings,
-            } => {
-                let r = store.save(&file, replace).map(drop);
-                Did::Save(file.name, settings, r)
+            Ask::Save { file, replace, id } => {
+                let r = store.save(&file, replace);
+                Did::Save(file.name, id, r)
             }
             Ask::Rename(from, to, mark) => {
                 let r = store.rename(plugin, &from, &to, mark);
-                Did::Rename(from, to, r)
+                Did::Rename(from, to, mark, r)
             }
             Ask::Delete(name, mark) => {
                 let r = store.delete(plugin, &name, mark);
-                Did::Delete(name, r)
+                Did::Delete(name, mark, r)
             }
         };
-        let list = (!matches!(did, Did::Factory(_))).then(|| store.list(plugin));
+        let list = (!matches!(did, Did::Factory(_))).then(|| (next_number(), store.list(plugin)));
         PresetDone {
             slot: self.slot,
             plugin: self.plugin,
@@ -308,7 +441,7 @@ impl Session {
             if is_looper(&plugin) {
                 return Ok(PluginPresetsRow::default());
             }
-            let list = inner.presets.lists.get(&key(&plugin));
+            let list = inner.presets.lists.get(&key(&plugin)).map(|(_, l)| l);
             Ok(PluginPresetsRow {
                 factory: factory_names(&plugin),
                 yours: list.map_or_else(Vec::new, |l| {
@@ -320,7 +453,7 @@ impl Session {
                 }),
                 unreadable: list.map_or(0, |l| l.unreadable),
                 more: list.is_some_and(|l| l.more),
-                current: self.shown_preset(&inner, id)?,
+                current: self.shown_preset(&inner, id)?.map(|n| n.preset),
                 off_reason: self.not_running(&plugin, id)?,
                 offered: true,
             })
@@ -329,7 +462,10 @@ impl Session {
 
     /// Lists the user's presets for slot `slot` again.
     pub fn preset_list(&self, slot: u64) -> Result<PresetWork, VizError> {
-        ffi_guard(|| self.preset_work(&self.lock_inner(), slot, Ask::List))
+        ffi_guard(|| {
+            not_nested()?;
+            self.preset_work(&self.lock_inner(), slot, Ask::List)
+        })
     }
 
     /// Loads preset `name` into slot `slot`: the factory one or the user's;
@@ -343,6 +479,7 @@ impl Session {
         mark: Option<String>,
     ) -> Result<PresetWork, VizError> {
         ffi_guard(|| {
+            not_nested()?;
             let inner = self.lock_inner();
             let (id, plugin) = preset_slot(&inner, slot)?;
             if let Some(why) = self.not_running(&plugin, id)? {
@@ -361,7 +498,9 @@ impl Session {
         })
     }
 
-    /// Saves the sound slot `slot` has now as the user's preset `name`.
+    /// Saves the sound slot `slot` has now as the user's preset `name`. The
+    /// song has it too from now on, without a step. `Busy` while a control
+    /// of the plug-in is held.
     /// `replace` is the mark of the preset of this name that the user said
     /// yes to replacing; without it a name that is taken is refused.
     pub fn preset_save(
@@ -381,13 +520,15 @@ impl Session {
             }
             no_open_edit(&inner)?;
             self.land_newest(&mut inner, None)?;
+            let was = self.showed(&inner, id);
             let riding = inner.riding_of(id);
-            let history = &inner.history;
+            let had = Settings::of(inner.doc(), id);
+            let history = &mut inner.history;
             let sound = timed(&plugin, "giving its settings", || {
                 plugins::with(self.id, |p| {
                     p.map(|p| match p.refuses_the_song(history, id) {
                         true => Err(None),
-                        false => p.read_sound(history.doc(), id, &riding).map_err(Some),
+                        false => p.store_sound(history, id, &riding).map_err(Some),
                     })
                 })
             })?;
@@ -400,7 +541,15 @@ impl Session {
                         plugin.name
                     )),
                 })?;
-            let settings = Settings::of(inner.doc(), id).ok_or_else(|| slot_gone(&name))?;
+            Self::keep_shown(&mut inner, was.into_iter().collect());
+            // The title shows Edited when the song did not have it.
+            inner.news.doc_changed |= Settings::of(inner.doc(), id) != had;
+            let number = next_number();
+            let Inner {
+                presets, history, ..
+            } = &mut *inner;
+            presets.stored(history.doc(), id);
+            presets.save_begins(history.doc(), id, number);
             let file = PresetFile {
                 name,
                 plugin,
@@ -410,7 +559,7 @@ impl Session {
             let ask = Ask::Save {
                 file,
                 replace,
-                settings,
+                id: number,
             };
             self.preset_work(&inner, slot, ask)
         })
@@ -426,6 +575,7 @@ impl Session {
         mark: String,
     ) -> Result<PresetWork, VizError> {
         ffi_guard(|| {
+            not_nested()?;
             let inner = self.lock_inner();
             let (_, plugin) = preset_slot(&inner, slot)?;
             let from = PresetName::new(&name).map_err(|_| gone(&plugin, &name))?;
@@ -443,6 +593,7 @@ impl Session {
         mark: String,
     ) -> Result<PresetWork, VizError> {
         ffi_guard(|| {
+            not_nested()?;
             let inner = self.lock_inner();
             let (_, plugin) = preset_slot(&inner, slot)?;
             let name = PresetName::new(&name).map_err(|_| gone(&plugin, &name))?;
@@ -463,46 +614,70 @@ impl Session {
                 list,
                 did,
             } = done;
-            if let Some(list) = list {
-                inner.presets.lists.insert(key(&plugin), list);
+            if let Some((at, list)) = list {
+                inner.presets.take_list(&plugin, at, list);
             }
-            let failed = |e, name, saving| store_error(e, &plugin, name, saving);
-            match did {
-                Did::List => {}
-                Did::Factory(name) => {
-                    drop(inner);
-                    return self.load_factory(slot, &plugin, name);
-                }
-                Did::Load(name, r) => {
-                    let file = r.map_err(|e| failed(e, &name, false))?;
-                    return self.load_own(&mut inner, slot, file);
-                }
-                Did::Save(name, settings, r) => {
-                    r.map_err(|e| failed(e, &name, true))?;
-                    // What had the name is another sound, or was gone.
-                    inner.presets.rename_own(&plugin, &name, None);
-                    let preset = yours(&name);
-                    inner.presets.put(slot, &plugin, settings, preset);
-                }
-                Did::Rename(name, to, r) => {
-                    let said = match r {
-                        Err(StoreError::Taken(_)) => &to,
-                        _ => &name,
-                    };
-                    r.map_err(|e| failed(e, said, false))?;
-                    inner.presets.rename_own(&plugin, &name, Some(&to));
-                }
-                Did::Delete(name, r) => {
-                    r.map_err(|e| failed(e, &name, false))?;
-                    let list = inner.presets.lists.get(&key(&plugin));
-                    // Two may have had the name.
-                    if !list.is_some_and(|l| l.presets.iter().any(|h| h.name.key() == name.key())) {
-                        inner.presets.rename_own(&plugin, &name, None);
-                    }
-                }
+            if let Did::Factory(name) = did {
+                still_open(&inner, &name)?;
+                drop(inner);
+                return self.load_factory(slot, &plugin, name);
             }
-            inner.snapshot()
+            let notes = self.take_did(&mut inner, slot, &plugin, did);
+            // Also what an older list than the one that is here has.
+            inner.presets.drop_unlisted(&plugin);
+            inner.snapshot_with(notes?)
         })
+    }
+
+    /// The result `did` of preset work but a factory load; returns what to
+    /// tell the user.
+    fn take_did(
+        &self,
+        inner: &mut Inner,
+        slot: PluginInstanceId,
+        plugin: &PluginRef,
+        did: Did,
+    ) -> Result<Vec<String>, VizError> {
+        let failed = |e, name, saving| store_error(e, plugin, name, saving);
+        match did {
+            Did::List | Did::Factory(_) => {}
+            Did::Load(name, r) => {
+                still_open(inner, name.as_str())?;
+                let (file, mark) = r.map_err(|e| failed(e, &name, false))?;
+                return self.load_own(inner, slot, file, mark);
+            }
+            Did::Save(name, id, r) => {
+                let settings = inner.presets.save_ends(slot, id);
+                let mark = r.map_err(|e| failed(e, &name, true))?;
+                // What had the name is another sound, or was gone.
+                inner.presets.retain(plugin, |n| !n.is_yours(&name));
+                for s in settings {
+                    inner
+                        .presets
+                        .put(slot, plugin, s, Named::yours(&name, mark));
+                }
+            }
+            Did::Rename(name, to, mark, r) => {
+                let said = match r {
+                    Err(StoreError::Taken(_)) => &to,
+                    _ => &name,
+                };
+                let new = r.map_err(|e| failed(e, said, false))?;
+                inner.presets.retain(plugin, |n| {
+                    if n.is_yours(&name) && n.mark == Some(mark) {
+                        *n = Named::yours(&to, new);
+                    }
+                    true
+                });
+            }
+            Did::Delete(name, mark, r) => {
+                r.map_err(|e| failed(e, &name, false))?;
+                // Two may have had the name.
+                let it = |n: &Named| n.is_yours(&name) && n.mark == Some(mark);
+                inner.presets.retain(plugin, |n| !it(n));
+            }
+        }
+        Ok(Vec::new())
     }
 
     fn preset_work(&self, inner: &Inner, slot: u64, ask: Ask) -> Result<PresetWork, VizError> {
@@ -538,8 +713,7 @@ impl Session {
         let Inner {
             presets, history, ..
         } = &mut *inner;
-        let from = PresetFrom::Factory;
-        presets.put_now(history.doc(), slot, CurrentPreset { from, name });
+        presets.given(history.doc(), slot, Named::factory(name));
         Ok(snapshot)
     }
 
@@ -549,7 +723,8 @@ impl Session {
         inner: &mut Inner,
         slot: PluginInstanceId,
         file: PresetFile,
-    ) -> Result<DocSnapshot, VizError> {
+        mark: FileMark,
+    ) -> Result<Vec<String>, VizError> {
         let name = &file.name;
         let plugin = still_there(inner, slot, &file.plugin).ok_or_else(|| slot_gone(name))?;
         if let Some(why) = self.not_running(&plugin, slot)? {
@@ -557,11 +732,6 @@ impl Session {
         }
         no_open_edit(inner)?;
         self.land_newest(inner, None)?;
-        // The host no longer knows of a change it reported: one that could
-        // not become its step yet would be lost in this one.
-        if inner.held_own.contains(&slot) || inner.held.iter().any(|g| g.slot == slot) {
-            return Err(sound_error(SoundError::Busy, &plugin, name));
-        }
         let was = self.shown_preset(inner, slot)?;
         let riding = inner.riding_of(slot);
         let sound = Sound {
@@ -589,10 +759,8 @@ impl Session {
                     inner.news.doc_changed = true;
                     inner.news.slots_changed = true;
                     if let Some(was) = was {
-                        inner.presets.put_now(inner.history.doc(), slot, was);
+                        inner.presets.given(inner.history.doc(), slot, was);
                     }
-                    inner.reload_host(self.id);
-                    self.mark(inner);
                 }
                 return Err(sound_error(e, &plugin, name));
             }
@@ -609,26 +777,18 @@ impl Session {
                 )),
             }
             // The old sound went into the song without a step: what Undo
-            // comes back to. In a group Undo goes further back.
-            if !inner.history.acting() && !inner.history.in_group() {
-                let Inner {
-                    presets, history, ..
-                } = &mut *inner;
-                if let (Some(was), Some(before)) = (was, history.peek_undo()) {
-                    presets.put_now(before, slot, was);
-                }
+            // comes back to.
+            if let (Some(was), Some(before)) = (was, inner.history.peek_undo()) {
+                inner.presets.put_in(before, slot, was);
             }
             inner.version += 1;
             inner.news.params_changed.insert(slot.0);
-            inner.reload_host(self.id);
-            self.mark(inner);
         }
-        inner
-            .presets
-            .put_now(inner.history.doc(), slot, yours(name));
+        let named = Named::yours(name, mark);
+        inner.presets.given(inner.history.doc(), slot, named);
         // The new state has the automated parameters somewhere else.
         self.sync_loaded_plugins(inner, &[slot]);
-        inner.snapshot_with(notes)
+        Ok(notes)
     }
 
     /// The composer's newest changes become their steps: a gesture that
@@ -674,6 +834,19 @@ impl Session {
         })
     }
 
+    /// Whether the plug-in in `slot` holds what the song has for it, as far
+    /// as it says.
+    fn holds_the_song(&self, inner: &Inner, p: &PluginHost, slot: PluginInstanceId) -> bool {
+        let doc = inner.doc();
+        let mut moving = automated_params(doc, slot);
+        moving.extend(inner.riding_of(slot));
+        let unstored = p.uncommitted(slot);
+        !inner.presets.is_dirty(doc, slot)
+            && !inner.held_own.contains(&slot)
+            && !p.pending_own_changes().contains(&slot)
+            && unstored.iter().all(|(param, _)| moving.contains(param))
+    }
+
     /// The preset `slot` shows: the one remembered for the song's settings,
     /// while the plug-in holds nothing else; for a built-in without one, the
     /// factory preset its values match.
@@ -681,7 +854,7 @@ impl Session {
         &self,
         inner: &Inner,
         slot: PluginInstanceId,
-    ) -> Result<Option<CurrentPreset>, VizError> {
+    ) -> Result<Option<Named>, VizError> {
         let doc = inner.doc();
         let builtin = doc
             .plugin_slot(slot)
@@ -689,40 +862,58 @@ impl Session {
         let remembered = inner.presets.get(doc, slot);
         plugins::with(self.id, |p| {
             let p = p?;
-            if remembered.is_some() && !inner.held_own.contains(&slot) {
-                let mut moving = automated_params(doc, slot);
-                moving.extend(inner.riding_of(slot));
-                let unstored = p.uncommitted(slot);
-                if unstored.iter().all(|(param, _)| moving.contains(param))
-                    && !p.pending_own_changes().contains(&slot)
-                {
-                    return remembered.cloned();
-                }
+            if remembered.is_some() && self.holds_the_song(inner, p, slot) {
+                return remembered.cloned();
             }
             let own = p.presets(slot).filter(|_| builtin)?;
             let name = own.names.get(own.current?)?.clone();
-            let from = PresetFrom::Factory;
-            Some(CurrentPreset { from, name })
+            Some(Named::factory(name))
         })
     }
 
-    /// The presets slots show now, before plug-in settings are stored in
-    /// the song without a change by the user ([`Session::keep_shown`]).
-    pub(super) fn all_shown(&self, inner: &Inner) -> Vec<(PluginInstanceId, CurrentPreset)> {
+    /// What slots show now, before plug-in settings are stored in the song
+    /// without a change by the user ([`Session::keep_shown`]).
+    pub(super) fn all_shown(&self, inner: &Inner) -> Vec<Showed> {
         let slots = inner.presets.shown.keys();
-        slots
-            .filter_map(|s| Some((*s, self.shown_preset(inner, *s).ok()??)))
-            .collect()
+        slots.filter_map(|s| self.showed(inner, *s)).collect()
     }
 
-    /// The presets `shown` ([`Session::all_shown`]) are what the settings
+    fn showed(&self, inner: &Inner, slot: PluginInstanceId) -> Option<Showed> {
+        let named = self.shown_preset(inner, slot).ok()?;
+        let same = plugins::with(self.id, |p| {
+            p.is_some_and(|p| self.holds_the_song(inner, p, slot))
+        });
+        let settings = Settings::of(inner.doc(), slot).filter(|_| same.unwrap_or(false));
+        Some(Showed {
+            slot,
+            named,
+            settings,
+        })
+    }
+
+    /// What `showed` ([`Session::all_shown`]) says is what the settings
     /// stored since hold too, though their bytes may be others.
-    pub(super) fn keep_shown(inner: &mut Inner, shown: Vec<(PluginInstanceId, CurrentPreset)>) {
+    pub(super) fn keep_shown(inner: &mut Inner, showed: Vec<Showed>) {
         let Inner {
             presets, history, ..
         } = inner;
-        for (slot, preset) in shown {
-            presets.put_now(history.doc(), slot, preset);
+        let doc = history.doc();
+        for s in showed {
+            let Some(now) = Settings::of(doc, s.slot) else {
+                continue;
+            };
+            let shown = presets.shown.entry(s.slot).or_default();
+            if let Some(before) = s.settings {
+                for saving in &mut shown.saving {
+                    if saving.settings.contains(&before) && !saving.settings.contains(&now) {
+                        saving.settings.push(now.clone());
+                    }
+                }
+            }
+            if let Some(named) = s.named {
+                presets.put_in(doc, s.slot, named);
+                presets.stored(doc, s.slot);
+            }
         }
     }
 }
@@ -731,10 +922,9 @@ impl Session {
 /// be a file since then that says no name: a newer VizDAW wrote it, or it
 /// was damaged.
 fn why_gone(store: &PresetStore, plugin: &PluginRef, name: &PresetName) -> StoreError {
-    let Ok(folder) = store.folder(Some(plugin)) else {
-        return StoreError::Gone;
-    };
-    let file = folder.join(format!("{}.vizpreset", file_stem(name)));
+    let file = store
+        .folder_path(plugin)
+        .join(format!("{}.vizpreset", file_stem(name)));
     match read_header(&file, plugin) {
         Err(e @ (FileError::Newer | FileError::Damaged | FileError::NotAPreset)) => e.into(),
         _ => StoreError::Gone,
@@ -758,6 +948,16 @@ fn not_nested() -> Result<(), VizError> {
         return Err(VizError::Busy {
             message: "plugin host is busy".into(),
         });
+    }
+    Ok(())
+}
+
+/// Refuses the preset `name` for a song that was closed since.
+fn still_open(inner: &Inner, name: &str) -> Result<(), VizError> {
+    if inner.closed {
+        return Err(bad(format!(
+            "The song the preset \"{name}\" was for is closed. Nothing was changed."
+        )));
     }
     Ok(())
 }
@@ -821,13 +1021,6 @@ fn new_name(plugin: &PluginRef, text: &str) -> Result<PresetName, VizError> {
 
 fn mark_of(text: &str) -> Result<FileMark, VizError> {
     FileMark::from_hex(text).ok_or_else(|| bad("The mark of a preset is 64 hexadecimal digits."))
-}
-
-fn yours(name: &PresetName) -> CurrentPreset {
-    CurrentPreset {
-        from: PresetFrom::Yours,
-        name: name.as_str().to_owned(),
-    }
 }
 
 fn bad(message: impl Into<String>) -> VizError {

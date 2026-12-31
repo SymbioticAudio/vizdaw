@@ -2005,7 +2005,7 @@ impl Session {
                 return Ok(());
             }
             let mut shown = self.all_shown(&inner);
-            shown.retain(|(id, _)| gone.contains(id));
+            shown.retain(|s| gone.contains(&s.slot));
             (inner.history.clone(), gone, inner.riding_params(), shown)
         };
         let captured = plugins::with(self.id, |p| {
@@ -2151,6 +2151,10 @@ impl Session {
         self.mark(&mut inner);
         self.release_vanished(&mut inner);
         self.resync_plugin_automation(&mut inner, Some(&before));
+        // Settings that came back have the automated parameters where they
+        // rest.
+        let other = presets::changed_slots(&before, inner.doc());
+        self.sync_loaded_plugins(&mut inner, &other);
         self.send_mix_changes(&mut inner, &before);
         let snapshot = inner.snapshot()?;
         // An undone or redone arm, monitor or input edit claims as the
