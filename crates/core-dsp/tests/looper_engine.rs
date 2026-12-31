@@ -3448,9 +3448,15 @@ fn a_silent_loop_needs_no_gate() {
     rig.to(480);
     assert_eq!(rig.state(One), LoopState::Stopped);
     assert!(!rig.engine.close_gate(One));
-    // Nothing was closed: it is heard at once.
+    // There is nothing to wait for, but it is shut: what starts now is silent
+    // until the gates open.
     rig.engine.resume(One, 0);
-    assert!(rig.to(4_800)[FADE..].iter().all(|s| *s == 0.5));
+    assert!(rig.to(4_800).iter().all(|s| *s == 0.0));
+    assert_eq!(rig.state(One), LoopState::Playing);
+    rig.engine.open_gates();
+    let up = rig.to(9_600);
+    assert!(largest_step(0.0, &up) <= 0.5 / FADE as f32 + 1e-6);
+    assert!(up[FADE..].iter().all(|s| *s == 0.5));
     // It runs out after a Stop.
     rig.engine.set_options(Options {
         stop_at: StopAt::LoopEnd,
@@ -3476,6 +3482,126 @@ fn a_silent_loop_needs_no_gate() {
     plain.to(2 * BEAT);
     plain.engine.resume(One, BEAT);
     assert!(bits(&start) == bits(&plain.to(2 * BEAT + 480)));
+}
+
+#[test]
+fn a_loop_that_starts_while_the_other_closes_does_not_click() {
+    let most = 0.5 / FADE as f32 + 1e-6;
+    // Both loops change their way out, from the channel to a bus or back.
+    for from in [false, true] {
+        let mut rig = constant(from, 64);
+        rig.routed = Some([from; 2]);
+        let new = loaded(&vec![0.5; 2 * BEAT as usize], 2);
+        assert!(rig.engine.load(Two, new).is_ok());
+        rig.to(rig.run + 640);
+        assert!(rig.engine.close_gate(One) && !rig.engine.close_gate(Two));
+        rig.engine.resume(Two, 0);
+        rig.main.clear();
+        rig.ports = [Vec::new(), Vec::new()];
+        rig.to(rig.run + 256);
+        assert_eq!(rig.state(Two), LoopState::Playing);
+        // The swap.
+        rig.routed = Some([!from; 2]);
+        rig.engine.open_gates();
+        rig.to(rig.run + 1_024);
+        // While a loop has no bus, its bus is silent.
+        let [one, two] = rig.ports.map(|port| {
+            let quiet = vec![0.0; 1_280 - port.len()];
+            if from {
+                [port, quiet].concat()
+            } else {
+                [quiet, port].concat()
+            }
+        });
+        let (first, main) = if from { (0.5, 0.0) } else { (0.0, 0.5) };
+        assert!(largest_step(first, &one) <= most, "{from}");
+        assert!(largest_step(0.0, &two) <= most, "{from}");
+        // Both come up there at once.
+        assert!(largest_step(main, &rig.main) <= 2.0 * most, "{from}");
+        assert!(largest_step(main, &rig.main[..256]) <= most, "{from}");
+        let end = if from {
+            rig.main[1_279]
+        } else {
+            one[1_279] + two[1_279]
+        };
+        assert_eq!(end, 1.0);
+    }
+}
+
+#[test]
+fn closing_one_gate_leaves_the_other_loop_alone() {
+    let play = |closed: Option<LoopId>| {
+        let mut rig = constant(true, 480);
+        rig.routed = Some([true; 2]);
+        let new = loaded(&vec![0.25; 2 * BEAT as usize], 2);
+        assert!(rig.engine.load(Two, new).is_ok());
+        rig.engine.resume(Two, 0);
+        rig.to(9_600);
+        rig.ports = [Vec::new(), Vec::new()];
+        if let Some(id) = closed {
+            assert!(rig.engine.close_gate(id));
+        }
+        rig.to(10_560);
+        rig.ports
+    };
+    let [one, two] = play(None);
+    assert!(one.iter().all(|s| *s == 0.5) && two.iter().all(|s| *s == 0.25));
+    let [shut, other] = play(Some(One));
+    assert!(shut[FADE..].iter().all(|s| *s == 0.0));
+    assert!(bits(&other) == bits(&two));
+    let [other, shut] = play(Some(Two));
+    assert!(shut[FADE..].iter().all(|s| *s == 0.0));
+    assert!(bits(&other) == bits(&one));
+}
+
+#[test]
+fn a_loop_that_ends_while_its_gate_opens_starts_again_as_always() {
+    let play = |closes: bool| {
+        // Short blocks: a gate moves on to the end of one in which its loop
+        // ends.
+        let mut rig = constant(true, 64);
+        if closes {
+            assert!(rig.engine.close_gate(One));
+        }
+        rig.heard(480);
+        rig.press(Press::Stop, rig.run);
+        // Near the end of the fade that the Stop makes.
+        rig.heard(200);
+        if closes {
+            rig.engine.open_gates();
+        }
+        rig.heard(4_800);
+        assert_eq!(rig.state(One), LoopState::Stopped);
+        rig.engine.resume(One, 1_000);
+        rig.heard(960)
+    };
+    let (plain, again) = (play(false), play(true));
+    assert!(plain[FADE..].iter().all(|s| *s == 0.5));
+    assert!(bits(&again) == bits(&plain));
+}
+
+#[test]
+fn a_loop_keeps_its_sides_wherever_it_goes() {
+    for routed in [false, true] {
+        let mut rig = Rig::new(|_| 0.0);
+        let mut new = loaded(&vec![0.5; 2 * BEAT as usize], 2);
+        let (left, right) = (vec![0.5; 2 * BEAT as usize], vec![0.25; 2 * BEAT as usize]);
+        new.layers[0].as_mut().unwrap().audio = LayerAudio::from_samples(&left, &right);
+        assert!(rig.engine.load(One, new).is_ok());
+        rig.engine.resume(One, 0);
+        let (mut main, mut own) = ([[0.0f32; 480]; 2], [[0.0f32; 480]; 2]);
+        for _ in 0..2 {
+            main = [[0.0; 480]; 2];
+            let ([l, r], [left, right]) = (&mut main, &mut own);
+            let outs = [routed.then_some(LoopOut { left, right }), None];
+            let facts = rig.facts();
+            rig.engine.process_split(l, r, &facts, &mut rig.host, outs);
+            rig.run += 480;
+        }
+        let (there, not) = if routed { (own, main) } else { (main, own) };
+        assert_eq!(there, [[0.5; 480], [0.25; 480]], "{routed}");
+        assert_eq!(not, [[0.0; 480]; 2], "{routed}");
+    }
 }
 
 #[test]

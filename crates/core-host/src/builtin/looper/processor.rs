@@ -1027,7 +1027,8 @@ mod tests {
     use core_model::ids::{MediaId, SeqId};
     use core_model::looper::{LoopLayer, LoopSet};
 
-    /// A processor whose Loop 1 is 0.5 all the time, and starts with the song.
+    /// A processor whose Loop 1 is 0.5 all the time on the left and -0.25 on
+    /// the right, and starts with the song.
     fn constant() -> (LoopStore, LooperProcessor) {
         let store = LoopStore::new();
         let mut set = LoopSet::new(SeqId(0));
@@ -1041,7 +1042,7 @@ mod tests {
         });
         let pcm = Arc::new(LayerPcm {
             left: vec![0.5; 48_000],
-            right: vec![0.5; 48_000],
+            right: vec![-0.25; 48_000],
             rate: 48_000.0,
         });
         store.show(&set, &|_| Some(LayerSound::new(&pcm)));
@@ -1053,7 +1054,7 @@ mod tests {
         (store, looper)
     }
 
-    /// Plays block `k`, silent, and reads Loop 1's port.
+    /// Plays block `k`, silent, and reads Loop 1's port: its left side.
     fn block(p: &mut LooperProcessor, k: u64) -> Option<Vec<f32>> {
         let silent = || vec![vec![0.0f32; 480].into_boxed_slice(); 2];
         let (mut input, mut outputs) = (silent(), silent());
@@ -1076,7 +1077,50 @@ mod tests {
         });
         assert!(outputs.iter().all(|o| o.iter().all(|s| *s == 0.0)));
         let mut buf = StereoBuf::new(480);
-        p.read_port(0, &mut buf, 480).then(|| buf.left.to_vec())
+        let some = p.read_port(0, &mut buf, 480);
+        for (l, r) in buf.left.iter().zip(&buf.right) {
+            assert!((l + 2.0 * r).abs() < 1e-6, "{l} and {r}");
+        }
+        some.then(|| buf.left.to_vec())
+    }
+
+    #[test]
+    fn a_deck_without_an_engine_hands_out_silence() {
+        let (_store, mut p) = constant();
+        p.set_ports(0b01);
+        for k in 0..5 {
+            block(&mut p, k);
+        }
+        let mut deck = p.shared.deck.pop().unwrap();
+        let engine = deck.engine.take();
+        assert!(p.shared.deck.push(deck).is_ok());
+        assert_eq!(block(&mut p, 5), None);
+        assert!(!p.close_port(0));
+        let mut deck = p.shared.deck.pop().unwrap();
+        deck.engine = engine;
+        assert!(p.shared.deck.push(deck).is_ok());
+        assert!(block(&mut p, 6).is_some());
+    }
+
+    #[test]
+    fn a_close_right_after_an_open_closes() {
+        let (_store, mut p) = constant();
+        p.set_ports(0b01);
+        for k in 0..5 {
+            block(&mut p, k);
+        }
+        assert!(p.close_port(0));
+        block(&mut p, 5);
+        assert_eq!(block(&mut p, 6), Some(vec![0.0; 480]));
+        // No block between the two.
+        p.open_ports();
+        p.close_port(0);
+        for k in 7..10 {
+            assert_eq!(block(&mut p, k), Some(vec![0.0; 480]));
+        }
+        p.open_ports();
+        block(&mut p, 10);
+        assert_eq!(block(&mut p, 11), Some(vec![0.5; 480]));
     }
 
     #[test]

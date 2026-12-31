@@ -309,11 +309,13 @@ impl LoopEngine {
     }
 
     /// Starts to fade the loop out over 5 ms, wherever it goes; it keeps its
-    /// time. False: it sounds nothing now. A gate that is open then stays
-    /// so. // RT
+    /// time. False: it sounds nothing now, so there is nothing to wait for.
+    /// Its gate is shut then too, so that one which starts meanwhile is not
+    /// heard: [`LoopEngine::open_gates`] must follow in either case. // RT
     pub fn close_gate(&mut self, id: LoopId) -> bool {
         let (tape, _) = self.parts(id);
         if !tape.sounds() || tape.gate.is_shut() {
+            tape.gate.go_to(0.0, 0);
             return false;
         }
         tape.gate.go_to(0.0, tape.fade);

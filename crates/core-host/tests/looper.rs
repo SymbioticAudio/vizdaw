@@ -2494,6 +2494,41 @@ fn a_routed_loop_comes_out_of_its_port() {
 }
 
 #[test]
+fn each_loop_can_be_routed_alone() {
+    // Two loops that differ, each over a bar of the sweep.
+    let play = |routed: u8| {
+        let mut rig = Rig::one_bar(sweep);
+        rig.wait_for_spares();
+        rig.press(Press::Loop(Two), 4.0);
+        rig.to(6.0);
+        rig.press(Press::Loop(Two), 6.0);
+        rig.to(8.0);
+        assert_eq!([One, Two].map(|id| rig.state(id)), [LoopState::Playing; 2]);
+        rig.routed = routed;
+        rig.ports = [Vec::new(), Vec::new()];
+        let wet = rig.to(9.0);
+        let [one, two] = rig.ports;
+        [wet, one, two]
+    };
+    let near = |a: &[f32], b: &[f32], what: &str| {
+        assert_eq!(a.len(), b.len());
+        let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-6, "{what}");
+    };
+    let [both, none, neither] = play(0b00);
+    assert_eq!((peak(&none), peak(&neither)), (0.0, 0.0));
+    let [with_two, one, none] = play(0b01);
+    assert_eq!(peak(&none), 0.0);
+    let [with_one, none, two] = play(0b10);
+    assert_eq!(peak(&none), 0.0);
+    assert!(peak(&one) > 0.3 && peak(&two) > 0.3);
+    near(&with_one, &one, "Loop 1 stays");
+    near(&with_two, &two, "Loop 2 stays");
+    let sum: Vec<f32> = one.iter().zip(&two).map(|(a, b)| a + b).collect();
+    near(&both, &sum, "both");
+}
+
+#[test]
 fn a_looper_that_is_not_ready_hands_out_silence() {
     // No loops.
     let mut rig = Rig::new(sweep);
