@@ -10,6 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// How long a port of an insert takes to fade ([`EffectNode::close_port`]).
+pub const PORT_FADE_SECONDS: f64 = 0.005;
+
 /// What a processor reported for one block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStatus {
@@ -70,6 +73,32 @@ pub trait EffectNode: Send {
         let _ = info;
         self.process(frames, io, sidechain)
     }
+
+    /// Which of its ports have an edge in this graph (bit `k`: port `k`):
+    /// those are handed out by [`EffectNode::read_port`] and left out of the
+    /// main output. Given before every block. // RT
+    fn set_ports(&mut self, mask: u8) {
+        let _ = mask;
+    }
+
+    /// Writes the first `frames` frames of port `port`, as of the block just
+    /// processed, into `out`. False: nothing written, the port is
+    /// silent. // RT
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let _ = (port, out, frames);
+        false
+    }
+
+    /// Starts to fade port `port` out over [`PORT_FADE_SECONDS`], whether it
+    /// has an edge or plays into the main output. False: it is silent
+    /// already. // RT
+    fn close_port(&mut self, port: u16) -> bool {
+        let _ = port;
+        false
+    }
+
+    /// Fades every closed port in again. // RT
+    fn open_ports(&mut self) {}
 }
 
 /// Creates plugin processors on the control thread: inserts, and the

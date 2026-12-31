@@ -20,8 +20,8 @@ pub use exec::{Graph, InsertInit, Runner, SinkTable};
 pub use mixer::mixer_spec;
 pub use mixer::{FeedSource, InstrumentFeed};
 pub use node::{
-    EffectNode, InsertFactory, NoInserts, ProcessStatus, TestInserts, TestInstrument, TestMode,
-    TestNode,
+    EffectNode, InsertFactory, NoInserts, PORT_FADE_SECONDS, ProcessStatus, TestInserts,
+    TestInstrument, TestMode, TestNode,
 };
 pub use pdc::{MAX_INSERTS, MAX_NODES, Plan, PlanError, plan, plan_capped, plan_with};
 pub use regions::{RegionRun, Wrapped};
