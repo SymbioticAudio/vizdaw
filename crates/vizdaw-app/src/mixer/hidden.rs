@@ -55,9 +55,10 @@ impl HiddenChannels {
             let set = if t.hidden { &mut hidden } else { &mut seen };
             set.dests.extend(&t.dests);
             let through = |d: &u64| StripFocus::strip_of_dest(*d, dests, strips);
-            let path = t.path.map(|path| StripKindRow::AudioPath { path });
-            let own = strips.iter().filter(|s| Some(&s.kind) == path.as_ref());
-            set.strips.extend(own.map(|s| s.id));
+            let audio = strips.iter().filter(
+                |s| matches!(s.kind, StripKindRow::AudioPath { path } if t.paths.contains(&path)),
+            );
+            set.strips.extend(audio.map(|s| s.id));
             set.strips.extend(t.dests.iter().filter_map(through));
         }
         hidden.strips.retain(|s| !seen.strips.contains(s));

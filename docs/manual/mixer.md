@@ -19,6 +19,7 @@ You can see it in four places:
 
 When you hide a track, its channel leaves the mixer too. It still plays, and comes back when you show the track. See [Tracks](tracks.md).
 - A channel stays while any track you can see plays it, in this sequence or another. Notes, drum rows and step patterns set to play another instrument count too.
+- A track that uses another sequence plays all of that sequence's tracks, so while you can see it, their channels stay. Hiding a track inside such a sequence does not take its channel out of the mixer.
 - Buses, VCAs, the master and channels that no track plays never hide. An instrument's extra outputs hide with it.
 - A channel is deselected when it hides, so what you do to the selected strips leaves it alone. **Set All Strips to ▸** leaves it out too, and the status line says how many were left out. The **Instruments** menu does not list a hidden track's instrument.
 - Its group and its VCAs still move it, and a MIDI controller still has every channel.

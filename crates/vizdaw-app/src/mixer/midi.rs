@@ -506,6 +506,11 @@ impl MixerModel {
             .is_some_and(ControlGesture::is_dragging)
     }
 
+    /// A MIDI drag is under way in some placement.
+    pub(super) fn any_midi_dragging(&self) -> bool {
+        self.midi.presses.keys().any(|p| self.is_midi_dragging(*p))
+    }
+
     /// The mouse moved by (`dx`, `dy`) points from the press (down
     /// positive); `fine` is ⌥ now. From the first move of at least
     /// [`MIN_DRAG_DISTANCE`] every move previews.
@@ -553,21 +558,6 @@ impl MixerModel {
             .is_some_and(|g| g.ended(now));
         if ended {
             self.midi_release(doc, press.dest);
-        }
-    }
-
-    /// Ends the drags on hidden channels with no undo step: the values go
-    /// back to the song's.
-    pub(super) fn drop_hidden_midi_drags(&mut self, doc: &DocumentModel) {
-        let held = self.midi.presses.iter().map(|(p, press)| (*p, *press));
-        let gone: Vec<_> = held
-            .filter(|(p, press)| self.hides_dest(press.dest, *p))
-            .collect();
-        for (p, press) in gone {
-            self.midi.presses.remove(&p);
-            let gesture = (p, press.dest, press.control);
-            self.midi.gestures.remove(&gesture);
-            self.midi_cancel(doc, press.dest);
         }
     }
 

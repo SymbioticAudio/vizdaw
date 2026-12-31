@@ -609,8 +609,8 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         return false;
     }
     match id {
-        "edit.undo" => doc.can_undo() && !doc.gesture_open(),
-        "edit.redo" => doc.can_redo() && !doc.gesture_open(),
+        "edit.undo" => doc.can_undo() && !doc.steps_wait(),
+        "edit.redo" => doc.can_redo() && !doc.steps_wait(),
         // Midi-regions Task 12: any song with a shown sequence; a
         // playhead outside every region says so when it runs.
         "edit.split_at_playhead" => doc.selected_seq().is_some() && !doc.gesture_open(),
@@ -758,7 +758,7 @@ pub fn perform_from_menu_in(
                 }),
             ));
         }
-        if doc.gesture_open() {
+        if doc.steps_wait() {
             return Err(refused(doc, unavailable(GESTURE_OPEN)));
         }
         // The model's own step: Busy is silent, any other failure an alert.
@@ -1250,7 +1250,7 @@ fn run_step(undo: bool, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
             "Nothing to redo."
         }));
     }
-    if doc.gesture_open() {
+    if doc.steps_wait() {
         return Err(unavailable(GESTURE_OPEN));
     }
     let result = if undo {

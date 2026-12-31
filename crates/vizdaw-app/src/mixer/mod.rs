@@ -143,6 +143,13 @@ impl DocumentModel {
         Some(r)
     }
 
+    /// Undo and Redo wait: a drag holds an open edit, or an external
+    /// strip is being dragged. That one is not in the song yet, and an
+    /// Undo would leave its synth on a value the song never had.
+    pub fn steps_wait(&self) -> bool {
+        self.gesture_open() || self.mixer().is_some_and(MixerModel::any_midi_dragging)
+    }
+
     /// The mixer could not be read at this document version (a refusal
     /// other than Busy): it is not asked again until the document moves.
     pub fn mixer_refused(&self) -> bool {

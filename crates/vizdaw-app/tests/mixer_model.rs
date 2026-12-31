@@ -1119,48 +1119,100 @@ fn tracks(d: &DocumentModel) -> Vec<(u64, u64)> {
     revs.iter().map(|r| (r.seq, r.lane)).collect()
 }
 
-/// A track hidden by Redo while its strip is dragged: the drag ends with
-/// no step of its own, or the steps still to redo would go.
+/// Undo and Redo wait for an external strip being dragged, however they
+/// are asked for: else what its synth last heard would be nowhere in the
+/// song.
 #[test]
-fn a_drag_that_a_redo_ends_keeps_the_redo_steps() {
+fn undo_and_redo_wait_for_an_external_strip_being_dragged() {
+    use vizdaw_app::commands;
     use vizdaw_app::mixer::MidiControl;
     const P: MixerPlacement = MixerPlacement::View;
     let (session, mut d, dest) = real(1, 1);
     let (seq, lane) = tracks(&d)[0];
+    d.select(Some(seq));
+    d.rename_track(lane, "Lead");
     let hidden = LaneEdit::SetHidden {
         seq,
         lanes: vec![lane],
         hidden: true,
     };
     assert!(d.edit(EditCommand::Lane { edit: hidden }));
-    d.select(Some(seq));
-    d.rename_track(lane, "Lead");
-    d.undo();
     d.undo();
     mx(&mut d, |m, d| m.refresh_if_needed(d));
+    let now = Instant::now();
+    let press = |d: &mut DocumentModel| {
+        mx(d, |m, d| {
+            m.midi_press(d, P, dest, MidiControl::Volume, 127.0, now)
+        });
+    };
+    press(&mut d);
+    assert!(commands::enabled("edit.undo", &d), "pressed, not moved");
+    mx(&mut d, |m, d| {
+        m.midi_drag(d, P, 0.0, 2.0, false, now);
+        m.midi_drag(d, P, 0.0, 20.0, false, now);
+        assert!(m.is_midi_dragging(P));
+    });
+    let version = d.snapshot().version;
+    for id in ["edit.undo", "edit.redo"] {
+        assert!(!commands::enabled(id, &d), "{id}");
+        for e in [
+            commands::run(id, &[], &mut d).unwrap_err(),
+            commands::perform_from_menu(id, &mut d).unwrap_err(),
+        ] {
+            assert_eq!(e.message, "Finish the drag first.", "{id}");
+        }
+    }
+    d.undo();
+    d.redo();
+    assert_eq!(d.status(), Some("Finish the drag first."));
+    assert_eq!(d.snapshot().version, version, "nothing stepped");
     assert_eq!(columns(&d), [format!("d{dest}")]);
+    // Released: one step, which Undo takes back.
+    mx(&mut d, |m, d| m.midi_lift(d, P, now));
+    assert_eq!(d.snapshot().undo_label.as_deref(), Some("Set MIDI Mix"));
+    assert!(commands::enabled("edit.undo", &d));
+    d.undo();
+    assert_eq!(song_mix(&session, dest), Default::default());
+    session.close().unwrap();
+}
+
+/// The volume and pan the song has for `dest`.
+fn song_mix(s: &vizdaw_ffi::Session, dest: u64) -> vizdaw_ffi::mixer::MidiMixRow {
+    let held = s.destinations().unwrap();
+    held.into_iter().find(|x| x.id == dest).unwrap().midi_mix
+}
+
+/// Hidden from elsewhere in mid-drag, a strip with no volume in the song
+/// yet: what its synth last heard goes into the song, as one step.
+#[test]
+fn a_drag_on_a_strip_hidden_from_elsewhere_goes_into_the_song() {
+    use vizdaw_app::mixer::MidiControl;
+    const P: MixerPlacement = MixerPlacement::View;
+    let (session, mut d, dest) = real(1, 1);
+    let (seq, lane) = tracks(&d)[0];
     let now = Instant::now();
     mx(&mut d, |m, d| {
         m.midi_press(d, P, dest, MidiControl::Volume, 127.0, now);
         m.midi_drag(d, P, 0.0, 2.0, false, now);
         m.midi_drag(d, P, 0.0, 20.0, false, now);
-        assert!(m.is_midi_dragging(P));
     });
-    d.redo();
-    mx(&mut d, |m, d| m.refresh_if_needed(d));
-    assert!(columns(&d).is_empty(), "{:?}", columns(&d));
+    let heard = d.mixer().unwrap().midi_mix(dest).unwrap();
+    assert!(heard.volume.is_some());
+    assert_eq!(song_mix(&session, dest).volume, None);
+    let hidden = LaneEdit::SetHidden {
+        seq,
+        lanes: vec![lane],
+        hidden: true,
+    };
+    assert!(d.edit(EditCommand::Lane { edit: hidden }));
     mx(&mut d, |m, d| {
-        m.midi_drag(d, P, 0.0, 40.0, false, now);
+        m.refresh_if_needed(d);
+        // As the window's next draw does.
         m.cancel_drags(d, P, now);
     });
-    assert!(d.can_redo(), "the rename is still to redo");
-    d.redo();
-    assert_eq!(d.lane_rows(seq)[0].name, "Lead");
-    let held = session.destinations().unwrap();
-    let mix = &held.iter().find(|x| x.id == dest).unwrap().midi_mix;
-    assert_eq!(*mix, Default::default(), "the drag left nothing");
-    let shown = d.mixer().unwrap().midi_mix(dest).unwrap();
-    assert_eq!(shown, *mix);
+    assert!(columns(&d).is_empty());
+    assert_eq!(song_mix(&session, dest), heard);
+    assert_eq!(d.snapshot().undo_label.as_deref(), Some("Set MIDI Mix"));
     session.close().unwrap();
 }
 
@@ -1219,6 +1271,71 @@ fn a_note_sent_elsewhere_keeps_that_channel() {
     mx(&mut d, |m, d| m.refresh_if_needed(d));
     assert_eq!(columns(&d), [format!("d{dest}")]);
     session.close().unwrap();
+}
+
+/// Verse's track Bass plays Juno, and Main's visible track holds only a
+/// reference to Verse, `deep` references down: hiding Bass keeps its
+/// strip, while the reference is there.
+fn a_reference_keeps_the_channel(deep: usize) {
+    use vizdaw_ffi::edit::ReferenceEdit;
+    let (session, mut d, dest) = real(deep + 1, 1);
+    let all = tracks(&d);
+    let juno = [format!("d{dest}")];
+    // Every sequence but the first plays only the one before it.
+    for pair in all.windows(2) {
+        let [(verse, _), (seq, lane)] = pair else {
+            panic!("a pair");
+        };
+        let own = LaneEdit::SetDest {
+            seq: *seq,
+            lane: *lane,
+            dest: None,
+        };
+        assert!(d.edit(EditCommand::Lane { edit: own }));
+        let edit = ReferenceEdit::Insert {
+            seq: *seq,
+            lane: *lane,
+            tick: 4 * Q,
+            target: *verse,
+            length: None,
+            loop_count: 1,
+            transpose: 0,
+        };
+        assert!(d.edit(EditCommand::Reference { edit }));
+    }
+    // All but the last sequence's tracks hide.
+    for (seq, lane) in &all[..deep] {
+        let edit = LaneEdit::SetHidden {
+            seq: *seq,
+            lanes: vec![*lane],
+            hidden: true,
+        };
+        assert!(d.edit(EditCommand::Lane { edit }));
+    }
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert_eq!(columns(&d), juno, "heard, so in sight");
+    let (main, song) = all[deep];
+    let events = session.lane_events(main, song).unwrap().events;
+    let kind = |e: &&EventRow| e.kind == EventKindRow::Reference;
+    let id = events.iter().find(kind).unwrap().id;
+    let edit = EventEdit::Delete { events: vec![id] };
+    assert!(d.edit(EditCommand::Event { edit }));
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert!(columns(&d).is_empty(), "{:?}", columns(&d));
+    d.undo();
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert_eq!(columns(&d), juno, "back with Undo");
+    session.close().unwrap();
+}
+
+#[test]
+fn a_reference_keeps_the_channels_it_plays() {
+    a_reference_keeps_the_channel(1);
+}
+
+#[test]
+fn a_reference_in_a_reference_keeps_the_channels_it_plays() {
+    a_reference_keeps_the_channel(2);
 }
 
 /// One mixer refresh in a song of 33 sequences of 4,000 notes. Run by

@@ -1482,8 +1482,8 @@ impl DocumentModel {
     }
 
     /// Undo and Redo do nothing, silently, while the plugin host is busy;
-    /// while a drag or a Normalize is open they are refused in the status
-    /// line.
+    /// while a drag ([`DocumentModel::steps_wait`]) or a Normalize is open
+    /// they are refused in the status line.
     pub fn undo(&mut self) {
         self.step("Undo Failed", |s| s.undo());
     }
@@ -1497,7 +1497,7 @@ impl DocumentModel {
         title: &str,
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
-        if self.gesture_open() {
+        if self.steps_wait() {
             self.say(GESTURE_OPEN.into());
             return;
         }

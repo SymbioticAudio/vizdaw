@@ -36,11 +36,11 @@ fn open(b: Builder) -> Arc<Session> {
     Session::from_document(b.finish()).unwrap()
 }
 
-/// What track `lane` plays: its path, and its destinations.
-fn plays(s: &Session, lane: LaneId) -> (Option<u64>, Vec<u64>) {
+/// What track `lane` plays: its paths, and its destinations.
+fn plays(s: &Session, lane: LaneId) -> (Vec<u64>, Vec<u64>) {
     let rows = s.track_plays().unwrap();
     let row = rows.into_iter().find(|r| r.lane == lane.0).unwrap();
-    (row.path, row.dests)
+    (row.paths, row.dests)
 }
 
 fn note(tick: i64, dest: Option<DestId>) -> EventSpec {
@@ -54,7 +54,7 @@ fn note(tick: i64, dest: Option<DestId>) -> EventSpec {
 fn a_track_plays_its_own_destination() {
     let x = song();
     let s = open(x.b);
-    assert_eq!(plays(&s, x.lane), (None, vec![x.dests[0].0]));
+    assert_eq!(plays(&s, x.lane), (vec![], vec![x.dests[0].0]));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn a_track_plays_what_its_notes_and_other_events_name() {
     x.b.events(x.seq, x.lane, notes).unwrap();
     let s = open(x.b);
     let all: Vec<u64> = x.dests.iter().map(|d| d.0).collect();
-    assert_eq!(plays(&s, x.lane), (None, all));
+    assert_eq!(plays(&s, x.lane), (vec![], all));
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn a_track_plays_what_its_drum_rows_name() {
     let s = open(x.b);
     assert_eq!(
         plays(&s, x.lane),
-        (None, vec![x.dests[0].0, x.dests[1].0]),
+        (vec![], vec![x.dests[0].0, x.dests[1].0]),
         "with no hit yet"
     );
 }
@@ -120,7 +120,10 @@ fn a_track_plays_what_its_pattern_rows_name() {
     };
     x.b.event(x.seq, x.lane, 0, body).unwrap();
     let s = open(x.b);
-    assert_eq!(plays(&s, x.lane), (None, vec![x.dests[0].0, x.dests[2].0]));
+    assert_eq!(
+        plays(&s, x.lane),
+        (vec![], vec![x.dests[0].0, x.dests[2].0])
+    );
 }
 
 /// An audio track plays its path. Its own destination counts only while
@@ -142,8 +145,8 @@ fn a_track_with_audio_regions_plays_its_output() {
     }))
     .unwrap();
     let s = open(x.b);
-    let out = out.map(|o| o.0);
-    assert_eq!(plays(&s, audio), (out, vec![]));
+    let out: Vec<u64> = out.iter().map(|o| o.0).collect();
+    assert_eq!(plays(&s, audio), (out.clone(), vec![]));
     assert_eq!(plays(&s, x.lane), (out, vec![]), "nothing goes to A");
 }
 
@@ -213,5 +216,91 @@ fn the_rows_follow_every_edit() {
     assert_eq!(hidden(&s), [false, true]);
     assert!(!s.undo().unwrap().hidden_tracks);
     assert_eq!(hidden(&s), [false, false]);
+    s.close().unwrap();
+}
+
+/// Sequence "S" (Keys, on A) in "Main", where the track Song holds only a
+/// reference to it, and Main in "Outer" the same way.
+struct Nested {
+    x: Song,
+    main: (SeqId, LaneId),
+    outer: (SeqId, LaneId),
+    /// The reference to "S".
+    inner_ref: u64,
+}
+
+fn nested() -> Nested {
+    let mut x = song();
+    x.b.events(x.seq, x.lane, vec![note(0, None)]).unwrap();
+    let main = x.b.sequence("Main", "Song", None).unwrap();
+    let outer = x.b.sequence("Outer", "All", None).unwrap();
+    let inner_ref = x.b.reference(main.0, main.1, 0, x.seq, 1, 0).unwrap().0;
+    x.b.reference(outer.0, outer.1, 0, main.0, 1, 0).unwrap();
+    Nested {
+        x,
+        main,
+        outer,
+        inner_ref,
+    }
+}
+
+/// A reference plays every track of its sequence, hidden and muted ones
+/// too, and what the references there play. A change there is seen,
+/// though the track with the reference did not change.
+#[test]
+fn a_track_plays_what_the_sequences_it_references_play() {
+    let n = nested();
+    let (seq, keys, [a, b, _]) = (n.x.seq, n.x.lane, n.x.dests);
+    let s = open(n.x.b);
+    let both = |s: &Session| (plays(s, n.main.1).1, plays(s, n.outer.1).1);
+    assert_eq!(both(&s), (vec![a.0], vec![a.0]));
+    let lane = |edit| s.edit(EditCommand::Lane { edit }, None).unwrap();
+    lane(LaneEdit::SetHidden {
+        seq: seq.0,
+        lanes: vec![keys.0],
+        hidden: true,
+    });
+    assert_eq!(both(&s), (vec![a.0], vec![a.0]), "a hidden track plays");
+    for lanes in [(seq, keys), n.main] {
+        lane(LaneEdit::SetFlags {
+            seq: lanes.0.0,
+            lane: lanes.1.0,
+            mute: Some(true),
+            solo: None,
+            arm: None,
+        });
+    }
+    assert_eq!(both(&s), (vec![a.0], vec![a.0]), "muted tracks count");
+    lane(LaneEdit::SetDest {
+        seq: seq.0,
+        lane: keys.0,
+        dest: Some(b.0),
+    });
+    assert_eq!(both(&s), (vec![b.0], vec![b.0]));
+    let gone = EventEdit::Delete {
+        events: vec![n.inner_ref],
+    };
+    s.edit(EditCommand::Event { edit: gone }, None).unwrap();
+    assert_eq!(both(&s), (vec![], vec![]), "the reference is deleted");
+    s.undo().unwrap();
+    assert_eq!(both(&s), (vec![b.0], vec![b.0]));
+    s.close().unwrap();
+}
+
+/// The outputs of the audio tracks there count as well.
+#[test]
+fn a_track_plays_the_outputs_of_the_sequences_it_references() {
+    let mut n = nested();
+    let media = n.x.b.media("Media/a.caf", 48_000, 2).unwrap();
+    let audio = n.x.b.lane(n.x.seq, "Vox", None).unwrap();
+    let fade = Fade::default;
+    n.x.b
+        .region(n.x.seq, audio, 0, media, 0, 4_800, 0.0, fade(), fade())
+        .unwrap();
+    let out = n.x.b.doc().lane(n.x.seq, audio).unwrap().audio_out.unwrap();
+    let a = n.x.dests[0].0;
+    let s = open(n.x.b);
+    assert_eq!(plays(&s, n.main.1), (vec![out.0], vec![a]));
+    assert_eq!(plays(&s, n.outer.1), (vec![out.0], vec![a]));
     s.close().unwrap();
 }

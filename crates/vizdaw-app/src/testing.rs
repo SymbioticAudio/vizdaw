@@ -3000,7 +3000,7 @@ impl DocSession for FakeSession {
                 seq,
                 lane: l.id,
                 hidden: l.hidden,
-                path: l.audio_out,
+                paths: l.audio_out.into_iter().collect(),
                 dests: dests.into_iter().collect(),
             }
         };

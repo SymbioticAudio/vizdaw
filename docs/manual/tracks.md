@@ -52,7 +52,7 @@ M mutes a track and S solos it. A soloed track silences every track that is not 
 ## Hide a track
 
 [[cmd:track.hide]] takes the selected tracks out of the Arrange window. [[cmd:track.show_all_hidden]] brings back every hidden track of the sequence. Each is one undo step.
-A hidden track still plays, and it is in bounces and exports. Its mute, solo, groups and VCAs work as before: a soloed track that is hidden still silences the others. Its channel leaves the mixer too, unless a track you can see uses the same channel.
+A hidden track still plays, and it is in bounces and exports. Its mute, solo, groups and VCAs work as before: a soloed track that is hidden still silences the others. Its channel leaves the mixer too, unless a track you can see plays the same channel, itself or through a sequence it uses.
 - Hiding disarms the track. A track that is being recorded cannot be hidden; stop first.
 - Select All leaves hidden tracks out.
 - Which tracks are hidden is saved with the song, for each sequence.
