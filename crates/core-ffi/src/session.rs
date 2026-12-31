@@ -9207,63 +9207,67 @@ impl Session {
         let Some((pass, files)) = inner.pending_pass.take() else {
             return;
         };
-        let pass = pass.and_then(|p| self.without_blocked(inner, p));
-        // A recording that recorded nothing but whose loop passes landed
-        // automation into its group (Task 12) is "Write Automation".
-        let label = match &pass {
-            Some(p) => p.name(),
-            None if inner.landed_in_group => "Write Automation",
-            None => "Record",
-        };
-        inner.landed_in_group = false;
+        let landed_before = std::mem::take(&mut inner.landed_in_group);
+        let mut name = "Record";
+        let mut recorded = false;
         let mut created: Vec<core_model::ids::AnyId> = Vec::new();
         // The automation that landed, if any (plan 5e-1 Ruling 25).
         let mut landed: Vec<AutomationWrite> = Vec::new();
-        if let Some(p) = pass {
+        if let Some(mut p) = pass {
             // Track Synth's "Mute the MIDI lane after recording" (spec
             // §6.7): inside the group, so the mute is part of "Record"
             // (plan 5c-2 Ruling 6).
-            let mutes = crate::synth::mutes_after(&p, &inner.synth_mutes);
-            let automation = p.automation.clone();
-            // A pass with audio may add the first output path.
-            crate::bundled::arm(&mut inner.history);
-            match inner
-                .history
-                .execute(&Command::Record(p), &ViewFilter::default())
-            {
-                Err(e) => {
-                    inner.news.problems.push(format!(
-                        "The recording could not be added ({e}). Its files are kept."
-                    ));
-                    inner.keep_recordings.extend(files);
-                    // Its automation still lands, inside the group (plan
-                    // 5e-1 Ruling 25).
-                    if let Some(r) = self.land_automation_alone(inner, automation.clone()) {
-                        created = r.created;
-                        landed = automation;
+            let mut mutes = crate::synth::mutes_after(&p, &inner.synth_mutes);
+            // The automation goes in after the takes, by itself: whatever
+            // refuses it (a locked track) never costs a take.
+            let automation = std::mem::take(&mut p.automation);
+            recorded = !p.lanes.is_empty() || !p.media.is_empty();
+            if recorded {
+                name = p.name();
+                // A pass with audio may add the first output path.
+                crate::bundled::arm(&mut inner.history);
+                match inner
+                    .history
+                    .execute(&Command::Record(p), &ViewFilter::default())
+                {
+                    Err(e) => {
+                        inner.news.problems.push(format!(
+                            "The recording could not be added ({e}). Its files are kept."
+                        ));
+                        inner.keep_recordings.extend(files);
+                        mutes.clear();
                     }
+                    Ok(r) => created = r.created,
                 }
-                Ok(r) => {
-                    created = r.created;
-                    landed = automation;
-                    for (key, seq, lane) in mutes {
-                        inner.synth_mutes.remove(&key);
-                        let mute = Command::Lane(LaneCmd::SetFlags {
-                            seq,
-                            lane,
-                            mute: Some(true),
-                            solo: None,
-                            arm: None,
-                        });
-                        if let Err(e) = inner.history.execute(&mute, &ViewFilter::default()) {
-                            inner.news.problems.push(format!(
-                                "The MIDI track could not be muted after recording ({e})."
-                            ));
-                        }
-                    }
+            }
+            if let Some((r, writes)) = self.land_automation_alone(inner, automation) {
+                created.extend(r.created);
+                landed = writes;
+            }
+            // After the automation, which goes into no muted track.
+            for (key, seq, lane) in mutes {
+                inner.synth_mutes.remove(&key);
+                let mute = Command::Lane(LaneCmd::SetFlags {
+                    seq,
+                    lane,
+                    mute: Some(true),
+                    solo: None,
+                    arm: None,
+                });
+                if let Err(e) = inner.history.execute(&mute, &ViewFilter::default()) {
+                    inner.news.problems.push(format!(
+                        "The MIDI track could not be muted after recording ({e})."
+                    ));
                 }
             }
         }
+        // A recording that recorded nothing but landed automation, now or
+        // as its loop passes ended (Task 12), is "Write Automation".
+        let label = if !recorded && (landed_before || !landed.is_empty()) {
+            "Write Automation"
+        } else {
+            name
+        };
         // Write strips become the After Write mode in the same step (plan
         // 5e-1 Ruling 9).
         self.after_write_in_group(inner, !landed.is_empty());
@@ -10222,8 +10226,9 @@ impl Session {
             }
             return Err(e);
         }
-        // A resting touch's first value, as a touch at a value.
-        if inner.touches.get(&t).is_some_and(|x| !x.valued) {
+        // Also a fader held since before Play: said when it moves.
+        let writes = |x: &Touching| matches!(x.path, TouchPath::Write(..));
+        if !inner.touches.get(&t).is_some_and(writes) {
             self.say_if_blocked(inner, t);
         }
         let Some(touching) = inner.touches.get_mut(&t) else {
@@ -10897,9 +10902,9 @@ impl Session {
         // Every Write strip's controls, at their values at the play-start
         // tick (Ruling 9; the punch and record range play no part, Ruling
         // 28). None while suspended (Ruling 3).
-        // None that a locked track keeps from being written.
+        // None that a locked track keeps from being written: only a hand
+        // that moves one is told.
         let mut holds: Vec<(AutomationTarget, f64)> = Vec::new();
-        let mut blocked = std::collections::BTreeSet::new();
         let existing = crate::automation::ExistingCache::default();
         if !crate::automation::suspended() {
             // The pass's own start: the engine's published position still
@@ -10908,8 +10913,7 @@ impl Session {
             let all = existing.get(doc, seq);
             for s in &write_strips {
                 for t in held_controls(doc, *s) {
-                    if let Some(name) = core_model::lock::blocks_automation(doc, seq, t) {
-                        blocked.insert(name);
+                    if core_model::lock::blocks_automation(doc, seq, t).is_some() {
                         continue;
                     }
                     // A control the hand holds over the pass's start is held
@@ -10952,9 +10956,6 @@ impl Session {
             late_said: 0,
             existing,
         });
-        for name in blocked {
-            inner.say_locked(name);
-        }
         let tag = WriteMode::Write.tag();
         let ns = host_time(None);
         for (t, v) in holds {
@@ -10976,9 +10977,6 @@ impl Session {
             inner.touches.iter().map(|(t, x)| (*t, *x)).collect();
         let mut left_static = 0usize;
         for (t, x) in held {
-            if x.valued {
-                self.say_if_blocked(inner, t);
-            }
             let mut converted = false;
             // By the touch's own path and share (plan 5f-1 Ruling 2): a
             // resting static touch holds no share, yet stays static on a
@@ -11435,26 +11433,27 @@ impl Session {
         }
     }
 
-    /// A recording's pass the model refused: its automation alone, inside
-    /// the group (Ruling 25). Its report when it landed.
+    /// A recording's automation, as a command of its own inside the group
+    /// (Ruling 25): it lands also when the model refused the takes. Its
+    /// report and what was written, when it landed.
     fn land_automation_alone(
         &self,
         inner: &mut Inner,
         automation: Vec<AutomationWrite>,
-    ) -> Option<core_model::command::Report> {
+    ) -> Option<(core_model::command::Report, Vec<AutomationWrite>)> {
         let automation = self.drop_gone(inner, automation);
         if automation.is_empty() {
             return None;
         }
         let pass = RecordPass {
-            automation,
+            automation: automation.clone(),
             ..Default::default()
         };
         match inner
             .history
             .execute(&Command::Record(pass), &ViewFilter::default())
         {
-            Ok(r) => Some(r),
+            Ok(r) => Some((r, automation)),
             Err(e) => {
                 inner
                     .news

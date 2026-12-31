@@ -18,7 +18,7 @@ use vizdaw_ffi::automation::{
     set_automation_suspended,
 };
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
-use vizdaw_ffi::record::set_hold_finish;
+use vizdaw_ffi::record::{set_free_bytes, set_hold_finish};
 use vizdaw_ffi::{
     AutomationTargetRow as Target, DocSnapshot, EditCommand, EventKindRow, EventRow, LaneEdit,
     LaneRow, RecordSpecRow, Session, VizError,
@@ -33,6 +33,7 @@ pub fn serial() -> MutexGuard<'static, ()> {
     force_offline();
     set_fake_input(Some(FakeInput::Signals));
     set_hold_finish(false);
+    set_free_bytes(None);
     reset_host();
     reset_automation_settings();
     set_automation_suspended(false);
