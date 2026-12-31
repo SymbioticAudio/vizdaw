@@ -382,7 +382,7 @@ impl DocumentModel {
     /// A newer song arrived: tracks it hides, and their events, leave the
     /// selection, whoever hid them.
     pub(crate) fn drop_newly_hidden(&mut self) {
-        self.drop_hidden_lane_drag();
+        self.drop_stopped_lane_drag();
         let now = self.hidden_beside_selection();
         let seen = std::mem::replace(&mut self.hidden_seen, now);
         let new: Vec<LaneRef> = self

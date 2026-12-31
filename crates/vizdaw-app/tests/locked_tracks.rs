@@ -14,6 +14,7 @@ use vizdaw_app::arrangement::{
 use vizdaw_app::automation_lane::{LaneHit, LaneView};
 use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
+use vizdaw_app::list::ListColumn;
 use vizdaw_app::piano_roll::{
     ExpressionFrame, ExpressionStroke, PitchAxis, RollPointer, SIDE, StripFrame, StripPointer,
 };
@@ -116,6 +117,16 @@ impl Song {
         assert!(self.d.edit(EditCommand::Lane {
             edit: LaneEdit::SetLocked { seq, lanes, locked },
         }));
+    }
+
+    /// How many edits have been opened, with the one this opens (and drops)
+    /// to find out.
+    fn edits_begun(&mut self) -> u64 {
+        let lane = (self.seq, self.lanes[0]);
+        assert!(self.d.begin_gesture("Count", vec![lane]));
+        let count = self.d.gesture_serial().unwrap();
+        self.d.cancel_gesture();
+        count
     }
 
     fn full(&self, at: usize) -> Vec<EventRow> {
@@ -401,6 +412,15 @@ fn presses() -> Vec<(&'static str, Act)> {
             s.roll_drag(Tool::Arrow, from, &moves);
         }),
     );
+    add(
+        "roll: erase from an empty place",
+        Box::new(move |s| {
+            s.open(Some(1), DetailEditorKind::PianoRoll);
+            let from = on_note(1, 0);
+            let empty = at(from.x + 40., from.y);
+            s.roll_drag(eraser, empty, &[at(from.x + 20., from.y), from]);
+        }),
+    );
     for (name, moves) in [
         ("roll: draw a note", vec![at(260., 25.), at(300., 25.)]),
         ("roll: click a note in", vec![]),
@@ -474,6 +494,28 @@ fn presses() -> Vec<(&'static str, Act)> {
             }),
         );
     }
+
+    // The List.
+    for (name, delete) in [("list: type a position", false), ("list: delete", true)] {
+        add(
+            name,
+            Box::new(move |s| {
+                s.open(Some(1), DetailEditorKind::List);
+                let note = s.notes(1)[0];
+                let rows = s.d.list_rows();
+                let row = rows
+                    .iter()
+                    .find(|r| r.event().is_some_and(|e| e.id == note));
+                let id = row.unwrap().id().to_owned();
+                s.d.list_select(std::slice::from_ref(&id));
+                if delete {
+                    s.d.list_delete(&[id]);
+                } else {
+                    s.d.list_commit("4", &id, ListColumn::Position);
+                }
+            }),
+        );
+    }
     out
 }
 
@@ -487,9 +529,29 @@ fn chart_stroke(s: &mut Song, value: i64) {
     s.d.strip_stroke_ended(ChartSlot::Pane, p(2 * BAR, value + 20));
 }
 
+/// What a press that selects leaves selected on Bass, by its name.
+fn selected(s: &Song, name: &str) -> bool {
+    let events = &s.d.selection().events;
+    let first = |kind| {
+        let all = s.full(1);
+        all.iter().find(|e| e.kind == kind).map(|e| e.id).unwrap()
+    };
+    match name {
+        "roll: drag a note" | "whole roll: drag a note" => *events == [first(EventKindRow::Note)],
+        "roll: drag notes of two tracks" => events.contains(&first(EventKindRow::Note)),
+        "drag a point" => *events == [first(EventKindRow::Automation)],
+        "list: type a position" | "list: delete" => *events == [first(EventKindRow::Note)],
+        _ if name.starts_with("grid: ") => {
+            s.d.drum_selected_row().map(|k| k.lane) == Some(s.lanes[1])
+        }
+        _ => true,
+    }
+}
+
 /// Dragging, drawing or erasing on a locked track, in each editor: nothing
-/// changes, not even while the button is down, there is no undo step, and
-/// one message, however far the pointer goes.
+/// changes, no edit opens, not even while the button is down, there is no
+/// undo step, and one message, however far the pointer goes. What is pressed
+/// is selected.
 #[test]
 fn a_press_on_a_locked_region_selects_but_does_not_drag() {
     let mut wrong = vec![];
@@ -521,6 +583,7 @@ fn a_press_on_a_locked_region_selects_but_does_not_drag() {
         s.lock(1, true);
         s.d.clear_selection();
         let (undo, sets) = (s.d.snapshot().undo_label.clone(), s.d.status_sets());
+        let begun = s.edits_begun();
         act(&mut s);
         let said = s.d.status_sets() - sets;
         if s.all() != before {
@@ -531,6 +594,14 @@ fn a_press_on_a_locked_region_selects_but_does_not_drag() {
         }
         if said != 1 || s.d.status() != Some(LOCKED) {
             wrong.push(format!("{name}: {said} messages, {:?}", s.d.status()));
+        }
+        // A copy may land on another track, so its drag goes on.
+        let opens = u64::from(name == "copy a region along its track");
+        if s.edits_begun() - begun != opens + 1 {
+            wrong.push(format!("{name}: opened an edit"));
+        }
+        if !selected(&s, name) {
+            wrong.push(format!("{name}: selected {:?}", s.d.selection()));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -628,7 +699,114 @@ fn what_is_on_a_locked_track_can_be_selected() {
     s.d.lane_drag(seq, lane, 0, press, to, &lane_view());
     s.d.lane_release(to, &lane_view());
     assert_eq!(s.d.selection().events.len(), 3);
+
+    // The Drum Grid: a row by a press, and a hit.
+    s.open(Some(1), DetailEditorKind::DrumGrid);
+    s.d.clear_selection();
+    s.d.drum_select(0, 0);
+    let row = s.d.drum_selected_row().map(|k| k.lane);
+    assert_eq!(row, Some(lane));
+    s.d.drum_select_hit_in(PANE, 0, 0, 0, 1);
+    assert_eq!(s.d.selection().events, [s.notes(1)[0]]);
+
+    // The Strip Chart, and the List.
+    s.open(Some(1), DetailEditorKind::StripChart);
+    s.d.clear_selection();
+    let on = StripPoint {
+        tick: BAR,
+        value: 0x8000,
+    };
+    let chart = ChartSlot::Pane;
+    s.d.strip_select_at(chart, StripLane::Velocity, on, (Q, Q));
+    assert_eq!(s.d.selection().events, [s.notes(1)[1]]);
+    s.open(Some(1), DetailEditorKind::List);
+    s.d.clear_selection();
+    let note = s.notes(1)[0];
+    let rows = s.d.list_rows();
+    let row = rows
+        .iter()
+        .find(|r| r.event().is_some_and(|e| e.id == note));
+    s.d.list_select(&[row.unwrap().id().to_owned()]);
+    assert_eq!(s.d.selection().events, [note]);
     assert_eq!(s.d.status_sets(), sets, "{:?}", s.d.status());
+}
+
+/// A lock that lands while a lane drag is held (Co-Producer's, or a key's)
+/// ends it at once, with one message; an unlock does not bring it back. A
+/// rubber band goes on.
+#[test]
+fn a_lock_during_a_lane_drag_ends_it() {
+    let (middle, body) = (x(BAR + BAR / 2), x(BAR / 2));
+    let empty = LaneHit::Empty {
+        tick: BAR / 2,
+        value: 0.9,
+    };
+    let (arrow, option) = (Tool::Arrow, Modifiers::OPTION);
+    for (tool, modifiers, hit, from) in [
+        (arrow, NONE, LaneHit::Point(0), (x(BAR), 50.)),
+        (arrow, NONE, LaneHit::Segment(0), (middle, 62.)),
+        (arrow, option, LaneHit::Segment(0), (middle, 62.)),
+        (Tool::Pencil, NONE, empty, (body, 10.)),
+        (Tool::Eraser, NONE, empty, (body, 10.)),
+        (arrow, NONE, empty, (body, 10.)),
+    ] {
+        let mut s = song();
+        let (seq, lane) = (s.seq, s.lanes[1]);
+        let band = tool == arrow && hit == empty;
+        let (before, drawn) = (s.all(), s.d.lane_points(seq, lane, 0));
+        let press = LanePress {
+            hit,
+            from,
+            tool,
+            modifiers,
+        };
+        let view = lane_view();
+        let to = |i: i32| (from.0 + 40. * i as f32, from.1 + 9. * i as f32);
+        s.d.lane_drag(seq, lane, 0, press, to(1), &view);
+        s.d.lane_drag(seq, lane, 0, press, to(2), &view);
+        let sets = s.d.status_sets();
+        s.lock(1, true);
+        let said = if band { sets } else { sets + 1 };
+        let what = format!("{tool:?} {hit:?} {modifiers:?}");
+        assert_eq!(s.d.lane_points(seq, lane, 0), drawn, "{what}");
+        assert_eq!(s.d.status_sets(), said, "{what}: {:?}", s.d.status());
+        s.d.lane_drag(seq, lane, 0, press, to(3), &view);
+        assert_eq!(s.d.lane_points(seq, lane, 0), drawn, "{what}");
+        s.lock(1, false);
+        s.d.lane_drag(seq, lane, 0, press, to(10), &view);
+        s.d.lane_release((x(3 * BAR + Q), 100.), &view);
+        assert_eq!(s.all(), before, "{what}");
+        assert_eq!(s.d.status_sets(), said, "{what}");
+        if band {
+            assert_eq!(s.d.selection().events.len(), 3, "the band selects");
+        } else {
+            assert_eq!(s.d.status(), Some(LOCKED), "{what}");
+        }
+    }
+}
+
+/// The empty Drum Grid's button for a locked track says why it does not
+/// open; a locked track that has its rows opens.
+#[test]
+fn choosing_a_locked_track_for_the_drum_grid_says_why() {
+    let mut s = song();
+    s.open(None, DetailEditorKind::DrumGrid);
+    s.lock(1, true);
+    s.lock(2, true);
+    let (version, sets) = (s.d.snapshot().version, s.d.status_sets());
+    let shown = |s: &Song| s.d.layout().detail.as_ref().map(|d| d.target);
+    s.d.drum_open_lane(s.lanes[2]);
+    let pad = "Pad is locked. Nothing was changed.";
+    assert_eq!((s.d.status(), s.d.status_sets()), (Some(pad), sets + 1));
+    assert_eq!(shown(&s), Some(EditorTarget::Sequence { seq: s.seq }));
+    s.d.drum_open_lane(s.lanes[1]);
+    let bass = EditorTarget::Lane {
+        seq: s.seq,
+        lane: s.lanes[1],
+    };
+    assert_eq!(shown(&s), Some(bass));
+    assert_eq!(s.d.status_sets(), sets + 1);
+    assert_eq!(s.d.snapshot().version, version);
 }
 
 /// Nothing moves before the refusal: no edit opens, on a fake that would
@@ -748,6 +926,7 @@ fn a_press_on_a_locked_audio_region_opens_no_edit() {
             assert_eq!(m.audio_drag(&mut press, to, false), None, "{handle:?}");
         }
         m.audio_release(press, at(from.x + 60., from.y + 60.), false);
+        assert_eq!(m.selection().events, [71], "{handle:?}");
         assert_eq!(edits(&f), Vec::<String>::new(), "{handle:?}");
         let said = (m.status(), m.status_sets());
         assert_eq!(said, (Some(LOCKED), sets + 1), "{handle:?}");
@@ -814,6 +993,13 @@ fn a_locked_track_beside_stops_nothing() {
     let from = on_note(0, 0);
     s.roll_drag(Tool::Eraser, from, &[at(40., from.y), at(80., from.y)]);
     assert_eq!(s.notes(0).len(), 1);
+    // Pressed beside the notes: it erases what it then reaches.
+    s.d.undo();
+    assert_eq!(s.notes(0).len(), 2);
+    let empty = at(from.x + 40., from.y);
+    s.roll_drag(Tool::Eraser, empty, &[at(from.x + 20., from.y), from]);
+    assert_eq!(s.notes(0).len(), 1);
+    assert_eq!(s.d.status_sets(), sets, "{:?}", s.d.status());
     // Insert Into is the first track.
     s.roll_drag(Tool::Pencil, at(200., 25.), &[at(300., 25.)]);
     assert_eq!(s.notes(0).len(), 2);
@@ -825,6 +1011,21 @@ fn a_locked_track_beside_stops_nothing() {
     s.roll_drag(Tool::Eraser, from, &[at(over.x, over.y - 4.), over, over]);
     assert_eq!(s.all(), before);
     assert_eq!((s.d.status(), s.d.status_sets()), (Some(LOCKED), sets + 1));
+
+    // Of several selected tracks the song decides, at the release.
+    s.open(Some(0), DetailEditorKind::StripChart);
+    s.d.set_strip_row(ChartSlot::Pane, 0, StripLane::Velocity);
+    s.d.update_strip_settings(|x| x.mode = StripMode::Modify);
+    s.select(&[0, 1], vec![]);
+    let p = |tick| StripPoint { tick, value: 1_000 };
+    s.d.strip_stroke_began(ChartSlot::Pane, 0, p(0), false);
+    s.d.strip_stroke_moved(ChartSlot::Pane, p(Q));
+    assert!(s.d.gesture().is_some(), "{:?}", s.d.status());
+    assert_eq!(s.d.status_sets(), sets + 1);
+    s.d.strip_stroke_ended(ChartSlot::Pane, p(2 * BAR));
+    assert_eq!(s.all(), before);
+    assert_eq!((s.d.status(), s.d.status_sets()), (Some(LOCKED), sets + 2));
+    s.d.clear_selection();
 
     s.open(Some(1), DetailEditorKind::StripChart);
     s.d.set_strip_row(ChartSlot::Pane, 0, StripLane::Tempo);

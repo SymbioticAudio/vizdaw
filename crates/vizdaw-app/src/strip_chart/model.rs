@@ -663,8 +663,15 @@ impl DocumentModel {
         })
     }
 
-    /// Whether the bend that now starts to move is refused: the chart's
-    /// track is locked, and the status line says so.
+    /// Whether the chart's track is locked, so that a bend held there must
+    /// end.
+    pub fn strip_bend_locked(&self, slot: ChartSlot) -> bool {
+        let track = self.strip_lane(slot);
+        track.is_some_and(|(seq, lane)| self.lane_locked(seq, lane))
+    }
+
+    /// Whether the bend that now starts to move, or is held, is refused:
+    /// the chart's track is locked, and the status line says so.
     pub fn strip_bend_refused(&mut self, slot: ChartSlot) -> bool {
         let track = self.strip_lane(slot);
         track.is_some_and(|t| self.refuse_locked(&[t]))

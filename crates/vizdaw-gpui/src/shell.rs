@@ -2936,6 +2936,7 @@ impl DocumentWindow {
         match &charted {
             Some(c) => {
                 self.strip_chart.follow(c);
+                self.chart_check_bend(ChartSlot::from(slot), cx);
                 if c.playing() {
                     window.request_animation_frame();
                 }
@@ -3180,6 +3181,7 @@ impl Render for DocumentWindow {
             match chart {
                 Some(c) => {
                     self.chart_mut(slot).follow(c);
+                    self.chart_check_bend(slot, cx);
                     if c.playing() {
                         window.request_animation_frame();
                     }

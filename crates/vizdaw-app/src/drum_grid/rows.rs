@@ -214,6 +214,13 @@ impl DocumentModel {
         self.drum_drop_in(DetailSlot::Pane, lane, row, y)
     }
 
+    /// Whether a drag of a row of track `lane` by its header is refused:
+    /// the track is locked, and the status line says so.
+    pub fn drum_row_drag_refused_in(&mut self, slot: DetailSlot, lane: u64) -> bool {
+        let seq = self.drum_seq_in(slot);
+        seq.is_some_and(|seq| self.refuse_locked(&[(seq, lane)]))
+    }
+
     /// Row `row` of shown track `lane` dragged by its header and released
     /// at height `y` (content coordinates): reordered, moved to another
     /// drum track or split into a new one (the core decides). Indexes that

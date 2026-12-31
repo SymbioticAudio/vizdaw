@@ -1236,8 +1236,8 @@ impl DocumentModel {
     /// a segment bends it (a lane that cannot curve does nothing), and on
     /// empty space draws a rubber band; the Pencil draws freehand and the
     /// Eraser sweeps. Nothing is sent before release. On a locked track
-    /// only the rubber band draws. A drag whose track hid does nothing
-    /// more, even once the track shows again.
+    /// only the rubber band draws. A drag whose track hid or was locked
+    /// meanwhile does nothing more, even once the track is back.
     pub fn lane_drag(
         &mut self,
         seq: u64,
@@ -1260,7 +1260,7 @@ impl DocumentModel {
             self.arrange_lanes.drag = None;
             return;
         };
-        if self.lane_hidden(seq, lane) {
+        if self.lane_hidden(seq, lane) || self.lane_drag_refused(seq, lane, &d.kind) {
             d.kind = LaneDragKind::Nothing;
         }
         d.to = to;
@@ -1340,15 +1340,24 @@ impl DocumentModel {
         }
     }
 
-    /// The drag's track may have hidden: its drag then does nothing more
-    /// (kept, so that the held press does not begin another).
-    pub(crate) fn drop_hidden_lane_drag(&mut self) {
-        let on = self.arrange_lanes.drag.as_ref().map(|d| (d.seq, d.lane));
-        if on.is_some_and(|(seq, lane)| self.lane_hidden(seq, lane))
-            && let Some(d) = &mut self.arrange_lanes.drag
-        {
+    /// The drag's track may have hidden, or been locked, which the status
+    /// line says: its drag then does nothing more (kept, so that the held
+    /// press does not begin another). A rubber band goes on under a lock.
+    pub(crate) fn drop_stopped_lane_drag(&mut self) {
+        let Some(mut d) = self.arrange_lanes.drag.take() else {
+            return;
+        };
+        if self.lane_hidden(d.seq, d.lane) || self.lane_drag_refused(d.seq, d.lane, &d.kind) {
             d.kind = LaneDragKind::Nothing;
         }
+        self.arrange_lanes.drag = Some(d);
+    }
+
+    /// Whether a drag of `kind` would edit track `lane`, which is locked:
+    /// the status line then says so.
+    fn lane_drag_refused(&mut self, seq: u64, lane: u64, kind: &LaneDragKind) -> bool {
+        !matches!(kind, LaneDragKind::Band { .. } | LaneDragKind::Nothing)
+            && self.refuse_locked(&[(seq, lane)])
     }
 
     /// Escape: the drag goes, nothing sent.
@@ -1515,10 +1524,10 @@ impl DocumentModel {
         };
         // Kept as a drag that does nothing, so that the held press does
         // not begin another.
-        let kind = match kind {
-            LaneDragKind::Band { .. } | LaneDragKind::Nothing => kind,
-            _ if self.refuse_locked(&[(seq, lane)]) => LaneDragKind::Nothing,
-            _ => kind,
+        let kind = if self.lane_drag_refused(seq, lane, &kind) {
+            LaneDragKind::Nothing
+        } else {
+            kind
         };
         Some(LaneDrag {
             seq,

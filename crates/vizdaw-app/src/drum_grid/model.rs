@@ -430,11 +430,20 @@ impl DocumentModel {
 
     /// Opens track `lane` of `slot`'s sequence in that slot's grid: the
     /// pane opens it as its detail; a window retargets itself. It gets a
-    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`).
+    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`);
+    /// a locked track cannot get one, so it does not open and the status
+    /// line says why.
     pub fn drum_open_lane_in(&mut self, slot: DetailSlot, lane: u64) {
         let Some(seq) = self.drum_seq_in(slot) else {
             return;
         };
+        let has_rows = self
+            .lane_rows(seq)
+            .iter()
+            .any(|l| l.id == lane && l.is_drum);
+        if !has_rows && self.refuse_locked(&[(seq, lane)]) {
+            return;
+        }
         let target = EditorTarget::Lane { seq, lane };
         match slot {
             DetailSlot::Pane => self.open_detail(target, Some(DetailEditorKind::DrumGrid)),

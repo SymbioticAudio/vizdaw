@@ -1459,6 +1459,33 @@ impl DocumentWindow {
         }
     }
 
+    /// While drawing: a bend whose track was locked meanwhile ends after
+    /// the draw, and the status line says why.
+    pub(crate) fn chart_check_bend(&mut self, slot: ChartSlot, cx: &mut Context<Self>) {
+        let c = self.strip_chart(slot);
+        if c.bend.is_none() || !c.moved {
+            return;
+        }
+        let locked = self.read_model(cx, |d| d.strip_bend_locked(slot));
+        if locked != Some(true) {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            weak.update(cx, |this, cx| {
+                // Released, or ended by an earlier draw.
+                if this.strip_chart(slot).bend.is_none() {
+                    return;
+                }
+                if this.with_model(cx, |d| d.strip_bend_refused(slot)) == Some(true) {
+                    this.chart_mut(slot).drop_press();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
     /// Drops `slot`'s press and cancels its stroke (no undo step).
     fn end_chart_stroke(&mut self, slot: ChartSlot, cx: &mut Context<Self>) {
         let pressed = self.chart_mut(slot).drop_press();
