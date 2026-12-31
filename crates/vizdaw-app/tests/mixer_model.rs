@@ -1393,3 +1393,121 @@ fn the_time_of_a_refresh_in_a_big_song() {
     time(&mut d, "one hidden, note edit", &note_edit);
     session.close().unwrap();
 }
+
+// A channel a hidden and a visible track share (the join).
+
+/// Vox (30) and Double (33) on Audio 1 (strip 5), Keys (31) and Pads (34)
+/// on Piano (strip 6), Juno (32) and Bass (35) on the external 9: the
+/// first of each pair hidden, with its input or effects its own.
+fn shared_fake() -> FakeSession {
+    let f = hiding_fake();
+    let mut rows = f.lanes_of(3);
+    for (at, id) in [(0, 33), (1, 34), (2, 35)] {
+        let mut l = rows[at].clone();
+        (l.id, l.name) = (id, format!("Seen {id}"));
+        rows[at].hidden = true;
+        rows.push(l);
+    }
+    f.set_lanes(3, rows);
+    f
+}
+
+/// The tracks the edits sent since `from` were on.
+fn edited(f: &FakeSession, from: usize) -> Vec<u64> {
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let lane = |e: &EditCommand| match e {
+        EditCommand::Lane { edit } => match edit {
+            LaneEdit::SetFlags { lane, .. } | LaneEdit::SetMonitor { lane, .. } => *lane,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    f.edits()[from..].iter().map(lane).collect()
+}
+
+/// What each strip control works on in the Mix view: the input of strip 5,
+/// the MIDI effects of strip 6, and what R of external strip 9 arms.
+fn worked_on(d: &DocumentModel) -> [Option<u64>; 3] {
+    const P: MixerPlacement = MixerPlacement::View;
+    let m = d.mixer().unwrap();
+    let (audio, piano) = (m.strip(5).unwrap(), m.strip(6).unwrap());
+    let id = |l: Option<&vizdaw_ffi::snapshot::LaneRow>| l.map(|l| l.id);
+    [
+        id(m.input_lane(d, audio)),
+        id(m.midi_fx_lane(d, piano, P)),
+        id(m.midi_lane(d, 9, P)),
+    ]
+}
+
+#[test]
+fn a_shared_channels_controls_work_on_the_visible_track() {
+    let (f, mut d) = make_with(shared_fake());
+    assert_eq!(worked_on(&d), [Some(33), Some(34), Some(35)]);
+    let from = f.edits().len();
+    mx(&mut d, |m, d| {
+        m.toggle_arm(d, 5);
+        m.cycle_monitor(d, 5);
+    });
+    assert_eq!(edited(&f, from), [33, 33]);
+
+    // A file can say a hidden track is armed: it is still not the one.
+    let f = shared_fake();
+    let mut rows = f.lanes_of(3);
+    rows[..3].iter_mut().for_each(|l| l.arm = true);
+    f.set_lanes(3, rows);
+    let (f, mut d) = make_with(f);
+    assert_eq!(worked_on(&d), [Some(33), Some(34), Some(35)]);
+    mx(&mut d, |m, d| m.cycle_monitor(d, 5));
+    assert_eq!(edited(&f, 0), [33]);
+}
+
+/// The visible track is in another sequence, so the strip stays, and of
+/// the shown sequence only a hidden track plays it: nothing changes that
+/// one unseen. R does work: it brings the track back.
+#[test]
+fn a_channel_kept_from_elsewhere_does_not_change_a_hidden_track() {
+    let f = shared_fake();
+    let rows = f.lanes_of(3);
+    f.set_lanes(1, rows[3..].to_vec());
+    f.set_lanes(3, rows[..3].to_vec());
+    let (f, mut d) = make_with(f);
+    assert_eq!(columns(&d), ALL, "every strip stays");
+    let [input, fx, _] = worked_on(&d);
+    assert_eq!((input, fx), (None, None));
+    let from = f.edits().len();
+    mx(&mut d, |m, d| m.cycle_monitor(d, 5));
+    assert!(edited(&f, from).is_empty());
+    let m = d.mixer().unwrap();
+    assert!(m.can_arm(&d, m.strip(5).unwrap()));
+    mx(&mut d, |m, d| {
+        m.toggle_arm(d, 5);
+        m.toggle_midi_arm(d, 32);
+    });
+    assert_eq!(edited(&f, from), [30, 32]);
+    let hidden: Vec<u64> = d.hidden_lanes().map(|l| l.id).collect();
+    assert_eq!(hidden, [31], "both are back in sight");
+}
+
+/// The left pane on a hidden track (selected in its editor) shows that
+/// track's strip: its controls work on it.
+#[test]
+fn the_left_pane_works_on_the_hidden_track_it_shows() {
+    let f = hiding_fake();
+    let mut rows = f.lanes_of(3);
+    rows.iter_mut().for_each(|l| l.hidden = true);
+    f.set_lanes(3, rows);
+    let (_f, mut d) = make_with(f);
+    let lane = |d: &DocumentModel| {
+        let m = d.mixer().unwrap();
+        m.input_lane(d, m.strip(5).unwrap()).map(|l| l.id)
+    };
+    d.select_track(30, false);
+    assert_eq!(lane(&d), None, "the pane is closed");
+    mx(&mut d, |m, _| m.appeared(MixerPlacement::Strip));
+    assert_eq!(lane(&d), Some(30));
+    d.select_track(31, false);
+    assert_eq!(lane(&d), None, "it shows another");
+    let m = d.mixer().unwrap();
+    let fx = m.midi_fx_lane(&d, m.strip(6).unwrap(), MixerPlacement::Strip);
+    assert_eq!(fx.map(|l| l.id), Some(31));
+}

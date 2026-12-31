@@ -942,27 +942,33 @@ impl MixerModel {
 
     // Record arm and monitor (audio-path strips only).
 
-    /// The track an audio-path strip's R and I edit: of the shown
-    /// sequence's tracks that play through the strip's path, the first
-    /// armed one, else the first; `None` for other strips.
+    /// The track whose input an audio-path strip shows and changes, and
+    /// that I monitors: the one R arms, unless it is hidden and nothing
+    /// shows it ([`MixerModel::shows_lane`]).
     pub fn input_lane<'d>(&self, doc: &'d DocumentModel, s: &StripRow) -> Option<&'d LaneRow> {
+        self.arm_lane(doc, s).filter(|l| self.shows_lane(doc, l))
+    }
+
+    /// The track an audio-path strip's R arms ([`DocumentModel::input_lane`]);
+    /// `None` for other strips. Arming a hidden one shows it.
+    pub fn arm_lane<'d>(&self, doc: &'d DocumentModel, s: &StripRow) -> Option<&'d LaneRow> {
         let StripKindRow::AudioPath { path } = s.kind else {
             return None;
         };
         doc.input_lane(path)
     }
 
-    /// R and I work on a strip with an input track (an audio path); the
-    /// instrument strips and master leave them disabled.
+    /// R works on a strip with an input track (an audio path); the
+    /// instrument strips and master leave it disabled.
     pub fn can_arm(&self, doc: &DocumentModel, s: &StripRow) -> bool {
-        self.input_lane(doc, s).is_some()
+        self.arm_lane(doc, s).is_some()
     }
 
     /// Toggles the arm of the strip's input track (one undo step), as the
     /// track header does.
     pub fn toggle_arm(&mut self, doc: &mut DocumentModel, strip: u64) {
         let Some(s) = self.strip(strip) else { return };
-        let Some((lane, arm)) = self.input_lane(doc, s).map(|l| (l.id, l.arm)) else {
+        let Some((lane, arm)) = self.arm_lane(doc, s).map(|l| (l.id, l.arm)) else {
             return;
         };
         let Some(seq) = doc.selected_seq() else {
@@ -1202,37 +1208,40 @@ impl MixerModel {
     /// again. Another refusal is the alert "Mixer Unavailable" (unless one
     /// shows).
     pub(super) fn refetch(&mut self, doc: &mut DocumentModel) {
-        let session = doc.session().clone();
-        let read = session
-            .mixer()
-            .and_then(|m| Ok((m, session.held_slots()?, session.destinations()?)));
-        match read {
-            Ok((snap, held, dests)) => {
-                self.snapshot = snap;
-                self.held = held.into_iter().collect();
-                self.destinations = dests;
-                let hidden = HiddenChannels::read(doc, &self.destinations, &self.snapshot.strips);
-                self.refetch_owed = hidden.is_none();
-                self.prune_midi_drafts(doc);
-                self.fetches += 1;
-                self.forget_gone(doc);
-                if let Some(hidden) = hidden {
-                    self.hide_channels(doc, hidden);
-                }
-            }
-            Err(VizError::Busy { .. }) => {
-                self.refetch_owed = true;
-                return;
-            }
+        match self.read_again(doc) {
+            Ok(()) => {}
+            Err(VizError::Busy { .. }) => self.refetch_owed = true,
             Err(e) => {
                 if doc.alert.is_none() {
                     doc.alert = Some(AlertItem::from_error(&e, MIXER_UNAVAILABLE));
                 }
                 self.refetch_owed = false;
+                self.seen = doc.snapshot().version;
+                self.seen_slots = doc.slots_version();
             }
+        }
+    }
+
+    /// The read itself. A refusal says nothing and leaves everything as
+    /// it was, so the mixer is still behind.
+    pub(super) fn read_again(&mut self, doc: &mut DocumentModel) -> Result<(), VizError> {
+        let session = doc.session().clone();
+        let snap = session.mixer()?;
+        let held = session.held_slots()?;
+        self.destinations = session.destinations()?;
+        self.snapshot = snap;
+        self.held = held.into_iter().collect();
+        let hidden = HiddenChannels::read(doc, &self.destinations, &self.snapshot.strips);
+        self.refetch_owed = hidden.is_none();
+        self.prune_midi_drafts(doc);
+        self.fetches += 1;
+        self.forget_gone(doc);
+        if let Some(hidden) = hidden {
+            self.hide_channels(doc, hidden);
         }
         self.seen = doc.snapshot().version;
         self.seen_slots = doc.slots_version();
+        Ok(())
     }
 
     /// Releases (once, quietly: the control went) the touches whose

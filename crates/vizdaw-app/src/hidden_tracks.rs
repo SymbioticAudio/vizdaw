@@ -51,7 +51,8 @@ pub struct HiddenTrack {
     pub lane: u64,
     pub name: String,
     pub kind: TrackKindRow,
-    /// It silences others, by its own solo or its channel's.
+    /// It silences others, by its own solo or its channel's (one of its
+    /// instrument's extra outputs' too).
     pub solo: bool,
     /// It is silent, by its own mute or its channel's.
     pub mute: bool,
@@ -81,6 +82,7 @@ impl DocumentModel {
     /// at a version a read was refused at.
     pub fn hidden_channels_stale(&self) -> bool {
         self.hidden_lanes().next().is_some()
+            && !self.quiet_read_refused()
             && match self.mixer() {
                 Some(m) => m.needs_refresh(self),
                 None => !self.mixer_refused(),
@@ -89,10 +91,10 @@ impl DocumentModel {
 
     /// Reads the mixer for the hidden tracks' list if it is behind: a
     /// mixer view does so only while one shows. A busy core leaves it
-    /// behind. Not from a draw.
+    /// behind; a refusal is not said. Not from a draw.
     pub fn read_hidden_channels(&mut self) {
         if self.hidden_channels_stale() {
-            self.with_mixer(|m, d| m.refresh_if_needed(d));
+            self.read_mixer_quietly();
         }
     }
 
@@ -111,12 +113,13 @@ impl DocumentModel {
             .map(|l| {
                 let strip = StripFocus::strip_of(l, dests, strips)
                     .and_then(|id| strips.iter().find(|s| s.id == id));
+                let extra = strip.is_some_and(|s| StripFocus::extra_output_solos(s, strips));
                 HiddenTrack {
                     seq,
                     lane: l.id,
                     name: l.name.clone(),
                     kind: l.kind,
-                    solo: l.solo || strip.is_some_and(|s| s.solo),
+                    solo: l.solo || extra || strip.is_some_and(|s| s.solo),
                     mute: l.mute || strip.is_some_and(|s| s.mute),
                     locked: l.locked,
                 }
@@ -136,12 +139,14 @@ impl DocumentModel {
     }
 
     /// Of the shown sequence's tracks that `wanted` takes: the first armed
-    /// one, else the first in sight, else the first.
+    /// one, else the first. Hidden ones only when no other is wanted.
     pub(crate) fn armed_or_first(&self, wanted: impl Fn(&LaneRow) -> bool) -> Option<&LaneRow> {
         let through = || self.lanes().iter().filter(|l| wanted(l));
-        through()
+        let seen = || through().filter(|l| !l.hidden);
+        seen()
             .find(|l| l.arm)
-            .or_else(|| through().find(|l| !l.hidden))
+            .or_else(|| seen().next())
+            .or_else(|| through().find(|l| l.arm))
             .or_else(|| through().next())
     }
 

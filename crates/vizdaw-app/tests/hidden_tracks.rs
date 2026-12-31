@@ -1697,3 +1697,123 @@ fn make_mine_is_off_on_a_locked_track() {
         assert_eq!(on, !locked);
     }
 }
+
+/// Vox (30) hidden on path 77's channel (strip 500), on a fake whose
+/// mixer can be refused.
+fn channel_doc() -> (Arc<support::FakeSession>, DocumentModel) {
+    let f = support::mixer_fake();
+    let mut vox = support::lane_row(30, "Vox", false);
+    vox.audio_out = Some(77);
+    vox.hidden = true;
+    f.set_lanes(3, vec![vox, support::lane_row(31, "Bass", false)]);
+    let kind = StripKindRow::AudioPath { path: 77 };
+    f.edit_mixer(|m| m.strips.push(strip_row(500, "DI", kind)));
+    let f = Arc::new(f);
+    let mut d = DocumentModel::new(f.clone()).unwrap();
+    d.select(Some(3));
+    (f, d)
+}
+
+/// The list's own read is refused: no alert, no second try at that
+/// version, and a mixer opened there still asks for itself and says so.
+#[test]
+fn a_refused_background_read_is_quiet() {
+    let refused = || {
+        Some(vizdaw_ffi::VizError::Model {
+            message: "No.".into(),
+        })
+    };
+    let title = |d: &DocumentModel| d.alert.as_ref().map(|a| a.title.clone());
+    let said = Some(vizdaw_app::mixer::MIXER_UNAVAILABLE.to_owned());
+
+    // No mixer was made yet.
+    let (f, mut d) = channel_doc();
+    f.set_call_error("mixer", refused());
+    assert!(d.hidden_channels_stale());
+    d.read_hidden_channels();
+    assert_eq!(title(&d), None);
+    assert!(!d.hidden_channels_stale(), "not again at this version");
+    assert!(!d.mixer_refused(), "a mixer may ask");
+    assert!(!d.ensure_mixer());
+    assert_eq!(title(&d), said);
+    assert!(d.mixer_refused());
+
+    // One was read before, and the document moves.
+    let (f, mut d) = channel_doc();
+    d.read_hidden_channels();
+    f.edit_mixer(|m| m.strips.last_mut().unwrap().solo = true);
+    f.set_call_error("mixer", refused());
+    d.rename_track(31, "Low");
+    d.read_hidden_channels();
+    assert_eq!(title(&d), None);
+    assert!(!d.hidden_channels_stale());
+    assert!(d.mixer().unwrap().needs_refresh(&d), "behind, and says so");
+    let reads = f.mixer_reads();
+    d.read_hidden_channels();
+    assert_eq!(f.mixer_reads(), reads);
+    d.with_mixer(|m, d| m.refresh_if_needed(d));
+    assert_eq!(title(&d), said);
+
+    // It is asked again once the document moves.
+    d.alert = None;
+    f.set_call_error("mixer", None);
+    d.rename_track(31, "Lower");
+    assert!(d.hidden_channels_stale());
+    d.read_hidden_channels();
+    assert_eq!(d.hidden_count_text().as_deref(), Some("1 hidden, 1 soloed"));
+}
+
+/// An instrument's extra outputs are its track's channels too. However
+/// many of them are soloed, the track counts once; a VCA never does.
+#[test]
+fn a_soloed_extra_output_counts_for_its_track() {
+    let kinds = [
+        StripKindRow::Instrument { dest: 8 },
+        StripKindRow::InstrumentOutput { dest: 8, index: 1 },
+        StripKindRow::InstrumentOutput { dest: 8, index: 2 },
+        StripKindRow::InstrumentOutput { dest: 9, index: 1 },
+    ];
+    let count = |soloed: &[u64]| {
+        let f = support::mixer_fake();
+        let mut keys = support::lane_row(30, "Keys", false);
+        keys.midi_dest = Some(8);
+        keys.hidden = true;
+        // Plays instrument 9 only by name: its sound goes to a path.
+        let mut vox = support::lane_row(31, "Vox", false);
+        (vox.midi_dest, vox.audio_out) = (Some(9), Some(77));
+        vox.hidden = true;
+        f.set_lanes(3, vec![keys, vox]);
+        let plugin = |id, name: &str| {
+            let mut d = support::dest_row(id, name);
+            d.plugin = Some(vizdaw_ffi::snapshot::PluginRefRow {
+                format: vizdaw_ffi::snapshot::PluginFormatTag::Clap,
+                id: name.into(),
+                name: name.into(),
+                vendor: String::new(),
+                version: String::new(),
+            });
+            d
+        };
+        f.set_destinations(vec![plugin(8, "Piano"), plugin(9, "Drums")]);
+        f.edit_mixer(|m| {
+            for (id, kind) in (500..).zip(kinds.clone()) {
+                let mut s = strip_row(id, "Out", kind);
+                s.solo = soloed.contains(&id);
+                m.strips.push(s);
+            }
+            let mut vca = support::vca_row(1, "All", &[500, 501, 502], 0.0);
+            vca.solo = true;
+            m.vcas = vec![vca];
+        });
+        let mut d = DocumentModel::new(Arc::new(f)).unwrap();
+        d.select(Some(3));
+        d.read_hidden_channels();
+        let solo: Vec<bool> = d.hidden_rows().iter().map(|r| r.solo).collect();
+        assert!(!solo[1], "{soloed:?}: not its channel");
+        d.hidden_count_text().unwrap()
+    };
+    assert_eq!(count(&[]), "2 hidden", "the VCA is not counted");
+    assert_eq!(count(&[501]), "2 hidden, 1 soloed");
+    assert_eq!(count(&[500, 501, 502]), "2 hidden, 1 soloed");
+    assert_eq!(count(&[503]), "2 hidden");
+}

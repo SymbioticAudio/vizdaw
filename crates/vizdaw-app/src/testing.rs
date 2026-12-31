@@ -3201,6 +3201,8 @@ impl DocSession for FakeSession {
                         l.mute = mute.unwrap_or(l.mute);
                         l.solo = solo.unwrap_or(l.solo);
                         l.arm = arm.unwrap_or(l.arm);
+                        // Arming a hidden track shows it, as in the core.
+                        l.hidden &= *arm != Some(true);
                     }
                 }
                 LaneEdit::SetHidden { seq, lanes, hidden } => {

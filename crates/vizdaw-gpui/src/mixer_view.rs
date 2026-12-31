@@ -1743,13 +1743,16 @@ fn gather(
         .map(|c| match c {
             Column::Mixer(MixerColumn::Audio(s)) => rows_of(
                 s,
-                m.can_arm(d, s),
+                m.input_lane(d, s).is_some(),
                 m.shows_midi_fx(s)
                     .then(|| m.midi_fx_lane(d, s, p).map_or(0, |l| l.input_fx.len())),
             ),
             Column::Mixer(MixerColumn::Vca(_)) => vca_rows(),
             Column::Mixer(MixerColumn::Midi(x)) => {
-                midi_rows(m.midi_lane(d, x.id, p).map_or(0, |l| l.input_fx.len()))
+                let lane = m
+                    .midi_lane(d, x.id, p)
+                    .filter(|l| p == MixerPlacement::Strip || m.shows_lane(d, l));
+                midi_rows(lane.map_or(0, |l| l.input_fx.len()))
             }
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
@@ -1872,7 +1875,8 @@ fn audio_parts(
     let level = NumberBinding::level(mixer, m, s.id)?;
     let mute = Toggle::mute(m, s.id)?;
     let lane = m.input_lane(d, s);
-    let armable = lane.is_some();
+    // R works on a hidden track too: arming it shows it.
+    let arms = m.arm_lane(d, s);
     let monitor = lane.map_or(MonitorModeRow::Off, |l| l.monitor);
     let output = (!master).then(|| {
         let mut choices = vec![("Master".to_owned(), None)];
@@ -1941,10 +1945,10 @@ fn audio_parts(
         solo: if master { None } else { Toggle::solo(m, s.id) },
         arm: Toggle {
             letter: "R",
-            on: lane.is_some_and(|l| l.arm),
+            on: arms.is_some_and(|l| l.arm),
             colour: t.state_record,
             label: format!("Record arm {}", s.name),
-            enabled: armable,
+            enabled: arms.is_some(),
             touched: false,
         },
         monitor: Toggle {
@@ -1956,7 +1960,7 @@ fn audio_parts(
                 t.state_play
             },
             label: format!("Input monitor {}", s.name),
-            enabled: armable,
+            enabled: lane.is_some(),
             touched: false,
         },
         input: lane.map(|l| input_parts(d, l)),
@@ -2167,7 +2171,9 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane.map(|l| FxLane::of(d, l)),
+            lane: lane
+                .filter(|l| mixer.placement == MixerPlacement::Strip || m.shows_lane(d, l))
+                .map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
             empty_help: MidiStripLabels::NO_TRACK_HELP,
