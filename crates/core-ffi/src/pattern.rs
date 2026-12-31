@@ -175,6 +175,14 @@ pub enum PatternEdit {
     },
 }
 
+/// A row's name as the song keeps it: by the rule of a track's.
+fn row_name(name: &str) -> Result<String, VizError> {
+    let valid = core_model::lane::valid_name(name).map(str::to_owned);
+    valid.ok_or_else(|| {
+        crate::events::bad("A row's name cannot be empty or hold control or zero-width characters")
+    })
+}
+
 /// The core command of a pattern edit; a step no row can have is refused.
 pub fn pattern_cmd(e: &PatternEdit) -> Result<PatternCmd, VizError> {
     Ok(match e {
@@ -208,7 +216,7 @@ pub fn pattern_cmd(e: &PatternEdit) -> Result<PatternCmd, VizError> {
             region: EventId(*region),
             row: StepRowId(*row),
             change: RowChange {
-                name: name.clone(),
+                name: name.as_deref().map(row_name).transpose()?,
                 note: *note,
                 steps: *steps,
                 size: size.map(StepSize::from),

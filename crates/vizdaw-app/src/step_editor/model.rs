@@ -76,6 +76,8 @@ pub(super) struct OpenPattern {
     pub length: i64,
     pub rows: PatternRow,
     pub meters: MeterBars,
+    /// Read at this version of the song: not a busy core's older rows.
+    pub fresh: bool,
 }
 
 impl OpenPattern {
@@ -152,9 +154,10 @@ impl OpenPattern {
                 .all(same)
     }
 
-    /// The first bar at or after bar `from` that shows step `step` of row
-    /// `r`, else the first of all; `None` when the region ends before it.
-    fn bar_of_step(&self, r: &StepRowRow, step: u32, from: i64) -> Option<i64> {
+    /// Bar `from` when it shows step `step` of row `r`; else the nearest
+    /// one that does: before it for [`Show::Back`], or else after it, or
+    /// else the first of all. `None` when the region ends before it.
+    fn bar_of_step(&self, r: &StepRowRow, step: u32, from: i64, show: Show) -> Option<i64> {
         let size = StepSize::from(r.size).ticks();
         let whole = row_ticks(r);
         let end = self.start + self.length;
@@ -165,10 +168,25 @@ impl OpenPattern {
         };
         let shown = |t: i64| (t < end).then(|| self.meters.bar_at(t.max(self.start)).number);
         let first = self.first_bar();
-        let from = self.bar(from).start;
+        let from = self.bar(from);
+        // The last pass that ended before the bar.
+        let before = next(from.start) - whole + size;
+        if show == Show::Back && next(from.start) >= from.end && before > self.start {
+            return Some(self.meters.bar_at(before - 1).number - first);
+        }
+        let from = from.start;
         let at = shown(next(from).max(from)).or_else(|| shown(next(self.start)))?;
         Some(at - first)
     }
+}
+
+/// Whether a selected step's bar is brought in, and from which side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Show {
+    /// The bar shown stays.
+    Stay,
+    Next,
+    Back,
 }
 
 /// How long one pass of `r` is.
@@ -193,6 +211,17 @@ enum StrokeKind {
     Lower(LowerLane),
     /// The row's end, taken where it was.
     RowEnd(i64),
+}
+
+/// What goes when `row` gets `steps` steps: its hits past the new end.
+pub(super) fn loses(row: &StepRowRow, steps: usize) -> Option<String> {
+    let cut = row.steps.iter().skip(steps);
+    let name = &row.name;
+    match cut.filter(|s| s.velocity > 0).count() {
+        0 => None,
+        1 => Some(format!("{name} loses 1 hit")),
+        n => Some(format!("{name} loses {n} hits")),
+    }
 }
 
 /// The drag in progress and what it was pressed on.
@@ -302,6 +331,7 @@ impl DocumentModel {
             length: e.duration.max(1),
             rows,
             meters: MeterBars::new(meter.unwrap_or_default()),
+            fresh: matches!(window, RegionWindow::Found(_)),
         }))
     }
 
@@ -333,8 +363,12 @@ impl DocumentModel {
     }
 
     /// A Step Editor on `t` has lost its pattern (a delete, an undo, a
-    /// conversion): it closes.
+    /// conversion), or the song has none and the app does not offer the
+    /// editor: it closes.
     pub(crate) fn step_editor_over(&self, kind: DetailEditorKind, t: EditorTarget) -> bool {
+        if !kind.is_available(self.has_pattern()) {
+            return true;
+        }
         let EditorTarget::Region { seq, lane, region } = t else {
             return false;
         };
@@ -364,6 +398,23 @@ impl DocumentModel {
             .or_else(|| self.detail_target().filter(|t| t.lane().is_some()))
             .or(open)
             .or_else(|| self.detail_target())
+    }
+
+    /// What ⌘6 shows: the selected pattern, else one of the selected
+    /// track (`open`, when that is one of them), else as
+    /// [`Self::step_editor_target`].
+    pub(crate) fn shown_step_target(&self, open: Option<EditorTarget>) -> Option<EditorTarget> {
+        let on_track = || {
+            let track = self.detail_target()?;
+            let lane = (track.seq(), track.lane()?);
+            open.filter(|t| (t.seq(), t.lane()) == (lane.0, Some(lane.1)))
+                .into_iter()
+                .chain([self.step_target(track)])
+                .find(|t| self.is_pattern(*t))
+        };
+        self.selected_pattern()
+            .or_else(on_track)
+            .or_else(|| self.step_editor_target(open))
     }
 
     /// `t` as a Step Editor takes it: a track, or a span of one, is its
@@ -443,15 +494,33 @@ impl DocumentModel {
         m.view = Some(v);
     }
 
+    /// The song changed: where each selected row is now.
+    pub(crate) fn step_rows_changed(&mut self) {
+        let slots = self.slot_states().into_iter();
+        for slot in slots.filter(|(_, s)| s.0 == DetailEditorKind::StepEditor) {
+            let slot = slot.0;
+            let place = self.step_pattern(slot).and_then(|p| {
+                let v = self.step_editors.slots.get(slot)?.view?;
+                let rows = &p.rows.rows;
+                (v.region == p.region)
+                    .then(|| rows.iter().position(|r| r.id == v.row))
+                    .flatten()
+            });
+            if let (Some(at), Some(m)) = (place, self.step_editors.slots.get_mut(slot)) {
+                m.row_at = at;
+            }
+        }
+    }
+
     /// Selects row `row` (default: the selected one) and its step `step`
-    /// (default: the selected one) in `slot`. `show`: a step that is not in
-    /// the bar shown brings its bar. Whether the pattern has them.
+    /// (default: the selected one) in `slot`. `show`: whether a step that is
+    /// not in the bar shown brings its bar. Whether the pattern has them.
     pub(super) fn select_step(
         &mut self,
         slot: DetailSlot,
         row: Option<u64>,
         step: Option<u32>,
-        show: bool,
+        show: Show,
     ) -> bool {
         let Some(p) = self.step_pattern(slot) else {
             return false;
@@ -469,7 +538,9 @@ impl DocumentModel {
             Some(s) => s,
             None => v.step.min(last),
         };
-        if show && let Some(bar) = p.bar_of_step(r, v.step, v.bar) {
+        if show != Show::Stay
+            && let Some(bar) = p.bar_of_step(r, v.step, v.bar, show)
+        {
             v.bar = bar;
         }
         self.set_step_view(slot, &p, v);
@@ -615,6 +686,13 @@ impl DocumentModel {
         }
     }
 
+    /// A drag that did nothing takes no hits.
+    fn drop_note(&mut self, kind: StrokeKind) {
+        if matches!(kind, StrokeKind::RowEnd(_)) {
+            self.step_note(None);
+        }
+    }
+
     /// The pointer is on step `step` of row `row`. The stroke stays on the
     /// row it was pressed on: another row's steps do nothing.
     pub fn extend_step_stroke(&mut self, slot: DetailSlot, row: u64, step: u32) {
@@ -710,6 +788,7 @@ impl DocumentModel {
             return;
         };
         if self.gesture_serial() != Some(s.serial) {
+            self.drop_note(s.kind);
             return;
         }
         match s.command() {
@@ -723,9 +802,11 @@ impl DocumentModel {
     /// Escape, or the editor went away: the row is as it was. Only the
     /// drag's own gesture is cancelled.
     pub fn cancel_step_gesture(&mut self) {
-        if let Some(s) = self.step_editors.stroke.take()
-            && self.gesture_serial() == Some(s.serial)
-        {
+        let Some(s) = self.step_editors.stroke.take() else {
+            return;
+        };
+        self.drop_note(s.kind);
+        if self.gesture_serial() == Some(s.serial) {
             self.cancel_gesture();
         }
     }
@@ -736,7 +817,7 @@ impl DocumentModel {
     fn press(&mut self, slot: DetailSlot, row: u64, step: Option<u32>) -> Option<Box<OpenPattern>> {
         self.cancel_step_gesture();
         self.step_editor_used(slot);
-        self.select_step(slot, Some(row), step, false)
+        self.select_step(slot, Some(row), step, Show::Stay)
             .then(|| self.step_pattern(slot))
             .flatten()
     }
@@ -790,7 +871,9 @@ impl DocumentModel {
         };
         // Its gesture went under it: nothing it sends may join another's.
         if self.gesture_serial() != Some(s.serial) {
+            let kind = s.kind;
             self.step_editors.stroke = None;
+            self.drop_note(kind);
             return;
         }
         let Some((row, step)) = next(s) else { return };
@@ -804,9 +887,14 @@ impl DocumentModel {
         };
         s.now = row;
         let command = s.command();
+        let end = matches!(s.kind, StrokeKind::RowEnd(_));
+        let note = s.was().and_then(|was| loses(was, s.now.steps.len()));
         self.update_gesture(command);
+        if end {
+            self.step_note(note);
+        }
         if step.is_some() {
-            self.select_step(slot, Some(id), step, false);
+            self.select_step(slot, Some(id), step, Show::Stay);
         }
     }
 }

@@ -255,7 +255,10 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
     let mut kind = None;
     let mut view = None;
     if let Some(sent) = sent {
-        kind = DetailEditorKind::ALL.into_iter().find(|k| k.name() == sent);
+        let in_song = doc.has_pattern();
+        kind = DetailEditorKind::ALL
+            .into_iter()
+            .find(|k| k.name() == sent && k.is_available(in_song));
         view = if kind.is_some() {
             Some(PaneView::Editor)
         } else {
@@ -287,8 +290,8 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
 /// (`ui.pane` and the pane's picker): text edits end, the pane is set,
 /// then an editor kind opens the detail (or is remembered with no
 /// target), and a given `shown` wins over the detail's showing the
-/// bottom pane. A view off the pane's list is refused before anything
-/// changes: the refusal is returned.
+/// bottom pane. A view off the pane's list, or an editor the app does not
+/// offer, is refused before anything changes: the refusal is returned.
 pub fn choose(
     side: PaneSide,
     view: PaneView,
@@ -301,6 +304,9 @@ pub fn choose(
     let setup = main.unwrap_or(doc.layout().views.main);
     if !side.views(setup).contains(&view) {
         return Err(off_list(view.name(), side, setup));
+    }
+    if let Some(kind) = kind.filter(|k| !k.is_available(doc.has_pattern())) {
+        return Err(off_list(kind.name(), side, setup));
     }
     doc.end_pane_edits();
     let mut set = Ok(());

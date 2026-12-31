@@ -8,18 +8,23 @@ use std::sync::Arc;
 use core_control::ErrorCode;
 use core_control::pattern::OFFERED;
 use core_control::registry::ArgValue;
+use vizdaw_app::clipboard::{EditPane, NOTHING_SELECTED};
 use vizdaw_app::commands::{enabled, is_on, perform_from_menu, perform_from_menu_in, run, run_in};
 use vizdaw_app::editor::{
-    DetailEditorKind, DetailSlot, DetailState, EditorLayout, EditorTarget, PaneSide, TornId,
+    DetailEditorKind, DetailSlot, DetailState, EditorLayout, EditorTarget, PaneSide, PaneView,
+    TornId,
 };
-use vizdaw_app::step_editor::{Cell, LowerLane, StepFrame, frame, offer};
+use vizdaw_app::step_editor::{Cell, LowerLane, StepFrame, create_in, frame, offer};
+use vizdaw_app::testing::demo_fake;
 use vizdaw_app::{DocSession, DocumentModel};
-use vizdaw_ffi::Session;
 use vizdaw_ffi::co_producer_fixture::int as ffi_int;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, RegionEdit, SequenceEdit};
-use vizdaw_ffi::events::MeterEntryRow;
-use vizdaw_ffi::pattern::{PatternEdit, PatternRow, StepCell, StepSizeRow, StepValueRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, SequenceEdit};
+use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
+use vizdaw_ffi::pattern::{
+    PatternEdit, PatternRow, StepCell, StepRowRow, StepSizeRow, StepValueRow,
+};
 use vizdaw_ffi::tracks::TrackKindRow;
+use vizdaw_ffi::{Session, TickRange, VizError};
 
 const BAR: u64 = 61_440;
 const PANE: DetailSlot = DetailSlot::Pane;
@@ -1216,4 +1221,568 @@ fn a_shift_click_adds_a_repeat() {
     doc.add_step_repeat(PANE, row, 99);
     doc.add_step_repeat(PANE, 99, 2);
     assert_eq!((fx.json(), doc.snapshot().step), (json, step));
+}
+
+/// Selects `lanes`, `events` and a time range, as a click would.
+fn choose(
+    fx: &Song,
+    doc: &mut DocumentModel,
+    lane: Option<u64>,
+    events: &[u64],
+    range: Option<(i64, i64)>,
+) {
+    let mut selection = doc.selection().clone();
+    let seq = fx.seq;
+    selection.lanes = lane.map(|lane| LaneRef { seq, lane }).into_iter().collect();
+    selection.events = events.to_vec();
+    selection.time_range = range.map(|(start, end)| TickRange { start, end });
+    doc.set_selection(selection);
+}
+
+/// Another pattern on `track`; its region.
+fn also(fx: &Song, doc: &mut DocumentModel, track: u64, tick: u64, length: u64) -> u64 {
+    new_pattern(&fx.s, track, tick, length);
+    doc.apply(fx.s.snapshot().unwrap());
+    let all = fx.s.regions(fx.seq, Some(track)).unwrap();
+    all.iter().find(|r| r.tick == tick as i64).unwrap().event
+}
+
+fn delete(doc: &mut DocumentModel, event: u64) {
+    let edit = EventEdit::Delete {
+        events: vec![event],
+    };
+    assert!(doc.edit(EditCommand::Event { edit }), "{:?}", doc.status());
+}
+
+const FULL_END: &str = "100 . . . . . . . . . . . . . 90x3 80";
+
+/// I1: a shorter row says what goes, by key.
+#[test]
+fn a_shorter_row_says_what_goes() {
+    let (fx, mut doc) = open(2 * BAR);
+    write(&fx, &mut doc, 0, FULL_END);
+    key("pattern.shorter", &mut doc);
+    assert_eq!(doc.status(), Some("Kick loses 1 hit"));
+    key("pattern.longer", &mut doc);
+    assert_eq!(doc.status(), None, "nothing goes");
+    key("pattern.shorter", &mut doc);
+    assert_eq!(doc.status(), None, "the empty step");
+    key("pattern.shorter", &mut doc);
+    assert_eq!(doc.status(), Some("Kick loses 1 hit"));
+    // Beside what it says of a split pattern.
+    write(&fx, &mut doc, 0, ". . . . . . . . . . . . . 80");
+    let second = split_at(&fx, &mut doc, BAR as i64);
+    select(&mut doc, second);
+    key("pattern.shorter", &mut doc);
+    assert_eq!(
+        doc.status(),
+        Some(
+            "Kick loses 1 hit. \
+             This pattern was split or trimmed, so Kick now begins here with step 4"
+        )
+    );
+}
+
+/// I1: and while its end is dragged, from the row at the press.
+#[test]
+fn a_row_end_drag_says_what_goes() {
+    let (fx, mut doc) = open(2 * BAR);
+    write(&fx, &mut doc, 0, FULL_END);
+    let row = fx.read().rows[0].id;
+    let end = BAR as i64;
+    doc.begin_row_end_drag(PANE, row);
+    let mut at = |steps: i64| {
+        doc.extend_row_end_drag(PANE, end + steps * 3_840);
+        doc.status().map(str::to_owned)
+    };
+    assert_eq!(at(-5).as_deref(), Some("Kick loses 2 hits"));
+    assert_eq!(at(-1).as_deref(), Some("Kick loses 1 hit"));
+    assert_eq!(at(0), None);
+    assert_eq!(at(2), None);
+    assert_eq!(at(-30).as_deref(), Some("Kick loses 2 hits"));
+    doc.cancel_step_gesture();
+    assert_eq!(doc.status(), None, "Escape");
+    doc.begin_row_end_drag(PANE, row);
+    doc.extend_row_end_drag(PANE, end - 2 * 3_840);
+    doc.end_step_gesture();
+    assert_eq!(doc.status(), Some("Kick loses 2 hits"));
+    assert_eq!(fx.read().rows[0].steps.len(), 14);
+}
+
+/// I2: while patterns are not offered, a song without one shows no Step
+/// Editor.
+#[test]
+fn the_last_pattern_takes_every_step_editor_with_it() {
+    let (fx, mut doc) = song_of(BAR);
+    doc.select_track(fx.empty, false);
+    key("editors.step_editor", &mut doc);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    assert!(offer(&doc, PANE).is_some());
+    assert!(offer(&doc, DetailSlot::Window(w)).is_some());
+    // Saved so, and opened beside the pattern, it is there.
+    let layout = doc.layout().encoded();
+    fx.s.set_ui_layout(layout.clone()).unwrap();
+    let again = DocumentModel::new(fx.s.clone() as Arc<dyn DocSession>).unwrap();
+    assert_eq!(again.detail_kind_name(), "step_editor");
+    delete(&mut doc, fx.pattern);
+    let shown = |doc: &DocumentModel| {
+        (
+            doc.detail_kind_name() == "step_editor",
+            doc.editor_windows().len(),
+        )
+    };
+    let hidden = if OFFERED { (true, 1) } else { (false, 0) };
+    assert_eq!(shown(&doc), hidden);
+    fx.s.set_ui_layout(layout).unwrap();
+    let mut again = DocumentModel::new(fx.s.clone() as Arc<dyn DocSession>).unwrap();
+    assert_eq!(shown(&again), hidden, "a saved layout");
+    if OFFERED {
+        return;
+    }
+    again.select(Some(fx.seq));
+    let bottom = *again.layout().views.current().pane(PaneSide::Bottom);
+    let kind = Some(DetailEditorKind::StepEditor);
+    let set = vizdaw_app::view::choose(
+        PaneSide::Bottom,
+        PaneView::Editor,
+        kind,
+        Some(!bottom.shown),
+        None,
+        None,
+        &mut again,
+    );
+    assert!(set.is_err());
+    let pane = [text("pane", "bottom"), text("view", "step_editor")];
+    assert!(run("ui.pane", &pane, &mut again).is_err());
+    for id in ["editors.step_editor", "editors.step_editor_window"] {
+        let e = run(id, &[], &mut again).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable, "{id}");
+    }
+    assert_eq!(shown(&again), hidden);
+    let now = *again.layout().views.current().pane(PaneSide::Bottom);
+    assert_eq!(now, bottom, "a refusal changes nothing");
+}
+
+/// I5: back is back, also over a bar line.
+#[test]
+fn previous_step_goes_back_a_bar() {
+    let (fx, mut doc) = open(8 * BAR);
+    shape(&fx, &mut doc, 0, 32, StepSizeRow::Sixteenth);
+    let at = |doc: &DocumentModel| (shown(doc).view.step, shown(doc).view.bar);
+    run("pattern.select", &[int("step", 17)], &mut doc).unwrap();
+    assert_eq!(at(&doc), (16, 1));
+    key("pattern.previous_step", &mut doc);
+    assert_eq!(at(&doc), (15, 0));
+    key("pattern.next_step", &mut doc);
+    assert_eq!(at(&doc), (16, 1));
+    // In a later pass.
+    doc.show_step_bar(PANE, 5);
+    key("pattern.previous_step", &mut doc);
+    assert_eq!(at(&doc), (15, 4));
+    // Before the first step there is only the last one, further on.
+    doc.show_step_bar(PANE, 0);
+    run("pattern.select", &[int("step", 1)], &mut doc).unwrap();
+    key("pattern.previous_step", &mut doc);
+    assert_eq!(at(&doc), (31, 1));
+}
+
+/// I6: a row's name is one that can be read.
+#[test]
+fn a_row_cannot_lose_its_name() {
+    let (fx, mut doc) = open(BAR);
+    let before = fx.json();
+    for bad in ["", "  ", "a\nb", "\u{200b}", "a\u{feff}"] {
+        let e = run("pattern.rename_row", &[text("name", bad)], &mut doc).unwrap_err();
+        assert_eq!(
+            e.message,
+            "A row's name cannot be empty or hold control or zero-width characters"
+        );
+        assert_eq!(fx.json(), before, "{bad:?}");
+    }
+    run("pattern.rename_row", &[text("name", " Rim ")], &mut doc).unwrap();
+    assert_eq!(fx.read().rows[0].name, "Rim");
+    let step = doc.snapshot().step;
+    run("pattern.rename_row", &[text("name", "Rim ")], &mut doc).unwrap();
+    assert_eq!(doc.snapshot().step, step);
+}
+
+/// I7: Create Pattern means the selected track, but from an editor that
+/// offers one means that editor's.
+#[test]
+fn create_pattern_uses_the_track_the_user_means() {
+    let made = |fx: &Song, track: u64| -> Vec<(i64, u64)> {
+        let all = fx.s.regions(fx.seq, Some(track)).unwrap();
+        all.iter().map(|r| (r.tick, r.length)).collect()
+    };
+    let b = BAR as i64;
+    let first = (0, BAR);
+    let marked = (4 * b, BAR);
+    let offered = (0, 4 * BAR);
+    let setup = || {
+        let (fx, mut doc) = song_of(BAR);
+        doc.select_track(fx.empty, false);
+        key("editors.step_editor", &mut doc);
+        assert!(offer(&doc, PANE).is_some());
+        choose(&fx, &mut doc, Some(fx.track), &[], Some((4 * b, 5 * b)));
+        (fx, doc)
+    };
+    // The arrange window has the keys.
+    let (fx, mut doc) = setup();
+    doc.set_edit_pane(EditPane::Arrange);
+    key("pattern.create", &mut doc);
+    assert_eq!(made(&fx, fx.track), [first, marked]);
+    assert!(made(&fx, fx.empty).is_empty());
+    // The editor has them.
+    let (fx, mut doc) = setup();
+    doc.set_edit_pane(EditPane::Detail(PANE));
+    key("pattern.create", &mut doc);
+    assert_eq!(made(&fx, fx.empty), [offered]);
+    assert_eq!(made(&fx, fx.track), [first]);
+    assert!(offer(&doc, PANE).is_none());
+    // Its button.
+    let (fx, mut doc) = setup();
+    doc.set_edit_pane(EditPane::Arrange);
+    create_in(PANE, &mut doc).unwrap();
+    assert_eq!(made(&fx, fx.empty), [offered]);
+}
+
+/// M2.
+#[test]
+fn command_6_follows_the_selected_track() {
+    let (fx, mut doc) = open(BAR);
+    let later = also(&fx, &mut doc, fx.track, 2 * BAR, BAR);
+    let other = also(&fx, &mut doc, fx.empty, 0, BAR);
+    doc.select_track(fx.empty, false);
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, other);
+    // On the open pattern's own track it stays.
+    select(&mut doc, later);
+    doc.select_track(fx.track, false);
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, later);
+    // And with a track that has none.
+    let none = fx.s.lanes(fx.seq).unwrap()[0].id;
+    doc.select_track(none, false);
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, later);
+}
+
+/// M3: the region selected in the arrange window is not what is selected
+/// here.
+#[test]
+fn cut_and_copy_leave_the_region_alone() {
+    let (fx, mut doc) = open(BAR);
+    choose(&fx, &mut doc, None, &[fx.pattern], None);
+    doc.set_edit_pane(EditPane::Detail(PANE));
+    let before = fx.json();
+    for id in ["edit.cut", "edit.copy", "edit.duplicate"] {
+        let e = perform_from_menu(id, &mut doc).unwrap_err();
+        assert_eq!(e.message, NOTHING_SELECTED, "{id}");
+        assert_eq!(doc.status(), Some(NOTHING_SELECTED), "{id}");
+        assert_eq!(fx.json(), before, "{id}");
+    }
+    assert!(!doc.arrangement_delete_selected());
+    assert_eq!(fx.json(), before);
+    assert!(!doc.can_paste());
+    doc.set_edit_pane(EditPane::Arrange);
+    key("edit.copy", &mut doc);
+    assert!(doc.can_paste());
+    assert!(doc.arrangement_delete_selected());
+}
+
+/// M4: no key changes a step out of sight.
+#[test]
+fn a_key_shows_the_step_it_changes() {
+    let (fx, mut doc) = open(4 * BAR);
+    shape(&fx, &mut doc, 0, 64, StepSizeRow::Sixteenth);
+    for id in [
+        "pattern.toggle_step",
+        "pattern.velocity_up",
+        "pattern.velocity_down",
+        "pattern.repeats_up",
+        "pattern.repeats_down",
+    ] {
+        doc.show_step_bar(PANE, 2);
+        key(id, &mut doc);
+        assert_eq!(
+            (shown(&doc).view.step, shown(&doc).view.bar),
+            (0, 0),
+            "{id}"
+        );
+    }
+    // One about the row leaves the bar.
+    doc.show_step_bar(PANE, 2);
+    key("pattern.mute_row", &mut doc);
+    assert_eq!(shown(&doc).view.bar, 2);
+}
+
+/// M5: the row after a removed one is the one in its place now.
+#[test]
+fn a_moved_rows_place_is_kept() {
+    let (fx, mut doc) = open(BAR);
+    let rows: Vec<u64> = fx.read().rows.iter().map(|r| r.id).collect();
+    run("pattern.select", &[int("row", rows[2])], &mut doc).unwrap();
+    let named = [int("region", fx.pattern), int("row", rows[2])];
+    for id in ["pattern.row_up", "pattern.row_up", "pattern.remove_row"] {
+        run(id, &named, &mut doc).unwrap();
+    }
+    assert_eq!(shown(&doc).view.row, rows[0]);
+}
+
+/// M6: a busy core's older rows are not kept as the new version's hits.
+#[test]
+fn the_overview_catches_up_after_a_busy_read() {
+    let fake = Arc::new(demo_fake());
+    let region = |velocity| {
+        let step = |velocity| StepCell {
+            velocity,
+            repeats: 1,
+        };
+        let row = StepRowRow {
+            id: 1,
+            name: "Kick".into(),
+            note: 36,
+            dest: None,
+            mute: false,
+            size: StepSizeRow::Quarter,
+            hit_len: 50,
+            steps: vec![step(100 << 9), step(velocity)],
+        };
+        EventRow {
+            duration: BAR as i64,
+            pattern: Some(PatternRow {
+                phase: 0,
+                swing: 50,
+                rows: vec![row],
+            }),
+            ..EventRow::blank(900, 0, EventKindRow::MidiRegion)
+        }
+    };
+    fake.set_events(3, 30, vec![region(0)]);
+    let mut doc = DocumentModel::new(fake.clone() as Arc<dyn DocSession>).unwrap();
+    let target = EditorTarget::Region {
+        seq: 3,
+        lane: 30,
+        region: 900,
+    };
+    doc.open_detail(target, None);
+    let hits = |doc: &DocumentModel| shown(doc).overview.hits.len();
+    assert_eq!(hits(&doc), 2);
+    fake.set_events(3, 30, vec![region(100 << 9)]);
+    for _ in 0..12 {
+        let message = "busy".to_owned();
+        fake.fail_next("lane_events", VizError::Busy { message });
+    }
+    doc.undo();
+    assert_eq!(hits(&doc), 2, "the older rows");
+    for _ in 0..12 {
+        hits(&doc);
+    }
+    assert_eq!(hits(&doc), 4);
+}
+
+// I8: each holds one thing no other test did.
+
+#[test]
+fn the_overview_follows_an_edit() {
+    let (_fx, mut doc) = open(2 * BAR);
+    let hits = |doc: &DocumentModel| shown(doc).overview.hits.len();
+    assert_eq!(hits(&doc), 0);
+    key("pattern.toggle_step", &mut doc);
+    assert_eq!(hits(&doc), 2);
+    key("pattern.repeats_up", &mut doc);
+    assert_eq!(hits(&doc), 4);
+}
+
+#[test]
+fn a_row_without_its_region_is_refused() {
+    let (fx, mut doc) = open(BAR);
+    let before = fx.json();
+    let row = fx.read().rows[0].id;
+    let e = run("pattern.remove_row", &[int("row", row)], &mut doc).unwrap_err();
+    assert!(e.message.contains("region"), "{}", e.message);
+    assert_eq!(fx.json(), before);
+}
+
+#[test]
+fn a_second_press_ends_the_first_without_an_edit() {
+    let (fx, mut doc) = open(BAR);
+    let row = fx.read().rows[0].id;
+    doc.begin_step_stroke(PANE, row, 0);
+    doc.begin_step_stroke(PANE, row, 1);
+    doc.end_step_gesture();
+    assert_eq!(fx.steps(0), ". 100 . . . . . . . . . . . . . .");
+}
+
+#[test]
+fn a_press_or_the_keys_make_an_editor_the_one_used_last() {
+    let (fx, mut doc) = open(BAR);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    let window = DetailSlot::Window(w);
+    let row = fx.read().rows[0].id;
+    assert_eq!(doc.step_command_slot(), Some(window));
+    doc.begin_step_stroke(PANE, row, 0);
+    doc.end_step_gesture();
+    assert_eq!(doc.step_command_slot(), Some(PANE));
+    doc.set_edit_pane(EditPane::Detail(window));
+    assert_eq!(doc.step_command_slot(), Some(window));
+}
+
+/// A stroke whose gesture went under it touches no other's.
+#[test]
+fn a_stale_stroke_leaves_another_drag_alone() {
+    for how in ["move", "end", "cancel"] {
+        let (fx, mut doc) = open(BAR);
+        let row = fx.read().rows[0].id;
+        let before = fx.json();
+        doc.begin_step_stroke(PANE, row, 0);
+        assert!(doc.cancel_gesture());
+        assert!(doc.begin_gesture("Move", vec![(fx.seq, fx.track)]));
+        let serial = doc.gesture_serial();
+        match how {
+            "move" => doc.extend_step_stroke(PANE, row, 1),
+            "end" => doc.end_step_gesture(),
+            _ => doc.cancel_step_gesture(),
+        }
+        assert_eq!(doc.gesture_serial(), serial, "{how}");
+        assert_eq!(fx.json(), before);
+    }
+}
+
+/// What ⌘6 takes on a track with two patterns.
+#[test]
+fn command_6_takes_the_pattern_the_user_points_at() {
+    let b = BAR as i64;
+    let setup = || {
+        let (fx, mut doc) = song_of(BAR);
+        let second = also(&fx, &mut doc, fx.track, 2 * BAR, BAR);
+        (fx, doc, second)
+    };
+    // The selected one.
+    let (fx, mut doc, second) = setup();
+    choose(&fx, &mut doc, None, &[second], None);
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, second);
+    // The one the marked time meets.
+    let (fx, mut doc, second) = setup();
+    choose(&fx, &mut doc, Some(fx.track), &[], Some((2 * b + 5, 3 * b)));
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, second);
+    // The one at the playhead.
+    let (fx, mut doc, second) = setup();
+    doc.select_track(fx.track, false);
+    fx.s.play_from(fx.seq, 2 * b + 5, None).unwrap();
+    fx.s.stop().unwrap();
+    // The engine gets there a moment later.
+    let there = (0..400).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let at = doc.poll_transport().unwrap();
+        at.seq == Some(fx.seq) && (2 * b..3 * b).contains(&at.tick)
+    });
+    assert!(there, "{:?}", doc.last_transport());
+    key("editors.step_editor", &mut doc);
+    assert_eq!(shown(&doc).view.region, second);
+}
+
+#[test]
+fn a_new_pattern_takes_the_marked_time() {
+    let (fx, mut doc) = song_of(BAR);
+    let b = BAR as i64;
+    choose(&fx, &mut doc, Some(fx.empty), &[], Some((b, 3 * b)));
+    key("pattern.create", &mut doc);
+    let made = fx.s.regions(fx.seq, Some(fx.empty)).unwrap();
+    assert_eq!((made[0].tick, made[0].length), (b, 2 * BAR));
+}
+
+#[test]
+fn a_new_pattern_opens_in_the_window_that_offered_it() {
+    let (fx, mut doc) = song_of(BAR);
+    doc.select_track(fx.empty, false);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    let window = DetailSlot::Window(w);
+    assert!(offer(&doc, window).is_some());
+    perform_from_menu_in("pattern.create", &mut doc, Some(w)).unwrap();
+    let made = fx.s.regions(fx.seq, Some(fx.empty)).unwrap()[0].event;
+    assert_eq!(frame(&doc, window).unwrap().view.region, made);
+    assert_eq!(doc.detail_kind_name(), "none");
+}
+
+#[test]
+fn the_overview_marks_meetings_of_a_split_pattern_in_place() {
+    let (fx, mut doc) = open(12 * BAR);
+    keep_rows(&fx, &mut doc, 2);
+    shape(&fx, &mut doc, 0, 4, StepSizeRow::Quarter);
+    shape(&fx, &mut doc, 1, 6, StepSizeRow::Quarter);
+    let b = BAR as i64;
+    let second = split_at(&fx, &mut doc, 4 * b);
+    select(&mut doc, second);
+    assert_eq!(shown(&doc).overview.meets, [6 * b, 9 * b]);
+}
+
+#[test]
+fn the_overview_says_which_hits_are_muted() {
+    let (fx, mut doc) = open(BAR);
+    write(&fx, &mut doc, 0, "100 . . . . . . . . . . . . . . .");
+    write(&fx, &mut doc, 1, "100 . . . . . . . . . . . . . . .");
+    key("pattern.mute_row", &mut doc);
+    let f = shown(&doc);
+    let muted: Vec<_> = f.overview.hits.iter().map(|h| (h.row, h.muted)).collect();
+    assert_eq!(muted, [(0, true), (1, false)]);
+}
+
+#[test]
+fn a_long_overview_marks_every_second_bar() {
+    let indexes = |bars: u64| -> Vec<i64> {
+        let (_fx, doc) = open(bars * BAR);
+        shown(&doc).overview.bars.iter().map(|b| b.index).collect()
+    };
+    assert_eq!(indexes(256), (0..256).collect::<Vec<_>>());
+    let every_second: Vec<i64> = (0..300).step_by(2).collect();
+    assert_eq!(indexes(300), every_second);
+}
+
+#[test]
+fn a_step_in_the_bar_shown_keeps_the_bar() {
+    let (_fx, mut doc) = open(4 * BAR);
+    doc.show_step_bar(PANE, 2);
+    key("pattern.next_step", &mut doc);
+    assert_eq!((shown(&doc).view.step, shown(&doc).view.bar), (1, 2));
+}
+
+#[test]
+fn a_row_end_back_where_it_was_brings_the_steps_back() {
+    let (fx, mut doc) = open(2 * BAR);
+    write(&fx, &mut doc, 0, FULL_END);
+    let (row, before) = (fx.read().rows[0].id, fx.json());
+    let end = BAR as i64;
+    doc.begin_row_end_drag(PANE, row);
+    doc.extend_row_end_drag(PANE, end - 6 * 3_840);
+    assert_eq!(fx.read().rows[0].steps.len(), 10);
+    doc.extend_row_end_drag(PANE, end);
+    assert_eq!(fx.steps(0), FULL_END);
+    doc.end_step_gesture();
+    assert_eq!(fx.json(), before);
+}
+
+#[test]
+fn the_lower_lane_stays_from_pattern_to_pattern() {
+    let (fx, mut doc) = open(BAR);
+    let second = also(&fx, &mut doc, fx.track, 2 * BAR, BAR);
+    key("pattern.show_repeats", &mut doc);
+    let target = EditorTarget::Region {
+        seq: fx.seq,
+        lane: fx.track,
+        region: second,
+    };
+    doc.open_detail(target, None);
+    let v = shown(&doc).view;
+    assert_eq!((v.region, v.lower), (second, LowerLane::Repeats));
+}
+
+#[test]
+fn a_row_end_on_a_bar_line_is_in_the_bar_before() {
+    let (_fx, mut doc) = open(2 * BAR);
+    assert_eq!(shown(&doc).rows[0].end, Some(BAR as i64));
+    doc.show_step_bar(PANE, 1);
+    assert_eq!(shown(&doc).rows[0].end, None);
 }

@@ -9,11 +9,12 @@ use core_model::pattern::{MAX_REPEATS, MAX_STEPS, StepSize};
 use vizdaw_ffi::edit::EditCommand;
 use vizdaw_ffi::pattern::{PatternEdit, StepCell, StepRowRow, StepValueRow, velocity7};
 
-use super::model::{OpenPattern, switched};
+use super::model::{OpenPattern, Show, loses, switched};
 use super::{LowerLane, StepEditorView, step_name};
 use crate::arrangement::MeterBars;
+use crate::clipboard::EditPane;
 use crate::commands::{Ran, check_names, failed, from_viz, number, on_flag, ran, unavailable};
-use crate::document::{DocumentModel, plain_refusal};
+use crate::document::{DocumentModel, plain_refusal, sentences};
 use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, TornId};
 use crate::pattern_commands::GET;
 
@@ -88,7 +89,7 @@ pub fn enabled(id: &str, d: &DocumentModel) -> bool {
     let free = !d.gesture_open();
     match id {
         GET => true,
-        CREATE => free && create_track(d).is_some(),
+        CREATE => free && create_track(d, keys_slot(d)).is_some(),
         FROM_NOTES => free && d.first_selected_midi_region().is_some(),
         _ => (free || is_view(id)) && Selected::of(d).is_some(),
     }
@@ -164,7 +165,10 @@ pub fn run_key(
             }
             return Ok(ran(d));
         }
-        CREATE => return create_here(d),
+        CREATE => {
+            let from = window.map(DetailSlot::Window).or_else(|| keys_slot(d));
+            return create_here(d, from);
+        }
         FROM_NOTES => {
             let region = d.first_selected_midi_region().and_then(|b| b.region);
             vec![int("region", region.ok_or_else(|| unavailable(NO_REGION))?)]
@@ -194,21 +198,29 @@ fn int(name: &str, v: u64) -> (String, ArgValue) {
     )
 }
 
-/// The track Create Pattern from a key puts one on: the empty Step
-/// Editor's, else the selected one.
-fn create_track(d: &DocumentModel) -> Option<(u64, u64)> {
-    let offered = d
-        .step_command_slot()
-        .filter(|s| d.step_pattern(*s).is_none())
+/// The detail editor that has the keys.
+fn keys_slot(d: &DocumentModel) -> Option<DetailSlot> {
+    match d.edit_pane() {
+        EditPane::Detail(slot) => Some(slot),
+        _ => None,
+    }
+}
+
+/// The track Create Pattern puts one on: when it comes from Step Editor
+/// `from`, and that offers one, its track; else the selected one.
+fn create_track(d: &DocumentModel, from: Option<DetailSlot>) -> Option<(u64, u64)> {
+    let offered = from
+        .filter(|s| super::offer(d, *s).is_some())
         .and_then(|s| d.detail_in(s))
         .and_then(|x| Some((x.target.seq(), x.target.lane()?)));
     offered.or_else(|| Some((d.selected_seq()?, d.selected_lane()?)))
 }
 
-/// Create Pattern from a key: over the time selected on the track, else
-/// [`NEW_BARS`] bars from the playhead's; the new pattern opens.
-fn create_here(d: &mut DocumentModel) -> Result<Ran, ControlError> {
-    let (seq, lane) = create_track(d).ok_or_else(|| unavailable(NO_TRACK))?;
+/// Create Pattern from a key, or from the button of Step Editor `from`:
+/// over the time selected on the track, else [`NEW_BARS`] bars from the
+/// playhead's; the new pattern opens.
+fn create_here(d: &mut DocumentModel, from: Option<DetailSlot>) -> Result<Ran, ControlError> {
+    let (seq, lane) = create_track(d, from).ok_or_else(|| unavailable(NO_TRACK))?;
     let selection = d.selection();
     let here = matches!(&selection.lanes[..], [l] if (l.seq, l.lane) == (seq, lane));
     let chosen = selection.time_range.filter(|_| here);
@@ -224,7 +236,8 @@ fn create_here(d: &mut DocumentModel) -> Result<Ran, ControlError> {
             (first.start, bars.bar(first.number + NEW_BARS).start)
         }
     };
-    let slot = d.step_command_slot();
+    let offered = from.filter(|s| super::offer(d, *s).is_some());
+    let slot = offered.or_else(|| d.step_command_slot());
     let before: Vec<u64> = d.lane_events(seq, lane).iter().map(|e| e.id).collect();
     let args = [
         int("track", lane),
@@ -244,6 +257,12 @@ fn create_here(d: &mut DocumentModel) -> Result<Ran, ControlError> {
         }
     }
     Ok(ran)
+}
+
+/// The button of [`super::offer`] in `slot`: the pattern goes on that
+/// editor's track and opens there. A refusal shows in the status line.
+pub fn create_in(slot: DetailSlot, d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    create_here(d, Some(slot)).map_err(|e| crate::commands::refused(d, e))
 }
 
 /// `pattern.select`: in the editor that shows the region, else opened in
@@ -284,7 +303,11 @@ fn select(args: &[(String, ArgValue)], d: &mut DocumentModel) -> Result<Ran, Con
         return Err(failed(format!("{} has only {steps} steps.", found.name)));
     }
     // Opened only, it starts at its first bar.
-    let show = row.is_some() || step.is_some();
+    let show = if row.is_some() || step.is_some() {
+        Show::Next
+    } else {
+        Show::Stay
+    };
     let row = found.id;
     let slot = slot.unwrap_or_else(|| {
         let target = EditorTarget::Region {
@@ -335,24 +358,31 @@ fn run_own(
         // At its limit: nothing to change, and nothing to undo.
         return Ok(ran(d));
     };
-    let note = moves(&s.pattern, row, &edit);
+    let of_step = matches!(edit, PatternEdit::SetSteps { .. });
+    let notes: Vec<String> = match edit {
+        PatternEdit::SetRow {
+            steps: Some(steps), ..
+        } => {
+            let steps = usize::from(steps);
+            let moves = moves(&s.pattern, row, steps);
+            loses(row, steps).into_iter().chain(moves).collect()
+        }
+        _ => Vec::new(),
+    };
     if !d.plain_edit(EditCommand::Pattern { edit }) {
         return Err(failed(d.status().unwrap_or(REFUSED)));
     }
-    d.step_note(note);
+    d.step_note((!notes.is_empty()).then(|| sentences(&notes)));
+    if of_step {
+        d.select_step(s.slot, None, None, Show::Next);
+    }
     Ok(ran(d))
 }
 
 /// A longer or shorter row starts elsewhere in a pattern that was split or
 /// trimmed at its start: what to say of it.
-fn moves(p: &OpenPattern, row: &StepRowRow, edit: &PatternEdit) -> Option<String> {
-    let PatternEdit::SetRow {
-        steps: Some(steps), ..
-    } = edit
-    else {
-        return None;
-    };
-    let now = p.first_step(row, usize::from(*steps));
+fn moves(p: &OpenPattern, row: &StepRowRow, steps: usize) -> Option<String> {
+    let now = p.first_step(row, steps);
     (now != p.first_step(row, row.steps.len())).then(|| {
         let (name, step) = (&row.name, now + 1);
         format!("This pattern was split or trimmed, so {name} now begins here with step {step}")
@@ -371,13 +401,16 @@ fn look(
     let at = rows.iter().position(|r| r.id == row.id).unwrap_or(0);
     let steps = row.steps.len().max(1) as u32;
     let mut pick = |row: Option<u64>, step: Option<u32>| {
-        d.select_step(s.slot, row, step, true);
+        d.select_step(s.slot, row, step, Show::Next);
     };
     match id {
         "pattern.next_row" => pick(rows.get(at + 1).map(|r| r.id), None),
         "pattern.previous_row" => pick(rows.get(at.saturating_sub(1)).map(|r| r.id), None),
         "pattern.next_step" => pick(None, Some((s.view.step + 1) % steps)),
-        "pattern.previous_step" => pick(None, Some((s.view.step + steps - 1) % steps)),
+        "pattern.previous_step" => {
+            let step = (s.view.step + steps - 1) % steps;
+            d.select_step(s.slot, None, Some(step), Show::Back);
+        }
         "pattern.next_bar" => d.show_step_bar(s.slot, s.view.bar + 1),
         "pattern.previous_bar" => d.show_step_bar(s.slot, s.view.bar - 1),
         _ => {

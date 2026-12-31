@@ -810,7 +810,7 @@ fn is_region(id: &str) -> bool {
 }
 
 /// A refusal shows in the status line, and is returned.
-fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
+pub(crate) fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
     doc.set_status(Some(e.message.clone()));
     e
 }
@@ -1309,6 +1309,9 @@ fn run_editor(
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
+    if core_control::pattern::is_hidden(id, doc.has_pattern()) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
     if let Some(&(_, kind)) = WINDOW_COMMANDS.iter().find(|(w, _)| *w == id) {
         // `S/AppCommands.swift:209`: from a window, a copy of its detail;
         // a window that is gone tears off nothing.

@@ -17,7 +17,7 @@ use core_model::command::event::note_name;
 use core_model::pattern::StepSize;
 use vizdaw_ffi::pattern::{StepRowRow, velocity7};
 
-pub use commands::{NO_EDITOR, enabled, is_command, is_on, run, run_key};
+pub use commands::{NO_EDITOR, create_in, enabled, is_command, is_on, run, run_key};
 pub(crate) use model::StepEditors;
 pub use overview::{Overview, OverviewBar, OverviewHit};
 
@@ -183,7 +183,8 @@ const OFFER: StepOffer = StepOffer {
     command: commands::CREATE,
 };
 
-/// The offer `slot` shows: a Step Editor with no pattern.
+/// The offer `slot` shows: a Step Editor with no pattern. Its button runs
+/// [`create_in`].
 pub fn offer(d: &DocumentModel, slot: DetailSlot) -> Option<StepOffer> {
     let kind = d.detail_in(slot)?.kind;
     (kind == DetailEditorKind::StepEditor && d.step_pattern(slot).is_none()).then_some(OFFER)

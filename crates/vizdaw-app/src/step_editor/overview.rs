@@ -135,7 +135,11 @@ impl DocumentModel {
             }
         }
         let version = self.snapshot().version;
-        let hits = self.step_editors.hits(p.region, version, || hits_of(p));
+        let hits = if p.fresh {
+            self.step_editors.hits(p.region, version, || hits_of(p))
+        } else {
+            hits_of(p)
+        };
         Overview {
             start: p.start,
             end,

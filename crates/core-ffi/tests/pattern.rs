@@ -442,3 +442,29 @@ fn the_step_editors_edits_change_what_they_say() {
     }
     assert_eq!(pattern(&a), before);
 }
+
+/// Every path to a row's name keeps the rule of a track's.
+#[test]
+fn a_rows_name_is_trimmed_and_can_be_read() {
+    let a = open();
+    let rename = |name: &str| {
+        let edit = PatternEdit::SetRow {
+            region: a.region,
+            row: 3,
+            name: Some(name.into()),
+            note: None,
+            steps: None,
+            size: None,
+            hit_len: None,
+            mute: None,
+        };
+        a.s.edit(EditCommand::Pattern { edit }, None)
+    };
+    let name = || a.row().pattern.unwrap().rows[0].name.clone();
+    for bad in ["", " ", "a\tb", "\u{200d}"] {
+        assert!(rename(bad).is_err(), "{bad:?}");
+        assert_eq!(name(), "Row 3");
+    }
+    rename(" Low ").unwrap();
+    assert_eq!(name(), "Low");
+}
