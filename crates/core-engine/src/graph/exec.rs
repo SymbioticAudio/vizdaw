@@ -26,8 +26,9 @@ use crate::graph::delay::DelayLine;
 use crate::graph::dsp;
 use crate::graph::node::{EffectNode, ProcessStatus};
 use crate::graph::pdc::Plan;
-use crate::graph::regions::RegionRun;
-use crate::graph::spec::{GraphSpec, InsertSpec, NodeSpec, Tap};
+use crate::graph::regions::{InputCopy, RegionRun};
+use crate::graph::spec::{GraphSpec, InputSpec, InsertSpec, NodeSpec, Tap};
+use crate::input::MonitorRoute;
 use crate::pool::{Pool, PoolShared, RtEnv, RtPlatform};
 use crate::render::{Shared, Sink};
 use crate::schedule::automation::{AutoDest, StripParam};
@@ -91,6 +92,8 @@ pub struct InsertState {
     in_bypass: bool,
     /// [`EffectNode::needs_exact_wraps`].
     exact_wraps: bool,
+    /// What [`EffectNode::set_ports`] was given last.
+    ports: u8,
 }
 
 impl InsertState {
@@ -111,6 +114,7 @@ impl InsertState {
             bypass: DelayLine::new(latency),
             in_bypass: false,
             exact_wraps,
+            ports: 0,
         }
     }
 }
@@ -128,6 +132,8 @@ pub enum InsertInit {
 struct Input {
     from: usize,
     tap: Tap,
+    /// Of a tap at an insert, its place in the source's `NodeState::ports`.
+    port: usize,
     /// Gain at the end of the run (the static gain without automation).
     gain: f32,
     /// Gain at the start of the run; differs from `gain` only while a
@@ -140,6 +146,10 @@ struct InsertDef {
     /// `BlockInfo::arrival`.
     arrival: u64,
     sidechain: Option<Input>,
+    /// Its ports with an edge: their places in `NodeState::ports`, and as
+    /// [`EffectNode::set_ports`] takes them.
+    ports: Range<usize>,
+    port_mask: u8,
 }
 
 enum NodeDef {
@@ -173,9 +183,18 @@ struct NodeState {
     sc: StereoBuf,
     delays: Box<[DelayLine]>,
     sc_delays: Box<[DelayLine]>,
+    /// The sound of the inserts' ports that have an edge, by insert and
+    /// port; written in every run.
+    ports: Box<[PortBuf]>,
     /// The first node in the graph's order with device input that is heard
     /// here, and its lead. Written in every run.
     live: Option<(usize, u64)>,
+}
+
+/// One port's sound in this run.
+struct PortBuf {
+    port: u16,
+    buf: StereoBuf,
 }
 
 impl NodeState {
@@ -188,6 +207,7 @@ impl NodeState {
             sc: StereoBuf::new(0),
             delays: Box::new([]),
             sc_delays: Box::new([]),
+            ports: Box::new([]),
             live: None,
         }
     }
@@ -201,6 +221,7 @@ impl NodeState {
             sc: StereoBuf::new(0),
             delays: Box::new([]),
             sc_delays: Box::new([]),
+            ports: Box::new([]),
             live: None,
         }
     }
@@ -210,6 +231,7 @@ impl NodeState {
         has_sc: bool,
         delays: Vec<DelayLine>,
         sc_delays: Vec<DelayLine>,
+        ports: &[(u16, u16)],
     ) -> NodeState {
         let delayed = delays.iter().any(|d| d.delay() > 0);
         NodeState {
@@ -220,6 +242,13 @@ impl NodeState {
             sc: StereoBuf::new(if has_sc { max } else { 0 }),
             delays: delays.into_boxed_slice(),
             sc_delays: sc_delays.into_boxed_slice(),
+            ports: ports
+                .iter()
+                .map(|&(_, port)| PortBuf {
+                    port,
+                    buf: StereoBuf::new(max),
+                })
+                .collect(),
             live: None,
         }
     }
@@ -235,7 +264,8 @@ impl NodeState {
                 *b = StereoBuf::new(max);
             }
         }
-        for b in self.outs.iter_mut() {
+        let ports = self.ports.iter_mut().map(|p| &mut p.buf);
+        for b in self.outs.iter_mut().chain(ports) {
             *b = StereoBuf::new(max);
         }
     }
@@ -338,16 +368,21 @@ fn acyclic(succ: &[Vec<usize>], indegree: &[u32], sources: &[usize]) -> bool {
     seen == indegree.len()
 }
 
-/// The buffer an edge reads from node `from`: of an instrument, its output
-/// `k` (`Pre` and `Post` read output 0; a missing output reads an empty
-/// buffer, i.e. silence). // RT
-fn tap_buf<'a>(g: &Graph, from: usize, src: &'a NodeState, tap: Tap) -> &'a StereoBuf {
-    match (tap, g.defs.get(from)) {
+/// The buffer the edge `inp` reads from its node, whose state is `src`: of
+/// an instrument, its output `k` (`Pre` and `Post` read output 0; a missing
+/// output reads an empty buffer, i.e. silence). A port is read from the
+/// state too, never from its insert. // RT
+fn tap_buf<'a>(g: &Graph, src: &'a NodeState, inp: &Input) -> &'a StereoBuf {
+    match (inp.tap, g.defs.get(inp.from)) {
+        (Tap::Insert { .. }, _) => match src.ports.get(inp.port) {
+            Some(p) => &p.buf,
+            None => &src.post,
+        },
         (Tap::Pre, Some(NodeDef::Strip { .. })) => &src.pre,
-        (_, Some(NodeDef::Instrument { .. } | NodeDef::Regions { .. })) => {
+        (tap, Some(NodeDef::Instrument { .. } | NodeDef::Regions { .. })) => {
             let k = match tap {
                 Tap::Out(k) => usize::from(k),
-                Tap::Pre | Tap::Post => 0,
+                _ => 0,
             };
             src.outs.get(k).unwrap_or(&src.post)
         }
@@ -355,8 +390,9 @@ fn tap_buf<'a>(g: &Graph, from: usize, src: &'a NodeState, tap: Tap) -> &'a Ster
     }
 }
 
-/// Whether sound comes through the edge `inp` in this run: neither it nor
-/// the fader before it is all the way down. // RT
+/// Whether the live sound of its node comes through the edge `inp` in this
+/// run: neither it nor the fader before it is all the way down, and it is
+/// none of an insert's ports, which carry what the insert plays. // RT
 fn carries(g: &Graph, inp: &Input) -> bool {
     let open = match (inp.tap, g.defs.get(inp.from)) {
         (
@@ -371,9 +407,49 @@ fn carries(g: &Graph, inp: &Input) -> bool {
         ) => [gain_l, gain_r, start_l, start_r]
             .iter()
             .any(|g| **g != 0.0),
+        (Tap::Insert { .. }, _) => false,
         _ => true,
     };
     open && (inp.start != 0.0 || inp.gain != 0.0)
+}
+
+/// Per node, its inserts' ports that an edge reads, as `(insert, port)`,
+/// sorted: the order of `NodeState::ports`. Not RT.
+fn tapped_ports(spec: &GraphSpec) -> Vec<Vec<(u16, u16)>> {
+    let mut ports = vec![Vec::new(); spec.nodes.len()];
+    for node in &spec.nodes {
+        let NodeSpec::Strip(s) = node else {
+            continue;
+        };
+        let keys = s.inserts.iter().filter_map(|k| k.sidechain.as_ref());
+        for x in s.inputs.iter().chain(keys) {
+            if let (Tap::Insert { insert, port }, Some(p)) = (x.tap, ports.get_mut(x.from)) {
+                p.push((insert, port));
+            }
+        }
+    }
+    for p in &mut ports {
+        p.sort_unstable();
+        p.dedup();
+    }
+    ports
+}
+
+/// The runtime edge of `x`; `ports` as [`tapped_ports`] gives them. Not RT.
+fn input_of(x: &InputSpec, ports: &[Vec<(u16, u16)>]) -> Input {
+    let port = match x.tap {
+        Tap::Insert { insert, port } => ports
+            .get(x.from)
+            .and_then(|p| p.binary_search(&(insert, port)).ok()),
+        Tap::Pre | Tap::Post | Tap::Out(_) => None,
+    };
+    Input {
+        from: x.from,
+        tap: x.tap,
+        port: port.unwrap_or(usize::MAX),
+        gain: x.gain,
+        start: x.gain,
+    }
 }
 
 fn delay_at(v: &[Vec<u32>], i: usize, k: usize) -> u32 {
@@ -405,6 +481,7 @@ impl Graph {
         let mut adopt = Vec::new();
         let mut instruments = 0u64;
         let mut exact_wraps = false;
+        let tapped = tapped_ports(spec);
         let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut indegree = vec![0u32; n];
         let mut edge = |from: usize, to: usize, succ: &mut Vec<Vec<usize>>| {
@@ -447,39 +524,36 @@ impl Graph {
                         if x.from == i || x.from >= n {
                             continue;
                         }
-                        inputs.push(Input {
-                            from: x.from,
-                            tap: x.tap,
-                            gain: x.gain,
-                            start: x.gain,
-                        });
+                        inputs.push(input_of(x, &tapped));
                         input_keys.push((i, k));
                         delays.push(DelayLine::new(delay_at(&plan.input_delays, i, k)));
                         edge(x.from, i, &mut succ);
                     }
+                    let ports = tapped.get(i).map(Vec::as_slice).unwrap_or(&[]);
                     let ins_start = insert_defs.len();
                     let mut sc_delays = Vec::new();
                     let mut has_sc = false;
                     let mut arrival = plan.t_in.get(i).copied().unwrap_or(0);
                     for (k, ins) in s.inserts.iter().enumerate() {
-                        let sidechain =
-                            ins.sidechain
-                                .filter(|x| x.from != i && x.from < n)
-                                .map(|x| Input {
-                                    from: x.from,
-                                    tap: x.tap,
-                                    gain: x.gain,
-                                    start: x.gain,
-                                });
+                        let sidechain = ins
+                            .sidechain
+                            .filter(|x| x.from != i && x.from < n)
+                            .map(|x| input_of(&x, &tapped));
                         if let Some(x) = &sidechain {
                             edge(x.from, i, &mut succ);
                             has_sc = true;
                         }
                         sc_delays.push(DelayLine::new(delay_at(&plan.sidechain_delays, i, k)));
+                        let from = ports.partition_point(|p| usize::from(p.0) < k);
+                        let to = ports.partition_point(|p| usize::from(p.0) <= k);
+                        let own = ports.get(from..to).unwrap_or(&[]);
+                        let bit = |p: &(u16, u16)| 1u8.checked_shl(u32::from(p.1)).unwrap_or(0);
                         insert_defs.push(InsertDef {
                             bypass: ins.bypass,
                             arrival,
                             sidechain,
+                            ports: from..to,
+                            port_mask: own.iter().map(bit).fold(0, |m, b| m | b),
                         });
                         arrival = arrival.saturating_add(u64::from(ins.latency));
                         let idx = inserts.len();
@@ -514,7 +588,7 @@ impl Graph {
                         meter: s.meter.unwrap_or(i),
                     });
                     nodes.push(UnsafeCell::new(NodeState::strip(
-                        max_frames, has_sc, delays, sc_delays,
+                        max_frames, has_sc, delays, sc_delays, ports,
                     )));
                 }
             }
@@ -1113,13 +1187,25 @@ impl Graph {
     }
 }
 
-/// Runs one insert with the fault rule of spec §7. // RT
+/// Silences the ports of an insert that did not run, or not well: what they
+/// hold is another block's. // RT
+fn clear_ports(ports: &mut [PortBuf], frames: u32) {
+    for p in ports {
+        p.buf.clear(frames);
+    }
+}
+
+/// Runs one insert with the fault rule of spec §7, and takes its `ports`
+/// that have an edge, which are `mask`. A port that is faulty counts as the
+/// insert's own sound does. // RT
+#[allow(clippy::too_many_arguments)]
 fn run_insert(
     ins: &mut InsertState,
     bypass: bool,
     frames: u32,
     io: &mut StereoBuf,
     sc: Option<&StereoBuf>,
+    (ports, mask): (&mut [PortBuf], u8),
     shared: &Shared,
     info: &BlockInfo,
 ) {
@@ -1132,15 +1218,34 @@ fn run_insert(
             ins.in_bypass = true;
         }
         ins.bypass.process_buf(io, frames);
+        clear_ports(ports, frames);
         return;
     }
     ins.in_bypass = false;
     let Some(node) = ins.node.as_mut() else {
+        clear_ports(ports, frames);
         return;
     };
+    // Every time, and before the block: a skipped insert may have let go of
+    // its ports, and being given them empties them.
+    if mask | ins.ports != 0 {
+        node.set_ports(mask);
+        ins.ports = mask;
+    }
     let status = node.process_block(frames, io, sc, info);
-    if status == ProcessStatus::Error || dsp::is_faulty(io, frames) {
+    let mut bad = status == ProcessStatus::Error || dsp::is_faulty(io, frames);
+    if !bad {
+        for p in ports.iter_mut() {
+            if node.read_port(p.port, &mut p.buf, frames as usize) {
+                bad |= dsp::is_faulty(&p.buf, frames);
+            } else {
+                p.buf.clear(frames);
+            }
+        }
+    }
+    if bad {
         io.clear(frames);
+        clear_ports(ports, frames);
         ins.bad_run = ins.bad_run.saturating_add(1);
         if ins.bad_run >= FAULT_LIMIT {
             ins.faulted = true;
@@ -1243,7 +1348,7 @@ unsafe fn render_node(
                     }
                     own |= is_own;
                 }
-                let buf = tap_buf(g, inp.from, src, inp.tap);
+                let buf = tap_buf(g, src, inp);
                 match st.delays.get_mut(k) {
                     Some(d) if d.delay() > 0 => {
                         dsp::copy(&mut st.scratch, buf, frames);
@@ -1258,10 +1363,12 @@ unsafe fn render_node(
                 let (Some(idef), Some(icell)) = (g.insert_defs.get(idx), g.inserts.get(idx)) else {
                     continue;
                 };
+                let ports = st.ports.get_mut(idef.ports.clone()).unwrap_or_default();
                 // SAFETY: `build` gives every insert index to exactly one
                 // strip's `inserts` range, so insert `idx` is touched only
                 // while strip `i` renders, by this thread alone (as above).
                 let Some(ins) = (unsafe { &mut *icell.get() }).as_mut() else {
+                    clear_ports(ports, frames);
                     continue;
                 };
                 let sc = match &idef.sidechain {
@@ -1271,7 +1378,7 @@ unsafe fn render_node(
                         // sidechains, and `x.from` is a finished predecessor
                         // of `i` (its sidechain edge counts in `pending`).
                         if let Some(src) = g.nodes.get(x.from).map(|c| unsafe { &*c.get() }) {
-                            let buf = tap_buf(g, x.from, src, x.tap);
+                            let buf = tap_buf(g, src, x);
                             dsp::mix_into(&mut st.sc, buf, x.gain, frames);
                         }
                         if let Some(d) = st.sc_delays.get_mut(k) {
@@ -1286,7 +1393,17 @@ unsafe fn render_node(
                     live_lead,
                     ..*info
                 };
-                run_insert(ins, idef.bypass, frames, &mut st.pre, sc, shared, info);
+                let ports = (ports, idef.port_mask);
+                run_insert(
+                    ins,
+                    idef.bypass,
+                    frames,
+                    &mut st.pre,
+                    sc,
+                    ports,
+                    shared,
+                    info,
+                );
             }
             dsp::copy(&mut st.post, &st.pre, frames);
             dsp::scale_ramp(
@@ -1568,6 +1685,8 @@ pub struct Runner {
     deadline: Option<Duration>,
     /// Audio for `Regions` nodes, the reader and the next block's frame.
     regions: Option<(Arc<AudioSchedule>, Box<StreamReader>, u64)>,
+    /// What `Regions` nodes monitor, with a silent input.
+    monitor: (Box<InputCopy>, Box<[MonitorRoute]>),
 }
 
 impl Runner {
@@ -1581,6 +1700,7 @@ impl Runner {
             pool: None,
             deadline: None,
             regions: None,
+            monitor: (Box::new(InputCopy::new(0, 0)), Box::default()),
         }
     }
 
@@ -1600,6 +1720,7 @@ impl Runner {
             pool: Some(pool),
             deadline: None,
             regions: None,
+            monitor: (Box::new(InputCopy::new(0, 0)), Box::default()),
         })
     }
 
@@ -1639,6 +1760,12 @@ impl Runner {
         self.regions = Some((audio, Box::new(reader), frame));
     }
 
+    /// `Regions` nodes monitor `routes`, whose input is silent.
+    pub fn set_monitor(&mut self, routes: Vec<MonitorRoute>) {
+        self.exec.wait_idle();
+        self.monitor.1 = routes.into_boxed_slice();
+    }
+
     /// Hands the workers a new real-time environment.
     pub fn set_env(&self, env: RtEnv) {
         if let Some(p) = &self.pool {
@@ -1667,6 +1794,10 @@ impl Runner {
             }
             None => RegionRun::NONE,
         };
+        let (input, routes) = &self.monitor;
+        // SAFETY: both are boxed and change only in `set_monitor`, which
+        // waits for the run, as dropping `self` does.
+        let regions = unsafe { regions.with_monitor(input, routes, 0, false, None) };
         match self.exec.run(
             &self.graph,
             &self.sinks,

@@ -5,8 +5,12 @@
 use core_engine::backend::AudioBackend;
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
-use core_engine::graph::TestInserts;
+use core_engine::graph::{
+    Graph, GraphSpec, InputSpec, InsertInit, InsertSpec, NodeSpec, Runner, StripSpec, Tap,
+    TestInserts, TestMode, TestNode, plan,
+};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
+use core_engine::pool::StdPlatform;
 use core_engine::render::{Faults, RETIRE_CAPACITY};
 use core_engine::rt_check::{self, CountingAlloc};
 use core_engine::schedule::BuiltinRoute;
@@ -14,7 +18,7 @@ use core_model::automation::{AutomationTarget, fader_norm};
 use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec};
-use core_model::ids::{AnyId, SeqId, StripId, VcaId};
+use core_model::ids::{AnyId, PluginInstanceId, SeqId, StripId, VcaId};
 use core_model::mixer::{AuxSend, Output, ParamId, StripKind, Swatch};
 use core_model::time::Tick;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,6 +169,104 @@ fn play_graph(workers: usize, callback_helps: bool, blocks: u32) {
     }
     drop(b.stop().unwrap());
     drop(engine);
+}
+
+/// 0 noise → 1 a channel whose second insert has two ports; those `routed`
+/// → 2 a bus, late by 100; a delay of 40 after them, which `bypass` bypasses
+/// with the ports' insert; 3 master.
+fn tapped(routed: &[u16], bypass: bool) -> GraphSpec {
+    let input = |from, tap| InputSpec {
+        from,
+        tap,
+        gain: 1.0,
+    };
+    let insert = |n: u64, latency, bypass| InsertSpec {
+        instance: Some(PluginInstanceId(n)),
+        latency,
+        bypass,
+        sidechain: None,
+    };
+    let strip = |inputs, inserts| {
+        NodeSpec::Strip(StripSpec {
+            inputs,
+            inserts,
+            ..StripSpec::new(None)
+        })
+    };
+    let ports = routed.iter().map(|&port| {
+        let insert = 1;
+        input(1, Tap::Insert { insert, port })
+    });
+    GraphSpec {
+        nodes: vec![
+            strip(vec![], vec![insert(0, 0, false)]),
+            strip(
+                vec![input(0, Tap::Post)],
+                vec![
+                    insert(1, 30, false),
+                    insert(2, 7, bypass),
+                    insert(3, 40, bypass),
+                ],
+            ),
+            strip(ports.collect(), vec![insert(4, 100, false)]),
+            strip(vec![input(1, Tap::Post), input(2, Tap::Post)], vec![]),
+        ],
+        master: 3,
+    }
+}
+
+/// Plays taps at an insert over `workers` threads beside this one. Every 50
+/// blocks another graph comes: the insert is bypassed and comes back, a tap
+/// goes and is added again. Neither the blocks nor the swaps allocate.
+fn play_taps(workers: usize) {
+    let graph = |routed: &[u16], bypass, first: bool| {
+        let spec = tapped(routed, bypass);
+        let p = plan(&spec, 96_000).unwrap();
+        Graph::build(&spec, &p, 1024, |i, s| {
+            if !first {
+                return InsertInit::Adopt(i);
+            }
+            let noise = TestMode::Noise {
+                seed: 1,
+                level: 0.25,
+            };
+            let mode = if i == 0 { noise } else { TestMode::Gain(1.0) };
+            InsertInit::Fresh(Box::new(TestNode::new(mode, s.latency).with_ports(1024)))
+        })
+    };
+    let first = graph(&[0, 1], false, true);
+    let mut r = Runner::parallel(first, workers, Arc::new(StdPlatform)).unwrap();
+    let (mut left, mut right) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+    let before = rt_check::count();
+    let mut heard = 0;
+    let turns: [(&[u16], bool); 4] = [
+        (&[0, 1], true),
+        (&[0, 1], false),
+        (&[1], false),
+        (&[], false),
+    ];
+    for i in 0..1000usize {
+        if i % 50 == 49 {
+            let (routed, bypass) = turns[i / 50 % turns.len()];
+            let next = graph(routed, bypass, false);
+            rt_check::arm();
+            let old = r.replace_graph(next);
+            rt_check::disarm();
+            drop(old);
+        }
+        let n = 1 + (i * 37) % 1024;
+        rt_check::arm();
+        let done = r.block(n as u32, &mut left[..n], &mut right[..n]);
+        rt_check::disarm();
+        assert!(done);
+        heard += left[..n].iter().filter(|x| **x != 0.0).count();
+    }
+    assert_eq!(
+        rt_check::count() - before,
+        0,
+        "allocations with taps at an insert"
+    );
+    assert!(heard > 400_000, "{heard} frames sound");
 }
 
 /// The counter is global: the tests take `serial`.
@@ -359,6 +461,10 @@ fn graph_render_path_never_allocates() {
     );
     drop(b.stop().unwrap());
     drop(engine);
+
+    // Phase 5: the taps at an insert.
+    play_taps(0);
+    play_taps(3);
     rt_check::set_arm_workers(false);
 }
 
