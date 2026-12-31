@@ -154,10 +154,17 @@ impl Reading {
         }
     }
 
-    /// Whether frame `k` of the round and those before it are whole layer
-    /// frames. // RT
-    pub fn is_whole(&self, k: i64) -> bool {
-        self.step == 1.0 && (self.left_over == 0.0 || k < self.tail)
+    /// How many of the `n` frames of the round from `k` on lie evenly on layer
+    /// frames, or at half speed on every half of one: those before the tail,
+    /// or all if nothing is left over. // RT
+    pub fn even(&self, k: i64, n: usize) -> usize {
+        if ![0.5, 1.0, 2.0].contains(&self.step) {
+            0
+        } else if self.left_over == 0.0 {
+            n
+        } else {
+            usize::try_from(self.tail - k).map_or(0, |e| e.min(n))
+        }
     }
 
     /// The place in the layer of frame `k` of the round. It may lie up to a

@@ -223,6 +223,8 @@ pub(super) struct ReadScratch {
     source_right: [f32; SOURCE],
     /// The voice's gain.
     gain: [f32; PIECE],
+    /// The voice's gain with that of a layer that comes in.
+    coming: [f32; PIECE],
 }
 
 impl Scratch {
@@ -237,6 +239,7 @@ impl Scratch {
                 source_left: [0.0; SOURCE],
                 source_right: [0.0; SOURCE],
                 gain: [0.0; PIECE],
+                coming: [0.0; PIECE],
             },
         })
     }
@@ -254,63 +257,140 @@ pub(super) enum Which {
 }
 
 /// Reads frames `k` and on of a round into the front of the scratch,
-/// `n` of them. // RT
+/// `n` of them.
+///
+/// A start reads 10 ms of every layer to tell a hit from a held sound, so
+/// this must be cheap: up to the round's tail, layers read frame by frame, or
+/// at half or double speed, have loops of their own. They give what the rule
+/// after them gives. // RT
 fn read_layer(audio: &LayerAudio, how: &Reading, k: i64, n: usize, to: &mut ReadScratch) {
-    let whole = if how.is_whole(k + n as i64 - 1) {
-        n
-    } else if how.is_whole(k) {
-        usize::try_from(how.tail - k).map_or(0, |w| w.min(n))
-    } else {
-        0
+    let even = how.even(k, n);
+    let (left, left_rest) = to.left.split_at_mut(even.min(PIECE));
+    let (right, right_rest) = to.right.split_at_mut(even.min(PIECE));
+    let mut source = Source {
+        audio,
+        frames: how.frames,
+        left: &mut to.source_left,
+        right: &mut to.source_right,
     };
-    let (left, left_rest) = to.left.split_at_mut(whole.min(PIECE));
-    let (right, right_rest) = to.right.split_at_mut(whole.min(PIECE));
-    if whole > 0 {
-        let first = if how.backward {
-            how.frames - k - whole as i64
+    if even > 0 {
+        if how.step == 1.0 {
+            let first = if how.backward {
+                how.frames - k - even as i64
+            } else {
+                k
+            };
+            audio.read_run(first.max(0).unsigned_abs(), left, right);
+        } else if how.step == 2.0 {
+            let first = if how.backward {
+                how.frames - 1 - 2 * (k + even as i64 - 1)
+            } else {
+                2 * k
+            };
+            source.fill(first, 2 * even);
+            for (out, from) in [(&mut *left, &source.left), (&mut *right, &source.right)] {
+                for (to, s) in out.iter_mut().zip(from.iter().step_by(2)) {
+                    *to = *s;
+                }
+            }
         } else {
-            k
-        };
-        audio.read_run(first.max(0).unsigned_abs(), left, right);
+            // The lowest place read, in half frames.
+            let first = if how.backward {
+                2 * (how.frames - 1) - (k + even as i64 - 1)
+            } else {
+                k
+            };
+            let whole = first.div_euclid(2);
+            source.fill(whole - 1, even / 2 + 4);
+            let odd = first.rem_euclid(2) == 1;
+            halves(source.left, odd, left);
+            halves(source.right, odd, right);
+        }
         if how.backward {
             left.reverse();
             right.reverse();
         }
     }
-    let n = n - whole;
+    let n = n - even;
     if n == 0 {
         return;
     }
-    let k = k + whole as i64;
+    let k = k + even as i64;
     let (a, b) = (how.place(k), how.place(k + n as i64 - 1));
-    let first = a.min(b).floor() as i64 - 1;
-    let last = a.max(b).floor() as i64 + 2;
-    let count = usize::try_from(last - first + 1).map_or(SOURCE, |c| c.min(SOURCE));
-    // The layer's ends meet, so the source may run round.
-    let mut done = 0;
-    while done < count {
-        let at = (first + done as i64).rem_euclid(how.frames);
-        let run = usize::try_from(how.frames - at).map_or(count, |r| r.min(count - done));
-        if let (Some(l), Some(r)) = (
-            to.source_left.get_mut(done..done + run),
-            to.source_right.get_mut(done..done + run),
-        ) {
-            audio.read_run(at.unsigned_abs(), l, r);
-        }
-        done += run;
-    }
+    let (first, last) = (floor(a.min(b)) - 1, floor(a.max(b)) + 2);
+    source.fill(first, usize::try_from(last - first + 1).unwrap_or(SOURCE));
     let out = left_rest.iter_mut().zip(right_rest).take(n);
     for (i, (l, r)) in out.enumerate() {
         let place = how.place(k + i as i64);
-        let whole = place.floor();
-        let from = usize::try_from(whole as i64 - 1 - first).unwrap_or(0);
-        let t = (place - whole) as f32;
+        let whole = floor(place);
+        let from = usize::try_from(whole - 1 - first).unwrap_or(0);
+        let t = (place - whole as f64) as f32;
         let four = |s: &[f32]| match s.get(from..from + 4) {
             Some(&[a, b, c, d]) => hermite([a, b, c, d], t),
             _ => 0.0,
         };
-        *l = four(&to.source_left);
-        *r = four(&to.source_right);
+        *l = four(source.left);
+        *r = four(source.right);
+    }
+}
+
+/// `place` rounded down. Some systems have no instruction for `f64::floor`,
+/// and call a function for it. // RT
+fn floor(place: f64) -> i64 {
+    let whole = place as i64;
+    whole - i64::from(place < whole as f64)
+}
+
+/// The frames of a layer, whose ends meet, and room to read them into.
+struct Source<'a> {
+    audio: &'a LayerAudio,
+    /// The layer's length.
+    frames: i64,
+    left: &'a mut [f32; SOURCE],
+    right: &'a mut [f32; SOURCE],
+}
+
+impl Source<'_> {
+    /// Reads `count` frames from `first` on, which may lie before the layer
+    /// or after it. // RT
+    fn fill(&mut self, first: i64, count: usize) {
+        let count = count.min(SOURCE);
+        let mut done = 0;
+        while done < count {
+            let at = (first + done as i64).rem_euclid(self.frames);
+            let run = usize::try_from(self.frames - at).map_or(count, |r| r.min(count - done));
+            if let (Some(l), Some(r)) = (
+                self.left.get_mut(done..done + run),
+                self.right.get_mut(done..done + run),
+            ) {
+                self.audio.read_run(at.unsigned_abs(), l, r);
+            }
+            done += run;
+        }
+    }
+}
+
+/// Reads `source` at every half frame from its second frame on, or from the
+/// middle after that if `odd`. // RT
+fn halves(source: &[f32], odd: bool, out: &mut [f32]) {
+    let between = |s: &[f32]| match *s {
+        [a, b, c, d] => hermite([a, b, c, d], 0.5),
+        _ => 0.0,
+    };
+    let (alone, pairs) = out.split_at_mut(usize::from(odd).min(out.len()));
+    for (to, s) in alone.iter_mut().zip(source.windows(4)) {
+        *to = between(s);
+    }
+    let source = source.get(usize::from(odd)..).unwrap_or_default();
+    let (pairs, last) = pairs.split_at_mut(pairs.len() / 2 * 2);
+    for (to, s) in pairs.chunks_exact_mut(2).zip(source.windows(4)) {
+        if let ([on, off], [_, b, _, _]) = (to, s) {
+            *on = *b;
+            *off = between(s);
+        }
+    }
+    if let (Some(to), Some(s)) = (last.first_mut(), source.get(pairs.len() / 2 + 1)) {
+        *to = *s;
     }
 }
 
@@ -357,6 +437,8 @@ impl Tape {
         let fresh = self.capture.fresh.as_ref();
         let fresh = fresh.filter(|_| matches!(which, Which::All | Which::Fresh));
         let fresh = fresh.map(|f| (Some(&f.layer), &f.meta));
+        // Which layers `read.coming` is for: most come in together.
+        let mut coming = None;
         for (layer, meta) in listed.map(|(_, l)| l).chain(fresh) {
             let Some(layer) = layer else {
                 continue;
@@ -378,13 +460,16 @@ impl Tape {
             // A layer that was there when the voice came up does so with it.
             let own = !(voice.soft && from <= voice.from);
             let own = own && enter.gain(t, from, self.fade) != 1.0;
-            let sound = read.left.iter().zip(&read.right).zip(&read.gain);
-            let out = l.iter_mut().zip(r.iter_mut());
-            for (i, ((l, r), ((a, b), gain))) in out.zip(sound).enumerate() {
-                let mut gain = *gain;
-                if own {
-                    gain *= enter.gain(t + i as i64, from, self.fade);
+            if own && coming != Some((enter, from)) {
+                coming = Some((enter, from));
+                let gains = read.coming.iter_mut().zip(&read.gain).take(l.len());
+                for (i, (to, gain)) in gains.enumerate() {
+                    *to = *gain * enter.gain(t + i as i64, from, self.fade);
                 }
+            }
+            let gains = if own { &read.coming } else { &read.gain };
+            let sound = read.left.iter().zip(&read.right).zip(gains);
+            for ((l, r), ((a, b), gain)) in l.iter_mut().zip(r.iter_mut()).zip(sound) {
                 *l += a * gain;
                 *r += b * gain;
             }
@@ -489,5 +574,74 @@ impl Tape {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::looper::place::Rounds;
+
+    /// What frame `k` of a round is, by the rule alone.
+    fn by_the_rule(l: &[f32], how: &Reading, k: i64) -> f32 {
+        let place = how.place(k);
+        let at = |i: i64| l[(place.floor() as i64 + i).rem_euclid(how.frames) as usize];
+        hermite(
+            [at(-1), at(0), at(1), at(2)],
+            (place - place.floor()) as f32,
+        )
+    }
+
+    #[test]
+    fn a_layer_is_read_by_the_rule_however_it_is_read() {
+        let mut x = 1u32;
+        let mut noise = |n: usize| -> Vec<f32> {
+            let mut next = || {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 8) as f32 / 8_388_608.0 - 1.0
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        let fade = 40;
+        let mut scratch = Scratch::new();
+        let mut ways = 0;
+        for exact in [600.0, 601.0, 600.4, 599.6, 777.5] {
+            for (half, speed) in [(false, 1.0), (true, 1.0), (false, 2.0), (true, 2.0)] {
+                let rounds = Rounds {
+                    start: 0,
+                    exact,
+                    base: 0,
+                    half,
+                };
+                let frames = (exact * speed).round() as usize;
+                let (l, r) = (noise(frames), noise(frames));
+                let audio = LayerAudio::from_samples(&l, &r);
+                for round in (0..3).scan(0, |at, _| {
+                    let round = rounds.round_at(*at);
+                    *at = round.end();
+                    Some(round)
+                }) {
+                    for backward in [false, true] {
+                        let how = Reading::new(&rounds, round.len, speed, backward, fade);
+                        for (k, n) in
+                            (0..round.len).flat_map(|k| [(k, 1), (k, 64), (k, 7), (k, 256)])
+                        {
+                            let n = n.min(round.len - k);
+                            read_layer(&audio, &how, k, n as usize, &mut scratch.read);
+                            for i in 0..n {
+                                let got = [
+                                    scratch.read.left[i as usize],
+                                    scratch.read.right[i as usize],
+                                ];
+                                let want = [&l, &r].map(|s| by_the_rule(s, &how, k + i));
+                                assert_eq!(got, want, "{how:?} {k} {n} {i}");
+                            }
+                            ways += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ways > 100_000, "{ways}");
     }
 }
