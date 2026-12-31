@@ -152,6 +152,12 @@ pub fn branch_items(
             vec![looper_press(doc, id, args)?]
         }
         "looper.to_track" => to_track(doc, id, args, shown, playhead)?,
+        "mixer.rename_preset" | "mixer.delete_preset" => {
+            vec![row(
+                "",
+                crate::session::presets::commands::preview(doc, id, args)?,
+            )]
+        }
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
 }

@@ -66,6 +66,7 @@ pub mod plugin_window;
 pub mod plugins;
 pub mod position;
 pub mod prefs;
+pub mod presets;
 pub mod project_settings;
 pub mod record;
 pub mod references;

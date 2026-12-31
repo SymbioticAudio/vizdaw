@@ -52,7 +52,10 @@ pub const PLUGIN_COMMANDS: &[&str] = &[
     "plugins.install_multiq",
     "plugins.default_eq",
     "plugins.show_panels",
+    SHOW_PRESETS_FOLDER,
 ];
+/// Shows the folder of the user's presets in the file manager.
+pub const SHOW_PRESETS_FOLDER: &str = "plugins.show_presets_folder";
 
 /// What [`PluginPrefs::read`] found: the installed effects and the
 /// core's note.
@@ -527,6 +530,8 @@ pub enum Step {
     Read(EqRead),
     /// `plugins.install_multiq`'s copy, done.
     Installed(Result<String, VizError>),
+    /// `plugins.show_presets_folder`'s folder, made if it was missing.
+    Folder(Result<String, VizError>),
 }
 
 /// The `replace` flag of `plugins.install_multiq`, and the refusal when the
@@ -580,6 +585,15 @@ pub fn run_plugins_with(
                 "built-in plug-ins show {}",
                 if on { "panels" } else { "lists" }
             )))
+        }
+        // The caller shows it: the status is the folder.
+        SHOW_PRESETS_FOLDER => {
+            let folder = match step {
+                Step::Folder(r) => r,
+                _ => core.presets_folder(),
+            };
+            let folder = folder.map_err(|e| crate::commands::from_viz(&e))?;
+            Ok(ran(folder))
         }
         "plugins.new_channel_eq" => {
             let on = flag("on").ok_or_else(|| ControlError::params(id, "`on` is required"))?;

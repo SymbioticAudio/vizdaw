@@ -103,6 +103,10 @@ enum ReadOut {
     Eqs(vizdaw_app::plugin_prefs::EqRead),
     /// `plugins.install_multiq`'s copy.
     Installed(Result<String, VizError>),
+    /// `plugins.show_presets_folder`'s folder.
+    Folder(Result<String, VizError>),
+    /// A preset command's files.
+    Preset(Box<vizdaw_ffi::PresetDone>),
 }
 
 /// What a background call's answer leads to.
@@ -117,6 +121,8 @@ enum Then {
     Aaf(AafImportRequestRow),
     /// `file.import_stems`.
     Stems(StemsImportRequestRow),
+    /// A preset command on `doc`.
+    Preset { id: String, doc: DocId },
     /// A `plugins.*` command whose slow work ran.
     Plugins {
         id: String,
@@ -765,15 +771,25 @@ fn finish(then: Then, out: ReadOut, cx: &mut App) -> Handled {
                 ic::IMPORT_STEMS,
             ),
         },
+        (Then::Preset { id, doc }, ReadOut::Preset(done)) => {
+            Handled::Reply(preset_finished(&id, doc, *done, cx))
+        }
         (Then::Plugins { id, args }, out) => {
-            use vizdaw_app::plugin_prefs::{Step, run_plugins_with};
+            use vizdaw_app::plugin_prefs::{SHOW_PRESETS_FOLDER, Step, run_plugins_with};
             let step = match out {
                 ReadOut::Eqs(r) => Step::Read(r),
                 ReadOut::Installed(r) => Step::Installed(r),
+                ReadOut::Folder(r) => Step::Folder(r),
                 _ => return Handled::Reply(Err(wrong_read())),
             };
             Handled::Reply(plugins_reply(&id, cx, |s, core| {
-                run_plugins_with(&id, &args, &mut s.plugins, &mut s.prefs, core, step)
+                let ran = run_plugins_with(&id, &args, &mut s.plugins, &mut s.prefs, core, step)?;
+                if let Some(folder) = ran.status.as_deref()
+                    && id == SHOW_PRESETS_FOLDER
+                {
+                    s.plugin_revealer.reveal(folder);
+                }
+                Ok(ran)
             }))
         }
         _ => Handled::Reply(Err(wrong_read())),
@@ -807,13 +823,115 @@ fn plugins_reply(
     }))
 }
 
+/// Preset command `id` on `entry`'s document: its files are read or
+/// written off the UI thread, and the answer comes when they are. A factory
+/// preset has no file and is answered at once.
+pub(super) fn run_preset(
+    id: &str,
+    args: &[(String, ArgValue)],
+    entry: &WindowEntry,
+    cx: &mut App,
+) -> Handled {
+    let doc = entry.doc;
+    let begun = AppState::global(cx).update(cx, |s, _| {
+        let d = s.store.document_mut(doc).ok_or_else(closed)?;
+        d.set_status(None);
+        vizdaw_app::presets::begin(id, args, d)
+    });
+    match begun {
+        Err(e) => Handled::Reply(Err(e)),
+        Ok(work) if !work.has_files() => Handled::Reply(preset_finished(id, doc, work.run(), cx)),
+        Ok(work) => later(
+            Box::new(move || ReadOut::Preset(Box::new(work.run()))),
+            Then::Preset {
+                id: id.to_owned(),
+                doc,
+            },
+            cx,
+        ),
+    }
+}
+
+fn preset_finished(
+    id: &str,
+    doc: DocId,
+    done: vizdaw_ffi::PresetDone,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
+    let ran = AppState::global(cx).update(cx, |s, cx| {
+        cx.notify();
+        s.store
+            .with_document(doc, |d, _| vizdaw_app::presets::finish(id, done, d))
+    });
+    // A file that was to be written is, all the same.
+    let ran =
+        ran.ok_or_else(|| ControlError::new(ErrorCode::NoDocument, "the document closed"))??;
+    let window = window_number(doc, cx);
+    Ok(ran_value(id, doc, window, ran.undo, ran.status))
+}
+
+type FolderRead = Box<dyn FnOnce() -> Result<String, VizError> + Send>;
+
+/// How to find the presets folder of slot `slot` in `doc` (without one, the
+/// front song), or the one of all presets. It may make the folder: run it
+/// off the UI thread.
+fn folder_read(
+    slot: Option<u64>,
+    doc: Option<DocId>,
+    cx: &App,
+) -> Result<FolderRead, ControlError> {
+    let s = AppState::global(cx).read(cx);
+    let Some(slot) = slot else {
+        let core = s.store.core();
+        return Ok(Box::new(move || core.presets_folder()));
+    };
+    let doc = doc.or_else(|| s.store.front());
+    let session = doc
+        .and_then(|d| s.store.document(d))
+        .map(|d| d.session().clone())
+        .ok_or_else(|| ControlError::new(ErrorCode::NoDocument, "Open a song first."))?;
+    Ok(Box::new(move || session.presets_folder(slot)))
+}
+
+/// Shows the presets folder in the file manager, for a key or a menu on
+/// `doc`; a refusal is its status line.
+pub fn show_presets_folder(slot: Option<u64>, doc: DocId, cx: &mut App) {
+    let app = AppState::global(cx);
+    let say = move |message: String, cx: &mut App| {
+        app.update(cx, |s, cx| {
+            if let Some(d) = s.store.document_mut(doc) {
+                d.set_status(Some(message));
+            }
+            cx.notify();
+        });
+    };
+    let read = match folder_read(slot, Some(doc), cx) {
+        Ok(read) => read,
+        Err(e) => return say(e.message, cx),
+    };
+    let read = cx.background_executor().spawn(async move { read() });
+    cx.spawn(async move |cx| {
+        let folder = read.await;
+        cx.update(|cx| match folder {
+            Ok(folder) => AppState::global(cx)
+                .read(cx)
+                .plugin_revealer
+                .reveal(&folder),
+            Err(e) => say(vizdaw_app::alerts::error_message(&e), cx),
+        });
+    })
+    .detach();
+}
+
 /// `plugins.default_eq` (naming an installed plug-in) reads the catalogue
 /// and `plugins.install_multiq` copies a bundle: both run off the UI
 /// thread and are answered when they land. `plugins.new_channel_eq` and
 /// `plugins.default_eq` naming `multi-q` or `builtin:channel-eq`
 /// (plugin-suite Task 9) are quick and answer at once.
 pub(super) fn run_plugins(id: &str, args: &[(String, ArgValue)], cx: &mut App) -> Handled {
-    use vizdaw_app::plugin_prefs::{PluginPrefs, Step, install_request, run_plugins_with};
+    use vizdaw_app::plugin_prefs::{
+        PluginPrefs, SHOW_PRESETS_FOLDER, Step, install_request, run_plugins_with,
+    };
     let app = AppState::global(cx);
     let then = || Then::Plugins {
         id: id.to_owned(),
@@ -837,6 +955,16 @@ pub(super) fn run_plugins(id: &str, args: &[(String, ArgValue)], cx: &mut App) -
                 then(),
                 cx,
             )
+        }
+        SHOW_PRESETS_FOLDER => {
+            let slot = args.iter().find_map(|(n, v)| match v {
+                ArgValue::Int(i) if n == "slot" => u64::try_from(*i).ok(),
+                _ => None,
+            });
+            match folder_read(slot, None, cx) {
+                Ok(read) => later(Box::new(move || ReadOut::Folder(read())), then(), cx),
+                Err(e) => Handled::Reply(Err(e)),
+            }
         }
         "plugins.default_eq"
             if !matches!(

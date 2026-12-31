@@ -2689,6 +2689,22 @@ impl DocSession for FakeSession {
     ) -> Result<vizdaw_ffi::PresetWork, VizError> {
         self.preset_work("preset_delete", slot, &format!(" name={name} mark={mark}"))
     }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let slot = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Int(i) if n == "slot" => u64::try_from(*i).ok(),
+            _ => None,
+        });
+        self.preset_work(id, slot.unwrap_or(0), &format!(" {args:?}"))
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "presets_folder")?;
+        Ok(format!("/presets/slot {slot}"))
+    }
     fn preset_finish(&self, done: vizdaw_ffi::PresetDone) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();
         Self::scripted(&mut s, "preset_finish")?;
@@ -5452,6 +5468,7 @@ impl DocSession for FakeSession {
                 running: true,
                 params: vec![],
                 presets: vec![],
+                your_presets: vec![],
             },
         )
     }
@@ -7271,6 +7288,10 @@ impl CoreCalls for FakeCore {
     }
     fn bundled_au_present(&self) -> bool {
         self.source("bundled_au_present", |s| !s.no_bundled_au)
+    }
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Self::scripted(&mut self.st(), "presets_folder")?;
+        Ok("/presets".into())
     }
     /// Logged even when refused, so a test sees what was asked.
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {

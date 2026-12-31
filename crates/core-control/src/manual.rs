@@ -106,6 +106,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../docs/manual/modulation.md"),
     ),
     (
+        "presets.md",
+        include_str!("../../../docs/manual/presets.md"),
+    ),
+    (
         "recording.md",
         include_str!("../../../docs/manual/recording.md"),
     ),

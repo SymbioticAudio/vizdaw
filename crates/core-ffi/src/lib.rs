@@ -192,6 +192,7 @@ pub use revs::LaneRev;
 pub use selection::{SelectionRow, TickRange};
 pub use session::click::{ClickModeRow, ClickRow};
 pub use session::co_producer_mixer::CoProducerParamsRow;
+pub use session::presets::commands::{all_presets_folder, wait_for_preset_writes};
 pub use session::presets::{PresetDone, PresetWork};
 pub use session::{CopyRow, NotesRow, OpenOptions, RemovedCopiesRow, Session};
 pub use snapshot::{

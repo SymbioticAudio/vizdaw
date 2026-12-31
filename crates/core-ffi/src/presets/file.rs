@@ -58,6 +58,15 @@ pub struct PresetHeader {
 pub struct FileMark([u8; 32]);
 
 impl FileMark {
+    pub(crate) fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+
+    /// The mark with these bytes.
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> FileMark {
+        FileMark(bytes)
+    }
+
     /// Its 64 hexadecimal digits.
     pub fn to_hex(self) -> String {
         blake3::Hash::from_bytes(self.0).to_hex().to_string()

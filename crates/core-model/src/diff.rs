@@ -2579,6 +2579,68 @@ fn inserts(before: &Document, after: &Document, old: &Strip, new: &Strip, parts:
     }
 }
 
+/// `Strip Bass` / `insert Compressor settings changed` for each plug-in
+/// whose saved settings differ. Only for a step with nothing else to say:
+/// the song also stores what a plug-in holds without a step (a save does),
+/// which is no change of the sound.
+fn plugin_settings(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for id in strip_order(after) {
+        let strips = (before.mixer().strips(), after.mixer().strips());
+        let (Some(old), Some(new)) = (strips.0.get(&id), strips.1.get(&id)) else {
+            continue;
+        };
+        let own = |doc: &Document, s: &Strip| match s.kind {
+            StripKind::Instrument(d) => own_slot(doc, d).cloned(),
+            _ => None,
+        };
+        let changed = |a: Option<&PluginSlot>, b: Option<&PluginSlot>| match (a, b) {
+            (Some(a), Some(b)) => a.id == b.id && a.state != b.state,
+            _ => false,
+        };
+        let mut parts = Vec::new();
+        let (a, b) = (own(before, old), own(after, new));
+        if changed(a.as_ref(), b.as_ref()) {
+            parts.extend(b.map(|p| format!("instrument {}", shown_name(&p.plugin.name))));
+        }
+        if changed(old.eq.as_ref(), new.eq.as_ref()) {
+            parts.extend(
+                new.eq
+                    .as_ref()
+                    .map(|p| format!("EQ {}", shown_name(&p.plugin.name))),
+            );
+        }
+        for p in &new.inserts {
+            if changed(old.inserts.iter().find(|o| o.id == p.id), Some(p)) {
+                parts.push(format!("insert {}", shown_name(&p.plugin.name)));
+            }
+        }
+        let parts = capped(parts.into_iter().map(|p| p + " settings changed").collect());
+        if !parts.is_empty() {
+            out.push(item_of(strip(&old.name), parts.join(", "), old.co_producer));
+        }
+    }
+}
+
+/// What loading the user's preset `name` into `slot` is, on the sheet and
+/// in the notes: `Compressor on Bass` / `load your preset "Bass"`.
+pub fn preset_load_item(doc: &Document, slot: PluginInstanceId, name: &str) -> ChangeItem {
+    let plugin = doc.plugin_slot(slot).map(|s| shown_name(&s.plugin.name));
+    let plugin = plugin.unwrap_or_default();
+    let mut slots = doc.mixer().slots();
+    let on = slots.find(|(_, p)| p.id == slot).map(|(s, _)| s);
+    let on = on
+        .or_else(|| instrument_strip(doc, slot))
+        .and_then(|s| doc.mixer().strip(s).ok());
+    let change = format!("load your preset \"{}\"", shown_name(name));
+    match on {
+        Some(s) => {
+            let thing = format!("{plugin} on {}", shown_name(&s.name));
+            item_of(thing, change, s.co_producer)
+        }
+        None => item(plugin, change),
+    }
+}
+
 /// One part per overlay value of `b` that differs from `a`'s.
 fn param_parts(a: &PluginSlot, b: &PluginSlot, params: ParamLookup, parts: &mut Vec<String>) {
     let slot = shown_name(&b.plugin.name);
@@ -2825,6 +2887,9 @@ pub fn describe_with(before: &Document, after: &Document, params: ParamLookup) -
     destinations(before, after, &mut out);
     media_items(before, after, &mut out);
     song_settings(before, after, &mut out);
+    if out.is_empty() {
+        plugin_settings(before, after, &mut out);
+    }
     if out.is_empty() {
         out.push(item("The song".into(), "other changes".into()));
     }

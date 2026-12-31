@@ -75,6 +75,8 @@ pub enum StoreError {
     Changed,
     /// There is no preset with this name.
     Gone,
+    /// More than one preset has this name, so the name does not say which.
+    Several,
     /// The old file could not go to the Trash.
     Trash(String),
     /// The old file is in the Trash, and the new one could not be placed.
@@ -171,6 +173,16 @@ impl PresetStore {
             }
         }
         Err(StoreError::Gone)
+    }
+
+    /// The mark of the preset `name`, when it is the only one of its name.
+    /// Call it off the main thread.
+    pub fn only(&self, plugin: &PluginRef, name: &PresetName) -> Result<FileMark, StoreError> {
+        match self.named(plugin, name)?.as_slice() {
+            [] => Err(StoreError::Gone),
+            [one] => Ok(one.header.mark),
+            _ => Err(StoreError::Several),
+        }
     }
 
     /// Writes `p` as a new file. With `replace`, the preset of this name

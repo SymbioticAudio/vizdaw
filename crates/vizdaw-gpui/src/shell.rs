@@ -941,6 +941,10 @@ impl DocumentWindow {
             });
             return;
         }
+        if action.id.as_ref() == vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER {
+            crate::control::show_presets_folder(None, self.doc, cx);
+            return;
+        }
         // Close Detail Editor in an editor window closes that window, as
         // Close Window does (owner ruling 2026-12-01).
         if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {

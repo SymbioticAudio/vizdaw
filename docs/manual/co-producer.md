@@ -63,8 +63,9 @@ The records stay on this computer, outside your songs. Your assistant sees total
 
 Co-Producer can use VizDAW's [built-in effects](built-in-effects.md) on any system, so its recipes work even when you have no third-party plug-ins. It names them `builtin:` and the effect's ID, such as `builtin:compressor` or `builtin:channel-eq`.
 - Its plug-in list shows the built-in effects first, each with a category: EQ, dynamics, reverb, delay, modulation, distortion or utility. When no installed plug-in fits a job, it uses a built-in one and says so.
-- Reading an effect's parameters gives their units, choices and, for built-in effects, preset names. It can read Gain Reduction to tell you how hard a compressor is working.
-- `mixer.load_preset` loads a built-in effect's preset by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
+- Reading an effect's parameters gives their units, choices and, for built-in effects, factory preset names. For any plug-in it gives the names of your own [presets](presets.md). It can read Gain Reduction to tell you how hard a compressor is working.
+- `mixer.load_preset` loads a factory preset or one of your own by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
+- It can save a sound as a new preset, but never replaces one. It always asks before it renames or deletes one of yours, and a deleted one goes to the Trash. Undoing a request does not take away a preset it saved.
 - Recipes such as a drum bus, a shared reverb or a delay into a reverb name the built-in effects. "Keep the master from clipping" puts the Limiter on the master; the master is yours, so it asks first.
 
 ## Note writing commands

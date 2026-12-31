@@ -230,6 +230,9 @@ pub const OWN_BRANCHES: &[&str] = &[
     "looper.clear_all",
     // Its files are made by a job. It adds tracks, so it needs no yes.
     "looper.to_track",
+    // The user's preset files, which are in no song.
+    "mixer.rename_preset",
+    "mixer.delete_preset",
 ];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
@@ -333,6 +336,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("ui.theme", NOT_FOR_CO_PRODUCER),
     ("plugins.new_channel_eq", NOT_FOR_CO_PRODUCER),
     ("plugins.show_panels", NOT_FOR_CO_PRODUCER),
+    (
+        "plugins.show_presets_folder",
+        "only shows a folder; nothing to preview",
+    ),
     #[cfg(feature = "multiq-install")]
     ("plugins.install_multiq", NOT_FOR_CO_PRODUCER),
     ("plugins.default_eq", NOT_FOR_CO_PRODUCER),

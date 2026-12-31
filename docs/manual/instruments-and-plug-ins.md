@@ -38,6 +38,10 @@ Each plug-in has a window with its own editor. Double-click an insert, or choose
 
 Close the window with its close button or the close-window key. On Linux, plug-in editors run under X11 or XWayland. [[cmd:mixer.set_param]] sets a plug-in parameter by command.
 
+## Presets
+
+You can save the sound of any plug-in as a preset and load it in every song. See [Presets](presets.md).
+
 ## The Plugin Manager
 
 [[cmd:window.plugin_manager]] opens the Plugin Manager, which lists every plug-in VizDAW has found. The built-in effects are not listed there: they cannot be scanned or turned off.

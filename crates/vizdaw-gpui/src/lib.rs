@@ -371,7 +371,18 @@ pub fn quit_now(cx: &mut App) {
         s.close_all();
         cx.notify();
     });
+    wait_for_presets();
     cx.quit();
+}
+
+/// Lets a save, rename or delete of a preset end before the app goes: the
+/// files are written off the UI thread, and between the Trash and the new
+/// file of a replace there is none of the two. It waits a little longer
+/// than such work itself waits for another running copy.
+fn wait_for_presets() {
+    if !vizdaw_ffi::wait_for_preset_writes(std::time::Duration::from_secs(12)) {
+        core_fsafe::app_log!("quit while a preset was still being written");
+    }
 }
 
 /// How often the plug-ins' run loop is pumped: plug-in timers are often
@@ -496,6 +507,8 @@ pub fn run() {
         vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
         cx.on_app_quit(|_| {
+            // Also when the system ends the app, not `quit_now`.
+            wait_for_presets();
             core_fsafe::app_log::finish();
             async {}
         })
