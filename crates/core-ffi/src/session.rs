@@ -240,6 +240,11 @@ pub(crate) struct Inner {
     /// The running bounce's job and its plugin copies' token (plan 5f-2
     /// Ruling 6): ended once the job is no longer pending, or at close.
     bounce_copies: Option<(u64, u64)>,
+    /// The running Bounce in Place.
+    in_place: Option<bounce_in_place::InPlace>,
+    /// What finished ones made, by job (test hook).
+    #[cfg(feature = "test-hooks")]
+    in_place_made: std::collections::BTreeMap<u64, Vec<crate::bounce_in_place::Made>>,
     /// Finished bounces' files and media, by job (Ruling 10).
     bounce_results: std::collections::BTreeMap<u64, crate::bounce::BounceResultRow>,
     /// What To Track jobs made, by job.
@@ -462,6 +467,9 @@ impl Inner {
             wind_hold: false,
             meters: Default::default(),
             bounce_copies: None,
+            in_place: None,
+            #[cfg(feature = "test-hooks")]
+            in_place_made: Default::default(),
             bounce_results: Default::default(),
             to_track_results: Default::default(),
             interchange_report: None,
@@ -695,6 +703,7 @@ impl Inner {
             JobKindRow::Convert,
             JobKindRow::Relink,
             JobKindRow::Bounce,
+            JobKindRow::BounceInPlace,
             JobKindRow::ExternalEdit,
             JobKindRow::ExportProject,
             JobKindRow::ExportDawproject,
@@ -1423,11 +1432,13 @@ impl Session {
         }
         self.adopt_quiet_own(inner)?;
         let riding = inner.riding_params();
+        let unchanged = self.unchanged_plugins(inner);
         let history = &mut inner.history;
         let failed = plugins::with(self.id, |p| {
             p.map(|p| p.capture_all(history, &riding))
                 .unwrap_or_default()
         })?;
+        inner.stored(&unchanged);
         let all = failed.is_empty();
         for (id, e) in failed {
             let line = format!("{}: state not saved ({e})", slot_name(inner.doc(), id));
@@ -1522,6 +1533,7 @@ impl Session {
         let riding = inner.riding_params();
         let all = crate::dawproject::all_slots(inner.doc());
         let cached = inner.live_slots.clone();
+        let unchanged = self.unchanged_plugins(inner);
         let history = &mut inner.history;
         let (failed, live) = plugins::with(self.id, |p| match p {
             Some(p) => {
@@ -1535,6 +1547,7 @@ impl Session {
             }
             None => (Vec::new(), None),
         })?;
+        inner.stored(&unchanged);
         if let Some(l) = &live {
             inner.live_slots.clone_from(l);
         }
@@ -1688,6 +1701,9 @@ impl Session {
             });
         }
         inner.autosave_soon |= !r.loaded.is_empty();
+        if let Some(run) = &mut inner.in_place {
+            run.reported.extend(r.state_dirty.iter().copied());
+        }
         if !r.state_dirty.is_empty() && !inner.plugin_dirty {
             inner.plugin_dirty = true;
             // The title shows Edited.
@@ -6608,6 +6624,7 @@ impl Drop for Session {
             if inner.bounce_copies.is_some()
                 || inner.jobs.pending(&[
                     crate::jobs::JobKindRow::Bounce,
+                    crate::jobs::JobKindRow::BounceInPlace,
                     crate::jobs::JobKindRow::ExportProject,
                     crate::jobs::JobKindRow::ExportDawproject,
                     crate::jobs::JobKindRow::ImportProject,
@@ -6768,6 +6785,9 @@ pub(crate) fn discard(
         // What an external edit imported; its copy stays (plan 5f-3).
         Work::ExternalEdit { file, .. } => file.into_iter().flatten().map(|i| i.path).collect(),
         Work::LoopToTrack { files, .. } => files.into_iter().flatten().map(|i| i.path).collect(),
+        Work::BounceInPlace { files, .. } => {
+            files.into_iter().flatten().map(|m| m.file.path).collect()
+        }
         // An import wrote nothing; an export's files are in place and its
         // partials already gone (plan 6a).
         Work::ImportMidi { .. } | Work::ExportMidi { .. } | Work::ExportAaf { .. } => Vec::new(),
@@ -6821,7 +6841,10 @@ impl Session {
         let records = inner.recording.is_some()
             || inner.finishing
             || inner.pending_pass.is_some()
-            || inner.history.in_group();
+            || inner.history.in_group()
+            // Whether a bounce is still what the song plays is asked of the
+            // plug-ins.
+            || inner.in_place.is_some() && plugins::is_busy();
         for f in inner.jobs.finished(records) {
             let (id, kind, work, co_producer) = (f.id, f.kind, f.work, f.co_producer);
             if f.dropped {
@@ -6902,6 +6925,11 @@ impl Session {
                     changed |= r.state == JobStateRow::Done;
                     r
                 }
+                Work::BounceInPlace {
+                    plan,
+                    files,
+                    problems,
+                } => self.land_in_place(inner, &root, id, &plan, files, problems),
                 Work::Import { files, target } => {
                     match apply_import_as(inner, &root, files, target, &ImportAs::IMPORT) {
                         Ok((created, problems)) => {
@@ -7034,12 +7062,20 @@ impl Session {
         if inner.bounce_copies.is_some()
             && !inner.jobs.pending(&[
                 crate::jobs::JobKindRow::Bounce,
+                crate::jobs::JobKindRow::BounceInPlace,
                 crate::jobs::JobKindRow::ExportProject,
             ])
         {
             if let Some((_, token)) = inner.bounce_copies.take() {
                 plugins::end_bounce(token);
             }
+        }
+        // One that was cancelled did not land.
+        if !inner
+            .jobs
+            .pending(&[crate::jobs::JobKindRow::BounceInPlace])
+        {
+            inner.in_place = None;
         }
         if changed {
             inner.version += 1;
@@ -12345,7 +12381,10 @@ impl Session {
                 });
             }
             self.apply_jobs_after_edit(&mut inner);
-            if inner.jobs.pending(&[crate::jobs::JobKindRow::Bounce]) {
+            if inner.jobs.pending(&[
+                crate::jobs::JobKindRow::Bounce,
+                crate::jobs::JobKindRow::BounceInPlace,
+            ]) {
                 return Err(VizError::Busy {
                     message: "A bounce is running.".into(),
                 });
@@ -13162,6 +13201,7 @@ impl Session {
         use crate::jobs::JobKindRow;
         if inner.jobs.pending(&[
             JobKindRow::Bounce,
+            JobKindRow::BounceInPlace,
             JobKindRow::ImportMidi,
             JobKindRow::ExportMidi,
             JobKindRow::ExportProject,
@@ -13581,25 +13621,7 @@ impl Session {
         // The live states, as Save captures them (Ruling 6), with the
         // values the plugins were sent and the document does not have
         // yet (read first: a capture counts them as saved).
-        // An automated or riding parameter keeps its static value, as a
-        // capture keeps it (final review T4-M2; plan 5e-1 Ruling 15).
-        let slots = mixer::slot_ids(inner.doc());
-        let mut kept = core_model::automation::automated_targets(inner.doc());
-        kept.extend(inner.riding_params());
-        let sent: Vec<(PluginInstanceId, Vec<(ParamId, f64)>)> = plugins::with(self.id, |p| {
-            p.map(|p| {
-                slots
-                    .iter()
-                    .map(|id| {
-                        let mut v = p.uncommitted(*id);
-                        v.retain(|(param, _)| !kept.contains(&(*id, *param)));
-                        (*id, v)
-                    })
-                    .filter(|(_, v)| !v.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-        })?;
+        let sent = self.unsaved_moves(inner)?;
         self.capture_all(inner)?;
         let doc = with_params(inner.doc().clone(), sent);
         // The bounce's files are imported into the root.
@@ -13617,16 +13639,7 @@ impl Session {
             )?)
         };
         let token = copies.as_ref().map(|c| c.token);
-        #[cfg(feature = "test-hooks")]
-        let (cancel_at, fail_import_at) = (
-            inner.bounce_cancel_at.take(),
-            inner
-                .bounce_fail_import_at
-                .take()
-                .and_then(|k| usize::try_from(k).ok()),
-        );
-        #[cfg(not(feature = "test-hooks"))]
-        let (cancel_at, fail_import_at) = (None, None);
+        let (cancel_at, fail_import_at) = inner.bounce_hooks();
         let job = crate::bounce::Job {
             problems: plan
                 .offline_sentence()
@@ -13641,12 +13654,7 @@ impl Session {
             reserved: inner.reserved_names(),
             format,
             tail_cap_ms: crate::bounce::bounce_settings().tail_cap_ms,
-            copies: copies.map(|c| crate::bounce::Copies {
-                factory: c.factory,
-                ready: c.ready,
-                problems: c.problems,
-                loopers: c.loopers,
-            }),
+            copies: copies.map(Into::into),
             cancel_at,
             fail_import_at,
         };

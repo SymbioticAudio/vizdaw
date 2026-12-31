@@ -39,6 +39,13 @@ use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod files;
+mod stale;
+
+pub use files::Made;
+pub(crate) use files::{Job, run};
+pub(crate) use stale::{Alike, changed};
+
 /// What to bounce in place.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct InPlaceRequestRow {
@@ -81,7 +88,6 @@ pub(crate) struct Gone<'a> {
 }
 
 /// One render of the song.
-#[allow(dead_code)] // The render reads it (Task 6).
 pub(crate) struct Pass {
     /// The parts that play on `strips`.
     pub parts: Vec<Part>,
@@ -94,19 +100,27 @@ pub(crate) struct Pass {
 }
 
 /// How chosen parts are rendered.
-#[allow(dead_code)] // The render reads it (Task 6).
-pub(crate) struct InPlacePlan {
+pub struct InPlacePlan {
     /// The sequence.
-    pub seq: SeqId,
+    pub(crate) seq: SeqId,
     /// What is bounced, from the top track down, with the regions that go
     /// along. These, not the chosen ones, are muted when it lands.
-    pub parts: Vec<Part>,
-    /// The renders.
-    pub passes: Vec<Pass>,
+    pub(crate) parts: Vec<Part>,
+    /// The renders. None are left once it was rendered.
+    pub(crate) passes: Vec<Pass>,
     /// To compare with [`depends`] of the song when it lands.
-    pub depends: Depends,
+    pub(crate) depends: Depends,
     /// The song's rate.
-    pub rate: u32,
+    pub(crate) rate: u32,
+}
+
+/// Not the songs in it.
+impl std::fmt::Debug for InPlacePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InPlacePlan")
+            .field("parts", &self.parts)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The song as one part's render plays it.
@@ -494,7 +508,7 @@ fn passes(doc: &Document, seq: SeqId, parts: &[Heard]) -> Result<Vec<Pass>, Mode
 }
 
 /// "A", "A and B", "A, B and C".
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -511,7 +525,7 @@ fn once(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-fn track_name(doc: &Document, seq: SeqId, lane: LaneId) -> String {
+pub(crate) fn track_name(doc: &Document, seq: SeqId, lane: LaneId) -> String {
     match doc.lane(seq, lane) {
         Ok(l) if !l.name.trim().is_empty() => l.name.clone(),
         _ => "Track".into(),
@@ -625,7 +639,6 @@ pub(crate) fn check(
 }
 
 /// How `r` is rendered. The refusals are those of [`check`].
-#[allow(dead_code)] // The job calls it (Task 6).
 pub(crate) fn plan(doc: &Document, r: &InPlaceRequestRow) -> Result<InPlacePlan, VizError> {
     let seq = SeqId(r.seq);
     let ready = ready(doc, r)?.map_err(|message| VizError::Model { message })?;

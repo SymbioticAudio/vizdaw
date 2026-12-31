@@ -12,12 +12,13 @@
 use crate::error::VizError;
 use crate::format::BitDepthRow;
 use crate::jobs::{ImportTargetRow, Work};
+use crate::plugins::{BounceCopies, NewCopies};
 use core_engine::backend::AudioBackend;
 use core_engine::bounce::{BounceError, BounceSpec, BounceStats, HeardStem, SilentMidi, StemPoint};
 use core_engine::engine::{Engine, EngineConfig, SinkFactory};
-use core_engine::graph::NoInserts;
+use core_engine::graph::{InsertFactory, NoInserts};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
-use core_engine::schedule::TempoTable;
+use core_engine::schedule::{PlayOnly, TempoTable};
 use core_host::builtin::looper::LoopStore;
 use core_media::MediaError;
 use core_media::caf::{CafWriter, WriteMode};
@@ -818,8 +819,36 @@ pub(crate) struct Copies {
     pub ready: Arc<AtomicBool>,
     /// The copies that do not render offline.
     pub problems: Arc<Mutex<Vec<String>>>,
-    /// The copies' loopers, empty until [`run`] fills them.
+    /// The copies' loopers, empty until [`loaded`] fills them.
     pub loopers: Vec<(PluginInstanceId, Arc<LoopStore>)>,
+    /// Asks for copies for another render.
+    pub again: Arc<NewCopies>,
+}
+
+impl From<BounceCopies> for Copies {
+    fn from(c: BounceCopies) -> Copies {
+        Copies {
+            factory: c.factory,
+            ready: c.ready,
+            problems: c.problems,
+            loopers: c.loopers,
+            again: c.again,
+        }
+    }
+}
+
+/// The song an offline engine plays.
+pub(crate) struct Song<'a> {
+    pub doc: &'a Document,
+    pub seq: SeqId,
+    /// The online media.
+    pub media: &'a [MediaFile],
+    /// The media whose audio cannot be used, for the loops.
+    pub lost: &'a BTreeSet<MediaId>,
+    /// The media root.
+    pub root: &'a Path,
+    /// The render's rate.
+    pub rate: u32,
 }
 
 /// Everything a bounce job needs (all of it owned: it runs on its thread).
@@ -851,22 +880,35 @@ pub(crate) struct Job {
     pub fail_import_at: Option<usize>,
 }
 
+impl Job {
+    fn song(&self) -> Song<'_> {
+        Song {
+            doc: &self.doc,
+            seq: self.plan.seq,
+            media: &self.media,
+            lost: &self.lost,
+            root: &self.root,
+            rate: self.format.sample_rate,
+        }
+    }
+}
+
 /// The job's progress cell, and the test hook's cancel point.
-struct Progress<'a> {
-    cell: &'a AtomicU32,
-    cancel: &'a AtomicBool,
-    at: Option<f32>,
+pub(crate) struct Progress<'a> {
+    pub cell: &'a AtomicU32,
+    pub cancel: &'a AtomicBool,
+    pub at: Option<f32>,
 }
 
 impl Progress<'_> {
-    fn set(&self, p: f32) {
+    pub(crate) fn set(&self, p: f32) {
         self.cell.store(p.to_bits(), Ordering::Relaxed);
         if self.at.is_some_and(|a| p >= a) {
             self.cancel.store(true, Ordering::Relaxed);
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -874,7 +916,7 @@ impl Progress<'_> {
 /// Files removed when dropped: the temporary CAFs, and the imports until
 /// they are handed to the session.
 #[derive(Default)]
-struct Owned(Vec<PathBuf>);
+pub(crate) struct Owned(pub Vec<PathBuf>);
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -951,58 +993,50 @@ fn leveled(l: &core_media::loudness::Loudness, target: Option<f64>) -> LoudnessR
 }
 
 /// How the render ended.
-enum Rendered {
+pub(crate) enum Rendered {
     Done(BounceStats),
     Cancelled,
     Failed(String),
+}
+
+/// The factory of the plug-in copies, once they have loaded
+/// ([`crate::plugins::tick_bounces`]) and have the loops they play: all of
+/// them before the first block. Without copies the factory makes none. None:
+/// cancelled.
+pub(crate) fn loaded(
+    copies: Option<Copies>,
+    song: &Song<'_>,
+    problems: &mut Vec<String>,
+    prog: &Progress<'_>,
+) -> Option<Box<dyn InsertFactory>> {
+    let Some(c) = copies else {
+        return (!prog.cancelled()).then(|| Box::new(NoInserts) as Box<dyn InsertFactory>);
+    };
+    let until = Instant::now() + READY_WAIT;
+    while !c.ready.load(Ordering::SeqCst) && Instant::now() < until {
+        if prog.cancelled() {
+            return None;
+        }
+        std::thread::sleep(READY_POLL);
+    }
+    if prog.cancelled() {
+        return None;
+    }
+    problems.extend(crate::guard::lock(&c.problems).iter().cloned());
+    problems.extend(crate::loops_out::fill(song, &c.loopers, prog.cancel));
+    (!prog.cancelled()).then(|| Box::new(c.factory) as Box<dyn InsertFactory>)
 }
 
 /// Renders the plan's sources into `temps` (one float CAF each, in source
 /// order), adding what it learns to `problems`.
 fn render(
     job: &Job,
-    factory: Option<core_host::shelf::ShelfFactory>,
+    factory: Box<dyn InsertFactory>,
     temps: &mut Owned,
     problems: &mut Vec<String>,
     prog: &Progress<'_>,
 ) -> Rendered {
     let plan = &job.plan;
-    let rate = f64::from(job.format.sample_rate);
-    let mut cfg = EngineConfig::new(rate);
-    cfg.max_frames = BLOCK;
-    cfg.disk = DiskMode::Manual;
-    let (mut engine, renderer) = match Engine::new(cfg, sinks()) {
-        Ok(x) => x,
-        Err(e) => return Rendered::Failed(e.to_string()),
-    };
-    match factory {
-        Some(f) => engine.set_insert_factory(Box::new(f)),
-        None => engine.set_insert_factory(Box::new(NoInserts)),
-    }
-    engine.set_media(job.media.clone());
-    let report = match engine.load(&job.doc, plan.seq) {
-        Ok(r) => r,
-        Err(e) => return Rendered::Failed(e.to_string()),
-    };
-    for (id, _) in &report.graph.placeholders {
-        problems.push(format!(
-            "{} could not load for the bounce and was bypassed",
-            slot_name(&job.doc, *id)
-        ));
-    }
-    // Ruling 4 in a bounce (plan H5; review Minor 1): lanes on the Built-in
-    // Synth stay silent without its sounds, and the job says why. Their
-    // reason is "<destination>: <why>".
-    #[cfg(not(target_os = "macos"))]
-    if let Some(why) = core_synth::font_problem()
-        && report.unroutable.iter().any(|u| u.reason.ends_with(&why))
-    {
-        problems.push(format!("The Built-in Synth played nothing: {why}"));
-    }
-    let mut out = OfflineBackend::new(rate, BLOCK);
-    if let Err(e) = out.start(renderer) {
-        return Rendered::Failed(e.to_string());
-    }
     let files = plan.mix_path.is_some() || !plan.stem_files.is_empty();
     let spec = BounceSpec {
         mix: plan.mix,
@@ -1024,20 +1058,87 @@ fn render(
         end: plan.end,
         tail_cap: tail_frames(job.tail_cap_ms, job.format.sample_rate),
     };
-    let incoming = job.root.join(INCOMING_DIR);
+    // The file stems' leading silence (plan 6b Ruling 2): not the heard
+    // stems, which land where their audio begins.
+    let lead = if plan.mix {
+        (0, 0)
+    } else {
+        (plan.stem_files.len(), plan.lead)
+    };
+    render_song(
+        &job.song(),
+        None,
+        &spec,
+        lead,
+        factory,
+        &mut |_, _, _| {},
+        temps,
+        problems,
+        &mut |f| prog.set(0.8 * f),
+        prog.cancel,
+    )
+}
+
+/// Renders the sources of `spec` into `temps`, one float CAF each, in order,
+/// the first `lead.0` of them after `lead.1` frames of silence. With `only`
+/// the song plays just that. `hear` gets what is written after the silence;
+/// `progress` goes from 0 to 1. What it learns is added to `problems`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn render_song(
+    song: &Song<'_>,
+    only: Option<PlayOnly>,
+    spec: &BounceSpec,
+    lead: (usize, u64),
+    factory: Box<dyn InsertFactory>,
+    hear: &mut dyn FnMut(usize, &[f32], &[f32]),
+    temps: &mut Owned,
+    problems: &mut Vec<String>,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Rendered {
+    let rate = f64::from(song.rate);
+    let mut cfg = EngineConfig::new(rate);
+    cfg.max_frames = BLOCK;
+    cfg.disk = DiskMode::Manual;
+    let (mut engine, renderer) = match Engine::new(cfg, sinks()) {
+        Ok(x) => x,
+        Err(e) => return Rendered::Failed(e.to_string()),
+    };
+    engine.set_insert_factory(factory);
+    engine.set_media(song.media.to_vec());
+    engine.set_play_only(only);
+    let report = match engine.load(song.doc, song.seq) {
+        Ok(r) => r,
+        Err(e) => return Rendered::Failed(e.to_string()),
+    };
+    for (id, _) in &report.graph.placeholders {
+        problems.push(format!(
+            "{} could not load for the bounce and was bypassed",
+            slot_name(song.doc, *id)
+        ));
+    }
+    // Ruling 4 in a bounce (plan H5; review Minor 1): lanes on the Built-in
+    // Synth stay silent without its sounds, and the job says why. Their
+    // reason is "<destination>: <why>".
+    #[cfg(not(target_os = "macos"))]
+    if let Some(why) = core_synth::font_problem()
+        && report.unroutable.iter().any(|u| u.reason.ends_with(&why))
+    {
+        problems.push(format!("The Built-in Synth played nothing: {why}"));
+    }
+    let mut out = OfflineBackend::new(rate, BLOCK);
+    if let Err(e) = out.start(renderer) {
+        return Rendered::Failed(e.to_string());
+    }
+    let incoming = song.root.join(INCOMING_DIR);
     if let Err(e) = std::fs::create_dir_all(&incoming) {
         return Rendered::Failed(format!("{}: {e}", incoming.display()));
     }
     let mut writers = Vec::new();
-    for _ in 0..plan.sources() {
+    let sources = usize::from(spec.mix) + spec.stems.len() + spec.heard_stems.len();
+    for _ in 0..sources {
         let p = incoming.join(temp_name());
-        match CafWriter::create(
-            &p,
-            job.format.sample_rate,
-            2,
-            BitDepth::Float32,
-            WriteMode::Normal,
-        ) {
+        match CafWriter::create(&p, song.rate, 2, BitDepth::Float32, WriteMode::Normal) {
             Ok(w) => {
                 temps.0.push(p);
                 writers.push(w);
@@ -1049,12 +1150,10 @@ fn render(
             }
         }
     }
-    // The file stems' leading silence (plan 6b Ruling 2): not the heard
-    // stems, which land where their audio begins.
-    if plan.lead > 0 && !plan.mix {
+    if lead.1 > 0 {
         let zeros = vec![0f32; BLOCK as usize * 2];
-        for w in writers.iter_mut().take(plan.stem_files.len()) {
-            let mut left = plan.lead;
+        for w in writers.iter_mut().take(lead.0) {
+            let mut left = lead.1;
             while left > 0 {
                 let n = left.min(u64::from(BLOCK));
                 let samples = usize::try_from(n.saturating_mul(2)).unwrap_or(usize::MAX);
@@ -1069,9 +1168,10 @@ fn render(
     let stats = core_engine::bounce::bounce(
         &mut engine,
         &mut out,
-        &spec,
+        spec,
         BLOCK,
         &mut |k, l, r| {
+            hear(k, l, r);
             buf.clear();
             buf.extend(l.iter().zip(r).flat_map(|(a, b)| [*a, *b]));
             writers
@@ -1080,11 +1180,11 @@ fn render(
                 .write(&buf)
                 .map_err(|e| media_words(&e))
         },
-        &mut |f| prog.set(0.8 * f.clamp(0.0, 1.0)),
-        prog.cancel,
+        &mut |f| progress(f.clamp(0.0, 1.0)),
+        cancel,
     );
     for (m, why) in engine.take_stream_errors() {
-        let name = job
+        let name = song
             .doc
             .media()
             .get(&m)
@@ -1121,32 +1221,11 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
         at: job.cancel_at,
     };
     let copies = job.copies.take();
-    // 1. The copies load on the main thread (`plugins::tick_bounces`).
-    if let Some(c) = &copies {
-        let until = Instant::now() + READY_WAIT;
-        while !c.ready.load(Ordering::SeqCst) && Instant::now() < until {
-            if prog.cancelled() {
-                return Work::Cancelled;
-            }
-            std::thread::sleep(READY_POLL);
-        }
-    }
-    if prog.cancelled() {
-        return Work::Cancelled;
-    }
     let mut problems = std::mem::take(&mut job.problems);
-    let (factory, copy_problems, loopers) = match copies {
-        Some(c) => (Some(c.factory), Some(c.problems), c.loopers),
-        None => (None, None, Vec::new()),
-    };
-    if let Some(p) = &copy_problems {
-        problems.extend(crate::guard::lock(p).iter().cloned());
-    }
-    // The loops, all of them before the first block.
-    problems.extend(crate::loops_out::fill(&job, &loopers, cancel));
-    if prog.cancelled() {
+    // 1. The copies load on the main thread.
+    let Some(factory) = loaded(copies, &job.song(), &mut problems, &prog) else {
         return Work::Cancelled;
-    }
+    };
     let plan = job.plan.clone();
     let target = plan.add.then_some(ImportTargetRow {
         seq: plan.seq.0,

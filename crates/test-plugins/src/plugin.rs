@@ -502,7 +502,7 @@ struct Voice {
 pub struct Processor<'a> {
     shared: &'a Shared<'a>,
     rate: f32,
-    /// Gain's delay lines (one per channel) and write position.
+    /// Gain's or Echo's delay lines (one per channel) and write position.
     delay: [Vec<f32>; 2],
     pos: usize,
     /// Copies of the inputs (main L/R, sidechain L/R).
@@ -526,11 +526,15 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         }
         let lat = shared.want_latency.load(Ordering::Relaxed);
         shared.latency.store(lat, Ordering::Relaxed);
+        let line = match shared.kind {
+            Kind::Echo => crate::ECHO_FRAMES,
+            _ => lat,
+        };
         let max = cfg.max_frames_count as usize;
         Ok(Processor {
             shared,
             rate: cfg.sample_rate as f32,
-            delay: [vec![0.0; lat as usize], vec![0.0; lat as usize]],
+            delay: [vec![0.0; line as usize], vec![0.0; line as usize]],
             pos: 0,
             scratch: [
                 vec![0.0; max],
@@ -597,6 +601,10 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
                 let v = self.scratch[ch][i] * factor;
                 if lat == 0 {
                     *x = v;
+                } else if self.shared.kind == Kind::Echo {
+                    *x = v + 0.5 * self.delay[ch][pos];
+                    self.delay[ch][pos] = *x;
+                    pos = (pos + 1) % lat;
                 } else {
                     *x = self.delay[ch][pos];
                     self.delay[ch][pos] = v;

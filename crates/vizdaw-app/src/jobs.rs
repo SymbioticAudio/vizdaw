@@ -235,6 +235,7 @@ pub fn failure_title(kind: JobKindRow) -> &'static str {
         K::ImportAaf => "AAF Import Failed",
         K::ImportStems => "Stems Import Failed",
         K::LoopToTrack => "To Track Failed",
+        K::BounceInPlace => "Bounce in Place Failed",
     }
 }
 
@@ -257,6 +258,7 @@ pub fn job_text(kind: JobKindRow) -> &'static str {
         K::ImportAaf => "Importing AAF…",
         K::ImportStems => "Importing Stems…",
         K::LoopToTrack => "Putting the loop on a track…",
+        K::BounceInPlace => "Bouncing in place…",
     }
 }
 

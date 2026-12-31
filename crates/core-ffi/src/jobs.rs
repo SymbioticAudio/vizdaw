@@ -48,6 +48,8 @@ pub enum JobKindRow {
     ImportStems,
     /// Put a loop on new tracks (To Track).
     LoopToTrack,
+    /// Bounce in Place.
+    BounceInPlace,
 }
 
 /// Where a job is.
@@ -240,6 +242,16 @@ pub enum Work {
         /// A file for each track, or why there are none.
         files: Result<Vec<Imported>, String>,
     },
+    /// Bounce in Place.
+    BounceInPlace {
+        /// What was bounced.
+        plan: Box<crate::bounce_in_place::InPlacePlan>,
+        /// A file for each channel that sounded, or why there are none.
+        files: Result<Vec<crate::bounce_in_place::Made>, String>,
+        /// What else to say: plug-ins that could not load, a disk that fell
+        /// behind.
+        problems: Vec<String>,
+    },
     /// Cancelled before it finished (whatever it wrote is removed).
     Cancelled,
 }
@@ -264,6 +276,7 @@ impl Work {
             Work::ImportAaf { result, .. } => result.is_ok(),
             Work::ImportStems { result, .. } => result.is_ok(),
             Work::LoopToTrack { files, .. } => files.is_ok(),
+            Work::BounceInPlace { files, .. } => files.is_ok(),
             // A merge is never swapped in while the song records: it fails
             // at once, in words of its own.
             Work::MergeDawproject { .. }

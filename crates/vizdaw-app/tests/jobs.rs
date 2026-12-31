@@ -519,6 +519,11 @@ fn job_texts_and_failure_titles_are_swifts() {
             "Putting the loop on a track…",
             "To Track Failed",
         ),
+        (
+            K::BounceInPlace,
+            "Bouncing in place…",
+            "Bounce in Place Failed",
+        ),
     ];
     for (k, text, title) in all {
         assert_eq!(job_text(k), text);

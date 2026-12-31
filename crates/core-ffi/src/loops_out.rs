@@ -12,7 +12,7 @@
 //! start, by the other exports for every looper whose loops are in none of
 //! their files. A looper without loops is never named.
 
-use crate::bounce::{Job, media_words, strip_name};
+use crate::bounce::{Song, media_words, strip_name};
 use crate::media::OfflineReasonRow;
 use core_dsp::looper::LayerPcm;
 use core_host::builtin::looper::{LayerSound, LoopStore, layer_at_rate};
@@ -190,23 +190,23 @@ pub(crate) fn read_for_loop(
 /// reads all their files. Returns a line for each layer that cannot be had,
 /// or not all of it; the bounce goes on with what there is.
 pub(crate) fn fill(
-    job: &Job,
+    song: &Song<'_>,
     stores: &[(PluginInstanceId, Arc<LoopStore>)],
     cancel: &AtomicBool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    let Ok(seq) = job.doc.sequence(job.plan.seq) else {
+    let Ok(seq) = song.doc.sequence(song.seq) else {
         return problems;
     };
-    let rate = f64::from(job.format.sample_rate);
+    let rate = f64::from(song.rate);
     let start = core_engine::bounce::song_start(seq, rate);
     for (id, store) in stores {
         store.play_from(start);
-        let Some(slot) = job.doc.plugin_slot(*id).filter(|s| !s.bypass) else {
+        let Some(slot) = song.doc.plugin_slot(*id).filter(|s| !s.bypass) else {
             continue;
         };
         let set = slot.looper.as_deref();
-        let Some(set) = set.filter(|s| s.with_song && s.seq == job.plan.seq) else {
+        let Some(set) = set.filter(|s| s.with_song && s.seq == song.seq) else {
             continue;
         };
         let mut set = set.clone();
@@ -222,16 +222,16 @@ pub(crate) fn fill(
                 if cancel.load(Ordering::Relaxed) {
                     return problems;
                 }
-                let Some(item) = job.doc.media().get(&l.media) else {
+                let Some(item) = song.doc.media().get(&l.media) else {
                     continue;
                 };
-                if job.lost.contains(&l.media) {
+                if song.lost.contains(&l.media) {
                     problems.push(offline(&item.name));
                     continue;
                 }
                 // At the bounce's rate here and not in the store, which would
                 // begin without it.
-                let (pcm, problem) = read_for_loop(item, &job.root, row, l.speed, rate);
+                let (pcm, problem) = read_for_loop(item, song.root, row, l.speed, rate);
                 problems.extend(problem);
                 if let Some(pcm) = pcm {
                     sounds.insert(l.media, LayerSound::new(&pcm));

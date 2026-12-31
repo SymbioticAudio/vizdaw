@@ -58,8 +58,9 @@ pub const NO_SEQUENCE: &str = "No sequence is shown.";
 
 /// Jobs the core cannot run an export beside (Swift
 /// `ForDawModel.blocking`); a held merge blocks too.
-pub const BLOCKING: [JobKindRow; 11] = [
+pub const BLOCKING: [JobKindRow; 12] = [
     JobKindRow::Bounce,
+    JobKindRow::BounceInPlace,
     JobKindRow::ImportMidi,
     JobKindRow::ExportMidi,
     JobKindRow::ExportProject,

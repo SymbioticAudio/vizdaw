@@ -1,12 +1,32 @@
-//! Bounce in Place in a session: whether it can run now, and what it would
-//! do ([`crate::bounce_in_place`]).
+//! Bounce in Place in a session: whether it can run now, what it would do
+//! ([`crate::bounce_in_place`]), and the job that makes its files.
+//!
+//! **A Save while it renders** may store other bytes for a plug-in's
+//! settings though nobody changed them. The bounce lands all the same: each
+//! time settings are stored, those of a plug-in that nobody had touched are
+//! noted as the same sound.
 
-use super::{Inner, Session, VizError, edit_open_busy, ffi_guard, mixer, plugins, recording_busy};
-use crate::bounce_in_place::{Gone, InPlaceCheckRow, InPlaceRequestRow, check, refused};
-use crate::jobs::JobKindRow;
+use super::{
+    Inner, Session, VizError, edit_open_busy, ffi_guard, mixer, plugins, recording_busy,
+    remove_unkept, with_params,
+};
+use crate::bounce::{BLOCK, bounce_settings, tail_frames};
+use crate::bounce_in_place::{
+    Alike, Gone, InPlaceCheckRow, InPlacePlan, InPlaceRequestRow, Job, Made, changed, check,
+    depends, listed, plan, refused, run, track_name,
+};
+use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
 use core_model::ids::PluginInstanceId;
+#[cfg(feature = "test-hooks")]
+use core_model::ids::StripId;
+use core_model::mixer::ParamId;
+use core_model::query::bounced::Part;
+#[cfg(feature = "test-hooks")]
+use core_model::time::Tick;
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Instant;
 
 impl Inner {
     /// Why no Bounce in Place may start now, whatever is chosen.
@@ -17,13 +37,44 @@ impl Inner {
         if self.history.in_transaction() {
             return Err(edit_open_busy());
         }
-        if self.jobs.pending(&[JobKindRow::Bounce]) {
+        if self
+            .jobs
+            .pending(&[JobKindRow::Bounce, JobKindRow::BounceInPlace])
+        {
             return Err(VizError::Busy {
                 message: "A bounce is running.".into(),
             });
         }
         self.media_jobs_idle()
     }
+}
+
+/// The values each plug-in was sent that the song does not have.
+pub(super) type Unsaved = Vec<(PluginInstanceId, Vec<(ParamId, f64)>)>;
+
+/// What is known of a bounce until it lands, besides its job.
+pub(super) struct InPlace {
+    job: u64,
+    /// The sources' names.
+    names: Vec<String>,
+    alike: Alike,
+    /// What could not be stored when it began. It is in the render.
+    unsaved: Unsaved,
+    /// The plug-ins that said since that their settings changed.
+    pub(super) reported: BTreeSet<PluginInstanceId>,
+}
+
+/// "Pad changed while it was being bounced, so nothing was added."
+fn changed_line(names: &[String]) -> String {
+    let it = if names.len() == 1 {
+        "it was"
+    } else {
+        "they were"
+    };
+    format!(
+        "{} changed while {it} being bounced, so nothing was added.",
+        listed(names)
+    )
 }
 
 #[uniffi::export]
@@ -53,5 +104,228 @@ impl Session {
             };
             check(inner.doc(), &r, &gone)
         })
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Starts Bounce in Place with `r`, and answers its job. A
+    /// [`InPlaceCheckRow::refusal`] is an error, and so is its question unless
+    /// `without_missing` says yes to it. A loop's take that has just ended is
+    /// waited for.
+    pub fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        ffi_guard(|| {
+            self.settle_loops(Instant::now() + crate::record::FINISH_WAIT)?;
+            {
+                let mut inner = self.lock_inner();
+                self.apply_jobs_after_edit(&mut inner);
+                inner.in_place_waits()?;
+            }
+            let check = self.bounce_in_place_check(r.clone())?;
+            let question = check.question.filter(|_| !without_missing);
+            if let Some(message) = check.refusal.or(question) {
+                return Err(VizError::Model { message });
+            }
+            let mut inner = self.lock_inner();
+            inner.in_place_waits()?;
+            self.start_in_place(&mut inner, &r)
+        })
+    }
+}
+
+impl Session {
+    fn start_in_place(&self, inner: &mut Inner, r: &InPlaceRequestRow) -> Result<u64, VizError> {
+        // What a plug-in was sent and the song does not have is heard too.
+        let sent = self.unsaved_moves(inner)?;
+        self.capture_all(inner)?;
+        let mut plan = plan(inner.doc(), r)?;
+        for pass in &mut plan.passes {
+            pass.doc = with_params(pass.doc.clone(), sent.clone());
+        }
+        let doc = inner.doc();
+        let rate = plan.rate;
+        let of = |p: &Part| track_name(doc, plan.seq, p.lane);
+        let names = plan.parts.iter().map(of).collect();
+        let alike = Alike::new(doc, &mixer::slot_ids(doc));
+        let unsaved = self.unsaved_moves(inner)?;
+        let root = inner.made_root(self.id)?;
+        let first = plan.passes.first().map(|p| &p.doc);
+        let copies = match first.filter(|d| !mixer::slot_ids(d).is_empty()) {
+            Some(d) => Some(plugins::start_bounce(self.id, d, f64::from(rate), BLOCK)?),
+            None => None,
+        };
+        let token = copies.as_ref().map(|c| c.token);
+        let (cancel_at, fail_import_at) = inner.bounce_hooks();
+        let job = Job {
+            media: crate::media::files(inner.doc(), &root, &inner.offline, &inner.only_loops),
+            lost: crate::loops_out::lost(&inner.offline),
+            root,
+            reserved: inner.reserved_names(),
+            tail_cap: tail_frames(bounce_settings().tail_cap_ms, rate),
+            copies: copies.map(Into::into),
+            cancel_at,
+            fail_import_at,
+            plan,
+        };
+        let spawned = inner.spawn_job(JobKindRow::BounceInPlace, move |progress, cancel| {
+            run(job, progress, cancel)
+        });
+        let id = match spawned {
+            Ok(id) => id,
+            Err(e) => {
+                token.into_iter().for_each(plugins::end_bounce);
+                return Err(e);
+            }
+        };
+        inner.bounce_copies = token.map(|t| (id, t));
+        inner.in_place = Some(InPlace {
+            job: id,
+            names,
+            alike,
+            unsaved,
+            reported: BTreeSet::new(),
+        });
+        Ok(id)
+    }
+
+    /// The values the plug-ins were sent and the song does not have. An
+    /// automated or riding parameter keeps the song's static value, as a
+    /// capture keeps it (final review T4-M2; plan 5e-1 Ruling 15).
+    pub(super) fn unsaved_moves(&self, inner: &Inner) -> Result<Unsaved, VizError> {
+        let slots = mixer::slot_ids(inner.doc());
+        let mut kept = core_model::automation::automated_targets(inner.doc());
+        kept.extend(inner.riding_params());
+        plugins::with(self.id, |p| {
+            let Some(p) = p else { return Vec::new() };
+            let moves = slots.iter().map(|id| {
+                let mut v = p.uncommitted(*id);
+                v.retain(|(param, _)| !kept.contains(&(*id, *param)));
+                (*id, v)
+            });
+            moves.filter(|(_, v)| !v.is_empty()).collect()
+        })
+    }
+
+    /// The plug-ins that were changed since `run` began and whose change the
+    /// song may not have yet.
+    fn touched(
+        &self,
+        inner: &Inner,
+        run: &InPlace,
+    ) -> Result<BTreeSet<PluginInstanceId>, VizError> {
+        let mut touched = run.reported.clone();
+        let unsaved = self.unsaved_moves(inner)?;
+        let new = unsaved.iter().filter(|m| !run.unsaved.contains(m));
+        touched.extend(new.map(|(id, _)| *id));
+        touched.extend(inner.held.iter().map(|g| g.slot));
+        touched.extend(inner.held_own.iter().copied());
+        touched.extend(plugins::with(self.id, |p| {
+            p.map(|p| p.pending_own_changes()).unwrap_or_default()
+        })?);
+        Ok(touched)
+    }
+
+    /// Before the plug-ins' settings are stored in the song: those that sound
+    /// as they did when the running bounce began, for [`Inner::stored`].
+    pub(super) fn unchanged_plugins(&self, inner: &Inner) -> BTreeSet<PluginInstanceId> {
+        let Some(run) = &inner.in_place else {
+            return BTreeSet::new();
+        };
+        let Ok(touched) = self.touched(inner, run) else {
+            return BTreeSet::new();
+        };
+        let mut same = run.alike.unchanged(inner.doc());
+        same.retain(|id| !touched.contains(id));
+        same
+    }
+
+    /// Takes the files of a finished job, unless they are no longer what the
+    /// song plays.
+    pub(super) fn land_in_place(
+        &self,
+        inner: &mut Inner,
+        root: &Path,
+        job: u64,
+        plan: &InPlacePlan,
+        files: Result<Vec<Made>, String>,
+        problems: Vec<String>,
+    ) -> JobRow {
+        let kind = JobKindRow::BounceInPlace;
+        let run = inner.in_place.take();
+        let ended = |state, why, problems| row(job, kind, state, why, problems, vec![]);
+        let files = match files {
+            Ok(files) => files,
+            Err(why) => return ended(JobStateRow::Failed, Some(why), problems),
+        };
+        if let Some(why) = self.no_longer(inner, plan, run.filter(|r| r.job == job)) {
+            let keep = inner.kept();
+            for f in &files {
+                remove_unkept(root, &f.file.path, &keep);
+            }
+            return ended(JobStateRow::Failed, Some(why), problems);
+        }
+        #[cfg(feature = "test-hooks")]
+        inner.in_place_made.insert(job, files);
+        ended(JobStateRow::Done, None, problems)
+    }
+
+    /// Why a render of `plan` is not what the song plays now.
+    fn no_longer(&self, inner: &Inner, plan: &InPlacePlan, run: Option<InPlace>) -> Option<String> {
+        let rate = inner.doc().settings().format.sample_rate;
+        let Some((run, touched)) = run.and_then(|run| {
+            let touched = self.touched(inner, &run).ok()?;
+            Some((run, touched))
+        }) else {
+            return Some("The song could not be compared, so nothing was added.".into());
+        };
+        let now = depends(inner.doc(), plan.seq, &plan.parts, rate);
+        let names: Vec<String> = changed(&plan.depends, now, &run.alike, &touched)
+            .into_iter()
+            .filter_map(|i| run.names.get(i).cloned())
+            .collect();
+        (!names.is_empty()).then(|| changed_line(&names))
+    }
+}
+
+impl Inner {
+    /// The plug-ins' settings were stored; those of `unchanged` sound as
+    /// before.
+    pub(super) fn stored(&mut self, unchanged: &BTreeSet<PluginInstanceId>) {
+        let doc = self.history.doc();
+        if let Some(run) = &mut self.in_place {
+            run.alike.add(doc, unchanged);
+        }
+    }
+
+    /// The next bounce's test hooks: where it cancels itself, and which file
+    /// it cannot write.
+    pub(super) fn bounce_hooks(&mut self) -> (Option<f32>, Option<usize>) {
+        #[cfg(feature = "test-hooks")]
+        return (
+            self.bounce_cancel_at.take(),
+            self.bounce_fail_import_at
+                .take()
+                .and_then(|k| usize::try_from(k).ok()),
+        );
+        #[cfg(not(feature = "test-hooks"))]
+        (None, None)
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Session {
+    /// The files that job `job` of [`Session::bounce_in_place`] left in the
+    /// song's folder (test hook): each file's part, counted from the top
+    /// track, its channel, its first frame's place, its path, and whether its
+    /// tail was cut. Not exported to Swift.
+    pub fn debug_in_place_made(&self, job: u64) -> Vec<(usize, StripId, Tick, String, bool)> {
+        let inner = self.lock_inner();
+        let made = inner.in_place_made.get(&job).into_iter().flatten();
+        made.map(|m| (m.part, m.from, m.tick, m.file.path.clone(), m.tail_cut))
+            .collect()
     }
 }
