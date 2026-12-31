@@ -13,8 +13,8 @@ use crate::command::{
 };
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::event::EventBody;
-use crate::ids::{LaneId, SeqId};
+use crate::event::{Event, EventBody};
+use crate::ids::{DestId, LaneId, SeqId};
 use crate::lane::{Lane, Take};
 use crate::mixer::StripKind;
 
@@ -322,17 +322,53 @@ fn same_lane(old: &Lane, new: &Lane, rescales: bool) -> bool {
             .all(|(a, b)| same_take(a, b, rescales))
 }
 
-/// Whether two takes hold the same events; with `rescales`, the same IDs
-/// at the same ticks.
+/// Whether two takes hold the same events; with `rescales`, whatever the
+/// frame numbers of their audio regions.
 fn same_take(old: &Take, new: &Take, rescales: bool) -> bool {
     let Take { id, name, events } = old;
     *id == new.id
         && *name == new.name
         && if rescales {
-            events.ptr_eq(&new.events) || events.keys().eq(new.events.keys())
+            events.ptr_eq(&new.events)
+                || (events.len() == new.events.len()
+                    && events
+                        .values()
+                        .zip(new.events.values())
+                        .all(|(a, b)| same_but_frames(a, b)))
         } else {
             *events == new.events
         }
+}
+
+/// Whether two events differ in nothing but the frame numbers of an audio
+/// region.
+fn same_but_frames(old: &Event, new: &Event) -> bool {
+    if old == new {
+        return true;
+    }
+    let mut old = old.clone();
+    if let (
+        EventBody::AudioRegion {
+            source_offset,
+            length,
+            fade_in,
+            fade_out,
+            ..
+        },
+        EventBody::AudioRegion {
+            source_offset: new_offset,
+            length: new_length,
+            fade_in: new_in,
+            fade_out: new_out,
+            ..
+        },
+    ) = (&mut old.body, &new.body)
+    {
+        (*source_offset, *length) = (*new_offset, *new_length);
+        fade_in.length_frames = new_in.length_frames;
+        fade_out.length_frames = new_out.length_frames;
+    }
+    old == *new
 }
 
 /// Refuses a command that names track `lane` when it is locked, for one
@@ -347,9 +383,15 @@ pub(crate) fn refuse_locked(doc: &Document, seq: SeqId, lane: LaneId) -> Result<
 
 /// The locked track that keeps automation of `target` in `seq` from being
 /// written, by name: one whose active take holds points for it, else the
-/// first of the tracks that play its channel when all of them are locked.
+/// first one heard through its channel when no unlocked track plays that.
 /// A bus, the master and a VCA are played by no track. An unknown sequence
 /// blocks nothing.
+///
+/// The two sides count differently, so that a doubt refuses. An unlocked
+/// track plays one channel, the one the app shows for it
+/// ([`crate::marks::lane_strip`]): its output path's, else its
+/// destination's (with an instrument's further outputs). A locked track is heard through both, and through every
+/// destination its single notes, drum rows and pattern rows name.
 pub fn blocks_automation(doc: &Document, seq: SeqId, target: AutomationTarget) -> Option<String> {
     let seq = doc.sequence(seq).ok()?;
     if !seq.lanes.iter().any(|l| l.locked) {
@@ -366,27 +408,140 @@ pub fn blocks_automation(doc: &Document, seq: SeqId, target: AutomationTarget) -
     if let Some(l) = seq.lanes.iter().find(holds) {
         return Some(l.name.clone());
     }
-    let mut playing = seq.lanes.iter().filter(|l| plays(doc, l, target));
-    let first = playing.next()?;
-    (first.locked && playing.all(|l| l.locked)).then(|| first.name.clone())
+    let kind = strip_of(doc, target)
+        .and_then(|s| doc.mixer().strip(s).ok())
+        .map(|s| s.kind);
+    let velocity = match target {
+        AutomationTarget::VelocityScale(d) => Some(d),
+        _ => None,
+    };
+    // Whether what is sent to `d` comes through the channel, or has its
+    // velocities scaled.
+    let through = |d: DestId| match kind {
+        _ if velocity.is_some() => velocity == Some(d),
+        Some(StripKind::Instrument(x) | StripKind::InstrumentOutput(x, _)) => x == d,
+        Some(StripKind::BuiltinSynth) => doc
+            .instruments()
+            .get(&d)
+            .is_some_and(|d| d.kind.is_builtin_synth()),
+        Some(StripKind::AudioPath(_) | StripKind::Bus | StripKind::Master) | None => false,
+    };
+    let on_path = |l: &Lane| {
+        l.audio_out
+            .is_some_and(|o| kind == Some(StripKind::AudioPath(o)))
+    };
+    let on_dest = |l: &Lane| l.midi_dest.is_some_and(through);
+    let plays = |l: &Lane| {
+        // A destination's velocities are no channel's.
+        on_path(l) || ((l.audio_out.is_none() || velocity.is_some()) && on_dest(l))
+    };
+    if seq.lanes.iter().any(|l| !l.locked && plays(l)) {
+        return None;
+    }
+    let heard = |l: &&Lane| l.locked && (on_path(l) || on_dest(l) || single_dests(l).any(through));
+    seq.lanes.iter().find(heard).map(|l| l.name.clone())
 }
 
-/// Whether `lane` plays through the channel `target` belongs to, or the
-/// destination whose velocities it scales.
-fn plays(doc: &Document, lane: &Lane, target: AutomationTarget) -> bool {
-    if let AutomationTarget::VelocityScale(d) = target {
-        return lane.midi_dest == Some(d);
-    }
-    let strip = strip_of(doc, target).and_then(|s| doc.mixer().strip(s).ok());
-    match strip.map(|s| s.kind) {
-        Some(StripKind::AudioPath(o)) => lane.audio_out == Some(o),
-        Some(StripKind::Instrument(d) | StripKind::InstrumentOutput(d, _)) => {
-            lane.midi_dest == Some(d)
+/// The destinations that parts of `lane` name for themselves: its drum
+/// rows, and the events and pattern rows of its active take.
+fn single_dests(lane: &Lane) -> impl Iterator<Item = DestId> + '_ {
+    let rows = lane.drum.iter().flat_map(|d| d.rows.iter());
+    let events = lane.active().into_iter().flat_map(|t| t.events.values());
+    rows.filter_map(|r| r.dest).chain(events.flat_map(|e| {
+        let rows = e.pattern().into_iter().flat_map(|p| p.rows.iter());
+        e.dest.into_iter().chain(rows.filter_map(|r| r.dest))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::apply;
+    use crate::event::{Fade, FadeShape};
+    use crate::time::Tick;
+
+    /// No command changes more than frame numbers when it rescales, so the
+    /// track after it is made here.
+    #[test]
+    fn rescaling_changes_only_frame_numbers() {
+        let seq = SeqId(0);
+        let run = |d: &Document, c: Command| apply(d, &c).unwrap().doc;
+        let new = SequenceCmd::New { name: "S".into() };
+        let d = run(&Document::new(), Command::Sequence(new));
+        let mut d = run(
+            &d,
+            Command::Media(MediaCmd::Add {
+                path: "Media/a.caf".into(),
+                sample_rate: 44_100,
+                channels: 2,
+                length_frames: 441_000,
+                content_hash: None,
+                name: None,
+                origin: None,
+            }),
+        );
+        let media = *d.media().keys().next().unwrap();
+        let lane = d.sequence(seq).unwrap().lanes[0].id;
+        d = run(
+            &d,
+            Command::Audio(AudioCmd::Insert {
+                seq,
+                lane,
+                tick: Tick(0),
+                media,
+                source_offset: 100,
+                length: 1_000,
+                gain_db: 0.0,
+                fade_in: Fade::default(),
+                fade_out: Fade::default(),
+            }),
+        );
+        let old = d.lane(seq, lane).unwrap();
+        let checked = |f: &dyn Fn(&mut Event)| {
+            let mut new = old.clone();
+            for t in new.takes.iter_mut() {
+                let mut e = t.events.values().next().unwrap().clone();
+                f(&mut e);
+                t.events.insert(e.key(), e);
+            }
+            same_lane(old, &new, true)
+        };
+        assert!(checked(&|e| {
+            if let EventBody::AudioRegion {
+                source_offset,
+                length,
+                fade_in,
+                fade_out,
+                ..
+            } = &mut e.body
+            {
+                (*source_offset, *length) = (200, 2_000);
+                (fade_in.length_frames, fade_out.length_frames) = (5, 6);
+            }
+        }));
+        for field in ["media", "gain", "name", "crossfade", "shape"] {
+            let changed = checked(&|e| {
+                let EventBody::AudioRegion {
+                    media,
+                    gain_db,
+                    name,
+                    crossfade,
+                    fade_in,
+                    ..
+                } = &mut e.body
+                else {
+                    panic!("no region")
+                };
+                match field {
+                    "media" => media.0 += 1,
+                    "gain" => *gain_db = 1.0,
+                    "name" => *name = Some("N".into()),
+                    "crossfade" => *crossfade = true,
+                    _ => fade_in.shape = FadeShape::EqualPower,
+                }
+            });
+            assert!(!changed, "{field}");
         }
-        Some(StripKind::BuiltinSynth) => lane
-            .midi_dest
-            .and_then(|d| doc.instruments().get(&d))
-            .is_some_and(|d| d.kind.is_builtin_synth()),
-        Some(StripKind::Bus | StripKind::Master) | None => false,
+        assert!(!checked(&|e| e.mute = true));
     }
 }

@@ -96,11 +96,8 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &
             .unwrap_or_default();
         for l in &s.lanes {
             // A lane moved in from another sequence is not new.
-            let o = old
-                .get(&l.id)
-                .copied()
-                .or_else(|| find_lane(before, l.id))
-                .map(|o| (o.name.as_str(), o.co_producer));
+            let was = old.get(&l.id).copied().or_else(|| find_lane(before, l.id));
+            let o = was.map(|o| (o.name.as_str(), o.co_producer));
             let (marked, name) = match (o, sources.get(&l.id)) {
                 (None, Some(src)) => {
                     // The source's mark is as it was before the step.
@@ -113,6 +110,8 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &
                 }
                 _ => settled(o, &l.name, l.co_producer, acting),
             };
+            // The lock's check has run: a locked track keeps its name.
+            let name = name.filter(|_| !was.is_some_and(|o| o.locked));
             if marked != l.co_producer || name.is_some() {
                 changes.push((seq, l.id, marked, name));
             }
