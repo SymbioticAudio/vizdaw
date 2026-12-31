@@ -322,18 +322,25 @@ impl Song {
         slot
     }
 
-    /// The song in a folder of its own, and open. `audio` are its files.
+    /// The song in a folder of its own, and open. `audio` are its files, each
+    /// the same on both sides.
     pub fn saved(self, audio: &[(&str, &[f32])]) -> Disk {
+        let both = |(name, x): &(&str, &[f32])| (name.to_string(), [x.to_vec(), x.to_vec()]);
+        self.saved_in_stereo(&audio.iter().map(both).collect::<Vec<_>>())
+    }
+
+    /// The same, with each file's left and right side.
+    pub fn saved_in_stereo(self, audio: &[(String, [Vec<f32>; 2])]) -> Disk {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("P.vizdaw");
         let doc = self.b.finish();
         let depth = doc.settings().format.depth;
         core_model::file::save(&doc, &pkg).unwrap();
         std::fs::create_dir_all(pkg.join("Media")).unwrap();
-        for (name, samples) in audio {
+        for (name, [left, right]) in audio {
             let path = pkg.join(format!("Media/{name}.caf"));
             let mut w = CafWriter::create(&path, RATE, 2, depth, WriteMode::Normal).unwrap();
-            let both: Vec<f32> = samples.iter().flat_map(|x| [*x, *x]).collect();
+            let both: Vec<f32> = left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect();
             w.write(&both).unwrap();
             w.finish().unwrap();
         }

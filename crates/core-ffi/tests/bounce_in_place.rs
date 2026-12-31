@@ -95,7 +95,6 @@ fn the_file_starts_at_the_first_region() {
     done(d.x);
 }
 
-/// The file is where it was in the song, the pickup included.
 /// The new region's ramp comes before a sound that is not loud yet, too.
 #[test]
 fn a_sound_that_begins_softly_is_not_ramped() {
@@ -116,6 +115,7 @@ fn a_sound_that_begins_softly_is_not_ramped() {
     done(d.x);
 }
 
+/// The file is where it was in the song, the pickup included.
 #[test]
 fn a_pickup_is_in_the_file() {
     let _g = serial();
