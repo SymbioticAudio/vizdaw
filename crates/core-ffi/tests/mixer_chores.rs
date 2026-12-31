@@ -301,6 +301,7 @@ fn the_list_offers_only_usable_plugins() {
             "clap:vizdaw.test.bank",
             "clap:vizdaw.test.crasher",
             "clap:vizdaw.test.ducker",
+            "clap:vizdaw.test.echo",
             "clap:vizdaw.test.gain",
             "clap:vizdaw.test.gui",
             "clap:vizdaw.test.hanger",
