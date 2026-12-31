@@ -1537,7 +1537,8 @@ fn caption_item(label: &str, text: &str, width: f32, scope: &mut RegistryScope) 
 
 /// A command button (Swift `CommandButtonItem`): its face's icon and
 /// label, its tooltip (in the tree as its value) and accessibility label;
-/// enabled as its menu item, a click runs what that item runs.
+/// enabled as its menu item, a click runs what that item runs. A looper's
+/// press plays in time: it runs when the mouse goes down.
 fn command_button(
     n: usize,
     id: &str,
@@ -1561,6 +1562,13 @@ fn command_button(
             false,
         ))
         .when(f.enabled, |b| {
+            if matches!(&*id, "looper.loop_1" | "looper.loop_2" | "looper.stop") {
+                let pressed = cx.listener(move |this, _, _, cx| {
+                    let at = crate::press_time::clicked(cx);
+                    crate::looper_keys::run(&id, this.doc(), Some(at), cx);
+                });
+                return b.on_mouse_down(MouseButton::Left, pressed);
+            }
             b.on_click(cx.listener(move |this, _, window, cx| this.press_command(&id, window, cx)))
         });
     crate::sheet_host::with_help(button, f.tooltip.clone()).into_any_element()

@@ -99,11 +99,17 @@ pub(crate) fn down(cx: &mut App) -> Option<u64> {
 
 /// The host clock's time of the left mouse press being handled.
 pub(crate) fn clicked(cx: &App) -> u64 {
+    looper::host_ns(clicked_at(cx))
+}
+
+/// When the left mouse press being handled was made.
+pub(crate) fn clicked_at(cx: &App) -> Instant {
     let age = match cx.try_global::<FactsSource>() {
         Some(f) => (f.0)().age,
         None => live_click(),
     };
-    at(click_age(age), Instant::now())
+    let now = Instant::now();
+    now.checked_sub(click_age(age)).unwrap_or(now)
 }
 
 /// How long ago a mouse press said to be `age` old was: one older than

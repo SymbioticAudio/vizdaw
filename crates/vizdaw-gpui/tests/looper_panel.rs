@@ -16,13 +16,14 @@ use mixer_support::{Setup, setup};
 use vizdaw_app::DocumentStore;
 use vizdaw_app::looper::{
     BODY, Ink, LayerPeaks, LoopId, LoopState, LoopView, LooperCommand, LooperLive, LooperPanel,
-    PEAKS, RingShape,
+    PEAKS, Press, RingShape,
 };
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_gpui::plugin_windows::{self, PluginWindowView};
+use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
 use vizdaw_gpui::registry::Element;
 
 use core_model::looper::{LoopStopAt, LoopUnit};
@@ -738,6 +739,42 @@ fn a_loop_is_pressed_when_the_button_goes_down(cx: &mut TestAppContext) {
     assert_eq!(w.sent(), vec!["looper.loop_2 slot=10"]);
     w.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     assert_eq!(w.sent(), Vec::<String>::new());
+}
+
+/// The app was busy before it saw the click: a ring and Stop count from the
+/// click, Clear All from the end of the hold.
+#[gpui::test]
+fn a_click_counts_from_when_it_was_made(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    let age = 200_000_000;
+    w.cx.update(|_, cx| {
+        let facts = KeyFacts {
+            age: Duration::from_nanos(age),
+            repeat: None,
+        };
+        set_key_facts(move || facts, cx);
+    });
+    let left = MouseButton::Left;
+    for (label, press) in [("Loop 1", Press::Loop(LoopId::One)), ("Stop", Press::Stop)] {
+        let at = w.element("button", label).bounds.center();
+        let before = vizdaw_ffi::clock::now_ns();
+        w.cx.simulate_mouse_down(at, left, Modifiers::none());
+        let after = vizdaw_ffi::clock::now_ns();
+        let (slot, got, time) = *w.s.fake.looper_presses().last().unwrap();
+        assert_eq!((slot, got), (10, press));
+        // The two clocks are read a moment apart.
+        let near = before - age - 1_000_000..=after - age + 1_000_000;
+        assert!(near.contains(&time), "{label}: {time} is not in {near:?}");
+        if press == Press::Stop {
+            let before = vizdaw_ffi::clock::now_ns();
+            w.wait(2_000);
+            let (_, got, time) = *w.s.fake.looper_presses().last().unwrap();
+            assert_eq!(got, Press::ClearAll);
+            assert!(time + 1_000_000 >= before, "the hold ended now");
+        }
+        w.cx.simulate_mouse_up(at, left, Modifiers::none());
+    }
 }
 
 const STOP: &str = "looper.stop slot=10";

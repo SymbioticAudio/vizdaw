@@ -106,9 +106,14 @@ impl PluginWindowView {
         self.send(action, Instant::now(), false, cx);
     }
 
+    /// For a mouse press: it counts from the click.
+    fn send_clicked(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.send(action, crate::press_time::clicked_at(cx), false, cx);
+    }
+
     fn stop_down(&mut self, place: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.param_up(cx);
-        self.send_now(Action::Stop, cx);
+        self.send_clicked(Action::Stop, cx);
         self.drag = Some(Drag::Looper(LooperDrag::Stop(place)));
         self.looper.hold = Some(cx.spawn(async move |view, cx| {
             let clock = cx.background_executor().clone();
@@ -681,7 +686,7 @@ impl Draw<'_> {
                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
                     let at = e.position - place.get().origin;
                     if model::on_ring((at.x.into(), at.y.into())) {
-                        pressed.update(cx, |v, cx| v.send_now(action, cx)).ok();
+                        pressed.update(cx, |v, cx| v.send_clicked(action, cx)).ok();
                     }
                 })
                 .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
