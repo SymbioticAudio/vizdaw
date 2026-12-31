@@ -188,10 +188,12 @@ pub(crate) fn read_for_loop(
 /// Gives the bounce's own loopers the loops they play, ready at its rate, and
 /// the place that Play from the start begins at. Not for the main thread: it
 /// reads all their files. Returns a line for each layer that cannot be had,
-/// or not all of it; the bounce goes on with what there is.
+/// or not all of it; the bounce goes on with what there is. Those that cannot
+/// be read are added to `unread`.
 pub(crate) fn fill(
     song: &Song<'_>,
     stores: &[(PluginInstanceId, Arc<LoopStore>)],
+    unread: &mut BTreeSet<MediaId>,
     cancel: &AtomicBool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
@@ -235,6 +237,8 @@ pub(crate) fn fill(
                 problems.extend(problem);
                 if let Some(pcm) = pcm {
                     sounds.insert(l.media, LayerSound::new(&pcm));
+                } else {
+                    unread.insert(l.media);
                 }
             }
         }

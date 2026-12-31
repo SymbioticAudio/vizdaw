@@ -11,7 +11,7 @@
 //! | `vizdaw.test.crasher` | crashes when activated: SIGSEGV, unless [`set_crash`] chose another way for its copy of the bundle |
 //! | `vizdaw.test.hanger` | never returns from activate |
 //! | `vizdaw.test.timer` | passes audio through; registers host timers and file descriptors (CLAP `timer-support`, `posix-fd-support`) on command: the unlisted `PARAM_TIMER_*`/`PARAM_FD_*` switches; it counts its callbacks, read back as parameter values. It has a headless embedded editor (CLAP `gui`, Cocoa, X11 or Win32) that draws nothing and reports what the host told it (`PARAM_GUI_*`) |
-//! | `vizdaw.test.echo` | repeats what comes in every [`ECHO_FRAMES`] frames, each repeat at half the level of the one before |
+//! | `vizdaw.test.echo` | repeats what comes in every [`ECHO_FRAMES`] frames, times its Gain, each repeat at half the level of the one before |
 //! | `vizdaw.test.gui` | passes audio through; on Linux, a real embedded X11 editor (CLAP `gui`): in `gui.create` it connects to the X server and registers a host timer and its connection's descriptor; it draws a [`GUI_COLOR`] child window under the host's parent, and from its first timer callback after `show` asks the host to grow it by [`GUI_GROW`] points (`request_resize`). On Windows, a real embedded Win32 editor: a child window under the host's parent whose hue turns on a `WM_TIMER` and inverts on a click, counting its paints and clicks (`gui_win32.rs`). What it saw reads back as `PARAM_GUI_*` values. On macOS it has no editor |
 //!
 //! Creating a CLAP plug-in gives the creating thread a thread-exit
@@ -136,7 +136,7 @@ impl Kind {
     }
 }
 
-/// Frames from one repeat of the echo plugin to the next.
+/// Frames from one repeat of the echo plugin to the next, at Gain 1.
 pub const ECHO_FRAMES: u32 = 24_000;
 
 /// Gain parameter id (0 … 2, default 1).

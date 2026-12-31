@@ -241,6 +241,7 @@ fn spec(end_beats: i64) -> BounceSpec {
         start: Tick::ZERO,
         end: Tick(end_beats * Q),
         tail_cap: 480_000,
+        to_cap: false,
     }
 }
 
@@ -576,6 +577,29 @@ fn a_ring_is_kept_to_its_last_loud_frame() {
     );
     assert!(got[0][(stats.frames - 1) as usize].abs() > 0.1);
     assert!(stats.frames < 7 * QF + 12_000 + (TAIL_QUIET_SECONDS * 48_000.0) as u64);
+}
+
+/// To the limit, the silence and all: a repeat may follow it.
+#[test]
+fn a_render_to_the_cap_does_not_stop_at_silence() {
+    for ring in [None, Some("ring=12000")] {
+        let (d, seq) = doc(0, ring);
+        let mut r = rig(&d, seq);
+        let (got, stats) = run(
+            &mut r,
+            &BounceSpec {
+                tail_cap: 100_001,
+                to_cap: true,
+                ..spec(7)
+            },
+        );
+        assert_eq!((stats.tail, stats.frames), (100_001, 7 * QF + 100_001));
+        let (d, seq) = doc(0, ring);
+        let (short, _) = run(&mut rig(&d, seq), &spec(7));
+        let (same, rest) = got[0].split_at(short[0].len());
+        assert!(same == short[0].as_slice());
+        assert!(rest.iter().all(|x| *x == 0.0));
+    }
 }
 
 #[test]

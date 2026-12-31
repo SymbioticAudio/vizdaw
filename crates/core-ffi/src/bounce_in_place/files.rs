@@ -4,15 +4,20 @@
 //! **What is in a file.** It begins where its part does, and ends where the
 //! last of its tail is gone, or at the limit. It lands as a region, whose
 //! edges ramp: where the song has room before a sound that is loud at once,
-//! the file begins earlier by the ramp. A region begins on a tick, so the
-//! file's first frame is one that a tick has.
+//! the file begins earlier by the ramp, and where the limit leaves room
+//! it ends later by it. A region begins on a tick, so the file's first frame
+//! is one that a tick has.
+//!
+//! **What fails it.** A plug-in or a file that the song has and the render
+//! did not get: the song would lose it when the part is muted.
 
-use super::{InPlacePlan, Pass};
+use super::{Gone, InPlacePlan, Missing, Pass, hear, listed, look};
 use crate::bounce::{
-    BLOCK, Copies, Owned, Progress, Rendered, Song, loaded, media_words, render_song,
+    BLOCK, Copies, Lacks, Owned, Progress, Rendered, Song, loaded, media_words, render_song,
 };
 use crate::jobs::Work;
-use core_engine::bounce::{BounceSpec, StemPoint, TAIL_QUIET_SECONDS, TAIL_THRESHOLD, window};
+use crate::media::OfflineReasonRow;
+use core_engine::bounce::{BounceSpec, StemPoint, TAIL_THRESHOLD, window};
 use core_engine::schedule::{EDGE_FADE_SECONDS, PlayOnly, TempoTable};
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -22,7 +27,7 @@ use core_model::command::bounce::bounced_names;
 use core_model::document::Document;
 use core_model::error::ModelError;
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{MediaId, StripId};
+use core_model::ids::{MediaId, PluginInstanceId, StripId};
 use core_model::query::bounced::taken;
 use core_model::query::{flatten, seq_length};
 use core_model::selection::ViewFilter;
@@ -188,6 +193,11 @@ fn make(job: &mut Job, problems: &mut Vec<String>, prog: &Progress<'_>) -> Resul
 struct Ear {
     /// The frames heard so far.
     at: u64,
+    /// Where its part begins.
+    first: u64,
+    /// The first frame that is written: the first that is not silent in the
+    /// part, or a loud one before it.
+    from: Option<u64>,
     /// The first loud frame, and the end of the last one before `limit`.
     loud: Option<(u64, u64)>,
     /// Where its tail must end.
@@ -199,11 +209,18 @@ struct Ear {
 }
 
 impl Ear {
-    fn hear(&mut self, left: &[f32], right: &[f32]) {
+    /// How many of these frames, from the first on, no file needs.
+    fn hear(&mut self, left: &[f32], right: &[f32]) -> usize {
+        let begin = self.at;
         for (l, r) in left.iter().zip(right) {
             let at = self.at;
             self.at += 1;
-            if l.abs().max(r.abs()) < TAIL_THRESHOLD {
+            let level = l.abs().max(r.abs());
+            let loud = level >= TAIL_THRESHOLD;
+            if self.from.is_none() && at < self.limit && (loud || level > 0.0 && at >= self.first) {
+                self.from = Some(at);
+            }
+            if !loud {
                 continue;
             }
             if at < self.limit {
@@ -212,6 +229,12 @@ impl Ear {
             } else if at - self.limit < self.look {
                 self.cut = true;
             }
+        }
+        match self.from {
+            Some(from) if begin < self.limit => {
+                usize::try_from(from.saturating_sub(begin)).unwrap_or(usize::MAX)
+            }
+            _ => left.len(),
         }
     }
 }
@@ -243,7 +266,8 @@ fn render(
         root: &job.root,
         rate: job.plan.rate,
     };
-    let Some(factory) = loaded(copies, &song, problems, prog) else {
+    let mut lacks = Lacks::default();
+    let Some(factory) = loaded(copies, &song, &mut lacks, problems, prog) else {
         return Err(Stop::Cancelled);
     };
     let s = doc.sequence(seq)?;
@@ -253,8 +277,7 @@ fn render(
     let table = TempoTable::build(&s.tempo, start, rate);
     let parts = heard(job, pass)?;
     let last = parts.values().map(|h| h.last).max().unwrap_or(start);
-    // A little further, to tell a tail that ends from one that is cut.
-    let look = (TAIL_QUIET_SECONDS * rate).round() as u64;
+    let look = look(rate);
     let cap = job.plan.tail_cap.saturating_add(look);
     let to = window(&table, last, seq_length(doc, seq)?, cap);
     let spec = BounceSpec {
@@ -265,17 +288,22 @@ fn render(
         start,
         end: to.play_end,
         tail_cap: to.tail_cap,
+        // An echo may take longer to repeat than any silence it waits for.
+        to_cap: true,
     };
     let only = PlayOnly {
         parts: pass.parts.clone(),
         strips: spec.stems.iter().copied().collect(),
     };
+    let begin_of = |part: &usize| parts.get(part).map_or(0, |h| table.tick_to_frame(h.first));
     let end = |part: &usize| parts.get(part).map_or(0, |h| table.tick_to_frame(h.last));
     let mut ears: Vec<Ear> = pass
         .strips
         .iter()
         .map(|(part, _)| Ear {
             at: 0,
+            first: begin_of(part),
+            from: None,
             loud: None,
             limit: end(part).saturating_add(job.plan.tail_cap),
             look,
@@ -289,12 +317,9 @@ fn render(
         &spec,
         (0, 0),
         factory,
-        &mut |k, l, r| {
-            if let Some(ear) = ears.get_mut(k) {
-                ear.hear(l, r);
-            }
-        },
+        &mut |k, l, r| ears.get_mut(k).map_or(0, |ear| ear.hear(l, r)),
         temps,
+        &mut lacks,
         problems,
         progress,
         prog.cancel,
@@ -304,25 +329,29 @@ fn render(
         Rendered::Cancelled => return Err(Stop::Cancelled),
         Rendered::Failed(why) => return Err(Stop::Failed(why)),
     }
+    if let Some(why) = lacking(job, pass, &lacks)? {
+        return Err(Stop::Failed(why));
+    }
     let edge = (rate * EDGE_FADE_SECONDS).round() as u64;
-    let temps = temps.0.iter().skip(first_temp);
+    let written: Vec<PathBuf> = temps.0.iter().skip(first_temp).cloned().collect();
     let mut out = Vec::new();
-    for (((part, strip), ear), temp) in pass.strips.iter().zip(&ears).zip(temps) {
+    for (((part, strip), ear), temp) in pass.strips.iter().zip(&ears).zip(written) {
         let (Some((loud, gone)), Some(h)) = (ear.loud, parts.get(part)) else {
+            temps.remove(&temp);
             continue;
         };
         let tick = begin(&table, start, h.first, loud.saturating_sub(edge));
         let from = table.tick_to_frame(tick);
         let last = table.tick_to_frame(h.last);
-        // The ramp comes after what ends with the part. A tail that goes on
-        // longer is down to nothing where it ends.
-        let to = gone.max(gone.min(last) + edge).max(last).min(ear.limit);
+        // The ramp comes after the sound, if the limit leaves room for it.
+        let to = (gone + edge).max(last).min(ear.limit);
         let order = h.channels.iter().position(|s| s == strip);
         out.push(Take {
             place: (*part, order.unwrap_or(usize::MAX)),
             from: *strip,
             tick,
-            temp: temp.clone(),
+            temp,
+            temp_from: ear.from.unwrap_or(loud),
             rate: job.plan.rate,
             start: from,
             frames: to.saturating_sub(from),
@@ -330,6 +359,58 @@ fn render(
         });
     }
     Ok(out)
+}
+
+/// Why the files of `pass` are not what the song plays: what its parts are
+/// heard through and the render went on without, though it was there when the
+/// bounce was planned.
+fn lacking(job: &Job, pass: &Pass, lacks: &Lacks) -> Result<Option<String>, ModelError> {
+    if lacks.slots.is_empty() && lacks.faulted.is_empty() && lacks.media.is_empty() {
+        return Ok(None);
+    }
+    let plan = &job.plan;
+    let failed = &lacks.slots | &lacks.faulted;
+    let media = lacks.media.iter();
+    let gone = Gone {
+        slots: &failed,
+        media: &media.map(|m| (*m, OfflineReasonRow::Missing)).collect(),
+    };
+    let mut lost = Missing::default();
+    for i in pass.strips.iter().map(|(i, _)| *i).collect::<BTreeSet<_>>() {
+        let (Some(part), Some(was)) = (plan.parts.get(i), plan.depends.parts.get(i)) else {
+            continue;
+        };
+        let part = std::slice::from_ref(part);
+        for h in hear(&pass.doc, plan.seq, part, plan.tail_cap)? {
+            let new = h.missing(plan.seq, &gone);
+            let of = new.slots.iter().filter(|s| !was.missing.slots.contains(s));
+            lost.slots.extend(of);
+            lost.files
+                .extend(new.files.difference(&was.missing.files).copied());
+        }
+    }
+    let slots = lost.slots.iter().copied();
+    let (unloaded, stopped) = slots.partition(|s| lacks.slots.contains(s));
+    let of_slots = |slots: Vec<PluginInstanceId>| Missing {
+        slots,
+        ..Missing::default()
+    };
+    let files = Missing {
+        files: lost.files,
+        ..Missing::default()
+    };
+    let whys: Vec<String> = [
+        (of_slots(unloaded), "could not load for the bounce"),
+        (of_slots(stopped), "stopped working during the bounce"),
+        (files, "could not be read"),
+    ]
+    .into_iter()
+    .filter_map(|(of, what)| {
+        let names = super::once(of.names(&pass.doc));
+        (!names.is_empty()).then(|| format!("{} {what}, so nothing was added.", listed(&names)))
+    })
+    .collect();
+    Ok((!whys.is_empty()).then(|| whys.join(" ")))
 }
 
 /// What the parts that `pass` takes are in it, by their index in the plan.
@@ -377,10 +458,11 @@ struct Take {
     place: (usize, usize),
     from: StripId,
     tick: Tick,
-    /// What was rendered, from the song's start.
+    /// What was rendered, from the song's frame `temp_from` on.
     temp: PathBuf,
+    temp_from: u64,
     rate: u32,
-    /// The first frame of `temp` it has, and how many.
+    /// Its first frame in the song, and how many it has.
     start: u64,
     frames: u64,
     tail_cut: bool,
@@ -397,7 +479,7 @@ impl MediaImporter for Take {
         })
     }
 
-    /// Its frames, with silence where the render had ended.
+    /// Its frames, with silence before and after what was rendered.
     fn decode(
         &self,
         _: &Path,
@@ -415,11 +497,110 @@ impl MediaImporter for Take {
             }
             let n = (self.frames - done).min(u64::from(BLOCK));
             let out = buf.get_mut(..2 * n as usize).unwrap_or_default();
-            let read = temp.read(self.start + done, out, &mut scratch)?;
-            out.iter_mut().skip(2 * read).for_each(|x| *x = 0.0);
+            out.fill(0.0);
+            let at = self.start + done;
+            let before = self.temp_from.saturating_sub(at).min(n);
+            if let Some(out) = out.get_mut(2 * before as usize..) {
+                let at = (at + before).saturating_sub(self.temp_from);
+                let read = temp.read(at, out, &mut scratch)?;
+                out.iter_mut().skip(2 * read).for_each(|x| *x = 0.0);
+            }
             sink(out)?;
             done += n;
         }
         Ok(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{InPlaceRequestRow, plan};
+    use super::*;
+    use core_engine::fixtures::{Builder, Q};
+    use core_media::caf::{CafWriter, WriteMode};
+    use core_model::event::Fade;
+
+    /// A second of audio at beat 64, and one of silence. What is rendered
+    /// before the sound is nowhere, and the silent channel's file is gone.
+    #[test]
+    fn a_render_keeps_only_what_sounds() {
+        const CAP: u64 = 24_000;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut b = Builder::new();
+        let (seq, late) = b.sequence("Song", "Late", None).unwrap();
+        let quiet = b.lane(seq, "Quiet", None).unwrap();
+        std::fs::create_dir(root.join("Media")).unwrap();
+        let depth = b.doc().settings().format.depth;
+        for (lane, name, beat, level) in [(late, "late", 64, 0.5), (quiet, "quiet", 0, 0.0)] {
+            let path = format!("Media/{name}.caf");
+            let mut w =
+                CafWriter::create(&root.join(&path), 48_000, 2, depth, WriteMode::Normal).unwrap();
+            w.write(&[level; 96_000]).unwrap();
+            w.finish().unwrap();
+            let m = b.media(&path, 48_000, 2).unwrap();
+            let none = Fade::default();
+            b.region(seq, lane, beat * Q, m, 0, 48_000, 0.0, none, none)
+                .unwrap();
+        }
+        let doc = b.finish();
+        let ask = InPlaceRequestRow {
+            seq: seq.0,
+            lanes: vec![late.0, quiet.0],
+            regions: vec![],
+        };
+        let gone = Gone {
+            slots: &BTreeSet::new(),
+            media: &BTreeMap::new(),
+        };
+        let mut plan = plan(&doc, &ask, &gone, CAP).unwrap();
+        let passes = std::mem::take(&mut plan.passes);
+        let job = Job {
+            plan,
+            media: crate::media::files(&doc, &root, &BTreeMap::new(), &BTreeSet::new()),
+            lost: BTreeSet::new(),
+            root: root.clone(),
+            reserved: BTreeSet::new(),
+            copies: None,
+            cancel_at: None,
+            fail_import_at: None,
+        };
+        let (cell, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+        let prog = Progress {
+            cell: &cell,
+            cancel: &cancel,
+            at: None,
+        };
+        let (mut temps, mut problems) = (Owned::default(), Vec::new());
+        let mut takes = Vec::new();
+        for pass in &passes {
+            let made = render(
+                &job,
+                pass,
+                None,
+                &mut temps,
+                &mut problems,
+                &mut |_| {},
+                &prog,
+            );
+            takes.extend(made.unwrap_or_else(|_| panic!("{problems:?}")));
+        }
+        assert_eq!((takes.len(), temps.0.len()), (1, 1));
+        let at = 64 * 24_000;
+        assert!((at..at + 10).contains(&takes[0].temp_from));
+        let there = std::fs::read_dir(root.join("Media/.incoming")).unwrap();
+        assert_eq!(there.count(), 1);
+        let kept = CafReader::open(&takes[0].temp).unwrap().info().frames;
+        let most = 48_000 + CAP + u64::from(BLOCK);
+        assert!((48_000..=most).contains(&kept), "{kept}");
+        // The file begins with the part, and has silence there.
+        let mut all = Vec::new();
+        let sink = &mut |x: &[f32]| {
+            all.extend_from_slice(x);
+            Ok(())
+        };
+        takes[0].decode(Path::new(""), 0, sink, &cancel).unwrap();
+        assert_eq!(all.len() as u64, 2 * takes[0].frames);
+        assert_eq!(takes[0].start + takes[0].frames, at + 48_000 + 72);
     }
 }

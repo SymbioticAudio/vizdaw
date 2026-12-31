@@ -13,10 +13,10 @@ use crate::error::VizError;
 use crate::format::BitDepthRow;
 use crate::jobs::{ImportTargetRow, Work};
 use crate::plugins::{BounceCopies, NewCopies};
-use core_engine::backend::AudioBackend;
+use core_engine::backend::{AudioBackend, InstrumentNode};
 use core_engine::bounce::{BounceError, BounceSpec, BounceStats, HeardStem, SilentMidi, StemPoint};
 use core_engine::engine::{Engine, EngineConfig, SinkFactory};
-use core_engine::graph::{InsertFactory, NoInserts};
+use core_engine::graph::{EffectNode, InsertFactory, NoInserts};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::schedule::{PlayOnly, TempoTable};
 use core_host::builtin::looper::LoopStore;
@@ -29,6 +29,7 @@ use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::mixer::{ParamId, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -918,6 +919,14 @@ impl Progress<'_> {
 #[derive(Default)]
 pub(crate) struct Owned(pub Vec<PathBuf>);
 
+impl Owned {
+    /// Removes `path` now.
+    pub(crate) fn remove(&mut self, path: &Path) {
+        let _ = std::fs::remove_file(path);
+        self.0.retain(|p| p != path);
+    }
+}
+
 impl Drop for Owned {
     fn drop(&mut self) {
         for p in &self.0 {
@@ -992,6 +1001,60 @@ fn leveled(l: &core_media::loudness::Loudness, target: Option<f64>) -> LoudnessR
     }
 }
 
+/// What a render went on without.
+#[derive(Default)]
+pub(crate) struct Lacks {
+    /// The plug-ins that had no copy: it did not load, or not in time.
+    pub slots: BTreeSet<PluginInstanceId>,
+    /// The plug-ins that were bypassed on the way: they gave errors, or what
+    /// is no sound.
+    pub faulted: BTreeSet<PluginInstanceId>,
+    /// The files that could not be read.
+    pub media: BTreeSet<MediaId>,
+}
+
+/// A factory that notes the slots it could make nothing for. The engine's
+/// report has only the inserts among them.
+struct Noting {
+    make: Box<dyn InsertFactory>,
+    none: Arc<Mutex<BTreeSet<PluginInstanceId>>>,
+}
+
+impl Noting {
+    fn noted<T>(&self, slot: &PluginSlot, made: Result<T, String>) -> Result<T, String> {
+        if made.is_err() {
+            crate::guard::lock(&self.none).insert(slot.id);
+        }
+        made
+    }
+}
+
+impl InsertFactory for Noting {
+    fn make(
+        &mut self,
+        slot: &PluginSlot,
+        sample_rate: f64,
+        max_frames: u32,
+    ) -> Result<Box<dyn EffectNode>, String> {
+        let made = self.make.make(slot, sample_rate, max_frames);
+        self.noted(slot, made)
+    }
+
+    fn make_instrument(
+        &mut self,
+        slot: &PluginSlot,
+        sample_rate: f64,
+        max_frames: u32,
+    ) -> Result<Box<dyn InstrumentNode>, String> {
+        let made = self.make.make_instrument(slot, sample_rate, max_frames);
+        self.noted(slot, made)
+    }
+
+    fn param_stepped(&self, slot: PluginInstanceId, param: ParamId) -> bool {
+        self.make.param_stepped(slot, param)
+    }
+}
+
 /// How the render ended.
 pub(crate) enum Rendered {
     Done(BounceStats),
@@ -1002,10 +1065,11 @@ pub(crate) enum Rendered {
 /// The factory of the plug-in copies, once they have loaded
 /// ([`crate::plugins::tick_bounces`]) and have the loops they play: all of
 /// them before the first block. Without copies the factory makes none. None:
-/// cancelled.
+/// cancelled. Loops that could not be read are added to `lacks`.
 pub(crate) fn loaded(
     copies: Option<Copies>,
     song: &Song<'_>,
+    lacks: &mut Lacks,
     problems: &mut Vec<String>,
     prog: &Progress<'_>,
 ) -> Option<Box<dyn InsertFactory>> {
@@ -1023,7 +1087,13 @@ pub(crate) fn loaded(
         return None;
     }
     problems.extend(crate::guard::lock(&c.problems).iter().cloned());
-    problems.extend(crate::loops_out::fill(song, &c.loopers, prog.cancel));
+    let unread = &mut lacks.media;
+    problems.extend(crate::loops_out::fill(
+        song,
+        &c.loopers,
+        unread,
+        prog.cancel,
+    ));
     (!prog.cancelled()).then(|| Box::new(c.factory) as Box<dyn InsertFactory>)
 }
 
@@ -1057,6 +1127,7 @@ fn render(
         start: plan.start,
         end: plan.end,
         tail_cap: tail_frames(job.tail_cap_ms, job.format.sample_rate),
+        to_cap: false,
     };
     // The file stems' leading silence (plan 6b Ruling 2): not the heard
     // stems, which land where their audio begins.
@@ -1071,8 +1142,9 @@ fn render(
         &spec,
         lead,
         factory,
-        &mut |_, _, _| {},
+        &mut |_, _, _| 0,
         temps,
+        &mut Lacks::default(),
         problems,
         &mut |f| prog.set(0.8 * f),
         prog.cancel,
@@ -1081,8 +1153,10 @@ fn render(
 
 /// Renders the sources of `spec` into `temps`, one float CAF each, in order,
 /// the first `lead.0` of them after `lead.1` frames of silence. With `only`
-/// the song plays just that. `hear` gets what is written after the silence;
-/// `progress` goes from 0 to 1. What it learns is added to `problems`.
+/// the song plays just that. `hear` gets each source's frames after that
+/// silence, and says how many at their beginning are not to be written;
+/// `progress` goes from 0 to 1. What it learns is added to `lacks` and
+/// `problems`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn render_song(
     song: &Song<'_>,
@@ -1090,8 +1164,9 @@ pub(crate) fn render_song(
     spec: &BounceSpec,
     lead: (usize, u64),
     factory: Box<dyn InsertFactory>,
-    hear: &mut dyn FnMut(usize, &[f32], &[f32]),
+    hear: &mut dyn FnMut(usize, &[f32], &[f32]) -> usize,
     temps: &mut Owned,
+    lacks: &mut Lacks,
     problems: &mut Vec<String>,
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
@@ -1104,13 +1179,18 @@ pub(crate) fn render_song(
         Ok(x) => x,
         Err(e) => return Rendered::Failed(e.to_string()),
     };
-    engine.set_insert_factory(factory);
+    let none = Arc::default();
+    engine.set_insert_factory(Box::new(Noting {
+        make: factory,
+        none: Arc::clone(&none),
+    }));
     engine.set_media(song.media.to_vec());
     engine.set_play_only(only);
     let report = match engine.load(song.doc, song.seq) {
         Ok(r) => r,
         Err(e) => return Rendered::Failed(e.to_string()),
     };
+    lacks.slots.append(&mut crate::guard::lock(&none));
     for (id, _) in &report.graph.placeholders {
         problems.push(format!(
             "{} could not load for the bounce and was bypassed",
@@ -1171,9 +1251,13 @@ pub(crate) fn render_song(
         spec,
         BLOCK,
         &mut |k, l, r| {
-            hear(k, l, r);
+            let from = hear(k, l, r);
             buf.clear();
-            buf.extend(l.iter().zip(r).flat_map(|(a, b)| [*a, *b]));
+            let frames = l.iter().zip(r).skip(from);
+            buf.extend(frames.flat_map(|(a, b)| [*a, *b]));
+            if buf.is_empty() {
+                return Ok(());
+            }
             writers
                 .get_mut(k)
                 .ok_or_else(|| format!("no source {k}"))?
@@ -1184,6 +1268,7 @@ pub(crate) fn render_song(
         cancel,
     );
     for (m, why) in engine.take_stream_errors() {
+        lacks.media.insert(m);
         let name = song
             .doc
             .media()
@@ -1191,6 +1276,7 @@ pub(crate) fn render_song(
             .map_or_else(|| m.to_string(), |x| x.name.clone());
         problems.push(format!("{name}: {why}"));
     }
+    lacks.faulted.extend(engine.plugin_faults());
     // The copies' processors go back to their host with the engine.
     drop(out);
     drop(engine);
@@ -1223,7 +1309,9 @@ pub(crate) fn run(mut job: Job, progress: &AtomicU32, cancel: &AtomicBool) -> Wo
     let copies = job.copies.take();
     let mut problems = std::mem::take(&mut job.problems);
     // 1. The copies load on the main thread.
-    let Some(factory) = loaded(copies, &job.song(), &mut problems, &prog) else {
+    // What it lacks is told, and it goes on.
+    let lacks = &mut Lacks::default();
+    let Some(factory) = loaded(copies, &job.song(), lacks, &mut problems, &prog) else {
         return Work::Cancelled;
     };
     let plan = job.plan.clone();

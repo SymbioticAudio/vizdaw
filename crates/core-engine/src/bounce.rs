@@ -103,6 +103,9 @@ pub struct BounceSpec {
     pub end: Tick,
     /// The longest tail, in frames.
     pub tail_cap: u64,
+    /// The tail is always `tail_cap` long, and handed on whole: silence
+    /// longer than [`TAIL_QUIET_SECONDS`] does not end it.
+    pub to_cap: bool,
 }
 
 /// Where a render must run to for a part that ends at `last_end`.
@@ -425,7 +428,7 @@ fn render(
                 *f = if on { (l, r) } else { (0.0, 0.0) };
                 loud |= f.0.abs() >= TAIL_THRESHOLD || f.1.abs() >= TAIL_THRESHOLD;
             }
-            if t < range {
+            if t < range || spec.to_cap {
                 for (s, f) in sources.iter_mut().zip(&frame) {
                     s.out.0.push(f.0);
                     s.out.1.push(f.1);
@@ -447,7 +450,8 @@ fn render(
                 quiet += 1;
             }
             next_t += 1;
-            if next_t >= range && (next_t - range >= spec.tail_cap || quiet >= quiet_need) {
+            let quiet = !spec.to_cap && quiet >= quiet_need;
+            if next_t >= range && (next_t - range >= spec.tail_cap || quiet) {
                 done = true;
             }
         }
@@ -464,7 +468,11 @@ fn render(
         progress((handed as f64 / total).min(1.0) as f32);
     }
     progress(1.0);
-    let tail = last_loud.min(spec.tail_cap);
+    let tail = if spec.to_cap {
+        spec.tail_cap
+    } else {
+        last_loud.min(spec.tail_cap)
+    };
     Ok(BounceStats {
         frames: range + tail,
         range,

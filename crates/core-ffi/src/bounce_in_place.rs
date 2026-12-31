@@ -14,7 +14,7 @@ use crate::bounce::strip_name;
 use crate::error::VizError;
 use crate::loops_out::lost;
 use crate::media::OfflineReasonRow;
-use core_engine::bounce::{TAIL_QUIET_SECONDS, window};
+use core_engine::bounce::window;
 use core_engine::schedule::{PlayOnly, TempoTable};
 use core_model::automation::AutomationTarget;
 use core_model::command::bounce::bounced_names;
@@ -242,6 +242,13 @@ fn sounding(doc: &Document, part: &Part, flat: &[ResolvedEvent]) -> usize {
     all.len()
 }
 
+/// How many frames longer than the longest tail a render listens, to tell a
+/// tail that is cut from one that ended: longer than most echoes take to
+/// repeat.
+fn look(rate: f64) -> u64 {
+    (2.0 * rate).round() as u64
+}
+
 /// What each of `parts` takes and hears, each by itself: whether the others
 /// are bounced, or its own track is muted, changes nothing.
 fn hear(
@@ -260,8 +267,7 @@ fn hear(
     let s = doc.sequence(seq)?;
     let rate = f64::from(doc.settings().format.sample_rate);
     let table = TempoTable::build(&s.tempo, -s.start_offset, rate);
-    // The render listens a little longer, to tell a tail that is cut.
-    let cap = tail_cap.saturating_add((TAIL_QUIET_SECONDS * rate).round() as u64);
+    let cap = tail_cap.saturating_add(look(rate));
     let mut out = Vec::with_capacity(parts.len());
     for chosen in parts {
         let muted = doc.lane(seq, chosen.lane).is_ok_and(|l| l.mute);

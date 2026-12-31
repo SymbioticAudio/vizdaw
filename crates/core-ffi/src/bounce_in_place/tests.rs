@@ -684,12 +684,12 @@ fn a_regions_name_is_not_heard() {
 }
 
 /// The bass ends with beat 1 and its tail with beat 11, as the render does
-/// but for half a second more.
+/// but for two seconds more.
 #[test]
 fn what_comes_after_the_tail_is_not_heard() {
     let kick = |beat| move |x: &mut Ducked| x.s.notes(x.kick.lane, vec![note(beat, 1)]);
     assert!(!same(kick(10)));
-    assert!(same(kick(13)));
+    assert!(same(kick(16)));
     assert!(same(kick(200)));
     // A key that plays on to the song's end does so past the tail too.
     let mut x = short();
