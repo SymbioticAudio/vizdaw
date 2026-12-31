@@ -6,8 +6,9 @@ use crate::automation::AutomationMode;
 use crate::document::{DestKind, Document, SlotOwner};
 use crate::error::{ModelError, Result};
 use crate::ids::{AnyId, DestId, PluginInstanceId, StripId};
+use crate::looper::LoopSet;
 use crate::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot, Strip, StripKind, Swatch};
-use crate::mixer_rules::{check_routing, check_strip_values};
+use crate::mixer_rules::{check_routing, check_strip_values, loop_outputs};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ pub enum MixerCmd {
         index: Option<usize>,
     },
     /// Remove a bus: outputs to it go to master, sends to it are dropped,
-    /// sidechains from it are cleared.
+    /// sidechains from it are cleared, loops to it go back to their channel.
     RemoveBus {
         /// The bus.
         strip: StripId,
@@ -113,7 +114,9 @@ pub enum MixerCmd {
         /// The instance.
         slot: PluginInstanceId,
     },
-    /// Move an insert to `strip` at `index` (clamped); it keeps its ID.
+    /// Move an insert to `strip` at `index` (clamped); it keeps its ID. A
+    /// loop that cannot go on to its output from there goes back to its
+    /// channel.
     MoveInsert {
         /// The instance.
         slot: PluginInstanceId,
@@ -267,6 +270,51 @@ fn chain_owner(d: &Document, slot: PluginInstanceId) -> Result<StripId> {
     }
 }
 
+/// Looper `slot` has moved to `strip`: a loop that cannot go to its output
+/// from there goes back to its channel, with a line in `r`.
+fn settle_loop_outputs(
+    d: &mut Document,
+    slot: PluginInstanceId,
+    strip: StripId,
+    r: &mut Report,
+) -> Result<()> {
+    let Some(set) = d.plugin_slot(slot).and_then(|p| p.looper.clone()) else {
+        return Ok(());
+    };
+    let outputs = set.loops.each_ref().map(|l| l.output);
+    if outputs == [None; 2] {
+        return Ok(());
+    }
+    let mut set = LoopSet::clone(&set);
+    let m = d.mixer();
+    if strip == m.master() {
+        set.loops.iter_mut().for_each(|l| l.output = None);
+        r.warnings
+            .push("On Master, a loop has no other output.".into());
+    } else {
+        // Its own loops leave `strip`, so they do not change what feeds it.
+        let allowed = loop_outputs(m, strip);
+        for (i, l) in set.loops.iter_mut().enumerate() {
+            let Some(Output::Bus(bus)) = l.output else {
+                continue;
+            };
+            if allowed.contains(&(Output::Bus(bus), true)) {
+                continue;
+            }
+            l.output = None;
+            let own = &m.strip(strip)?.name;
+            r.warnings.push(if bus == strip {
+                format!("Loop {} is back on its channel, which is {own} now.", i + 1)
+            } else {
+                let bus = &m.strip(bus)?.name;
+                format!("Loop {} is back on its channel: {bus} feeds {own}.", i + 1)
+            });
+        }
+    }
+    d.slot_mut(slot)?.looper = Some(Arc::new(set));
+    Ok(())
+}
+
 pub(crate) fn apply(d: &mut Document, cmd: &MixerCmd, r: &mut Report) -> Result<()> {
     match cmd {
         MixerCmd::AddBus { name, index } => {
@@ -279,7 +327,14 @@ pub(crate) fn apply(d: &mut Document, cmd: &MixerCmd, r: &mut Report) -> Result<
             if d.mixer().strip(*strip)?.kind != StripKind::Bus {
                 return Err(ModelError::invalid("only buses are removed directly"));
             }
-            d.mixer_mut().remove(*strip);
+            let name = d.mixer().strip(*strip)?.name.clone();
+            for (from, i) in d.mixer_mut().remove(*strip).unwrap_or_default() {
+                r.warnings.push(format!(
+                    "Loop {} on {} is back on its channel: {name} was deleted.",
+                    i + 1,
+                    d.mixer().strip(from)?.name
+                ));
+            }
             r.removed.push(AnyId::Strip(*strip));
         }
         MixerCmd::RenameStrip { strip, name } => {
@@ -356,6 +411,9 @@ pub(crate) fn apply(d: &mut Document, cmd: &MixerCmd, r: &mut Report) -> Result<
             let t = d.mixer_mut().strip_mut(*strip)?;
             let at = (*index).min(t.inserts.len());
             t.inserts.insert(at, p);
+            if s != *strip {
+                settle_loop_outputs(d, *slot, *strip, r)?;
+            }
         }
         MixerCmd::InsertToEq { slot } => {
             let (strip, i) = insert_owner(d, *slot)?;

@@ -19,20 +19,20 @@ pub enum EdgeKind {
     /// The source feeds this slot's (an insert's or the EQ's) sidechain
     /// input.
     Sidechain(PluginInstanceId),
+    /// A loop of the looper in this slot, with an output of its own: 0 is
+    /// Loop 1. It leaves the strip at the looper.
+    Loop(PluginInstanceId, u8),
 }
 
 /// Every routing edge `(from, to, kind)`: each non-master strip's output
 /// (to master or a bus) and sends, in strip order, then every sidechain
-/// feed (source → strip owning the insert or EQ).
+/// feed (source → strip owning the insert or EQ), then every loop with an
+/// output of its own, empty or not.
 pub fn routing_edges(m: &Mixer) -> Vec<(StripId, StripId, EdgeKind)> {
     let mut e = Vec::new();
     for s in m.strips().values() {
         if s.id != m.master() {
-            let to = match s.output {
-                Output::Master => m.master(),
-                Output::Bus(b) => b,
-            };
-            e.push((s.id, to, EdgeKind::Output));
+            e.push((s.id, target(m, s.output), EdgeKind::Output));
         }
         for (i, x) in s.sends.iter().enumerate() {
             e.push((s.id, x.target, EdgeKind::Send(i)));
@@ -45,7 +45,56 @@ pub fn routing_edges(m: &Mixer) -> Vec<(StripId, StripId, EdgeKind)> {
             }
         }
     }
+    for (strip, slot) in m.slots() {
+        let rows = slot.looper.iter().flat_map(|set| &set.loops);
+        for (i, l) in (0u8..).zip(rows) {
+            if let Some(o) = l.output {
+                e.push((strip, target(m, o), EdgeKind::Loop(slot.id, i)));
+            }
+        }
+    }
     e
+}
+
+/// The strip `o` goes to.
+fn target(m: &Mixer, o: Output) -> StripId {
+    match o {
+        Output::Master => m.master(),
+        Output::Bus(b) => b,
+    }
+}
+
+/// `strip` and every strip that feeds it, through any routing edge.
+fn feeders(m: &Mixer, strip: StripId) -> BTreeSet<StripId> {
+    let mut into: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
+    for (a, b, _) in routing_edges(m) {
+        into.entry(b).or_default().push(a);
+    }
+    let mut found = BTreeSet::new();
+    let mut open = vec![strip];
+    while let Some(s) = open.pop() {
+        if found.insert(s) {
+            open.extend(into.get(&s).into_iter().flatten());
+        }
+    }
+    found
+}
+
+/// Where a loop of a looper on `strip` may go, in menu order: Master, then
+/// every bus but `strip`; false: that bus feeds `strip`. Empty on Master.
+pub fn loop_outputs(m: &Mixer, strip: StripId) -> Vec<(Output, bool)> {
+    if strip == m.master() {
+        return Vec::new();
+    }
+    let feeders = feeders(m, strip);
+    let buses = m
+        .order()
+        .iter()
+        .filter(|id| **id != strip && m.strip(**id).is_ok_and(|s| s.kind == StripKind::Bus))
+        .map(|id| (Output::Bus(*id), !feeders.contains(id)));
+    std::iter::once((Output::Master, true))
+        .chain(buses)
+        .collect()
 }
 
 /// A routing cycle, if any: the path's first strip is repeated at the end.
@@ -132,8 +181,32 @@ fn check_bus(m: &Mixer, from: StripId, to: StripId, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The first routing problem: an invalid output or send target, an unknown
-/// sidechain source, or a cycle.
+/// Checks that a looper on `strip` may send a loop to `output`, whatever
+/// feeds the strip.
+fn check_loop_target(m: &Mixer, strip: StripId, output: Output) -> Result<()> {
+    if strip == m.master() {
+        let reason = "on Master, a loop has no other output";
+        return Err(invalid(strip, target(m, output), reason));
+    }
+    match output {
+        Output::Master => Ok(()),
+        Output::Bus(b) => check_bus(m, strip, b, "output"),
+    }
+}
+
+/// Checks that a looper on `strip` may send a loop to `output`: it is Master
+/// or a bus, and does not feed the strip.
+pub(crate) fn check_loop_output(m: &Mixer, strip: StripId, output: Output) -> Result<()> {
+    check_loop_target(m, strip, output)?;
+    let to = target(m, output);
+    if feeders(m, strip).contains(&to) {
+        return Err(invalid(strip, to, "it feeds the looper's channel"));
+    }
+    Ok(())
+}
+
+/// The first routing problem: an invalid output, send or loop target, an
+/// unknown sidechain source, or a cycle.
 pub fn check_routing(m: &Mixer) -> Result<()> {
     for s in m.strips().values() {
         if s.id == m.master() {
@@ -153,6 +226,11 @@ pub fn check_routing(m: &Mixer) -> Result<()> {
         for slot in s.chain() {
             if let Some(src) = slot.sidechain {
                 m.strip(src)?;
+            }
+            for l in slot.looper.iter().flat_map(|set| &set.loops) {
+                if let Some(o) = l.output {
+                    check_loop_target(m, s.id, o)?;
+                }
             }
         }
     }
@@ -389,8 +467,8 @@ fn group_problems(m: &Mixer, next: u64, push: &mut impl FnMut(&str, ModelError))
 }
 
 /// Per strip, the strips audible while it is soloed (Plan Ruling 5):
-/// itself and every strip downstream or upstream of it through outputs
-/// and sends (sidechains excluded). Shared by [`audible`] and the render
+/// itself and every strip downstream or upstream of it through outputs,
+/// sends and loops (sidechains excluded). Shared by [`audible`] and the render
 /// graph's automatable solos (Plan 4d Ruling 11).
 pub fn solo_reach(m: &Mixer) -> BTreeMap<StripId, BTreeSet<StripId>> {
     let mut down: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
@@ -424,7 +502,8 @@ pub fn solo_reach(m: &Mixer) -> BTreeMap<StripId, BTreeSet<StripId>> {
 
 /// Strips that sound under the current solo state (Plan Ruling 5):
 /// every strip when nothing is soloed; otherwise the soloed strips and
-/// every strip downstream or upstream of one through outputs and sends.
+/// every strip downstream or upstream of one through outputs, sends and
+/// loops.
 /// A strip counts as soloed when its own switch or one of its VCAs' is on
 /// (spec §2).
 pub fn audible(m: &Mixer) -> BTreeSet<StripId> {
