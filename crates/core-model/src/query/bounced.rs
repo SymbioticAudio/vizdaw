@@ -44,7 +44,7 @@ pub struct Taken {
     /// The external destinations the parts play notes on.
     pub external: BTreeSet<DestId>,
     /// First sounding tick and last end, over the chosen parts; the song's
-    /// end for a track whose MIDI effects play on ([`plays_on_between_regions`]).
+    /// end for parts that a track's MIDI effects play on ([`part_plays_on`]).
     /// None: nothing to play.
     pub span: Option<(Tick, Tick)>,
 }
@@ -196,6 +196,15 @@ fn through_effects(doc: &Document, lane: &Lane, ev: &ResolvedEvent) -> bool {
 /// regions of such a track cannot be bounced, only all of it.
 pub fn plays_on_between_regions(lane: &Lane) -> bool {
     lane.midi_dest.is_some() && playback_effects(lane).any(|f| own_pattern(f) || latches(f))
+}
+
+/// Whether what `part` plays goes on where it has no region, through the
+/// MIDI effects of its track `lane` ([`plays_on_between_regions`]): a
+/// latched effect needs a note of the part that goes through it. `flat` is
+/// the flattening that [`taken`] gets.
+pub fn part_plays_on(doc: &Document, lane: &Lane, part: &Part, flat: &[ResolvedEvent]) -> bool {
+    let holds = |ev: &ResolvedEvent| in_part(doc, part, ev) && through_effects(doc, lane, ev);
+    plays_on_between_regions(lane) && (plays_by_itself(lane) || flat.iter().any(holds))
 }
 
 /// Whether `lane`'s MIDI effects sound without any note on it: a pattern
@@ -397,6 +406,9 @@ pub fn taken(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEvent]) ->
                 external.extend(outside);
                 let start = -s.start_offset;
                 span = Some(span.map_or((start, start), |(a, b)| (a.min(start), b)));
+            }
+            if !part_plays_on(doc, l, part, flat) {
+                continue;
             }
             let end = seq_length(doc, seq).unwrap_or(Tick::ZERO);
             span = span.map(|(a, b)| (a, b.max(end)));

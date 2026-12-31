@@ -3,15 +3,16 @@
 
 use super::*;
 use core_engine::fixtures::{Builder, Q};
-use core_model::automation::fader_norm;
+use core_model::automation::{SendIndex, fader_norm};
 use core_model::command::{GroupCmd, LaneCmd, MixerCmd, NewLoop, NewMedia, RegionCmd, SequenceCmd};
 use core_model::event::{EventSpec, Fade};
-use core_model::ids::{AnyId, DestId};
-use core_model::input_fx::{Arp, InputFxKind};
+use core_model::ids::{AnyId, DestId, VcaId};
+use core_model::input_fx::{Arp, InputFx, InputFxKind};
 use core_model::lane::FxActsOn;
 use core_model::looper::LoopUnit;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
 use core_model::sequence::Marker;
+use core_model::time::Tick;
 
 struct Song {
     b: Builder,
@@ -127,6 +128,26 @@ impl Song {
         self.mixer(MixerCmd::AddSend { strip, send });
     }
 
+    /// A VCA of `strip` alone, at 0 dB.
+    fn vca(&mut self, strip: StripId) -> VcaId {
+        let made = self.run(Command::Groups(GroupCmd::NewVca {
+            name: "All".into(),
+            colour: core_model::mixer::Swatch::Red,
+            members: vec![strip],
+        }));
+        let AnyId::Vca(vca) = made[0] else {
+            panic!("{made:?}")
+        };
+        vca
+    }
+
+    fn effects(&mut self, lane: LaneId, chain: Vec<InputFx>) {
+        let seq = self.seq;
+        self.run(Command::Lane(LaneCmd::SetInputFx { seq, lane, chain }));
+        let acts_on = FxActsOn::Playback;
+        self.run(Command::Lane(LaneCmd::SetFxActsOn { seq, lane, acts_on }));
+    }
+
     fn mute(&mut self, lane: LaneId, mute: bool) {
         let seq = self.seq;
         self.run(Command::Lane(LaneCmd::SetFlags {
@@ -180,14 +201,32 @@ impl Song {
         }
     }
 
+    fn depends(&self, parts: &[Part]) -> Depends {
+        let rate = self.doc().settings().format.sample_rate;
+        depends(self.doc(), self.seq, parts, rate, TAIL, &nothing())
+    }
+
     #[track_caller]
     fn plan(&self, lanes: &[LaneId]) -> InPlacePlan {
-        plan(self.doc(), &self.ask(lanes, &[])).unwrap()
+        plan(self.doc(), &self.ask(lanes, &[]), &nothing(), TAIL).unwrap()
     }
 
     #[track_caller]
     fn plan_regions(&self, regions: &[EventId]) -> InPlacePlan {
-        plan(self.doc(), &self.ask(&[], regions)).unwrap()
+        plan(self.doc(), &self.ask(&[], regions), &nothing(), TAIL).unwrap()
+    }
+}
+
+/// The longest tail: five seconds, or ten beats.
+const TAIL: u64 = 240_000;
+
+/// All plug-ins and files are there.
+fn nothing() -> Gone<'static> {
+    static SLOTS: BTreeSet<PluginInstanceId> = BTreeSet::new();
+    static MEDIA: BTreeMap<MediaId, OfflineReasonRow> = BTreeMap::new();
+    Gone {
+        slots: &SLOTS,
+        media: &MEDIA,
     }
 }
 
@@ -387,7 +426,7 @@ fn ducked() -> Ducked {
 
 impl Ducked {
     fn depends(&self) -> Depends {
-        depends(self.s.doc(), self.s.seq, &self.parts, 48_000)
+        self.s.depends(&self.parts)
     }
 }
 
@@ -398,6 +437,13 @@ fn same(edit: impl FnOnce(&mut Ducked)) -> bool {
     assert!(before == x.depends());
     edit(&mut x);
     before == x.depends()
+}
+
+fn arp(latch: bool) -> InputFx {
+    InputFx::new(InputFxKind::Arpeggiator(Arp {
+        latch,
+        ..Arp::default()
+    }))
 }
 
 fn gain(strip: StripId) -> MixerCmd {
@@ -475,6 +521,32 @@ fn depends_ignores() {
         }),
         "another track's note on its channel, which no pass plays"
     );
+    assert!(
+        same(|x| {
+            let hall = x.s.b.bus("Hall").unwrap();
+            x.s.send(x.kick.strip, hall);
+            let level = AutomationTarget::SendLevel(x.kick.strip, SendIndex(0));
+            x.s.notes(x.other.lane, move_at(level));
+        }),
+        "a key's send to where the bass does not listen"
+    );
+    assert!(
+        same(|x| {
+            let send = AuxSend {
+                enabled: false,
+                ..AuxSend::new(x.room)
+            };
+            let strip = x.kick.strip;
+            x.s.mixer(MixerCmd::AddSend { strip, send });
+        }),
+        "a key's send that is off"
+    );
+    assert!(
+        same(|x| {
+            x.s.vca(x.kick.strip);
+        }),
+        "a VCA at 0 dB on a key"
+    );
 }
 
 #[test]
@@ -525,33 +597,39 @@ fn depends_sees_the_rest_that_is_heard() {
     );
     assert!(
         !same(|x| {
-            let made = x.s.run(Command::Groups(GroupCmd::NewVca {
-                name: "All".into(),
-                colour: core_model::mixer::Swatch::Red,
-                members: vec![x.kick.strip],
-            }));
-            assert!(matches!(made[0], AnyId::Vca(_)));
+            let (vca, gain_db) = (x.s.vca(x.kick.strip), -6.0);
+            x.s.run(Command::Groups(GroupCmd::SetVcaLevel { vca, gain_db }));
         }),
         "a VCA on a key"
     );
     assert!(
         !same(|x| {
-            let (seq, lane) = (x.s.seq, x.bass.lane);
-            let chain = vec![InputFx::new(InputFxKind::Arpeggiator(Arp::default()))];
-            x.s.run(Command::Lane(LaneCmd::SetInputFx { seq, lane, chain }));
-            let acts_on = FxActsOn::Playback;
-            x.s.run(Command::Lane(LaneCmd::SetFxActsOn { seq, lane, acts_on }));
+            let (vca, mute) = (x.s.vca(x.kick.strip), true);
+            x.s.run(Command::Groups(GroupCmd::SetVcaMute { vca, mute }));
+        }),
+        "a VCA's mute"
+    );
+    assert!(
+        !same(|x| {
+            let vca = x.s.vca(x.kick.strip);
+            x.s.notes(x.other.lane, move_at(AutomationTarget::VcaFader(vca)));
+        }),
+        "a VCA's moves"
+    );
+    assert!(
+        !same(|x| {
+            x.s.effects(x.bass.lane, vec![arp(false)]);
         }),
         "its MIDI effects"
     );
     let x = ducked();
     let (doc, seq) = (x.s.doc(), x.s.seq);
     assert!(
-        x.depends() != depends(doc, seq, &x.parts, 44_100),
+        x.depends() != depends(doc, seq, &x.parts, 44_100, TAIL, &nothing()),
         "the rate"
     );
     assert!(
-        x.depends() != depends(doc, SeqId(99), &x.parts, 48_000),
+        x.depends() != depends(doc, SeqId(99), &x.parts, 48_000, TAIL, &nothing()),
         "a sequence that is gone"
     );
 }
@@ -562,7 +640,7 @@ fn depends_sees_a_region_that_overlaps_now() {
     let (mut s, vox, _) = Song::new();
     let first = s.audio(vox, 8);
     let parts = s.plan_regions(&[first]).parts;
-    let of = |s: &Song| depends(s.doc(), s.seq, &parts, 48_000);
+    let of = |s: &Song| s.depends(&parts);
     let before = of(&s);
     s.audio(vox, 12);
     assert!(before == of(&s), "one that only follows");
@@ -580,4 +658,139 @@ fn a_source_that_keys_another_is_seen_as_a_key() {
     assert!(before == x.depends());
     x.s.mixer(gain(x.kick.strip));
     assert!(before != x.depends());
+}
+
+#[test]
+fn a_regions_name_is_not_heard() {
+    let (mut s, vox, path) = Song::new();
+    let bass = s.track("Bass");
+    s.key(bass.strip, path);
+    let region = s.audio(vox, 8);
+    let parts = s.plan(&[vox, bass.lane]).parts;
+    let before = s.depends(&parts);
+    let name = Some("Verse".into());
+    s.run(Command::Region(RegionCmd::SetName { region, name }));
+    assert!(before == s.depends(&parts));
+}
+
+/// The bass ends with beat 1 and its tail with beat 11, as the render does
+/// but for half a second more.
+#[test]
+fn what_comes_after_the_tail_is_not_heard() {
+    let kick = |beat| move |x: &mut Ducked| x.s.notes(x.kick.lane, vec![note(beat, 1)]);
+    assert!(!same(kick(10)));
+    assert!(same(kick(13)));
+    assert!(same(kick(200)));
+    // A key that plays on to the song's end does so past the tail too.
+    let mut x = ducked();
+    x.s.effects(x.kick.lane, vec![arp(true)]);
+    let before = x.depends();
+    x.s.notes(x.other.lane, vec![note(5, 1)]);
+    assert!(before != x.depends(), "it plays on for longer");
+    x.s.notes(x.other.lane, vec![note(20, 1)]);
+    let before = x.depends();
+    x.s.notes(x.other.lane, vec![note(200, 1)]);
+    assert!(before == x.depends());
+}
+
+/// A control moves towards its next point, wherever that is.
+#[test]
+fn the_first_move_after_the_tail_is_heard() {
+    let mut x = ducked();
+    let point = |x: &mut Ducked, beat: i64| {
+        let target = AutomationTarget::StripFader(x.kick.strip);
+        let body = EventBody::automation(target, fader_norm(-6.0));
+        x.s.notes(x.other.lane, vec![EventSpec::new(Tick(beat * Q), body)]);
+    };
+    let before = x.depends();
+    point(&mut x, 200);
+    assert!(before != x.depends());
+    let before = x.depends();
+    point(&mut x, 300);
+    assert!(before == x.depends());
+    point(&mut x, 100);
+    assert!(before != x.depends());
+}
+
+#[test]
+fn what_was_missing_and_came_back_is_heard() {
+    let (mut s, vox, path) = Song::new();
+    let bass = s.track("Bass");
+    let slot = s.key(bass.strip, path);
+    let parts = s.plan(&[bass.lane]).parts;
+    let of = |slots: &[PluginInstanceId], media: &[MediaId]| {
+        let gone = Gone {
+            slots: &slots.iter().copied().collect(),
+            media: &media
+                .iter()
+                .map(|m| (*m, OfflineReasonRow::Missing))
+                .collect(),
+        };
+        depends(s.doc(), s.seq, &parts, 48_000, TAIL, &gone)
+    };
+    let file = *s.doc().media().keys().next().unwrap();
+    let whole = of(&[], &[]);
+    assert!(whole == of(&[], &[]));
+    assert!(whole != of(&[slot], &[]));
+    assert!(whole != of(&[], &[file]));
+    assert!(of(&[slot], &[]) == of(&[slot], &[]));
+    // What the bass is not heard through does not matter.
+    let other = (PluginInstanceId(999), MediaId(999));
+    assert!(whole == of(&[other.0], &[other.1]));
+    assert_eq!(s.doc().lane(s.seq, vox).unwrap().name, "Vox");
+}
+
+/// A bypassed looper is silent in the song too.
+#[test]
+fn a_bypassed_looper_cuts_nothing() {
+    let (mut s, _, _) = Song::new();
+    let kick = s.track("Kick");
+    let bass = s.track("Bass");
+    s.key(bass.strip, kick.strip);
+    let slot = s.looper(kick.strip);
+    let both = [kick.lane, bass.lane];
+    assert_eq!(s.plan(&both).passes.len(), 2);
+    s.mixer(MixerCmd::SetBypass { slot, bypass: true });
+    assert_eq!(taken_by(&s.plan(&both)), [[kick.strip, bass.strip]]);
+}
+
+/// A reference on a track with a latched arpeggio, whose notes play another
+/// instrument and never go through it.
+#[test]
+fn a_reference_past_a_latched_effect_can_be_bounced() {
+    let (mut s, _, _) = Song::new();
+    let pad = s.track("Pad");
+    let bass = s.track("Bass");
+    let mut use_of = |dest| {
+        let (sub, lane) = s.b.sequence("Sub", "In", Some(dest)).unwrap();
+        s.run(Command::Event(core_model::command::EventCmd::Insert {
+            seq: sub,
+            lane,
+            events: vec![note(0, 1)],
+        }));
+        s.b.reference(s.seq, pad.lane, 4 * Q, sub, 1, 0).unwrap()
+    };
+    let past = use_of(bass.dest);
+    let through = use_of(pad.dest);
+    s.notes(bass.lane, vec![note(30, 1)]);
+    s.effects(pad.lane, vec![arp(true)]);
+    let p = s.plan_regions(&[past]);
+    assert_eq!(taken_by(&p), [[bass.strip]]);
+    let ask = s.ask(&[], &[through]);
+    let refused = plan(s.doc(), &ask, &nothing(), TAIL).err().unwrap();
+    assert!(refused.to_string().contains("play on between regions"));
+}
+
+/// Then the other parts are still the same.
+#[test]
+fn a_track_that_is_gone_changes_only_its_own_part() {
+    let mut x = ducked();
+    x.parts = x.s.plan(&[x.bass.lane, x.other.lane]).parts;
+    let before = x.depends();
+    let (seq, lane) = (x.s.seq, x.other.lane);
+    x.s.run(Command::Lane(LaneCmd::Remove { seq, lane }));
+    let now = x.depends();
+    assert_eq!(now.parts.len(), 2);
+    assert!(before.parts[0] == now.parts[0]);
+    assert!(before.parts[1] != now.parts[1]);
 }

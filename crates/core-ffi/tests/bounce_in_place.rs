@@ -20,7 +20,7 @@ use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId}
 use core_model::input_fx::{Arp, InputFx, InputFxKind};
 use core_model::lane::{FxActsOn, InputChannels, LaneInput};
 use core_model::looper::LoopUnit;
-use core_model::mixer::{ParamId, PluginFormat, PluginRef, StripKind};
+use core_model::mixer::{Output, ParamId, PluginFormat, PluginRef, StripKind};
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -195,6 +195,29 @@ impl Song {
             source: Some(from),
         }));
         slot
+    }
+
+    fn mute(&mut self, region: EventId) {
+        let (events, mute) = (vec![region], true);
+        self.run(Command::Event(EventCmd::SetMute { events, mute }));
+    }
+
+    /// Open from a folder that has `files`.
+    fn open_with(self, files: &[&str]) -> (Open, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("P.vizdaw");
+        let doc = self.b.finish();
+        let depth = doc.settings().format.depth;
+        core_model::file::save(&doc, &pkg).unwrap();
+        std::fs::create_dir_all(pkg.join("Media")).unwrap();
+        for name in files {
+            let path = pkg.join(format!("Media/{name}.caf"));
+            let mut w = CafWriter::create(&path, 48_000, 2, depth, WriteMode::Normal).unwrap();
+            w.write(&[0.5; 96_000]).unwrap();
+            w.finish().unwrap();
+        }
+        let s = Session::open(pkg.display().to_string()).unwrap();
+        (Open { s, seq: self.seq }, dir)
     }
 
     fn open(self) -> Open {
@@ -492,7 +515,7 @@ fn regions_that_overlap_go_along() {
         .iter()
         .map(|beat| s.audio(vox, &format!("vox {beat}"), *beat))
         .collect();
-    let x = s.open();
+    let (x, _dir) = s.open_with(&["vox 0", "vox 1", "vox 2", "vox 8"]);
     let row = x.regions(&[ids[0]]);
     // The third only touches the first, and overlaps the second.
     let along = "2 regions that overlap the chosen ones are bounced with them.";
@@ -559,7 +582,8 @@ fn a_missing_plugin_or_file_is_asked_about() {
     let mut s = Song::played();
     let (seq, pad, strip) = (s.seq, s.pad, s.strip);
     let vox = s.b.lane(seq, "Vox", None).unwrap();
-    s.audio(vox, "take 1", 0);
+    let first = s.audio(vox, "take 1", 0);
+    s.audio(vox, "take 2", 8);
     let path = s.b.doc().lane(seq, vox).unwrap().audio_out.unwrap();
     let path = s.b.strip_of(StripKind::AudioPath(path)).unwrap();
     // Nothing it needs is missing.
@@ -578,7 +602,7 @@ fn a_missing_plugin_or_file_is_asked_about() {
 
     let ducker = plugin("vizdaw.test.ducker", "Test Ducker");
     let duck = s.key(strip, path, ducker);
-    let x = s.open();
+    let (x, _dir) = s.open_with(&["take 2"]);
     x.loaded();
     let question = |lanes: &[LaneId]| x.tracks(lanes).question;
     // The file is on the key.
@@ -593,6 +617,11 @@ fn a_missing_plugin_or_file_is_asked_about() {
     assert_eq!(
         question(&[vox, pad]).as_deref(),
         Some("Reverb X and take 1 are missing. Bounce Pad and Vox without them?")
+    );
+    // Nothing else plays there.
+    refusal(
+        x.regions(&[first]),
+        "Vox cannot be bounced: take 1 is missing.",
     );
     x.s.set_bypass(duck.0, true).unwrap();
     assert_eq!(
@@ -623,6 +652,110 @@ fn a_check_changes_nothing() {
     assert_eq!(x.regions(&[a]).refusal, None);
     let after = (x.s.debug_document_json(), x.s.snapshot().unwrap());
     assert_eq!(after, before);
+    done(x);
+}
+
+#[test]
+fn what_would_be_silent_without_what_is_missing_is_refused() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad) = (s.seq, s.pad);
+    let gone = s.b.plugin_dest("Keys", plugin("no.such.synth", "Synth X"));
+    let keys = s.b.lane(seq, "Keys", Some(gone.unwrap().0)).unwrap();
+    s.notes(keys, vec![note(0, 1)]);
+    let vox = s.b.lane(seq, "Vox", None).unwrap();
+    s.audio(vox, "take 1", 0);
+    // What only shapes the sound is not why.
+    let path = s.b.doc().lane(seq, vox).unwrap().audio_out.unwrap();
+    let path = s.b.strip_of(StripKind::AudioPath(path)).unwrap();
+    s.b.insert(path, plugin("no.such.reverb", "Reverb X"))
+        .unwrap();
+    let x = s.open();
+    x.loaded();
+    refusal(
+        x.tracks(&[keys]),
+        "Keys cannot be bounced: Synth X is missing.",
+    );
+    refusal(
+        x.tracks(&[keys, vox]),
+        "Keys and Vox cannot be bounced: Synth X and take 1 are missing.",
+    );
+    // Another track plays.
+    let row = x.tracks(&[pad, keys]);
+    assert_eq!(row.refusal, None);
+    assert_eq!(
+        row.question.as_deref(),
+        Some("Synth X is missing. Bounce Keys without it?")
+    );
+    done(x);
+}
+
+#[test]
+fn regions_that_are_silent_are_told_apart_from_their_track() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let two = s.b.lane(s.seq, "Two", Some(s.synth)).unwrap();
+    let ids = [0, 4, 8, 12].map(|beat| s.region(pad, beat, 2));
+    let other = s.region(two, 0, 2);
+    for id in [ids[1], ids[2], other] {
+        s.mute(id);
+    }
+    let x = s.open();
+    refusal(
+        x.regions(&[ids[1]]),
+        "The chosen region of Pad has nothing to play.",
+    );
+    refusal(
+        x.regions(&[ids[1], ids[2]]),
+        "The chosen regions of Pad have nothing to play.",
+    );
+    refusal(
+        x.regions(&[ids[1], other]),
+        "The chosen regions of Pad and Two have nothing to play.",
+    );
+    // Only what sounds is counted.
+    let row = x.regions(&[ids[0], ids[1], other]);
+    assert_eq!(
+        row.will,
+        ["Pad: 1 region becomes Pad (bounced), and is muted."]
+    );
+    assert_eq!(
+        row.notes,
+        ["The chosen region of Two has nothing to play and is left out."]
+    );
+    assert_eq!(
+        x.regions(&ids).will,
+        ["Pad: 2 regions become Pad (bounced), and are muted."]
+    );
+    done(x);
+}
+
+#[test]
+fn a_bus_with_the_same_instrument_is_told() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (pad, dest, strip) = (s.pad, s.synth, s.strip);
+    s.run(Command::Mixer(MixerCmd::AddInstrumentOutput {
+        dest,
+        index: 1,
+        name: "Synth 2".into(),
+    }));
+    let two = s.b.strip_of(StripKind::InstrumentOutput(dest, 1)).unwrap();
+    let room = s.b.bus("Room").unwrap();
+    let output = Output::Bus(room);
+    s.run(Command::Mixer(MixerCmd::SetOutput { strip: two, output }));
+    s.key(strip, room, plugin("vizdaw.test.ducker", "Test Ducker"));
+    let lead = s.b.lane(s.seq, "Lead", Some(dest)).unwrap();
+    s.notes(lead, vec![note(4, 1)]);
+    let x = s.open();
+    assert_eq!(
+        x.tracks(&[pad]).notes,
+        [
+            "Synth: Test Ducker listens to Room, which carries the same instrument. \
+             It hears only what is bounced."
+        ]
+    );
     done(x);
 }
 
@@ -1185,16 +1318,28 @@ fn dropping_the_session_too() {
     }
 }
 
+/// Also one that is finished and did not land yet. (Until it lands on a track
+/// nothing in the song names its file, so a Save after that would clear it
+/// away.)
 #[test]
 fn save_during_a_render_keeps_the_new_file() {
     let _g = serial();
-    let (d, pad, _) = two();
+    let mut s = Song::new();
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "vox", 0);
+    let d = s.saved(&[("vox", &[0.5; 48_000])]);
     d.x.s.debug_hold_jobs(true).unwrap();
-    let job = d.start(&[pad]).unwrap();
+    let job = d.start(&[vox]).unwrap();
     d.x.s.save().unwrap();
     d.x.s.debug_hold_jobs(false).unwrap();
-    d.x.until("the file", || d.x.s.debug_jobs_settled());
+    // Without `idle`, which would land it.
+    let until = Instant::now() + common::wait_limit();
+    while !d.x.s.debug_jobs_settled() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    }
     d.x.s.save().unwrap();
+    assert!(d.x.s.debug_in_place_made(job).is_empty(), "it landed");
     assert_eq!(d.made(job).len(), 1);
     done(d.x);
 }
@@ -1446,5 +1591,35 @@ fn a_changed_part_makes_it_stale() {
     // Another track's edit does not.
     let row = meanwhile(&d, vox, |s| higher(s, 62));
     assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    done(d.x);
+}
+
+/// A file that comes back or goes missing meanwhile is heard, or is not.
+#[test]
+fn what_comes_back_or_goes_missing_makes_it_stale() {
+    let _g = serial();
+    let mut s = Song::played();
+    let vox = s.b.lane(s.seq, "Vox", None).unwrap();
+    s.audio(vox, "here", 0);
+    s.audio(vox, "away", 8);
+    let d = s.saved(&[("here", &[0.5; 48_000]), ("away", &[0.5; 48_000])]);
+    let (file, aside) = (d.pkg.join("Media/away.caf"), d.dir.path().join("away.caf"));
+    let changed = "Vox changed while it was being bounced, so nothing was added.";
+    for back in [false, true] {
+        let (from, to) = if back {
+            (&aside, &file)
+        } else {
+            (&file, &aside)
+        };
+        let s = &d.x.s;
+        s.debug_hold_jobs(true).unwrap();
+        let job = d.ask(&[vox], &[], back).unwrap();
+        std::fs::rename(from, to).unwrap();
+        assert!(s.recheck_media().unwrap());
+        s.debug_hold_jobs(false).unwrap();
+        let row = d.wait(job);
+        assert_eq!(row.message.as_deref(), Some(changed), "back: {back}");
+    }
+    assert_eq!(d.on_disk().len(), 2, "{:?}", d.on_disk());
     done(d.x);
 }

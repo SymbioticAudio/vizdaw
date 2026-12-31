@@ -14,34 +14,34 @@ use crate::bounce::strip_name;
 use crate::error::VizError;
 use crate::loops_out::lost;
 use crate::media::OfflineReasonRow;
-use core_engine::schedule::PlayOnly;
-use core_model::automation::{AutomationMode, AutomationTarget};
+use core_engine::bounce::{TAIL_QUIET_SECONDS, window};
+use core_engine::schedule::{PlayOnly, TempoTable};
+use core_model::automation::AutomationTarget;
 use core_model::command::bounce::bounced_names;
 use core_model::command::looper::LooperCmd;
 use core_model::command::{Command, apply};
 use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::error::ModelError;
 use core_model::event::EventBody;
-use core_model::ids::{EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId, VcaId};
-use core_model::input_fx::InputFx;
-use core_model::meter::MeterMap;
-use core_model::mixer::{Mixer, PluginSlot, Strip, StripKind};
+use core_model::ids::{DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::mixer::{AuxSend, Mixer, PluginSlot, Strip, StripKind};
 use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::query::bounced::{
-    Part, Taken, audible_copy, in_part, loose_notes_overlap, plays_on_between_regions,
-    strip_of_event, taken, with_overlaps,
+    Part, Taken, audible_copy, in_part, loose_notes_overlap, part_plays_on,
+    plays_on_between_regions, strip_of_event, taken, with_overlaps,
 };
 use core_model::query::routing::strip_for;
 use core_model::query::{ResolvedEvent, flatten, seq_length};
 use core_model::selection::ViewFilter;
-use core_model::tempo::TempoMap;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod depends;
 mod files;
 mod stale;
 
+pub(crate) use depends::{Depends, depends};
 pub use files::Made;
 pub(crate) use files::{Job, run};
 pub(crate) use stale::{Alike, changed};
@@ -112,6 +112,8 @@ pub struct InPlacePlan {
     pub(crate) depends: Depends,
     /// The song's rate.
     pub(crate) rate: u32,
+    /// The longest tail, in frames.
+    pub(crate) tail_cap: u64,
 }
 
 /// Not the songs in it.
@@ -135,8 +137,14 @@ struct Heard {
     part: Part,
     /// How many regions that added.
     added: usize,
+    /// How many of the regions sound.
+    sounding: usize,
     /// Notes in no region change how the regions sound.
     loose: bool,
+    /// Its MIDI effects play on after the regions.
+    plays_on: bool,
+    /// Where its render ends: what starts later is not heard.
+    end: Tick,
     played: Rc<Played>,
     taken: Taken,
     /// The channels taken.
@@ -202,9 +210,33 @@ fn sounds(body: &EventBody) -> bool {
     matches!(body, EventBody::Note { .. } | EventBody::AudioRegion { .. })
 }
 
+/// How many of the chosen regions and references of `part` sound.
+fn sounding(doc: &Document, part: &Part, flat: &[ResolvedEvent]) -> usize {
+    let Some(chosen) = &part.regions else {
+        return 0;
+    };
+    let ours = flat
+        .iter()
+        .filter(|ev| sounds(&ev.body) && in_part(doc, part, ev));
+    let region = |ev: &ResolvedEvent| {
+        let top = ev.path.first()?.event;
+        if chosen.contains(&top) {
+            return Some(top);
+        }
+        doc.event(top).ok()?.0.region
+    };
+    let all: BTreeSet<EventId> = ours.filter_map(region).collect();
+    all.len()
+}
+
 /// What each of `parts` takes and hears, each by itself: whether the others
 /// are bounced, or its own track is muted, changes nothing.
-fn hear(doc: &Document, seq: SeqId, parts: &[Part]) -> Result<Vec<Heard>, ModelError> {
+fn hear(
+    doc: &Document,
+    seq: SeqId,
+    parts: &[Part],
+    tail_cap: u64,
+) -> Result<Vec<Heard>, ModelError> {
     let play = |parts: &[Part]| -> Result<Rc<Played>, ModelError> {
         let doc = audible_copy(doc, seq, parts);
         let flat = flatten(&doc, seq, None, &ViewFilter::default())?.collect();
@@ -212,6 +244,11 @@ fn hear(doc: &Document, seq: SeqId, parts: &[Part]) -> Result<Vec<Heard>, ModelE
     };
     // A track that is not muted is no different in any copy.
     let all = play(&[])?;
+    let s = doc.sequence(seq)?;
+    let rate = f64::from(doc.settings().format.sample_rate);
+    let table = TempoTable::build(&s.tempo, -s.start_offset, rate);
+    // The render listens a little longer, to tell a tail that is cut.
+    let cap = tail_cap.saturating_add((TAIL_QUIET_SECONDS * rate).round() as u64);
     let mut out = Vec::with_capacity(parts.len());
     for chosen in parts {
         let muted = doc.lane(seq, chosen.lane).is_ok_and(|l| l.mute);
@@ -226,7 +263,17 @@ fn hear(doc: &Document, seq: SeqId, parts: &[Part]) -> Result<Vec<Heard>, ModelE
         let taken = taken(d, seq, &part, flat);
         let own: BTreeSet<StripId> = taken.channels.iter().map(|c| c.strip).collect();
         let m = d.mixer();
+        let last = taken.span.map(|(_, last)| last);
+        let end = match last {
+            Some(last) => window(&table, last, seq_length(d, seq)?, cap).play_end,
+            None => Tick::MAX,
+        };
+        // The track may be gone when it lands.
+        let lane = d.lane(seq, part.lane);
         out.push(Heard {
+            sounding: sounding(d, &part, flat),
+            plays_on: lane.is_ok_and(|l| part_plays_on(d, l, &part, flat)),
+            end,
             added: count(&part).saturating_sub(count(chosen)),
             loose: loose_notes_overlap(d, seq, &part, flat),
             keys: upstream(m, sidechains(m, &own).map(|(.., from)| from)),
@@ -252,7 +299,8 @@ impl Heard {
     }
 
     /// The events that shape its sound, in play order. The moves of its own
-    /// faders, pans and sends do not: they are copied when it lands.
+    /// faders, pans and sends do not: they are copied when it lands. Nor does
+    /// what starts after its end, but for the point each control moves to.
     fn events(&self) -> Vec<&ResolvedEvent> {
         let doc = self.doc();
         let (own, keys) = self.fed();
@@ -275,7 +323,14 @@ impl Heard {
                 strip.is_some_and(|s| own.contains(&s) || keys.contains(&s)) && only.keeps(doc, ev)
             }
         };
-        self.played.flat.iter().filter(|ev| reaches(ev)).collect()
+        let mut next = BTreeSet::new();
+        let mut in_time = |ev: &ResolvedEvent| match ev.body {
+            _ if ev.tick <= self.end => true,
+            EventBody::Automation { target, .. } => next.insert(target),
+            _ => false,
+        };
+        let all = self.played.flat.iter();
+        all.filter(|ev| reaches(ev) && in_time(ev)).collect()
     }
 
     /// Whether automation of `target` changes its sound.
@@ -288,8 +343,11 @@ impl Heard {
         };
         match target {
             // A key is heard after its fader.
-            T::StripFader(s) | T::StripPan(s) | T::StripMute(s) | T::SendLevel(s, _) => {
-                self.keys.contains(&s)
+            T::StripFader(s) | T::StripPan(s) | T::StripMute(s) => self.keys.contains(&s),
+            T::SendLevel(s, i) => {
+                let sends = doc.mixer().strip(s).map(|x| &x.sends);
+                let send = sends.ok().and_then(|x| x.get(usize::from(i.0)));
+                self.keys.contains(&s) && send.is_some_and(|x| self.hears_send(x))
             }
             // A solo anywhere can silence a key.
             T::StripSolo(_) => !self.keys.is_empty(),
@@ -306,6 +364,11 @@ impl Heard {
                 None => false,
             },
         }
+    }
+
+    /// Whether what `send` of a key carries comes to it.
+    fn hears_send(&self, send: &AuxSend) -> bool {
+        send.enabled && (self.keys.contains(&send.target) || self.own.contains(&send.target))
     }
 
     /// The instruments that play into it.
@@ -325,13 +388,12 @@ impl Heard {
             .filter_map(move |s| m.strip(*s).ok())
     }
 
-    /// The names of the plug-ins and files it needs and `gone` has.
-    fn missing(&self, seq: SeqId, gone: &Gone<'_>) -> Vec<String> {
-        let doc = self.doc();
-        let mut names = Vec::new();
+    /// The plug-ins and files it needs and `gone` has.
+    fn missing(&self, seq: SeqId, gone: &Gone<'_>) -> Missing {
+        let mut slots = Vec::new();
         let mut slot = |p: &PluginSlot| {
             if !p.bypass && gone.slots.contains(&p.id) {
-                names.push(p.plugin.name.clone());
+                slots.push(p.id);
             }
         };
         for d in self.instruments() {
@@ -364,9 +426,64 @@ impl Heard {
                 files.extend(heard.map(|l| l.media).filter(|m| lost.contains(m)));
             }
         }
-        let media = files.iter().filter_map(|m| doc.media().get(m));
-        names.extend(media.map(|m| m.name.clone()));
-        names
+        Missing { slots, files }
+    }
+
+    /// What is missing when that is all that would sound by itself: the
+    /// instruments and files of its notes and audio.
+    fn silenced_by(&self, seq: SeqId, gone: &Gone<'_>) -> Option<Missing> {
+        let doc = self.doc();
+        let mut all = Missing::default();
+        let instrument = |dest: Option<DestId>| {
+            let kind = &doc.instruments().get(&dest?)?.kind;
+            match kind {
+                DestKind::PluginInstrument { slot }
+                    if !slot.bypass && gone.slots.contains(&slot.id) =>
+                {
+                    Some(slot.id)
+                }
+                _ => None,
+            }
+        };
+        // Such effects may play with no note.
+        let lane = doc.lane(seq, self.part.lane).ok();
+        if let Some(l) = lane.filter(|l| plays_on_between_regions(l)) {
+            all.slots.push(instrument(l.midi_dest)?);
+        }
+        let ours = |ev: &&ResolvedEvent| {
+            sounds(&ev.body) && in_part(doc, &self.part, ev) && strip_of_event(doc, ev).is_some()
+        };
+        for ev in self.played.flat.iter().filter(ours) {
+            if let EventBody::AudioRegion { media, .. } = ev.body {
+                gone.media.get(&media)?;
+                all.files.insert(media);
+            } else {
+                let slot = instrument(ev.dest)?;
+                if !all.slots.contains(&slot) {
+                    all.slots.push(slot);
+                }
+            }
+        }
+        Some(all)
+    }
+}
+
+/// Plug-ins and files that are not there.
+#[derive(Default, PartialEq)]
+struct Missing {
+    /// The instruments first, then each channel's.
+    slots: Vec<PluginInstanceId>,
+    files: BTreeSet<MediaId>,
+}
+
+impl Missing {
+    fn names(&self, doc: &Document) -> Vec<String> {
+        let slots = self.slots.iter().filter_map(|id| doc.plugin_slot(*id));
+        let files = self.files.iter().filter_map(|m| doc.media().get(m));
+        slots
+            .map(|p| p.plugin.name.clone())
+            .chain(files.map(|m| m.name.clone()))
+            .collect()
     }
 }
 
@@ -448,7 +565,8 @@ fn units(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<Unit> {
             }
             if let Some(u) = out.last_mut() {
                 u.strips.insert(c.strip);
-                if loopers(m, c.strip).next().is_some() {
+                // A bypassed looper is silent in the song too.
+                if loopers(m, c.strip).any(|p| !p.bypass) {
                     u.loops.insert(c.strip);
                 }
             }
@@ -570,18 +688,43 @@ fn chosen(doc: &Document, r: &InPlaceRequestRow) -> Result<Vec<Part>, VizError> 
 /// The chosen parts that have something to play.
 struct Ready {
     parts: Vec<Heard>,
-    /// The other chosen tracks.
-    silent: Vec<String>,
+    /// The others.
+    silent: Vec<Silent>,
+}
+
+/// A chosen part that has nothing to play.
+struct Silent {
+    track: String,
+    /// How many regions of it are chosen. None: all of the track.
+    regions: Option<usize>,
+}
+
+/// "Pad" and "has", or "The chosen regions of Pad" and "have": the track may
+/// well play elsewhere.
+fn nothing_to_play(silent: &[Silent]) -> (String, &'static str) {
+    let tracks: Vec<String> = silent.iter().map(|s| s.track.clone()).collect();
+    let tracks = listed(&tracks);
+    let (what, count) = match silent.iter().map(|s| s.regions).sum::<Option<usize>>() {
+        None => (tracks, silent.len()),
+        Some(1) => (format!("The chosen region of {tracks}"), 1),
+        Some(n) => (format!("The chosen regions of {tracks}"), n),
+    };
+    (what, if count == 1 { "has" } else { "have" })
 }
 
 /// What `r` chooses, or why it cannot be bounced.
-fn ready(doc: &Document, r: &InPlaceRequestRow) -> Result<Result<Ready, String>, VizError> {
+fn ready(
+    doc: &Document,
+    r: &InPlaceRequestRow,
+    gone: &Gone<'_>,
+    tail_cap: u64,
+) -> Result<Result<Ready, String>, VizError> {
     let seq = SeqId(r.seq);
     let chosen = chosen(doc, r)?;
     if chosen.is_empty() {
         return Ok(Err("Choose a track or some regions to bounce.".into()));
     }
-    let heard = hear(doc, seq, &chosen)?;
+    let heard = hear(doc, seq, &chosen, tail_cap)?;
     for h in &heard {
         let name = track_name(doc, seq, h.part.lane);
         if !h.taken.external.is_empty() {
@@ -592,10 +735,7 @@ fn ready(doc: &Document, r: &InPlaceRequestRow) -> Result<Result<Ready, String>,
         if h.part.regions.is_none() {
             continue;
         }
-        if doc
-            .lane(seq, h.part.lane)
-            .is_ok_and(plays_on_between_regions)
-        {
+        if h.plays_on {
             return Ok(Err(format!(
                 "{name}'s MIDI effects play on between regions. Bounce the whole track."
             )));
@@ -608,25 +748,45 @@ fn ready(doc: &Document, r: &InPlaceRequestRow) -> Result<Result<Ready, String>,
     }
     let (parts, silent): (Vec<Heard>, Vec<Heard>) =
         heard.into_iter().partition(|h| h.taken.span.is_some());
-    let silent: Vec<String> = silent
+    let silent: Vec<Silent> = silent
         .iter()
-        .map(|h| track_name(doc, seq, h.part.lane))
+        .map(|h| Silent {
+            track: track_name(doc, seq, h.part.lane),
+            regions: h.part.regions.as_ref().map(BTreeSet::len),
+        })
         .collect();
     if parts.is_empty() {
-        let have = if silent.len() == 1 { "has" } else { "have" };
-        return Ok(Err(format!("{} {have} nothing to play.", listed(&silent))));
+        let (what, have) = nothing_to_play(&silent);
+        return Ok(Err(format!("{what} {have} nothing to play.")));
+    }
+    // One that plays is reason enough to ask.
+    let without = parts.iter().map(|h| h.silenced_by(seq, gone));
+    if let Some(all) = without.collect::<Option<Vec<Missing>>>() {
+        let tracks: Vec<String> = parts
+            .iter()
+            .map(|h| track_name(doc, seq, h.part.lane))
+            .collect();
+        let missing = once(all.iter().flat_map(|m| m.names(doc)));
+        let are = if missing.len() == 1 { "is" } else { "are" };
+        return Ok(Err(format!(
+            "{} cannot be bounced: {} {are} missing.",
+            listed(&tracks),
+            listed(&missing)
+        )));
     }
     Ok(Ok(Ready { parts, silent }))
 }
 
-/// What a bounce of `r` would do, when nothing else is in its way.
+/// What a bounce of `r` would do, when nothing else is in its way. A tail
+/// lasts at most `tail_cap` frames.
 pub(crate) fn check(
     doc: &Document,
     r: &InPlaceRequestRow,
     gone: &Gone<'_>,
+    tail_cap: u64,
 ) -> Result<InPlaceCheckRow, VizError> {
     let seq = SeqId(r.seq);
-    let ready = match ready(doc, r)? {
+    let ready = match ready(doc, r, gone, tail_cap)? {
         Ok(ready) => ready,
         Err(why) => return Ok(refused(why)),
     };
@@ -639,18 +799,24 @@ pub(crate) fn check(
 }
 
 /// How `r` is rendered. The refusals are those of [`check`].
-pub(crate) fn plan(doc: &Document, r: &InPlaceRequestRow) -> Result<InPlacePlan, VizError> {
+pub(crate) fn plan(
+    doc: &Document,
+    r: &InPlaceRequestRow,
+    gone: &Gone<'_>,
+    tail_cap: u64,
+) -> Result<InPlacePlan, VizError> {
     let seq = SeqId(r.seq);
-    let ready = ready(doc, r)?.map_err(|message| VizError::Model { message })?;
+    let ready = ready(doc, r, gone, tail_cap)?.map_err(|message| VizError::Model { message })?;
     let passes = passes(doc, seq, &ready.parts)?;
     let parts: Vec<Part> = ready.parts.into_iter().map(|h| h.part).collect();
     let rate = doc.settings().format.sample_rate;
     Ok(InPlacePlan {
         seq,
-        depends: depends(doc, seq, &parts, rate),
+        depends: depends(doc, seq, &parts, rate, tail_cap, gone),
         parts,
         passes,
         rate,
+        tail_cap,
     })
 }
 
@@ -659,7 +825,7 @@ fn question(doc: &Document, seq: SeqId, parts: &[Heard], gone: &Gone<'_>) -> Opt
     let mut missing = Vec::new();
     let mut tracks = Vec::new();
     for h in parts {
-        let names = h.missing(seq, gone);
+        let names = h.missing(seq, gone).names(doc);
         if !names.is_empty() {
             missing.extend(names);
             tracks.push(track_name(doc, seq, h.part.lane));
@@ -695,7 +861,7 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
             _ => format!("a new track for each of its {count} channels that sounds"),
         };
         let name = track_name(doc, seq, h.part.lane);
-        match h.part.regions.as_ref().map(BTreeSet::len) {
+        match h.part.regions.as_ref().map(|_| h.sounding) {
             None => format!("{name} becomes {new}, and is muted."),
             Some(1) => format!("{name}: 1 region becomes {new}, and is muted."),
             Some(n) => format!("{name}: {n} regions become {new}, and are muted."),
@@ -715,9 +881,7 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
         )),
     }
     let units = units(doc, seq, &ready.parts);
-    // A bypassed looper is silent in the song too.
     let own = units.iter().flat_map(|u| &u.loops);
-    let own = own.filter(|s| loopers(m, **s).any(|p| !p.bypass));
     out.extend(own.map(|s| {
         format!(
             "The loops on {} are left out. Use To Track in the looper.",
@@ -728,8 +892,14 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
     for u in &units {
         for (on, p, from) in sidechains(m, &u.strips) {
             if u.cuts(&upstream(m, [from])) {
+                // Or a bus that one of them plays into.
+                let has = if u.strips.contains(&from) {
+                    "has"
+                } else {
+                    "carries"
+                };
                 out.push(format!(
-                    "{}: {} listens to {}, which has the same instrument. It hears only what is bounced.",
+                    "{}: {} listens to {}, which {has} the same instrument. It hears only what is bounced.",
                     strip_name(doc, on),
                     p.plugin.name,
                     strip_name(doc, from)
@@ -737,205 +907,12 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
             }
         }
     }
-    out.extend(
-        ready
-            .silent
-            .iter()
-            .map(|n| format!("{n} has nothing to play and is left out.")),
-    );
+    out.extend(ready.silent.iter().map(|s| {
+        let (what, have) = nothing_to_play(std::slice::from_ref(s));
+        let are = if have == "has" { "is" } else { "are" };
+        format!("{what} {have} nothing to play and {are} left out.")
+    }));
     once(out)
-}
-
-/// Everything a render's sound depends on; compared again before landing.
-/// Not what is copied when it lands: the sources' own faders, pans, sends,
-/// names, colours, mutes and solos.
-#[derive(PartialEq)]
-pub(crate) struct Depends {
-    rate: u32,
-    /// Tempo, meter and pickup. None: the sequence is gone.
-    song: Option<(TempoMap, MeterMap, Tick)>,
-    parts: Vec<PartSound>,
-}
-
-/// What one part's sound depends on.
-#[derive(PartialEq)]
-struct PartSound {
-    /// With the regions that overlap it now.
-    part: Part,
-    loose: bool,
-    /// The song's end, where MIDI effects play on to it.
-    end: Option<Tick>,
-    /// Each channel taken, with whether its automation is off.
-    own: Vec<(StripId, bool, Vec<PluginSlot>)>,
-    keys: Vec<Strip>,
-    vcas: Vec<KeyVca>,
-    instruments: Vec<Destination>,
-    effects: Vec<(LaneId, Vec<InputFx>)>,
-    events: Vec<ResolvedEvent>,
-    files: Vec<File>,
-}
-
-/// What a VCA does to the keys in it.
-#[derive(PartialEq)]
-struct KeyVca {
-    id: VcaId,
-    keys: Vec<StripId>,
-    gain_db: f64,
-    mute: bool,
-    automation_off: bool,
-}
-
-/// The audio of a media item: by its hash, else by its path.
-#[derive(PartialEq)]
-struct File {
-    media: MediaId,
-    audio: String,
-    rate: u32,
-    frames: u64,
-}
-
-/// What a render of `parts` at `rate` depends on in `doc`.
-pub(crate) fn depends(doc: &Document, seq: SeqId, parts: &[Part], rate: u32) -> Depends {
-    let song = doc.sequence(seq).ok();
-    let song = song.map(|s| (s.tempo.clone(), s.meter.clone(), s.start_offset));
-    let heard = hear(doc, seq, parts).unwrap_or_default();
-    Depends {
-        rate,
-        song,
-        parts: heard.iter().map(|h| h.sound(seq)).collect(),
-    }
-}
-
-/// `p` without what is not heard.
-fn plain(p: &PluginSlot) -> PluginSlot {
-    PluginSlot {
-        co_producer: false,
-        ..p.clone()
-    }
-}
-
-impl Heard {
-    fn sound(&self, seq: SeqId) -> PartSound {
-        let doc = self.doc();
-        let m = doc.mixer();
-        let off = |mode: AutomationMode| mode == AutomationMode::Off;
-        let own = self.own.iter().filter_map(|s| m.strip(*s).ok());
-        // The loops on them are left out.
-        let own = own.map(|s| {
-            let slots = s.chain().map(|p| PluginSlot {
-                looper: None,
-                ..plain(p)
-            });
-            (s.id, off(s.automation), slots.collect())
-        });
-        let keys: Vec<Strip> = self
-            .keys
-            .iter()
-            .filter_map(|s| m.strip(*s).ok())
-            .map(key_strip)
-            .collect();
-        let vcas = m.vcas().values().filter_map(|v| {
-            let mut members: Vec<StripId> = v.members.iter().copied().collect();
-            members.retain(|s| self.keys.contains(s));
-            members.sort_unstable();
-            (!members.is_empty()).then(|| KeyVca {
-                id: v.id,
-                keys: members,
-                gain_db: v.gain_db,
-                mute: v.mute,
-                automation_off: off(v.automation),
-            })
-        });
-        let instruments = self.instruments().map(|d| Destination {
-            name: String::new(),
-            kind: match &d.kind {
-                DestKind::PluginInstrument { slot } => {
-                    DestKind::PluginInstrument { slot: plain(slot) }
-                }
-                other => other.clone(),
-            },
-            ..d.clone()
-        });
-        let (effects, end) = self.effects(seq);
-        let events: Vec<ResolvedEvent> = self.events().into_iter().cloned().collect();
-        PartSound {
-            part: self.part.clone(),
-            loose: self.loose,
-            end,
-            own: own.collect(),
-            vcas: vcas.collect(),
-            instruments: instruments.collect(),
-            effects,
-            files: files(doc, &events, &keys),
-            keys,
-            events,
-        }
-    }
-
-    /// The tracks' MIDI effects that play into it, and the song's end if any
-    /// of them plays on until then.
-    fn effects(&self, seq: SeqId) -> (Vec<(LaneId, Vec<InputFx>)>, Option<Tick>) {
-        let doc = self.doc();
-        let (own, keys) = self.fed();
-        let hears = |lane: LaneId, dest| {
-            strip_for(doc, dest, None)
-                .is_some_and(|s| keys.contains(&s) || (own.contains(&s) && lane == self.part.lane))
-        };
-        let lanes = doc.sequence(seq).into_iter().flat_map(|s| &s.lanes);
-        let lanes = lanes
-            .filter(|l| !l.mute && !l.acts_on.is_input() && hears(l.id, l.midi_dest))
-            .collect::<Vec<_>>();
-        let on = |l: &&core_model::lane::Lane| {
-            let fx: Vec<_> = l.input_fx.iter().filter(|f| !f.bypass).cloned().collect();
-            (!fx.is_empty()).then_some((l.id, fx))
-        };
-        let plays_on = lanes.iter().any(|l| plays_on_between_regions(l));
-        (
-            lanes.iter().filter_map(on).collect(),
-            plays_on.then(|| seq_length(doc, seq).ok()).flatten(),
-        )
-    }
-}
-
-/// Key channel `s` without what is not heard.
-fn key_strip(s: &Strip) -> Strip {
-    let mut key = s.clone();
-    key.name.clear();
-    key.colour = None;
-    key.co_producer = false;
-    key.eq = s.eq.as_ref().map(plain);
-    key.inserts = s.inserts.iter().map(plain).collect();
-    for x in key.sends.iter_mut() {
-        x.co_producer = false;
-    }
-    if key.automation != AutomationMode::Off {
-        key.automation = AutomationMode::Read;
-    }
-    key
-}
-
-/// The files that `events` and the loops on `keys` play.
-fn files(doc: &Document, events: &[ResolvedEvent], keys: &[Strip]) -> Vec<File> {
-    let regions = events.iter().filter_map(|ev| match ev.body {
-        EventBody::AudioRegion { media, .. } => Some(media),
-        _ => None,
-    });
-    let loops = keys
-        .iter()
-        .flat_map(|s| s.chain())
-        .filter_map(|p| p.looper.as_deref())
-        .flat_map(|x| x.loops.iter().flat_map(|l| &l.layers))
-        .map(|l| l.media);
-    let used: BTreeSet<MediaId> = regions.chain(loops).collect();
-    let items = used.iter().filter_map(|m| doc.media().get(m));
-    items
-        .map(|m| File {
-            media: m.id,
-            audio: m.content_hash.clone().unwrap_or_else(|| m.path.clone()),
-            rate: m.sample_rate,
-            frames: m.length_frames,
-        })
-        .collect()
 }
 
 #[cfg(test)]

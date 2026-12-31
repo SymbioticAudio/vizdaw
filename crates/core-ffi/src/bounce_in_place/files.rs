@@ -60,8 +60,6 @@ pub(crate) struct Job {
     pub root: PathBuf,
     /// The names no new file may have.
     pub reserved: BTreeSet<String>,
-    /// The longest tail, in frames.
-    pub tail_cap: u64,
     /// The plug-in copies for the first pass. None: the song has none.
     pub copies: Option<Copies>,
     /// The progress at which it cancels itself (test hook).
@@ -257,7 +255,7 @@ fn render(
     let last = parts.values().map(|h| h.last).max().unwrap_or(start);
     // A little further, to tell a tail that ends from one that is cut.
     let look = (TAIL_QUIET_SECONDS * rate).round() as u64;
-    let cap = job.tail_cap.saturating_add(look);
+    let cap = job.plan.tail_cap.saturating_add(look);
     let to = window(&table, last, seq_length(doc, seq)?, cap);
     let spec = BounceSpec {
         mix: false,
@@ -279,7 +277,7 @@ fn render(
         .map(|(part, _)| Ear {
             at: 0,
             loud: None,
-            limit: end(part).saturating_add(job.tail_cap),
+            limit: end(part).saturating_add(job.plan.tail_cap),
             look,
             cut: false,
         })

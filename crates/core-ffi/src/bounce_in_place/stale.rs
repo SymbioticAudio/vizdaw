@@ -5,7 +5,7 @@
 //! for the same sound: with the song's automation in them, or with a clock.
 //! [`Alike`] knows which bytes were stored while nobody had changed anything.
 
-use super::{Depends, PartSound};
+use super::depends::{Depends, PartSound};
 use core_model::document::{DestKind, Document};
 use core_model::ids::{PluginInstanceId, StateBlobId};
 use core_model::mixer::{ParamId, PluginSlot};

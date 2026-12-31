@@ -91,18 +91,25 @@ impl Session {
                 Err(VizError::Busy { message }) => return Ok(refused(message)),
                 Err(e) => return Err(e),
             }
-            let slots = mixer::slot_ids(inner.doc());
-            let failed: BTreeSet<PluginInstanceId> = plugins::with(self.id, |p| {
-                let Some(p) = p else { return BTreeSet::new() };
-                let failed =
-                    |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
-                slots.into_iter().filter(failed).collect()
-            })?;
             let gone = Gone {
-                slots: &failed,
+                slots: &self.failed_plugins(&inner)?,
                 media: &inner.offline,
             };
-            check(inner.doc(), &r, &gone)
+            let rate = inner.doc().settings().format.sample_rate;
+            let tail_cap = tail_frames(bounce_settings().tail_cap_ms, rate);
+            check(inner.doc(), &r, &gone, tail_cap)
+        })
+    }
+}
+
+impl Session {
+    /// The song's plug-ins that could not load, for [`Gone`].
+    fn failed_plugins(&self, inner: &Inner) -> Result<BTreeSet<PluginInstanceId>, VizError> {
+        let slots = mixer::slot_ids(inner.doc());
+        plugins::with(self.id, |p| {
+            let Some(p) = p else { return BTreeSet::new() };
+            let failed = |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
+            slots.into_iter().filter(failed).collect()
         })
     }
 }
@@ -142,12 +149,17 @@ impl Session {
         // What a plug-in was sent and the song does not have is heard too.
         let sent = self.unsaved_moves(inner)?;
         self.capture_all(inner)?;
-        let mut plan = plan(inner.doc(), r)?;
+        let gone = Gone {
+            slots: &self.failed_plugins(inner)?,
+            media: &inner.offline,
+        };
+        let rate = inner.doc().settings().format.sample_rate;
+        let tail_cap = tail_frames(bounce_settings().tail_cap_ms, rate);
+        let mut plan = plan(inner.doc(), r, &gone, tail_cap)?;
         for pass in &mut plan.passes {
             pass.doc = with_params(pass.doc.clone(), sent.clone());
         }
         let doc = inner.doc();
-        let rate = plan.rate;
         let of = |p: &Part| track_name(doc, plan.seq, p.lane);
         let names = plan.parts.iter().map(of).collect();
         let alike = Alike::new(doc, &mixer::slot_ids(doc));
@@ -165,7 +177,6 @@ impl Session {
             lost: crate::loops_out::lost(&inner.offline),
             root,
             reserved: inner.reserved_names(),
-            tail_cap: tail_frames(bounce_settings().tail_cap_ms, rate),
             copies: copies.map(Into::into),
             cancel_at,
             fail_import_at,
@@ -276,13 +287,24 @@ impl Session {
     /// Why a render of `plan` is not what the song plays now.
     fn no_longer(&self, inner: &Inner, plan: &InPlacePlan, run: Option<InPlace>) -> Option<String> {
         let rate = inner.doc().settings().format.sample_rate;
-        let Some((run, touched)) = run.and_then(|run| {
+        let Some((run, touched, failed)) = run.and_then(|run| {
             let touched = self.touched(inner, &run).ok()?;
-            Some((run, touched))
+            Some((run, touched, self.failed_plugins(inner).ok()?))
         }) else {
             return Some("The song could not be compared, so nothing was added.".into());
         };
-        let now = depends(inner.doc(), plan.seq, &plan.parts, rate);
+        let gone = Gone {
+            slots: &failed,
+            media: &inner.offline,
+        };
+        let now = depends(
+            inner.doc(),
+            plan.seq,
+            &plan.parts,
+            rate,
+            plan.tail_cap,
+            &gone,
+        );
         let names: Vec<String> = changed(&plan.depends, now, &run.alike, &touched)
             .into_iter()
             .filter_map(|i| run.names.get(i).cloned())
