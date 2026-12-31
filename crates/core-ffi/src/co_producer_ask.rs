@@ -72,17 +72,6 @@ pub fn base_rule(items: Vec<ChangeItem>) -> Vec<ChangeItemRow> {
         .collect()
 }
 
-/// Whether a track's row says its lock is taken off.
-fn says_unlocked(r: &ChangeItemRow) -> bool {
-    r.thing.starts_with("Track ") && r.change.split(", ").any(|part| part == diff::UNLOCKED)
-}
-
-/// Whether `items` hold a change the composer is asked about every time: a
-/// standing approval never answers for unlocking a track.
-pub fn always_asks(items: &[ChangeItemRow]) -> bool {
-    items.iter().any(says_unlocked)
-}
-
 const SOLOED: &str = "soloed: other tracks are silent while it's on";
 const UNSOLOED: &str = "unsoloed: other tracks play again";
 
@@ -261,34 +250,92 @@ pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
     }
 }
 
-/// Unlocking a track asks, whoever's track it is: a lock is the composer's
-/// word that nothing on it changes. Each unlocked track has a row that says
-/// so, even where the diff's words were cut short.
-pub fn unlock_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
-    for thing in unlocked_tracks(step.before, step.after) {
-        let mut said = false;
-        for r in rows.iter_mut().filter(|r| r.thing == thing) {
+/// What a line says of a locked track that an Undo or Redo changes.
+const CHANGED_LOCKED: &str = "changed, though it is locked";
+/// What it says of one that an Undo or Redo deletes.
+const DELETED_LOCKED: &str = "deleted, though it is locked";
+
+/// A locked track the step does not leave as it was. The composer is asked
+/// about it every time, whoever's track it is: a lock is their word that
+/// nothing on it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLine {
+    /// The track's thing, as the diff names it.
+    thing: String,
+    /// What the sheet says of it.
+    words: &'static str,
+}
+
+impl LockLine {
+    /// Whether `r` is the row that says it.
+    fn is(&self, r: &ChangeItemRow) -> bool {
+        // The diff joins an unlock to the track's other changes.
+        let joined = || r.change.split(", ").any(|part| part == self.words);
+        r.thing == self.thing && (r.change == self.words || joined())
+    }
+}
+
+/// The locked tracks that the step from `before` to `after` unlocks.
+pub fn unlocked(before: &Document, after: &Document) -> Vec<LockLine> {
+    let lanes = before.sequences().values();
+    lanes
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
+        .filter(|(seq, l)| l.locked && after.lane(*seq, l.id).is_ok_and(|a| !a.locked))
+        .filter_map(|(seq, l)| {
+            Some(LockLine {
+                thing: track_thing(before, after, seq, l.id)?,
+                words: diff::UNLOCKED,
+            })
+        })
+        .collect()
+}
+
+/// [`unlocked`] for an Undo or Redo, which restores a whole song and never
+/// meets the lock: also the tracks it leaves locked and changes, and those
+/// it deletes. An unlock inside a request, which is one step, shows only so.
+pub fn unlocked_or_changed(before: &Document, after: &Document) -> Vec<LockLine> {
+    let mut lines = unlocked(before, after);
+    for (seq, lane) in core_model::lock::changed_locked(before, after) {
+        let line = match after.lane(seq, lane) {
+            Ok(l) if !l.locked => continue,
+            Ok(_) => track_thing(before, after, seq, lane).map(|t| (t, CHANGED_LOCKED)),
+            // Gone: its place is the one it had.
+            Err(_) => track_thing(before, before, seq, lane).map(|t| (t, DELETED_LOCKED)),
+        };
+        lines.extend(line.map(|(thing, words)| LockLine { thing, words }));
+    }
+    lines
+}
+
+/// Makes `rows` ask about each of `lines`' tracks, with a row for each line
+/// that no row says yet (the diff's words may be cut short).
+pub fn say_lock_lines(lines: &[LockLine], rows: &mut Vec<ChangeItemRow>) {
+    for line in lines {
+        for r in rows.iter_mut().filter(|r| r.thing == line.thing) {
             r.composers_work = true;
-            said |= says_unlocked(r);
         }
-        if !said {
+        if !rows.iter().any(|r| line.is(r)) {
             rows.push(ChangeItemRow {
-                thing,
-                change: diff::UNLOCKED.into(),
+                thing: line.thing.clone(),
+                change: line.words.into(),
                 composers_work: true,
             });
         }
     }
 }
 
-/// The tracks locked in `before` and not in `after`, by their thing.
-fn unlocked_tracks(before: &Document, after: &Document) -> Vec<String> {
-    let lanes = before.sequences().values();
-    lanes
-        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
-        .filter(|(seq, l)| l.locked && after.lane(*seq, l.id).is_ok_and(|a| !a.locked))
-        .filter_map(|(seq, l)| track_thing(before, after, seq, l.id))
-        .collect()
+/// `rows` as those that say one of `lines`, and the rest, each in order.
+pub fn lock_lines_first(
+    lines: &[LockLine],
+    rows: Vec<ChangeItemRow>,
+) -> (Vec<ChangeItemRow>, Vec<ChangeItemRow>) {
+    rows.into_iter()
+        .partition(|r| lines.iter().any(|l| l.is(r)))
+}
+
+/// Unlocking a track asks, whoever's track it is ([`unlocked`]).
+pub fn unlock_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    say_lock_lines(&unlocked(step.before, step.after), rows);
 }
 
 /// True when destination `dest` is an instrument of Co-Producer's in

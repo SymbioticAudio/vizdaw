@@ -4544,6 +4544,11 @@ fn help_params_are_checked() {
         e.message
     );
     assert!(run("help.show", json!({"command": "window.mixer"})).is_ok());
+    // A command the app does not offer yet is unknown here.
+    for id in ["help.show", "keys.edit"] {
+        let r = run(id, json!({"command": "track.hide"}));
+        assert_eq!(r.is_ok(), track_flags::OFFERED, "{id}: {r:?}");
+    }
     assert!(run("keys.edit", json!({"command": "nope.x"})).is_err());
     assert!(run("help.show", json!({})).is_err());
     assert!(run("help.manual", json!({"page": "mixer#sends"})).is_ok());

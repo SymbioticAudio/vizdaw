@@ -37,7 +37,7 @@ When VizDAW cannot confirm which program is asking, such as a command-line tool,
 ## Locked and hidden tracks
 
 Co-Producer cannot change what is on a locked track. It is told which track is locked, and nothing is changed.
-It may lock and hide tracks: its own without asking, yours after your yes. Unlocking a track always needs your yes, on its own tracks too, and even for an app you always allow. That includes an undo that would unlock a track. You can use [[cmd:track.lock]] yourself at any time.
+It may lock and hide tracks: its own without asking, yours after your yes. Unlocking a track always needs your yes, on its own tracks too, and even for an app you always allow. So does an Undo or Redo that would unlock a track, or change or delete a locked one. You can use [[cmd:track.lock]] yourself at any time.
 
 ## One undo step per request
 

@@ -5477,6 +5477,7 @@ impl FakeSession {
             Ok(PreviewRow {
                 token: "0".repeat(32),
                 needs_yes: false,
+                always_asks: false,
                 items: vec![],
             })
         })
