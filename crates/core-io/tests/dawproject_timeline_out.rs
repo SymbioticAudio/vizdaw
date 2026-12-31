@@ -25,18 +25,23 @@ use core_model::automation::AutomationTarget;
 use core_model::automation::SendIndex;
 use core_model::command::MixerCmd;
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, MediaCmd, RegionCmd, RoutingCmd, SequenceCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, MediaCmd, RegionCmd, RoutingCmd,
+    SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MidiMix, Patch};
 use core_model::event::{
     EventBody, EventSpec, Fade, FadeShape, LoopCount, NoteAttribute, PerNoteCtl, PerNoteKind,
     TextKind,
 };
-use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, StripId};
+use core_model::ids::{
+    AnyId, DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, StepRowId, StripId,
+};
 use core_model::mixer::{AuxSend, ParamId, PluginFormat, PluginRef};
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::sequence::SeqLength;
 use core_model::time::Tick;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dawproject");
@@ -1842,4 +1847,135 @@ fn a_looped_region_exports_a_looped_clip() {
         note_rows(&c[1]),
         vec![(0.0, 67, 1.0), (4.0, 67, 1.0), (8.0, 67, 1.0)]
     );
+}
+
+// ---------------------------------------------------------------- patterns
+
+/// `lane` gets pattern "Beat" `[tick, tick + a bar)`: a quarter row and a
+/// row of eighths on key 42; its ID.
+fn pattern(b: &mut Builder, seq: SeqId, lane: LaneId, tick: i64) -> EventId {
+    let row = |note, size, steps: &[u16]| StepRow {
+        id: StepRowId(u64::from(note)),
+        name: "Row".into(),
+        note,
+        dest: None,
+        mute: false,
+        size,
+        hit_len: 50,
+        steps: steps
+            .iter()
+            .map(|v| Step {
+                velocity: *v,
+                repeats: 1,
+            })
+            .collect(),
+    };
+    let on = 100 << 9;
+    let pattern = StepPattern {
+        phase: Tick(0),
+        swing: 50,
+        rows: vec![
+            row(36, StepSize::Quarter, &[on, 0]),
+            row(42, StepSize::Eighth, &[0, on, 0, 0]),
+        ],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(BAR),
+        name: Some("Beat".into()),
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(pattern)),
+    };
+    b.event(seq, lane, tick, body).unwrap()
+}
+
+/// The hits of one pass, from the clip's start.
+const HITS: [(f64, i32, f64); 4] = [
+    (0.0, 36, 0.5),
+    (0.5, 42, 0.25),
+    (2.0, 36, 0.5),
+    (2.5, 42, 0.25),
+];
+
+const PATTERNS_LINE: &str = "Patterns became notes";
+
+/// Sequence "Song" with track "Keys": a note at tick 0 and the pattern at
+/// bar 2, changed by `edit`.
+fn pattern_song(edit: impl FnOnce(&mut Builder, SeqId, LaneId, EventId)) -> (Document, SeqId) {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(synth)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, Q)]).unwrap();
+    let beat = pattern(&mut b, seq, keys, BAR);
+    edit(&mut b, seq, keys, beat);
+    (b.finish(), seq)
+}
+
+/// The one clip of the pattern in the export of `song`, checked: every
+/// other clip holds the note at tick 0 alone.
+fn pattern_clip((doc, seq): &(Document, SeqId)) -> (DpClip, Report) {
+    let x = run(doc, *seq);
+    validates(&x);
+    let p = read_back(&x);
+    let keys = doc.sequence(*seq).unwrap().lanes.front().unwrap().id;
+    let c = clips(&p, &format!("t{}", keys.0));
+    assert_eq!(c.len(), 2, "{c:#?}");
+    assert_eq!(note_rows(&c[0]), [(0.0, 60, 1.0)]);
+    (c[1].clone(), x.report)
+}
+
+#[test]
+fn dawproject_puts_hits_in_the_patterns_clip() {
+    let (c, r) = pattern_clip(&pattern_song(|_, _, _, _| {}));
+    let row = (4.0, Some(4.0), Some("Beat".to_owned()), None, None);
+    assert_eq!(clip_row(&c), row);
+    assert_eq!(note_rows(&c), HITS);
+    let line = item(&r, ItemKind::Changed, PATTERNS_LINE);
+    assert_eq!((line.count, line.details.clone()), (1, vec!["Keys".into()]));
+
+    // Play quantize does not move hits, so the file has none of it.
+    let quantized = pattern_song(|b, seq, lane, _| {
+        let quantize = Some(core_model::lane::QuantizeSpec::grid(Tick(Q), 100));
+        b.run(Command::Lane(LaneCmd::SetPlayQuantize {
+            seq,
+            lane,
+            quantize,
+        }))
+        .unwrap();
+        let take = b.doc().lane(seq, lane).unwrap().active().unwrap();
+        let mut all = take.events.values();
+        let note = all
+            .find(|e| matches!(e.body, EventBody::Note { .. }))
+            .unwrap()
+            .id;
+        let events = vec![note];
+        b.run(Command::Event(EventCmd::Delete { events })).unwrap();
+    });
+    let x = run(&quantized.0, quantized.1);
+    let what = core_io::dawproject::export::PLAY_QUANTIZED;
+    assert_eq!(count(&x.report, ItemKind::Changed, what), 0);
+
+    // A song without patterns has no such line.
+    let f = timeline_fixture();
+    let r = run(&f.doc, f.seq).report;
+    assert_eq!(count(&r, ItemKind::Changed, PATTERNS_LINE), 0);
+}
+
+#[test]
+fn a_looped_pattern_repeats() {
+    let song = pattern_song(|b, _, _, beat| set_loop(b, beat, LoopCount::Count(3)));
+    let (c, r) = pattern_clip(&song);
+    let window = Some((0.0, 4.0));
+    let row = (4.0, Some(12.0), Some("Beat".to_owned()), None, window);
+    assert_eq!(clip_row(&c), row);
+    assert_eq!(note_rows(&c), HITS, "one pass");
+    assert_eq!(count(&r, ItemKind::Changed, PATTERNS_LINE), 1);
+}
+
+#[test]
+fn a_muted_pattern_stays_muted() {
+    let (c, _) = pattern_clip(&pattern_song(|b, _, _, beat| mute(b, beat)));
+    let row = (4.0, Some(4.0), Some("Beat".to_owned()), Some(false), None);
+    assert_eq!(clip_row(&c), row);
+    assert_eq!(note_rows(&c), HITS);
 }

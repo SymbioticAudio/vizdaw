@@ -502,21 +502,26 @@ impl Arr<'_, '_, '_, '_, '_> {
         let mut use_at: BTreeMap<EventId, usize> = BTreeMap::new();
         let mut regions: Vec<Ev<'_>> = Vec::new();
         let mut autos: Vec<Ev<'_>> = Vec::new();
-        // The MIDI region that owns each owned event of the track's take,
-        // and the top-level events each region plays.
+        // The MIDI region that owns each owned event of the track's take (a
+        // pattern's hits end at the region itself), and the top-level events
+        // each region plays.
         let owners: BTreeMap<EventId, EventId> = if midi_here {
             p.lane
                 .active()
                 .into_iter()
                 .flat_map(|t| t.events.values())
-                .filter_map(|e| e.region.map(|r| (e.id, r)))
+                .filter_map(|e| {
+                    let home = e.region.or_else(|| e.pattern().map(|_| e.id));
+                    home.map(|r| (e.id, r))
+                })
                 .collect()
         } else {
             BTreeMap::new()
         };
         let mut owned: BTreeMap<EventId, Vec<Ev<'_>>> = BTreeMap::new();
         // The played notes carry the play quantize of the track (or used
-        // sequence's track) they are on, as `flatten` applies it.
+        // sequence's track) they are on, as `flatten` applies it; a
+        // pattern's hits never do.
         let mut quantized = false;
         for r in events {
             self.ticker.tick()?;
@@ -547,6 +552,10 @@ impl Arr<'_, '_, '_, '_, '_> {
                                 .ok()
                                 .and_then(|q| q.lane(s.lane))
                                 .is_some_and(|x| x.play_quantize.is_some())
+                                && !l
+                                    .doc
+                                    .event(s.event)
+                                    .is_ok_and(|(e, _)| e.pattern().is_some())
                         });
                     }
                     match r.path.first() {

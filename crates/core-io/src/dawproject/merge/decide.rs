@@ -37,9 +37,10 @@
 //! [`text::NOT_APPLIED`] as [`Outcome::Conflict`]s, so none counts as
 //! applied:
 //! - theirs' automation curves on a track that plays its own loop, its
-//!   own length or with play quantize (the reason is in the detail): the
-//!   export's tick transform has no inverse. Theirs' notes and regions on
-//!   such a track are a take conflict instead ([`text::CONFLICT_TAKE`]);
+//!   own length, with play quantize or with a pattern (the reason is in the
+//!   detail): the export's transform has no inverse. Theirs' notes and
+//!   regions on such a track are a take conflict instead
+//!   ([`text::CONFLICT_TAKE`]);
 //! - theirs' curves on sends and plug-in parameters when the file was
 //!   matched without VizDAW's tags (a track or strip paired by name or
 //!   order, [`text::CURVES_UNMATCHED`]): ours' stay as they are (Task 7
@@ -75,6 +76,7 @@ use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::ids::{EventId, LaneId, SeqId, StripId};
 use core_model::lane::Lane;
+use core_model::query::lane_has_pattern;
 use core_model::time::PPQ;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
@@ -1580,6 +1582,11 @@ impl<'a> Decider<'a> {
                 } else {
                     Outcome::Removed
                 };
+                let whole = if out == Outcome::KeptEmpty && self.has_pattern(o) {
+                    text::patterns_stay(&whole)
+                } else {
+                    whole
+                };
                 self.push(Unit::Track, row, out, whole);
             }
             (Some(b), Some(t), None) => {
@@ -1653,9 +1660,9 @@ impl<'a> Decider<'a> {
             |x, y| x == y,
             |x| (*x).clone(),
         );
-        // A track that plays with its own loop, length or play quantize:
-        // the export's tick transform has no inverse, so a change of
-        // theirs is a take conflict (notes, regions) or not applied
+        // A track that plays with its own loop, length or play quantize,
+        // or with a pattern: the export's transform has no inverse, so a
+        // change of theirs is a take conflict (notes, regions) or not applied
         // (automation), never edits (Task 6 fix round 1, C1).
         let why = self.transformed(o);
         let fixed = why.is_some();
@@ -1663,10 +1670,21 @@ impl<'a> Decider<'a> {
             Outcome::Theirs if fixed => Outcome::Conflict,
             out => out,
         };
+        // A pattern's hits look like notes that could be edited, so the
+        // reason is given.
+        let part = |what: &str, out: &Outcome| {
+            let what = format!("Track '{name}': {what}");
+            match why {
+                Some(why) if why == text::WITH_PATTERN && *out == Outcome::Conflict => {
+                    text::track_plays(&what, why)
+                }
+                _ => what,
+            }
+        };
         let notes_of = |x: &PTrack| count(x.notes_played.len(), "note", "notes");
         if let Some(out) = outcome(notes_eq(bt, tt), notes_eq(bt, ot), || notes_eq(ot, tt)) {
             let out = take(out);
-            let what = format!("Track '{name}': notes");
+            let what = part("notes", &out);
             self.push_with(
                 Unit::Notes,
                 row,
@@ -1684,7 +1702,7 @@ impl<'a> Decider<'a> {
         );
         if let Some(out) = outcome(rb, ro, || rt) {
             let out = take(out);
-            let what = format!("Track '{name}': regions");
+            let what = part("regions", &out);
             self.push_with(
                 Unit::Regions,
                 row,
@@ -1727,7 +1745,7 @@ impl<'a> Decider<'a> {
             if let Some(why) = why
                 && out == Outcome::Theirs
             {
-                let what = format!("{what} (the track plays {why})");
+                let what = text::track_plays(&what, why);
                 self.push_not_applied(unit, row, what, ours, theirs);
             } else {
                 self.push_with(unit, row, out, what, ours, theirs);
@@ -1806,15 +1824,25 @@ impl<'a> Decider<'a> {
             || (words.first() == Some(&"send") && strip(2))
     }
 
-    /// Why ours' lane of ours track `o` has ticks the export transformed
-    /// beyond undoing ("its own loop", "its own length", "with play
-    /// quantize"); `None` when it has not (a play shift can be undone, and
-    /// is).
+    /// Whether ours' lane of ours track `o` holds a pattern, or plays one
+    /// through a reference.
+    fn has_pattern(&self, o: usize) -> bool {
+        self.ids_of(Side::Ours, o)
+            .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())
+            .is_some_and(|l| lane_has_pattern(self.ours_doc, l))
+    }
+
+    /// Why ours' lane of ours track `o` plays what the export transformed
+    /// beyond undoing ("with a pattern", "its own loop", "its own length",
+    /// "with play quantize"); `None` when it does not (a play shift can be
+    /// undone, and is).
     fn transformed(&self, o: usize) -> Option<&'static str> {
         let l = self
             .ids_of(Side::Ours, o)
             .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())?;
-        if l.looped {
+        if lane_has_pattern(self.ours_doc, l) {
+            Some(text::WITH_PATTERN)
+        } else if l.looped {
             Some("its own loop")
         } else if l.play_quantize.is_some() {
             Some("with play quantize")
@@ -1845,6 +1873,7 @@ impl<'a> Decider<'a> {
             || lane.length.is_some()
             || lane.looped
             || self.uses_shared(lane)
+            || lane_has_pattern(self.ours_doc, lane)
     }
 
     /// Whether `lane` uses a sequence used outside the exported sequence

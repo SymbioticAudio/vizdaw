@@ -9,7 +9,8 @@ use crate::report::ItemKind;
 // ---------------------------------------------------------------- Conflicts
 
 /// Conflicts: a track part changed on both sides; theirs became an
-/// alternate take. Detail [`conflict_take`].
+/// alternate take. Detail [`conflict_take`], and why when the track plays
+/// with a pattern ([`track_plays`]).
 pub const CONFLICT_TAKE: &str =
     "Tracks changed here and in the other DAW (the other DAW's version is an alternate take)";
 /// Conflicts: a setting changed on both sides; ours was kept. Detail
@@ -17,7 +18,7 @@ pub const CONFLICT_TAKE: &str =
 pub const CONFLICT_SETTING: &str =
     "Settings changed here and in the other DAW (kept as they are here)";
 /// Conflicts: tracks theirs deleted that hold what the file cannot carry
-/// (Ruling 7). Detail: the track.
+/// (Ruling 7). Detail: the track, or [`patterns_stay`].
 pub const KEPT_EMPTY: &str =
     "Tracks the other DAW deleted that hold what the file cannot carry (kept, emptied)";
 /// Conflicts: parts theirs deleted that ours changed. Detail: the part.
@@ -31,9 +32,9 @@ pub const ADDED_BOTH: &str =
 
 /// Conflicts: changes the other DAW made that the merge does not apply
 /// (Task 6 fix rounds 1 and 2): an automation curve on a track that plays
-/// its own loop, its own length or with play quantize (the reason in the
-/// detail's part: "Track 'X': level automation (the track plays its own
-/// loop)"), an instrument swap, a plug-in state dropped, a curve on a
+/// its own loop, its own length, with play quantize or with a pattern (the
+/// reason in the detail's part: "Track 'X': level automation (the track
+/// plays its own loop)"), an instrument swap, a plug-in state dropped, a curve on a
 /// new track for a parameter its target track already automates in the
 /// file (detail [`doubled_curve`], as it is), a curve whose strip, send
 /// or plug-in this project does not hold (the reason in the detail's
@@ -145,6 +146,21 @@ pub fn summary(p: &MergePreview) -> String {
 /// [`MERGED`] with the date of `exported_at` (seconds since 1970, UTC).
 pub fn merged(exported_at: u64) -> String {
     MERGED.replace("<yyyy-mm-dd>", &utc_date(exported_at))
+}
+
+/// Why theirs' edits of a track are not applied to it: it plays a pattern,
+/// whose hits are not notes the project holds.
+pub const WITH_PATTERN: &str = "with a pattern";
+
+/// `what` and why the merge leaves the track alone: "<what> (the track
+/// plays <why>)".
+pub fn track_plays(what: &str, why: &str) -> String {
+    format!("{what} (the track plays {why})")
+}
+
+/// [`KEPT_EMPTY`]'s detail for a track that plays patterns, which stay.
+pub fn patterns_stay(what: &str) -> String {
+    format!("{what} (its patterns stay)")
 }
 
 /// [`CONFLICT_TAKE`]'s detail: "<track>: take “<take>”".

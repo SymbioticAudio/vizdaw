@@ -1074,7 +1074,11 @@ pub(super) fn project_with_identity(
             .active()
             .into_iter()
             .flat_map(|t| t.events.values())
-            .filter(|e| e.region.is_some_and(|r| l.muted.contains(&r)))
+            .filter(|e| {
+                // A muted pattern's hits lead to the region itself.
+                let home = e.region.or_else(|| e.pattern().map(|_| e.id));
+                home.is_some_and(|r| l.muted.contains(&r))
+            })
             .map(|e| e.id)
             .collect();
         // A split track's audio part's strip, by its channel.

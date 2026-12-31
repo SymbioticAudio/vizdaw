@@ -36,12 +36,15 @@ use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
 use core_model::file::to_json;
 use core_model::history::History;
-use core_model::ids::{AnyId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{
+    AnyId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StepRowId, StripId,
+};
 use core_model::input_fx::{InputFx, InputFxKind};
 use core_model::lane::{Lane, LaneInput, MonitorMode, QuantizeSpec};
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
 use core_model::mixer::{AuxSend, ParamId, PluginSlot, StripKind};
 use core_model::mpe::MpeConfig;
+use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::rules;
 use core_model::selection::ViewFilter;
 use core_model::sequence::{KeySlot, Marker, SeqLength};
@@ -49,6 +52,7 @@ use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------- helpers
@@ -5579,6 +5583,471 @@ fn a_region_the_merge_empties_goes_with_its_notes() {
     assert_eq!(to_json(h2.doc()).unwrap(), json);
 }
 
+// ------------------------------------------------- patterns
+
+/// A row of quarters on `note`: `x` a hit, `.` off.
+fn pattern_row(note: u8, steps: &str) -> StepRow {
+    let step = |c| Step {
+        velocity: if c == 'x' { NEW_HIT } else { 0 },
+        repeats: 1,
+    };
+    StepRow {
+        id: StepRowId(u64::from(note)),
+        name: format!("Row {note}"),
+        note,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: steps.chars().map(step).collect(),
+    }
+}
+
+/// Region "Beat" of one bar at `tick` with the pattern `rows`.
+fn pattern_spec(tick: i64, rows: Vec<StepRow>) -> EventSpec {
+    let pattern = StepPattern {
+        phase: Tick(0),
+        swing: 50,
+        rows,
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(BAR),
+        name: Some("Beat".into()),
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(pattern)),
+    };
+    EventSpec::new(Tick(tick), body)
+}
+
+fn beat_rows() -> Vec<StepRow> {
+    vec![pattern_row(36, "x.x."), pattern_row(42, "xxxx")]
+}
+
+fn insert(h: &mut History, seq: SeqId, lane: LaneId, specs: Vec<EventSpec>) {
+    let events = specs;
+    run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+}
+
+/// The song with track "Loop": a note at tick 0 and pattern "Beat" at
+/// bar 2, then `more`.
+fn with_pattern(more: impl FnOnce(&mut History, SeqId, LaneId)) -> (Document, SeqId) {
+    with_loop_track(&[(0, 60)], |h, seq, lane| {
+        insert(h, seq, lane, vec![pattern_spec(BAR, beat_rows())]);
+        more(h, seq, lane);
+    })
+}
+
+/// The song with track "Loop": a note at tick 0, and at bar 2 a use of
+/// "Groove", which holds pattern "Beat".
+fn with_pattern_in_a_use() -> (Document, SeqId) {
+    with_loop_track(&[(0, 60)], |h, seq, lane| {
+        let new = SequenceCmd::New {
+            name: "Groove".into(),
+        };
+        let r = h
+            .execute(&Command::Sequence(new), &ViewFilter::default())
+            .unwrap();
+        let groove = created(&r, |id| match id {
+            AnyId::Seq(s) => Some(*s),
+            _ => None,
+        });
+        let inner = h.doc().sequence(groove).unwrap().lanes.front().unwrap().id;
+        insert(h, groove, inner, vec![pattern_spec(0, beat_rows())]);
+        let body = EventBody::Reference {
+            seq: groove,
+            length: None,
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        };
+        insert(h, seq, lane, vec![EventSpec::new(Tick(BAR), body)]);
+    })
+}
+
+/// Every pattern of `doc`, in every sequence and take: its whole event.
+fn patterns(doc: &Document) -> Vec<core_model::event::Event> {
+    let lanes = doc.sequences().values().flat_map(|s| s.lanes.iter());
+    let takes = lanes.flat_map(|l| l.takes.iter());
+    let events = takes.flat_map(|t| t.events.values());
+    events.filter(|e| e.pattern().is_some()).cloned().collect()
+}
+
+/// `edit` made to the file of `doc`, merged into `doc`: every pattern is
+/// as before, the undo restores the project, and the same file merged
+/// again leaves the patterns alone too and adds no take.
+fn merged_beside_patterns(
+    (doc, seq): (Document, SeqId),
+    edit: impl FnOnce(&mut DpProject),
+) -> (History, Report, MergePlan) {
+    let before = patterns(&doc);
+    assert!(!before.is_empty());
+    let t = trip(&doc, seq);
+    let path = return_file(&t, strip(), |p, _| edit(p));
+    let p = plan_of(&t, &path, &doc);
+    let (mut h, report) = apply_on(&doc, &p);
+    assert_eq!(patterns(h.doc()), before, "{:#?}", p.decisions);
+    assert!(rules::validate(h.doc()).is_empty());
+
+    let takes = |d: &Document| -> usize {
+        let lanes = &d.sequence(seq).unwrap().lanes;
+        lanes.iter().map(|l| l.takes.len()).sum()
+    };
+    let again = plan_of(&t, &path, h.doc());
+    let (twice, _) = apply_on(h.doc(), &again);
+    assert_eq!(patterns(twice.doc()), before, "merged twice");
+    assert_eq!(takes(twice.doc()), takes(h.doc()), "merged twice");
+
+    if h.undo_depth() > 0 {
+        h.undo().unwrap();
+        assert_eq!(to_json(h.doc()).unwrap(), to_json(&doc).unwrap());
+        h.redo().unwrap();
+    }
+    (h, report, p)
+}
+
+const PATTERN_TAKE: &str =
+    "Loop: take \u{201c}Returned 2026-11-13\u{201d} (the track plays with a pattern)";
+
+/// Track "Loop" plays what it played in `doc`, and theirs' version is the
+/// take "Returned …", listed with the reason. Returns the take's notes.
+fn kept_with_a_take(h: &History, report: &Report, doc: &Document, seq: SeqId) -> Vec<(i64, u8)> {
+    let (was, now) = (lane(doc, seq, "Loop"), lane(h.doc(), seq, "Loop"));
+    assert_eq!(now.active_take, was.active_take);
+    assert_eq!(now.active(), was.active());
+    assert_eq!(
+        details(report, ItemKind::Conflict, CONFLICT_TAKE),
+        [PATTERN_TAKE]
+    );
+    let events = &take(now, "Returned 2026-11-13").events;
+    assert!(events.values().all(|e| e.pattern().is_none()));
+    let mut notes: Vec<(i64, u8)> = events
+        .values()
+        .filter_map(|e| match e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, pitch)),
+            _ => None,
+        })
+        .collect();
+    notes.sort_unstable();
+    notes
+}
+
+/// The clip "Beat" of the file's track "Loop".
+fn beat_clip(p: &mut DpProject) -> &mut DpClip {
+    let id = track_id(p, "Loop");
+    clips(p, &id)
+        .iter_mut()
+        .find(|c| c.time == 4.0)
+        .expect("the pattern's clip")
+}
+
+fn clip_notes(c: &mut DpClip) -> &mut Vec<DpNote> {
+    match c.content.as_deref_mut() {
+        Some(DpTimeline::Notes(n)) => &mut n.notes,
+        other => panic!("not notes: {other:?}"),
+    }
+}
+
+/// What "Loop" plays in the song: its note and the pattern's hits.
+const BEAT: [(i64, u8); 7] = [
+    (0, 60),
+    (BAR, 36),
+    (BAR, 42),
+    (BAR + Q, 42),
+    (BAR + 2 * Q, 36),
+    (BAR + 2 * Q, 42),
+    (BAR + 3 * Q, 42),
+];
+
+#[test]
+fn an_unchanged_song_merges_to_the_same_song() {
+    let region = |h: &History, seq, lane| {
+        let take = h.doc().lane(seq, lane).unwrap().active().unwrap();
+        let mut all = take.events.values();
+        all.find(|e| e.pattern().is_some()).unwrap().id
+    };
+    let muted = with_pattern(|h, seq, lane| {
+        let events = vec![region(h, seq, lane)];
+        run(h, Command::Event(EventCmd::SetMute { events, mute: true }));
+    });
+    let looped = with_pattern(|h, seq, lane| {
+        let regions = vec![region(h, seq, lane)];
+        let loop_count = LoopCount::Count(3);
+        run(
+            h,
+            Command::Region(RegionCmd::SetLoop {
+                regions,
+                loop_count,
+            }),
+        );
+    });
+    let quantized = with_pattern(|h, seq, lane| {
+        let quantize = Some(QuantizeSpec::grid(Tick(BAR), 100));
+        run(
+            h,
+            Command::Lane(LaneCmd::SetPlayQuantize {
+                seq,
+                lane,
+                quantize,
+            }),
+        );
+    });
+    let silent = with_loop_track(&[(0, 60)], |h, seq, lane| {
+        let mut rows = beat_rows();
+        rows.iter_mut().for_each(|r| r.mute = true);
+        insert(h, seq, lane, vec![pattern_spec(BAR, rows)]);
+    });
+    let songs = [
+        with_pattern(|_, _, _| {}),
+        muted,
+        looped,
+        quantized,
+        silent,
+        with_pattern_in_a_use(),
+    ];
+    for (n, (doc, seq)) in songs.into_iter().enumerate() {
+        let t = trip(&doc, seq);
+        let path = return_file(&t, strip(), |_, _| {});
+        let p = plan_of(&t, &path, &doc);
+        assert_eq!(summary(&p.preview), NOTHING, "song {n}: {:#?}", p.decisions);
+        let (h, _) = apply_on(&doc, &p);
+        assert_eq!(h.undo_depth(), 0, "song {n}");
+        assert_eq!(to_json(h.doc()).unwrap(), to_json(&doc).unwrap());
+    }
+}
+
+#[test]
+fn their_edits_on_a_pattern_track_become_a_take() {
+    for song in [with_pattern(|_, _, _| {}), with_pattern_in_a_use()] {
+        let (doc, seq) = song.clone();
+        let (h, report, p) = merged_beside_patterns(song, |p| {
+            let notes = clip_notes(beat_clip(p));
+            notes[0].key = 50;
+            notes.last_mut().unwrap().key = 51;
+        });
+        let notes = p.decisions.iter().find(|d| d.unit == Unit::Notes).unwrap();
+        assert_eq!(notes.outcome, Outcome::Conflict);
+        assert_eq!(
+            notes.what,
+            "Track 'Loop': notes (the track plays with a pattern)"
+        );
+        assert_eq!(p.preview.conflict_lines, std::slice::from_ref(&notes.what));
+        assert_eq!(p.preview.applied, 0);
+        let theirs = kept_with_a_take(&h, &report, &doc, seq);
+        assert_eq!(theirs.len(), BEAT.len());
+        assert!(theirs.contains(&(BAR, 50)) && theirs.contains(&(BAR + 3 * Q, 51)));
+    }
+}
+
+#[test]
+fn their_deleted_clip_does_not_delete_a_pattern() {
+    for song in [with_pattern(|_, _, _| {}), with_pattern_in_a_use()] {
+        let (doc, seq) = song.clone();
+        let (h, report, _) = merged_beside_patterns(song, |p| {
+            let id = track_id(p, "Loop");
+            clips(p, &id).retain(|c| c.time != 4.0);
+        });
+        let theirs = kept_with_a_take(&h, &report, &doc, seq);
+        assert_eq!(theirs, [(0, 60)]);
+    }
+}
+
+#[test]
+fn new_notes_never_go_into_a_pattern() {
+    // One in the pattern's clip, and one in a second clip with the
+    // pattern's exact window.
+    let song = with_pattern(|_, _, _| {});
+    let (doc, seq) = song.clone();
+    let (h, report, _) = merged_beside_patterns(song, |p| {
+        let mut new = beat_clip(p).clone();
+        let notes = clip_notes(beat_clip(p));
+        let mut one = notes[0].clone();
+        (one.time, one.key) = (1.5, 70);
+        notes.push(one.clone());
+        one.key = 71;
+        *clip_notes(&mut new) = vec![one];
+        let id = track_id(p, "Loop");
+        clips(p, &id).push(new);
+    });
+    let theirs = kept_with_a_take(&h, &report, &doc, seq);
+    let at = BAR + Q + Q / 2;
+    assert!(theirs.contains(&(at, 70)) && theirs.contains(&(at, 71)));
+    assert_eq!(theirs.len(), BEAT.len() + 2);
+}
+
+#[test]
+fn another_tracks_edits_still_merge() {
+    let song = with_pattern(|_, _, _| {});
+    let seq = song.1;
+    let (h, report, p) = merged_beside_patterns(song, |p| {
+        first_note(p, "t0").key = 38;
+        set_db(p, "c1", -3.0);
+    });
+    assert_eq!(p.preview.conflicts, 0, "{:#?}", report.items);
+    assert_eq!(p.preview.applied, 2);
+    assert!(notes_of(lane(h.doc(), seq, "Bass")).contains(&(0, 38)));
+    assert_eq!(lane(h.doc(), seq, "Loop").takes.len(), 1);
+}
+
+/// Whatever else the other program does to a pattern's clip.
+#[test]
+fn no_change_to_a_patterns_clip_changes_the_pattern() {
+    let song = || with_pattern(|_, _, _| {});
+    let (doc, seq) = song();
+
+    // Moved a bar later.
+    let (h, report, _) = merged_beside_patterns(song(), |p| beat_clip(p).time = 8.0);
+    let theirs = kept_with_a_take(&h, &report, &doc, seq);
+    let moved: Vec<(i64, u8)> = BEAT
+        .iter()
+        .map(|&(t, k)| (if t == 0 { 0 } else { t + BAR }, k))
+        .collect();
+    assert_eq!(theirs, moved);
+
+    // Looped: played twice.
+    let (h, report, _) = merged_beside_patterns(song(), |p| {
+        let c = beat_clip(p);
+        c.duration = Some(8.0);
+        (c.play_start, c.play_stop) = (Some(0.0), None);
+        (c.loop_start, c.loop_end) = (Some(0.0), Some(4.0));
+    });
+    kept_with_a_take(&h, &report, &doc, seq);
+
+    // Disabled: nothing of it plays.
+    let (h, report, _) = merged_beside_patterns(song(), |p| beat_clip(p).enable = Some(false));
+    kept_with_a_take(&h, &report, &doc, seq);
+
+    // Renamed, and cut in two at its middle: the notes are the same, so
+    // there is nothing to merge.
+    let edits: [fn(&mut DpProject); 2] = [
+        |p| beat_clip(p).named.name = Some("Other".into()),
+        |p| {
+            let mut second = beat_clip(p).clone();
+            let first = beat_clip(p);
+            (first.duration, first.play_stop) = (Some(2.0), None);
+            clip_notes(first).retain(|n| n.time < 2.0);
+            (second.time, second.duration, second.play_stop) = (6.0, Some(2.0), None);
+            let late = clip_notes(&mut second);
+            late.retain(|n| n.time >= 2.0);
+            late.iter_mut().for_each(|n| n.time -= 2.0);
+            let id = track_id(p, "Loop");
+            clips(p, &id).push(second);
+        },
+    ];
+    for edit in edits {
+        let (h, _, p) = merged_beside_patterns(song(), edit);
+        assert_eq!(summary(&p.preview), NOTHING, "{:#?}", p.decisions);
+        assert_eq!(h.undo_depth(), 0);
+    }
+}
+
+/// Ruling 7 empties a track the other program deleted when it holds what
+/// the file cannot carry: of all but its patterns.
+#[test]
+fn their_deleted_track_keeps_its_patterns() {
+    for song in [with_pattern(|_, _, _| {}), with_pattern_in_a_use()] {
+        let (doc, seq) = song.clone();
+        let (h, report, _) = merged_beside_patterns(song, |p| {
+            let id = track_id(p, "Loop");
+            remove_track(p, &id);
+        });
+        assert_eq!(
+            details(&report, ItemKind::Conflict, KEPT_EMPTY),
+            ["Track 'Loop' (its patterns stay)"]
+        );
+        let l = lane(h.doc(), seq, "Loop");
+        assert_eq!(notes_of(l), [], "the ordinary note is gone");
+        let was = lane(&doc, seq, "Loop").active().unwrap();
+        let now = l.active().unwrap();
+        assert_eq!(now.events.len(), 1);
+        assert!(
+            now.events
+                .values()
+                .all(|e| was.events.values().any(|w| w == e))
+        );
+        assert_eq!(l.midi_dest, lane(&doc, seq, "Loop").midi_dest);
+    }
+}
+
+#[test]
+fn their_copied_or_moved_track_leaves_the_pattern() {
+    use core_io::dawproject::DpStructureItem;
+    let song = || with_pattern(|_, _, _| {});
+    let seq = song().1;
+    // The tracks in the opposite order.
+    let (h, report, p) = merged_beside_patterns(song(), |p| p.structure.reverse());
+    assert_eq!(p.preview.conflicts, 0, "{:#?}", report.items);
+    assert_eq!(lane(h.doc(), seq, "Loop").takes.len(), 1);
+
+    // A copy of the track, with IDs of its own.
+    let (h, _, _) = merged_beside_patterns(song(), |p| {
+        let id = track_id(p, "Loop");
+        let mut copy = tracks(p)
+            .find(|t| t.named.id.as_deref() == Some(&id))
+            .unwrap()
+            .clone();
+        copy.named.id = Some("copy".into());
+        copy.named.name = Some("Loop copy".into());
+        copy.named.comment = None;
+        copy.channel = None;
+        p.structure.push(DpStructureItem::Track(copy));
+        let lanes = p.arrangement.as_mut().unwrap().lanes.as_mut().unwrap();
+        let mut mine = lanes
+            .items
+            .iter()
+            .find_map(|i| match i {
+                DpTimeline::Lanes(l) if l.head.track.as_deref() == Some(&id) => Some(l.clone()),
+                _ => None,
+            })
+            .unwrap();
+        mine.head.track = Some("copy".into());
+        mine.items.retain(|i| matches!(i, DpTimeline::Clips(_)));
+        lanes.items.push(DpTimeline::Lanes(mine));
+    });
+    // In a file without tags each clip comes in as a use, so: as it plays.
+    let played = projection(h.doc(), seq).unwrap();
+    let copy = played.tracks.iter().find(|t| t.name == "Loop copy");
+    let notes = copy.unwrap().notes_played.iter();
+    let mut copied: Vec<(i64, u8)> = notes.map(|n| (n.tick, n.pitch)).collect();
+    copied.sort_unstable();
+    assert_eq!(copied, BEAT, "the copy has the notes");
+    assert_eq!(lane(h.doc(), seq, "Loop").takes.len(), 1);
+}
+
+/// The track's automation cannot be edited either: it is listed with the
+/// reason.
+#[test]
+fn their_automation_on_a_pattern_track_is_listed() {
+    let (doc, seq) = with_pattern(|h, seq, lane| {
+        let dest = h.doc().lane(seq, lane).unwrap().midi_dest.unwrap();
+        let mixer = h.doc().mixer();
+        let strip = mixer.find_kind(StripKind::Instrument(dest)).unwrap();
+        let point = |tick, value| {
+            let target = AutomationTarget::StripFader(strip);
+            EventSpec::new(Tick(tick), EventBody::automation(target, value))
+        };
+        insert(h, seq, lane, vec![point(0, 0.5), point(BAR, 0.7)]);
+    });
+    let t = trip(&doc, seq);
+    let theirs = changed(&doc, |h| {
+        let take = lane(h.doc(), seq, "Loop").active().unwrap();
+        let mut all = take.events.values();
+        let last = all
+            .rfind(|e| matches!(e.body, EventBody::Automation { .. }))
+            .unwrap()
+            .id;
+        let events = vec![last];
+        run(h, Command::Event(EventCmd::Delete { events }));
+    });
+    let p = plan_doc(&t, &theirs, &doc);
+    let (h, report) = apply_on(&doc, &p);
+    assert_eq!(to_json(h.doc()).unwrap(), to_json(&doc).unwrap());
+    let lines = details(&report, ItemKind::Conflict, NOT_APPLIED);
+    assert!(
+        lines[0].starts_with("Track 'Loop': level automation (the track plays with a pattern)"),
+        "{lines:?}"
+    );
+}
+
 // ---------------------------------------------------------------- stripped variants (Task 7)
 
 thread_local! {
@@ -5630,6 +6099,15 @@ macro_rules! stripped {
 }
 
 stripped!(
+    an_unchanged_song_merges_to_the_same_song,
+    their_edits_on_a_pattern_track_become_a_take,
+    their_deleted_clip_does_not_delete_a_pattern,
+    new_notes_never_go_into_a_pattern,
+    another_tracks_edits_still_merge,
+    no_change_to_a_patterns_clip_changes_the_pattern,
+    their_deleted_track_keeps_its_patterns,
+    their_copied_or_moved_track_leaves_the_pattern,
+    their_automation_on_a_pattern_track_is_listed,
     a_faster_tempo_keeps_theirs_crossfades_on_the_take,
     a_faster_tempo_keeps_theirs_crossfades,
     a_moved_crossfaded_region_keeps_its_crossfade,

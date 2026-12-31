@@ -16,11 +16,12 @@ use core_model::document::{DestKind, Document, MidiMix, Patch};
 use core_model::event::{
     EventBody, EventSpec, LoopCount, NoteAttribute, PerNoteCtl, PerNoteKind, TextKind,
 };
-use core_model::ids::{AnyId, DestId, LaneId, SeqId};
+use core_model::ids::{AnyId, DestId, LaneId, SeqId, StepRowId};
 use core_model::lane::QuantizeSpec;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::BUILTIN_SYNTH_REF;
 use core_model::mpe::MpeConfig;
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::query::flatten;
 use core_model::selection::ViewFilter;
 use core_model::sequence::{Marker, SeqLength};
@@ -1594,4 +1595,170 @@ fn smf_export_plays_what_the_regions_play() {
             (bar + 3 * q, 65, 100, q),
         ]
     );
+}
+
+// ---- patterns ----
+
+const PATTERNS: &str = "Patterns became notes";
+
+/// A row of swung sixteenths: a hit, a rest and a roll of three.
+fn pattern_row(note: u8, mute: bool) -> StepRow {
+    let step = |velocity, repeats| Step { velocity, repeats };
+    StepRow {
+        id: StepRowId(u64::from(note)),
+        name: "Row".into(),
+        note,
+        dest: None,
+        mute,
+        size: StepSize::Sixteenth,
+        hit_len: 50,
+        steps: vec![step(100 << 9, 1), step(0, 1), step(50 << 9, 3)],
+    }
+}
+
+/// A bar at `tick` with a pattern of `rows`.
+fn pattern(tick: i64, rows: Vec<StepRow>) -> EventSpec {
+    let pattern = StepPattern {
+        phase: Tick(0),
+        swing: 62,
+        rows,
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(BAR),
+        name: Some("Beat".into()),
+        loop_count: LoopCount::Count(2),
+        fill_cap: None,
+        pattern: Some(Arc::new(pattern)),
+    };
+    ev(tick, body)
+}
+
+/// A track "Drums" with a note at bar 1 and `spec`.
+fn pattern_song(spec: EventSpec) -> (Doc, LaneId) {
+    let mut d = Doc::new("Song");
+    let synth = d.builtin(0);
+    let drums = d.track("Drums", Some(synth));
+    d.put(drums, vec![note(0, 60, 0x8000, Q), spec]);
+    (d, drums)
+}
+
+fn clip_report(d: &Doc, lane: LaneId, range: Option<(Tick, Tick)>) -> Report {
+    let o = ClipOptions {
+        seq: d.seq,
+        lane,
+        range,
+    };
+    to_clip(&d.doc, &o).unwrap().1
+}
+
+/// `(tick, note)` of every note of `f`.
+fn note_ons(f: &SmfFile) -> Vec<(i64, u8)> {
+    let mut out: Vec<(i64, u8)> = (0..f.tracks.len())
+        .flat_map(|i| smf_notes(f, i))
+        .map(|(at, pitch, _, _)| (i64::try_from(at).unwrap(), pitch))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn midi_export_writes_the_hits() {
+    let (d, drums) = pattern_song(pattern(BAR, vec![pattern_row(36, false)]));
+    let (f, r) = d.smf(15_360);
+    let mut plays: Vec<(i64, u8)> = flatten(&d.doc, d.seq, None, &ViewFilter::default())
+        .unwrap()
+        .filter_map(|e| match e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, pitch)),
+            _ => None,
+        })
+        .collect();
+    plays.sort_unstable();
+    assert!(plays.len() > 40, "two passes of a bar");
+    assert_eq!(note_ons(&f), plays);
+    assert_eq!(has(&r, ItemKind::Changed, PATTERNS), 1);
+    let line = r.items.iter().find(|i| i.what == PATTERNS).unwrap();
+    assert_eq!(line.details, ["Drums"]);
+
+    // A clip file has the line when a hit is in it.
+    assert_eq!(
+        has(&clip_report(&d, drums, None), ItemKind::Changed, PATTERNS),
+        1
+    );
+    let bar = |n: i64| Some((Tick(n * BAR), Tick((n + 1) * BAR)));
+    assert_eq!(
+        has(&clip_report(&d, drums, bar(1)), ItemKind::Changed, PATTERNS),
+        1
+    );
+    lacks(&clip_report(&d, drums, bar(0)), PATTERNS);
+}
+
+#[test]
+fn a_pattern_played_through_a_reference_has_the_line_too() {
+    let (mut d, drums) = pattern_song(note(Q, 62, 0x8000, Q));
+    let (groove, inner) = d.sequence("Groove");
+    d.put_in(
+        groove,
+        inner,
+        vec![pattern(0, vec![pattern_row(36, false)])],
+    );
+    lacks(&d.smf(960).1, PATTERNS);
+    let body = EventBody::Reference {
+        seq: groove,
+        length: None,
+        loop_count: LoopCount::Count(1),
+        transpose: 0,
+    };
+    d.put(drums, vec![ev(4 * BAR, body)]);
+    assert_eq!(has(&d.smf(960).1, ItemKind::Changed, PATTERNS), 1);
+}
+
+#[test]
+fn a_song_without_patterns_has_no_such_line() {
+    let (d, drums) = pattern_song(note(BAR, 62, 0x8000, Q));
+    lacks(&d.smf(960).1, PATTERNS);
+    lacks(&clip_report(&d, drums, None), PATTERNS);
+}
+
+#[test]
+fn a_muted_pattern_is_counted_as_left_out() {
+    let rows = || vec![pattern_row(36, false), pattern_row(42, true)];
+    // A pass of 16 sixteenths, three steps round: six hits and five rolls
+    // of three.
+    let one = 6 + 5 * 3;
+
+    let mut spec = pattern(BAR, rows());
+    spec.mute = true;
+    let (d, _) = pattern_song(spec);
+    let (f, r) = d.smf(960);
+    assert_eq!(note_ons(&f), [(0, 60)]);
+    lacks(&r, PATTERNS);
+    assert_eq!(has(&r, ItemKind::LeftOut, "Muted notes"), 2 * one);
+
+    // Only a row is muted.
+    let (d, _) = pattern_song(pattern(BAR, rows()));
+    let (f, r) = d.smf(960);
+    assert!(note_ons(&f).iter().all(|n| n.1 != 42));
+    assert_eq!(has(&r, ItemKind::Changed, PATTERNS), 1);
+    assert_eq!(has(&r, ItemKind::LeftOut, "Muted notes"), one);
+}
+
+/// Hits past the end of a locked sequence are said to be left out, as
+/// notes are.
+#[test]
+fn hits_outside_the_sequence_are_counted_as_left_out() {
+    let mut row = pattern_row(36, false);
+    row.size = StepSize::Quarter;
+    row.steps = vec![Step {
+        velocity: 100 << 9,
+        repeats: 1,
+    }];
+    let (mut d, _) = pattern_song(pattern(BAR, vec![row]));
+    lacks(&d.smf(960).1, "Events outside the sequence");
+    d.exec(Command::Sequence(SequenceCmd::SetLength {
+        seq: d.seq,
+        length: SeqLength::Locked(Tick(BAR + 2 * Q)),
+    }));
+    let (f, r) = d.smf(960);
+    assert_eq!(note_ons(&f).len(), 3);
+    assert_eq!(has(&r, ItemKind::LeftOut, "Events outside the sequence"), 2);
 }
