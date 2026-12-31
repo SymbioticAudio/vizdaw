@@ -37,6 +37,8 @@ impl EditorHost {
 
     pub fn hide(&self) {}
 
+    pub fn take_keyboard(&self) {}
+
     pub fn park(self) -> Parked {
         Parked
     }

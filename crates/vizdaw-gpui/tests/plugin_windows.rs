@@ -703,16 +703,9 @@ fn closing_the_window_with_the_menu_open_detaches_the_editor(cx: &mut TestAppCon
 /// cancels the learn (as in the document's window).
 #[gpui::test]
 fn escape_closes_the_menu_before_it_cancels_a_learn(cx: &mut TestAppContext) {
-    use vizdaw_ffi::events::AutomationTargetRow;
     let mut s = setup(cx, menu_fake());
     let h = open_menu(&mut s);
-    let doc = s.doc();
-    s.app.update(&mut s.cx, |a, cx| {
-        a.store.with_document(doc, |d, _| {
-            d.learn_target(AutomationTargetRow::PluginParam { slot: 10, param: 0 })
-        });
-        cx.notify();
-    });
+    learn(&mut s);
     let mut pcx = VisualTestContext::from_window(h, &s.cx.cx);
     pcx.simulate_keystrokes("escape");
     assert!(element(&mut s, h, "Minus Six").is_none());
@@ -769,4 +762,176 @@ fn the_header_fits_in_the_least_width(cx: &mut TestAppContext) {
     assert!(bounds[1].right() < bounds[2].left(), "{bounds:?}");
     assert!(bounds[2].right() <= px(292.), "{bounds:?}");
     assert!(bounds[2].size.width > px(60.), "{bounds:?}");
+}
+
+/// Slot 10's plug-in is turned off, or on again; the windows follow.
+fn turn(s: &mut Setup, on: bool) {
+    s.fake.edit_mixer(|m| {
+        m.strips[0].inserts[0].status = if on {
+            SlotStatus::Live
+        } else {
+            SlotStatus::Placeholder {
+                reason: "Off".into(),
+            }
+        }
+    });
+    s.fake.set_idle_slots_changed();
+    idle_tick(s);
+}
+
+/// Waits for a MIDI control for slot 10's parameter 0.
+fn learn(s: &mut Setup) {
+    use vizdaw_ffi::events::AutomationTargetRow;
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| {
+            d.learn_target(AutomationTargetRow::PluginParam { slot: 10, param: 0 })
+        });
+        cx.notify();
+    });
+}
+
+/// The header stops drawing its menu and no one closed it: the plug-in is
+/// not left hidden, and the menu does not come back by itself.
+#[gpui::test]
+fn a_menu_that_is_no_longer_drawn_gives_the_editor_back(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = open_menu(&mut s);
+    s.fake.set_presets(10, &[], None);
+    s.fake.set_idle_slots_changed();
+    idle_tick(&mut s);
+    tick(&mut s);
+    assert!(element(&mut s, h, "Preset").is_none());
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+    s.fake.set_presets(10, &["Unity", "Minus Six"], Some(0));
+    s.fake.set_idle_slots_changed();
+    idle_tick(&mut s);
+    tick(&mut s);
+    assert!(element(&mut s, h, "Preset").is_some());
+    assert!(element(&mut s, h, "Minus Six").is_none(), "still closed");
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+}
+
+/// A choice row's menu goes with its list when an editor opens: the next
+/// Escape is the learn's.
+#[gpui::test]
+fn a_choice_menu_goes_with_the_parameter_list(cx: &mut TestAppContext) {
+    let f = menu_fake();
+    f.set_editor(10, None);
+    let (_, params) = vizdaw_app::testing::builtin_slot(10, "saturator");
+    let choice = params
+        .iter()
+        .find(|p| !p.choices.is_empty())
+        .expect("a choice parameter")
+        .clone();
+    f.set_params(10, vec![choice.clone()]);
+    let mut s = setup(cx, f);
+    let h = show(&mut s, 10).unwrap();
+    tick(&mut s);
+    let face = elements(&mut s, h)
+        .into_iter()
+        .find(|e| e.role == "button" && e.label == choice.name)
+        .expect("the choice's pop-up");
+    VisualTestContext::from_window(h, &s.cx.cx)
+        .simulate_click(face.bounds.center(), Modifiers::none());
+    let row = |s: &mut Setup| {
+        elements(s, h)
+            .into_iter()
+            .any(|e| e.role == "menuitem" && e.label == choice.choices[1])
+    };
+    assert!(row(&mut s), "the menu is open");
+    tick(&mut s);
+    assert!(row(&mut s), "and stays open while its row is drawn");
+    s.fake.set_editor(10, Some(fixed(500, 400)));
+    turn(&mut s, false);
+    turn(&mut s, true);
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+    learn(&mut s);
+    VisualTestContext::from_window(h, &s.cx.cx).simulate_keystrokes("escape");
+    assert!(!s.model(|d| d.learn.is_learning()), "one Escape is enough");
+}
+
+/// The plug-in goes and comes back with the menu open: its new editor
+/// stays hidden until the menu closes, then shows once.
+#[gpui::test]
+fn a_plugin_turned_off_and_on_shows_after_the_menu(cx: &mut TestAppContext) {
+    let covers = cfg!(any(target_os = "linux", windows));
+    let mut s = setup(cx, menu_fake());
+    let h = open_menu(&mut s);
+    turn(&mut s, false);
+    assert_eq!(container_shown(&mut s), None);
+    let before = container(&mut s).len();
+    turn(&mut s, true);
+    assert_eq!(opened_slots(&s.fake).len(), 2, "a new editor");
+    assert!(element(&mut s, h, "Minus Six").is_some(), "still open");
+    assert_eq!(container_shown(&mut s).is_none(), covers);
+    click(&mut s, h, "Minus Six");
+    tick(&mut s);
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+    let shows: Vec<ContainerCall> = container(&mut s)[before..]
+        .iter()
+        .copied()
+        .filter(|c| *c != ContainerCall::Hide)
+        .collect();
+    assert_eq!(shows, [ContainerCall::Show(500.0, 400.0)], "once");
+}
+
+#[gpui::test]
+fn a_plugin_removed_with_the_menu_open_closes_the_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = open_menu(&mut s);
+    s.fake.edit_mixer(|m| m.strips[0].inserts = vec![]);
+    s.fake.set_idle_slots_changed();
+    idle_tick(&mut s);
+    assert_eq!(s.fake.closed_editors(), vec![10]);
+    assert_eq!(kinds(&mut s, WindowKind::Plugin), 0);
+    assert!(s.cx.update(|_, cx| h.update(cx, |_, _, _| ())).is_err());
+}
+
+/// At the least width with a long preset name, a waiting learn's banner
+/// keeps its Cancel in view, and a missing plug-in's reason is cut.
+#[gpui::test]
+fn the_header_fits_with_a_banner_or_a_reason(cx: &mut TestAppContext) {
+    const REASON: &str = "This plug-in is not installed on this computer";
+    for missing in [false, true] {
+        let f = menu_fake();
+        f.set_editor(10, Some(fixed(200, 100)));
+        f.set_presets(10, &["A Long Name ".repeat(9).trim()], Some(0));
+        f.set_surface_state(vizdaw_ffi::surfaces::SurfaceStateRow {
+            learning: Some("Gain · Gain".into()),
+            ..Default::default()
+        });
+        if missing {
+            f.edit_mixer(|m| {
+                m.strips[0].inserts[0].status = SlotStatus::Placeholder {
+                    reason: REASON.into(),
+                }
+            });
+        }
+        let mut s = setup(cx, f);
+        let h = show(&mut s, 10).unwrap();
+        if !missing {
+            learn(&mut s);
+        }
+        tick(&mut s);
+        VisualTestContext::from_window(h, &s.cx.cx).simulate_resize(size(px(300.), px(240.)));
+        tick(&mut s);
+        let header: Vec<Element> = elements(&mut s, h)
+            .into_iter()
+            .filter(|e| e.bounds.top() < px(37.))
+            .collect();
+        let last = if missing { REASON } else { "Cancel" };
+        let labels: Vec<&str> = header.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels[..3], ["Bypass", "Learn", "Preset"]);
+        assert_eq!(labels.last(), Some(&last));
+        for pair in header.windows(2) {
+            assert!(
+                pair[0].bounds.right() <= pair[1].bounds.left(),
+                "{header:#?}"
+            );
+        }
+        let last = header.last().unwrap().bounds;
+        assert!(last.right() <= px(292.), "{header:#?}");
+        assert!(header[2].bounds.size.width >= px(48.), "{header:#?}");
+    }
 }

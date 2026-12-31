@@ -143,6 +143,40 @@ pub(super) enum Menu {
     LoopToTrack(usize),
 }
 
+impl Menu {
+    /// Whether it is drawn over a plug-in's own editor (the header's
+    /// menus); the others belong to bodies shown without one.
+    fn covers_editor(self) -> bool {
+        match self {
+            Menu::Preset => true,
+            Menu::Choice(_) | Menu::LoopToTrack(_) => false,
+        }
+    }
+
+    /// Whether the window draws the face it opens under while it shows
+    /// `m`: a menu without one is closed ([`PluginWindowView::check_menu`]).
+    fn has_face(self, m: &PluginWindowModel) -> bool {
+        match self {
+            Menu::Preset => has_preset_face(m.presets()),
+            Menu::Choice(id) => {
+                m.editor_size().is_none()
+                    && m.looper_panel().is_none()
+                    && (m.params().iter()).any(|p| p.id == id && PluginWindowModel::is_choice(p))
+            }
+            Menu::LoopToTrack(i) => {
+                m.editor_size().is_none()
+                    && (m.looper_panel().and_then(|p| p.cards.get(i)))
+                        .is_some_and(|c| !c.track_menu.is_empty())
+            }
+        }
+    }
+}
+
+/// Whether the header draws its Preset pop-up.
+fn has_preset_face(presets: &[String]) -> bool {
+    !presets.is_empty()
+}
+
 /// A slider's drag under way: its parameter and its track as drawn.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ParamDrag {
@@ -170,8 +204,8 @@ pub struct PluginWindowView {
     registry: SharedRegistry,
     focus: FocusHandle,
     pub(super) drag: Option<Drag>,
-    /// The pop-up menu open, if any.
-    pub(super) menu: Option<Menu>,
+    /// The pop-up menu open, if any. Written by [`Self::set_menu`] only.
+    menu: Option<Menu>,
     pub(super) panel: PanelState,
     pub(super) looper: LooperState,
     _subscriptions: Vec<Subscription>,
@@ -371,17 +405,41 @@ impl PluginWindowView {
         open
     }
 
-    /// Shows pop-up `menu`, or none. A header menu is drawn over the
-    /// editor (the others belong to bodies shown without one), so the
-    /// registry hears of it.
+    /// The pop-up menu open, if any.
+    pub(super) fn menu(&self) -> Option<Menu> {
+        self.menu
+    }
+
+    /// The tick's look at the open menu: one whose face the window no
+    /// longer draws closes, and the editor is hidden only while a menu
+    /// is over it, whatever the registry was told before.
+    pub(super) fn check_menu(&mut self, cx: &mut Context<Self>) {
+        let drawn = self.menu.filter(|menu| {
+            let e = self.app.read(cx).plugin_windows.entry(self.token);
+            e.is_some_and(|e| match &e.model {
+                Model::Plugin(m) => menu.has_face(m),
+                Model::Synth(_) => false,
+            })
+        });
+        if drawn != self.menu {
+            self.set_menu(drawn, cx);
+        } else {
+            self.tell_menu(cx);
+        }
+    }
+
+    /// Shows pop-up `menu`, or none.
     fn set_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
         self.menu = menu;
-        let token = self.token;
-        self.app.update(cx, |s, _| {
-            s.plugin_windows
-                .menu_open(token, menu == Some(Menu::Preset));
-        });
+        self.tell_menu(cx);
         cx.notify();
+    }
+
+    /// Tells the registry whether a menu is open over the editor.
+    fn tell_menu(&self, cx: &mut App) {
+        let (token, over) = (self.token, self.menu.is_some_and(Menu::covers_editor));
+        self.app
+            .update(cx, |s, _| s.plugin_windows.menu_open(token, over));
     }
 
     /// The Preset pop-up's pick: `mixer.load_preset`, one undo step.
@@ -730,7 +788,7 @@ fn header_view(
         });
     }
     let learn = crate::sheet_host::with_help(learn, h.learn_help.clone());
-    let preset = (!h.presets.is_empty()).then(|| {
+    let preset = has_preset_face(&h.presets).then(|| {
         preset_popup(
             view,
             &h.presets,
@@ -878,7 +936,7 @@ fn preset_popup(
     )
     // A long name is cut, so the header fits the least window.
     .flex_shrink_1()
-    .min_w_0();
+    .min_w(px(48.));
     if !open {
         return face.into_any_element();
     }

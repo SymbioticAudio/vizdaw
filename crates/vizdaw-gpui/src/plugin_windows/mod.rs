@@ -51,10 +51,11 @@
 //!   under it, and is unmapped while a header menu is open over the
 //!   editor ([`PluginWindows::menu_open`]). Windows does the same with a
 //!   container child window, owned by the document's window
-//!   (`windows.rs`). The GPUI test platform has no native window: there the editor opens with no parent view (the scripted session
-//!   takes it; the real core refuses it as "no parent view"). On macOS,
-//!   built with `test-support`, the host there is a stand-in: a
-//!   `NativeView` with no container, so the editor's focus is tested.
+//!   (`windows.rs`). The GPUI test platform has no native window: there
+//!   the editor opens with no parent view (the scripted session takes it;
+//!   the real core refuses it as "no parent view"). On macOS, built with
+//!   `test-support`, the host there is a stand-in: a `NativeView` with no
+//!   container, so the editor's focus is tested.
 //!
 //! The windows' drawing (the header, the parameter list, the Built-in
 //! Synth window's sounds) is `view.rs`'s.
@@ -432,8 +433,9 @@ impl PluginWindows {
     /// A menu that GPUI draws over window `token`'s editor opened, or
     /// closed. Where the editor's container covers it (Linux and Windows)
     /// the container hides now, and shows again on the first tick after
-    /// the menu closed; the editor stays open at its size. Every way a
-    /// menu closes must say so.
+    /// the menu closed; the editor stays open at its size. The view says
+    /// so at once, and again on every tick, so a close it missed never
+    /// leaves the editor hidden.
     pub fn menu_open(&mut self, token: WindowToken, open: bool) {
         if !CONTAINER_COVERS_MENUS {
             return;
@@ -443,6 +445,10 @@ impl PluginWindows {
         };
         e.menu_open = open;
         if open && e.shown.take().is_some() {
+            // Escape and the window's own keys are ours while it is open.
+            if let Some(host) = &e.host {
+                host.take_keyboard();
+            }
             e.hide_container();
         }
     }
@@ -1348,6 +1354,9 @@ pub fn tick(cx: &mut App) -> bool {
         };
         if core_host::trace::enabled() {
             trace_focus(token, handle, cx);
+        }
+        if let Some(view) = handle.downcast::<PluginWindowView>() {
+            view.update(cx, |v, _, cx| v.check_menu(cx)).ok();
         }
         if step.looper && !step.changed {
             // Its hand moves at every tick; nothing else shows it.
