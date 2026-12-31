@@ -4983,6 +4983,10 @@ fn undo_of_a_recording_turns_a_knob_back_and_keeps_the_patch() {
                 // The save stored the knob only, so Undo loads the settings
                 // from before it, as without a recording.
                 assert!(given > before, "{order:?}");
+            } else if i == 3 {
+                // Stop saves again, now with the knob turned: Undo loads the
+                // patch that was saved before that.
+                assert_eq!(now, patch, "{order:?}");
             } else {
                 assert_eq!(given, before, "{order:?}: it plays on");
             }
@@ -5124,7 +5128,13 @@ fn a_preset_loaded_while_recording_does_not_lose_the_patch_before_it() {
     let g = serial(Some(FakeInput::Signals));
     let support = tempfile::tempdir().unwrap();
     vizdaw_ffi::recovery::set_support_dir(support.path().display().to_string()).unwrap();
-    for (i, edit) in [false, true].into_iter().enumerate() {
+    let cases = [
+        (false, "load"),
+        (true, "load"),
+        (true, "load, remove"),
+        (true, "save, remove"),
+    ];
+    for (i, (edit, then)) in cases.into_iter().enumerate() {
         let d = doc(8, false, true);
         let (s, slot) = with_vst3(&g, &d, &format!("load {i}"));
         let name = format!("Old {i}");
@@ -5139,15 +5149,23 @@ fn a_preset_loaded_while_recording_does_not_lose_the_patch_before_it() {
             s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
         }
         hear(&s, 4_800);
-        let done = s.preset_load(slot, name, None, None).unwrap().run();
-        s.preset_finish(done).unwrap();
-        assert_ne!(given_patch().0, patch, "it has the preset");
+        if then.starts_with("load") {
+            let done = s.preset_load(slot, name, None, None).unwrap().run();
+            s.preset_finish(done).unwrap();
+            assert_ne!(given_patch().0, patch, "it has the preset");
+        } else {
+            let done = s.preset_save(slot, "New".into(), None).unwrap().run();
+            s.preset_finish(done).unwrap();
+        }
+        if then.ends_with("remove") {
+            s.remove_insert(slot).unwrap();
+        }
         s.stop().unwrap();
         ticks(&s);
         s.undo().unwrap();
-        ticks(&s);
+        units_live(&s);
         assert_eq!(s.snapshot().unwrap().undo_label, label, "one step");
-        assert_eq!(given_patch().0, patch);
+        assert_eq!(given_patch().0, patch, "{edit} {then}");
         s.close().unwrap();
     }
 }

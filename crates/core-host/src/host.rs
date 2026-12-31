@@ -1994,7 +1994,6 @@ impl PluginHost {
         }
         let overlay = overlay_of(history.doc(), id);
         let keep = keep_for(live, overlay.as_ref(), automated);
-        let group = GroupBase::of(live, history, id, &keep);
         let bytes = live.inst.save_state()?;
         crate::plugin_trace!(
             "host",
@@ -2003,19 +2002,8 @@ impl PluginHost {
             bytes.len(),
             map_values(&keep)
         );
-        let blob = history
-            .capture_state_keeping(id, &bytes, &keep)
-            .map_err(|e| HostError::StateRejected(e.to_string()))?;
-        let unstored = live.unstored;
-        adopt_blob(live, want, history, blob, keep);
-        // What it changed without a step would go with the open group: it
-        // belongs to the version before it too.
-        if let Some(g) = group
-            && !(unstored && history.capture_state_in_group_base(id, &g.keep))
-        {
-            live.before_group = Some((g.state, g.values));
-        }
-        Ok(blob)
+        store_capture(live, want, history, id, &bytes, keep)
+            .map_err(|e| HostError::StateRejected(e.to_string()))
     }
 
     /// Whether a slot still runs (or is loading) a plugin the user turned
@@ -2384,13 +2372,15 @@ pub(crate) fn keep_for(
 }
 
 /// An instance as the version undo of the open group goes back to has it.
-struct GroupBase {
+pub(crate) struct GroupBase {
     /// Its state there.
     state: Option<StateBlobId>,
     /// Its values there before the overlay.
     values: BTreeMap<ParamId, f64>,
     /// The overlay that brings its present state to its values there.
     keep: BTreeMap<ParamId, f64>,
+    /// [`Live::unstored`].
+    unstored: bool,
 }
 
 impl GroupBase {
@@ -2398,7 +2388,7 @@ impl GroupBase {
     /// capture. None without such a version, and when the state there is
     /// not one that `live` came from by captures alone: a step in the group
     /// gave it another, and undo has to bring back the old one.
-    fn of(
+    pub(crate) fn of(
         live: &Live,
         history: &History,
         id: PluginInstanceId,
@@ -2427,8 +2417,37 @@ impl GroupBase {
             state: slot.state,
             values: values.clone(),
             keep: back,
+            unstored: live.unstored,
         })
     }
+
+    /// After the capture: what the plug-in changed without a step would go
+    /// with the open group, so it belongs to the version before it too.
+    /// False when it said nothing (`unstored`), or could not be stored.
+    pub(crate) fn store(&self, history: &mut History, id: PluginInstanceId) -> bool {
+        self.unstored && history.capture_state_in_group_base(id, &self.keep)
+    }
+}
+
+/// Stores `live`'s state `bytes` with overlay `keep` in the document,
+/// without an undo step ([`GroupBase::store`] too).
+pub(crate) fn store_capture(
+    live: &mut Live,
+    want: &mut Want,
+    history: &mut History,
+    id: PluginInstanceId,
+    bytes: &[u8],
+    keep: BTreeMap<ParamId, f64>,
+) -> core_model::Result<StateBlobId> {
+    let group = GroupBase::of(live, history, id, &keep);
+    let blob = history.capture_state_keeping(id, bytes, &keep)?;
+    adopt_blob(live, want, history, blob, keep);
+    if let Some(g) = group
+        && !g.store(history, id)
+    {
+        live.before_group = Some((g.state, g.values));
+    }
+    Ok(blob)
 }
 
 /// After state blob `blob` holding `live`'s state, with overlay `keep`,

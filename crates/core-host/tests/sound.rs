@@ -540,3 +540,48 @@ fn a_stored_sound_is_in_the_song_without_a_step() {
     assert!(loads(&script).is_empty(), "it has it already");
     drop(engine);
 }
+
+/// In a recording that has a step, a setting the plug-in only reported as
+/// changed goes also into the version Undo of the recording goes back to:
+/// when it is stored, when another sound is loaded over it, and when that
+/// takes a restart. Gain, a step of the recording, has its old value there.
+#[test]
+fn the_old_sound_goes_into_the_version_before_a_recording() {
+    for case in ["store", "load", "restart"] {
+        let (mut hist, song, id, mut host, script, mut engine, mut be) = playing();
+        hist.begin_group().unwrap();
+        set_gain(&mut hist, id, 0.6);
+        host.sync(hist.doc());
+        script.dirty.store(true, Ordering::Relaxed);
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        let depth = hist.undo_depth();
+        match case {
+            "store" => {
+                host.store_sound(&mut hist, id, &BTreeSet::new()).unwrap();
+            }
+            "load" => {
+                assert_eq!(load(&mut host, &mut hist, id, &sound(PRESET)), Ok(true));
+            }
+            _ => {
+                script.refuse_until.store(1, Ordering::Relaxed);
+                let r = load(&mut host, &mut hist, id, &sound(PRESET));
+                assert!(matches!(r, Err(SoundError::Restarted(_))), "{r:?}");
+                until_fresh(&mut host, &mut engine, &mut be, &hist, song, id);
+            }
+        }
+        let steps = usize::from(case == "load");
+        assert_eq!(hist.undo_depth(), depth + steps, "{case}");
+        hist.end_group("Record").unwrap();
+        host.sync(hist.doc());
+        hist.undo().unwrap();
+        host.sync(hist.doc());
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        assert!(stored(&hist, id).contains("soft=0.7"), "{case}");
+        assert_eq!(holds(&script), (0.3, 0.0, Some(0.7)), "{case}");
+        drop(engine);
+    }
+}
