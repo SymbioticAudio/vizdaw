@@ -76,7 +76,8 @@ pub trait EffectNode: Send {
 
     /// Which of its ports have an edge in this graph (bit `k`: port `k`):
     /// those are handed out by [`EffectNode::read_port`] and left out of the
-    /// main output. Given before every block. // RT
+    /// main output. Given before every block it processes while one has, and
+    /// once more, as 0, when none has any longer; none has before that. // RT
     fn set_ports(&mut self, mask: u8) {
         let _ = mask;
     }
@@ -192,6 +193,16 @@ pub struct TestNode {
     fired: bool,
     /// `Ring`: frames of 0.25 still to play after the input fell silent.
     ring_left: u32,
+    ports: Option<Box<TestPorts>>,
+}
+
+/// The two ports of a [`TestNode`]: port `k` is its input × 0.25 × (k + 1),
+/// after its latency.
+#[derive(Debug, Clone)]
+struct TestPorts {
+    /// Which have an edge; the others go into the main output.
+    mask: u8,
+    ports: [(StereoBuf, DelayLine); 2],
 }
 
 impl TestNode {
@@ -208,6 +219,40 @@ impl TestNode {
             rng,
             fired: false,
             ring_left: 0,
+            ports: None,
+        }
+    }
+
+    /// The node with two ports, for blocks of up to `max_frames`: port `k`
+    /// is its input × 0.25 × (k + 1), and is added to the main output while
+    /// it has no edge.
+    pub fn with_ports(mut self, max_frames: u32) -> TestNode {
+        let port = || (StereoBuf::new(max_frames), DelayLine::new(self.latency));
+        self.ports = Some(Box::new(TestPorts {
+            mask: 0,
+            ports: [port(), port()],
+        }));
+        self
+    }
+}
+
+impl TestPorts {
+    /// Takes the ports from `io`, the node's input. // RT
+    fn fill(&mut self, io: &StereoBuf, frames: u32) {
+        for ((buf, _), gain) in self.ports.iter_mut().zip([0.25, 0.5]) {
+            dsp::copy(buf, io, frames);
+            dsp::scale(buf, gain, gain, frames);
+        }
+    }
+
+    /// Adds those without an edge to `io`, the node's output before its
+    /// latency, and delays all by it. // RT
+    fn finish(&mut self, io: &mut StereoBuf, frames: u32) {
+        for (k, (buf, delay)) in self.ports.iter_mut().enumerate() {
+            if self.mask & (1 << k) == 0 {
+                dsp::mix_into(io, buf, 1.0, frames);
+            }
+            delay.process_buf(buf, frames);
         }
     }
 }
@@ -239,6 +284,9 @@ impl EffectNode for TestNode {
             (TestMode::Duck, Some(sc)) => 1.0 - dsp::peak(sc, frames).min(1.0),
             _ => 1.0,
         };
+        if let Some(p) = self.ports.as_mut() {
+            p.fill(io, frames);
+        }
         let (Some(l), Some(r)) = (io.left.get_mut(..n), io.right.get_mut(..n)) else {
             return status;
         };
@@ -308,12 +356,33 @@ impl EffectNode for TestNode {
                 }
             }
         }
-        self.delay.process(l, r);
+        if let Some(p) = self.ports.as_mut() {
+            p.finish(io, frames);
+        }
+        self.delay.process_buf(io, frames);
         status
     }
 
     fn reset(&mut self) {
         self.delay.clear();
+        for (_, delay) in self.ports.iter_mut().flat_map(|p| p.ports.iter_mut()) {
+            delay.clear();
+        }
+    }
+
+    fn set_ports(&mut self, mask: u8) {
+        if let Some(p) = self.ports.as_mut() {
+            p.mask = mask;
+        }
+    }
+
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let ports = self.ports.as_ref().map(|p| &p.ports);
+        let Some((buf, _)) = ports.and_then(|p| p.get(usize::from(port))) else {
+            return false;
+        };
+        dsp::copy(out, buf, u32::try_from(frames).unwrap_or(u32::MAX));
+        true
     }
 }
 
@@ -358,13 +427,15 @@ impl TestInserts {
         self.made.load(Ordering::Relaxed)
     }
 
-    /// Parses a test plugin id (default mode `gain=1`, latency 0).
-    pub fn parse(&self, id: &str) -> Result<TestNode, String> {
+    /// Parses a test plugin id (default mode `gain=1`, latency 0; with
+    /// `ports`, [`TestNode::with_ports`] for blocks of up to `max_frames`).
+    pub fn parse(&self, id: &str, max_frames: u32) -> Result<TestNode, String> {
         let spec = id
             .strip_prefix(Self::PREFIX)
             .ok_or_else(|| format!("{id:?} is not a test plugin"))?;
         let mut mode = TestMode::Gain(1.0);
         let mut latency = 0u32;
+        let mut ports = false;
         for part in spec.split(',').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').unwrap_or((part, ""));
             let bad = || format!("bad value {v:?} for {k:?}");
@@ -377,6 +448,7 @@ impl TestInserts {
                         level: 0.25,
                     }
                 }
+                "ports" => ports = true,
                 "duck" => mode = TestMode::Duck,
                 "sc" => mode = TestMode::AddSidechain,
                 "nan" => mode = TestMode::Nan,
@@ -390,13 +462,22 @@ impl TestInserts {
                 other => return Err(format!("unknown test plugin key {other:?}")),
             }
         }
-        Ok(TestNode::new(mode, latency))
+        let node = TestNode::new(mode, latency);
+        Ok(match ports {
+            true => node.with_ports(max_frames),
+            false => node,
+        })
     }
 }
 
 impl InsertFactory for TestInserts {
-    fn make(&mut self, slot: &PluginSlot, _: f64, _: u32) -> Result<Box<dyn EffectNode>, String> {
-        let n = self.parse(&slot.plugin.id)?;
+    fn make(
+        &mut self,
+        slot: &PluginSlot,
+        _: f64,
+        max_frames: u32,
+    ) -> Result<Box<dyn EffectNode>, String> {
+        let n = self.parse(&slot.plugin.id, max_frames)?;
         self.made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(n))
     }

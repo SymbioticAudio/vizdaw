@@ -1050,7 +1050,9 @@ impl Engine {
                 self.shared.raise(match e {
                     PlanError::TooLarge { .. } => Faults::GRAPH_TOO_LARGE,
                     PlanError::LatencyTooLarge { .. } => Faults::LATENCY_TOO_LARGE,
-                    PlanError::Cycle | PlanError::BadIndex { .. } => Faults::GRAPH_INVALID,
+                    PlanError::Cycle | PlanError::BadIndex { .. } | PlanError::BadTap { .. } => {
+                        Faults::GRAPH_INVALID
+                    }
                 });
                 // The planner knows only `max_delay`; name the engine's
                 // limit (spec §6).

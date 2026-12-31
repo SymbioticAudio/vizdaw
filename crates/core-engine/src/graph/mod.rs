@@ -25,7 +25,7 @@ pub use node::{
 };
 pub use pdc::{MAX_INSERTS, MAX_NODES, Plan, PlanError, plan, plan_capped, plan_with};
 pub use regions::{RegionRun, Wrapped};
-pub use spec::{GraphSpec, InputSpec, InsertSpec, NodeSpec, StripSpec, Tap};
+pub use spec::{GraphSpec, INSERT_PORTS, InputSpec, InsertSpec, NodeSpec, StripSpec, Tap};
 
 /// What compiling the mixer graph did (`CompileReport::graph`, Plan
 /// Ruling 13).
