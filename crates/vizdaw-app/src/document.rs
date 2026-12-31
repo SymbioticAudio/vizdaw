@@ -789,8 +789,8 @@ impl DocumentModel {
 
     /// The track that path `path`'s strip records from and monitors: of
     /// the shown sequence's tracks playing through it, the first armed
-    /// one, else the first in sight, else the first (one rule for the
-    /// mixer and the surfaces).
+    /// one, else the first; a hidden one only when all are (one rule for
+    /// the mixer and the surfaces).
     pub fn input_lane(&self, path: u64) -> Option<&LaneRow> {
         self.armed_or_first(|l| l.audio_out == Some(path))
     }

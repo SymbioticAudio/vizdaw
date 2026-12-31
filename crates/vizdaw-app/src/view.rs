@@ -16,6 +16,7 @@ use crate::document::DocumentModel;
 use crate::editor::{
     DetailEditorKind, EditorLayout, MainView, PaneSide, PaneState, PaneView, off_list,
 };
+use crate::hidden_tracks::NOT_CHANGED;
 
 /// `ui.pane` from a key or the menu: it needs its arguments.
 pub const SET_PANE_NEEDS: &str = "Set Pane needs `pane` and a `view`, `shown` or `size`.";
@@ -433,6 +434,17 @@ impl StripFocus {
         strips.iter().find(|s| s.kind == kind).map(|s| s.id)
     }
 
+    /// Whether an extra output of the instrument whose main strip is
+    /// `main` is soloed.
+    pub(crate) fn extra_output_solos(main: &StripRow, strips: &[StripRow]) -> bool {
+        let StripKindRow::Instrument { dest } = main.kind else {
+            return false;
+        };
+        strips.iter().any(|s| {
+            s.solo && matches!(s.kind, StripKindRow::InstrumentOutput { dest: d, .. } if d == dest)
+        })
+    }
+
     /// The first of the focused lanes decides.
     pub fn of(focus: &[&LaneRow], dests: &[DestRow], strips: &[StripRow]) -> StripFocus {
         let Some(first) = focus.first() else {
@@ -508,11 +520,14 @@ pub const PANE_NO_MIXER: &str = "The mixer of this document could not be read.";
 /// view the one selected strip (not master), else the left pane's strip;
 /// in the Arrange view the left pane's strip first. The refusal is the
 /// status line's text: no mixer ([`PANE_NO_MIXER`]; the mixer is made
-/// first if need be), or no strip ([`PANE_NO_STRIP`]).
+/// first if need be), no strip ([`PANE_NO_STRIP`]), or the strip of a
+/// hidden track that nothing shows ([`NOT_CHANGED`]).
 pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> {
     if !doc.ensure_mixer() {
         return Err(PANE_NO_MIXER);
     }
+    // What is hidden now, also with no mixer in view.
+    doc.with_mixer(|m, d| m.refresh_if_needed(d));
     let m = doc.mixer().ok_or(PANE_NO_MIXER)?;
     let master = m.master().map(|s| s.id);
     let picked = m.acted_strips(doc);
@@ -529,7 +544,11 @@ pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> 
     } else {
         from_lane.or(selected)
     };
-    strip.ok_or(PANE_NO_STRIP)
+    match strip {
+        None => Err(PANE_NO_STRIP),
+        Some(id) if !m.strip_in_sight(doc, id) => Err(NOT_CHANGED),
+        Some(id) => Ok(id),
+    }
 }
 
 /// `plugin`, picked in the right pane's Plug-ins view, goes on the end of

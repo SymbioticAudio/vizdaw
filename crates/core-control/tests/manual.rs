@@ -100,7 +100,11 @@ fn anchors_follow_ruling_13() {
 #[test]
 fn mixer_page_has_its_sections() {
     let p = page("mixer").expect("mixer");
-    let heads: Vec<&str> = p.sections.iter().map(|s| s.heading.as_str()).collect();
+    let heads = p.sections.iter().map(|s| s.heading.as_str());
+    // Shown only once hiding is offered.
+    let heads: Vec<&str> = heads
+        .filter(|h| *h != "Channels of hidden tracks")
+        .collect();
     assert_eq!(
         &heads[..3],
         ["The Mixer", "Where the mixer is", "The mixer bar"]
@@ -139,6 +143,7 @@ fn help_leaves_out_hiding_and_locking_until_they_are_offered() {
     for (slug, heading) in [
         ("tracks", "Hide a track"),
         ("tracks", "Lock a track"),
+        ("mixer", "Channels of hidden tracks"),
         ("co-producer", "Locked and hidden tracks"),
     ] {
         let text = manual_text(&format!("{slug}.md"));

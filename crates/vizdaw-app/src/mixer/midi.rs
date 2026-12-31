@@ -424,8 +424,7 @@ impl MixerModel {
     }
 
     /// The left pane: the focused track when it `plays`. Every other
-    /// placement: of the shown sequence's tracks that play, the first
-    /// armed one, else the first in sight, else the first.
+    /// placement: [`DocumentModel::armed_or_first`] of those that play.
     pub(super) fn playing_lane<'d>(
         &self,
         doc: &'d DocumentModel,

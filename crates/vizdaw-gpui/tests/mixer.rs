@@ -2321,3 +2321,31 @@ fn the_first_strips_place_counts_hidden_ones(cx: &mut TestAppContext) {
     s.period();
     assert_eq!(&s.fake.surface_mixers()[n..], &[Some(11)]);
 }
+
+/// Audio 1 stays for a track of another sequence, and here only a hidden
+/// one plays it: its input row goes and I is off, but R brings the track
+/// back. With one in sight beside it, the input is that one's.
+#[gpui::test]
+fn a_strip_does_not_offer_a_hidden_tracks_input(cx: &mut TestAppContext) {
+    let on = |id, name: &str, hidden| {
+        let mut l = vizdaw_app::testing::lane_row(id, name, false);
+        l.audio_out = Some(1);
+        l.hidden = hidden;
+        l
+    };
+    let f = many(3);
+    f.set_lanes(1, vec![on(10, "Kick", false)]);
+    f.set_lanes(3, vec![on(30, "Groove", true)]);
+    let mut s = setup(cx, f);
+    assert!(s.find("slider", "Fader of Audio 1").is_some());
+    assert!(s.find("menu", "Input of Groove").is_none());
+    assert!(!s.element("button", "Input monitor Audio 1").enabled);
+    assert!(s.element("button", "Record arm Audio 1").enabled);
+
+    let f = many(3);
+    f.set_lanes(3, vec![on(30, "Groove", true), on(33, "Double", false)]);
+    let mut s = setup(cx, f);
+    assert!(s.find("menu", "Input of Groove").is_none());
+    assert!(s.find("menu", "Input of Double").is_some());
+    assert!(s.element("button", "Input monitor Audio 1").enabled);
+}

@@ -65,6 +65,9 @@ pub(crate) struct DocMixer {
     /// The document version a refused first read was at: not asked again
     /// until the document moves.
     failed_at: Option<u64>,
+    /// The document and slots versions the hidden tracks' own read was
+    /// refused at: that read is not tried again there, a mixer's is.
+    quiet_failed_at: Option<(u64, u64)>,
     /// "Mixer Unavailable" was shown for a first read.
     alerted: bool,
     /// The mixer's selected strips; the core hears every change.
@@ -154,6 +157,43 @@ impl DocumentModel {
     /// other than Busy): it is not asked again until the document moves.
     pub fn mixer_refused(&self) -> bool {
         self.mixer.model.is_none() && self.mixer.failed_at == Some(self.snapshot().version)
+    }
+
+    /// Reads the mixer (made if need be) for something that is not a mixer
+    /// in view. A refusal says nothing and is no try of the mixer's own;
+    /// [`Self::quiet_read_refused`] tells of it.
+    pub(crate) fn read_mixer_quietly(&mut self) {
+        if self.mixer.lent {
+            return;
+        }
+        let read = match self.mixer.model.take() {
+            Some(mut m) => {
+                self.mixer.lent = true;
+                let read = m.read_again(self);
+                self.mixer.lent = false;
+                self.mixer.model = Some(m);
+                read
+            }
+            None => MixerModel::new(self).map(|m| {
+                self.mixer.model = Some(Box::new(m));
+                self.mixer.failed_at = None;
+            }),
+        };
+        if let Err(e) = read
+            && !matches!(e, VizError::Busy { .. })
+        {
+            self.mixer.quiet_failed_at = Some(self.mixer_versions());
+        }
+    }
+
+    /// [`Self::read_mixer_quietly`] was refused at these versions (not
+    /// Busy).
+    pub(crate) fn quiet_read_refused(&self) -> bool {
+        self.mixer.quiet_failed_at == Some(self.mixer_versions())
+    }
+
+    fn mixer_versions(&self) -> (u64, u64) {
+        (self.snapshot().version, self.slots_version())
     }
 
     /// Moves each time a plugin tick says the slots changed (loaded,

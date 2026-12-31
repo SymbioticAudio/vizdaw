@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow};
 use vizdaw_ffi::revs::LaneRev;
+use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::track_plays::TrackPlaysRow;
 
 use super::model::{MixerColumn, MixerModel, MixerPlacement};
@@ -164,6 +165,22 @@ impl MixerModel {
     pub fn offered_destinations(&self) -> impl Iterator<Item = &DestRow> {
         let hidden = |d: &&DestRow| self.hidden.dests.contains(&d.id);
         self.destinations().iter().filter(move |d| !hidden(d))
+    }
+
+    /// Whether the user sees what a strip's control changes of track
+    /// `lane` of the shown sequence: it is not hidden, or the left pane
+    /// follows it. An editor of its notes shows neither its input nor its
+    /// effects.
+    pub fn shows_lane(&self, doc: &DocumentModel, lane: &LaneRow) -> bool {
+        !lane.hidden
+            || self.placements().contains(&MixerPlacement::Strip)
+                && doc.focus_lanes().first().is_some_and(|l| l.id == lane.id)
+    }
+
+    /// Whether strip `strip` is in sight: it has a column in the mixer, or
+    /// the left pane shows it.
+    pub fn strip_in_sight(&self, doc: &DocumentModel, strip: u64) -> bool {
+        !self.hidden.strips.contains(&strip) || self.left_pane_strip(doc) == Some(strip)
     }
 
     /// The strip the left pane shows, while it shows one.
