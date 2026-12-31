@@ -556,6 +556,21 @@ impl MixerModel {
         }
     }
 
+    /// Ends the drags on hidden channels with no undo step: the values go
+    /// back to the song's.
+    pub(super) fn drop_hidden_midi_drags(&mut self, doc: &DocumentModel) {
+        let held = self.midi.presses.iter().map(|(p, press)| (*p, *press));
+        let gone: Vec<_> = held
+            .filter(|(p, press)| self.hides_dest(press.dest, *p))
+            .collect();
+        for (p, press) in gone {
+            self.midi.presses.remove(&p);
+            let gesture = (p, press.dest, press.control);
+            self.midi.gestures.remove(&gesture);
+            self.midi_cancel(doc, press.dest);
+        }
+    }
+
     /// A double-click on `control`: 100 or the centre, unless a drag is
     /// under way or ended less than [`super::gesture::SETTLE`] ago.
     pub fn midi_double_click(

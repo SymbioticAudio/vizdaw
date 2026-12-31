@@ -838,3 +838,36 @@ fn a_slider_held_as_its_strip_hides_is_one_edit(cx: &mut TestAppContext) {
     s.up(point(mid.x + px(40.), mid.y), 1);
     assert_eq!(sent(&s).len(), 1, "one edit in all");
 }
+
+/// The track hidden by a Redo, with a step still to redo: the slider's
+/// own edit would end that, so the popover closes with none.
+#[gpui::test]
+fn a_slider_held_as_a_redo_hides_its_strip_is_no_edit(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![arp()]));
+    s.click("button", &slot(&arp()));
+    let start = on_slider(&mut s, "Gate", 0.2);
+    let mid = on_slider(&mut s, "Gate", 0.4);
+    s.down(start);
+    s.move_to(mid, true);
+    assert!(draft(&mut s).is_some());
+    let mut lanes = s.fake.lanes_of(3);
+    lanes[0].hidden = true;
+    s.fake.set_lanes(3, lanes);
+    let mut next = s.fake.snap();
+    next.redo_label = Some("Rename Track".into());
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| {
+            next.version = next.version.max(d.snapshot().version) + 1;
+            d.apply(next);
+            d.with_mixer(|m, d| m.refresh_if_needed(d));
+        });
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    assert!(s.model(|d| d.input_fx().settings().is_none()), "closed");
+    s.move_to(point(mid.x + px(40.), mid.y), true);
+    s.up(point(mid.x + px(40.), mid.y), 1);
+    assert!(sent(&s).is_empty(), "{:?}", sent(&s));
+    assert!(draft(&mut s).is_none());
+}

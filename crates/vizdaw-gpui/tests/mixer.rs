@@ -2301,3 +2301,23 @@ fn a_bank_press_to_a_hidden_strip_keeps_the_keyboard_there(cx: &mut TestAppConte
     s.cx.run_until_parked();
     assert_eq!(s.fake.surface_mixers().last(), Some(&Some(13)));
 }
+
+/// The core hears the first strip's place among all the strips, hidden
+/// ones too: its banks count them. So a hidden strip before it that goes
+/// moves the place, and the core hears it again.
+#[gpui::test]
+fn the_first_strips_place_counts_hidden_ones(cx: &mut TestAppContext) {
+    let f = many(20);
+    let mut l = vizdaw_app::testing::lane_row(30, "Groove", false);
+    l.audio_out = Some(1);
+    l.hidden = true;
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    window_only(&mut s);
+    assert_eq!(s.fake.surface_mixers().last(), Some(&Some(11)));
+    let n = s.fake.surface_mixers().len();
+    s.fake.edit_mixer(|m| m.strips.retain(|x| x.id != 10));
+    s.update_model(|d| d.rename_track(30, "Drums"));
+    s.period();
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(11)]);
+}

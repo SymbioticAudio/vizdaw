@@ -72,6 +72,8 @@ pub(crate) struct DocMixer {
     /// Those of them that were hidden when they were selected (from a
     /// controller, or in a hidden track's editor).
     picked_hidden: BTreeSet<u64>,
+    /// What each track plays, as last read.
+    plays: hidden::Plays,
     /// What each placement shows first: its first audio strip and that
     /// strip's place among the audio strips.
     shown: BTreeMap<MixerPlacement, (Option<u64>, usize)>,
@@ -255,14 +257,9 @@ impl DocumentModel {
     /// leave the selection, as do those that hid (a strip can go while no
     /// mixer shows, an Undo of Add Bus, and no refetch prunes it then).
     pub fn selected_strips_that_exist(&mut self) -> Result<Vec<u64>, VizError> {
-        let ids: BTreeSet<u64> = self
-            .session()
-            .mixer()?
-            .strips
-            .iter()
-            .map(|s| s.id)
-            .collect();
-        let hidden = self.hidden_channels();
+        let strips = self.session().mixer()?.strips;
+        let ids: BTreeSet<u64> = strips.iter().map(|s| s.id).collect();
+        let hidden = self.hidden_among(&strips);
         self.prune_strips(|s| ids.contains(&s), hidden.as_ref());
         Ok(self.mixer.selected.iter().copied().collect())
     }

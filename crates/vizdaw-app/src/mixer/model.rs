@@ -1274,10 +1274,15 @@ impl MixerModel {
     /// Takes `hidden` as the hidden channels. What was open on a channel
     /// that just hid ends: its selection, its name field (the name stays,
     /// and the status line says so) and its plug-in browser. A drag on it
-    /// ends at its next move or the next draw.
+    /// ends at its next move or the next draw, where it was; at once and
+    /// with no step when an Undo or Redo hid it, or the steps still to
+    /// redo would go.
     fn hide_channels(&mut self, doc: &mut DocumentModel, hidden: HiddenChannels) {
         doc.prune_strips(|_| true, Some(&hidden));
         let before = std::mem::replace(&mut self.hidden, hidden);
+        if doc.can_redo() {
+            self.drop_hidden_midi_drags(doc);
+        }
         let hid = |s: u64| self.hidden.strips.contains(&s) && !before.strips.contains(&s);
         if let Some((id, _)) = self.renaming.filter(|(id, _)| hid(*id)) {
             let name = self.rename_draft.trim();
@@ -1286,10 +1291,14 @@ impl MixerModel {
             }
             self.renaming = None;
         }
-        if let Some(BrowserTarget::Insert { strip } | BrowserTarget::Eq { strip }) =
-            self.browser_target()
-            && hid(strip)
-        {
+        let closes = match self.browser_target() {
+            Some(BrowserTarget::Insert { strip } | BrowserTarget::Eq { strip }) => hid(strip),
+            Some(BrowserTarget::Destination(d)) => {
+                self.hidden.dests.contains(&d) && !before.dests.contains(&d)
+            }
+            Some(BrowserTarget::Instrument) | None => false,
+        };
+        if closes {
             self.browser = None;
         }
     }

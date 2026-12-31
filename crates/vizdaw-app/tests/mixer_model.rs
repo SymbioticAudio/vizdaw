@@ -865,13 +865,414 @@ fn a_name_and_a_browser_open_on_a_channel_that_hides_end() {
 fn a_busy_core_does_not_bring_hidden_channels_back() {
     let (f, mut d) = make_with(hiding_fake());
     hide(&mut d, 3, &[30], true);
-    f.set_call_error("lanes", Some(busy()));
+    f.set_call_error("track_plays", Some(busy()));
     d.rename_track(31, "Rhodes");
     mx(&mut d, |m, d| m.refresh_if_needed(d));
     assert!(!columns(&d).contains(&"s5".to_owned()));
     assert!(d.mixer().unwrap().needs_refresh(&d));
-    f.set_call_error("lanes", None);
+    f.set_call_error("track_plays", None);
     mx(&mut d, |m, d| m.refresh_if_needed(d));
     assert!(!d.mixer().unwrap().needs_refresh(&d));
     assert!(!columns(&d).contains(&"s5".to_owned()));
+}
+
+/// A mixer made while the core is busy asks again too.
+#[test]
+fn a_mixer_made_on_a_busy_core_hides_the_channels_later() {
+    let f = hiding_fake();
+    let mut vox = support::lane_row(30, "Vox", false);
+    vox.audio_out = Some(1);
+    vox.hidden = true;
+    f.set_lanes(3, vec![vox]);
+    f.set_call_error("track_plays", Some(busy()));
+    let (f, mut d) = make_with(f);
+    assert!(d.mixer().unwrap().needs_refresh(&d));
+    f.set_call_error("track_plays", None);
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert!(!columns(&d).contains(&"s5".to_owned()));
+}
+
+/// A visible track's notes, drum rows and patterns can play a channel
+/// that is not the track's own: the core says so.
+#[test]
+fn a_channel_a_visible_tracks_content_plays_stays() {
+    let f = hiding_fake();
+    f.set_plays(30, &[8, 9]);
+    let (_f, mut d) = make_with(f);
+    hide(&mut d, 3, &[31, 32], true);
+    assert_eq!(columns(&d), ALL, "Vox plays both");
+    hide(&mut d, 3, &[30], true);
+    assert_eq!(columns(&d), ["s4", "d10", "s2", "v1"]);
+}
+
+/// The other half: a channel hidden tracks reach only through their
+/// content hides with them.
+#[test]
+fn a_channel_only_hidden_content_plays_hides() {
+    let f = hiding_fake();
+    f.set_plays(30, &[10]);
+    f.set_plays(32, &[8]);
+    let (_f, mut d) = make_with(f);
+    hide(&mut d, 3, &[30], true);
+    assert_eq!(columns(&d), ["s6", "s7", "s4", "d9", "s2", "v1"]);
+    hide(&mut d, 3, &[31], true);
+    assert!(columns(&d).contains(&"s6".to_owned()), "Juno plays it");
+    hide(&mut d, 3, &[32], true);
+    assert_eq!(columns(&d), ["s4", "s2", "v1"]);
+}
+
+/// With nothing hidden the mixer reads no more than it did: the shown
+/// sequence's tracks, once for each edit, whatever is selected.
+#[test]
+fn nothing_hidden_costs_no_read() {
+    let (f, mut d) = make_with(hiding_fake());
+    d.set_selected_strips([4, 5].into());
+    let before = f.lanes_reads();
+    for name in ["A", "B", "C"] {
+        d.rename_track(31, name);
+        mx(&mut d, |m, d| m.refresh_if_needed(d));
+    }
+    assert_eq!(f.lanes_reads() - before, 3);
+    assert_eq!(f.plays_reads(), 0);
+}
+
+/// With a track hidden, what plays where is read once for each change of
+/// the tracks: not again for a mixer edit, a selection or a drag's steps.
+#[test]
+fn what_plays_where_is_read_once_for_each_change_of_the_tracks() {
+    let (f, mut d) = make_with(hiding_fake());
+    d.set_selected_strips([4].into());
+    let lanes = f.lanes_reads();
+    hide(&mut d, 3, &[30], true);
+    assert_eq!(f.plays_reads(), 1);
+    f.hold_revs(true);
+    for i in 0..5 {
+        // Any edit that touches no track.
+        d.rename_track(31, &format!("Step {i}"));
+        mx(&mut d, |m, d| m.refresh_if_needed(d));
+        d.set_selected_strips([4, 6].into());
+        d.set_selected_strips([4].into());
+    }
+    assert_eq!(f.plays_reads(), 1);
+    f.hold_revs(false);
+    d.rename_track(31, "Rhodes");
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert_eq!(f.plays_reads(), 2);
+    assert_eq!(
+        f.lanes_reads() - lanes,
+        7,
+        "the shown tracks, for each edit"
+    );
+}
+
+/// Opens the browser for `target`, hides track `lane` and says whether it
+/// is still open.
+fn browser_stays(target: vizdaw_app::mixer::BrowserTarget, lane: u64) -> bool {
+    let (_f, mut d) = make_with(hiding_fake());
+    mx(&mut d, |m, _| {
+        m.open_browser(target, MixerPlacement::View, &Default::default())
+    });
+    hide(&mut d, 3, &[lane], true);
+    d.mixer().unwrap().browser_target().is_some()
+}
+
+#[test]
+fn a_browser_closes_when_its_channel_hides() {
+    use vizdaw_app::mixer::BrowserTarget as B;
+    assert!(!browser_stays(B::Insert { strip: 5 }, 30));
+    assert!(!browser_stays(B::Eq { strip: 5 }, 30));
+    assert!(!browser_stays(B::Destination(8), 31), "an instrument");
+    assert!(!browser_stays(B::Destination(9), 32), "an external one");
+    // Another channel's, or a new instrument's, stays.
+    assert!(browser_stays(B::Eq { strip: 5 }, 31));
+    assert!(browser_stays(B::Destination(8), 30));
+    assert!(browser_stays(B::Destination(10), 32), "no track uses it");
+    assert!(browser_stays(B::Instrument, 31));
+}
+
+/// Two instruments share the built-in synth's strip: the one whose tracks
+/// are all hidden is not offered, though the strip stays for the other.
+#[test]
+fn the_instruments_offered_leave_hidden_ones_out() {
+    let f = hiding_fake();
+    f.edit_destinations(|d| {
+        for id in [20, 21] {
+            d.push(vizdaw_ffi::mixer::DestRow {
+                builtin_sound: Some(vizdaw_ffi::BuiltinSound::Piano),
+                ..dest_row(id, "Built-in Synth")
+            });
+        }
+    });
+    f.edit_mixer(|m| {
+        m.strips
+            .insert(0, strip_row(1, "Synth", StripKindRow::BuiltinSynth));
+    });
+    let on = |id: u64, dest: u64| {
+        let mut l = support::lane_row(id, "Bass", false);
+        l.midi_dest = Some(dest);
+        l
+    };
+    f.set_lanes(3, vec![on(40, 20), on(41, 21), on(42, 8), on(43, 9)]);
+    let (_f, mut d) = make_with(f);
+    let offered = |d: &DocumentModel| -> Vec<u64> {
+        let m = d.mixer().unwrap();
+        m.offered_destinations().map(|x| x.id).collect()
+    };
+    assert_eq!(offered(&d), [8, 9, 10, 20, 21]);
+    hide(&mut d, 3, &[40, 42, 43], true);
+    assert_eq!(offered(&d), [10, 21]);
+    assert!(columns(&d).contains(&"s1".to_owned()), "the synth's strip");
+    hide(&mut d, 3, &[41], true);
+    assert_eq!(offered(&d), [10]);
+    assert!(!columns(&d).contains(&"s1".to_owned()));
+}
+
+/// The left pane's strip is in sight: Set All Strips sets it too.
+#[test]
+fn set_all_strips_takes_the_strip_the_left_pane_shows() {
+    let (f, mut d) = make_with(hiding_fake());
+    hide(&mut d, 3, &[30, 32], true);
+    mx(&mut d, |m, _| m.appeared(MixerPlacement::Strip));
+    d.select_track(30, false);
+    mx(&mut d, |m, d| m.set_all_modes(d, AutomationModeRow::Touch));
+    let calls = f.mode_calls();
+    assert_eq!(calls, [(vec![5, 6, 7, 4, 2, 0], AutomationModeRow::Touch)]);
+}
+
+/// The left pane counts only while it shows: its track's strip is then
+/// out of sight again.
+#[test]
+fn a_closed_left_pane_shows_no_strip() {
+    let (f, mut d) = make_with(hiding_fake());
+    hide(&mut d, 3, &[30], true);
+    mx(&mut d, |m, _| m.appeared(MixerPlacement::Strip));
+    d.select_track(30, false);
+    assert_eq!(d.selected_member_strips(), [5]);
+    mx(&mut d, |m, d| {
+        m.disappeared(d, MixerPlacement::Strip, Instant::now())
+    });
+    assert!(d.selected_member_strips().is_empty());
+    mx(&mut d, |m, d| m.set_all_modes(d, AutomationModeRow::Touch));
+    let calls = f.mode_calls();
+    assert_eq!(calls, [(vec![6, 7, 4, 2, 0], AutomationModeRow::Touch)]);
+}
+
+// On the real core.
+
+use vizdaw_app::DocSession;
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, SequenceEdit};
+use vizdaw_ffi::events::{EventKindRow, EventRow};
+
+const Q: i64 = 15_360;
+
+/// A real session of `seqs` sequences, each with one track of `notes`
+/// notes that plays the external destination "Juno".
+fn real(seqs: usize, notes: usize) -> (Arc<vizdaw_ffi::Session>, DocumentModel, u64) {
+    use core_model::command::{Command, LaneCmd, RoutingCmd, SequenceCmd, apply};
+    use core_model::document::{DestKind, Document};
+    use core_model::event::{EventBody, EventSpec};
+    use core_model::time::Tick;
+    let mut doc = Document::new();
+    let mut run = |c: Command| {
+        doc = apply(&doc, &c).unwrap().doc;
+        doc.clone()
+    };
+    let with_dest = run(Command::Routing(RoutingCmd::AddDestination {
+        name: "Juno".into(),
+        kind: DestKind::MidiEndpoint {
+            endpoint_ref: "Juno Port".into(),
+            group: 0,
+            channel: 0,
+        },
+        default_patch: None,
+    }));
+    let dest = *with_dest.instruments().keys().next().unwrap();
+    for i in 0..seqs {
+        let name = format!("S{i}");
+        let now = run(Command::Sequence(SequenceCmd::New { name }));
+        let s = now.sequences().values().next_back().unwrap();
+        let (seq, lane) = (s.id, s.lanes[0].id);
+        run(Command::Lane(LaneCmd::SetDest {
+            seq,
+            lane,
+            dest: Some(dest),
+        }));
+        let note = |n: usize| {
+            let body = EventBody::note(60, 0x8000, Tick(Q / 8));
+            EventSpec::new(Tick(n as i64 * Q / 4), body)
+        };
+        run(Command::Event(core_model::command::EventCmd::Insert {
+            seq,
+            lane,
+            events: (0..notes).map(note).collect(),
+        }));
+    }
+    let session = vizdaw_ffi::Session::from_document(doc).unwrap();
+    let mut d = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    assert!(d.ensure_mixer());
+    (session, d, dest.0)
+}
+
+/// The sequences' only tracks, as `(sequence, track)`.
+fn tracks(d: &DocumentModel) -> Vec<(u64, u64)> {
+    let revs = &d.snapshot().lane_revs;
+    revs.iter().map(|r| (r.seq, r.lane)).collect()
+}
+
+/// A track hidden by Redo while its strip is dragged: the drag ends with
+/// no step of its own, or the steps still to redo would go.
+#[test]
+fn a_drag_that_a_redo_ends_keeps_the_redo_steps() {
+    use vizdaw_app::mixer::MidiControl;
+    const P: MixerPlacement = MixerPlacement::View;
+    let (session, mut d, dest) = real(1, 1);
+    let (seq, lane) = tracks(&d)[0];
+    let hidden = LaneEdit::SetHidden {
+        seq,
+        lanes: vec![lane],
+        hidden: true,
+    };
+    assert!(d.edit(EditCommand::Lane { edit: hidden }));
+    d.select(Some(seq));
+    d.rename_track(lane, "Lead");
+    d.undo();
+    d.undo();
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert_eq!(columns(&d), [format!("d{dest}")]);
+    let now = Instant::now();
+    mx(&mut d, |m, d| {
+        m.midi_press(d, P, dest, MidiControl::Volume, 127.0, now);
+        m.midi_drag(d, P, 0.0, 2.0, false, now);
+        m.midi_drag(d, P, 0.0, 20.0, false, now);
+        assert!(m.is_midi_dragging(P));
+    });
+    d.redo();
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert!(columns(&d).is_empty(), "{:?}", columns(&d));
+    mx(&mut d, |m, d| {
+        m.midi_drag(d, P, 0.0, 40.0, false, now);
+        m.cancel_drags(d, P, now);
+    });
+    assert!(d.can_redo(), "the rename is still to redo");
+    d.redo();
+    assert_eq!(d.lane_rows(seq)[0].name, "Lead");
+    let held = session.destinations().unwrap();
+    let mix = &held.iter().find(|x| x.id == dest).unwrap().midi_mix;
+    assert_eq!(*mix, Default::default(), "the drag left nothing");
+    let shown = d.mixer().unwrap().midi_mix(dest).unwrap();
+    assert_eq!(shown, *mix);
+    session.close().unwrap();
+}
+
+/// A fader being dragged holds an undo step open, so the core refuses the
+/// Redo: no track hides under it that way.
+#[test]
+fn a_redo_waits_for_a_fader_being_dragged() {
+    const P: MixerPlacement = MixerPlacement::View;
+    let (session, mut d, _) = real(1, 1);
+    let (seq, lane) = tracks(&d)[0];
+    d.select(Some(seq));
+    d.rename_track(lane, "Lead");
+    d.undo();
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    let master = d.mixer().unwrap().master().unwrap().id;
+    let fader = T::StripFader { strip: master };
+    let now = Instant::now();
+    mx(&mut d, |m, d| {
+        m.press(d, P, fader, 200.0, false, now);
+        m.drag(d, P, 0.0, 3.0, false, now);
+        m.drag(d, P, 0.0, 30.0, false, now);
+    });
+    d.redo();
+    assert_ne!(session.lanes(seq).unwrap()[0].name, "Lead", "not redone");
+    mx(&mut d, |m, d| m.lift(d, P, now));
+    session.close().unwrap();
+}
+
+/// A visible track's note sent to an instrument keeps it, on the core.
+#[test]
+fn a_note_sent_elsewhere_keeps_that_channel() {
+    let (session, mut d, dest) = real(2, 1);
+    let [(a, keys), (b, juno)] = tracks(&d)[..] else {
+        panic!("two tracks");
+    };
+    let own = LaneEdit::SetDest {
+        seq: a,
+        lane: keys,
+        dest: None,
+    };
+    assert!(d.edit(EditCommand::Lane { edit: own }));
+    let hidden = LaneEdit::SetHidden {
+        seq: b,
+        lanes: vec![juno],
+        hidden: true,
+    };
+    assert!(d.edit(EditCommand::Lane { edit: hidden }));
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert!(columns(&d).is_empty());
+    let note = session.lane_events(a, keys).unwrap().events[0].id;
+    let to = EventEdit::SetDest {
+        events: vec![note],
+        dest: Some(dest),
+    };
+    assert!(d.edit(EditCommand::Event { edit: to }));
+    mx(&mut d, |m, d| m.refresh_if_needed(d));
+    assert_eq!(columns(&d), [format!("d{dest}")]);
+    session.close().unwrap();
+}
+
+/// One mixer refresh in a song of 33 sequences of 4,000 notes. Run by
+/// hand: `--ignored --nocapture`.
+#[test]
+#[ignore = "prints times"]
+fn the_time_of_a_refresh_in_a_big_song() {
+    let (session, mut d, _) = real(33, 4_000);
+    let (seq, lane) = tracks(&d)[0];
+    let time = |d: &mut DocumentModel, what: &str, each: &dyn Fn(&mut DocumentModel, usize)| {
+        let mut took: Vec<f64> = (0..21)
+            .map(|i| {
+                each(d, i);
+                let t = Instant::now();
+                mx(d, |m, d| m.refresh_if_needed(d));
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        let first = took[0];
+        took.sort_by(f64::total_cmp);
+        println!("== {what}: median {:.3} ms, first {first:.3} ms", took[10]);
+    };
+    // Touches no track, as a mixer edit does.
+    let mixer_edit = |d: &mut DocumentModel, i: usize| {
+        let edit = SequenceEdit::Rename {
+            seq,
+            name: format!("Name {i}"),
+        };
+        assert!(d.edit(EditCommand::Sequence { edit }));
+    };
+    let note_edit = |d: &mut DocumentModel, i: usize| {
+        let row = EventRow {
+            pitch: 40,
+            velocity: 0x8000,
+            duration: Q / 8,
+            ..EventRow::blank(0, i as i64 * Q, EventKindRow::Note)
+        };
+        let edit = EventEdit::Insert {
+            seq,
+            lane,
+            events: vec![row],
+        };
+        assert!(d.edit(EditCommand::Event { edit }));
+    };
+    time(&mut d, "nothing hidden, mixer edit", &mixer_edit);
+    time(&mut d, "nothing hidden, note edit", &note_edit);
+    let (hseq, hlane) = tracks(&d)[32];
+    let hidden = LaneEdit::SetHidden {
+        seq: hseq,
+        lanes: vec![hlane],
+        hidden: true,
+    };
+    assert!(d.edit(EditCommand::Lane { edit: hidden }));
+    time(&mut d, "one hidden, mixer edit", &mixer_edit);
+    time(&mut d, "one hidden, note edit", &note_edit);
+    session.close().unwrap();
 }

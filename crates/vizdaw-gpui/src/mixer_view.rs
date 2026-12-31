@@ -2545,7 +2545,8 @@ fn strips_in(
             v.insert_drag = None;
         }
         // The strip of an open MIDI FX settings popover hid: the popover
-        // closes, a slider still held in it as its release does.
+        // closes, a slider still held in it as its release does; unsent
+        // when an Undo or Redo hid it, or the steps to redo would go.
         if fx_settings.is_some_and(|s| {
             s.placement == v.mixer.placement
                 && s.placement != MixerPlacement::Strip
@@ -2558,6 +2559,9 @@ fn strips_in(
                 gone.with(cx, |_, d| {
                     // Still the same popover.
                     if d.input_fx().settings() == fx_settings {
+                        if d.can_redo() {
+                            d.midi_fx_drop_draft();
+                        }
                         d.midi_fx_close_settings();
                     }
                 });

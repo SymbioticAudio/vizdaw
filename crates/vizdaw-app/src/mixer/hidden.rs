@@ -1,7 +1,7 @@
 //! The channels of hidden tracks leave the mixer; they still play. Hiding
 //! is per sequence and the mixer per song, so a channel hides only while
-//! every track that uses it, in any sequence, is hidden. One no track uses
-//! stays, and so do buses, VCAs and master.
+//! every track that plays it, in any sequence, is hidden. One no track
+//! plays stays, and so do buses, VCAs and master.
 //!
 //! A channel is deselected the moment it hides. A controller, or a hidden
 //! track's own editor, may select it again; an action on the selected
@@ -9,10 +9,11 @@
 //! ([`MixerModel::acted_strips`]).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow};
-use vizdaw_ffi::snapshot::LaneRow;
+use vizdaw_ffi::revs::LaneRev;
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 
 use super::model::{MixerColumn, MixerModel, MixerPlacement};
 use crate::document::DocumentModel;
@@ -29,79 +30,97 @@ pub fn channels_left_out_text(count: usize) -> String {
     }
 }
 
-/// The hidden channels: strips, and external destinations.
+/// What plays where ([`TrackPlaysRow`]), read again only once a track
+/// changed.
+#[derive(Default)]
+pub(super) struct Plays(Mutex<Option<PlaysAt>>);
+
+/// The rows, and the track revisions they were read at.
+type PlaysAt = (Vec<LaneRev>, Arc<[TrackPlaysRow]>);
+
+/// The hidden channels: strips, and destinations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HiddenChannels {
     pub strips: BTreeSet<u64>,
-    dests: BTreeSet<u64>,
+    /// The destinations only hidden tracks play, external or not. Several
+    /// can share the built-in synth's strip.
+    pub dests: BTreeSet<u64>,
 }
 
 impl HiddenChannels {
-    /// Of `lanes`, every sequence's tracks.
-    fn of(lanes: &[Arc<[LaneRow]>], dests: &[DestRow], strips: &[StripRow]) -> Self {
+    /// Of `tracks`, every sequence's.
+    fn of(tracks: &[TrackPlaysRow], dests: &[DestRow], strips: &[StripRow]) -> Self {
         let (mut hidden, mut seen) = (HiddenChannels::default(), HiddenChannels::default());
-        for l in lanes.iter().flat_map(|rows| rows.iter()) {
-            let set = if l.hidden { &mut hidden } else { &mut seen };
-            if let Some(strip) = StripFocus::strip_of(l, dests, strips) {
-                set.strips.insert(strip);
-            } else if let Some(d) = l.midi_dest
-                && dests.iter().any(|x| x.id == d && x.external)
-            {
-                set.dests.insert(d);
-            }
+        for t in tracks {
+            let set = if t.hidden { &mut hidden } else { &mut seen };
+            set.dests.extend(&t.dests);
+            let through = |d: &u64| StripFocus::strip_of_dest(*d, dests, strips);
+            let path = t.path.map(|path| StripKindRow::AudioPath { path });
+            let own = strips.iter().filter(|s| Some(&s.kind) == path.as_ref());
+            set.strips.extend(own.map(|s| s.id));
+            set.strips.extend(t.dests.iter().filter_map(through));
         }
         hidden.strips.retain(|s| !seen.strips.contains(s));
         hidden.dests.retain(|d| !seen.dests.contains(d));
         // An instrument's extra outputs go with its main one.
-        let hides = |dest: u64| {
-            strips.iter().any(|s| {
-                s.kind == StripKindRow::Instrument { dest } && hidden.strips.contains(&s.id)
-            })
-        };
-        let extra: Vec<u64> = strips
-            .iter()
-            .filter(
-                |s| matches!(s.kind, StripKindRow::InstrumentOutput { dest, .. } if hides(dest)),
-            )
-            .map(|s| s.id)
-            .collect();
-        hidden.strips.extend(extra);
+        let extra = strips.iter().filter(|s| {
+            matches!(s.kind, StripKindRow::InstrumentOutput { dest, .. } if hidden.dests.contains(&dest))
+        });
+        hidden.strips.extend(extra.map(|s| s.id));
         hidden
     }
 
     /// `doc`'s, among the strips and destinations a mixer read gave.
-    /// `None` while a busy core cannot say.
+    /// Nothing is read while no track is hidden. `None` while a busy core
+    /// cannot say.
     pub(super) fn read(
         doc: &DocumentModel,
         dests: &[DestRow],
         strips: &[StripRow],
     ) -> Option<Self> {
-        Some(Self::of(&every_lane(doc)?, dests, strips))
+        if !doc.snapshot().hidden_tracks {
+            return Some(HiddenChannels::default());
+        }
+        Some(Self::of(&doc.track_plays()?, dests, strips))
     }
 }
 
-/// Every sequence's tracks, as `doc` shows them now.
-fn every_lane(doc: &DocumentModel) -> Option<Vec<Arc<[LaneRow]>>> {
-    let sequences = &doc.snapshot().sequences;
-    let reads = sequences.iter().map(|q| doc.lane_rows_read(q.id));
-    reads.map(|r| r.fresh.then_some(r.rows)).collect()
-}
-
 impl DocumentModel {
+    /// What plays where, read once for each change of a track. `None`
+    /// while the core cannot say.
+    fn track_plays(&self) -> Option<Arc<[TrackPlaysRow]>> {
+        let revs = &self.snapshot().lane_revs;
+        let mut held = self.mixer.plays.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, rows)) = &*held
+            && at == revs
+        {
+            return Some(rows.clone());
+        }
+        let rows: Arc<[TrackPlaysRow]> = self.session().track_plays().ok()?.into();
+        *held = Some((revs.clone(), rows.clone()));
+        Some(rows)
+    }
+
     /// The hidden channels now. The mixer is read only when a track is
     /// hidden and no mixer model is up to date. `None` when it cannot be
     /// said.
     pub(super) fn hidden_channels(&self) -> Option<HiddenChannels> {
-        let lanes = every_lane(self)?;
-        if !lanes.iter().any(|rows| rows.iter().any(|l| l.hidden)) {
+        if !self.snapshot().hidden_tracks {
             return Some(HiddenChannels::default());
         }
         if let Some(m) = self.mixer().filter(|m| !m.needs_refresh(self)) {
             return Some(m.hidden.clone());
         }
-        let mixer = self.session().mixer().ok()?;
+        self.hidden_among(&self.session().mixer().ok()?.strips)
+    }
+
+    /// As [`DocumentModel::hidden_channels`], among `strips` just read.
+    pub(super) fn hidden_among(&self, strips: &[StripRow]) -> Option<HiddenChannels> {
+        if !self.snapshot().hidden_tracks {
+            return Some(HiddenChannels::default());
+        }
         let dests = self.session().destinations().ok()?;
-        Some(HiddenChannels::of(&lanes, &dests, &mixer.strips))
+        HiddenChannels::read(self, &dests, strips)
     }
 
     /// The selected strips an action on the selection changes (see
@@ -137,6 +156,13 @@ impl MixerModel {
     /// As [`MixerModel::hides_strip`], for an external destination's.
     pub(super) fn hides_dest(&self, dest: u64, p: MixerPlacement) -> bool {
         p != MixerPlacement::Strip && self.hidden.dests.contains(&dest)
+    }
+
+    /// The destinations the Instruments menu offers: all but the hidden
+    /// tracks'.
+    pub fn offered_destinations(&self) -> impl Iterator<Item = &DestRow> {
+        let hidden = |d: &&DestRow| self.hidden.dests.contains(&d.id);
+        self.destinations().iter().filter(move |d| !hidden(d))
     }
 
     /// The strip the left pane shows, while it shows one.

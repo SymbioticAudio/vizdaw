@@ -1679,3 +1679,72 @@ fn an_insert_dropped_after_its_strip_hid_moves_nothing(cx: &mut TestAppContext) 
     s.up(point(comp.x, comp.y + px(22.)), 1);
     assert!(s.calls_like("move_insert").is_empty());
 }
+
+/// As [`an_insert_dropped_after_its_strip_hid_moves_nothing`], with the
+/// mouse-up in the same frame as the hide: no draw ended the drag yet.
+#[gpui::test]
+fn an_insert_dropped_in_the_frame_its_strip_hides_moves_nothing(cx: &mut TestAppContext) {
+    let f = fake();
+    let mut l = lane_row(30, "Groove", false);
+    l.audio_out = Some(1);
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    let comp = s.element("button", "Comp").bounds.center();
+    s.down(comp, 1);
+    let to = point(comp.x, comp.y + px(22.));
+    s.move_to(to, true);
+    let doc = s.window.read_with(&s.cx, |v, _| v.doc()).unwrap();
+    let app = s.app.clone();
+    s.cx.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                d.edit(EditCommand::Lane {
+                    edit: LaneEdit::SetHidden {
+                        seq: 3,
+                        lanes: vec![30],
+                        hidden: true,
+                    },
+                });
+                d.with_mixer(|m, d| m.refresh_if_needed(d));
+            });
+            cx.notify();
+        });
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    s.cx.run_until_parked();
+    assert!(s.calls_like("move_insert").is_empty());
+}
+
+/// A hidden instrument is not offered for a change, also in a menu that
+/// was open when it hid.
+#[gpui::test]
+fn the_instruments_menu_leaves_hidden_instruments_out(cx: &mut TestAppContext) {
+    let f = bar_fake();
+    let mut l = lane_row(30, "Groove", false);
+    l.midi_dest = Some(9);
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    with_catalog(&mut s, catalog());
+    s.click("button", INSTRUMENTS);
+    let strings = "Strings: MIDI \u{2192} Plugin\u{2026}".to_owned();
+    assert!(s.titles().contains(&strings));
+    s.model_mut(|d| {
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetHidden {
+                seq: 3,
+                lanes: vec![30],
+                hidden: true,
+            },
+        });
+        d.with_mixer(|m, d| m.refresh_if_needed(d));
+    });
+    let titles = s.titles();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(!titles.contains(&strings));
+}

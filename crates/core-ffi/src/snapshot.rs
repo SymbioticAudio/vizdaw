@@ -41,6 +41,9 @@ pub struct DocSnapshot {
     /// shortened or dropped; plan 6c), empty for every other snapshot.
     #[uniffi(default = [])]
     pub edit_notes: Vec<String>,
+    /// Some track of some sequence is hidden.
+    #[uniffi(default = false)]
+    pub hidden_tracks: bool,
 }
 
 /// A keyboard slot: one key plus a modifier bitmask (1 = shift,
