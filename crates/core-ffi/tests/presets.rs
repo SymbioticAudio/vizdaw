@@ -1044,15 +1044,25 @@ fn undo_of_a_co_producer_request_shows_the_preset_before_it() {
             let (lead, bass) = (name("Lead"), name("Bass"));
             x.turn(unit.bass);
             x.save(&bass).unwrap();
-            x.turn(unit.lead);
             // Whether the song has a preset before the request.
             let named = matches!(case, "load" | "rename, load");
-            if case != "knob, save, load" {
-                x.save(&lead).unwrap();
-            }
             let mut before = unit.lead;
-            if !named {
-                before = unit.lead + (unit.bass - unit.lead) / 4.0;
+            if named {
+                // Its value is beside the state: the request stores it in
+                // other bytes.
+                let from = PresetName::new(&bass).unwrap();
+                let (mut file, _) = w.store().load(&unit.plugin(), &from, None).unwrap();
+                file.name = PresetName::new(&lead).unwrap();
+                file.params = BTreeMap::from([(ParamId(unit.param), unit.lead)]);
+                w.store().save(&file, None).unwrap();
+                x.load(&lead).unwrap();
+                x.comes_to_play(unit.lead);
+            } else {
+                x.turn(unit.lead);
+                if case == "two loads" {
+                    x.save(&lead).unwrap();
+                }
+                before += (unit.bass - unit.lead) / 4.0;
                 x.turn(before);
             }
             x.settle();
