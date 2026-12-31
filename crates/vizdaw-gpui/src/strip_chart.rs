@@ -1684,9 +1684,17 @@ impl DocumentWindow {
             return;
         }
         if let Some(mut b) = c.bend {
-            if !c.moved && b.travel(p.1) <= DEAD_ZONE {
-                return;
+            if !c.moved {
+                if b.travel(p.1) <= DEAD_ZONE {
+                    return;
+                }
+                if self.with_model(cx, |d| d.strip_bend_refused(slot)) == Some(true) {
+                    self.chart_mut(slot).bend = None;
+                    cx.notify();
+                    return;
+                }
             }
+            let c = self.chart_mut(slot);
             c.moved = true;
             b.moved_to(p.1);
             c.bend = Some(b);

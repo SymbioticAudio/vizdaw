@@ -1235,8 +1235,9 @@ impl DocumentModel {
     /// selected first), on a segment moves both its ends, with Option on
     /// a segment bends it (a lane that cannot curve does nothing), and on
     /// empty space draws a rubber band; the Pencil draws freehand and the
-    /// Eraser sweeps. Nothing is sent before release. A drag whose track
-    /// hid does nothing more, even once the track shows again.
+    /// Eraser sweeps. Nothing is sent before release. On a locked track
+    /// only the rubber band draws. A drag whose track hid does nothing
+    /// more, even once the track shows again.
     pub fn lane_drag(
         &mut self,
         seq: u64,
@@ -1511,6 +1512,13 @@ impl DocumentModel {
             },
             (Tool::Pencil, _) => LaneDragKind::Draw { points: vec![] },
             (Tool::Eraser, _) => LaneDragKind::Erase,
+        };
+        // Kept as a drag that does nothing, so that the held press does
+        // not begin another.
+        let kind = match kind {
+            LaneDragKind::Band { .. } | LaneDragKind::Nothing => kind,
+            _ if self.refuse_locked(&[(seq, lane)]) => LaneDragKind::Nothing,
+            _ => kind,
         };
         Some(LaneDrag {
             seq,

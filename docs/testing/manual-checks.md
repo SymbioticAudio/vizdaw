@@ -17,6 +17,9 @@ Status: **open**, **pass**, **fail** (with the bug's number).
 - **Linux:** in `~/vizdaw-next` on the test box, `git pull`, then
   `cargo run -p vizdaw-gpui --release`.
 
+The checks marked "(Hide and lock)" wait until the menus have Hide Track
+and Lock Track.
+
 Not in the app yet, so not on this list: user themes. Its check comes with
 its slice.
 
@@ -114,6 +117,12 @@ its slice.
 | M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
+| M92 | Tap Tempo with the mouse, with its key and with a MIDI pad, at 90 and at 170 BPM. Hold the key once | Within 1 BPM each time. A held key is one tap. | open |
+| M93 | (Hide and lock) Record on a track. While it records, try to lock it and to hide it, then press Undo several times. Stop | Locking and hiding are refused, with a reason. The take lands. | open |
+| M94 | (Hide and lock) Lock a track whose strip is in Write, play, and ride its fader on a motor-fader controller | You hear the fader. No points are written, and there is one message. | open |
+| M95 | (Hide and lock) Press a locked track's arm button on a controller | The track stays off, and so does the button's light. | open |
+| M96 | (Hide and lock) Solo a track, hide it, and then look for why the rest is silent | "1 hidden, 1 soloed" above the track headers is easy to find. | open |
+| M97 | (Hide and lock) Lock and hide tracks, save, quit, reopen, and unlock | Everything is as it was. | open |
 
 ## Linux (your desktop)
 
@@ -193,6 +202,8 @@ its slice.
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
+| L76 | As M92 | Linux (XWayland). | open |
+| L77 | As M93–M97 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 

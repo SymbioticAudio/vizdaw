@@ -139,6 +139,9 @@ fn help_leaves_out_hiding_and_locking_until_they_are_offered() {
     for (slug, heading) in [
         ("tracks", "Hide a track"),
         ("tracks", "Lock a track"),
+        ("automation", "Automation on a locked track"),
+        ("recording", "Recording and locked tracks"),
+        ("import-and-export", "Merging into locked tracks"),
         ("co-producer", "Locked and hidden tracks"),
     ] {
         let text = manual_text(&format!("{slug}.md"));

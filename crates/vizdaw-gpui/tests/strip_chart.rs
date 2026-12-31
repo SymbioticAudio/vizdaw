@@ -1210,6 +1210,44 @@ fn an_option_drag_on_an_automation_row_bends_its_segment(cx: &mut TestAppContext
     assert!(s.model(|d| !d.gesture_open()));
 }
 
+/// On a locked track nothing bends, and one press says so once.
+#[gpui::test]
+fn an_option_drag_on_a_locked_track_bends_nothing(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::Straight, (0.2, 0.8));
+    s.update_model(|d| {
+        d.edit(EditCommand::Lane {
+            edit: vizdaw_ffi::edit::LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![30],
+                locked: true,
+            },
+        });
+    });
+    let curve = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).drawn_curve(0))
+            .unwrap()
+    };
+    let straight = curve(&mut s);
+    let edits = s.fake.edits().len();
+    let sets = s.model(|d| d.status_sets());
+    let from = s.at_tick(Q / 2);
+    // A click bends nothing, so it says nothing.
+    s.drag(from, from, option());
+    assert_eq!(s.model(|d| d.status_sets()), sets);
+    s.down(from, option());
+    for i in 1..6 {
+        s.move_to(point(from.x, from.y - px(6. * i as f32)), option());
+        assert_eq!(curve(&mut s), straight);
+    }
+    s.up(point(from.x, from.y - px(30.)), option());
+    assert_eq!(s.fake.edits().len(), edits, "{:?}", s.fake.edits());
+    assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+    let said = s.model(|d| d.status().map(str::to_owned)).unwrap();
+    assert!(said.ends_with(" is locked. Nothing was changed."), "{said}");
+}
+
 /// A row that holds its value (mute) cannot curve: no edit, and no stroke.
 #[gpui::test]
 fn an_option_drag_on_a_mute_row_does_nothing(cx: &mut TestAppContext) {

@@ -57,6 +57,11 @@ Choose **Import**. The new song opens at the stems' sample rate, with progress i
 Merge brings changes made in another program back into the song the file was exported from.
 VizDAW opens that song (or asks you to find it), reads the file and shows a preview: what will change, and any conflicts. Where both sides changed the same thing, VizDAW's version is kept. Choose **Merge** to apply it as one undo step, or **Cancel**. If the file lost its export mark, VizDAW asks which export it came from.
 
+## Merging into locked tracks
+
+A track locked with [[cmd:track.lock]] keeps its name, regions, notes, automation and takes when you merge. What the other program changed on it is not applied: the report lists it, with the name of the locked track. Its mixer settings are merged as usual.
+When the other program changed a sequence that your song uses, and that sequence has a locked track, nothing is merged and the message names the sequence. Unlock the track and merge again.
+
 ## AAF
 
 [[cmd:file.export_aaf]] writes a folder with an AAF file. Choose whether to embed the audio, the bit depth, how stereo tracks are written, the start timecode, the frame rate, and whether to include clip gain and track volume and pan.

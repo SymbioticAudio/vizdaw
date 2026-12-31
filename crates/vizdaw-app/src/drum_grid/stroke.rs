@@ -286,6 +286,9 @@ impl DocumentModel {
     /// Opens the stroke's gesture on its track (`M/DrumGridModel.swift:
     /// 258-270`); a refusal while another drag is open says so.
     fn open_drum_stroke(&mut self, s: &mut DrumStroke) -> bool {
+        if self.refuse_locked(&[(s.seq, s.lane)]) {
+            return false;
+        }
         let label = if s.stroke.erase {
             ERASE_LABEL
         } else {

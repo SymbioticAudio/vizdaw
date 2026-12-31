@@ -16,6 +16,7 @@ use vizdaw_ffi::step::{NoteValueRow, StepInputRow, StepNoteRow, StepStateRow};
 use crate::alerts::error_message;
 use crate::commands::{Ran, TEXT_FIELD_HAS_KEYBOARD, check_names, on_flag, ran};
 use crate::document::DocumentModel;
+use crate::track_flags::locked_text;
 
 /// The velocity of typed notes (a played note keeps its own): 100 as 16
 /// bits.
@@ -181,7 +182,8 @@ impl DocumentModel {
         Some(LaneRef { seq, lane })
     }
 
-    /// Turns step entry on at the transport's position (read first).
+    /// Turns step entry on at the transport's position (read first); not
+    /// on a locked track.
     pub fn start_step_entry(&mut self) -> Result<(), ControlError> {
         let _ = self.poll_transport();
         if self.is_playing() {
@@ -190,6 +192,13 @@ impl DocumentModel {
         let Some(target) = self.step_lane() else {
             return Err(unavailable(NO_TRACK));
         };
+        if let Some(l) = self
+            .lanes()
+            .iter()
+            .find(|l| l.id == target.lane && l.locked)
+        {
+            return Err(refused(&locked_text(&l.name)));
+        }
         let tick = self.last_transport().tick;
         self.step = StepEntryModel {
             state: Some(vizdaw_ffi::step_state_new(tick)),
@@ -246,6 +255,19 @@ impl DocumentModel {
             let_go(&mut s);
             self.step.state = Some(s);
             return Err(refused(PLAYING));
+        }
+        // A rest, a tie and Delete Last Step can move the position without
+        // an edit for the core to refuse. A played chord is refused by the
+        // core, once, when its last key goes up.
+        let steps = matches!(
+            input,
+            StepInputRow::Rest
+                | StepInputRow::Tie
+                | StepInputRow::DeleteLast
+                | StepInputRow::Notes { .. }
+        );
+        if steps && self.refuse_locked(&[(t.seq, t.lane)]) {
+            return Err(refused(self.status().unwrap_or_default()));
         }
         s.tick = self.last_transport().tick;
         let note = matches!(

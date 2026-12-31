@@ -483,7 +483,8 @@ impl DocumentModel {
 
     /// Opening `target` in the Drum Grid: a MIDI or Instrument track with
     /// no drum layout gets one (`M/DrumGridModel.swift:393-399`). Audio
-    /// tracks, tracks with a layout and sequence targets are left alone.
+    /// tracks, tracks with a layout, locked tracks and sequence targets are
+    /// left alone, without a word.
     /// Only this version's tracks decide: a busy core's older rows could
     /// say a track already marked is not, and mark it again.
     pub(crate) fn prepare_drum_grid(&mut self, target: EditorTarget) {
@@ -496,7 +497,7 @@ impl DocumentModel {
         let Some(row) = read.rows.iter().find(|l| l.id == lane) else {
             return;
         };
-        if drum_grid_offers(row) && !row.is_drum {
+        if drum_grid_offers(row) && !row.is_drum && !row.locked {
             self.mark_drum_lane(seq, lane, true);
         }
     }
