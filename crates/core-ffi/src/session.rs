@@ -1427,6 +1427,31 @@ impl Session {
     /// plugin call is on the stack: nothing is captured, and the caller
     /// must not write a half-captured file.
     fn capture_all(&self, inner: &mut Inner) -> Result<bool, VizError> {
+        self.capture(inner, false)
+    }
+
+    /// Once more when the transport rolls, also after a count-in: what
+    /// plug-ins said since Record. Not when the recording has a step by
+    /// then: Undo goes back to before that.
+    fn capture_at_roll(&self, inner: &mut Inner) {
+        let waits = inner.recording.as_ref().is_some_and(|r| r.before_roll);
+        if !waits || inner.history.in_transaction() || host::counting_in(self.id) {
+            return;
+        }
+        if !inner.history.group_made_step() {
+            // `Busy`: the next timer step tries again.
+            if self.capture(inner, true).is_err() {
+                return;
+            }
+        }
+        if let Some(r) = &mut inner.recording {
+            r.before_roll = false;
+        }
+    }
+
+    /// Stores the running plug-ins' states without a step, or only those
+    /// of the ones that said they changed. True when no slot failed.
+    fn capture(&self, inner: &mut Inner, only_changed: bool) -> Result<bool, VizError> {
         #[cfg(feature = "test-hooks")]
         if inner.capture_busy {
             return Err(VizError::Busy {
@@ -1438,8 +1463,11 @@ impl Session {
         let riding = inner.riding_params();
         let history = &mut inner.history;
         let failed = plugins::with(self.id, |p| {
-            p.map(|p| p.capture_all(history, &riding))
-                .unwrap_or_default()
+            p.map(|p| match only_changed {
+                true => p.capture_changed(history, &riding),
+                false => p.capture_all(history, &riding),
+            })
+            .unwrap_or_default()
         })?;
         Self::keep_shown(inner, shown);
         let all = failed.is_empty();
@@ -3261,6 +3289,7 @@ impl Session {
                 inner.reload_host(self.id);
             }
             let changed = self.pump(&mut inner);
+            self.capture_at_roll(&mut inner);
             // Every other path that changes a plugin parameter's
             // automation (Task 9 review I-1).
             self.resync_plugin_automation(&mut inner, None);
@@ -8980,6 +9009,13 @@ impl Session {
                 "the record range is empty (an empty loop, or a punch outside it)",
             ));
         }
+        // The recording is one undo step, so what plug-ins changed and the
+        // song does not have yet goes into the song before it, without a
+        // step: a plug-in removed meanwhile, after another edit, would come
+        // back without it. Only plug-ins that said so are asked, as asking
+        // can take long.
+        self.capture(&mut inner, true)?;
+        let doc = inner.doc().clone();
         inner.news.problems.extend(unheard.lines);
         // MIDI sources plugged in since the engine started are heard too
         // (a live host only: pre-flight M7).

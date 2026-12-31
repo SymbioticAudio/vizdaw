@@ -46,6 +46,9 @@ struct Script {
     restart: AtomicBool,
     params_changed: AtomicBool,
     state_dirty: AtomicBool,
+    /// How often a state was asked for, and whether none is given.
+    saves: AtomicUsize,
+    no_state: AtomicBool,
     /// An editor resize the next idle reports, packed `w << 32 | h` (0: none).
     editor_resize: std::sync::atomic::AtomicU64,
     editor_closes: AtomicUsize,
@@ -161,6 +164,10 @@ impl PluginInstance for I {
         self.active
     }
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.script.saves.fetch_add(1, Ordering::Relaxed);
+        if self.script.no_state.load(Ordering::Relaxed) {
+            return Err(HostError::StateRejected("not now".into()));
+        }
         Ok(vec![])
     }
     fn load_state(&mut self, _d: &[u8]) -> Result<(), HostError> {
@@ -446,6 +453,45 @@ fn params_changed_and_state_dirty_are_reported() {
     let r = rig.tick();
     assert_eq!(r.params_changed, ids);
     assert_eq!(r.state_dirty, ids);
+}
+
+/// Only the one that said so is asked for its state, until the document has
+/// it; a save of the song counts, one that fails does not.
+#[test]
+fn a_changed_instance_is_captured_once() {
+    let (mut rig, ids) = Rig::new(&["good", "good"]);
+    rig.engine.load(rig.hist.doc(), rig.song).unwrap();
+    rig.tick();
+    let changed = |rig: &mut Rig| {
+        let before = rig.script.saves.load(Ordering::Relaxed);
+        let failed = rig
+            .host
+            .capture_changed(&mut rig.hist, &Default::default())
+            .len();
+        (rig.script.saves.load(Ordering::Relaxed) - before, failed)
+    };
+    let says = |rig: &mut Rig| {
+        rig.script.state_dirty.store(true, Ordering::Relaxed);
+        assert_eq!(rig.tick().state_dirty, ids[..1], "the first one");
+        rig.tick();
+    };
+    assert_eq!(changed(&mut rig), (0, 0), "nothing changed");
+    says(&mut rig);
+    rig.script.no_state.store(true, Ordering::Relaxed);
+    assert_eq!(changed(&mut rig), (1, 1));
+    rig.script.no_state.store(false, Ordering::Relaxed);
+    let depth = rig.hist.undo_depth();
+    assert_eq!(changed(&mut rig), (1, 0), "it is asked again");
+    let state = |rig: &Rig, i: usize| rig.hist.doc().plugin_slot(ids[i]).unwrap().state;
+    assert!(state(&rig, 0).is_some() && state(&rig, 1).is_none());
+    assert_eq!(rig.hist.undo_depth(), depth, "no step");
+    assert_eq!(changed(&mut rig), (0, 0), "the document has it");
+    says(&mut rig);
+    let failed = rig.host.capture_all(&mut rig.hist, &Default::default());
+    assert!(failed.is_empty());
+    assert_eq!(changed(&mut rig), (0, 0), "a save has it");
+    says(&mut rig);
+    assert_eq!(changed(&mut rig), (1, 0), "changed since");
 }
 
 #[test]
