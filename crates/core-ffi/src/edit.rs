@@ -575,7 +575,8 @@ pub enum LaneEdit {
 }
 
 /// The sequence whose engine claim `cmd` asks for (plan 5d-1 Ruling 16):
-/// an edit of a lane's arm, monitor or input.
+/// an edit of a lane's arm, monitor or input. Hiding or locking lanes
+/// disarms them.
 pub fn claims_engine(cmd: &EditCommand) -> Option<u64> {
     match cmd {
         EditCommand::Lane {
@@ -584,6 +585,12 @@ pub fn claims_engine(cmd: &EditCommand) -> Option<u64> {
                 | LaneEdit::SetMonitor { seq, .. }
                 | LaneEdit::SetFlags {
                     seq, arm: Some(_), ..
+                }
+                | LaneEdit::SetHidden {
+                    seq, hidden: true, ..
+                }
+                | LaneEdit::SetLocked {
+                    seq, locked: true, ..
                 },
         } => Some(*seq),
         _ => None,
@@ -622,20 +629,46 @@ pub fn retries_input(cmd: &EditCommand) -> bool {
 }
 
 /// [`retries_input`] for the model's command, once converted: a lane's
-/// arm or input changes.
+/// arm or input changes. Hiding or locking lanes disarms them.
 pub fn retries_input_cmd(cmd: &core_model::command::Command) -> bool {
     use core_model::command::{Command, lane::LaneCmd};
     matches!(
         cmd,
         Command::Lane(LaneCmd::SetInput { .. } | LaneCmd::SetFlags { arm: Some(_), .. })
-    )
+    ) || hides_or_locks_cmd(cmd).is_some()
+}
+
+/// The lanes `cmd` hides or locks, in their sequence. One that is being
+/// recorded cannot be; any other can, so this does not wait for the
+/// recording to end ([`waits_for_recording_cmd`]).
+pub fn hides_or_locks_cmd(
+    cmd: &core_model::command::Command,
+) -> Option<(core_model::ids::SeqId, &[core_model::ids::LaneId])> {
+    use core_model::command::{Command, lane::LaneCmd};
+    match cmd {
+        Command::Lane(
+            LaneCmd::SetHidden {
+                seq,
+                lanes,
+                hidden: true,
+            }
+            | LaneCmd::SetLocked {
+                seq,
+                lanes,
+                locked: true,
+            },
+        ) => Some((*seq, lanes)),
+        _ => None,
+    }
 }
 
 /// Whether `cmd` waits while a session records, finishes a pass or has
 /// one to apply: an arm or input change ([`retries_input`]), or choosing,
 /// renaming or deleting a take (plan 5c-2 takes Task 2), or a track's
 /// output (release-fixes Task 6), so the app and
-/// the control channel share one refusal.
+/// the control channel share one refusal. Hiding and locking lanes do not
+/// wait, although they disarm: only a lane being recorded refuses them
+/// ([`hides_or_locks_cmd`]).
 pub fn waits_for_recording(cmd: &EditCommand) -> bool {
     match cmd {
         EditCommand::Lane { edit } => waits_for_recording_cmd(&Command::Lane(lane_cmd(edit))),
@@ -665,7 +698,7 @@ pub fn sets_loop_range_cmd(cmd: &core_model::command::Command) -> bool {
 /// [`waits_for_recording`] for the model's command, once converted.
 pub fn waits_for_recording_cmd(cmd: &core_model::command::Command) -> bool {
     use core_model::command::{Command, lane::LaneCmd};
-    retries_input_cmd(cmd)
+    (retries_input_cmd(cmd) && hides_or_locks_cmd(cmd).is_none())
         || matches!(
             cmd,
             Command::Lane(
@@ -1342,7 +1375,7 @@ fn reference_cmd(e: &ReferenceEdit) -> ReferenceCmd {
     }
 }
 
-fn lane_cmd(e: &LaneEdit) -> LaneCmd {
+pub(crate) fn lane_cmd(e: &LaneEdit) -> LaneCmd {
     match e {
         LaneEdit::Add {
             seq,
