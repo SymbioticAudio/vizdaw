@@ -3,6 +3,7 @@
 //! `pattern.get`.
 
 use crate::error::VizError;
+use core_model::command::pattern::{PatternCmd, RowChange};
 use core_model::document::Document;
 use core_model::event::{Event, EventBody};
 use core_model::ids::{DestId, EventId, LaneId, SeqId, StepRowId};
@@ -122,6 +123,104 @@ pub struct PatternHitRow {
     pub velocity: u16,
     /// Its row is muted (the region has a mute of its own).
     pub muted: bool,
+}
+
+/// The new value of one step of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct StepValueRow {
+    /// The step's index in the row, from 0.
+    pub step: u32,
+    /// What it becomes.
+    pub value: StepCell,
+}
+
+/// The pattern edits the Step Editor sends (core `PatternCmd`). A row is
+/// named by its region and its ID together.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PatternEdit {
+    /// Change steps of a row.
+    SetSteps {
+        /// The region.
+        region: u64,
+        /// Row ID in that region's pattern.
+        row: u64,
+        /// The steps that change.
+        steps: Vec<StepValueRow>,
+    },
+    /// Change a row's settings; `None` leaves one.
+    SetRow {
+        /// The region.
+        region: u64,
+        /// Row ID in that region's pattern.
+        row: u64,
+        /// Display name.
+        name: Option<String>,
+        /// Note 0–127.
+        note: Option<u8>,
+        /// How many steps, 1–64: new ones are off, the last ones go.
+        steps: Option<u8>,
+        /// How long each step is.
+        size: Option<StepSizeRow>,
+        /// A hit's length in percent, 1–100.
+        hit_len: Option<u8>,
+        /// Row mute.
+        mute: Option<bool>,
+    },
+    /// The pattern's swing, 50–75.
+    SetSwing {
+        /// The region.
+        region: u64,
+        /// The swing.
+        swing: u8,
+    },
+}
+
+/// The core command of a pattern edit; a step no row can have is refused.
+pub fn pattern_cmd(e: &PatternEdit) -> Result<PatternCmd, VizError> {
+    Ok(match e {
+        PatternEdit::SetSteps { region, row, steps } => PatternCmd::SetSteps {
+            region: EventId(*region),
+            row: StepRowId(*row),
+            steps: steps
+                .iter()
+                .map(|s| {
+                    let index = u8::try_from(s.step).map_err(|_| VizError::Model {
+                        message: format!("no such step: {}", s.step),
+                    })?;
+                    let step = Step {
+                        velocity: s.value.velocity,
+                        repeats: s.value.repeats,
+                    };
+                    Ok((index, step))
+                })
+                .collect::<Result<_, VizError>>()?,
+        },
+        PatternEdit::SetRow {
+            region,
+            row,
+            name,
+            note,
+            steps,
+            size,
+            hit_len,
+            mute,
+        } => PatternCmd::SetRow {
+            region: EventId(*region),
+            row: StepRowId(*row),
+            change: RowChange {
+                name: name.clone(),
+                note: *note,
+                steps: *steps,
+                size: size.map(StepSize::from),
+                hit_len: *hit_len,
+                mute: *mute,
+            },
+        },
+        PatternEdit::SetSwing { region, swing } => PatternCmd::SetSwing {
+            region: EventId(*region),
+            swing: *swing,
+        },
+    })
 }
 
 /// A pattern as a row.
@@ -269,7 +368,7 @@ const MEET_BARS: i64 = 64;
 
 /// `v`, a stored velocity, of 127: the inverse of `input::upscale_velocity`,
 /// but a hit never reads as off.
-fn velocity7(v: u16) -> u8 {
+pub fn velocity7(v: u16) -> u8 {
     let seven = u8::try_from(v >> 9).unwrap_or(127);
     if v == 0 { 0 } else { seven.max(1) }
 }

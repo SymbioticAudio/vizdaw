@@ -17,8 +17,8 @@ use super::{DocumentModel, RegionWindow, empty_selection};
 use crate::alerts::error_message;
 use crate::arrangement::bar_at;
 use crate::editor::{
-    DetailEditorKind, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView, PaneView,
-    SlotStates, Tool,
+    DetailEditorKind, DetailSlot, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView,
+    PaneView, SlotStates, Tool,
 };
 use crate::view::StripFocus;
 
@@ -36,6 +36,11 @@ pub(crate) fn refusal_status(message: String) -> String {
     } else {
         message
     }
+}
+
+/// The words of the refusal `message`.
+pub(crate) fn plain_refusal(message: &str) -> String {
+    message.strip_prefix(INVALID).unwrap_or(message).to_owned()
 }
 
 impl DocumentModel {
@@ -348,16 +353,19 @@ impl DocumentModel {
             self.end_pane_edits();
         }
         let before = self.slot_states();
+        // A pattern opens in its own editor.
+        let kind = kind.or_else(|| {
+            self.is_pattern(target)
+                .then_some(DetailEditorKind::StepEditor)
+        });
         // Opening a track in the Drum Grid gives it a drum layout first
         // (`M/EditorModel.swift:413`).
-        if self.editor.opening_kind(kind) == DetailEditorKind::DrumGrid {
-            self.prepare_drum_grid(target);
-        }
+        let target = self.prepared_target(self.editor.opening_kind(kind), target);
         self.editor.open_detail_in(target, kind, main);
         self.slots_changed(before);
     }
 
-    /// ⌘1–⌘4: the detail pane shows `kind`, on its current target or on
+    /// ⌘1–⌘4 and ⌘6: the detail pane shows `kind`, on its current target or on
     /// the selection; nothing to show opens nothing. ⌘2 (the List) with no
     /// track selected shows the whole shown sequence over a track's open
     /// detail: Swift kept the open detail's target
@@ -365,6 +373,12 @@ impl DocumentModel {
     /// (2026-12-03). A block the user opened (a sequence's, too) stays.
     pub fn show_detail(&mut self, kind: DetailEditorKind) {
         let open = self.layout().detail.as_ref().map(|d| d.target);
+        if kind == DetailEditorKind::StepEditor {
+            if let Some(t) = self.step_editor_target(open) {
+                self.open_detail(t, Some(kind));
+            }
+            return;
+        }
         let on_track = open.is_none_or(|t| matches!(t, EditorTarget::Lane { .. }));
         let whole = (kind == DetailEditorKind::List && self.selection.lanes.is_empty() && on_track)
             .then_some(self.selected_seq)
@@ -463,8 +477,24 @@ impl DocumentModel {
     }
 
     /// Every slot whose region is gone (an undo, a delete) shows its
-    /// track instead. The caller follows with the slots' change.
+    /// track instead; a Step Editor whose pattern is gone closes. The
+    /// caller follows with the slots' change.
     pub(crate) fn drop_gone_regions(&mut self) {
+        let over: Vec<DetailSlot> = self
+            .slot_states()
+            .into_iter()
+            .filter(|(_, (kind, target))| self.step_editor_over(*kind, *target))
+            .map(|(slot, _)| slot)
+            .collect();
+        if !over.is_empty() {
+            self.editor.update_layout(|l| {
+                if over.contains(&DetailSlot::Pane) {
+                    l.detail = None;
+                }
+                l.windows
+                    .retain(|w| !over.contains(&DetailSlot::Window(w.id)));
+            });
+        }
         let l = self.layout();
         let stale = l
             .detail
@@ -499,6 +529,7 @@ impl DocumentModel {
         self.drum_slots_changed(&before);
         self.roll_slots_changed(&before);
         self.list_slots_changed(&before);
+        self.step_slots_changed(&before);
     }
 
     /// Closes the detail; a Strip Chart stroke in it is cancelled.
@@ -637,7 +668,12 @@ impl DocumentModel {
     /// One region edit, one undo step. The core's refusals read
     /// "invalid: …": the status shows the words. Whether it applied.
     fn region_edit(&mut self, edit: RegionEdit) -> bool {
-        if self.edit(EditCommand::Region { edit }) {
+        self.plain_edit(EditCommand::Region { edit })
+    }
+
+    /// One edit whose refusal shows as its words only.
+    pub(crate) fn plain_edit(&mut self, cmd: EditCommand) -> bool {
+        if self.edit(cmd) {
             return true;
         }
         if let Some(plain) = self

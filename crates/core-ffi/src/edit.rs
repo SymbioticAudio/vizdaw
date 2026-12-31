@@ -140,6 +140,11 @@ pub enum EditCommand {
         /// The edit.
         edit: RegionEdit,
     },
+    /// The Step Editor's pattern edits (step sequencer).
+    Pattern {
+        /// The edit.
+        edit: crate::pattern::PatternEdit,
+    },
 }
 
 /// Mirrors `core_model::command::EventCmd`.
@@ -1119,6 +1124,7 @@ pub fn to_command(c: &EditCommand) -> Result<Command, VizError> {
         EditCommand::Settings { edit } => Command::Settings(crate::modify::settings_cmd(edit)?),
         EditCommand::Drum { edit } => Command::Drum(crate::drum::drum_cmd(edit)),
         EditCommand::Region { edit } => Command::Region(region_cmd(edit)?),
+        EditCommand::Pattern { edit } => Command::Pattern(crate::pattern::pattern_cmd(edit)?),
     })
 }
 

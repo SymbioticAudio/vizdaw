@@ -14,6 +14,7 @@ use core_model::time::Tick;
 use std::sync::Arc;
 use vizdaw_ffi::edit::PasteTrackRow;
 use vizdaw_ffi::events::spec;
+use vizdaw_ffi::pattern::{PatternEdit, StepCell, StepSizeRow, StepValueRow};
 use vizdaw_ffi::{
     EditCommand, EventEdit, EventKindRow, EventRow, PatternHitRow, RegionEdit, Session,
 };
@@ -391,4 +392,53 @@ fn a_pasted_pattern_saves_and_opens() {
     let back = Session::open(path).unwrap();
     assert_eq!(back.pattern_hits(seq.0, lane.0).unwrap(), hits);
     back.close().unwrap();
+}
+
+/// The Step Editor's edits, each one undo step.
+#[test]
+fn the_step_editors_edits_change_what_they_say() {
+    let a = open();
+    let pattern = |a: &Open| a.row().pattern.unwrap();
+    let send = |edit| a.s.edit(EditCommand::Pattern { edit }, None);
+    let region = a.region;
+    let value = StepCell {
+        velocity: 30_000,
+        repeats: 2,
+    };
+    let steps = |step| PatternEdit::SetSteps {
+        region,
+        row: 4,
+        steps: vec![StepValueRow { step, value }],
+    };
+    let before = pattern(&a);
+    send(steps(1)).unwrap();
+    let mut want = before.clone();
+    want.rows[1].steps[1] = value;
+    assert_eq!(pattern(&a), want);
+    a.s.undo().unwrap();
+    assert_eq!(pattern(&a), before);
+
+    send(PatternEdit::SetRow {
+        region,
+        row: 3,
+        name: Some("Low".into()),
+        note: Some(35),
+        steps: Some(2),
+        size: Some(StepSizeRow::Eighth),
+        hit_len: Some(90),
+        mute: Some(true),
+    })
+    .unwrap();
+    let r = pattern(&a).rows[0].clone();
+    assert_eq!((r.name.as_str(), r.note, r.steps.len()), ("Low", 35, 2));
+    assert_eq!((r.size, r.hit_len, r.mute), (StepSizeRow::Eighth, 90, true));
+    a.s.undo().unwrap();
+    send(PatternEdit::SetSwing { region, swing: 70 }).unwrap();
+    assert_eq!(pattern(&a).swing, 70);
+    a.s.undo().unwrap();
+
+    for step in [3, 300] {
+        assert!(send(steps(step)).is_err(), "step {step}");
+    }
+    assert_eq!(pattern(&a), before);
 }

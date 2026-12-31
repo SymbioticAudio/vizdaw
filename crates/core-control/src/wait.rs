@@ -10,7 +10,14 @@ pub const MAX_TIMEOUT_MS: u64 = 600_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 /// A detail editor kind as the protocol names it.
-pub const DETAIL_KINDS: [&str; 5] = ["none", "piano_roll", "list", "strip_chart", "drum_grid"];
+pub const DETAIL_KINDS: [&str; 6] = [
+    "none",
+    "piano_roll",
+    "list",
+    "strip_chart",
+    "drum_grid",
+    "step_editor",
+];
 
 /// What a `wait` waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

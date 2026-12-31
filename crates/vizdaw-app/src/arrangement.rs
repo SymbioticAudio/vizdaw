@@ -131,6 +131,24 @@ impl MeterBars {
             meter: e,
         }
     }
+
+    /// The meter's entries, in time order.
+    pub fn entries(&self) -> impl Iterator<Item = &MeterEntryRow> {
+        self.0.iter().map(|(e, _)| e)
+    }
+
+    /// The bar with `number`.
+    pub fn bar(&self, number: i64) -> Bar {
+        let mut entries = self.0.iter().rev();
+        let (e, first) = *entries.find(|(_, n)| *n <= number).unwrap_or(&self.0[0]);
+        let length = bar_length(&e);
+        Bar {
+            number,
+            start: e.tick + (number - first) * length,
+            length,
+            meter: e,
+        }
+    }
 }
 
 /// The bar containing `tick` (builds the table each call: for one-offs).

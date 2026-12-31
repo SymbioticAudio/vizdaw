@@ -267,9 +267,11 @@ fn loop_takes_leave_the_pattern_on_its_take() {
 
 #[test]
 fn replace_cuts_the_pattern() {
-    let (d, _) = with(beat(0, BAR, ONCE));
+    let (d, id) = with(beat(0, BAR, ONCE));
     let out = replace(&d, &[(Q, 2 * Q)]);
     assert_eq!(starts(&out), [0, 11_520, 34_560, 46_080, 57_600]);
+    // An editor open on the pattern stays on the first piece.
+    assert_eq!(events(&out)[0].id, id);
     let clear = [(Q, 2 * Q)];
     let out = record(&d, &clear, content((Q, 2 * Q), &[Q, Q + 100]), Vec::new());
     assert_eq!(home_of(&out, Q), (0, BAR));

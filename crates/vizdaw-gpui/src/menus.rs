@@ -236,10 +236,12 @@ pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.step_editor",
     "editors.piano_roll_window",
     "editors.list_window",
     "editors.strip_chart_window",
     "editors.drum_grid_window",
+    "editors.step_editor_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -270,6 +272,7 @@ pub fn routed(id: &str) -> bool {
         || vizdaw_app::view::SHOW_COMMANDS.contains(&id)
         || is_region(id)
         || vizdaw_app::looper::is_command(id)
+        || vizdaw_app::step_editor::is_command(id)
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.
@@ -626,6 +629,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(REGION_COMMANDS)
         .chain(std::iter::once(&"automation.suspend"))
         .chain(core_control::looper::IDS)
+        .chain(core_control::pattern::IDS)
         .chain(transport)
         .copied()
         .collect()
