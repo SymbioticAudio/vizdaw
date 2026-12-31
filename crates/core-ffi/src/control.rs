@@ -2251,27 +2251,36 @@ pub fn result_json(r: &ControlResult) -> Value {
             }
             j
         }
-        ControlResult::CoProducerMidiNotes { doc, row } => json!({
-            "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
-            "notes": row.notes.iter()
-                .map(|n| json!([n.start, n.pitch, n.length, n.velocity, n.channel, n.mute]))
-                .collect::<Vec<_>>(),
-            "per_note": row.notes.iter().enumerate()
-                .flat_map(|(i, n)| n.per_note.iter().map(move |p| json!({
-                    "note": i, "offset": p.offset, "kind": p.kind, "number": p.number,
-                    "value": p.value,
-                })))
-                .collect::<Vec<_>>(),
-            "controllers": row.controllers.iter().map(|c| json!({
-                "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
-                "channel": c.channel,
-            })).collect::<Vec<_>>(),
-            "patterns": row.patterns.iter().map(|p| json!({
-                "region": p.region, "name": p.name, "tick": p.tick, "length": p.length,
-                "hits": p.hits,
-            })).collect::<Vec<_>>(),
-            "truncated": row.truncated,
-        }),
+        ControlResult::CoProducerMidiNotes { doc, row } => {
+            let mut out = json!({
+                "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
+                "notes": row.notes.iter()
+                    .map(|n| json!([n.start, n.pitch, n.length, n.velocity, n.channel, n.mute]))
+                    .collect::<Vec<_>>(),
+                "per_note": row.notes.iter().enumerate()
+                    .flat_map(|(i, n)| n.per_note.iter().map(move |p| json!({
+                        "note": i, "offset": p.offset, "kind": p.kind, "number": p.number,
+                        "value": p.value,
+                    })))
+                    .collect::<Vec<_>>(),
+                "controllers": row.controllers.iter().map(|c| json!({
+                    "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
+                    "channel": c.channel,
+                })).collect::<Vec<_>>(),
+                "truncated": row.truncated,
+            });
+            // Only where there are some, as `commands.list` has loopers.
+            if let Some(o) = out.as_object_mut().filter(|_| !row.patterns.is_empty()) {
+                let patterns = row.patterns.iter().map(|p| {
+                    json!({
+                        "region": p.region, "name": p.name, "tick": p.tick,
+                        "length": p.length, "hits": p.hits,
+                    })
+                });
+                o.insert("patterns".into(), patterns.collect());
+            }
+            out
+        }
         ControlResult::CoProducerAutomation { doc, row } => json!({
             "doc": doc, "target": row.target, "target_name": row.target_name,
             "unit": row.unit, "min": row.min, "max": row.max,

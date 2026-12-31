@@ -16,8 +16,7 @@ use vizdaw_ffi::pattern::{
 
 use super::{BarFrame, Hits, LowerLane, StepEditorView, beats};
 use crate::arrangement::MeterBars;
-use crate::document::DocumentModel;
-use crate::document::editing::plain_refusal;
+use crate::document::{DocumentModel, plain_refusal};
 use crate::editor::{
     DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, SlotModels, SlotStates,
 };

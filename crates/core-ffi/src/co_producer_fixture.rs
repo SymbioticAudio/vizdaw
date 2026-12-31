@@ -403,7 +403,15 @@ fn add_region_at(s: &Session, seq: u64, lane: u64, media: u64, tick: i64) -> Res
 
 /// The pattern of [`Fixture::own_pattern`] on `lane`, and its rows.
 fn add_pattern(s: &Session, seq: u64, lane: u64) -> Result<(u64, [u64; 3]), VizError> {
-    s.create_pattern(lane, 0, 8 * Q as u64, Some("Fixture Beat".into()))?;
+    s.run_translated(
+        "pattern.create".into(),
+        vec![
+            int("track", lane),
+            int("tick", 0),
+            int("length", 8 * Q as u64),
+            text("name", "Fixture Beat"),
+        ],
+    )?;
     let region = s
         .lane_events(seq, lane)?
         .events
@@ -1499,6 +1507,14 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 int("slot", fx.own_looper),
                 text("option", "stop_at"),
                 text("value", "fade"),
+            ],
+        ),
+        one(
+            "pattern.create",
+            vec![
+                int("track", fx.own_synth_midi),
+                int("tick", 0),
+                int("length", 4 * Q as u64),
             ],
         ),
         one("pattern.set_steps", {

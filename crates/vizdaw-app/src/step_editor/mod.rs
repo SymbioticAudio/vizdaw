@@ -173,7 +173,7 @@ const OFFER: StepOffer = StepOffer {
     title: "No pattern here",
     text: "Create a pattern on this track, or double-click one in the arrangement.",
     button: "Create Pattern",
-    command: crate::pattern_commands::CREATE,
+    command: commands::CREATE,
 };
 
 /// The offer `slot` shows: a Step Editor with no pattern.

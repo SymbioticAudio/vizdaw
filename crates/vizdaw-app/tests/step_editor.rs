@@ -18,7 +18,7 @@ use vizdaw_ffi::Session;
 use vizdaw_ffi::co_producer_fixture::int as ffi_int;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, RegionEdit, SequenceEdit};
 use vizdaw_ffi::events::MeterEntryRow;
-use vizdaw_ffi::pattern::{PatternEdit, PatternRow, StepSizeRow};
+use vizdaw_ffi::pattern::{PatternEdit, PatternRow, StepCell, StepSizeRow, StepValueRow};
 use vizdaw_ffi::tracks::TrackKindRow;
 
 const BAR: u64 = 61_440;
@@ -66,6 +66,17 @@ impl Song {
     }
 }
 
+fn new_pattern(s: &Session, track: u64, tick: u64, length: u64) {
+    use vizdaw_ffi::co_producer_fixture::text;
+    let args = vec![
+        ffi_int("track", track),
+        ffi_int("tick", tick),
+        ffi_int("length", length),
+        text("name", "Beat"),
+    ];
+    s.run_translated("pattern.create".into(), args).unwrap();
+}
+
 fn song_of(length: u64) -> (Song, DocumentModel) {
     vizdaw_ffi::host::force_offline();
     let s = Session::new_demo_audio().unwrap();
@@ -78,8 +89,7 @@ fn song_of(length: u64) -> (Song, DocumentModel) {
     };
     let track = new_track();
     let empty = new_track();
-    s.create_pattern(track, 0, length, Some("Beat".into()))
-        .unwrap();
+    new_pattern(&s, track, 0, length);
     let pattern = s.regions(seq, Some(track)).unwrap()[0].event;
     let mut doc = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
     doc.select(Some(seq));
@@ -229,7 +239,7 @@ fn command_6_on_a_track_without_a_pattern_offers_create() {
 #[test]
 fn other_regions_still_open_as_before() {
     let (fx, mut doc) = song_of(BAR);
-    fx.s.create_pattern(fx.track, 2 * BAR, BAR, None).unwrap();
+    new_pattern(&fx.s, fx.track, 2 * BAR, BAR);
     let notes = fx.s.regions(fx.seq, Some(fx.track)).unwrap()[1].event;
     fx.s.run_translated("pattern.to_notes".into(), vec![ffi_int("region", notes)])
         .unwrap();
@@ -563,7 +573,7 @@ fn a_stroke_stays_on_its_row_and_pattern() {
     let (fx, mut doc) = open(2 * BAR);
     let rows = fx.read().rows;
     doc.begin_step_stroke(PANE, rows[0].id, 0);
-    doc.extend_step_stroke(PANE, rows[1].id, 1);
+    doc.extend_step_stroke(PANE, rows[1].id, 5);
     let w = DetailSlot::Window(TornId(9));
     doc.extend_step_stroke(w, rows[0].id, 2);
     doc.extend_step_stroke(PANE, rows[0].id, 1);
@@ -673,6 +683,27 @@ fn escape_puts_the_row_back() {
     assert!(!doc.gesture_open());
 }
 
+/// The editor closes, or shows something else, under a drag.
+#[test]
+fn a_drag_ends_with_its_editor() {
+    let leave: [fn(&Song, &mut DocumentModel); 2] = [
+        |_, doc| doc.close_detail(),
+        |fx, doc| doc.open_detail(fx.target(), Some(DetailEditorKind::List)),
+    ];
+    for leave in leave {
+        let (fx, mut doc) = open(2 * BAR);
+        let row = fx.read().rows[0].id;
+        let before = fx.json();
+        doc.begin_step_stroke(PANE, row, 0);
+        assert_ne!(fx.json(), before);
+        leave(&fx, &mut doc);
+        assert!(!doc.gesture_open());
+        assert_eq!(fx.json(), before);
+        doc.end_step_gesture();
+        assert_eq!(fx.json(), before);
+    }
+}
+
 #[test]
 fn a_drag_of_another_editor_is_left_alone() {
     let (fx, mut doc) = open(2 * BAR);
@@ -716,6 +747,24 @@ fn the_keys_change_the_selected_step() {
         key(id, &mut doc);
         assert_eq!((fx.json(), doc.snapshot().step), (json, step), "{id}");
     }
+    // The loudest 16-bit velocity is 127 too, and stays as it is.
+    let edit = PatternEdit::SetSteps {
+        region: fx.pattern,
+        row: fx.read().rows[0].id,
+        steps: vec![StepValueRow {
+            step: 0,
+            value: StepCell {
+                velocity: u16::MAX,
+                repeats: 1,
+            },
+        }],
+    };
+    let quiet = fx.json();
+    assert!(doc.edit(EditCommand::Pattern { edit }));
+    let loud = fx.json();
+    key("pattern.velocity_up", &mut doc);
+    assert_eq!(fx.json(), loud);
+    one_undo(&fx, &mut doc, &quiet);
     key("pattern.repeats_up", &mut doc);
     assert_eq!(first(&fx), "1x2");
     for _ in 0..6 {

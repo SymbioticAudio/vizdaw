@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer::{ChangeItemRow, PlannedRow, PreviewRow};
 use vizdaw_ffi::co_producer_fixture::{self, Fixture, flag, int, text};
-use vizdaw_ffi::control::{ControlArg, ControlValue};
+use vizdaw_ffi::control::{ControlArg, ControlResult, ControlValue};
 use vizdaw_ffi::pattern::PatternReadRow;
 use vizdaw_ffi::{Session, StepSizeRow, VizError};
 
@@ -84,8 +84,13 @@ fn with(mut args: Vec<ControlArg>, more: Vec<ControlArg>) -> Vec<ControlArg> {
 /// track `lane`: its region, and its kick's row with four hits.
 fn composers(s: &Session, lane: u64, bar: u64) -> (u64, u64) {
     let old: Vec<u64> = events_of(s, lane);
-    s.create_pattern(lane, bar * BAR, 2 * BAR, Some("Mine".into()))
-        .expect("a pattern");
+    let place = vec![
+        int("track", lane),
+        int("tick", bar * BAR),
+        int("length", 2 * BAR),
+        text("name", "Mine"),
+    ];
+    run(s, "pattern.create", place);
     let new = events_of(s, lane).into_iter().find(|e| !old.contains(e));
     let region = new.expect("its region");
     let row = read(s, region).rows[0].id;
@@ -250,11 +255,17 @@ fn each_pattern_edit_is_previewed() {
     let (s, fx) = fixture();
     let region = || vec![int("region", fx.own_pattern)];
     let steps = "100 . . . . . . 90 100 . . . 100 . . .";
+    let new = vec![
+        int("track", fx.own_synth_midi),
+        int("tick", 0),
+        int("length", BAR),
+    ];
     let edits: Vec<(&str, Vec<ControlArg>, &str)> = vec![
+        ("pattern.create", new, "0 regions → 1 region"),
         (
             "pattern.set_steps",
             with(own(&fx, 0), vec![text("steps", steps)]),
-            "region \"Fixture Beat\": 2 steps changed in Kick",
+            "region \"Fixture Beat\": 1 step on, 1 off in Kick",
         ),
         (
             "pattern.set_row",
@@ -268,7 +279,7 @@ fn each_pattern_edit_is_previewed() {
         (
             "pattern.spread",
             with(own(&fx, 1), vec![int("hits", 5)]),
-            "5 steps changed in Snare",
+            "5 steps on in Snare",
         ),
         (
             "pattern.turn",
@@ -296,7 +307,7 @@ fn each_pattern_edit_is_previewed() {
     let ids: Vec<&str> = edits.iter().map(|e| e.0).collect();
     let all = core_control::pattern::IDS.iter().copied();
     let want: Vec<&str> = all
-        .filter(|id| !matches!(*id, "pattern.get" | "pattern.create"))
+        .filter(|id| core_control::co_producer::TRANSLATED.contains(id))
         .collect();
     assert_eq!(ids, want);
     let before = s.debug_document_json();
@@ -627,11 +638,15 @@ fn a_song_knows_whether_it_has_a_pattern() {
     assert!(s.has_pattern());
     run(&s, "pattern.to_notes", vec![int("region", fx.own_pattern)]);
     assert!(!s.has_pattern());
-    let e = s.create_pattern(fx.composers_audio, 0, BAR, None);
-    assert!(e.is_err(), "not on an audio track");
-    assert!(s.create_pattern(999_999, 0, BAR, None).is_err());
-    assert!(s.create_pattern(fx.own_midi, 0, 0, None).is_err());
-    s.create_pattern(fx.own_synth_midi, BAR, BAR, None).unwrap();
+    let create = |track, length| {
+        let args = vec![int("track", track), int("tick", BAR), int("length", length)];
+        s.run_translated("pattern.create".into(), args)
+    };
+    let e = message(create(fx.composers_audio, BAR).unwrap_err());
+    assert!(e.contains("must be a MIDI or instrument track"), "{e}");
+    assert!(create(999_999, BAR).is_err());
+    assert!(create(fx.own_midi, 0).is_err());
+    create(fx.own_synth_midi, BAR).unwrap();
     assert!(s.has_pattern());
 }
 
@@ -643,4 +658,165 @@ fn the_step_sizes_are_the_cores() {
         .map(|s| s.label())
         .collect();
     assert_eq!(core_control::pattern::SIZES, core);
+}
+
+/// A new region ends a loop "until next region": on the user's track it is
+/// theirs to allow, as for `region.create`.
+#[test]
+fn a_new_pattern_on_the_users_track_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let on = |track| {
+        vec![
+            int("track", track),
+            int("tick", 8 * BAR),
+            int("length", BAR),
+        ]
+    };
+    assert!(preview(&s, "pattern.create", on(fx.composers_midi)).needs_yes);
+    assert!(!preview(&s, "pattern.create", on(fx.own_midi)).needs_yes);
+}
+
+/// A name that cannot be is refused, never dropped.
+#[test]
+fn a_new_pattern_refuses_a_bad_name() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let before = s.debug_document_json();
+    for name in ["  ", "a\u{200b}b", "a\nb"] {
+        let track = fx.own_synth_midi;
+        let e = s.run_translated(
+            "pattern.create".into(),
+            vec![
+                int("track", track),
+                int("tick", 0),
+                int("length", BAR),
+                text("name", name),
+            ],
+        );
+        assert!(message(e.unwrap_err()).contains("`name`"), "{name:?}");
+    }
+    assert_eq!(s.debug_document_json(), before);
+}
+
+/// Two rows cannot play the same note on the same destination.
+#[test]
+fn a_note_has_one_row() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let before = s.debug_document_json();
+    let snare = || int("note", 38);
+    for (id, args) in [
+        ("pattern.set_row", with(own(&fx, 0), vec![snare()])),
+        (
+            "pattern.add_row",
+            vec![int("region", fx.own_pattern), snare()],
+        ),
+    ] {
+        let e = message(s.run_translated(id.into(), args).unwrap_err());
+        let why = "a row for that note and destination exists";
+        assert!(e.contains(why), "{id}: {e}");
+    }
+    assert_eq!(s.debug_document_json(), before);
+}
+
+/// Every pass of a loop is the pattern, for the read as for an edit.
+#[test]
+fn a_later_pass_is_not_read_as_empty() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let four = vec![int("event", fx.own_pattern), text("loop", "4")];
+    run(&s, "region.loop", four);
+    s.co_producer_begin("read".into()).unwrap();
+    let found = |start, end| {
+        let (start, end) = (Some(start * BAR), Some(end * BAR));
+        let read = s.co_producer_midi_notes(fx.seq, fx.own_pattern_track, start, end);
+        let rows = read.unwrap().patterns;
+        rows.iter().map(|p| p.region).collect::<Vec<_>>()
+    };
+    assert_eq!(found(2, 4), [fx.own_pattern]);
+    assert_eq!(found(7, 8), [fx.own_pattern]);
+    assert!(found(8, 9).is_empty(), "after the last pass");
+}
+
+/// A pattern on a take that does not play is in the song all the same.
+#[test]
+fn a_pattern_on_another_take_counts() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    composers(&s, fx.own_takes, 8);
+    run(&s, "pattern.to_notes", vec![int("region", fx.own_pattern)]);
+    let hits = || s.pattern_hits(fx.seq, fx.own_takes).unwrap().len();
+    assert_eq!(hits(), 8);
+    run(
+        &s,
+        "track.choose_take",
+        vec![
+            int("seq", fx.seq),
+            int("lane", fx.own_takes),
+            int("take", fx.own_first_take),
+        ],
+    );
+    assert_eq!(hits(), 0, "the take that plays has none");
+    assert!(s.has_pattern());
+}
+
+/// Nothing runs into a drag's open edit.
+#[test]
+fn pattern_edits_wait_for_an_open_edit() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    s.begin_edit("Drag".into()).unwrap();
+    let new = vec![
+        int("track", fx.own_synth_midi),
+        int("tick", 0),
+        int("length", BAR),
+    ];
+    let turn = with(own(&fx, 0), vec![int("by", 1)]);
+    for (id, args) in [("pattern.create", new), ("pattern.turn", turn)] {
+        let ran = s.run_translated(id.into(), args);
+        assert!(matches!(ran, Err(VizError::Busy { .. })), "{id}: {ran:?}");
+    }
+}
+
+/// Other repeats leave the hit exactly as loud.
+#[test]
+fn a_step_with_other_repeats_keeps_its_velocity() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let region = fx.own_midi_region;
+    run(&s, "pattern.from_notes", vec![int("region", region)]);
+    let first = || s.pattern(region).unwrap().unwrap().rows[0].clone();
+    let was = first();
+    let on = was.steps.iter().position(|c| c.velocity > 0).unwrap();
+    assert_ne!(was.steps[on].velocity % 512, 0, "finer than the text says");
+    let steps = read(&s, region).rows[0].steps.clone();
+    let mut entries: Vec<String> = steps.split(' ').map(str::to_owned).collect();
+    entries[on].push_str("x3");
+    run(
+        &s,
+        "pattern.set_steps",
+        vec![
+            int("region", region),
+            int("row", was.id),
+            text("steps", &entries.join(" ")),
+        ],
+    );
+    let now = first().steps[on];
+    assert_eq!((now.velocity, now.repeats), (was.steps[on].velocity, 3));
+}
+
+/// The channel's answer names patterns only where there are some.
+#[test]
+fn an_answer_without_patterns_does_not_name_them() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    s.co_producer_begin("read".into()).unwrap();
+    let json = |lane| {
+        let row = s.co_producer_midi_notes(fx.seq, lane, None, None).unwrap();
+        let doc = "d1".into();
+        vizdaw_ffi::control::result_json(&ControlResult::CoProducerMidiNotes { doc, row })
+    };
+    assert!(json(fx.own_midi).get("patterns").is_none());
+    assert_eq!(json(fx.own_pattern_track)["patterns"][0]["hits"], 8);
 }

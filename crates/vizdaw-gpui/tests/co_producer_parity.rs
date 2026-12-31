@@ -274,9 +274,11 @@ impl Parity {
             .unwrap_or_else(|e| panic!("{id}: the apply failed: {e:?}"));
         let results = applied["results"].as_array().expect("results");
         assert!(
-            results.iter().all(|r| r
-                .as_str()
-                .is_some_and(|r| r.ends_with(": done") || r.contains(": done. "))),
+            results
+                .iter()
+                .all(|r| r.as_str().is_some_and(|r| r.ends_with(": done")
+                    || r.contains(": done. ")
+                    || r.contains(": pressed; "))),
             "{id}: {applied}"
         );
         applied
@@ -676,9 +678,10 @@ fn co_producer_reads_and_edits_a_pattern(cx: &mut TestAppContext) {
     assert_eq!(read["pattern"]["rows"][0]["row"], p.fx.own_pattern_rows[0]);
     assert!(p.co.has_pattern.get());
 
-    // A new pattern beside the notes, without a yes.
+    // A new pattern beside the notes.
     let new = json!({ "track": p.fx.own_midi, "tick": 8 * 61_440, "length": 61_440 });
-    ok(run(cx, "pattern.create", new));
+    let plan = json!([{ "id": "pattern.create", "params": new }]);
+    p.preview_and_apply(cx, "pattern.create", &plan);
     let regions = p.session.regions(p.fx.seq, Some(p.fx.own_midi)).unwrap();
     let new = regions.iter().find(|r| r.kind == "pattern").unwrap().event;
     let row = p.session.pattern_read(new).unwrap().rows[0].id;
@@ -695,7 +698,32 @@ fn co_producer_reads_and_edits_a_pattern(cx: &mut TestAppContext) {
         "modify.transpose_notes: done. Patterns were left as they are. Convert them to notes to change them."
     );
 
-    for gone in [region, new] {
+    // A press leaves the document as it is, and repeats nothing of the
+    // command before it.
+    let up = json!({ "seq": p.fx.seq, "lanes": p.fx.own_midi.to_string(), "semitones": 1 });
+    let two = json!([
+        { "id": "modify.transpose_notes", "params": up },
+        { "id": "looper.stop", "params": { "slot": p.fx.own_looper } },
+    ]);
+    let applied = p.preview_and_apply(cx, "two", &two);
+    assert_eq!(
+        applied["results"][1],
+        "looper.stop: pressed; it acts when its beat or its Stop At comes"
+    );
+
+    // Two warnings are two sentences, and none ends in two full stops.
+    let make = notes(
+        "pattern.from_notes",
+        json!({ "region": p.fx.own_midi_region }),
+    );
+    let applied = p.preview_and_apply(cx, "pattern.from_notes", &make);
+    let said = applied["results"][0].as_str().unwrap();
+    assert!(
+        said.contains(" onto steps. ") && !said.contains(".."),
+        "{said}"
+    );
+
+    for gone in [region, new, p.fx.own_midi_region] {
         let plan = notes("pattern.to_notes", json!({ "region": gone }));
         p.preview_and_apply(cx, "pattern.to_notes", &plan);
     }

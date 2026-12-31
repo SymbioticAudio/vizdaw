@@ -811,8 +811,7 @@ fn is_region(id: &str) -> bool {
 
 /// A refusal shows in the status line, and is returned.
 fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
-    let status = crate::document::editing::refusal_status(e.message.clone());
-    doc.set_status(Some(status));
+    doc.set_status(Some(e.message.clone()));
     e
 }
 

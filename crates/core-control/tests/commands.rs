@@ -422,6 +422,8 @@ fn rewind_and_fast_forward_have_their_keys() {
             "edit.repeat",
             "edit.loop_regions",
             "help.search",
+            "editors.step_editor",
+            "editors.step_editor_window",
             "transport.rewind",
             "transport.fast_forward",
             "track.new_audio",

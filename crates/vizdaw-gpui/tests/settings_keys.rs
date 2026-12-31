@@ -898,3 +898,36 @@ fn keys_edit_records_nothing(cx: &mut TestAppContext) {
 fn s_chords(a: &AppState, id: &str) -> Vec<String> {
     a.keys.keymap().chords(id).iter().map(Chord::text).collect()
 }
+
+/// Beside a pattern its commands take a key, and act on what the Step
+/// Editor has selected; not the ones that need values.
+#[gpui::test]
+fn pattern_commands_take_a_key(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    use vizdaw_ffi::pattern::PatternRow;
+    let mut s = setup(cx);
+    let row = EventRow {
+        pattern: Some(PatternRow {
+            phase: 0,
+            swing: 50,
+            rows: vec![],
+        }),
+        ..EventRow::blank(900, 0, EventKindRow::MidiRegion)
+    };
+    s.fake.set_events(3, 30, vec![row]);
+    let app = s.app.clone();
+    app.update(&mut s.cx, |a, cx| {
+        let id = a.store.front().expect("a song");
+        a.store.with_document(id, |d, _| d.undo());
+        assert!(a.store.in_song().pattern);
+        cx.notify();
+    });
+    let all = s.elements();
+    let takes = |title: &str| {
+        all.iter()
+            .any(|e| e.label == format!("Record Key for {title}"))
+    };
+    assert!(takes("Turn Row") && takes("Toggle Step") && takes("Step Editor"));
+    assert!(!takes("Change Steps") && !takes("Change Row") && !takes("Change Swing"));
+    assert!(all.iter().any(|e| e.label.starts_with("Record Key for ")));
+}

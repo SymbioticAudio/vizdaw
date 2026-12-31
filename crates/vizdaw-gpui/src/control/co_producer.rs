@@ -1260,7 +1260,7 @@ fn take_and_run(
                 if let Some(s) = now.filter(|s| Some(s.version) != version)
                     && !s.edit_notes.is_empty()
                 {
-                    line = format!("{line}. {}", s.edit_notes.join(". "));
+                    line = format!("{line}. {}", vizdaw_app::document::sentences(&s.edit_notes));
                 }
                 results.push(line);
             }

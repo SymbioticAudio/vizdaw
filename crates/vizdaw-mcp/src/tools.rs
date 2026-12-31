@@ -507,7 +507,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             READ_REGIONS,
-            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi, pattern or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds (for a pattern, the hits of one pass) and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
             &[
                 (
                     "seq",
@@ -2001,7 +2001,7 @@ pub fn starter_answer(result: &Value) -> String {
 
 /// Ruling 7: `read_midi_notes`' text, from `co_producer.midi_notes`'
 /// result: a header, then the notes as `start:pitch:length:velocity`,
-/// [`NOTES_PER_LINE`] to a line.
+/// [`NOTES_PER_LINE`] to a line, then a line for each pattern.
 pub fn notes_answer(result: &Value) -> String {
     let notes: Vec<String> = rows(result, "notes")
         .iter()
@@ -2036,14 +2036,41 @@ pub fn notes_answer(result: &Value) -> String {
         .get("lane")
         .and_then(Value::as_u64)
         .map_or("?".to_string(), |l| l.to_string());
+    let patterns = rows(result, "patterns");
     let mut text = format!(
-        "Track {lane}, {}: {} notes (start:pitch:length:velocity, 15360 ticks per quarter note):",
+        "Track {lane}, {}: {} notes{} (start:pitch:length:velocity, 15360 ticks per quarter note):",
         shown(result.get("name"), "?"),
-        notes.len()
+        notes.len(),
+        match patterns.len() {
+            0 => String::new(),
+            1 => " and 1 pattern".into(),
+            n => format!(" and {n} patterns"),
+        }
     );
     for line in notes.chunks(NOTES_PER_LINE) {
         text.push('\n');
         text.push_str(&line.join(" "));
+    }
+    // A pattern holds no notes, but the track is not empty there.
+    if !patterns.is_empty() {
+        text.push_str("\nPatterns play hits of their own and hold no notes:");
+    }
+    for p in patterns.iter().take(MAX_SHOWN) {
+        let part = |key: &str| {
+            let v = p.get(key).and_then(Value::as_u64);
+            v.map_or("?".to_string(), |v| v.to_string())
+        };
+        text.push_str(&format!(
+            "\n- region {}, {}: start {}, length {}, {} hits in one pass",
+            part("region"),
+            shown(p.get("name"), "?"),
+            part("tick"),
+            part("length"),
+            part("hits")
+        ));
+    }
+    if patterns.len() > MAX_SHOWN {
+        text.push_str(&format!("\n- and {} more", patterns.len() - MAX_SHOWN));
     }
     // Controllers, one line per kind, number and channel, as tick:value
     // points that midi.write_controller takes back.

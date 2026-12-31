@@ -48,7 +48,7 @@ The pattern commands act on the row and step selected in the Step Editor you use
 - [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
 - [[cmd:pattern.mute_row]] mutes it, or lets it play again.
 
-## Steps as text
+## Steps
 
 [[cmd:pattern.set_steps]] gives a row all its steps at once, as text with one entry for each step:
 - `.` is off.
@@ -62,7 +62,7 @@ So `100 . . . 80x2 . . .` is a row of eight steps with a strong hit on the first
 ## Rows
 
 - [[cmd:pattern.add_row]] adds an empty row, with the next free drum note if you give none. A pattern has at most 32 rows.
-- [[cmd:pattern.set_row]] changes several things of a row at once: its name, its note, how many steps it has (1 to 64), how long each step is (1/4 to 1/32, and their triplets), how long its hits are, and its mute.
+- [[cmd:pattern.set_row]] changes several things of a row at once: its name, its note, how many steps it has (1 to 64), how long each step is (1/4 to 1/32, and their triplets), how long its hits are, and its mute. Two rows cannot play the same note on the same destination.
 - [[cmd:pattern.row_up]] and [[cmd:pattern.row_down]] move a row.
 - [[cmd:pattern.remove_row]] removes a row and its hits. The last row stays.
 
@@ -79,5 +79,5 @@ Commands that change notes, such as transpose and velocity, leave patterns as th
 
 ## Patterns and Co-Producer
 
-[Co-Producer](co-producer.md) reads and edits patterns with these commands. It may add a pattern without asking. It shows you every change to your patterns first, with what a conversion has to move.
+[Co-Producer](co-producer.md) reads and edits patterns with these commands. It shows you every change to your patterns first, with what a conversion has to move, and it asks before it puts a new pattern on a track of yours: a new region ends a loop that runs until the next region.
 Asked to change notes where there is only a pattern, it is told to use the pattern commands. Where there are notes too, the notes change, and it is told that the pattern did not.

@@ -13,10 +13,9 @@ use super::model::{OpenPattern, switched};
 use super::{LowerLane, StepEditorView, step_name};
 use crate::arrangement::MeterBars;
 use crate::commands::{Ran, check_names, failed, from_viz, number, on_flag, ran, unavailable};
-use crate::document::DocumentModel;
-use crate::document::editing::plain_refusal;
+use crate::document::{DocumentModel, plain_refusal};
 use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, TornId};
-use crate::pattern_commands::{CREATE, GET};
+use crate::pattern_commands::GET;
 
 /// A command on the selected step or row with no pattern open.
 pub const NO_EDITOR: &str = "Open a pattern in the Step Editor first.";
@@ -32,8 +31,7 @@ const SWING: std::ops::RangeInclusive<u8> = 50..=75;
 const NEW_BARS: i64 = 4;
 
 const SELECT: &str = "pattern.select";
-/// The commands that need values a key cannot give.
-const NEEDS_VALUES: [&str; 3] = ["pattern.set_steps", "pattern.set_row", "pattern.set_swing"];
+pub(super) const CREATE: &str = "pattern.create";
 const FROM_NOTES: &str = "pattern.from_notes";
 const ADD_ROW: &str = "pattern.add_row";
 
@@ -85,7 +83,7 @@ impl Selected {
 
 /// Whether `id` can run from a menu or key now.
 pub fn enabled(id: &str, d: &DocumentModel) -> bool {
-    if pattern::is_hidden(id, d.has_pattern()) || NEEDS_VALUES.contains(&id) {
+    if pattern::is_hidden(id, d.has_pattern()) || pattern::needs_targets(id) {
         return false;
     }
     let free = !d.gesture_open();
@@ -115,14 +113,11 @@ pub fn run(
     args: &[(String, ArgValue)],
     d: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
-    if id == CREATE {
-        return crate::pattern_commands::run_create(args, d);
-    }
     if !crate::translated_commands::IDS.contains(&id) {
         return run_own(id, args, d);
     }
     let given = |name: &str| args.iter().any(|(n, _)| n == name);
-    let selected = if given("region") || given("row") || id == FROM_NOTES {
+    let selected = if given("region") || given("row") || matches!(id, CREATE | FROM_NOTES) {
         None
     } else {
         Selected::of(d)
@@ -156,7 +151,7 @@ pub fn run_key(
     if let Some(w) = window {
         d.step_editor_used(DetailSlot::Window(w));
     }
-    if NEEDS_VALUES.contains(&id) {
+    if pattern::needs_targets(id) {
         let title = registry::find(id).map_or(id, |c| c.title);
         return Err(unavailable(&format!(
             "{title} needs values that a key cannot give."
@@ -237,7 +232,7 @@ fn create_here(d: &mut DocumentModel) -> Result<Ran, ControlError> {
         int("tick", start.unsigned_abs()),
         int("length", end.saturating_sub(start).max(1).unsigned_abs()),
     ];
-    let ran = crate::pattern_commands::run_create(&args, d)?;
+    let ran = crate::translated_commands::run(CREATE, &args, d)?;
     let events = d.lane_events(seq, lane);
     let made = events
         .iter()
