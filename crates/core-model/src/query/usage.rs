@@ -5,11 +5,11 @@ use super::routing::resolve;
 use crate::command::drum::row_events;
 use crate::document::Document;
 use crate::error::Result;
-use crate::event::EventBody;
+use crate::event::{Event, EventBody};
 use crate::ids::{EventId, LaneId, MediaId, SeqId};
-use crate::lane::DrumRow;
+use crate::lane::{DrumRow, Lane};
 use crate::rules::references_to;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Reference events (in any take) that use `seq`, sorted by ID.
 pub fn users_of(doc: &Document, seq: SeqId) -> Vec<EventId> {
@@ -63,6 +63,34 @@ pub fn unresolved_events(doc: &Document) -> Vec<EventId> {
         }
     }
     out
+}
+
+/// Whether `e` is a region with a pattern, or a reference to a sequence
+/// that has one on an active take, through any number of references. A
+/// muted one counts.
+pub fn event_has_pattern(doc: &Document, e: &Event) -> bool {
+    has_pattern(doc, e, &mut BTreeSet::new())
+}
+
+/// Whether `lane`'s active take holds an event with a pattern
+/// ([`event_has_pattern`]).
+pub fn lane_has_pattern(doc: &Document, lane: &Lane) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut events = lane.active().into_iter().flat_map(|t| t.events.values());
+    events.any(|e| has_pattern(doc, e, &mut seen))
+}
+
+/// [`event_has_pattern`], each sequence looked at once (`seen`).
+fn has_pattern(doc: &Document, e: &Event, seen: &mut BTreeSet<SeqId>) -> bool {
+    let EventBody::Reference { seq, .. } = e.body else {
+        return e.pattern().is_some();
+    };
+    seen.insert(seq)
+        && doc.sequence(seq).is_ok_and(|s| {
+            let takes = s.lanes.iter().filter_map(|l| l.active());
+            let mut events = takes.flat_map(|t| t.events.values());
+            events.any(|e| has_pattern(doc, e, seen))
+        })
 }
 
 /// Each media item in use, with the regions using it.

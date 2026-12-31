@@ -1209,6 +1209,7 @@ fn report_lines_are_listed() {
     };
     for (what, kind) in [
         (CONFLICT_TAKE, ItemKind::Conflict),
+        (text::THEIRS_TAKE, ItemKind::Conflict),
         (CONFLICT_SETTING, ItemKind::Conflict),
         (KEPT_EMPTY, ItemKind::Conflict),
         (DELETED_THERE, ItemKind::Conflict),
@@ -1229,7 +1230,7 @@ fn report_lines_are_listed() {
     ] {
         assert_eq!(kind_of(what), kind, "{what}");
     }
-    assert_eq!(LINES.len(), 18);
+    assert_eq!(LINES.len(), 19);
 
     let mut reports: Vec<Report> = Vec::new();
     let (doc, seq) = fixture();
@@ -1354,6 +1355,7 @@ fn report_lines_are_listed() {
         // fix round 1) lists no Ruling 8 line.
         for later in [
             CONFLICT_TAKE,
+            text::THEIRS_TAKE,
             PRIVATE_COPIES,
             LOOPS_UNROLLED,
             USES_AS_NOTES,

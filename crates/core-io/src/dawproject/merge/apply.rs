@@ -69,12 +69,14 @@ use core_model::command::{
 };
 use core_model::document::{DestKind, Document};
 use core_model::error::ModelError;
-use core_model::event::{EventBody, EventSpec};
+use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::lane::Take;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
+use core_model::query::{event_has_pattern, lane_has_pattern};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -217,8 +219,8 @@ pub fn apply_merge_until(
         .items
         .retain(|i| !APPLIED_LINES.contains(&i.what.as_str()));
     report.merge(planned);
-    for d in out.takes {
-        report.add(ItemKind::Conflict, text::CONFLICT_TAKE, Some(d));
+    for (what, d) in out.takes {
+        report.add(ItemKind::Conflict, what, Some(d));
     }
     for (what, d) in out.unrolled {
         report.add(ItemKind::Changed, what, Some(d));
@@ -243,8 +245,9 @@ fn run(h: &mut History, cmd: Command) -> Result<CmdReport, ModelError> {
 /// What the merge lists as it goes.
 #[derive(Default)]
 struct Out {
-    /// [`text::conflict_take`] details.
-    takes: Vec<String>,
+    /// [`text::CONFLICT_TAKE`] or [`text::THEIRS_TAKE`], with the
+    /// [`text::conflict_take`] detail.
+    takes: Vec<(&'static str, String)>,
     /// [`text::LOOPS_UNROLLED`] and [`text::USES_AS_NOTES`] lines, with
     /// their details.
     unrolled: Vec<(&'static str, String)>,
@@ -508,6 +511,9 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
     let mut edits: Vec<(u64, LaneEdit)> = Vec::new();
     // Per lane, ours' rows whose notes or regions conflict.
     let mut takes: Vec<(u64, Vec<(usize, Unit)>)> = Vec::new();
+    // The lanes whose notes or regions ours changed: a take of theirs
+    // lacks those changes, whichever part it replaces.
+    let mut changed_here: BTreeSet<u64> = BTreeSet::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         let take = d.outcome == Outcome::Conflict && matches!(d.unit, Unit::Notes | Unit::Regions);
@@ -516,7 +522,13 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
                 d.unit,
                 Unit::TrackName | Unit::Notes | Unit::Regions | Unit::Automation(_)
             );
-        if !take && !theirs {
+        let here = matches!(d.unit, Unit::Notes | Unit::Regions)
+            && match d.outcome {
+                Outcome::Conflict => !d.there_only,
+                Outcome::Ours | Outcome::Same => true,
+                _ => false,
+            };
+        if !take && !theirs && !here {
             continue;
         }
         let Some(r) = cx.m_track(d.row).copied() else {
@@ -528,11 +540,17 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
         let Some(lane) = cx.ids.tracks.get(o).map(|x| x.lane) else {
             continue;
         };
+        if here {
+            changed_here.insert(lane);
+        }
         if take {
             match takes.iter_mut().find(|(l, _)| *l == lane) {
                 Some((_, parts)) => parts.push((o, d.unit.clone())),
                 None => takes.push((lane, vec![(o, d.unit.clone())])),
             }
+            continue;
+        }
+        if !theirs {
             continue;
         }
         if d.unit == Unit::TrackName {
@@ -573,7 +591,13 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
     out.elsewhere.extend(shared.elsewhere);
     for (lane, parts) in takes {
         cx.stop()?;
-        conflict_take(h, cx, lane, &parts, date, out)?;
+        let heading = if changed_here.contains(&lane) {
+            text::CONFLICT_TAKE
+        } else {
+            text::THEIRS_TAKE
+        };
+        let detail = conflict_take(h, cx, lane, &parts, date, out)?;
+        out.takes.extend(detail.map(|d| (heading, d)));
     }
     Ok(())
 }
@@ -1715,7 +1739,7 @@ fn same_events(events: &[EventSpec], specs: &[EventSpec]) -> bool {
 /// Ruling 6: theirs' version of `lane`'s conflicting parts as an
 /// alternate take "Returned <date>" (" (2)", … when that name is taken),
 /// ours' take staying active; none when an inactive take already holds
-/// it (its name is listed instead).
+/// it (its name is listed instead). Answers the report's detail.
 fn conflict_take(
     h: &mut History,
     cx: &Cx<'_>,
@@ -1723,7 +1747,7 @@ fn conflict_take(
     parts: &[(usize, Unit)],
     date: &str,
     out: &mut Out,
-) -> Result<(), ModelError> {
+) -> Result<Option<String>, ModelError> {
     let shift = play_shift(h.doc(), cx.seq, lane);
     let theirs_of = |o: usize| -> Option<usize> {
         cx.plan
@@ -1754,16 +1778,31 @@ fn conflict_take(
         Ok(Some(specs))
     };
     let Ok(l) = h.doc().lane(cx.seq, LaneId(lane)) else {
-        return Ok(());
+        return Ok(None);
     };
     let track = l.name.clone();
     let active = l.active_take;
+    let has_pattern = lane_has_pattern(h.doc(), l);
+    let line = |take: &str| {
+        let line = text::conflict_take(&track, take);
+        if has_pattern {
+            text::track_plays(&line, text::WITH_PATTERN)
+        } else {
+            line
+        }
+    };
     // An inactive take that already holds theirs' version (without adding
-    // media: a version with media ours lacks is new).
+    // media: a version with media ours lacks is new). One with a pattern
+    // never does: it plays hits theirs has only as notes.
     if let Some(specs) = build(h, false)?
         && let Ok(l) = h.doc().lane(cx.seq, LaneId(lane))
     {
-        let found = l.takes.iter().filter(|tk| tk.id != active).find(|tk| {
+        let no_pattern = |tk: &Take| tk.events.values().all(|e| e.pattern().is_none());
+        let mut others = l
+            .takes
+            .iter()
+            .filter(|tk| tk.id != active && no_pattern(tk));
+        let found = others.find(|tk| {
             // What the take plays: its MIDI regions are where its notes
             // lie (theirs' clips, else an insert draws them), and a note
             // a region's window hides plays nothing.
@@ -1795,12 +1834,11 @@ fn conflict_take(
             same_events(&events, &specs)
         });
         if let Some(tk) = found {
-            out.takes.push(text::conflict_take(&track, &tk.name));
-            return Ok(());
+            return Ok(Some(line(&tk.name)));
         }
     }
     let Some(built) = build(h, true)? else {
-        return Ok(());
+        return Ok(None);
     };
     let mut placed = LaneEdit::default();
     placed.place(built);
@@ -1838,8 +1876,7 @@ fn conflict_take(
             take: active,
         }),
     )?;
-    out.takes.push(text::conflict_take(&track, &name));
-    Ok(())
+    Ok(Some(line(&name)))
 }
 
 /// "Returned <date>", or with " (2)", " (3)", … when the track has a take
@@ -2327,8 +2364,8 @@ fn maps(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
 
 /// Step 6 (Ruling 7): a track theirs deleted and ours did not change is
 /// removed; one holding what the file cannot carry, or a split track's
-/// part whose other part stays, is emptied of what the file carries. A
-/// bus is removed.
+/// part whose other part stays, is emptied of what the file carries, but
+/// never of a pattern or a use that plays one. A bus is removed.
 fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelError> {
     let mut gone: Vec<(u64, Vec<(usize, Outcome)>)> = Vec::new();
     for d in &cx.plan.decisions {
@@ -2373,6 +2410,10 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             .filter_map(|e| h.doc().event(*e).ok().and_then(|(e, _)| e.region))
             .collect();
         events.extend(owners);
+        // A hit's event is its pattern's region: a pattern stays.
+        let doc = h.doc();
+        let stays = |(e, _): (&Event, _)| event_has_pattern(doc, e);
+        events.retain(|e| !doc.event(*e).is_ok_and(stays));
         if !events.is_empty() {
             run(
                 h,

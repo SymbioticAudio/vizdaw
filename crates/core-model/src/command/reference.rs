@@ -16,6 +16,7 @@ use crate::midi_region::{ownable, owned, region_name_for, window};
 use crate::query::flatten::Walk;
 use crate::query::length::{Lengths, fill_stop, reference_span};
 use crate::query::seq_length;
+use crate::query::usage::event_has_pattern;
 use crate::rules::{check_event_fields, check_reference};
 use crate::selection::ViewFilter;
 use crate::sequence::{SeqLength, Sequence};
@@ -146,23 +147,6 @@ fn set_target(d: &mut Document, event: EventId, target: SeqId) -> Result<()> {
     Ok(())
 }
 
-/// Whether an active take of `seq`, or of a sequence it refers to, has a
-/// pattern.
-fn holds_pattern(d: &Document, seq: SeqId, seen: &mut BTreeSet<SeqId>) -> bool {
-    let Ok(s) = d.sequence(seq) else {
-        return false;
-    };
-    seen.insert(seq)
-        && s.lanes
-            .iter()
-            .filter_map(|l| l.active())
-            .flat_map(|t| t.events.values())
-            .any(|e| match e.body {
-                EventBody::Reference { seq, .. } => holds_pattern(d, seq, seen),
-                _ => e.pattern().is_some(),
-            })
-}
-
 fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
     target_of(d, event)?;
     let (ev, loc) = d.event(event)?;
@@ -236,7 +220,7 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
         ));
     }
     // Silent ones too: they are left out.
-    if holds_pattern(d, target_of(d, event)?, &mut BTreeSet::new()) {
+    if event_has_pattern(d, &ev) {
         r.warnings.push("Patterns became notes".to_string());
     }
     let old_len = seq_length(d, loc.seq)?;
