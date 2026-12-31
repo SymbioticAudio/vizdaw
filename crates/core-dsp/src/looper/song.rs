@@ -7,6 +7,8 @@
 use super::clock::Grid;
 use super::port::BlockFacts;
 
+/// How near to half a beat off counts as that, in beats.
+const TIE: f64 = 1e-3;
 /// How many sections are kept.
 const SECTIONS: usize = 256;
 /// The frames in a quarter note that are taken for a tempo.
@@ -161,7 +163,9 @@ impl Section {
         let here = (self.beats_at(now as f64) - self.bar) * self.quarter / beat;
         let there = (now as f64 - line) / beat;
         let off = there - here;
-        (off - off.round()) * beat
+        // Half a beat off is a tie, but for the rounding to whole frames:
+        // all loops go the same way.
+        (off - (off - 0.5 + TIE).ceil()) * beat
     }
 
     /// Whether `next`, later, is where this section leads. // RT

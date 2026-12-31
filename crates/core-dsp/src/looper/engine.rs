@@ -506,15 +506,8 @@ impl LoopEngine {
             let ago = of(&mut self.resume, id).take();
             if let Some(ago) = ago.filter(|_| self.rules.resumed(id)) {
                 let ago = i64::try_from(ago).map_or(FAR, |ago| ago.min(FAR));
-                let distance = self.tape(id).made.offset_beats;
-                self.play_from_top(id, (self.now - ago).max(0));
-                // It keeps its distance: the origin is where that says.
-                let made = &mut self.parts(id).0.made;
-                let off = std::mem::replace(&mut made.offset_beats, distance) - distance;
-                if std::mem::take(&mut first) {
-                    let here = self.clock.now();
-                    self.origin = here.run_at(here.beats_at(self.origin) + off);
-                }
+                let start = self.now.saturating_sub(ago);
+                self.go_on(id, start, std::mem::take(&mut first));
             }
         }
         if facts.jumped && facts.playing && !facts.song_started {

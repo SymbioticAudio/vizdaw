@@ -751,6 +751,59 @@ fn a_restart_while_recording_keeps_what_was_played() {
     }
 }
 
+/// How far Loop 2 is ahead of Loop 1, in seconds: `lens` are their lengths.
+fn apart(rig: &Rig, lens: [f64; 2]) -> f64 {
+    let loops = rig.store.view().loops;
+    let [one, two] = [0, 1].map(|i| f64::from(loops[i].position) * lens[i]);
+    two - one
+}
+
+/// The device or its rate changes, off the beat: the two loops go on as they
+/// lay against each other, in tempo or not, with the song or without it.
+#[test]
+fn a_restart_leaves_the_loops_in_their_place_to_each_other() {
+    // The song stopped, at the loops' tempo, and at another.
+    for (playing, bpm) in [(false, 120.0), (true, 120.0), (true, 97.0)] {
+        for new in [SR, 44_100.0, 96_000.0] {
+            for (after, overdub) in [(0.13, false), (0.71, false), (1.27, true), (2.6, false)] {
+                let what = format!("{playing} {bpm} {new} {after} {overdub}");
+                let mut rig = Rig::new(sweep);
+                // Only the places count, not what a slow disk leaves out.
+                rig.song.parts = true;
+                rig.playing = playing;
+                rig.press(Press::Loop(One), 0.0);
+                rig.wait_for_spares();
+                rig.to(2.0);
+                rig.press(Press::Loop(One), 2.0);
+                rig.to(4.5);
+                rig.press(Press::Loop(Two), 4.5);
+                rig.to(7.5);
+                rig.press(Press::Loop(Two), 7.5);
+                rig.to(9.0);
+                assert_eq!(rig.song.done.len(), 2, "{what}");
+                // The song goes on from here at its other tempo.
+                rig.beats += rig.now() * (rig.bpm - bpm) / 60.0;
+                rig.bpm = bpm;
+                rig.to(10.0);
+                if overdub {
+                    rig.press(Press::Loop(One), 10.0);
+                }
+                rig.to(10.0 + after);
+                let lens = [2.0, 3.0];
+                let before = apart(&rig, lens);
+                rig.restart_at(new);
+                rig.to(rig.now() + 0.1);
+                let moved = apart(&rig, lens) - before;
+                // By whole rounds of either.
+                let whole = (-6..=6).any(|k| (moved - f64::from(k)).abs() < 1e-4);
+                assert!(whole, "{what}: moved {moved} s");
+                assert_eq!(rig.state(One), LoopState::Playing, "{what}");
+                assert_eq!(rig.state(Two), LoopState::Playing, "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_removed_looper_gives_what_it_recorded() {
     let mut rig = Rig::new(sweep);
