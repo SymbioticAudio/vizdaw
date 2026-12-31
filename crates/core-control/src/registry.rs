@@ -5043,6 +5043,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        class: Class::Change,
+        ..cmd("transport.tap_tempo", "Transport", "Tap Tempo", None, true)
+    },
+    CommandSpec {
         params: ON,
         ..cmd("transport.overdub", "Transport", "Overdub", Some("O"), true)
     },

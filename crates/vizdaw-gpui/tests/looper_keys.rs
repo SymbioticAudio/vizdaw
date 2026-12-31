@@ -14,7 +14,7 @@ use vizdaw_app::looper::{LoopId, Press};
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_ffi::surfaces::SurfaceEventRow;
-use vizdaw_gpui::looper_keys::{KeyFacts, set_key_facts};
+use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
 use vizdaw_gpui::{menus, plugin_windows, shortcuts_window};
 
 const ONE: Press = Press::Loop(LoopId::One);

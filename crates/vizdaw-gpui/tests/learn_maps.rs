@@ -11,7 +11,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use mixer_support::Setup;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::learn::{MISSING, NO_MAPS, PICKUP_HELP};
-use vizdaw_app::testing::{FakeCore, mixer_fake};
+use vizdaw_app::testing::{FakeCore, four_four, mixer_fake};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::events::AutomationTargetRow as T;
 use vizdaw_ffi::surfaces::{
@@ -56,6 +56,8 @@ fn two_maps() -> Vec<LearnMapRow> {
 fn setup(cx: &mut TestAppContext, maps: Vec<LearnMapRow>) -> (Setup, Arc<FakeCore>) {
     let f = mixer_fake();
     f.set_learn_maps(maps);
+    // A tempo to tap.
+    f.set_info(3, four_four(3));
     let core = Arc::new(FakeCore::new());
     let fake = Arc::new(f);
     core.hand_out("new_demo", fake.clone());
@@ -347,4 +349,30 @@ fn the_mixer_window_opens_it_in_itself(cx: &mut TestAppContext) {
         .unwrap();
     s.cx.run_until_parked();
     assert!(!s.model(|d| d.learn.is_active()));
+}
+
+/// Esc with a learn and taps both waiting: the taps go first, the learn
+/// with the next one.
+#[gpui::test]
+fn escape_drops_taps_before_the_learn(cx: &mut TestAppContext) {
+    let (mut s, core) = setup(cx, two_maps());
+    s.fake.set_surface_state(SurfaceStateRow {
+        learning: Some("Fader \u{00B7} Synth".into()),
+        ..SurfaceStateRow::default()
+    });
+    s.right_click("slider", "Fader of Synth");
+    s.click("menuitem", "MIDI Learn");
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| d.tap_tempo(None));
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    assert!(s.model(|d| d.tapping() && d.learn.is_learning()));
+    s.cx.simulate_keystrokes("escape");
+    assert!(!s.model(|d| d.tapping()));
+    assert!(s.model(|d| d.learn.is_learning()));
+    assert_eq!(core.learn_cancels(), 0);
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(core.learn_cancels(), 1);
 }

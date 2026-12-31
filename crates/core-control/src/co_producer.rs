@@ -375,6 +375,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "edit.rename_region",
         "acts on the selection; Co-Producer names the region with region.rename",
     ),
+    (
+        "transport.tap_tempo",
+        "is tapped by hand: use transport.set_tempo",
+    ),
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].

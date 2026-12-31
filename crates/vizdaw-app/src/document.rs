@@ -234,6 +234,8 @@ pub struct DocumentModel {
     pub(crate) copies_read: Mutex<Option<(std::time::Instant, bool)>>,
     /// The active looper, and a loop's level that is dragged.
     pub(crate) loopers: crate::looper::Loopers,
+    /// The taps of a run that goes on.
+    pub(crate) taps: Option<crate::tap_tempo::Taps>,
     /// The jog detents waiting to be located by (slice 9d).
     pub(crate) surface_relay: crate::surface_relay::SurfaceRelay,
     /// What the surfaces asked for, for the window to apply in order.
@@ -466,6 +468,7 @@ impl DocumentModel {
             media_rows: Mutex::new(None),
             copies_read: Mutex::new(None),
             loopers: Default::default(),
+            taps: None,
             surface_relay: crate::surface_relay::SurfaceRelay::default(),
             surface_steps: vec![],
             step_watch: StepWatch::default(),

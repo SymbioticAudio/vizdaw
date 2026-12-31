@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 351. Covered: 351. Flagged: 9.
+Commands: 352. Covered: 352. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -126,6 +126,7 @@ Commands: 351. Covered: 351. Flagged: 9.
 | `transport.loop_to_selection` | Transport | Set Loop to Selection | [transport-and-click.md](transport-and-click.md) |  |
 | `transport.insert_tempo` | Transport | Insert Tempo Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.insert_meter` | Transport | Insert Meter Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
+| `transport.tap_tempo` | Transport | Tap Tempo | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.overdub` | Transport | Overdub | [recording.md](recording.md) |  |
 | `transport.punch` | Transport | Punch | [recording.md](recording.md) |  |
 | `transport.click` | Transport | Click | [transport-and-click.md](transport-and-click.md) |  |

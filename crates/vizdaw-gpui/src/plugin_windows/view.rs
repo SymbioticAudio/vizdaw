@@ -208,7 +208,7 @@ impl PluginWindowView {
             }),
             cx.observe_window_activation(window, |v, window, cx| {
                 if !window.is_window_active() {
-                    crate::looper_keys::all_up(cx);
+                    crate::press_time::all_up(cx);
                     v.end_hold(cx);
                 }
             }),
@@ -543,7 +543,7 @@ impl Render for PluginWindowView {
                     _ => cx.propagate(),
                 }
             }))
-            .on_key_up(|e, _, cx| crate::looper_keys::up(e, cx))
+            .on_key_up(|e, _, cx| crate::press_time::up(e, cx))
             .size_full()
             .flex()
             .flex_col()

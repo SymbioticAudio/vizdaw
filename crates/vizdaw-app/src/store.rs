@@ -599,6 +599,12 @@ impl DocumentStore {
             .min()
     }
 
+    /// Drops every run of taps. True if there was one.
+    pub fn cancel_taps(&mut self) -> bool {
+        let documents = self.documents.values_mut();
+        documents.fold(false, |any, d| d.cancel_taps() | any)
+    }
+
     /// A window closed: its document goes. Closing twice is harmless.
     pub fn close(&mut self, id: DocId) {
         if self.key_window.map(|(d, _)| d) == Some(id) {
