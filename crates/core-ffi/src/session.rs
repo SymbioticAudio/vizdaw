@@ -38,7 +38,7 @@ use core_model::document::DestKind;
 use core_model::document::Document;
 use core_model::file;
 use core_model::history::{History, Timestamp};
-use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StateBlobId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -340,29 +340,6 @@ fn kept_overlay(doc: &Document, id: PluginInstanceId) -> std::collections::BTree
     doc.plugin_slot(id)
         .map(|s| s.params.iter().map(|(k, v)| (*k, *v)).collect())
         .unwrap_or_default()
-}
-
-/// Stores in `history` what the capture of slot `id` as `blob` stored in
-/// its copy `scratch`, also in the version undo of the open group goes back
-/// to. False when the copy has no such blob.
-fn take_capture(
-    history: &mut History,
-    scratch: &History,
-    id: PluginInstanceId,
-    blob: StateBlobId,
-) -> core_model::error::Result<bool> {
-    let Some(bytes) = scratch.doc().state_blob(blob) else {
-        return Ok(false);
-    };
-    // The overlay the capture kept (Task 9b).
-    history.capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))?;
-    if let Some(base) = scratch.group_base_slot(id)
-        && base.state == Some(blob)
-    {
-        let keep = base.params.iter().map(|(p, v)| (*p, *v)).collect();
-        history.capture_state_in_group_base(id, &keep);
-    }
-    Ok(true)
 }
 
 /// The plugins the crash marker names: those loading now, and with
@@ -1924,7 +1901,12 @@ impl Session {
                     continue;
                 }
             };
-            take_capture(&mut inner.history, &scratch, id, blob)?;
+            if let Some(bytes) = scratch.doc().state_blob(blob) {
+                // The overlay the capture kept (Task 9b), as in `scratch`.
+                inner
+                    .history
+                    .capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))?;
+            }
         }
         Ok(())
     }
@@ -1960,11 +1942,14 @@ impl Session {
         let mut inner = self.lock_inner();
         for (id, captured) in unloaded {
             let stored = captured.map_err(|e| e.to_string()).and_then(|blob| {
-                match take_capture(&mut inner.history, &scratch, id, blob) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err("captured state missing".to_string()),
-                    Err(e) => Err(e.to_string()),
-                }
+                let bytes = scratch
+                    .doc()
+                    .state_blob(blob)
+                    .ok_or_else(|| "captured state missing".to_string())?;
+                inner
+                    .history
+                    .capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))
+                    .map_err(|e| e.to_string())
             });
             // Reported like a save's capture failure; the document keeps
             // the state it had.
