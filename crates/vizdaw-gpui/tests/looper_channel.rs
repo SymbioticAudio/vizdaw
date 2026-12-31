@@ -204,6 +204,17 @@ fn a_loop_is_recorded_saved_and_sent_to_a_track(cx: &mut TestAppContext) {
     app.run(&w, "looper.loop_1", json!({"slot": slot}));
     app.loop_is(doc, slot, "playing");
     app.state(&w, "document", |d| d["undo"] == "Record Loop");
+    // The mixer's state tells what the loops are. The song has it by then.
+    let m = app.state(&w, "mixer", |m| {
+        m["loopers"][0]["loops"][0]["length"]["recorded_beats"].is_u64()
+    });
+    let looper = &m["loopers"][0];
+    assert_eq!(
+        (&looper["slot"], &looper["strip"]),
+        (&json!(slot), &json!("Audio 1"))
+    );
+    assert_eq!(looper["loops"][0]["state"], "playing");
+    assert_eq!(looper["loops"][1]["state"], "empty");
     app.run(&w, "transport.stop", json!({}));
     app.state(&w, "transport", |t| t["playing"] == false);
     let saved = dir.path().join("Looped.vizdaw");

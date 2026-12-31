@@ -1468,6 +1468,8 @@ fn mixer_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contr
             "momentary_lufs": tenth(l.momentary), "short_term_lufs": tenth(l.short_term),
             "integrated_lufs": tenth(l.integrated), "true_peak_dbtp": tenth(l.true_peak),
         });
+        // What the loops are and do.
+        json["loopers"] = json!(d.loopers_json());
     }
     Ok(json)
 }

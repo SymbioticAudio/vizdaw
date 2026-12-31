@@ -312,7 +312,7 @@ fn show_tracks_tool() -> Value {
 fn show_mixer_tool() -> Value {
     json!({
         "name": SHOW_MIXER,
-        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing.",
+        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, what the loops of each looper are and do, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing.",
         "inputSchema": object_schema(Map::new(), Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -1581,6 +1581,54 @@ fn loudness_text(l: &Value) -> Option<String> {
     Some(out)
 }
 
+/// A line for each loop of a looper, as the app tells of it.
+fn looper_lines(looper: &Value) -> String {
+    let slot = looper.get("slot").and_then(Value::as_u64).unwrap_or(0);
+    let strip = shown(looper.get("strip"), "?");
+    let used = if flag_of(looper, "active") {
+        ", last used"
+    } else {
+        ""
+    };
+    let loops = looper.get("loops").and_then(Value::as_array);
+    let mut text = String::new();
+    for l in loops.into_iter().flatten().take(2) {
+        let count = |key: &str| l.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let state = shown(l.get("state"), "?");
+        text.push_str(&format!(
+            "\n- looper slot {slot} ({strip}){used}, Loop {}: {state}",
+            count("loop")
+        ));
+        let (layers, undone) = (count("layers"), count("undone_layers"));
+        if layers + undone > 0 {
+            let s = if layers == 1 { "" } else { "s" };
+            text.push_str(&format!(", {layers} layer{s}"));
+            if undone > 0 {
+                text.push_str(&format!(", {undone} undone"));
+            }
+            let beats = l.get("length").and_then(|x| x.get("recorded_beats"));
+            if let Some(beats) = beats.and_then(Value::as_u64) {
+                text.push_str(&format!(", {beats} beats"));
+            }
+            let db = l.get("level_db").and_then(Value::as_str);
+            text.push_str(&format!(", {}", level(db.and_then(|x| x.parse().ok()))));
+        }
+        for (key, words) in [
+            ("reverse", "reversed"),
+            ("half", "half speed"),
+            ("files_missing", "a file is missing"),
+        ] {
+            if flag_of(l, key) {
+                text.push_str(&format!(", {words}"));
+            }
+        }
+        if l.get("file_error").is_some_and(Value::is_string) {
+            text.push_str(", not saved yet");
+        }
+    }
+    text
+}
+
 /// Ruling 5: `show_mixer`'s text and `structuredContent`, from
 /// `state.get mixer`. Both stop at [`MAX_SHOWN`] strips, then "- and N
 /// more". Master's `output_name` is null and is shown as the main output.
@@ -1717,6 +1765,10 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
     }
     if strips.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", strips.len() - MAX_SHOWN));
+    }
+    let loopers = mixer.get("loopers").and_then(Value::as_array);
+    for l in loopers.into_iter().flatten().take(MAX_SHOWN) {
+        text.push_str(&looper_lines(l));
     }
     let loudness = loudness_view(mixer.get("loudness"));
     if let Some(l) = loudness_text(&loudness) {
