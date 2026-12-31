@@ -10,22 +10,27 @@
 mod common;
 
 use common::dawproject::*;
+use core_dsp::looper::{LoopId, LoopState, Press};
 use core_engine::fixtures::Q;
+use core_host::builtin::looper::looper_ref;
 use core_io::dawproject::merge::text::{BY_NAME, CONFLICT_SETTING, SEQUENCE_GONE, SNAPSHOT_CHOSEN};
 use core_io::dawproject::record::SNAPSHOT_DAMAGED;
 use core_io::dawproject::{
-    DpClip, DpMarker, DpMetaData, DpNamed, DpProject, DpStructureItem, DpTimeline, DpTrack,
-    read_metadata, read_project, write_metadata, write_project,
+    DpChannel, DpClip, DpMarker, DpMetaData, DpNamed, DpProject, DpStructureItem, DpTimeline,
+    DpTrack, read_metadata, read_project, write_metadata, write_project,
 };
 use core_io::limits::PackageLimits;
 use core_io::report::Report;
 use core_io::xml::Tree;
 use core_io::zip::{EntryMethod, ZipReader, ZipWriter};
-use core_model::command::{Command, LaneCmd};
+use core_model::command::looper::{LoopChange, LooperCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec};
+use core_model::ids::PluginInstanceId;
 use core_model::lane::LaneInput;
-use core_model::mixer::StripKind;
+use core_model::looper::{LoopUnit, is_looper};
+use core_model::mixer::{PluginSlot, StripKind};
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1559,5 +1564,224 @@ fn write_merge_demo() {
     println!("{lines}");
     for p in [&pkg, &returned_path, &other_path] {
         println!("{}", p.display());
+    }
+}
+
+// ---------------------------------------------------------------- loops
+
+/// A channel, a bus and the master with the gain plug-in and a looper each,
+/// that in the EQ slot (`eq`) or after the plug-in. Its loops are free.
+fn looper_project(eq: bool) -> (Project, Vec<PluginInstanceId>) {
+    let mut slots = Vec::new();
+    let p = project_with(|b, _, _, channel| {
+        let bus = b.bus("Bus").unwrap();
+        let master = b.doc().mixer().master();
+        for strip in [channel, bus, master] {
+            if strip != channel {
+                b.insert(strip, plugin(GAIN_ID, "Test Gain")).unwrap();
+            }
+            let slot = if eq {
+                let plugin = Some(looper_ref());
+                b.run(Command::Mixer(MixerCmd::SetEq { strip, plugin }))
+                    .unwrap();
+                b.doc()
+                    .mixer()
+                    .strip(strip)
+                    .unwrap()
+                    .eq
+                    .as_ref()
+                    .unwrap()
+                    .id
+            } else {
+                b.insert(strip, looper_ref()).unwrap()
+            };
+            for loop_ in 0..2 {
+                b.run(Command::Looper(LooperCmd::Set {
+                    slot,
+                    loop_,
+                    change: LoopChange::Length {
+                        unit: LoopUnit::Free,
+                        count: 0,
+                    },
+                }))
+                .unwrap();
+            }
+            slots.push(slot);
+        }
+    });
+    (p, slots)
+}
+
+/// Records a layer on a loop of every looper.
+fn record_loops(p: &Project, slots: &[PluginInstanceId], id: LoopId) {
+    let at = usize::from(id == LoopId::Two);
+    let now = |s: &Session, slot: &PluginInstanceId| s.looper_now(slot.0).unwrap();
+    for slot in slots {
+        for state in [LoopState::Recording, LoopState::Playing] {
+            p.s.looper_press(slot.0, Press::Loop(id), 0).unwrap();
+            idle_until(&p.s, |s| now(s, slot).view.loops[at].state == state);
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        idle_until(&p.s, |s| now(s, slot).set.loops[at].layers.len() == 1);
+    }
+}
+
+/// Every looper slot, whole, with its strip and whether it is the EQ.
+fn loopers(d: &Document) -> Vec<(u64, bool, PluginSlot)> {
+    let mut out = Vec::new();
+    for s in d.mixer().strips().values() {
+        let eq = s.eq.iter().map(|x| (true, x));
+        for (eq, x) in eq.chain(s.inserts.iter().map(|x| (false, x))) {
+            if is_looper(&x.plugin) {
+                out.push((s.id.0, eq, x.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Another plug-in of the test bundle.
+const OTHER_ID: &str = "vizdaw.test.ducker";
+
+/// The plug-ins beside the looper on each strip that has one.
+fn beside(d: &Document) -> Vec<Vec<String>> {
+    let strips = d.mixer().strips().values();
+    let others = |s: &core_model::mixer::Strip| {
+        let all = s.eq.iter().chain(s.inserts.iter());
+        all.filter(|x| !is_looper(&x.plugin))
+            .map(|x| x.plugin.id.clone())
+            .collect()
+    };
+    let held = |s: &&core_model::mixer::Strip| {
+        s.eq.iter()
+            .chain(s.inserts.iter())
+            .any(|x| is_looper(&x.plugin))
+    };
+    strips.filter(held).map(others).collect()
+}
+
+/// Every channel in the file with a plug-in.
+fn with_devices(p: &mut DpProject, edit: &mut impl FnMut(&mut DpChannel)) {
+    fn of(t: &mut DpTrack, edit: &mut impl FnMut(&mut DpChannel)) {
+        if let Some(c) = t.channel.as_mut().filter(|c| !c.devices.is_empty()) {
+            edit(c);
+        }
+        t.children.iter_mut().for_each(|c| of(c, edit));
+    }
+    for item in &mut p.structure {
+        match item {
+            DpStructureItem::Track(t) => of(t, edit),
+            DpStructureItem::Channel(c) if !c.devices.is_empty() => edit(c),
+            DpStructureItem::Channel(_) => {}
+        }
+    }
+}
+
+/// The files of all loops, which have to be in the package.
+fn loop_files(p: &Project, d: &Document) -> Vec<String> {
+    let of = |x: &(u64, bool, PluginSlot)| {
+        let set = x.2.looper.clone().expect("loops");
+        set.media().collect::<Vec<_>>()
+    };
+    let files: Vec<String> = loopers(d)
+        .iter()
+        .flat_map(of)
+        .map(|m| d.media()[&m].path.clone())
+        .collect();
+    for f in &files {
+        assert!(p.pkg.join(f).is_file(), "{f} is gone");
+    }
+    files
+}
+
+/// The other program knows nothing of a looper. When it changes the plug-ins
+/// of the strip, the looper stays where it is with its loops, saved or not,
+/// and their files stay through a save.
+#[test]
+fn loops_stay_when_theirs_changes_the_plugins() {
+    let _g = serial();
+    for (eq, n) in [false, true]
+        .into_iter()
+        .flat_map(|eq| [0, 1, 2].map(|n| (eq, n)))
+    {
+        let case = format!("EQ slot: {eq}, change {n}");
+        let ours = vec![vec![GAIN_ID.to_owned()]; 3];
+        let theirs: &[&str] = [&[][..], &[OTHER_ID], &[GAIN_ID, GAIN_ID]][n];
+        let theirs = vec![theirs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>(); 3];
+        let (p, slots) = looper_project(eq);
+        record_loops(&p, &slots, LoopId::One);
+        p.s.save().unwrap();
+        let mut changed = 0;
+        let file = returned(&exported(&p), Strip::Nothing, &[], |project, _| {
+            with_devices(project, &mut |c| {
+                changed += 1;
+                match n {
+                    0 => c.devices.clear(),
+                    1 => {
+                        // Another plug-in in its place.
+                        c.devices[0].named = DpNamed::default();
+                        c.devices[0].device_id = Some(OTHER_ID.into());
+                        c.devices[0].state = None;
+                    }
+                    _ => {
+                        let mut more = c.devices[0].clone();
+                        more.named = DpNamed::default();
+                        // Their IDs are the first one's.
+                        more.parameters.clear();
+                        more.enabled = None;
+                        c.devices.insert(0, more);
+                    }
+                }
+            });
+        });
+        assert_eq!(changed, 3, "{case}: a channel, a bus and the master");
+        // Since the export, and in no saved song yet.
+        record_loops(&p, &slots, LoopId::Two);
+        p.s.looper_press(slots[0].0, Press::Stop, 0).unwrap();
+        let before = doc_of(&p.s);
+        assert_eq!(beside(&before), ours, "{case}");
+        assert_eq!(loop_files(&p, &before).len(), 6, "{case}");
+
+        let j = merge(&p.s, mreq(&file, MergeStepRow::Apply));
+        assert_eq!(j.state, JobStateRow::Done, "{case}: {j:?}");
+        let after = doc_of(&p.s);
+        assert_eq!(beside(&after), theirs, "{case}: {:?}", j.report);
+        assert_eq!(loopers(&after), loopers(&before), "{case}");
+        let label = p.s.snapshot().unwrap().undo_label;
+        assert_eq!(label.as_deref(), Some("Merge DAWproject"), "{case}");
+        // The engine still has them.
+        for slot in &slots {
+            idle_until(&p.s, |s| {
+                let of = s.debug_looper_engine(slot.0).map(|v| v.loops);
+                of.is_some_and(|l| l.iter().all(|l| l.layers == 1 && l.shown == 1))
+            });
+        }
+        p.s.save().unwrap();
+        assert_eq!(loop_files(&p, &after).len(), 6, "{case}");
+
+        // Taken back and saved, and brought back and saved.
+        for (back, want) in [(true, &ours), (false, &theirs)] {
+            if back {
+                p.s.undo().unwrap();
+            } else {
+                p.s.redo().unwrap();
+            }
+            p.s.save().unwrap();
+            let doc = doc_of(&p.s);
+            assert_eq!(&beside(&doc), want, "{case}");
+            assert_eq!(loopers(&doc), loopers(&before), "{case}");
+            loop_files(&p, &doc);
+        }
+        p.s.close().unwrap();
+
+        let s = Session::open(text(&p.pkg)).unwrap();
+        assert_eq!(loopers(&doc_of(&s)), loopers(&before), "{case}: opened");
+        let media = s.media().unwrap();
+        assert!(
+            media.iter().all(|m| m.offline.is_none()),
+            "{case}: {media:?}"
+        );
+        loop_files(&p, &doc_of(&s));
+        s.close().unwrap();
     }
 }
