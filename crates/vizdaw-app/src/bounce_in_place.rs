@@ -84,7 +84,7 @@ fn selected_tracks(d: &DocumentModel) -> Vec<u64> {
 }
 
 /// The region or reference that `b` shows.
-fn block_id(b: &BlockRow) -> Option<u64> {
+pub fn block_id(b: &BlockRow) -> Option<u64> {
     match b.kind {
         BlockKind::MidiRegion | BlockKind::AudioRegion => b.region,
         BlockKind::Reference => b.events.first().copied(),

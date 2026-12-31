@@ -343,8 +343,8 @@ fn what_the_check_remarks_is_told() {
 #[test]
 fn what_it_waits_for_is_shown() {
     let (f, mut m) = song();
-    let waits = "The bounce is ready. It waits for the automation that is being written on \
-                 Groove. Stop the song to add it now.";
+    let waits = "Stop the song to add the bounce. It waits for the automation that is being \
+                 written on Groove.";
     f.script_job(JobScript::done().steps(&[1.0]).says(waits));
     select(&mut m, &[GROOVE], &[]);
     commands::perform_from_menu(TRACK, &mut m).unwrap();

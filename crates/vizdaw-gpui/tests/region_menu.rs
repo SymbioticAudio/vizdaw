@@ -698,6 +698,44 @@ fn bounce_in_place_bounces_the_regions(cx: &mut TestAppContext) {
     assert_eq!(asked, [vec![5], vec![7, 5]]);
 }
 
+/// A key of the user's bounces the selected regions, and asks as the menu does.
+#[gpui::test]
+fn bounce_in_place_from_a_key(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![regions_fake(false)]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.cx.update(|_, cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let AppState { keys, prefs, .. } = a;
+            keys.record("region.bounce_in_place", "⌥⌘J", prefs);
+            assert_eq!(keys.message(), None);
+        });
+        menus::rebind(cx);
+    });
+    w.fake.set_in_place_check(vizdaw_ffi::InPlaceCheckRow {
+        question: Some("Reverb X is missing. Bounce Chords without it?".into()),
+        ..Default::default()
+    });
+    w.pick(&app, &[5, 7], &[(3, 30), (3, 31)]);
+    w.keys("secondary-alt-j");
+    assert_eq!(w.sheet().as_deref(), Some(BOUNCE));
+    w.keys("escape");
+    assert_eq!(w.sheet(), None);
+    assert!(w.fake.jobs_started().is_empty());
+    w.keys("secondary-alt-j");
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    let jobs = w.fake.jobs_started();
+    let want = vizdaw_ffi::InPlaceRequestRow {
+        seq: 3,
+        lanes: vec![],
+        regions: vec![7, 5],
+    };
+    assert_eq!(jobs[0].request, JobRequest::BounceInPlace(want));
+    let yes = "bounce_in_place without_missing=true".to_owned();
+    assert!(w.fake.calls().contains(&yes), "{:?}", w.fake.calls());
+}
+
 fn set_mute(events: &[u64], mute: bool) -> EditCommand {
     EditCommand::Event {
         edit: EventEdit::SetMute {

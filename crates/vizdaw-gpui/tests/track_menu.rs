@@ -469,7 +469,7 @@ fn the_block_menu_has_takes(cx: &mut TestAppContext) {
         "Re-point To",
     ];
     let mut want: Vec<&str> = own.to_vec();
-    want.extend(["Takes", "Delete"]);
+    want.extend(["Bounce in Place", "Takes", "Delete"]);
     assert_eq!(w.titles(), want);
     w.click("menuitem", "Takes");
     want.extend(["Take 1", "Take 2", RENAME_2, DELETE_2]);

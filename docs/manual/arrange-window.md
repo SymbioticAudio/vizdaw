@@ -63,7 +63,7 @@ With Snap on, clicks, drags and new events land on the grid. Choose the grid siz
 - **Drag** with the Arrow to move a block or region. Hold Option (Alt on Linux and Windows) to copy it. Drop it on another track to move it there. You can also copy, paste and duplicate: see [Editors](editors.md).
 - **Double-click** a block to open it in the bottom pane's editor.
 - **Eraser:** click a block to delete its events.
-- **Right-click** a block for its menu: Open in Piano Roll, Open in List, Make Reference, Takes ▸ and Delete. A reference block has Open Sequence, Parameters…, Make Private Copy, Flatten and Re-point To ▸ instead.
+- **Right-click** a block for its menu: Open in Piano Roll, Open in List, Make Reference, Takes ▸ and Delete. A reference block has Open Sequence, Parameters…, Make Private Copy, Flatten, Re-point To ▸ and Bounce in Place instead.
 - **Delete** or Forward Delete removes the selected regions while the arrangement has the keyboard.
 - **Escape** cancels a drag in progress.
 

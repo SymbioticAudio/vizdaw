@@ -1267,6 +1267,27 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     Ok(())
 }
 
+/// Bounce in Place's commands.
+pub const BOUNCES_IN_PLACE: [&str; 2] = ["track.bounce_in_place", "region.bounce_in_place"];
+/// A plan with a command after its bounce.
+pub const BOUNCE_LAST: &str = "Put the bounce last. Delete or change the track in a new request, once the new track is there.";
+/// A plan with two bounces.
+pub const ONE_BOUNCE: &str =
+    "One bounce at a time: name several tracks in its `lanes`, or several regions in its `events`.";
+
+/// Whether nothing comes after a Bounce in Place in a plan of these commands.
+/// Its tracks come only when its files are made, long after the plan has run;
+/// a later command that changes the source would make it land nothing.
+pub fn bounce_is_last<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), &'static str> {
+    let bounces = |id: &&str| BOUNCES_IN_PLACE.contains(id);
+    let after = ids.into_iter().skip_while(|id| !bounces(id)).nth(1);
+    match after {
+        None => Ok(()),
+        Some(id) if bounces(&id) => Err(ONE_BOUNCE),
+        Some(_) => Err(BOUNCE_LAST),
+    }
+}
+
 /// Whether the Co-Producer socket admits `c`, a validated command
 /// (Rulings 5, 6 and 11). The screenshot rate is the server's.
 pub fn admit(c: &Command) -> Result<(), ControlError> {
@@ -1337,7 +1358,8 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
         )),
         Command::CommandRun { id, args, .. } => admit_run(id, args),
         Command::CoProducerPreview { plan, .. } | Command::CoProducerApply { plan, .. } => {
-            plan.iter().try_for_each(admit_planned)
+            plan.iter().try_for_each(admit_planned)?;
+            bounce_is_last(plan.iter().map(|p| p.id.as_str())).map_err(ControlError::not_allowed)
         }
     }
 }

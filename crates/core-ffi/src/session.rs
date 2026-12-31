@@ -2772,8 +2772,11 @@ impl Session {
             // A job that just finished applies first, under the old root.
             self.apply_jobs(&mut inner);
             if inner.jobs.busy() {
+                use crate::jobs::JobKindRow as K;
                 let playing = host::transport_playing(self.id);
+                let bounces = inner.jobs.pending(&[K::Bounce, K::BounceInPlace]);
                 let message = match (inner.in_place_wait(playing), playing) {
+                    (None, _) if bounces => "Wait for the bounce to finish, then save.",
                     (None, _) => "Wait for the import or conversion to finish, then save.",
                     (_, true) => "A bounce waits to be added. Stop the song, then save.",
                     _ => "A bounce waits to be added. Let go of the control, then save.",
@@ -5787,6 +5790,7 @@ impl Session {
         shown: Option<u64>,
     ) -> Result<crate::co_producer::PreviewRow, VizError> {
         use crate::co_producer as cp;
+        use core_control::co_producer as gate;
         ffi_guard(|| {
             let mut inner = self.lock_inner();
             inner.co_producer_preview = None;
@@ -5800,7 +5804,10 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let at = inner.playhead(self.id, 0);
-            use crate::jobs::JobKindRow as K;
+            let bounces = |p: &gate::Planned| gate::BOUNCES_IN_PLACE.contains(&p.id.as_str());
+            if plan.iter().any(bounces) {
+                inner.refresh_media(self.id, false);
+            }
             let host = co_producer_mixer::PreviewLookup {
                 live: co_producer_mixer::LiveLookup(self.id),
                 playhead: at.map(|at| crate::co_producer_branches::Playhead {
@@ -5808,7 +5815,7 @@ impl Session {
                     looped: inner.looped,
                 }),
                 offline: &inner.offline,
-                bouncing: inner.jobs.pending(&[K::Bounce, K::BounceInPlace]),
+                bounce_waits: inner.in_place_waits(),
             };
             let (items, files) = crate::translate::midi::recording_reads(|| {
                 cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)

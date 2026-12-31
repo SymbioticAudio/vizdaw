@@ -557,10 +557,7 @@ fn save_as_during_a_render_is_refused() {
     let Err(VizError::Busy { message }) = d.x.s.save_as(to.display().to_string()) else {
         panic!("it was saved");
     };
-    assert_eq!(
-        message,
-        "Wait for the import or conversion to finish, then save."
-    );
+    assert_eq!(message, "Wait for the bounce to finish, then save.");
     assert!(!to.exists());
     d.x.s.debug_hold_jobs(false).unwrap();
     assert_eq!(d.made(job).len(), 1);
@@ -864,8 +861,8 @@ fn a_keys_fader_that_is_being_written_makes_it_stale() {
     done(d.x);
 }
 
-const WAITS: &str = "The bounce is ready. It waits for the automation that is being \
-                     written on Pad. Stop the song to add it now.";
+const WAITS: &str = "Stop the song to add the bounce. It waits for the automation that is \
+                     being written on Pad.";
 
 /// "Pad" with a fader that its channel's mode writes, in a song that plays on
 /// for a while.
@@ -1076,8 +1073,8 @@ fn a_hand_still_on_the_fader_after_stop_is_told_to_let_go() {
         .until("the stop", || !x.d.x.s.transport().unwrap().playing);
     x.still_waits_with(
         job,
-        "The bounce is ready. It waits for the automation that is being written on Pad. \
-         Let go of the control to add it now.",
+        "Let go of the control to add the bounce. It waits for the automation that is being \
+         written on Pad.",
     );
     let to = x.d.dir.path().join("Q.vizdaw").display().to_string();
     x.d.save_as_waits(

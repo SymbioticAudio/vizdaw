@@ -16,7 +16,9 @@ use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
-use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
+use vizdaw_app::testing::{
+    FakeSession, JobRequest, ScriptedWave, demo_fake, editor_fake, lane_row,
+};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit, SequenceEdit,
@@ -2155,6 +2157,7 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
             MAKE_PRIVATE_COPY,
             FLATTEN,
             RE_POINT_TO,
+            "Bounce in Place",
             "Takes",
             "Delete"
         ]
@@ -2162,6 +2165,21 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
     s.click("menuitem", RE_POINT_TO);
     let items = menu_items(&mut s);
     assert_eq!(&items[items.len() - 2..], ["Beat", "Song"], "not Groove");
+}
+
+#[gpui::test]
+fn a_reference_is_bounced_from_its_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", "Bounce in Place");
+    let jobs = s.fake.jobs_started();
+    let asked: Vec<_> = jobs.iter().map(|j| &j.request).collect();
+    let want = vizdaw_ffi::InPlaceRequestRow {
+        seq: 3,
+        lanes: vec![],
+        regions: vec![7],
+    };
+    assert_eq!(asked, [&JobRequest::BounceInPlace(want)]);
 }
 
 #[gpui::test]

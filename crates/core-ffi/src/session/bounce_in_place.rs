@@ -20,6 +20,7 @@ use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
 use core_model::automation::AutomationTarget;
 use core_model::command::Command;
+use core_model::document::Document;
 use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use core_model::query::bounced::Part;
@@ -32,7 +33,7 @@ use std::time::Instant;
 
 impl Inner {
     /// Why no Bounce in Place may start now, whatever is chosen.
-    fn in_place_waits(&self) -> Result<(), VizError> {
+    pub(super) fn in_place_waits(&self) -> Result<(), VizError> {
         if self.recording.is_some() || self.finishing || self.pending_pass.is_some() {
             return Err(recording_busy());
         }
@@ -91,18 +92,7 @@ impl InPlace {
         let parts = self.names.iter().zip(&self.taken);
         let parts = parts.filter(|(_, taken)| !taken.is_disjoint(&strips));
         let names = once(parts.map(|(name, _)| name.clone()));
-        let ends = if playing {
-            "Stop the song"
-        } else {
-            "Let go of the control"
-        };
-        (!names.is_empty()).then(|| {
-            format!(
-                "The bounce is ready. It waits for the automation that is being written on {}. \
-                 {ends} to add it now.",
-                listed(&names)
-            )
-        })
+        (!names.is_empty()).then(|| wait_text(&names, playing))
     }
 }
 
@@ -121,7 +111,7 @@ impl Session {
                 Err(e) => return Err(e),
             }
             let gone = Gone {
-                slots: &self.failed_plugins(&inner)?,
+                slots: &failed_plugins(self.id, inner.doc())?,
                 media: &inner.offline,
             };
             let rate = inner.doc().settings().format.sample_rate;
@@ -131,16 +121,32 @@ impl Session {
     }
 }
 
-impl Session {
-    /// The song's plug-ins that could not load, for [`Gone`].
-    fn failed_plugins(&self, inner: &Inner) -> Result<BTreeSet<PluginInstanceId>, VizError> {
-        let slots = mixer::slot_ids(inner.doc());
-        plugins::with(self.id, |p| {
-            let Some(p) = p else { return BTreeSet::new() };
-            let failed = |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
-            slots.into_iter().filter(failed).collect()
-        })
-    }
+/// What a bounce that waits says: first what to do, as a narrow window cuts the
+/// end off.
+fn wait_text(names: &[String], playing: bool) -> String {
+    let now = if playing {
+        "Stop the song"
+    } else {
+        "Let go of the control"
+    };
+    let on = match names.len() {
+        1 | 2 => listed(names),
+        n => format!("{n} tracks"),
+    };
+    format!("{now} to add the bounce. It waits for the automation that is being written on {on}.")
+}
+
+/// The plug-ins of `doc` that could not load in session `id`, for [`Gone`].
+pub(super) fn failed_plugins(
+    id: u64,
+    doc: &Document,
+) -> Result<BTreeSet<PluginInstanceId>, VizError> {
+    let slots = mixer::slot_ids(doc);
+    plugins::with(id, |p| {
+        let Some(p) = p else { return BTreeSet::new() };
+        let failed = |id: &PluginInstanceId| matches!(p.state(*id), Some(SlotState::Failed(_)));
+        slots.into_iter().filter(failed).collect()
+    })
 }
 
 #[uniffi::export]
@@ -192,7 +198,7 @@ impl Session {
         let sent = self.unsaved_moves(inner)?;
         self.capture_all(inner)?;
         let gone = Gone {
-            slots: &self.failed_plugins(inner)?,
+            slots: &failed_plugins(self.id, inner.doc())?,
             media: &inner.offline,
         };
         let rate = inner.doc().settings().format.sample_rate;
@@ -378,7 +384,7 @@ impl Session {
         let rate = inner.doc().settings().format.sample_rate;
         let Some((run, touched, failed)) = run.and_then(|run| {
             let touched = self.touched(inner, &run).ok()?;
-            Some((run, touched, self.failed_plugins(inner).ok()?))
+            Some((run, touched, failed_plugins(self.id, inner.doc()).ok()?))
         }) else {
             return Some("The song could not be compared, so nothing was added.".into());
         };
@@ -475,5 +481,25 @@ impl Session {
         let made = inner.in_place_made.get(&job).into_iter().flatten();
         made.map(|m| (m.part, m.from, m.tick, m.file.path.clone(), m.tail_cut))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_text;
+
+    #[test]
+    fn many_tracks_are_counted() {
+        let names = ["Pad", "Bass", "Keys"].map(String::from);
+        let on = |n: usize| {
+            let text = wait_text(&names[..n], true);
+            let start = "Stop the song to add the bounce. It waits for the automation that is \
+                         being written on ";
+            text.strip_prefix(start).expect("the start").to_owned()
+        };
+        assert_eq!(on(1), "Pad.");
+        assert_eq!(on(2), "Pad and Bass.");
+        assert_eq!(on(3), "3 tracks.");
+        assert!(wait_text(&names, false).starts_with("Let go of the control to add"));
     }
 }

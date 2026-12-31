@@ -10,7 +10,7 @@
 //! the preview's history clone.
 
 use crate::bounce::{bounce_settings, tail_frames};
-use crate::bounce_in_place::{Gone, InPlaceRequestRow, track_name};
+use crate::bounce_in_place::{Gone, InPlaceRequestRow};
 use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
@@ -20,7 +20,6 @@ use crate::translate::args::{
 use core_control::co_producer::Planned;
 use core_control::registry::{self, ArgValue};
 use core_dsp::looper::LoopId;
-use core_model::command::bounce::bounced_names;
 use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
 use core_model::event::EventBody;
@@ -162,9 +161,6 @@ pub fn branch_items(
     })
 }
 
-/// Bounce in Place's commands.
-pub(crate) const BOUNCES: [&str; 2] = ["track.bounce_in_place", "region.bounce_in_place"];
-
 /// The IDs that `name` lists, as the registry reads them (0 is one).
 fn bounced_ids(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<Vec<u64>, VizError> {
     registry::id_text_list(
@@ -212,37 +208,7 @@ fn bounce_in_place(
             "{question} Give `without_missing` to say yes."
         )));
     }
-    let plan = crate::bounce_in_place::plan(doc, &r, &gone, tail_cap)?;
-    let mut from: Vec<(usize, StripId)> =
-        plan.passes.iter().flat_map(|p| p.strips.clone()).collect();
-    from.sort();
-    let wanted: Vec<_> = from
-        .iter()
-        .filter_map(|(i, strip)| Some((plan.parts.get(*i)?.lane, *strip)))
-        .collect();
-    let names = bounced_names(doc, plan.seq, &wanted);
-    let mut rows = Vec::new();
-    for (i, (part, regions)) in plan.parts.iter().zip(&plan.regions).enumerate() {
-        let new = from.iter().zip(&names).filter(|((of, _), _)| *of == i);
-        let new: Vec<&String> = new.map(|(_, name)| name).collect();
-        let to = match new.as_slice() {
-            [one] => format!("a new track \"{}\"", shown_name(one)),
-            all => format!(
-                "a new track for each of its {} channels that sounds",
-                all.len()
-            ),
-        };
-        let what = match regions {
-            None => String::new(),
-            Some(1) => "1 region ".into(),
-            Some(n) => format!("{n} regions "),
-        };
-        let name = track_name(doc, plan.seq, part.lane);
-        rows.push(row(
-            format!("Track {}", shown_name(&name)),
-            format!("{what}bounced to {to}, then muted"),
-        ));
-    }
+    let mut rows = check.will;
     rows.extend(check.question.map(|q| row("Bounce in Place", q)));
     rows.extend(check.notes.into_iter().map(|note| ChangeItemRow {
         thing: "Bounce in Place".into(),

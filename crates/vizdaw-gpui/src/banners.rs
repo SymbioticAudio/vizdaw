@@ -16,7 +16,8 @@
 use crate::appearance::ThemedCorners as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    div, px, relative, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
@@ -24,6 +25,7 @@ use vizdaw_app::banners::ProjectBanner;
 
 use crate::icons;
 use crate::registry::RegistryScope;
+use crate::sheet_host::with_help;
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors};
 
@@ -87,7 +89,9 @@ fn row(
         other => glyph(scope, other).into_any_element(),
     };
     let problems = matches!(b, ProjectBanner::Problems(_));
+    let job = matches!(b, ProjectBanner::Job { .. });
     let label = div()
+        .id(("banner-text", i))
         .relative()
         .flex_1()
         .min_w_0()
@@ -98,7 +102,9 @@ fn row(
         } else {
             text.clone()
         })
-        .child(scope.control("text", &text, true));
+        // A narrow window cuts a job's line off: the tooltip has all of it.
+        .when(job, |d| with_help(d, text.clone()))
+        .child(scope.control_with("text", &text, true, job.then_some(text.as_str()), false));
     let button = b.button().zip(b.action()).map(|(title, action)| {
         transport_bar::button_with_help(
             ("banner-button", i),

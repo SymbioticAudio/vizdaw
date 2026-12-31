@@ -25,13 +25,19 @@ A track that was muted already gives a new track that is muted too. A track that
 
 Select regions and use [[cmd:region.bounce_in_place]], or right-click a region and choose **Bounce in Place**. The menu's item bounces that region, or all selected regions if it is one of them.
 Regions on one track become one new track; regions on two tracks become two. Only those regions are muted, and the rest of the track plays on. Muted regions stay out of a bounce.
+A reference is bounced in the same way, from its own menu too. To hear a muted reference again later, clear its **Mute** in the [List Editor](list-editor.md), as its menu has no Mute.
 
 A controller, pitch bend or program change in a region can still act on the regions after it. Once the region is muted, it no longer reaches them. If a later region sounds different, give it a controller of its own, or bounce the whole track.
 
 ## What is in the audio, and what stays live
 
 - **In the audio:** the notes or audio, the track's MIDI effects, the instrument, and every effect on the track's channel, with their automation.
-- **Still live:** the fader, pan, sends and output. The new track gets the same ones, with their automation, and sounds the same as the old one, sample for sample.
+- **Still live:** the fader, pan, sends, output, group and VCAs. The new track gets the same ones, with their automation.
+
+At the same audio buffer size, the new track's channel sounds the same as the old one's. Three things can make a small difference:
+- A plug-in's moving knob is given to the plug-in in steps of the audio buffer, so at another buffer size a small difference can be measured.
+- When a knob of another track's plug-in moves too, that track can differ a little for a moment.
+- Some plug-ins never play twice alike. See Good to know, below.
 
 The file is taken before the fader, so you can go on mixing. It is a 32-bit float file, so a loud channel does not clip before its fader.
 
@@ -70,11 +76,11 @@ If you write automation on the track while its bounce gets ready, the bounce wai
 ## Go back to the original
 
 Undo right after the bounce takes it back. Later on, do it by hand:
-1. Unmute the original track or regions.
+1. Unmute the original track, regions or references.
 2. Delete the bounced track, or mute it.
 3. If an effect was switched to the new channel as its sidechain, set it back to the original's channel.
 
 ## For Co-Producer and scripts
 
-Co-Producer asks before it bounces, and shows which tracks it will add and what it will mute. The new tracks come when their files are made, and your selection stays as it is. If that is after Co-Producer has finished its request, the bounce is a step of its own: Undo takes back the bounce first, then the rest of the request.
+Co-Producer asks before it bounces, and shows which tracks it will add and what it will mute. The bounce is the last thing in its plan: to delete or change the old track, ask again once the new one is there. The new tracks come when their files are made, and your selection stays as it is. If that is after Co-Producer has finished its request, the bounce is a step of its own: Undo takes back the bounce first, then the rest of the request.
 Both commands take `seq`. [[cmd:track.bounce_in_place]] takes `lane`, or `lanes` for several, and [[cmd:region.bounce_in_place]] takes `events`. Without them, they use the selection. `without_missing` says yes to the question about what is missing.

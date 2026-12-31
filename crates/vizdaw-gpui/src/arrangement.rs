@@ -1126,8 +1126,8 @@ impl ToolbarState {
 
 /// The open block menu at the press (Swift `blockMenu`,
 /// `E/ArrangementView.swift:566-598`): a reference's Open Sequence,
-/// Parameters…, Make Private Copy, Flatten and Re-point To ▸; an events
-/// block's detail editors and Make Reference; then Takes ▸ for the
+/// Parameters…, Make Private Copy, Flatten, Re-point To ▸ and Bounce in
+/// Place; an events block's detail editors and Make Reference; then Takes ▸ for the
 /// block's track, a separator, and Delete.
 fn block_menu(
     menu: &BlockMenu,
@@ -1205,6 +1205,7 @@ fn block_menu(
             choose(MAKE_PRIVATE_COPY),
             choose(FLATTEN),
             CascadeEntry::submenu(RE_POINT_TO, targets),
+            choose(BOUNCE_IN_PLACE),
         ]);
     }
     if let Some(takes) = takes {
@@ -4040,7 +4041,7 @@ impl DocumentWindow {
             return;
         }
         if title == BOUNCE_IN_PLACE {
-            let region = menu.block.region;
+            let region = bounce_in_place::block_id(&menu.block);
             let request = self.read_model(cx, |d| bounce_in_place::from_region(d, region?));
             if let Some(r) = request.flatten() {
                 crate::sheets::bounce_in_place::bounce(self, r, window, cx);

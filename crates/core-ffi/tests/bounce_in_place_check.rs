@@ -14,11 +14,19 @@ use core_model::ids::{EventId, LaneId};
 use core_model::lane::{InputChannels, LaneInput};
 use core_model::mixer::{Output, StripKind};
 use in_place::*;
+use vizdaw_ffi::co_producer::ChangeItemRow;
 use vizdaw_ffi::host::set_fake_input;
 use vizdaw_ffi::{
     BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow, JobStateRow,
     RecordSpecRow, Session,
 };
+
+/// What it will do, as a preview shows it.
+fn said(will: &[ChangeItemRow]) -> Vec<String> {
+    assert!(will.iter().all(|i| i.composers_work));
+    let line = |i: &ChangeItemRow| format!("{}: {}", i.thing, i.change);
+    will.iter().map(line).collect()
+}
 
 #[test]
 fn what_it_will_do() {
@@ -32,21 +40,21 @@ fn what_it_will_do() {
     let row = x.tracks(&[vox, pad]);
     assert_eq!(row.refusal, None);
     assert_eq!(
-        row.will,
+        said(&row.will),
         [
-            "Pad becomes Pad (bounced), and is muted.",
-            "Vox becomes Vox (bounced), and is muted.",
+            r#"Track Pad: bounced to a new track "Pad (bounced)", then muted"#,
+            r#"Track Vox: bounced to a new track "Vox (bounced)", then muted"#,
         ]
     );
     assert_eq!(row.notes, Vec::<String>::new());
-    let will = |regions: &[EventId]| x.regions(regions).will;
+    let will = |regions: &[EventId]| said(&x.regions(regions).will);
     assert_eq!(
         will(&[a]),
-        ["Pad: 1 region becomes Pad (bounced), and is muted."]
+        [r#"Track Pad: 1 region bounced to a new track "Pad (bounced)", then muted"#]
     );
     assert_eq!(
         will(&[a, b]),
-        ["Pad: 2 regions become Pad (bounced), and are muted."]
+        [r#"Track Pad: 2 regions bounced to a new track "Pad (bounced)", then muted"#]
     );
     done(x);
 }
@@ -64,8 +72,8 @@ fn several_outputs_become_several_tracks() {
     let pad = s.pad;
     let x = s.open();
     assert_eq!(
-        x.tracks(&[pad]).will,
-        ["Pad becomes a new track for each of its 2 channels that sounds, and is muted."]
+        said(&x.tracks(&[pad]).will),
+        ["Track Pad: bounced to a new track for each of its 2 channels that sounds, then muted"]
     );
     done(x);
 }
@@ -102,7 +110,10 @@ fn nothing_chosen_and_nothing_to_play_are_refused() {
     );
     // Beside one that plays it is only left out.
     let row = x.tracks(&[pad, empty]);
-    assert_eq!(row.will, ["Pad becomes Pad (bounced), and is muted."]);
+    assert_eq!(
+        said(&row.will),
+        [r#"Track Pad: bounced to a new track "Pad (bounced)", then muted"#]
+    );
     assert_eq!(row.notes, ["Empty has nothing to play and is left out."]);
     done(x);
 }
@@ -255,8 +266,8 @@ fn regions_that_overlap_go_along() {
     let along = "2 regions that overlap the chosen ones are bounced with them.";
     assert_eq!(row.notes, [along]);
     assert_eq!(
-        row.will,
-        ["Vox: 3 regions become Vox (bounced), and are muted."]
+        said(&row.will),
+        [r#"Track Vox: 3 regions bounced to a new track "Vox (bounced)", then muted"#]
     );
     let along = "1 region that overlaps the chosen ones is bounced with them.";
     assert_eq!(x.regions(&[ids[0], ids[1]]).notes, [along]);
@@ -451,16 +462,16 @@ fn regions_that_are_silent_are_told_apart_from_their_track() {
     // Only what sounds is counted.
     let row = x.regions(&[ids[0], ids[1], other]);
     assert_eq!(
-        row.will,
-        ["Pad: 1 region becomes Pad (bounced), and is muted."]
+        said(&row.will),
+        [r#"Track Pad: 1 region bounced to a new track "Pad (bounced)", then muted"#]
     );
     assert_eq!(
         row.notes,
         ["The chosen region of Two has nothing to play and is left out."]
     );
     assert_eq!(
-        x.regions(&ids).will,
-        ["Pad: 2 regions become Pad (bounced), and are muted."]
+        said(&x.regions(&ids).will),
+        [r#"Track Pad: 2 regions bounced to a new track "Pad (bounced)", then muted"#]
     );
     done(x);
 }

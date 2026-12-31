@@ -15,14 +15,14 @@ use crate::mixer_chores::{
 use crate::plugins;
 use crate::snapshot::{DocSnapshot, ParamRow};
 use core_control::registry::{self, ArgValue, GROUP_IDS, MIXER_IDS};
-use core_host::{PluginKind, SlotState};
+use core_host::PluginKind;
 use core_model::command::{Command, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::Document;
 use core_model::ids::{MediaId, PluginInstanceId};
 use core_model::mixer::{ParamId, PluginRef};
 use core_model::selection::ViewFilter;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Slot `slot`'s parameters in session `session`'s plug-in host, hidden
 /// ones included; `None` while it is not running. Reads only.
@@ -67,8 +67,8 @@ pub(super) struct PreviewLookup<'a> {
     pub(super) live: LiveLookup,
     pub(super) playhead: Option<Playhead>,
     pub(super) offline: &'a BTreeMap<MediaId, OfflineReasonRow>,
-    /// A bounce runs.
-    pub(super) bouncing: bool,
+    /// Whether a Bounce in Place may start now.
+    pub(super) bounce_waits: Result<(), VizError>,
 }
 
 impl PluginLookup for PreviewLookup<'_> {
@@ -89,19 +89,9 @@ impl PluginLookup for PreviewLookup<'_> {
     }
 
     fn missing(&self, doc: &Document) -> Result<NotThere, VizError> {
-        if self.bouncing {
-            return Err(VizError::Busy {
-                message: "A bounce is running.".into(),
-            });
-        }
-        let slots = plugins::with(self.live.0, |h| {
-            let Some(h) = h else { return BTreeSet::new() };
-            let failed = |id: &PluginInstanceId| matches!(h.state(*id), Some(SlotState::Failed(_)));
-            let all = crate::mixer::slot_ids(doc).into_iter();
-            all.filter(failed).collect()
-        })?;
+        self.bounce_waits.clone()?;
         Ok(NotThere {
-            slots,
+            slots: super::bounce_in_place::failed_plugins(self.live.0, doc)?,
             media: self.offline.clone(),
         })
     }

@@ -11,6 +11,7 @@
 //! no longer what the song plays.
 
 use crate::bounce::strip_name;
+use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
 use crate::loops_out::lost;
 use crate::media::OfflineReasonRow;
@@ -20,6 +21,7 @@ use core_model::automation::AutomationTarget;
 use core_model::command::bounce::bounced_names;
 use core_model::command::looper::LooperCmd;
 use core_model::command::{Command, apply};
+use core_model::diff::shown_name;
 use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::error::ModelError;
 use core_model::event::EventBody;
@@ -67,8 +69,9 @@ pub struct InPlaceCheckRow {
     pub refusal: Option<String>,
     /// Set: ask this before starting.
     pub question: Option<String>,
-    /// What it will do, one line for each source track.
-    pub will: Vec<String>,
+    /// What it will do, one line for each source track, as Co-Producer's
+    /// preview says it.
+    pub will: Vec<ChangeItemRow>,
     /// What else to know.
     pub notes: Vec<String>,
 }
@@ -872,7 +875,7 @@ fn question(doc: &Document, seq: SeqId, parts: &[Heard], gone: &Gone<'_>) -> Opt
 
 /// A line for each source. How many of an instrument's outputs sound is known
 /// only when they are rendered.
-fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
+fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
     let channels = |h: &Heard| -> Vec<(LaneId, StripId)> {
         let channels = h.taken.channels.iter();
         channels.map(|c| (h.part.lane, c.strip)).collect()
@@ -882,15 +885,20 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
     let line = |h: &Heard| {
         let count = h.taken.channels.len();
         let new: Vec<String> = names.by_ref().take(count).collect();
-        let new = match new.as_slice() {
-            [one] => one.clone(),
+        let to = match new.as_slice() {
+            [one] => format!("a new track \"{}\"", shown_name(one)),
             _ => format!("a new track for each of its {count} channels that sounds"),
         };
+        let what = match h.regions() {
+            None => String::new(),
+            Some(1) => "1 region ".into(),
+            Some(n) => format!("{n} regions "),
+        };
         let name = track_name(doc, seq, h.part.lane);
-        match h.regions() {
-            None => format!("{name} becomes {new}, and is muted."),
-            Some(1) => format!("{name}: 1 region becomes {new}, and is muted."),
-            Some(n) => format!("{name}: {n} regions become {new}, and are muted."),
+        ChangeItemRow {
+            thing: format!("Track {}", shown_name(&name)),
+            change: format!("{what}bounced to {to}, then muted"),
+            composers_work: true,
         }
     };
     parts.iter().map(line).collect()

@@ -253,6 +253,8 @@ pub fn check_pending(
     plan: &[PlannedRow],
     now: Now<'_>,
 ) -> Result<(), VizError> {
+    // Said whatever was previewed.
+    gate::bounce_is_last(plan.iter().map(|p| p.id.as_str())).map_err(model)?;
     let Some(p) = pending.filter(|p| p.token == token && p.path.as_deref() == now.path) else {
         return Err(model(USED));
     };
@@ -344,14 +346,6 @@ pub fn preview_document_shown(
         return Err(VizError::Busy {
             message: why.to_string(),
         });
-    }
-    // The second would find the first one running.
-    let bounces = |p: &&Planned| crate::co_producer_branches::BOUNCES.contains(&p.id.as_str());
-    if plan.iter().filter(bounces).count() > 1 {
-        return Err(model(
-            "One bounce at a time: name several tracks in its `lanes`, or several regions in its \
-             `events`.",
-        ));
     }
     h.set_acting(true)?;
     let mut out = Vec::new();

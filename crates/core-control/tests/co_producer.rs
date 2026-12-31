@@ -5148,6 +5148,46 @@ fn bounce_in_place_needs_its_targets() {
     }
 }
 
+/// Its track comes long after the plan has run, so nothing may follow it, in
+/// the preview or in the apply.
+#[test]
+fn a_bounce_is_last_in_its_plan() {
+    let track = json!({"id": BOUNCES[0], "params": {"seq": 1, "lane": 2}});
+    let region = json!({"id": BOUNCES[1], "params": {"seq": 1, "events": "5"}});
+    let delete = |lane: u64| json!({"id": "track.delete", "params": {"seq": 1, "lane": lane}});
+    let apply = |plan: &Value| {
+        let token = "c".repeat(32);
+        gate(
+            "co_producer.apply",
+            json!({"token": token, "commands": plan}),
+        )
+    };
+    for plan in [
+        json!([delete(3), track]),
+        json!([delete(3), delete(4), region]),
+    ] {
+        assert_eq!(preview(plan.clone()), Ok(()), "{plan}");
+        assert_eq!(apply(&plan), Ok(()), "{plan}");
+    }
+    let last = "Put the bounce last. Delete or change the track in a new request, once the new \
+                track is there.";
+    let one = "One bounce at a time: name several tracks in its `lanes`, or several regions in \
+               its `events`.";
+    for (plan, why) in [
+        (json!([track, delete(2)]), last),
+        (json!([track, delete(3)]), last),
+        (json!([region, {"id": "file.save"}]), last),
+        (json!([track, region]), one),
+    ] {
+        assert_eq!(preview(plan.clone()).unwrap_err().message, why, "{plan}");
+        assert_eq!(apply(&plan).unwrap_err().message, why, "{plan}");
+    }
+    for id in BOUNCES {
+        let help = registry::find(id).unwrap().help;
+        assert!(help.contains("last in a plan"), "{help}");
+    }
+}
+
 /// It mutes the composer's track, so it runs only with a yes.
 #[test]
 fn it_asks_as_a_change() {

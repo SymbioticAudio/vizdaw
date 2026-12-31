@@ -5367,7 +5367,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: REGION_BOUNCE_PARAMS,
         dialogs: BOUNCE_IN_PLACE_DIALOGS,
-        help: "Puts what the regions sound like on a new track, as audio, and mutes them.",
+        help: "Puts what the regions sound like on a new track, as audio, and mutes them. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request.",
         ..key_only(cmd(
             "region.bounce_in_place",
             "Region",
@@ -5895,7 +5895,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: TRACK_BOUNCE_PARAMS,
         dialogs: BOUNCE_IN_PLACE_DIALOGS,
-        help: "Puts what the track sounds like on a new track, as audio, and mutes the old one.",
+        help: "Puts what the track sounds like on a new track, as audio, and mutes the old one. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request.",
         ..cmd(
             "track.bounce_in_place",
             "Track",

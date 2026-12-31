@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use vizdaw_ffi::co_producer::{PlannedRow, PreviewRow};
+use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow, PreviewRow};
 use vizdaw_ffi::co_producer_fixture::{self, Fixture, GAIN, flag, int, text};
 use vizdaw_ffi::control::ControlArg;
-use vizdaw_ffi::{JobRow, JobStateRow, Session, VizError};
+use vizdaw_ffi::{BitDepthRow, JobRow, JobStateRow, ProjectFormatRow, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -750,6 +750,74 @@ fn a_bounce_previews_its_track() {
          `events`.",
     );
     assert_eq!(s.debug_document_json(), before);
+    in_place::done(d.x);
+}
+
+fn delete_track(seq: u64, lane: LaneId) -> Vec<PlannedRow> {
+    planned("track.delete", vec![int("seq", seq), int("lane", lane.0)])
+}
+
+/// The source must be there until the bounce has landed.
+#[test]
+fn a_bounce_is_the_last_of_its_plan() {
+    let _g = bounce_serial();
+    let (d, pad, vox) = in_place::two();
+    let (s, seq) = (&d.x.s, d.x.seq.0);
+    let why = "Put the bounce last. Delete or change the track in a new request, once the new \
+               track is there.";
+    let lost = [bounce_track(seq, pad), delete_track(seq, pad)].concat();
+    refused(s, lost.clone(), why);
+    // Nor does it run without a preview, or with one of something else.
+    s.co_producer_begin("bounce the pad".into()).unwrap();
+    let fine = [delete_track(seq, vox), bounce_track(seq, pad)].concat();
+    let token = preview(s, fine.clone()).token;
+    s.co_producer_enter(STAMP.into()).unwrap();
+    let take = |token: &str, plan: &[PlannedRow]| {
+        s.co_producer_take(token.into(), plan.to_vec(), CoProducerApproval::Sheet)
+    };
+    for token in ["", &token] {
+        let e = take(token, &lost).unwrap_err();
+        assert_eq!(
+            e,
+            VizError::Model {
+                message: why.into()
+            }
+        );
+    }
+    s.co_producer_leave();
+    // Deleting another track first is fine.
+    let p = preview(s, fine.clone());
+    let rows = words(&p);
+    assert!(rows[0].0.starts_with("Track 2, Vox"), "{rows:?}");
+    assert_eq!(rows.last(), Some(&pair("Track Pad", PAD_BOUNCED)));
+    s.co_producer_enter(STAMP.into()).unwrap();
+    take(&p.token, &fine).unwrap();
+    s.co_producer_leave();
+    in_place::done(d.x);
+}
+
+/// A preview is refused when the bounce could not start.
+#[test]
+fn a_bounce_previews_only_when_it_can_start() {
+    let _g = bounce_serial();
+    let (d, pad, _) = in_place::two();
+    let (s, seq) = (&d.x.s, d.x.seq.0);
+    s.debug_hold_jobs(true).unwrap();
+    let job = s
+        .set_project_format(ProjectFormatRow {
+            sample_rate: 44_100,
+            depth: BitDepthRow::Int24,
+        })
+        .unwrap();
+    let start = d.start(&[pad]).unwrap_err();
+    let e = s.co_producer_preview(bounce_track(seq, pad)).unwrap_err();
+    assert_eq!(e, start);
+    let message = "Wait for the media job to finish.".into();
+    assert_eq!(e, VizError::Busy { message });
+    s.cancel_job(job).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    assert_eq!(d.wait(job).state, JobStateRow::Cancelled);
+    preview(s, bounce_track(seq, pad));
     in_place::done(d.x);
 }
 
