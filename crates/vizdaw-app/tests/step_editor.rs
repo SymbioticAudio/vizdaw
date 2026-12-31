@@ -1869,3 +1869,187 @@ fn a_row_end_on_a_bar_line_is_in_the_bar_before() {
     doc.show_step_bar(PANE, 1);
     assert_eq!(shown(&doc).rows[0].end, None);
 }
+
+// Fix round 2.
+
+fn set_row(fx: &Song, doc: &mut DocumentModel, region: u64, rest: &[(String, ArgValue)]) {
+    let row = fx.s.pattern(region).unwrap().unwrap().rows[0].id;
+    let mut args = vec![int("region", region), int("row", row)];
+    args.extend_from_slice(rest);
+    let ran = run("pattern.set_row", &args, doc).unwrap();
+    assert_eq!(
+        ran.status.as_deref(),
+        doc.status(),
+        "the answer says it too"
+    );
+}
+
+/// N1: by the command that names its row, open or not.
+#[test]
+fn change_row_says_what_goes() {
+    for is_open in [true, false] {
+        let (fx, mut doc) = open(2 * BAR);
+        write(&fx, &mut doc, 0, FULL_END);
+        if !is_open {
+            doc.close_detail();
+        }
+        set_row(&fx, &mut doc, fx.pattern, &[int("steps", 14)]);
+        assert_eq!(doc.status(), Some("Kick loses 2 hits"), "open: {is_open}");
+        set_row(&fx, &mut doc, fx.pattern, &[int("steps", 16)]);
+        assert_eq!(doc.status(), None, "nothing goes");
+        write(&fx, &mut doc, 0, FULL_END);
+        let both = [text("name", "Rim"), int("steps", 15)];
+        set_row(&fx, &mut doc, fx.pattern, &both);
+        assert_eq!(doc.status(), Some("Rim loses 1 hit"));
+        let second = split_at(&fx, &mut doc, BAR as i64);
+        set_row(&fx, &mut doc, second, &[int("steps", 14)]);
+        assert_eq!(
+            doc.status(),
+            Some(
+                "Rim loses 1 hit. \
+                 This pattern was split or trimmed, so Rim now begins here with step 3"
+            )
+        );
+    }
+}
+
+/// N2.
+#[test]
+fn undo_takes_the_loss_line_away() {
+    let (fx, mut doc) = open(2 * BAR);
+    write(&fx, &mut doc, 0, FULL_END);
+    key("pattern.shorter", &mut doc);
+    assert_eq!(doc.status(), Some("Kick loses 1 hit"));
+    doc.undo();
+    assert_eq!(fx.steps(0), FULL_END);
+    assert_eq!(doc.status(), None);
+    // Another's line stays.
+    key("pattern.shorter", &mut doc);
+    doc.set_status(Some("Saved".into()));
+    doc.undo();
+    assert_eq!(doc.status(), Some("Saved"));
+}
+
+/// N3: a refused move says why; the release says what went.
+#[test]
+fn a_release_after_a_refused_move_says_what_went() {
+    let (fx, mut doc) = open(160 * BAR);
+    write(&fx, &mut doc, 0, "100x8 . . . . . . . . . . . . . 90x3 80");
+    let (row, before) = (fx.read().rows[0].id, fx.json());
+    let end = BAR as i64;
+    doc.begin_row_end_drag(PANE, row);
+    doc.extend_row_end_drag(PANE, end - 2 * 3_840);
+    assert_eq!(doc.status(), Some("Kick loses 2 hits"));
+    doc.extend_row_end_drag(PANE, end - 15 * 3_840);
+    assert_eq!(doc.status(), Some(LIMIT));
+    doc.end_step_gesture();
+    assert_eq!(fx.read().rows[0].steps.len(), 14);
+    assert_eq!(doc.status(), Some("Kick loses 2 hits"));
+    doc.undo();
+    assert_eq!(fx.json(), before);
+    // Nothing went: why it did not stays.
+    doc.begin_row_end_drag(PANE, row);
+    doc.extend_row_end_drag(PANE, end - 15 * 3_840);
+    doc.end_step_gesture();
+    assert_eq!(fx.json(), before);
+    assert_eq!(doc.status(), Some(LIMIT));
+}
+
+/// N4, N5: the button of an editor is that editor's.
+#[test]
+fn the_offer_button_is_its_own_editors() {
+    let (fx, mut doc) = song_of(BAR);
+    doc.select_track(fx.empty, false);
+    key("editors.step_editor", &mut doc);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    let window = DetailSlot::Window(w);
+    assert_eq!(doc.step_command_slot(), Some(window));
+    create_in(PANE, &mut doc).unwrap();
+    let made = fx.s.regions(fx.seq, Some(fx.empty)).unwrap()[0].event;
+    assert_eq!(shown(&doc).view.region, made);
+    assert!(offer(&doc, window).is_some(), "the other still offers");
+    // Pressed again, or in a window that closed: no offer, no pattern.
+    doc.select_track(fx.track, false);
+    doc.close_window(w);
+    let before = fx.json();
+    for slot in [PANE, window] {
+        let e = create_in(slot, &mut doc).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert_eq!(doc.status(), Some(e.message.as_str()));
+        assert_eq!(fx.json(), before);
+    }
+}
+
+/// A pattern dragged to another track takes its editors along.
+#[test]
+fn the_editors_follow_a_pattern_to_another_track() {
+    let (fx, mut doc) = open(2 * BAR);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    let window = DetailSlot::Window(w);
+    let row = fx.read().rows[2].id;
+    run(
+        "pattern.select",
+        &[int("row", row), int("step", 5)],
+        &mut doc,
+    )
+    .unwrap();
+    doc.step_editor_used(PANE);
+    run(
+        "pattern.select",
+        &[int("row", row), int("step", 7)],
+        &mut doc,
+    )
+    .unwrap();
+    doc.show_step_bar(PANE, 1);
+    let views = |doc: &DocumentModel| [PANE, window].map(|s| frame(doc, s).unwrap().view);
+    let before = views(&doc);
+    let check = |doc: &DocumentModel, lane: u64, what: &str| {
+        for slot in [PANE, window] {
+            let target = doc.detail_in(slot).unwrap().target;
+            assert_eq!(target.lane(), Some(lane), "{what}");
+        }
+        assert_eq!(views(doc), before, "{what}");
+        assert_eq!(doc.step_command_slot(), Some(PANE), "{what}");
+    };
+    let to = |delta: i64, lane: u64| {
+        let lane = LaneRef { seq: fx.seq, lane };
+        let edit = RegionEdit::Move {
+            regions: vec![fx.pattern],
+            delta,
+            to_lane: Some(lane),
+        };
+        Some(EditCommand::Region { edit })
+    };
+    let tracks = vec![(fx.seq, fx.track), (fx.seq, fx.empty)];
+    assert!(doc.begin_gesture("Move", tracks.clone()));
+    doc.update_gesture(to(0, fx.empty));
+    check(&doc, fx.empty, "during the drag");
+    assert!(doc.cancel_gesture());
+    check(&doc, fx.track, "Escape");
+    assert!(doc.begin_gesture("Move", tracks));
+    doc.update_gesture(to(BAR as i64, fx.empty));
+    doc.end_gesture(to(BAR as i64, fx.empty));
+    check(&doc, fx.empty, "released");
+    doc.undo();
+    check(&doc, fx.track, "Undo");
+    doc.redo();
+    check(&doc, fx.empty, "Redo");
+    delete(&mut doc, fx.pattern);
+    assert_eq!(doc.detail_kind_name(), "none", "deleted, it closes");
+    assert!(doc.editor_window(w).is_none());
+}
+
+#[test]
+fn next_step_size_says_how_a_split_row_begins() {
+    let (fx, mut doc) = open(2 * BAR);
+    key("pattern.next_size", &mut doc);
+    assert_eq!(doc.status(), None, "a whole pattern begins at step 1");
+    doc.undo();
+    let second = split_at(&fx, &mut doc, BAR as i64);
+    select(&mut doc, second);
+    key("pattern.next_size", &mut doc);
+    assert_eq!(
+        doc.status(),
+        Some("This pattern was split or trimmed, so Kick now begins here with step 9")
+    );
+}

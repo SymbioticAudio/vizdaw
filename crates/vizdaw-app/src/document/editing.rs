@@ -2,7 +2,7 @@
 //! detail parts): the parts of the editor state that need the session or
 //! the selection. The state itself is [`EditorModel`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_model::command::event::PATTERNS_LEFT;
 use core_model::command::region::NOTHING_TO_SPLIT;
@@ -494,47 +494,44 @@ impl DocumentModel {
     }
 
     /// Every slot whose region is gone (an undo, a delete) shows its
-    /// track instead; a Step Editor whose pattern is gone closes. The
-    /// caller follows with the slots' change.
+    /// track instead; a Step Editor follows its pattern to another track,
+    /// and closes when it is gone. The caller follows with the slots'
+    /// change.
     pub(crate) fn drop_gone_regions(&mut self) {
-        let over: Vec<DetailSlot> = self
+        // What changes: its new target, or none.
+        let changed: BTreeMap<DetailSlot, Option<EditorTarget>> = self
             .slot_states()
             .into_iter()
-            .filter(|(_, (kind, target))| self.step_editor_over(*kind, *target))
-            .map(|(slot, _)| slot)
+            .filter_map(|(slot, (kind, target))| {
+                let now = match kind {
+                    DetailEditorKind::StepEditor => self.kept_step_target(target),
+                    _ => Some(self.live_target(target)),
+                };
+                (now != Some(target)).then_some((slot, now))
+            })
             .collect();
-        if !over.is_empty() {
-            self.editor.update_layout(|l| {
-                if over.contains(&DetailSlot::Pane) {
-                    l.detail = None;
-                }
-                l.windows
-                    .retain(|w| !over.contains(&DetailSlot::Window(w.id)));
-            });
-        }
-        let l = self.layout();
-        let stale = l
-            .detail
-            .iter()
-            .map(|d| d.target)
-            .chain(l.windows.iter().map(|w| w.detail.target))
-            .any(|t| self.live_target(t) != t);
-        if !stale {
+        if changed.is_empty() {
             return;
         }
-        let pane = l.detail.as_ref().map(|d| self.live_target(d.target));
-        let windows: Vec<EditorTarget> = l
-            .windows
-            .iter()
-            .map(|w| self.live_target(w.detail.target))
-            .collect();
         self.editor.update_layout(|l| {
-            if let (Some(d), Some(t)) = (l.detail.as_mut(), pane) {
-                d.target = t;
+            match changed.get(&DetailSlot::Pane) {
+                Some(None) => l.detail = None,
+                Some(Some(t)) => {
+                    if let Some(d) = l.detail.as_mut() {
+                        d.target = *t;
+                    }
+                }
+                None => {}
             }
-            for (w, t) in l.windows.iter_mut().zip(windows) {
-                w.detail.target = t;
-            }
+            l.windows
+                .retain_mut(|w| match changed.get(&DetailSlot::Window(w.id)) {
+                    Some(None) => false,
+                    Some(Some(t)) => {
+                        w.detail.target = *t;
+                        true
+                    }
+                    None => true,
+                });
         });
     }
 

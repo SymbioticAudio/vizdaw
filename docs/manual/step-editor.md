@@ -24,7 +24,7 @@ Double-click a pattern to open it in the Step Editor.
 - [[cmd:editors.step_editor_window]] opens it in a window of its own.
 
 The editor shows one bar of the pattern at a time, and the whole region small above it. It says when all rows start together again, such as "Rows meet every 3 bars". When a row starts over inside the region, its steps come again. They are the same steps, so a change to one changes it in every pass.
-What you select and the bar you look at are not part of the song, and undo leaves them alone. When the pattern is deleted, the editor closes.
+What you select and the bar you look at are not part of the song, and undo leaves them alone. When the pattern moves to another track, the editor stays with it. When the pattern is deleted, the editor closes.
 
 ## Select a step
 
@@ -46,7 +46,7 @@ Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To co
 ## Change the selected row
 
 - [[cmd:pattern.longer]] and [[cmd:pattern.shorter]] add a step at its end or take one away. The rest of the row stays. When hits go, VizDAW says how many.
-- You can also drag the end of a row, but not in a pattern that was split or trimmed at its start. There a longer or shorter row can begin with another step, and VizDAW says which.
+- You can also drag the end of a row, but not in a pattern that was split or trimmed at its start. There a longer or shorter row, or another step size, can make the row begin with another step, and VizDAW says which.
 - [[cmd:pattern.next_size]] gives it the next step size, from 1/4 to 1/32T.
 - [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
 - [[cmd:pattern.mute_row]] mutes it, or lets it play again.

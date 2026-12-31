@@ -140,6 +140,19 @@ impl EditorTarget {
             EditorTarget::Sequence { .. } => None,
         }
     }
+
+    /// The same thing as `other`: a region is, on whichever track it is.
+    pub fn same_as(&self, other: &EditorTarget) -> bool {
+        match (*self, *other) {
+            (
+                EditorTarget::Region { seq, region, .. },
+                EditorTarget::Region {
+                    seq: s, region: r, ..
+                },
+            ) => (seq, region) == (s, r),
+            (a, b) => a == b,
+        }
+    }
 }
 
 /// A detail editor and its target. Fields this app does not model (the

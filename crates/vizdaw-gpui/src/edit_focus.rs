@@ -17,11 +17,22 @@ use crate::shell::DocumentWindow;
 use crate::transport_bar::colors;
 
 /// What the bottom pane last showed, to see an editor open.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Opened {
     Nothing,
     Editor(DetailEditorKind, EditorTarget),
     Audio,
+}
+
+/// An editor that follows its region to another track is the same one.
+impl PartialEq for Opened {
+    fn eq(&self, other: &Opened) -> bool {
+        match (self, other) {
+            (Opened::Editor(a, x), Opened::Editor(b, y)) => a == b && x.same_as(y),
+            (Opened::Nothing, Opened::Nothing) | (Opened::Audio, Opened::Audio) => true,
+            _ => false,
+        }
+    }
 }
 
 /// `el`, the whole of `pane`: a press no control took gives it the
@@ -228,5 +239,27 @@ impl DocumentWindow {
             return;
         }
         self.run_command(&RunCommand::new(id), window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An editor that follows its region to another track has not opened:
+    /// the drag in the arrangement keeps the keyboard.
+    #[test]
+    fn a_region_on_another_track_is_the_same_editor() {
+        let shows = |lane, region| {
+            let target = EditorTarget::Region {
+                seq: 1,
+                lane,
+                region,
+            };
+            Opened::Editor(DetailEditorKind::StepEditor, target)
+        };
+        assert!(shows(2, 9) == shows(3, 9));
+        assert!(shows(2, 9) != shows(2, 8));
+        assert!(shows(2, 9) != Opened::Nothing);
     }
 }
