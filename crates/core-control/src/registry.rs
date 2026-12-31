@@ -6894,7 +6894,8 @@ fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), Co
     };
     match id {
         "help.show" | "keys.edit" => {
-            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+            let unknown = |c: &&str| find(c).is_none() || crate::track_flags::is_hidden(c);
+            if let Some(c) = text("command").filter(unknown) {
                 return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
             }
         }

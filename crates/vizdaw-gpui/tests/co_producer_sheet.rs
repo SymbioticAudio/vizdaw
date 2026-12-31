@@ -57,6 +57,7 @@ fn needs_yes(f: &FakeSession, c: char) {
     f.set_pending(Ok(PreviewRow {
         token: token(c),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
 }

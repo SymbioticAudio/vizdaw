@@ -368,9 +368,9 @@ pub fn active_wait(co: &CoProducer, doc: DocId) -> Option<&ApprovalWait> {
 /// Ruling 11's flow for an apply (`:677-703`): one sheet per document; a
 /// bad token or a preview that needs no yes runs at once with no approval
 /// (the session refuses or takes it); a standing approval for the caller
-/// runs it as standing, unless it unlocks a track, which is asked every
-/// time; otherwise the sheet opens and the call waits. It
-/// reads the preview again and never takes the token.
+/// runs it as standing, unless the preview asks every time (it unlocks a
+/// track, or changes a locked one); otherwise the sheet opens and the call
+/// waits. It reads the preview again and never takes the token.
 #[allow(clippy::too_many_arguments)]
 pub fn approve(
     co: &mut CoProducer,
@@ -393,7 +393,7 @@ pub fn approve(
         _ => return Ok(Approve::Run(CoProducerApproval::None)),
     };
     let identity = identify(co, peer, client);
-    if !vizdaw_ffi::co_producer_ask::always_asks(&preview.items)
+    if !preview.always_asks
         && identity.key().is_some()
         && standing_approval_for(&identity, &co.settings.approvals.load()).is_some()
     {

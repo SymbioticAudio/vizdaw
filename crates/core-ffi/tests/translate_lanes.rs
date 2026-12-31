@@ -3,6 +3,7 @@
 //! (`Session::run_translated`) on the fixture song: each does what it
 //! says, and hostile input is a `Model` error that changes nothing.
 
+use core_control::track_flags::OFFERED;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer_fixture::{self, Fixture, flag, int, text};
@@ -172,7 +173,7 @@ fn lane_edits_refuse_hostile_input() {
         (
             "track.set_flags",
             track(&fx, fx.own_midi, vec![]),
-            "`mute`, `solo`, `hidden` and `locked`",
+            "give at least one of",
         ),
         (
             "mixer.rename_strip",
@@ -309,10 +310,14 @@ fn set_flags_hides_and_locks() {
 
     let none = s.run_translated("track.set_flags".into(), track(&fx, bass, vec![]));
     match none {
-        Err(VizError::Model { message }) => assert_eq!(
-            message,
-            "track.set_flags: give at least one of `mute`, `solo`, `hidden` and `locked`"
-        ),
+        Err(VizError::Model { message }) => {
+            let all = "`mute`, `solo`, `hidden` and `locked`";
+            let flags = if OFFERED { all } else { "`mute` and `solo`" };
+            assert_eq!(
+                message,
+                format!("track.set_flags: give at least one of {flags}")
+            );
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -343,7 +348,11 @@ fn the_track_rows_have_hidden_and_locked() {
         alert: None,
     });
     for l in v["lanes"].as_array().unwrap() {
-        assert_eq!(l["hidden"], l["id"] == fx.composers_midi, "{l}");
-        assert_eq!(l["locked"], l["id"] == fx.own_midi, "{l}");
+        for (name, lane) in [("hidden", fx.composers_midi), ("locked", fx.own_midi)] {
+            // Until the app offers them, only a track that is says so.
+            let on = l["id"] == lane;
+            let said = (on || OFFERED).then_some(on);
+            assert_eq!(l.get(name).and_then(|v| v.as_bool()), said, "{name}: {l}");
+        }
     }
 }

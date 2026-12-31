@@ -261,24 +261,49 @@ pub fn check_locked(before: &Document, after: &Document) -> Result<()> {
 type SameEvent = fn(&Event, &Event) -> bool;
 
 fn compare(before: &Document, after: &Document, same: Option<SameEvent>) -> Result<()> {
-    for id in before.sequences().changed_keys(after.sequences()) {
-        // A new sequence holds no track that was locked.
-        let Some(old) = before.sequences().get(id) else {
-            continue;
-        };
-        let new = after.sequences().get(id);
-        for (i, lane) in old.lanes.iter().enumerate().filter(|(_, l)| l.locked) {
-            let now = new.and_then(|s| {
-                // Most commands leave the order of the tracks alone.
-                let here = s.lanes.get(i).filter(|l| l.id == lane.id);
-                here.or_else(|| s.lane(lane.id))
-            });
-            if !now.is_some_and(|now| same_lane(lane, now, same)) {
-                return Err(locked(&lane.name));
-            }
-        }
+    match changed_lanes(before, after, same).next() {
+        Some((_, lane)) => Err(locked(&lane.name)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The tracks locked in `before` that differ in `after` in anything a lock
+/// protects, or are gone: what an Undo or a Redo, which never meets
+/// [`check`], does to them. A crossfade that only settled counts, and so do
+/// frame numbers that a new song format rescaled: nothing here tells either
+/// from an edit.
+pub fn changed_locked(before: &Document, after: &Document) -> Vec<(SeqId, LaneId)> {
+    changed_lanes(before, after, None)
+        .map(|(seq, lane)| (seq, lane.id))
+        .collect()
+}
+
+/// The tracks locked in `before` that `after` lacks, or holds with
+/// differences beyond `same`.
+fn changed_lanes<'a>(
+    before: &'a Document,
+    after: &'a Document,
+    same: Option<SameEvent>,
+) -> impl Iterator<Item = (SeqId, &'a Lane)> {
+    let changed = before.sequences().changed_keys(after.sequences());
+    changed
+        .into_iter()
+        // A new sequence holds no track that was locked.
+        .filter_map(|id| Some((*id, before.sequences().get(id)?, after.sequences().get(id))))
+        .flat_map(|(id, old, new)| {
+            let lanes = old.lanes.iter().enumerate();
+            lanes.map(move |(i, lane)| (id, i, lane, new))
+        })
+        .filter(move |(_, i, lane, new)| {
+            let now = || {
+                let new = (*new)?;
+                // Most commands leave the order of the tracks alone.
+                let here = new.lanes.get(*i).filter(|l| l.id == lane.id);
+                here.or_else(|| new.lane(lane.id))
+            };
+            lane.locked && !now().is_some_and(|now| same_lane(lane, now, same))
+        })
+        .map(|(id, _, lane, _)| (id, lane))
 }
 
 /// Whether nothing that a lock protects differs. It names every field: a
