@@ -126,11 +126,22 @@ fn same(got: &[[f32; 2]], want: &[[f32; 2]], end: usize, limit: f32, what: &str)
     );
 }
 
+/// `got` is `want` under a ramp: each sample is between silence and what it
+/// was.
+#[track_caller]
+fn ramped(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
+    let both = got.as_flattened().iter().zip(want.as_flattened());
+    for (i, (g, w)) in both.enumerate() {
+        let within = (w.min(0.0)..=w.max(0.0)).contains(g);
+        assert!(within, "{what}: {g} and not {w} in frame {}", i / 2);
+    }
+}
+
 /// The first `frames` that `doc`, whose folder is `pkg`, plays from its start.
 /// The song stops at its end; its tails ring on.
-fn play(doc: &Document, seq: SeqId, pkg: &Path, frames: usize) -> Sound {
+fn play(doc: &Document, seq: SeqId, pkg: &Path, frames: usize, block: u32) -> Sound {
     let rate = doc.settings().format.sample_rate.into();
-    let mut host = PluginHost::new(rate, BLOCK).unwrap();
+    let mut host = PluginHost::new(rate, block).unwrap();
     for (_, slot) in doc.mixer().slots() {
         test_bundle(&mut host, &slot.plugin.id);
     }
@@ -139,7 +150,7 @@ fn play(doc: &Document, seq: SeqId, pkg: &Path, frames: usize) -> Sound {
     let ready = host.wait_ready(Duration::from_secs(60));
     assert!(ready.failed.is_empty(), "{:?}", ready.failed);
     let mut cfg = EngineConfig::new(rate);
-    cfg.max_frames = BLOCK;
+    cfg.max_frames = block;
     cfg.disk = DiskMode::Manual;
     let sinks = Box::new(OfflineSinks::new(1 << 16));
     let (mut engine, renderer) = Engine::new(cfg, sinks).unwrap();
@@ -152,7 +163,7 @@ fn play(doc: &Document, seq: SeqId, pkg: &Path, frames: usize) -> Sound {
     let report = engine.load(doc, seq).unwrap();
     assert!(report.graph.placeholders.is_empty(), "a plug-in is missing");
     assert!(report.unroutable.is_empty(), "{:?}", report.unroutable);
-    let mut out = OfflineBackend::new(rate, BLOCK);
+    let mut out = OfflineBackend::new(rate, block);
     out.start(renderer).unwrap();
     let start = -doc.sequence(seq).unwrap().start_offset;
     engine.locate_tick(start).unwrap();
@@ -170,11 +181,11 @@ fn play(doc: &Document, seq: SeqId, pkg: &Path, frames: usize) -> Sound {
     while short(&master) || heard.iter().any(short) {
         assert!(Instant::now() < until, "it does not play");
         engine.streamer().service();
-        out.block(BLOCK);
+        out.block(block);
         if master.1.is_empty() && engine.state() == PlayState::Stopped {
             continue;
         }
-        let (l, r) = out.output(BLOCK);
+        let (l, r) = out.output(block);
         master.0 = engine.latency_frames();
         master.1.extend(l.iter().zip(r).map(|(l, r)| [*l, *r]));
         for t in out.renderer_mut().unwrap().stem_taps() {
@@ -213,8 +224,8 @@ fn test_bundle(host: &mut PluginHost, id: &str) {
 /// How a song is compared.
 #[derive(Default)]
 struct How {
-    /// The song sounds from its first frame: the region's ramp at its start
-    /// is left out.
+    /// The song sounds from its first frame, so the region's ramp is on it:
+    /// there it is no louder than before.
     at_once: bool,
     /// Several channels are heard: the main output may be 1e-6 off.
     several: bool,
@@ -225,6 +236,8 @@ struct How {
     unheard: bool,
     /// Other channels that must sound the same, bit for bit.
     others: Vec<StripId>,
+    /// It plays in blocks of this size, if not in those of `BLOCK`.
+    block: Option<u32>,
 }
 
 /// The song before a bounce and after it.
@@ -236,6 +249,7 @@ struct Both {
     /// Each old channel and its new one.
     pairs: Vec<(StripId, StripId)>,
     new: Vec<LaneId>,
+    block: u32,
 }
 
 impl Disk {
@@ -246,8 +260,8 @@ impl Disk {
     }
 
     /// The sound of `doc`, a version of the song: `frames` of it.
-    fn play(&self, doc: &Document, frames: usize) -> Sound {
-        play(doc, self.x.seq, &self.pkg, frames)
+    fn play(&self, doc: &Document, frames: usize, block: u32) -> Sound {
+        play(doc, self.x.seq, &self.pkg, frames, block)
     }
 
     /// Bounces, and compares all there is to hear.
@@ -275,8 +289,9 @@ impl Disk {
             end - s.tempo.tick_to_seconds(-s.start_offset)
         };
         let frames = ((end(&old).max(end(&now)) + 2.0) * f64::from(rate)) as usize;
-        let before = self.play(&old, frames);
-        let after = self.play(&now, frames);
+        let block = how.block.unwrap_or(BLOCK);
+        let before = self.play(&old, frames, block);
+        let after = self.play(&now, frames, block);
         let both = Both {
             old,
             now,
@@ -284,10 +299,11 @@ impl Disk {
             after,
             pairs,
             new,
+            block,
         };
         both.check(&how, rate);
         self.x.s.undo().unwrap();
-        let undone = self.play(&self.song(), frames);
+        let undone = self.play(&self.song(), frames, block);
         assert!(undone == both.before, "Undo brings the sound back");
         both
     }
@@ -315,6 +331,7 @@ impl Both {
                 let (was, rest) = (before.at(point, *old), after.at(point, *old));
                 let new = after.at(point, *new);
                 let what = format!("{point:?}");
+                ramped(&new[..from], &was[..from], &what);
                 if how.shared {
                     assert!(loudest(rest) > 0.05, "the rest sounds");
                     let now = sum(rest, new);
@@ -330,6 +347,7 @@ impl Both {
         let end = *ends.iter().min().unwrap() - from;
         let (now, was) = (&after.master[from..], &before.master[from..]);
         same(now, was, end, limit, "Master");
+        ramped(&after.master[..from], &before.master[..from], "Master");
         // From there on, too, where nothing rings on.
         for strip in &how.others {
             assert!(loudest(&before.post[strip]) > 0.05, "{strip:?} sounds");
@@ -346,7 +364,7 @@ impl Both {
     fn matters(&self, d: &Disk, what: &str, without: impl FnOnce(&mut Document)) {
         let mut doc = self.old.clone();
         without(&mut doc);
-        let other = d.play(&doc, self.before.master.len());
+        let other = d.play(&doc, self.before.master.len(), self.block);
         let (off, _) = most_off(&other.master, &self.before.master);
         assert!(off > 0.01, "{what} is not heard: {off}");
     }
@@ -560,9 +578,11 @@ fn an_audio_track_with_fades() {
         length: CrossfadeLength::Frames(20_000),
         shape: FadeShape::SCurve,
     }));
-    let d = s.saved(&[
-        ("low", &tone(311.0, 96_000)),
-        ("high", &tone(1_234.5, 96_000)),
+    // Each side has a tone of its own.
+    let sides = |left, right| [tone(left, 96_000), tone(right, 96_000)];
+    let d = s.saved_in_stereo(&[
+        ("low".into(), sides(311.0, 467.3)),
+        ("high".into(), sides(1_234.5, 822.1)),
     ]);
     let b = d.same(&[vox], &[], How::default());
     b.matters(&d, "the crossfade", |doc| {
@@ -619,6 +639,31 @@ fn fader_pan_and_send_moves() {
             Command::Mixer(MixerCmd::SetAutomationMode { strips, mode }),
         );
     });
+    done(d.x);
+}
+
+/// A knob of the track's own plug-in moves. A plug-in gets its moves once a
+/// block, so the song plays in the bounce's blocks.
+#[test]
+fn a_knob_of_its_own_plug_in() {
+    let _g = serial();
+    let mut s = Song::new();
+    let (pad, strip) = (s.pad, s.strip);
+    s.notes(pad, tune(1, 12, 50));
+    let slot = s.gain(strip, 1.0);
+    let knob = AutomationTarget::PluginParam(slot, ParamId(GAIN));
+    s.notes(pad, moves(knob, 2.0));
+    let d = s.saved(&[]);
+    let block = Some(vizdaw_ffi::bounce::BLOCK);
+    let b = d.same(
+        &[pad],
+        &[],
+        How {
+            block,
+            ..How::default()
+        },
+    );
+    b.matters(&d, "the knob's moves", |doc| without_moves(doc, knob));
     done(d.x);
 }
 
@@ -859,7 +904,7 @@ fn a_muted_pad() {
                 arm,
             }),
         );
-        d.play(&doc, b.before.master.len())
+        d.play(&doc, b.before.master.len(), b.block)
     };
     let was = unmuted(&b.old, pad);
     // The file is there again.
@@ -1186,7 +1231,7 @@ fn a_bounce_converted_to_the_songs_bit_depth() {
         let format = ProjectFormatRow { sample_rate, depth };
         let row = d.wait(d.x.s.set_project_format(format).unwrap());
         assert_eq!(row.state, JobStateRow::Done, "{row:?}");
-        let now = d.play(&d.song(), b.before.master.len());
+        let now = d.play(&d.song(), b.before.master.len(), b.block);
         let (off, _) = most_off(&now.pre[&b.pairs[0].1], &b.before.pre[&strip]);
         let step = 0.5f32.powi(bits - 1);
         println!("{bits} bits: {off:e} off, {} steps", off / step);
