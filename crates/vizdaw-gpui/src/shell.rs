@@ -58,6 +58,7 @@ use crate::detail_pane::{self, DetailPaneState};
 use crate::drum_grid::{DrumGridState, DrumGridView};
 use crate::edit_focus::{self, Opened};
 use crate::frame_stats::{self, FrameStats};
+use crate::hidden_list::HiddenState;
 use crate::icons;
 use crate::list_editor::{ListEditor, ListState};
 use crate::menu_bar::MenuBar;
@@ -957,6 +958,10 @@ impl DocumentWindow {
             self.region_command(&RegionCommand::menu(action.id.clone()), window, cx);
             return;
         }
+        // A name still being typed comes before its track hides or locks.
+        if vizdaw_app::track_flags::is_command(&action.id) {
+            self.commit_rename(window, cx);
+        }
         self.sync_edit_pane(window, cx);
         let editor = self.pane_editor(cx);
         let doc = self.doc;
@@ -1707,12 +1712,16 @@ impl DocumentWindow {
     /// name trimmed; blank or unchanged sends nothing), Escape cancels,
     /// focus loss commits. A rename already open is committed first (as
     /// its field losing the focus would); then a track not shown does
-    /// nothing.
+    /// nothing, and a locked one says so.
     pub fn begin_rename(&mut self, lane: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.end_rename(true, window, cx);
         let Some(row) = self.lane(lane, cx) else {
             return;
         };
+        if row.locked {
+            self.set_status(&vizdaw_app::track_flags::locked_text(&row.name), cx);
+            return;
+        }
         let field = cx.new(|cx| TextInput::new("Name", cx).with_text(&row.name));
         let focus = field.focus_handle(cx);
         let subscriptions = vec![
@@ -1783,6 +1792,21 @@ impl DocumentWindow {
         }
     }
 
+    /// With tracks hidden, the mixer is made now, once, if none was read
+    /// yet: their count and list say whose channel is soloed or muted.
+    fn read_hidden_channels(&self, cx: &mut Context<Self>) {
+        let wanted = self.read_model(cx, |d| {
+            d.mixer().is_none() && d.hidden_lanes().next().is_some()
+        });
+        if self.kind == WindowKind::Document && wanted == Some(true) {
+            let doc = self.doc;
+            // Not `with_model`: nothing is notified from a draw.
+            self.app.update(cx, |s, _| {
+                s.store.with_document(doc, |d, _| d.ensure_mixer());
+            });
+        }
+    }
+
     /// Whether the shown sequence has track `lane`, hidden or not.
     fn has_lane(&self, lane: u64, cx: &App) -> bool {
         self.read_model(cx, |d| d.lanes().iter().any(|l| l.id == lane)) == Some(true)
@@ -1790,10 +1814,11 @@ impl DocumentWindow {
 
     /// A rename whose track is no longer there (Undo removed it, the
     /// lanes were fetched again without it) ends without a command. One
-    /// whose track hid is committed: the name was typed for it.
+    /// whose track hid is committed: the name was typed for it. One whose
+    /// track was locked ends with the status line naming what was typed.
     fn end_stale_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lane) = self.renaming()
-            && self.lane(lane, cx).is_none()
+            && self.lane(lane, cx).is_none_or(|l| l.locked)
         {
             self.end_rename(self.has_lane(lane, cx), window, cx);
         }
@@ -1852,11 +1877,7 @@ impl DocumentWindow {
             self.cancel_block_drag(cx);
         }
         self.arrangement.close_menus();
-        self.track_headers.add_menu_open = false;
-        self.track_headers.input_picker = None;
-        self.track_headers.routing_picker = None;
-        self.track_headers.menu = None;
-        self.track_headers.lane_menu = None;
+        self.track_headers.close_menus();
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -1966,12 +1987,7 @@ impl DocumentWindow {
         if self.release_roll_key(cx) {
             return true;
         }
-        let headers = std::mem::take(&mut self.track_headers.add_menu_open)
-            | self.track_headers.input_picker.take().is_some()
-            | self.track_headers.routing_picker.take().is_some()
-            | self.track_headers.menu.take().is_some()
-            | self.track_headers.lane_menu.take().is_some()
-            | self.escape_strips(cx);
+        let headers = self.track_headers.close_menus() | self.escape_strips(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
         let click_menu = self.click_menu.take().is_some();
@@ -2269,6 +2285,8 @@ struct RegionParts<'a> {
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
     /// The open header menu's entries.
     header_menu: Option<Vec<track_headers::HeaderEntry>>,
+    /// The hidden tracks: their count and list.
+    hidden: Option<HiddenState>,
     /// The open block menu's Takes ▸.
     block_takes: Option<track_headers::HeaderEntry>,
     selected: &'a [u64],
@@ -2372,6 +2390,7 @@ impl DocumentWindow {
                                 bars: parts.bars,
                                 picker: parts.picker,
                                 menu: parts.header_menu,
+                                hidden: parts.hidden,
                                 vertical_offset: self.arrangement.vertical_offset(),
                                 top_band: self.arrangement.top_band(),
                             },
@@ -2991,6 +3010,7 @@ impl Render for DocumentWindow {
         // The tempo lane's band and the rows' heights, before the scroll
         // is clamped to them.
         self.read_arrange_rows(cx);
+        self.read_hidden_channels(cx);
         // First, so the rows built below are the ones in view.
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
@@ -3007,6 +3027,7 @@ impl Render for DocumentWindow {
             header_bars,
             picker,
             header_menu,
+            hidden,
             block_takes,
             selected,
             status,
@@ -3057,6 +3078,7 @@ impl Render for DocumentWindow {
                 .unwrap_or_default(),
                 d.and_then(|d| self.track_headers.picker_rows(d)),
                 d.and_then(|d| self.track_headers.menu_entries(d)),
+                d.and_then(HiddenState::of),
                 d.and_then(|d| self.arrangement.block_takes(d)),
                 d.map(DocumentModel::selected_lanes).unwrap_or_default(),
                 d.and_then(|d| d.status().map(String::from)),
@@ -3169,6 +3191,10 @@ impl Render for DocumentWindow {
         }
         // A menu goes with its track, deleted or hidden.
         self.arrangement.close_stale_menus(&lanes);
+        // Nothing is hidden any more: its list closes.
+        if hidden.is_none() {
+            self.track_headers.hidden_open = false;
+        }
         // The picker's track went: so does the picker.
         if picker.is_none() {
             self.track_headers.input_picker = None;
@@ -3315,6 +3341,7 @@ impl Render for DocumentWindow {
                 bars: &header_bars,
                 picker,
                 header_menu,
+                hidden,
                 block_takes,
                 selected: &selected,
                 arranged,

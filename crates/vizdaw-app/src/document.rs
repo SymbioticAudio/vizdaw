@@ -1349,6 +1349,13 @@ impl DocumentModel {
         if name.is_empty() || unchanged {
             return;
         }
+        // Locked while the name was typed: say which name went.
+        if let Some(l) = self.lanes.iter().find(|l| l.id == lane && l.locked) {
+            let track = &l.name;
+            let said =
+                format!("{track} is locked. The new name \u{201C}{name}\u{201D} was not kept.");
+            return self.say(said);
+        }
         let edit = LaneEdit::Rename {
             seq,
             lane,

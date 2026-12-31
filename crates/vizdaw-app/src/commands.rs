@@ -624,6 +624,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         _ if crate::track_flags::is_command(id) => crate::track_flags::enabled(id, doc),
         _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
+        "track.rename" => selected_row(doc).is_some_and(|l| !l.locked),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
             doc.selected_seq().is_some()
@@ -786,9 +787,20 @@ pub fn perform_from_menu_in(
         return Err(refused(doc, e));
     }
     if id == "track.rename" {
+        // No field opens for a name that would be refused.
+        if let Some(l) = selected_row(doc).filter(|l| l.locked) {
+            let said = crate::track_flags::locked_text(&l.name);
+            return Err(refused(doc, unavailable(&said)));
+        }
         return Err(ControlError::dialog("Rename Track", &["name"]));
     }
     run_track(id, &[], doc, false).map_err(|e| refused(doc, e))
+}
+
+/// The selected track of the shown sequence.
+fn selected_row(doc: &DocumentModel) -> Option<&LaneRow> {
+    let id = doc.selected_lane()?;
+    doc.lanes().iter().find(|l| l.id == id)
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.

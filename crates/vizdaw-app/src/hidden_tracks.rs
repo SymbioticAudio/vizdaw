@@ -10,8 +10,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::mixer::StripRow;
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::snapshot::LaneRow;
+use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::arrangement::{ArrangementHit, MachineEvent};
 use crate::clipboard::EditPane;
@@ -32,7 +34,84 @@ pub fn left_out_text(count: usize) -> String {
     }
 }
 
+/// "3 hidden, 1 soloed" for the hidden tracks `rows`; `None` for none.
+pub fn count_text(rows: &[HiddenTrack]) -> Option<String> {
+    let count = rows.len();
+    match rows.iter().filter(|r| r.solo).count() {
+        _ if count == 0 => None,
+        0 => Some(format!("{count} hidden")),
+        n => Some(format!("{count} hidden, {n} soloed")),
+    }
+}
+
+/// A hidden track, as the list of them shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenTrack {
+    pub seq: u64,
+    pub lane: u64,
+    pub name: String,
+    pub kind: TrackKindRow,
+    /// It silences others, by its own solo or its channel's.
+    pub solo: bool,
+    /// It is silent, by its own mute or its channel's.
+    pub mute: bool,
+    pub locked: bool,
+}
+
+impl HiddenTrack {
+    /// "Guitar DI, soloed, muted, locked": its row for a screen reader.
+    pub fn label(&self) -> String {
+        let states = [
+            (self.solo, "soloed"),
+            (self.mute, "muted"),
+            (self.locked, "locked"),
+        ];
+        let mut out = self.name.clone();
+        for (_, word) in states.iter().filter(|s| s.0) {
+            out.push_str(", ");
+            out.push_str(word);
+        }
+        out
+    }
+}
+
 impl DocumentModel {
+    /// The shown sequence's hidden tracks for their list, in order.
+    /// Reads the mixer from the session while the document holds none
+    /// (see [`Self::ensure_mixer`]).
+    pub fn hidden_rows(&self) -> Vec<HiddenTrack> {
+        let Some(seq) = self.selected_seq() else {
+            return vec![];
+        };
+        if self.hidden_lanes().next().is_none() {
+            return vec![];
+        }
+        let rows = |dests: &[_], strips: &[StripRow]| {
+            self.hidden_lanes()
+                .map(|l| {
+                    let strip = StripFocus::strip_of(l, dests, strips)
+                        .and_then(|id| strips.iter().find(|s| s.id == id));
+                    HiddenTrack {
+                        seq,
+                        lane: l.id,
+                        name: l.name.clone(),
+                        kind: l.kind,
+                        solo: l.solo || strip.is_some_and(|s| s.solo),
+                        mute: l.mute || strip.is_some_and(|s| s.mute),
+                        locked: l.locked,
+                    }
+                })
+                .collect()
+        };
+        match self.mixer() {
+            Some(m) => rows(m.destinations(), &m.snapshot().strips),
+            None => match (self.session.mixer(), self.session.destinations()) {
+                (Ok(mixer), Ok(dests)) => rows(&dests, &mixer.strips),
+                _ => rows(&[], &[]),
+            },
+        }
+    }
+
     /// The shown sequence's tracks that are not hidden, in order: the
     /// arrangement's.
     pub fn visible_lanes(&self) -> impl Iterator<Item = &LaneRow> {
@@ -64,36 +143,9 @@ impl DocumentModel {
     }
 
     /// "3 hidden, 1 soloed": the shown sequence's hidden tracks, and how
-    /// many of them silence others, by their own solo or their channel's.
-    /// `None` with none hidden.
+    /// many of them silence others. `None` with none hidden.
     pub fn hidden_count_text(&self) -> Option<String> {
-        let hidden: Vec<&LaneRow> = self.hidden_lanes().collect();
-        if hidden.is_empty() {
-            return None;
-        }
-        let soloed = |dests: &[_], strips: &[vizdaw_ffi::mixer::StripRow]| {
-            hidden
-                .iter()
-                .filter(|l| {
-                    l.solo
-                        || StripFocus::strip_of(l, dests, strips)
-                            .is_some_and(|id| strips.iter().any(|s| s.id == id && s.solo))
-                })
-                .count()
-        };
-        let soloed = match self.mixer() {
-            Some(m) => soloed(m.destinations(), &m.snapshot().strips),
-            // No mixer was made yet: read it, as selecting a track does.
-            None => match (self.session.mixer(), self.session.destinations()) {
-                (Ok(mixer), Ok(dests)) => soloed(&dests, &mixer.strips),
-                _ => soloed(&[], &[]),
-            },
-        };
-        let count = hidden.len();
-        Some(match soloed {
-            0 => format!("{count} hidden"),
-            n => format!("{count} hidden, {n} soloed"),
-        })
+        count_text(&self.hidden_rows())
     }
 
     /// The view filter that keeps an edit off the hidden tracks the pane

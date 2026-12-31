@@ -234,6 +234,18 @@ const NEW: &str = "New MIDI Destination\u{2026}";
 const RENAME_2: &str = "Rename \u{201C}Take 2\u{201D}\u{2026}";
 const DELETE_2: &str = "Delete \u{201C}Take 2\u{201D}";
 
+/// The header menu's titles: `middle` after Takes, then Lock Track and Hide
+/// Track once they are offered, then `last`.
+fn titles_with(middle: &[&str], last: &[&str]) -> Vec<String> {
+    let flags: &[&str] = if core_control::track_flags::OFFERED {
+        &["Lock Track", "Hide Track"]
+    } else {
+        &[]
+    };
+    let all = [&[TS, EDIT, NEW, "Takes"], middle, flags, last].concat();
+    all.into_iter().map(String::from).collect()
+}
+
 /// README 328: the header's menu is Takes ▸, a separator and Colour ▸;
 /// Make Mine follows on a Co-Producer track. The selection stays.
 #[gpui::test]
@@ -245,12 +257,15 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     assert_eq!(w.header_menu(), None);
     w.right_press_row("Groove");
     assert_eq!(w.header_menu(), Some(30));
-    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour"]);
+    assert_eq!(w.titles(), titles_with(&["Colour"], &[]));
     w.click("menuitem", "Takes");
     // The tree records the open submenu's list after the menu's own rows;
     // Groove plays through no strip here, so Colour ▸ is disabled.
+    let flags = ["Lock Track", "Hide Track"];
+    let mut items = w.items();
+    items.retain(|i| !flags.contains(&i.0.as_str()));
     assert_eq!(
-        w.items(),
+        items,
         [
             (TS.into(), false, false),
             (EDIT.into(), false, false),
@@ -270,7 +285,7 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     w.fake.set_co_producer(3, 30, true);
     w.relanes(&app);
     w.right_press_row("Groove");
-    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour", "Make Mine"]);
+    assert_eq!(w.titles(), titles_with(&["Colour"], &["Make Mine"]));
     w.click("menuitem", "Make Mine");
     assert_eq!(w.header_menu(), None);
     assert!(
@@ -530,7 +545,7 @@ fn the_header_menu_takes_the_track_out_of_a_vca(cx: &mut TestAppContext) {
     w.right_press_row("Groove");
     assert_eq!(
         w.titles(),
-        [TS, EDIT, NEW, "Takes", "Colour", "Remove from VCA Drums"]
+        titles_with(&["Colour", "Remove from VCA Drums"], &[])
     );
     w.click("menuitem", "Remove from VCA Drums");
     assert_eq!(w.header_menu(), None);
@@ -564,7 +579,7 @@ fn the_header_colour_menu_sets_the_strip_colour(cx: &mut TestAppContext) {
     w.click("menuitem", "Colour");
     let titles = w.titles();
     assert_eq!(
-        titles[5..],
+        titles[titles_with(&["Colour"], &[]).len()..],
         [
             "None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"
         ],
@@ -580,4 +595,101 @@ fn the_header_colour_menu_sets_the_strip_colour(cx: &mut TestAppContext) {
         "{:?}",
         w.fake.calls()
     );
+}
+
+/// Lock Track and Hide Track follow Colour. They act on the clicked track,
+/// or on the whole selection when it is part of it.
+#[gpui::test]
+fn the_header_menu_hides_and_locks(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![takes_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    // A song with nothing hidden or locked shows them once they are offered.
+    w.right_press_row("Groove");
+    let offered = core_control::track_flags::OFFERED;
+    assert_eq!(w.find("menuitem", "Hide Track").is_some(), offered);
+    assert_eq!(w.find("menuitem", "Lock Track").is_some(), offered);
+    w.keys("escape");
+    let mut lanes = w.fake.lanes_of(3);
+    let mut third = vizdaw_app::testing::lane_row(32, "Pad", false);
+    third.locked = true;
+    lanes.push(third);
+    w.fake.set_lanes(3, lanes);
+    w.relanes(&app);
+    w.update_model(&app, |d| {
+        d.select_track(30, false);
+        d.select_track(31, true);
+    });
+    let locked = |lanes: &[u64], locked| LaneEdit::SetLocked {
+        seq: 3,
+        lanes: lanes.to_vec(),
+        locked,
+    };
+    // Outside the selection: the clicked track alone.
+    w.right_press_row("Pad");
+    assert_eq!(
+        w.titles(),
+        [
+            TS,
+            EDIT,
+            NEW,
+            "Takes",
+            "Colour",
+            "Unlock Track",
+            "Hide Track"
+        ]
+    );
+    w.click("menuitem", "Unlock Track");
+    assert_eq!(w.header_menu(), None);
+    assert_eq!(w.lane_edits(), [locked(&[32], false)]);
+    // Part of it: the whole selection, in one step.
+    let mut lanes = w.fake.lanes_of(3);
+    lanes[2].locked = true;
+    w.fake.set_lanes(3, lanes);
+    w.relanes(&app);
+    w.right_press_row("Chords");
+    w.click("menuitem", "Lock Track");
+    assert_eq!(w.lane_edits()[1..], [locked(&[30, 31], true)]);
+    w.right_press_row("Chords");
+    w.click("menuitem", "Hide Track");
+    let hide = LaneEdit::SetHidden {
+        seq: 3,
+        lanes: vec![30, 31],
+        hidden: true,
+    };
+    assert_eq!(w.lane_edits()[2..], [hide]);
+}
+
+/// What a lock refuses is dimmed in the menus of a locked track.
+#[gpui::test]
+fn a_locked_tracks_menu_is_dimmed(cx: &mut TestAppContext) {
+    let fake = takes_fake();
+    let mut lanes = fake.lanes_of(3);
+    lanes[0].locked = true;
+    lanes[0].midi_dest = Some(7);
+    fake.set_lanes(3, lanes);
+    fake.set_destinations(vec![vizdaw_app::testing::ext_dest(
+        7,
+        "Fake Synth",
+        Default::default(),
+    )]);
+    let mut s = setup(cx, vec![fake]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.right_press_row("Groove");
+    for title in [TS, EDIT, NEW, "Takes"] {
+        assert!(!w.item(title).1, "{title} is dimmed");
+    }
+    for title in ["Unlock Track", "Hide Track"] {
+        assert!(w.item(title).1, "{title}");
+    }
+    w.keys("escape");
+    let mut lanes = w.fake.lanes_of(3);
+    lanes[0].locked = false;
+    w.fake.set_lanes(3, lanes);
+    w.relanes(&app);
+    w.right_press_row("Groove");
+    for title in [TS, EDIT, NEW, "Takes"] {
+        assert!(w.item(title).1, "{title}");
+    }
 }

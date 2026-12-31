@@ -121,6 +121,8 @@ pub enum AppIcon {
     MonitorAuto,
     MonitorInput,
     MonitorOff,
+    /// A locked track. Its file is a placeholder.
+    Locked,
 }
 
 macro_rules! icon_file {
@@ -224,6 +226,7 @@ impl AppIcon {
         AppIcon::MonitorAuto,
         AppIcon::MonitorInput,
         AppIcon::MonitorOff,
+        AppIcon::Locked,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -481,6 +484,7 @@ impl AppIcon {
             ),
             AppIcon::MonitorInput => ("monitor.input", Standard, icon_file!(Standard, "monitor")),
             AppIcon::MonitorOff => ("monitor.off", Standard, icon_file!(Standard, "monitor-off")),
+            AppIcon::Locked => ("track.locked", Standard, icon_file!(Standard, "lock")),
         }
     }
 

@@ -1537,9 +1537,318 @@ fn a_hidden_track_has_no_header(cx: &mut TestAppContext) {
     });
     s.cx.run_until_parked();
     let labels: Vec<String> = s.header_children().into_iter().map(|(_, l)| l).collect();
-    assert_eq!(labels, vec![GROOVE, pad, "Add Track"]);
+    assert_eq!(labels, vec!["1 hidden", GROOVE, pad, "Add Track"]);
     let b = s.element("button", pad).bounds;
     assert_eq!((b.origin, b.size.height), (second, height));
     assert_eq!(renaming(&mut s), None);
     assert_eq!(s.renames(), ["Verse"], "typed for it before it hid");
+}
+
+// ---- Hidden and locked tracks ----
+
+/// Song's tracks: Groove; Guitar DI, soloed; Vocal guide, muted; Strings
+/// old, locked. The last three are hidden.
+fn hiding_fake() -> FakeSession {
+    let fake = demo_fake();
+    let mut rows = vec![lane_row(30, "Groove", false)];
+    for (id, name, kind) in [
+        (31, "Guitar DI", TrackKindRow::Audio),
+        (32, "Vocal guide", TrackKindRow::Audio),
+        (33, "Strings old", TrackKindRow::Instrument),
+    ] {
+        let mut l = lane_row(id, name, id == 32);
+        l.kind = kind;
+        l.solo = id == 31;
+        l.locked = id == 33;
+        l.hidden = true;
+        rows.push(l);
+    }
+    fake.set_lanes(3, rows);
+    fake
+}
+
+const COUNT: &str = "3 hidden, 1 soloed";
+
+impl Setup {
+    fn labels(&mut self, role: &str) -> Vec<String> {
+        let all = self.elements();
+        let of = all.into_iter().filter(|e| e.role == role);
+        of.map(|e| e.label).collect()
+    }
+
+    fn list_open(&mut self) -> bool {
+        self.find("text", "HIDDEN TRACKS").is_some()
+    }
+
+    /// Sets the tracks as another window or Co-Producer would.
+    fn set_rows(&mut self, rows: Vec<LaneRowT>) {
+        self.fake.set_lanes(3, rows);
+        let (doc, app) = (self.doc(), self.app.clone());
+        self.cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.store.with_document(doc, |d, _| {
+                    let mut next = d.snapshot().clone();
+                    next.version += 1;
+                    d.apply(next);
+                });
+                cx.notify();
+            })
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn edits(&self) -> Vec<LaneEdit> {
+        let all = self.fake.edits().into_iter();
+        all.filter_map(|e| match e {
+            EditCommand::Lane { edit } => Some(edit),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// A click `x` points into the first line of the row `label`.
+    fn click_in_row(&mut self, label: &str, x: f32) {
+        let o = self.element("button", label).bounds.origin;
+        self.click_at(point(o.x + px(x), o.y + px(13.)), Modifiers::none());
+    }
+}
+
+#[gpui::test]
+fn the_count_shows_only_when_something_is_hidden(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    assert!(!s.labels("menu").iter().any(|l| l.contains("hidden")));
+    let bare = s.header_children();
+    let mut rows = s.fake.lanes_of(3);
+    rows[1].hidden = true;
+    s.set_rows(rows.clone());
+    assert!(s.find("menu", "1 hidden").is_some());
+    rows[1].hidden = false;
+    s.set_rows(rows);
+    assert_eq!(s.header_children(), bare);
+
+    let mut s = setup(cx, hiding_fake());
+    let count = s.element("menu", COUNT);
+    let row = s.element("button", GROOVE);
+    let column = s.element("group", "Track Headers");
+    assert!(count.bounds.bottom() <= row.bounds.origin.y, "above");
+    assert!(count.bounds.origin.y >= column.bounds.origin.y);
+    assert!(count.bounds.right() <= column.bounds.right());
+    assert!(!s.list_open());
+    s.click("menu", COUNT);
+    assert!(s.list_open());
+    assert_eq!(s.element("menu", COUNT).value.as_deref(), Some("open"));
+}
+
+/// The state of the hidden tracks' channels is read once, not in each draw.
+#[gpui::test]
+fn the_count_is_drawn_without_reading(cx: &mut TestAppContext) {
+    let mut s = setup(cx, hiding_fake());
+    assert!(s.find("menu", COUNT).is_some());
+    let reads = s.fake.destination_reads();
+    for _ in 0..5 {
+        s.window
+            .update(&mut s.cx, |_, window, _| window.refresh())
+            .unwrap();
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.fake.destination_reads(), reads, "no read in a draw");
+}
+
+#[gpui::test]
+fn the_list_shows_each_hidden_track(cx: &mut TestAppContext) {
+    let mut s = setup(cx, hiding_fake());
+    s.click("menu", COUNT);
+    let rows = [
+        "Guitar DI, soloed",
+        "Vocal guide, muted",
+        "Strings old, locked",
+    ];
+    for label in rows {
+        assert!(s.find("group", label).is_some(), "{label}");
+    }
+    let locked = s.element("image", "Locked").bounds;
+    let last = s.element("group", rows[2]).bounds;
+    assert!(last.contains(&locked.center()), "on Strings old");
+    let shows = |s: &mut Setup| {
+        let all = s.labels("button");
+        all.into_iter()
+            .filter(|l| l.starts_with("Show "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shows(&mut s),
+        ["Show Guitar DI", "Show Vocal guide", "Show Strings old"]
+    );
+    assert_eq!(s.labels("menuitem"), ["Show All Hidden Tracks"]);
+    // Show is one step, and the list stays.
+    s.click("button", "Show Vocal guide");
+    let show = |lanes: Vec<u64>| LaneEdit::SetHidden {
+        seq: 3,
+        lanes,
+        hidden: false,
+    };
+    assert_eq!(s.edits(), [show(vec![32])]);
+    assert!(s.list_open());
+    assert_eq!(shows(&mut s), ["Show Guitar DI", "Show Strings old"]);
+    assert!(s.find("menu", "2 hidden, 1 soloed").is_some());
+    s.click("button", "Show Guitar DI");
+    assert!(s.list_open());
+    // None is left: the list and the count go.
+    s.click("button", "Show Strings old");
+    assert!(!s.list_open());
+    assert!(!s.labels("menu").iter().any(|l| l.contains("hidden")));
+    // One that hides later does not open it again.
+    let mut again = s.fake.lanes_of(3);
+    again[1].hidden = true;
+    s.set_rows(again);
+    assert!(s.find("menu", "1 hidden, 1 soloed").is_some());
+    assert!(!s.list_open());
+}
+
+#[gpui::test]
+fn show_all_and_esc_close_the_list(cx: &mut TestAppContext) {
+    let mut s = setup(cx, hiding_fake());
+    s.click("menu", COUNT);
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(!s.list_open());
+    // A click outside closes it, and does nothing else.
+    s.click("menu", COUNT);
+    s.click_in_row(GROOVE, 600.);
+    assert!(!s.list_open());
+    assert!(s.edits().is_empty());
+    s.click("menu", COUNT);
+    s.click("menuitem", "Show All Hidden Tracks");
+    let show = LaneEdit::SetHidden {
+        seq: 3,
+        lanes: vec![31, 32, 33],
+        hidden: false,
+    };
+    let step = (
+        "Show All Hidden Tracks".to_owned(),
+        vec![EditCommand::Lane { edit: show }],
+    );
+    assert_eq!(s.fake.edit_alls(), [step], "one step");
+    // The stand-in only notes that call: show them as the core would.
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().for_each(|l| l.hidden = false);
+    s.set_rows(rows);
+    assert!(!s.list_open());
+}
+
+#[gpui::test]
+fn everything_hidden_still_shows_the_count(cx: &mut TestAppContext) {
+    let fake = hiding_fake();
+    let mut rows = fake.lanes_of(3);
+    rows[0].hidden = true;
+    fake.set_lanes(3, rows);
+    let mut s = setup(cx, fake);
+    assert!(s.find("button", GROOVE).is_none());
+    s.click("menu", "4 hidden, 1 soloed");
+    s.click("button", "Show Groove");
+    assert!(s.find("button", GROOVE).is_some());
+}
+
+/// More hidden tracks than the window is tall: the list stays inside it.
+#[gpui::test]
+fn a_long_list_stays_in_the_window(cx: &mut TestAppContext) {
+    let fake = demo_fake();
+    let many = (0..60).map(|i| {
+        let mut l = lane_row(100 + i, &format!("Old take with a long name {i}"), false);
+        l.hidden = true;
+        l
+    });
+    fake.set_lanes(3, many.collect());
+    let mut s = setup(cx, fake);
+    s.click("menu", "60 hidden");
+    let window = s.cx.update(|window, _| window.viewport_size());
+    let first = s
+        .element("button", "Show Old take with a long name 0")
+        .bounds;
+    let row = s.element("group", "Old take with a long name 0").bounds;
+    assert!(first.right() <= row.right(), "the name leaves its room");
+    assert!(first.bottom() < window.height);
+    s.channel_click("button", "Show Old take with a long name 59");
+    assert!(s.find("menu", "59 hidden").is_some());
+}
+
+fn locked_fake() -> FakeSession {
+    let fake = demo_fake();
+    let mut rows = fake.lanes_of(3);
+    rows[1].locked = true;
+    fake.set_lanes(3, rows);
+    fake
+}
+
+const LOCKED: &str = "MIDI track, Chords, no destination, locked";
+
+#[gpui::test]
+fn a_locked_header_shows_it(cx: &mut TestAppContext) {
+    let mut s = setup(cx, locked_fake());
+    let row = s.element("button", LOCKED).bounds;
+    let lock = s.element("image", "Locked").bounds;
+    // Before the name, after the kind icon.
+    assert!(row.contains(&lock.center()));
+    let x = f32::from(lock.origin.x - row.origin.x);
+    assert!((24. ..=32.).contains(&x), "{x}");
+    // The other row has none.
+    assert_eq!(s.labels("image"), ["Locked"]);
+    // R does nothing, and does not select; M and S work.
+    s.click_in_row(LOCKED, 185.);
+    assert!(s.edits().is_empty(), "{:?}", s.edits());
+    assert!(s.selected().is_empty());
+    s.click_in_row(LOCKED, 143.);
+    s.click_in_row("MIDI track, Chords, no destination, muted, locked", 164.);
+    let flags = |mute, solo| LaneEdit::SetFlags {
+        seq: 3,
+        lane: 31,
+        mute,
+        solo,
+        arm: None,
+    };
+    assert_eq!(
+        s.edits(),
+        [flags(Some(true), None), flags(None, Some(true))]
+    );
+    // An unlocked track's R arms.
+    s.click_in_row(GROOVE, 185.);
+    assert_eq!(s.edits().len(), 3);
+}
+
+/// No field opens on a locked track's name, and the status line says why.
+#[gpui::test]
+fn a_locked_track_opens_no_rename(cx: &mut TestAppContext) {
+    let mut s = setup(cx, locked_fake());
+    s.double_click("button", LOCKED);
+    assert_eq!(s.renaming(), None);
+    let said = "Chords is locked. Nothing was changed.";
+    assert_eq!(s.status().as_deref(), Some(said));
+}
+
+/// A name being typed is committed before the window's own Lock or Hide;
+/// one whose track is locked from elsewhere is told, never lost silently.
+#[gpui::test]
+fn a_typed_name_survives_a_lock(cx: &mut TestAppContext) {
+    for id in ["track.lock", "track.hide"] {
+        let mut s = setup(cx, demo_fake());
+        s.click("button", CHORDS);
+        s.begin_rename(31);
+        s.cx.simulate_input("Verse");
+        s.cx.dispatch_action(RunCommand::new(id));
+        s.cx.run_until_parked();
+        assert_eq!(s.renaming(), None, "{id}");
+        let edits = s.edits();
+        assert_eq!(edits.len(), 2, "{id}: {edits:?}");
+        assert!(matches!(&edits[0], LaneEdit::Rename { name, .. } if name == "Verse"));
+    }
+    let mut s = setup(cx, demo_fake());
+    s.begin_rename(31);
+    s.cx.simulate_input("Verse");
+    let mut rows = s.fake.lanes_of(3);
+    rows[1].locked = true;
+    s.set_rows(rows);
+    assert_eq!(s.renaming(), None);
+    assert!(s.renames().is_empty());
+    let said = "Chords is locked. The new name \u{201C}Verse\u{201D} was not kept.";
+    assert_eq!(s.status().as_deref(), Some(said));
 }
