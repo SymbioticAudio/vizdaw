@@ -446,7 +446,7 @@ impl Plan {
 }
 
 /// `ms` of tail at `rate` Hz, in frames.
-fn tail_frames(ms: u32, rate: u32) -> u64 {
+pub(crate) fn tail_frames(ms: u32, rate: u32) -> u64 {
     u64::from(ms).saturating_mul(u64::from(rate)) / 1000
 }
 

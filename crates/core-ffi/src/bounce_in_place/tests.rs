@@ -1,0 +1,583 @@
+//! The renders of a bounce, and what their sound depends on. The sentences
+//! are tested through a session, in `tests/bounce_in_place.rs`.
+
+use super::*;
+use core_engine::fixtures::{Builder, Q};
+use core_model::automation::fader_norm;
+use core_model::command::{GroupCmd, LaneCmd, MixerCmd, NewLoop, NewMedia, RegionCmd, SequenceCmd};
+use core_model::event::{EventSpec, Fade};
+use core_model::ids::{AnyId, DestId};
+use core_model::input_fx::{Arp, InputFxKind};
+use core_model::lane::FxActsOn;
+use core_model::looper::LoopUnit;
+use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
+use core_model::sequence::Marker;
+
+struct Song {
+    b: Builder,
+    seq: SeqId,
+}
+
+/// A track, its instrument and its channel.
+#[derive(Clone, Copy)]
+struct Track {
+    lane: LaneId,
+    dest: DestId,
+    strip: StripId,
+}
+
+fn plugin(name: &str) -> PluginRef {
+    PluginRef::from_legacy(name)
+}
+
+fn note(beat: i64, beats: i64) -> EventSpec {
+    EventSpec::new(Tick(beat * Q), EventBody::note(60, 100, Tick(beats * Q)))
+}
+
+impl Song {
+    /// One audio track, "Vox", with two beats of audio at beat 0.
+    fn new() -> (Song, LaneId, StripId) {
+        let mut b = Builder::new();
+        let (seq, vox) = b.sequence("Song", "Vox", None).unwrap();
+        let mut s = Song { b, seq };
+        s.audio(vox, 0);
+        let path = s.doc().lane(seq, vox).unwrap().audio_out.unwrap();
+        let strip = s.b.strip_of(StripKind::AudioPath(path)).unwrap();
+        (s, vox, strip)
+    }
+
+    fn doc(&self) -> &Document {
+        self.b.doc()
+    }
+
+    fn run(&mut self, c: Command) -> Vec<AnyId> {
+        self.b.run(c).unwrap().created
+    }
+
+    fn mixer(&mut self, c: MixerCmd) -> Vec<AnyId> {
+        self.run(Command::Mixer(c))
+    }
+
+    /// Two beats of audio at `beat`.
+    fn audio(&mut self, lane: LaneId, beat: i64) -> EventId {
+        let n = self.doc().media().len();
+        let path = format!("Media/{n}.caf");
+        let m = self.b.media(&path, 48_000, 2).unwrap();
+        let none = Fade::default();
+        let at = beat * Q;
+        self.b
+            .region(self.seq, lane, at, m, 0, 48_000, 0.0, none, none)
+            .unwrap()
+    }
+
+    fn on(&mut self, name: &str, dest: DestId) -> LaneId {
+        let lane = self.b.lane(self.seq, name, Some(dest)).unwrap();
+        self.notes(lane, vec![note(0, 1)]);
+        lane
+    }
+
+    /// A track with a note, on an instrument of its own.
+    fn track(&mut self, name: &str) -> Track {
+        let (dest, _) = self.b.plugin_dest(name, plugin(name)).unwrap();
+        let lane = self.on(name, dest);
+        let strip = self.b.strip_of(StripKind::Instrument(dest)).unwrap();
+        Track { lane, dest, strip }
+    }
+
+    fn notes(&mut self, lane: LaneId, events: Vec<EventSpec>) {
+        let seq = self.seq;
+        self.run(Command::Event(core_model::command::EventCmd::Insert {
+            seq,
+            lane,
+            events,
+        }));
+    }
+
+    /// A MIDI region with a note.
+    fn region(&mut self, lane: LaneId, beat: i64, beats: i64) -> EventId {
+        let seq = self.seq;
+        self.run(Command::Region(RegionCmd::Insert {
+            seq,
+            lane,
+            tick: Tick(beat * Q),
+            length: Tick(beats * Q),
+            name: None,
+            events: vec![note(beat, 1)],
+        }));
+        let take = self.doc().lane(seq, lane).unwrap().active().unwrap();
+        let found = take
+            .events
+            .values()
+            .find(|e| e.tick == Tick(beat * Q) && matches!(e.body, EventBody::MidiRegion { .. }));
+        found.unwrap().id
+    }
+
+    /// An effect on `on` that listens to `from`.
+    fn key(&mut self, on: StripId, from: StripId) -> PluginInstanceId {
+        let slot = self.b.insert(on, plugin("Compressor")).unwrap();
+        self.mixer(MixerCmd::SetSidechain {
+            slot,
+            source: Some(from),
+        });
+        slot
+    }
+
+    fn send(&mut self, strip: StripId, to: StripId) {
+        let send = AuxSend::new(to);
+        self.mixer(MixerCmd::AddSend { strip, send });
+    }
+
+    fn mute(&mut self, lane: LaneId, mute: bool) {
+        let seq = self.seq;
+        self.run(Command::Lane(LaneCmd::SetFlags {
+            seq,
+            lane,
+            mute: Some(mute),
+            solo: None,
+            arm: None,
+        }));
+    }
+
+    /// A looper on `strip` with a loop that is on.
+    fn looper(&mut self, strip: StripId) -> PluginInstanceId {
+        let looper = core_host::builtin::looper::looper_ref();
+        let slot = self.b.insert(strip, looper).unwrap();
+        let seq = self.seq;
+        self.run(Command::Looper(LooperCmd::AddLayer {
+            slot,
+            seq,
+            loop_: 0,
+            media: NewMedia {
+                path: format!("Media/Loops/{}.caf", slot.0),
+                sample_rate: 48_000,
+                channels: 2,
+                length_frames: 48_000,
+                content_hash: "00".into(),
+                name: "Loop 1".into(),
+            },
+            row: NewLoop {
+                unit: LoopUnit::Beats,
+                count: 0,
+                beats: Some(2),
+                frames_exact: 48_000.0,
+                rate: 48_000.0,
+                bpm: 120.0,
+                beats_per_bar: 4,
+                offset_beats: 0.0,
+                on: true,
+                speed: 1.0,
+                reversed: false,
+            },
+        }));
+        slot
+    }
+
+    fn ask(&self, lanes: &[LaneId], regions: &[EventId]) -> InPlaceRequestRow {
+        InPlaceRequestRow {
+            seq: self.seq.0,
+            lanes: lanes.iter().map(|l| l.0).collect(),
+            regions: regions.iter().map(|r| r.0).collect(),
+        }
+    }
+
+    #[track_caller]
+    fn plan(&self, lanes: &[LaneId]) -> InPlacePlan {
+        plan(self.doc(), &self.ask(lanes, &[])).unwrap()
+    }
+
+    #[track_caller]
+    fn plan_regions(&self, regions: &[EventId]) -> InPlacePlan {
+        plan(self.doc(), &self.ask(&[], regions)).unwrap()
+    }
+}
+
+/// Which channels each pass takes.
+fn taken_by(p: &InPlacePlan) -> Vec<Vec<StripId>> {
+    let strips = |x: &Pass| x.strips.iter().map(|(_, s)| *s).collect();
+    p.passes.iter().map(strips).collect()
+}
+
+fn has_loops(doc: &Document, strip: StripId) -> bool {
+    loopers(doc.mixer(), strip).next().is_some()
+}
+
+#[test]
+fn a_synth_track_and_an_audio_track_share_a_pass() {
+    let (mut s, vox, path) = Song::new();
+    let pad = s.track("Pad");
+    // Chosen in another order: they go by their place in the song.
+    let p = s.plan(&[pad.lane, vox]);
+    let lanes: Vec<LaneId> = p.parts.iter().map(|p| p.lane).collect();
+    assert_eq!(lanes, [vox, pad.lane]);
+    assert_eq!(p.passes.len(), 1);
+    assert_eq!(p.passes[0].parts, p.parts);
+    assert_eq!(p.passes[0].strips, [(0, path), (1, pad.strip)]);
+    assert_eq!((p.seq, p.rate), (s.seq, 48_000));
+}
+
+#[test]
+fn two_tracks_on_one_instrument_take_two_passes() {
+    let (mut s, vox, path) = Song::new();
+    let pad = s.track("Pad");
+    let lead = s.on("Lead", pad.dest);
+    let p = s.plan(&[pad.lane, lead]);
+    assert_eq!(taken_by(&p), [[pad.strip], [pad.strip]]);
+    assert_eq!(p.passes[0].parts, [p.parts[0].clone()]);
+    assert_eq!(p.passes[1].parts, [p.parts[1].clone()]);
+    assert_eq!(p.passes[1].strips, [(1, pad.strip)]);
+    // Another track goes with the first; a track that is not bounced is only
+    // left out.
+    let p = s.plan(&[vox, pad.lane, lead]);
+    assert_eq!(taken_by(&p), [vec![path, pad.strip], vec![pad.strip]]);
+    assert_eq!(taken_by(&s.plan(&[vox, pad.lane])), [[path, pad.strip]]);
+}
+
+#[test]
+fn a_muted_track_has_a_pass_and_a_copy_of_its_own() {
+    let (mut s, vox, path) = Song::new();
+    let kick = s.track("Kick");
+    let bass = s.track("Bass");
+    s.key(bass.strip, kick.strip);
+    s.mute(kick.lane, true);
+    let p = s.plan(&[vox, kick.lane, bass.lane]);
+    assert_eq!(
+        taken_by(&p),
+        [vec![path, bass.strip], vec![kick.strip]],
+        "the kick does not duck the bass in the song"
+    );
+    let muted = |x: &Pass| x.doc.lane(s.seq, kick.lane).unwrap().mute;
+    assert_eq!(
+        p.passes.iter().map(muted).collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+#[test]
+fn a_key_that_would_be_cut_has_a_pass_of_its_own() {
+    for through_bus in [false, true] {
+        let (mut s, _, _) = Song::new();
+        let kick = s.track("Kick");
+        let bass = s.track("Bass");
+        let from = if through_bus {
+            let bus = s.b.bus("Key").unwrap();
+            s.send(kick.strip, bus);
+            bus
+        } else {
+            kick.strip
+        };
+        let slot = s.key(bass.strip, from);
+        let both = [kick.lane, bass.lane];
+        // All of the key plays.
+        assert_eq!(taken_by(&s.plan(&both)), [[kick.strip, bass.strip]]);
+        // Of the snare on the same channel nothing would be heard.
+        s.on("Snare", kick.dest);
+        assert_eq!(taken_by(&s.plan(&both)), [[kick.strip], [bass.strip]]);
+        s.mixer(MixerCmd::SetBypass { slot, bypass: true });
+        assert_eq!(taken_by(&s.plan(&both)), [[kick.strip, bass.strip]]);
+    }
+}
+
+#[test]
+fn regions_of_a_key_cut_it_too() {
+    let (mut s, _, _) = Song::new();
+    let kick = s.track("Kick");
+    let bass = s.track("Bass");
+    s.key(bass.strip, kick.strip);
+    let (a, b) = (s.region(kick.lane, 4, 2), s.region(bass.lane, 4, 2));
+    let p = s.plan_regions(&[a, b]);
+    assert_eq!(taken_by(&p), [[kick.strip], [bass.strip]]);
+    // The same regions where nothing listens.
+    let (c, d) = (s.track("C"), s.track("D"));
+    let (e, f) = (s.region(c.lane, 4, 2), s.region(d.lane, 4, 2));
+    assert_eq!(s.plan_regions(&[e, f]).passes.len(), 1);
+}
+
+#[test]
+fn loops_go_from_the_channels_taken_only() {
+    let (mut s, vox, path) = Song::new();
+    let kick = s.track("Kick");
+    let bass = s.track("Bass");
+    s.key(bass.strip, kick.strip);
+    s.looper(kick.strip);
+    s.looper(path);
+    let p = s.plan(&[bass.lane]);
+    assert!(has_loops(&p.passes[0].doc, kick.strip), "a key's stay");
+    let p = s.plan(&[vox]);
+    assert!(!has_loops(&p.passes[0].doc, path));
+    assert!(has_loops(&p.passes[0].doc, kick.strip));
+    // The bass hears the kick's loops, which the kick's file is without.
+    let p = s.plan(&[kick.lane, bass.lane]);
+    assert_eq!(taken_by(&p), [[kick.strip], [bass.strip]]);
+    assert!(!has_loops(&p.passes[0].doc, kick.strip));
+    assert!(has_loops(&p.passes[1].doc, kick.strip));
+}
+
+#[test]
+fn the_outputs_of_an_instrument_stay_together() {
+    let (mut s, _, _) = Song::new();
+    let drums = s.track("Drums");
+    s.on("More", drums.dest);
+    let made = s.mixer(MixerCmd::AddInstrumentOutput {
+        dest: drums.dest,
+        index: 1,
+        name: "Drums 2".into(),
+    });
+    let AnyId::Strip(two) = made[0] else {
+        panic!("{made:?}")
+    };
+    // The notes of both come in one channel: a pass without it takes nothing
+    // away from the other.
+    s.key(drums.strip, two);
+    let p = s.plan(&[drums.lane]);
+    assert_eq!(taken_by(&p), [[drums.strip, two]]);
+}
+
+#[test]
+fn regions_that_overlap_are_in_the_plan() {
+    let (mut s, vox, _) = Song::new();
+    let first = s.audio(vox, 8);
+    let second = s.audio(vox, 9);
+    let p = s.plan_regions(&[second]);
+    let both = Part {
+        lane: vox,
+        regions: Some(BTreeSet::from([first, second])),
+    };
+    assert_eq!(p.parts, [both]);
+    assert_eq!(p.passes[0].parts, p.parts);
+}
+
+/// Bass, ducked by Kick, whose channel also gets the bus Room; Other is
+/// heard by neither.
+struct Ducked {
+    s: Song,
+    bass: Track,
+    kick: Track,
+    other: Track,
+    room: StripId,
+    slot: PluginInstanceId,
+    parts: Vec<Part>,
+}
+
+fn ducked() -> Ducked {
+    let (mut s, _, _) = Song::new();
+    let bass = s.track("Bass");
+    let kick = s.track("Kick");
+    let other = s.track("Other");
+    let room = s.b.bus("Room").unwrap();
+    let key = s.b.bus("Key").unwrap();
+    for from in [kick.strip, room] {
+        let output = Output::Bus(key);
+        s.mixer(MixerCmd::SetOutput {
+            strip: from,
+            output,
+        });
+    }
+    let slot = s.key(bass.strip, key);
+    let parts = s.plan(&[bass.lane]).parts;
+    Ducked {
+        s,
+        bass,
+        kick,
+        other,
+        room,
+        slot,
+        parts,
+    }
+}
+
+impl Ducked {
+    fn depends(&self) -> Depends {
+        depends(self.s.doc(), self.s.seq, &self.parts, 48_000)
+    }
+}
+
+/// Whether what the bass depends on stays the same through `edit`.
+fn same(edit: impl FnOnce(&mut Ducked)) -> bool {
+    let mut x = ducked();
+    let before = x.depends();
+    assert!(before == x.depends());
+    edit(&mut x);
+    before == x.depends()
+}
+
+fn gain(strip: StripId) -> MixerCmd {
+    MixerCmd::SetGain {
+        strip,
+        gain_db: -6.0,
+    }
+}
+
+fn move_at(target: AutomationTarget) -> Vec<EventSpec> {
+    vec![EventSpec::new(
+        Tick(Q),
+        EventBody::automation(target, fader_norm(-6.0)),
+    )]
+}
+
+#[test]
+fn depends_ignores() {
+    assert!(same(|x| drop(x.s.mixer(gain(x.bass.strip)))), "its fader");
+    assert!(
+        same(|x| {
+            let strip = x.bass.strip;
+            x.s.mixer(MixerCmd::SetPan { strip, pan: 0.5 });
+        }),
+        "its pan"
+    );
+    assert!(
+        same(|x| {
+            let (seq, lane, strip) = (x.s.seq, x.bass.lane, x.bass.strip);
+            let name = "Low".to_string();
+            x.s.mixer(MixerCmd::RenameStrip {
+                strip,
+                name: name.clone(),
+            });
+            x.s.run(Command::Lane(LaneCmd::Rename { seq, lane, name }));
+        }),
+        "its name"
+    );
+    assert!(
+        same(|x| x.s.notes(x.other.lane, vec![note(2, 1)])),
+        "a note that reaches no key"
+    );
+    assert!(
+        same(|x| {
+            let seq = x.s.seq;
+            let marker = Marker {
+                tick: Tick(4 * Q),
+                name: "Verse".into(),
+            };
+            x.s.run(Command::Sequence(SequenceCmd::SetMarkers {
+                seq,
+                markers: [marker].into_iter().collect(),
+            }));
+        }),
+        "a marker"
+    );
+    assert!(same(|x| x.s.mute(x.bass.lane, true)), "its mute");
+    assert!(
+        same(|x| {
+            let hall = x.s.b.bus("Hall").unwrap();
+            x.s.send(x.bass.strip, hall);
+        }),
+        "its sends"
+    );
+    assert!(
+        same(|x| {
+            let moves = move_at(AutomationTarget::StripFader(x.bass.strip));
+            x.s.notes(x.bass.lane, moves);
+        }),
+        "its fader's moves"
+    );
+    assert!(
+        same(|x| {
+            x.s.on("Lead", x.bass.dest);
+        }),
+        "another track's note on its channel, which no pass plays"
+    );
+}
+
+#[test]
+fn depends_sees() {
+    assert!(
+        !same(|x| x.s.notes(x.bass.lane, vec![note(2, 1)])),
+        "a source note"
+    );
+    assert!(
+        !same(|x| {
+            let params = vec![(ParamId(1), 0.5)];
+            let slot = x.slot;
+            x.s.mixer(MixerCmd::SetPluginParams { slot, params });
+        }),
+        "a plug-in parameter"
+    );
+    assert!(
+        !same(|x| x.s.notes(x.kick.lane, vec![note(2, 1)])),
+        "a key's note"
+    );
+    assert!(!same(|x| drop(x.s.mixer(gain(x.kick.strip)))), "its fader");
+    assert!(
+        !same(|x| x.s.send(x.other.strip, x.room)),
+        "a send into the key's bus"
+    );
+    assert!(
+        !same(|x| x.s.b.tempo(x.s.seq, &[(0, 121, false)]).unwrap()),
+        "the tempo"
+    );
+}
+
+#[test]
+fn depends_sees_the_rest_that_is_heard() {
+    assert!(
+        !same(|x| {
+            let (slot, bypass) = (x.slot, true);
+            x.s.mixer(MixerCmd::SetBypass { slot, bypass });
+        }),
+        "a bypass"
+    );
+    assert!(!same(|x| x.s.mute(x.kick.lane, true)), "a key's mute");
+    assert!(
+        !same(|x| {
+            let moves = move_at(AutomationTarget::StripFader(x.kick.strip));
+            x.s.notes(x.other.lane, moves);
+        }),
+        "a key's fader moves, on any track"
+    );
+    assert!(
+        !same(|x| {
+            let made = x.s.run(Command::Groups(GroupCmd::NewVca {
+                name: "All".into(),
+                colour: core_model::mixer::Swatch::Red,
+                members: vec![x.kick.strip],
+            }));
+            assert!(matches!(made[0], AnyId::Vca(_)));
+        }),
+        "a VCA on a key"
+    );
+    assert!(
+        !same(|x| {
+            let (seq, lane) = (x.s.seq, x.bass.lane);
+            let chain = vec![InputFx::new(InputFxKind::Arpeggiator(Arp::default()))];
+            x.s.run(Command::Lane(LaneCmd::SetInputFx { seq, lane, chain }));
+            let acts_on = FxActsOn::Playback;
+            x.s.run(Command::Lane(LaneCmd::SetFxActsOn { seq, lane, acts_on }));
+        }),
+        "its MIDI effects"
+    );
+    let x = ducked();
+    let (doc, seq) = (x.s.doc(), x.s.seq);
+    assert!(
+        x.depends() != depends(doc, seq, &x.parts, 44_100),
+        "the rate"
+    );
+    assert!(
+        x.depends() != depends(doc, SeqId(99), &x.parts, 48_000),
+        "a sequence that is gone"
+    );
+}
+
+/// A region put over a bounced one covers part of it.
+#[test]
+fn depends_sees_a_region_that_overlaps_now() {
+    let (mut s, vox, _) = Song::new();
+    let first = s.audio(vox, 8);
+    let parts = s.plan_regions(&[first]).parts;
+    let of = |s: &Song| depends(s.doc(), s.seq, &parts, 48_000);
+    let before = of(&s);
+    s.audio(vox, 12);
+    assert!(before == of(&s), "one that only follows");
+    s.audio(vox, 9);
+    assert!(before != of(&s));
+}
+
+/// A kick that ducks the bass is a key, also when both are bounced.
+#[test]
+fn a_source_that_keys_another_is_seen_as_a_key() {
+    let mut x = ducked();
+    x.parts = x.s.plan(&[x.bass.lane, x.kick.lane]).parts;
+    let before = x.depends();
+    x.s.mixer(gain(x.bass.strip));
+    assert!(before == x.depends());
+    x.s.mixer(gain(x.kick.strip));
+    assert!(before != x.depends());
+}

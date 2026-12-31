@@ -22,6 +22,7 @@ pub mod automation;
 pub mod autowrite;
 pub mod blocks;
 pub mod bounce;
+mod bounce_in_place;
 pub mod builtin_sound;
 pub mod bundled;
 pub mod catalog;
@@ -110,6 +111,7 @@ pub use bounce::{
     BounceSourceRow, BouncedFileRow, ContainerRow, LOUDEST_TARGET, LoudnessRow, PEAK_CEILING,
     QUIETEST_TARGET, bounce_settings, set_bounce_settings,
 };
+pub use bounce_in_place::{InPlaceCheckRow, InPlaceRequestRow};
 pub use builtin_sound::BuiltinSound;
 pub use bundled::{
     DefaultEqRow, bundled_au_present, bundled_eq_name, default_eq, default_eq_note, install_multiq,
