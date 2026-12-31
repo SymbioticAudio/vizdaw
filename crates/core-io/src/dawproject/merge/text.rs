@@ -188,6 +188,15 @@ pub fn track_locked(name: &str) -> String {
     format!("{name} is locked")
 }
 
+/// Why a merge is refused: the other DAW's edit goes into sequence `name`,
+/// where it would change a locked track.
+pub fn sequence_locked(name: &str) -> String {
+    format!(
+        "The other DAW changed \u{201c}{name}\u{201d}, which has a locked track. \
+         Unlock it and merge again."
+    )
+}
+
 /// `secs` since 1970 as a UTC date, `yyyy-mm-dd` (days to the civil
 /// calendar, proleptic Gregorian).
 pub fn utc_date(secs: u64) -> String {

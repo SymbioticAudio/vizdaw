@@ -50,7 +50,11 @@
 //! - a device state theirs dropped (no command clears one);
 //! - whatever would change a locked track of ours ([`text::track_locked`]):
 //!   its deletion, name, notes, regions and curves, alternate takes too.
-//!   Its strip merges as any other.
+//!   Its strip merges as any other, but a send or bus theirs removed stays
+//!   when that would delete or renumber the track's points.
+//!
+//! An edit inside a used sequence that would change a locked track there
+//! refuses the whole merge ([`text::sequence_locked`]).
 //!
 //! A send or output theirs aims at a bus ours deleted is
 //! [`Outcome::DeletedHere`]: the send is not made; a matched strip keeps
@@ -74,8 +78,10 @@ use crate::dawproject::record::{
 };
 use crate::dawproject::units::nearest_swatch;
 use crate::report::{ItemKind, Report};
+use core_model::automation::AutomationTarget;
 use core_model::document::Document;
-use core_model::event::EventBody;
+use core_model::error::ModelError;
+use core_model::event::{Event, EventBody};
 use core_model::ids::{EventId, LaneId, SeqId, StripId};
 use core_model::lane::Lane;
 use core_model::time::PPQ;
@@ -237,6 +243,8 @@ pub struct MergePlan {
 /// its export ID), so the report notes [`text::SNAPSHOT_CHOSEN`].
 /// `Refused(SEQUENCE_GONE)` when `ours` no longer has the snapshot's
 /// sequence.
+/// `Refused` with [`text::sequence_locked`] when theirs' edit would change a
+/// locked track inside a used sequence.
 pub fn plan(
     base: Snapshot,
     theirs: Theirs,
@@ -328,6 +336,7 @@ pub fn plan(
     for row in 0..matches.strips.len() {
         d.strip(row);
     }
+    d.keep_locked_sends();
     d.unplaced_curves();
     stop(cancel)?;
     for row in 0..matches.markers.len() {
@@ -378,7 +387,7 @@ pub fn plan(
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
     stop(cancel)?;
-    plan.report.merge(lines);
+    plan.report.merge(lines?);
     stop(cancel)?;
     Ok(plan)
 }
@@ -828,11 +837,13 @@ fn held_lines(
 /// elsewhere) `plan`'s merge would list, from a dry run of the apply on a
 /// clone of `ours` (Task 6b fix round 1), so the preview lists what the
 /// merge will. Only edits inside uses make them: without a `Theirs` notes,
-/// regions or curve decision there is nothing to run. A failing dry run
-/// lists nothing (the real apply reports the failure); `cancel` stops it
+/// regions or curve decision there is nothing to run. A dry run a locked
+/// track refuses is the plan's refusal, so the preview promises nothing the
+/// merge will not do; one that fails otherwise lists nothing (the real apply
+/// reports the failure). `cancel` stops it
 /// midway (and `plan` then answers `Cancelled`). Each line keeps the real
 /// apply's count, past the details it keeps (Task 7).
-fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Report {
+fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Report, IoError> {
     let mut out = Report::default();
     // A bus removed may take ours' send curves with it
     // (`text::SEND_CURVES_GONE`).
@@ -842,21 +853,26 @@ fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Report {
             || (d.outcome == Outcome::Removed && d.unit == Unit::Bus)
     });
     if !edits {
-        return out;
+        return Ok(out);
     }
     let mut h = core_model::history::History::new(ours.clone());
     let mut report = Report::default();
-    if h.begin(super::apply::LABEL).is_err()
-        || super::apply::apply_merge_until(&mut h, plan, "0000-00-00", &mut report, cancel).is_err()
-    {
-        return out;
+    let ran = h.begin(super::apply::LABEL).and_then(|()| {
+        super::apply::apply_merge_until(&mut h, plan, "0000-00-00", &mut report, cancel)
+    });
+    match ran {
+        Ok(()) => {}
+        Err(e @ (ModelError::TrackLocked { .. } | ModelError::Refused(_))) => {
+            return Err(IoError::Refused(e.to_string()));
+        }
+        Err(_) => return Ok(out),
     }
     out.items = report
         .items
         .into_iter()
         .filter(|i| super::apply::APPLIED_LINES.contains(&i.what.as_str()))
         .collect();
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- sides
@@ -1644,6 +1660,74 @@ impl<'a> Decider<'a> {
             d.what = format!("{} ({why})", d.what);
             self.not_applied.insert(at);
         }
+    }
+
+    /// A send theirs removed, alone or with its bus, stays when a locked
+    /// track holds points on it or on a later send of its strip: removing it
+    /// would delete the first and renumber the others. So does the bus. Each
+    /// becomes a [`text::NOT_APPLIED`] conflict.
+    fn keep_locked_sends(&mut self) {
+        let mut kept = Vec::new();
+        for (at, d) in self.out.iter().enumerate() {
+            let on = match (&d.unit, d.outcome) {
+                (Unit::Send(to), Outcome::Theirs) if !self.theirs_sends(d.row, *to) => {
+                    let ends = self.ours_strip(d.row).zip(self.ours_strip(*to));
+                    ends.and_then(|(from, to)| self.send_held(from, to))
+                }
+                (Unit::Bus, Outcome::Removed) => self.ours_strip(d.row).and_then(|bus| {
+                    let mut strips = self.ours_doc.mixer().strips().keys();
+                    strips.find_map(|from| self.send_held(*from, bus))
+                }),
+                _ => None,
+            };
+            kept.extend(on.map(|track| (at, text::track_locked(track))));
+        }
+        for (at, why) in kept {
+            let Some(d) = self.out.get_mut(at) else {
+                continue;
+            };
+            if d.unit == Unit::Bus {
+                d.what.push_str(": deleted in the other DAW");
+                self.plain.insert(at);
+            }
+            d.outcome = Outcome::Conflict;
+            d.what = format!("{} ({why})", d.what);
+            self.not_applied.insert(at);
+        }
+    }
+
+    /// Ours' strip of strip row `row`.
+    fn ours_strip(&self, row: usize) -> Option<StripId> {
+        let o = self.m.strips.get(row)?.ours?;
+        self.ours_strips.strips.get(o)?.strip.map(StripId)
+    }
+
+    /// Whether theirs' strip of row `row` sends to strip row `to`.
+    fn theirs_sends(&self, row: usize, to: usize) -> bool {
+        let t = self.m.strips.get(row).and_then(|r| r.theirs);
+        t.and_then(|t| self.strip_of(Side::Theirs, t))
+            .is_some_and(|s| {
+                let mut sends = s.sends.iter();
+                sends.any(|x| self.skey(Side::Theirs, x.0) == Some(to))
+            })
+    }
+
+    /// The locked track, of any sequence and by a point in any take, that
+    /// removing `from`'s first send to `to` would change.
+    fn send_held(&self, from: StripId, to: StripId) -> Option<&'a str> {
+        let mut sends = self.ours_doc.mixer().strip(from).ok()?.sends.iter();
+        let first = sends.position(|s| s.target == to)?;
+        let moves = |e: &Event| match e.body {
+            EventBody::Automation {
+                target: AutomationTarget::SendLevel(strip, i),
+                ..
+            } => strip == from && usize::from(i.0) >= first,
+            _ => false,
+        };
+        let sequences = self.ours_doc.sequences().values();
+        let mut locked = sequences.flat_map(|s| &s.lanes).filter(|l| l.locked);
+        let holds = |l: &&Lane| l.takes.iter().any(|t| t.events.values().any(moves));
+        locked.find(holds).map(|l| l.name.as_str())
     }
 
     /// A track new on both sides with one name and type (`pair_twins`):

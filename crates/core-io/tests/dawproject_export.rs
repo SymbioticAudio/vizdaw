@@ -23,7 +23,9 @@ use core_io::report::{ItemKind, Report};
 use core_io::xml::Tree;
 use core_model::automation::AutomationMode;
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, LaneCmd, MixerCmd, RoutingCmd, SequenceCmd, SettingsCmd};
+use core_model::command::{
+    Command, EventCmd, LaneCmd, MixerCmd, RoutingCmd, SequenceCmd, SettingsCmd,
+};
 use core_model::document::{Document, SongInfo};
 use core_model::event::{EventBody, Fade};
 use core_model::file;
@@ -524,6 +526,37 @@ fn mixed_track_splits() {
     );
     assert_eq!(it.details, vec!["Keys".to_string()]);
     assert_eq!(x.report.summary.tracks, 2);
+}
+
+/// The export reads the song with its muted regions unmuted, on a copy: a
+/// lock on their track changes nothing in the file.
+#[test]
+fn a_muted_region_on_a_locked_track_exports() {
+    let mut b = Builder::new();
+    let (seq, vox) = b.sequence("Song", "Vox", None).unwrap();
+    let out = output(&mut b, "Vox out");
+    route(&mut b, seq, vox, out);
+    let media = b.media("Media/a.caf", 48_000, 2).unwrap();
+    let (none, len) = (Fade::default(), 48_000);
+    let region = b
+        .region(seq, vox, 0, media, 0, len, 0.0, none, none)
+        .unwrap();
+    b.run(Command::Event(EventCmd::SetMute {
+        events: vec![region],
+        mute: true,
+    }))
+    .unwrap();
+    let open = b.doc().clone();
+    b.run(Command::Lane(LaneCmd::SetLocked {
+        seq,
+        lanes: vec![vox],
+        locked: true,
+    }))
+    .unwrap();
+    let (open, locked) = (run(&open, seq), run(b.doc(), seq));
+    assert!(open.project_xml.contains("enable=\"false\""));
+    assert_eq!(locked.project_xml, open.project_xml);
+    assert_eq!(locked.report, open.report);
 }
 
 /// A document with every state the export lists (with `NoPlist`).
