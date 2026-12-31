@@ -9,9 +9,9 @@ use core_model::ids::{LaneId, MediaId, SeqId, StripId, VcaId};
 use core_model::input_fx::InputFx;
 use core_model::meter::MeterMap;
 use core_model::mixer::{AuxSend, PluginSlot, Strip};
-use core_model::query::bounced::{Part, plays_on_between_regions};
+use core_model::query::ResolvedEvent;
+use core_model::query::bounced::Part;
 use core_model::query::routing::strip_for;
-use core_model::query::{ResolvedEvent, seq_length};
 use core_model::tempo::TempoMap;
 use core_model::time::Tick;
 use std::collections::BTreeSet;
@@ -33,8 +33,9 @@ pub(super) struct PartSound {
     /// With the regions that overlap it now.
     part: Part,
     loose: bool,
-    /// How far it hears MIDI effects that play on to the song's end.
-    end: Option<Tick>,
+    /// Where the song stops in its render: MIDI effects that play on to the
+    /// song's end and the loops of a key stop there too.
+    end: Tick,
     /// Each channel taken, with whether its automation is off.
     pub(super) own: Vec<(StripId, bool, Vec<PluginSlot>)>,
     pub(super) keys: Vec<Strip>,
@@ -147,15 +148,14 @@ impl Heard {
             },
             ..d.clone()
         });
-        let (effects, end) = self.effects(seq);
         PartSound {
             part: self.part.clone(),
             loose: self.loose,
-            end,
+            end: self.end,
             own: own.collect(),
             vcas,
             instruments: instruments.collect(),
-            effects,
+            effects: self.effects(seq),
             missing: self.missing(seq, gone),
             files: files(doc, &events, &keys),
             keys,
@@ -184,9 +184,8 @@ impl Heard {
         key
     }
 
-    /// The tracks' MIDI effects that play into it, and how far it hears
-    /// them if any plays on to the song's end.
-    fn effects(&self, seq: SeqId) -> (Vec<(LaneId, Vec<InputFx>)>, Option<Tick>) {
+    /// The tracks' MIDI effects that play into it.
+    fn effects(&self, seq: SeqId) -> Vec<(LaneId, Vec<InputFx>)> {
         let doc = self.doc();
         let (own, keys) = self.fed();
         let hears = |lane: LaneId, dest| {
@@ -194,21 +193,12 @@ impl Heard {
                 .is_some_and(|s| keys.contains(&s) || (own.contains(&s) && lane == self.part.lane))
         };
         let lanes = doc.sequence(seq).into_iter().flat_map(|s| &s.lanes);
-        let lanes = lanes
-            .filter(|l| !l.mute && !l.acts_on.is_input() && hears(l.id, l.midi_dest))
-            .collect::<Vec<_>>();
-        let on = |l: &&core_model::lane::Lane| {
+        let lanes = lanes.filter(|l| !l.mute && !l.acts_on.is_input() && hears(l.id, l.midi_dest));
+        let on = |l: &core_model::lane::Lane| {
             let fx: Vec<_> = l.input_fx.iter().filter(|f| !f.bypass).cloned().collect();
             (!fx.is_empty()).then_some((l.id, fx))
         };
-        let plays_on = lanes.iter().any(|l| plays_on_between_regions(l));
-        (
-            lanes.iter().filter_map(on).collect(),
-            plays_on
-                .then(|| seq_length(doc, seq).ok())
-                .flatten()
-                .map(|end| end.min(self.end)),
-        )
+        lanes.filter_map(on).collect()
     }
 }
 

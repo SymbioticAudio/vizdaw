@@ -397,7 +397,7 @@ struct Ducked {
     parts: Vec<Part>,
 }
 
-fn ducked() -> Ducked {
+fn short() -> Ducked {
     let (mut s, _, _) = Song::new();
     let bass = s.track("Bass");
     let kick = s.track("Kick");
@@ -422,6 +422,13 @@ fn ducked() -> Ducked {
         slot,
         parts,
     }
+}
+
+/// The same in a song that ends long after the bass and its tail.
+fn ducked() -> Ducked {
+    let mut x = short();
+    x.s.notes(x.other.lane, vec![note(40, 1)]);
+    x
 }
 
 impl Ducked {
@@ -638,6 +645,9 @@ fn depends_sees_the_rest_that_is_heard() {
 #[test]
 fn depends_sees_a_region_that_overlaps_now() {
     let (mut s, vox, _) = Song::new();
+    // The song ends long after it.
+    let end = s.track("End");
+    s.notes(end.lane, vec![note(40, 1)]);
     let first = s.audio(vox, 8);
     let parts = s.plan_regions(&[first]).parts;
     let of = |s: &Song| s.depends(&parts);
@@ -682,7 +692,7 @@ fn what_comes_after_the_tail_is_not_heard() {
     assert!(same(kick(13)));
     assert!(same(kick(200)));
     // A key that plays on to the song's end does so past the tail too.
-    let mut x = ducked();
+    let mut x = short();
     x.s.effects(x.kick.lane, vec![arp(true)]);
     let before = x.depends();
     x.s.notes(x.other.lane, vec![note(5, 1)]);
@@ -691,6 +701,20 @@ fn what_comes_after_the_tail_is_not_heard() {
     let before = x.depends();
     x.s.notes(x.other.lane, vec![note(200, 1)]);
     assert!(before == x.depends());
+}
+
+/// The render stops with the song, and so does a key's loop: when the song
+/// ends inside the tail, a note anywhere that makes it longer is heard.
+#[test]
+fn a_song_that_ends_later_inside_the_tail_is_heard() {
+    let longer = |mut x: Ducked| {
+        x.s.looper(x.kick.strip);
+        let before = x.depends();
+        x.s.notes(x.other.lane, vec![note(5, 1)]);
+        before != x.depends()
+    };
+    assert!(longer(short()));
+    assert!(!longer(ducked()));
 }
 
 /// A control moves towards its next point, wherever that is.
@@ -785,6 +809,8 @@ fn a_reference_past_a_latched_effect_can_be_bounced() {
 #[test]
 fn a_track_that_is_gone_changes_only_its_own_part() {
     let mut x = ducked();
+    // The song ends no earlier without the track.
+    x.s.notes(x.kick.lane, vec![note(50, 1)]);
     x.parts = x.s.plan(&[x.bass.lane, x.other.lane]).parts;
     let before = x.depends();
     let (seq, lane) = (x.s.seq, x.other.lane);
