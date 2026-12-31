@@ -566,14 +566,51 @@ impl ParamRow {
     }
 }
 
-/// A plug-in's factory presets and the one its values match
-/// (plugin-suite Task 6; built-ins only, empty for any other).
+/// Whose a preset is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PresetFrom {
+    /// Built into a built-in effect.
+    Factory,
+    /// The user saved it.
+    Yours,
+}
+
+/// The preset a slot shows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CurrentPreset {
+    /// Whose it is.
+    pub from: PresetFrom,
+    /// Its name.
+    pub name: String,
+}
+
+/// One of the user's presets.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OwnPresetRow {
+    /// Its name. Two may have one name.
+    pub name: String,
+    /// Which file it was when listed, as 64 hexadecimal digits: what
+    /// replacing, renaming and deleting need.
+    pub mark: String,
+}
+
+/// The presets for the plug-in in a slot, and the one it shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PluginPresetsRow {
-    /// Their names, in the plug-in's order.
-    pub names: Vec<String>,
-    /// The index of the one whose every value the slot holds now.
-    pub current: Option<u32>,
+    /// A built-in's factory presets, in its order; none for any other.
+    pub factory: Vec<String>,
+    /// The user's, by name, as last listed.
+    pub yours: Vec<OwnPresetRow>,
+    /// How many files could not be read.
+    pub unreadable: u32,
+    /// There are more files than are listed.
+    pub more: bool,
+    /// The one the slot shows; none after a change.
+    pub current: Option<CurrentPreset>,
+    /// Why no preset can be used now: the plug-in is not running.
+    pub off_reason: Option<String>,
+    /// False: this slot has no presets at all (the looper, no plug-in).
+    pub offered: bool,
 }
 
 /// A parameter's taper (spec §10).

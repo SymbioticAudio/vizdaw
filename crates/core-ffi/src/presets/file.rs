@@ -57,6 +57,19 @@ pub struct PresetHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMark([u8; 32]);
 
+impl FileMark {
+    /// Its 64 hexadecimal digits.
+    pub fn to_hex(self) -> String {
+        blake3::Hash::from_bytes(self.0).to_hex().to_string()
+    }
+
+    /// The mark with these 64 hexadecimal digits.
+    pub fn from_hex(digits: &str) -> Option<FileMark> {
+        let hash = blake3::Hash::from_hex(digits).ok()?;
+        Some(FileMark(*hash.as_bytes()))
+    }
+}
+
 /// Why a preset file cannot be written or read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {

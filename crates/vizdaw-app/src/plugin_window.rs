@@ -385,11 +385,11 @@ impl PluginWindowModel {
         let Ok(p) = doc.session().plugin_presets(self.slot) else {
             return false;
         };
-        self.presets = p.names;
+        self.presets = p.factory;
         self.current_preset = p
             .current
-            .map(|i| i as usize)
-            .filter(|i| *i < self.presets.len());
+            .filter(|c| c.from == vizdaw_ffi::PresetFrom::Factory)
+            .and_then(|c| self.presets.iter().position(|n| *n == c.name));
         true
     }
 

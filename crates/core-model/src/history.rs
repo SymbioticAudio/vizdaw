@@ -469,14 +469,9 @@ impl History {
         std::mem::take(&mut self.dropped_for_size)
     }
 
-    /// Plug-in settings equal to `bytes` that a past, the present or a
-    /// future version holds.
-    pub fn shared_blob(&self, bytes: &[u8]) -> Option<Arc<[u8]>> {
-        self.held_blob(crate::state::blob_id(bytes), bytes)
-    }
-
-    /// [`History::shared_blob`] for bytes whose ID is known. The ID is only
-    /// a hash: the bytes decide.
+    /// Plug-in settings equal to `bytes`, whose ID is `id`, that a past, the
+    /// present or a future version holds. The ID is only a hash: the bytes
+    /// decide.
     fn held_blob(&self, id: StateBlobId, bytes: &[u8]) -> Option<Arc<[u8]>> {
         (self.past.iter().chain([&self.present]).chain(&self.future))
             .filter_map(|v| v.doc.state_arc(id))
@@ -629,7 +624,7 @@ impl History {
     /// error nothing changes. Loop files it leaves unused stay in the pool:
     /// the version it replaces may be the only other one that lists them.
     /// Plug-in settings it stores are not shared with the history's equal
-    /// ones ([`History::shared_blob`]): no caller amends with settings.
+    /// ones (`share_blob`): no caller amends with settings.
     pub fn amend(
         &mut self,
         cmd: &Command,

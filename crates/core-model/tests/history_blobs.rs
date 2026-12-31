@@ -165,10 +165,8 @@ fn same_id_other_bytes_are_not_shared() {
     let mut h = with_budget(tampered);
     assert_eq!(stored(&h).as_deref(), Some(&b"other bytes"[..]));
     set(&mut h, b"state-B");
-    assert_eq!(h.shared_blob(b"state-A"), None);
     set(&mut h, b"state-A");
     assert_eq!(stored(&h).as_deref(), Some(&b"state-A"[..]));
-    assert_eq!(h.shared_blob(b"state-A"), stored(&h));
     h.undo().unwrap();
     h.undo().unwrap();
     assert_eq!(stored(&h).as_deref(), Some(&b"other bytes"[..]));

@@ -75,6 +75,13 @@ impl PluginHost {
         })
     }
 
+    /// Whether slot `id` plays something else than the song's settings for
+    /// it, which it refused: its defaults, or what it had before an undo.
+    pub fn refuses_the_song(&mut self, history: &History, id: PluginInstanceId) -> bool {
+        self.live_mut(id)
+            .is_some_and(|l| kept_refused(l, history, id).is_some())
+    }
+
     /// Loads `sound` as one undo step `label`. False: it changed nothing,
     /// and there is no step.
     ///

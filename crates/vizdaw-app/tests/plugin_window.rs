@@ -821,6 +821,33 @@ fn builtin_window_offers_presets_and_choice_rows() {
     assert_eq!(w.preset_text(), "Custom");
 }
 
+/// Own presets Task 5: preset work begins and ends on the main thread, and
+/// runs on another; the fake's touches no file.
+#[test]
+fn the_scripted_session_does_preset_work() {
+    use vizdaw_app::session::DocSession;
+    use vizdaw_ffi::PresetFrom::Yours;
+    let f = builtin_fake();
+    let s: Arc<dyn DocSession> = f.clone();
+    let work = s.preset_load(10, "Bass".into(), Some(Yours), None).unwrap();
+    let done = std::thread::spawn(move || work.run()).join().unwrap();
+    s.preset_finish(done).unwrap();
+    let calls = f.calls();
+    let [load, finish] = &calls[calls.len() - 2..] else {
+        panic!("{calls:?}");
+    };
+    assert_eq!(
+        load,
+        "preset_load slot=10 name=Bass from=Some(Yours) mark=None"
+    );
+    assert_eq!(finish, "preset_finish slot=10");
+    let busy = VizError::Busy {
+        message: "later".into(),
+    };
+    f.set_call_error("preset_save", Some(busy));
+    assert!(s.preset_save(10, "Bass".into(), None).is_err());
+}
+
 #[test]
 fn picking_a_preset_runs_load_preset() {
     use vizdaw_ffi::control::ControlValue;

@@ -192,10 +192,12 @@ pub use revs::LaneRev;
 pub use selection::{SelectionRow, TickRange};
 pub use session::click::{ClickModeRow, ClickRow};
 pub use session::co_producer_mixer::CoProducerParamsRow;
+pub use session::presets::{PresetDone, PresetWork};
 pub use session::{CopyRow, NotesRow, OpenOptions, RemovedCopiesRow, Session};
 pub use snapshot::{
-    DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
-    PluginPresetsRow, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
+    CurrentPreset, DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, OwnPresetRow, ParamRow,
+    ParamValue, PluginFormatTag, PluginPresetsRow, PluginRefRow, PresetFrom, SeqRow, SlotRow,
+    SlotStatus, TakeRow, TransportState,
 };
 pub use stems::{StemTrackRow, StemsImportRequestRow, StemsInfoRow};
 pub use step::{

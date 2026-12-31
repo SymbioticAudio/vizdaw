@@ -3,7 +3,7 @@
 
 use crate::{
     BANK_PARAMS, Kind, PARAM_BANK_FIRST, PARAM_GAIN, PARAM_HARD_REALTIME, PARAM_LATENCY,
-    PARAM_RENDER_OFFLINE, PARAM_SELF_PRESET, PARAM_WIGGLE,
+    PARAM_RENDER_OFFLINE, PARAM_SELF_PRESET, PARAM_WIGGLE, STATE_JAMS,
 };
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
@@ -102,6 +102,8 @@ pub struct Shared<'a> {
     /// It set its own Gain ([`PARAM_SELF_PRESET`]) and has not told the
     /// host yet: its main-thread callback does.
     self_preset_pending: AtomicBool,
+    /// It refuses every state ([`STATE_JAMS`]).
+    jammed: AtomicBool,
 }
 
 /// The bank slot of parameter `id`.
@@ -131,6 +133,7 @@ impl<'a> Shared<'a> {
             hard_realtime: AtomicBool::new(false),
             self_preset: AtomicU64::new(0),
             self_preset_pending: AtomicBool::new(false),
+            jammed: AtomicBool::new(false),
         }
     }
 
@@ -459,6 +462,12 @@ impl PluginStateImpl for MainThread<'_> {
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
+        if bytes == STATE_JAMS {
+            self.shared.jammed.store(true, Ordering::Relaxed);
+        }
+        if self.shared.jammed.load(Ordering::Relaxed) {
+            return Err(PluginError::Message("jammed"));
+        }
         if bytes.len() != 16 || !bytes.starts_with(b"VZTG") {
             return Err(PluginError::Message("not a Test Gain state"));
         }

@@ -152,6 +152,9 @@ pub const PARAM_HARD_REALTIME: u32 = 4;
 pub const PARAM_SELF_PRESET: u32 = 5;
 /// The bank plugin's first parameter id (0 … 1, default 0).
 pub const PARAM_BANK_FIRST: u32 = 100;
+/// The state after which an instance of a CLAP test plugin refuses every
+/// state, its own old one too.
+pub const STATE_JAMS: &[u8] = b"VZJAM";
 /// How many parameters the bank plugin has (ids `PARAM_BANK_FIRST..+24`).
 pub const BANK_PARAMS: u32 = 24;
 
