@@ -14,6 +14,7 @@ use core_control::ControlError;
 use core_control::registry::ArgValue;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, PasteTrackRow};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow};
+use vizdaw_ffi::pattern::PatternRow;
 use vizdaw_ffi::selection::SelectionRow;
 
 use crate::commands::{Ran, check_names, failed, ran, unavailable};
@@ -48,6 +49,13 @@ pub const TOO_FEW_TRACKS: &str = "There are not enough tracks below the selected
 /// The status of a Paste of what belongs to the song it came from.
 pub const OTHER_SONG: &str =
     "Audio regions, sequence blocks and automation can be pasted only into their own song.";
+/// What a Paste adds to its status when rows of a pattern lost an
+/// instrument of the song they came from.
+pub const ROWS_ON_TRACK: &str = "Rows with an instrument of their own now play on the track.";
+/// The status of a Paste of a pattern with two rows that would become one.
+pub const ROWS_CLASH: &str = "Two rows of a pattern play the same note on different instruments, \
+     and on this track they would be one. Change one row's note, or convert the pattern to notes, \
+     then copy it again.";
 /// The status of a Select All that found nothing.
 pub const NOTHING_HERE: &str = "There is nothing to select here.";
 
@@ -97,6 +105,11 @@ impl Clip {
                 EventKindRow::AudioRegion | EventKindRow::Reference | EventKindRow::Automation
             )
         })
+    }
+
+    /// Its patterns.
+    fn patterns(&self) -> impl Iterator<Item = &PatternRow> {
+        self.rows().filter_map(|r| r.pattern.as_ref())
     }
 
     /// The one value its automation points are of, when it holds only
@@ -342,6 +355,14 @@ impl DocumentModel {
         if used.is_none() && clip.home != self.clip_home && clip.needs_home() {
             return self.no_clip(OTHER_SONG);
         }
+        let away = clip.home != self.clip_home;
+        if away && clip.patterns().any(clashes) {
+            return self.no_clip(ROWS_CLASH);
+        }
+        let lost = away
+            && clip
+                .patterns()
+                .any(|p| p.rows.iter().any(|r| r.dest.is_some()));
         let first = match used {
             Some(u) => Some(LaneRef {
                 seq: u.seq,
@@ -398,6 +419,7 @@ impl DocumentModel {
                 let value = self.automation_targets().names.title(&u.target);
                 self.say(format!("Pasted at {at} into {value}."));
             }
+            None if lost => self.say(format!("Pasted at {at}. {ROWS_ON_TRACK}")),
             None => self.say(format!("Pasted at {at}.")),
         }
         true
@@ -560,6 +582,10 @@ fn paste_at(clip: &Clip, lanes: &[LaneRef], seq: u64, delta: i64, home: bool) ->
                 tick: r.tick.saturating_add(delta),
                 // Another song's destinations are not this one's.
                 dest: r.dest.filter(|_| home),
+                pattern: match &r.pattern {
+                    Some(p) if !home => Some(on_track(p)),
+                    p => p.clone(),
+                },
                 ..r.clone()
             }));
     }
@@ -570,6 +596,21 @@ fn paste_at(clip: &Clip, lanes: &[LaneRef], seq: u64, delta: i64, home: bool) ->
     EditCommand::Event {
         edit: EventEdit::Paste { seq, tracks },
     }
+}
+
+/// `p` with every row on its track's instrument.
+fn on_track(p: &PatternRow) -> PatternRow {
+    let mut p = p.clone();
+    for row in &mut p.rows {
+        row.dest = None;
+    }
+    p
+}
+
+/// Whether two rows of `p` differ only in where they play.
+fn clashes(p: &PatternRow) -> bool {
+    let mut notes = HashSet::new();
+    p.rows.iter().any(|r| !notes.insert(r.note))
 }
 
 /// The Repeat sheet's typed count; `None` for anything but a whole number

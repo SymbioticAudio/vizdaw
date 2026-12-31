@@ -4,7 +4,9 @@
 //! undo step.
 
 use core_control::registry::ArgValue;
-use vizdaw_app::arrangement::Modifiers;
+use vizdaw_app::arrangement::{
+    ArrangementFrame, Geometry, Modifiers, Point, TimeAxis, ToolMachine, hit_test,
+};
 use vizdaw_app::automation_lane::LaneHit;
 use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
@@ -14,6 +16,7 @@ use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
 };
+use vizdaw_ffi::pattern::{PatternRow, StepCell, StepRowRow, StepSizeRow};
 use vizdaw_ffi::selection::SelectionRow;
 
 const Q: i64 = 15_360;
@@ -759,4 +762,237 @@ fn points_paste_into_a_clicked_lane_of_another_song() {
     d.lane_click(seq, lane, 0, SPACE, Tool::Arrow, Modifiers::NONE);
     assert!(d.paste_clip());
     assert_eq!(d.lane_points(seq, lane, 0).len(), 2);
+}
+
+// Patterns (step sequencer plan Task 5)
+
+/// A row of three sixteenths on `note`: a hit, a rest and a roll.
+fn pattern_row(id: u64, note: u8, dest: Option<u64>) -> StepRowRow {
+    let step = |velocity, repeats| StepCell { velocity, repeats };
+    StepRowRow {
+        id,
+        name: format!("Row {id}"),
+        note,
+        dest,
+        mute: false,
+        size: StepSizeRow::Sixteenth,
+        hit_len: 50,
+        steps: vec![step(50_000, 1), step(0, 1), step(20_000, 3)],
+    }
+}
+
+/// A song with a two-bar pattern of `rows` on a track, selected.
+fn patterned(rows: Vec<StepRowRow>) -> (App, EventRow) {
+    let mut a = app();
+    let (seq, lane) = (a.seq, a.lane);
+    let row = EventRow {
+        duration: 2 * BAR,
+        ref_loops: 1,
+        region_name: Some("Beat".into()),
+        pattern: Some(PatternRow {
+            phase: 0,
+            swing: 60,
+            rows,
+        }),
+        ..EventRow::blank(0, 40 * BAR, EventKindRow::MidiRegion)
+    };
+    assert!(a.d().edit(EditCommand::Event {
+        edit: EventEdit::Insert {
+            seq,
+            lane,
+            events: vec![row],
+        },
+    }));
+    let made = patterns(a.d(), seq, lane).remove(0);
+    select(a.d(), seq, lane, vec![made.id]);
+    (a, made)
+}
+
+/// The regions with a pattern.
+fn patterns(d: &DocumentModel, seq: u64, lane: u64) -> Vec<EventRow> {
+    let rows = d.lane_events(seq, lane);
+    let with = rows.iter().filter(|e| e.pattern.is_some());
+    with.cloned().collect()
+}
+
+/// What `region` plays, from its start: step, tick, length, pitch and
+/// velocity.
+fn hits(d: &DocumentModel, seq: u64, lane: u64, region: &EventRow) -> Vec<Hit> {
+    let all = d.session().pattern_hits(seq, lane).unwrap();
+    let own = all.iter().filter(|h| h.region == region.id);
+    own.map(|h| (h.step, h.tick - region.tick, h.length, h.pitch, h.velocity))
+        .collect()
+}
+type Hit = (u32, i64, i64, u8, u16);
+
+impl App {
+    /// Where the patterns start; each must play `want`.
+    fn all_play(&mut self, want: &[Hit]) -> Vec<i64> {
+        let (seq, lane) = (self.seq, self.lane);
+        let d = self.d();
+        let all = patterns(d, seq, lane);
+        for r in &all {
+            assert_eq!(hits(d, seq, lane, r), want, "at {}", r.tick);
+        }
+        all.iter().map(|r| r.tick).collect()
+    }
+
+    fn hits(&mut self, region: &EventRow) -> Vec<Hit> {
+        let (seq, lane) = (self.seq, self.lane);
+        hits(self.d(), seq, lane, region)
+    }
+}
+
+fn plain_rows() -> Vec<StepRowRow> {
+    vec![pattern_row(1, 36, None), pattern_row(2, 38, None)]
+}
+
+#[test]
+fn a_pattern_is_copied_and_pasted() {
+    let (mut a, made) = patterned(plain_rows());
+    let want = a.hits(&made);
+    assert!(want.len() > 40);
+    a.run(clipboard::COPY).unwrap();
+    let lane = a.lane;
+    a.d().select_track(lane, false);
+    a.run(clipboard::PASTE).unwrap();
+    assert_eq!(a.all_play(&want), [0, 40 * BAR]);
+    assert_eq!(a.d().status(), Some("Pasted at 1.1.0."));
+}
+
+#[test]
+fn a_pattern_is_cut_and_pasted() {
+    let (mut a, made) = patterned(plain_rows());
+    let want = a.hits(&made);
+    a.run(clipboard::CUT).unwrap();
+    assert_eq!(a.all_play(&want), [0; 0]);
+    let lane = a.lane;
+    a.d().select_track(lane, false);
+    a.run(clipboard::PASTE).unwrap();
+    assert_eq!(a.all_play(&want), [0]);
+}
+
+#[test]
+fn a_pattern_is_duplicated_and_repeated_four_times() {
+    let (mut a, made) = patterned(plain_rows());
+    let want = a.hits(&made);
+    a.run(clipboard::DUPLICATE).unwrap();
+    assert_eq!(a.all_play(&want), [40 * BAR, 42 * BAR]);
+    repeat(&mut a, 4).unwrap();
+    let starts: Vec<i64> = (0..6).map(|n| (40 + 2 * n) * BAR).collect();
+    assert_eq!(a.all_play(&want), starts);
+}
+
+#[test]
+fn an_option_drag_copies_a_pattern() {
+    let (mut a, made) = patterned(plain_rows());
+    let want = a.hits(&made);
+    let lane = a.lane;
+    let frame = ArrangementFrame {
+        geometry: Geometry::default(),
+        axis: TimeAxis::new(384., 40 * BAR),
+    };
+    let d = a.d();
+    let index = d.lanes().iter().position(|l| l.id == lane).unwrap();
+    let y = index as f32 * frame.geometry.lane_height + 24.;
+    let rows: Vec<_> = d.lanes().iter().map(|l| (l.id, d.blocks(l.id))).collect();
+    let (from, to) = (Point { x: 50., y }, Point { x: 690., y });
+    let mut machine = ToolMachine::new();
+    let mut drag = None;
+    let hit = hit_test(&frame.geometry, &frame.axis, &rows, from);
+    let events = machine.down(hit, from, 1, Modifiers::OPTION);
+    d.block_drag_events(&mut drag, &events, &frame);
+    let events = machine.drag(to, Modifiers::OPTION);
+    d.block_drag_events(&mut drag, &events, &frame);
+    let events = machine.up(to, Modifiers::OPTION);
+    d.block_drag_events(&mut drag, &events, &frame);
+    // Four bars of 160 points later.
+    assert_eq!(a.all_play(&want), [40 * BAR, 44 * BAR]);
+}
+
+/// A destination of the song.
+fn a_dest(d: &DocumentModel) -> u64 {
+    d.session().destinations().unwrap().last().unwrap().id
+}
+
+/// `a`'s clipboard pasted into another song: whether it was, the song, and
+/// its track.
+fn paste_elsewhere(a: &mut App) -> (Result<(), String>, DocId, u64, u64) {
+    let other = a.store.new_demo().unwrap();
+    let d = a.store.document_mut(other).unwrap();
+    let (seq, lane) = noted(d);
+    d.select_track(lane, false);
+    let done = clipboard::run(clipboard::PASTE, &[], d);
+    (done.map(|_| ()).map_err(|e| e.message), other, seq, lane)
+}
+
+#[test]
+fn a_pattern_pasted_in_its_own_song_keeps_its_instruments() {
+    let dest = a_dest(app().d());
+    let rows = vec![pattern_row(1, 36, Some(dest)), pattern_row(2, 38, None)];
+    let (mut a, made) = patterned(rows);
+    a.run(clipboard::COPY).unwrap();
+    let (seq, lane) = (a.seq, a.lane);
+    a.d().select_track(lane, false);
+    a.run(clipboard::PASTE).unwrap();
+    let all = patterns(a.d(), seq, lane);
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|r| r.pattern == made.pattern));
+    assert_eq!(a.d().status(), Some("Pasted at 1.1.0."));
+}
+
+#[test]
+fn a_pattern_pasted_into_another_song_plays_on_the_track() {
+    let dest = a_dest(app().d());
+    // Row IDs the other song never gave out.
+    let rows = vec![
+        pattern_row(7_001, 36, Some(dest)),
+        pattern_row(7_002, 38, None),
+        pattern_row(7_003, 40, Some(dest)),
+    ];
+    let (mut a, made) = patterned(rows);
+    let want = a.hits(&made);
+    a.run(clipboard::COPY).unwrap();
+    let (done, other, seq, lane) = paste_elsewhere(&mut a);
+    done.unwrap();
+    let d = a.store.document_mut(other).unwrap();
+    // Once, for the two rows.
+    let said = format!("Pasted at 1.1.0. {}", clipboard::ROWS_ON_TRACK);
+    assert_eq!(d.status(), Some(said.as_str()));
+    let pasted = patterns(d, seq, lane).remove(0);
+    assert_eq!(hits(d, seq, lane, &pasted), want);
+    let mut rows = made.pattern.unwrap().rows;
+    rows.iter_mut().for_each(|r| r.dest = None);
+    assert_eq!(pasted.pattern.as_ref().unwrap().rows, rows);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.vizdaw");
+    d.save_as(&path).unwrap();
+    a.store.close(other);
+    let back = Session::open(path.to_str().unwrap().to_owned()).unwrap();
+    assert_eq!(back.pattern(pasted.id).unwrap(), pasted.pattern);
+    back.close().unwrap();
+}
+
+#[test]
+fn rows_that_play_on_the_track_already_need_no_words() {
+    let (mut a, _) = patterned(plain_rows());
+    a.run(clipboard::COPY).unwrap();
+    let (done, other, ..) = paste_elsewhere(&mut a);
+    done.unwrap();
+    let d = a.store.document_mut(other).unwrap();
+    assert_eq!(d.status(), Some("Pasted at 1.1.0."));
+}
+
+/// On the track's instrument two rows of one note would be the same row.
+#[test]
+fn rows_that_would_become_one_are_not_pasted() {
+    let dest = a_dest(app().d());
+    let rows = vec![pattern_row(1, 36, Some(dest)), pattern_row(2, 36, None)];
+    let (mut a, _) = patterned(rows);
+    a.run(clipboard::COPY).unwrap();
+    let (done, other, seq, lane) = paste_elsewhere(&mut a);
+    assert_eq!(done, Err(clipboard::ROWS_CLASH.to_owned()));
+    let d = a.store.document_mut(other).unwrap();
+    assert!(patterns(d, seq, lane).is_empty());
 }

@@ -112,6 +112,8 @@ pub enum AnyId {
     Take(TakeId),
     /// A drum row.
     DrumRow(DrumRowId),
+    /// A step pattern's row.
+    StepRow(StepRowId),
     /// A mixer strip.
     Strip(StripId),
     /// A plugin instance.
@@ -133,6 +135,7 @@ impl fmt::Display for AnyId {
             AnyId::Media(i) => i.fmt(f),
             AnyId::Take(i) => i.fmt(f),
             AnyId::DrumRow(i) => i.fmt(f),
+            AnyId::StepRow(i) => i.fmt(f),
             AnyId::Strip(i) => i.fmt(f),
             AnyId::Plugin(i) => i.fmt(f),
             AnyId::Group(i) => i.fmt(f),
@@ -158,6 +161,7 @@ any_from!(OutputPathId, Output);
 any_from!(MediaId, Media);
 any_from!(TakeId, Take);
 any_from!(DrumRowId, DrumRow);
+any_from!(StepRowId, StepRow);
 any_from!(StripId, Strip);
 any_from!(PluginInstanceId, Plugin);
 any_from!(GroupId, Group);

@@ -13,6 +13,7 @@
 //! references and regions (they use `ref_*` and `frames`).
 
 use crate::error::VizError;
+use crate::pattern::{PatternRow, pattern_of, pattern_row};
 use crate::snapshot::KeySlotRow;
 use core_model::automation::{AutomationTarget, SendIndex};
 use core_model::document::Document;
@@ -383,6 +384,10 @@ pub struct EventRow {
     /// a loose event and for kinds a region never owns. Inserts ignore it.
     #[uniffi(default = None)]
     pub region: Option<u64>,
+    /// The pattern a MIDI region plays. A list edit without one keeps the
+    /// region's own.
+    #[uniffi(default = None)]
+    pub pattern: Option<PatternRow>,
 }
 
 const NO_FADE: FadeRow = FadeRow {
@@ -429,6 +434,7 @@ impl EventRow {
             overlap_with: None,
             overlap_frames: 0,
             region: None,
+            pattern: None,
         }
     }
 }
@@ -755,10 +761,12 @@ pub fn row(
             length,
             name,
             loop_count,
+            pattern,
             ..
         } => {
             r.duration = length.0;
             r.region_name = name.clone();
+            r.pattern = pattern.as_deref().map(pattern_row);
             r.ref_loops = match loop_count {
                 LoopCount::Count(n) => (*n).max(1),
                 LoopCount::Fill => 0,
@@ -858,7 +866,7 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
             name: row.region_name.clone(),
             loop_count: loops(row.ref_loops),
             fill_cap: None,
-            pattern: None,
+            pattern: row.pattern.as_ref().map(|p| Arc::new(pattern_of(p))),
         },
     };
     Ok(EventSpec {

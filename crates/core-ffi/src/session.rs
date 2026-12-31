@@ -4726,6 +4726,29 @@ impl Session {
         })
     }
 
+    /// The pattern of region `region`; `None` for an event without one.
+    pub fn pattern(&self, region: u64) -> Result<Option<crate::pattern::PatternRow>, VizError> {
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            let (event, _) = inner.doc().event(EventId(region))?;
+            Ok(event.pattern().map(|p| crate::pattern::pattern_row(p)))
+        })
+    }
+
+    /// The hits of each pattern on the active take of lane `lane` of
+    /// sequence `seq`, in the sequence's ticks: the first pass of a loop
+    /// only, muted rows too.
+    pub fn pattern_hits(
+        &self,
+        seq: u64,
+        lane: u64,
+    ) -> Result<Vec<crate::pattern::PatternHitRow>, VizError> {
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            crate::pattern::pattern_hits(inner.doc(), SeqId(seq), LaneId(lane))
+        })
+    }
+
     /// Seconds from tick 0 of sequence `seq` at each tick, through its own
     /// tempo map (the list's SMPTE column, 4c).
     pub fn seconds_at(&self, seq: u64, ticks: Vec<i64>) -> Result<Vec<f64>, VizError> {

@@ -175,7 +175,8 @@ pub enum EventCmd {
         stepped: BTreeSet<AutomationTarget>,
     },
     /// Replace an event's position, routing, mute and body, keeping its ID
-    /// and lane; the kind cannot change (plan 4c: one list edit).
+    /// and lane; the kind cannot change (plan 4c: one list edit). A region
+    /// keeps its pattern when `spec` has none.
     Replace {
         /// The event.
         event: EventId,
@@ -629,17 +630,22 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             move_events(d, events, *delta, *to_lane, r)?
         }
         EventCmd::Replace { event, spec } => {
-            let (kind, loc) = {
+            let (kind, loc, stored) = {
                 let (e, l) = d.event(*event)?;
-                (e.body.kind(), l)
+                (e.body.kind(), l, e.pattern().cloned())
             };
             if kind != spec.body.kind() {
                 return Err(ModelError::invalid("an edit cannot change an event's kind"));
             }
-            check_event(d, loc.seq, spec)?;
+            let mut spec = spec.clone();
+            // Only a pattern command takes a pattern away.
+            if let EventBody::MidiRegion { pattern, .. } = &mut spec.body {
+                *pattern = pattern.take().or(stored);
+            }
+            check_event(d, loc.seq, &spec)?;
             let before = spans(d, &[*event])?;
             let owner = d.event(*event)?.0.region;
-            let mut ev = spec.clone().with_id(*event);
+            let mut ev = spec.with_id(*event);
             ev.region = owner;
             uncap_if_placed(d.event(*event)?.0, &mut ev);
             d.replace_event(ev)?;
