@@ -5,7 +5,7 @@ use crate::registry::{ArgValue, MAX_EXACT_ID, ParamKind, ParamSpec};
 /// Whether the Plugin Manager and the insert menus offer the looper. While
 /// they do not, its commands show only beside a looper that is in the song.
 /// (`core-ffi` checks that it is the host's `LOOPER_OFFERED`.)
-pub const OFFERED: bool = false;
+pub const OFFERED: bool = true;
 
 /// Every looper command, in registry order.
 pub const IDS: &[&str] = &[

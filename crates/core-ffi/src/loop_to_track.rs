@@ -183,16 +183,18 @@ pub(crate) fn plan(
         }
     }
     let needed = copies.iter().map(|c| c.source_offset + c.length).max();
-    let effects_not_copied = match doc.find_slot(slot) {
-        Some(SlotOwner::Insert(strip, i)) => doc
-            .mixer()
-            .strip(strip)
-            // What is on the master is heard on the new tracks too.
-            .is_ok_and(|s| {
-                s.kind != StripKind::Master && s.inserts.iter().skip(i + 1).any(|p| !p.bypass)
-            }),
-        _ => false,
+    let place = match doc.find_slot(slot) {
+        Some(SlotOwner::Insert(strip, i)) => Some((strip, i + 1)),
+        // The EQ comes before the inserts.
+        Some(SlotOwner::Eq(strip)) => Some((strip, 0)),
+        _ => None,
     };
+    let effects_not_copied = place.is_some_and(|(strip, after)| {
+        // What is on the master is heard on the new tracks too.
+        doc.mixer().strip(strip).is_ok_and(|s| {
+            s.kind != StripKind::Master && s.inserts.iter().skip(after).any(|p| !p.bypass)
+        })
+    });
     Ok(Plan {
         slot,
         id,

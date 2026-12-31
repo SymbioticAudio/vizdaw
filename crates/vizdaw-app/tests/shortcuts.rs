@@ -178,21 +178,14 @@ fn cheat_sheet_path_never_overwrites() {
     assert_ne!(cheat_sheet_path(dir.path()), a);
 }
 
-/// The looper's commands show only beside a looper while the app does not
-/// offer one.
+/// The looper's commands show whether or not the song has a looper.
 #[test]
-fn the_loopers_commands_show_beside_a_looper() {
+fn the_loopers_commands_show() {
     let shown = |beside| {
         let g = groups(COMMANDS, default_keys, "", beside);
         let looper = g.iter().find(|g| g.menu == "Looper");
         looper.map_or(0, |g| g.rows.len())
     };
     let all = core_control::looper::IDS.len();
-    assert_eq!(shown(true), all);
-    let hidden = if core_control::looper::OFFERED {
-        all
-    } else {
-        0
-    };
-    assert_eq!(shown(false), hidden);
+    assert_eq!((shown(true), shown(false)), (all, all));
 }

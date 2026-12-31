@@ -31,10 +31,10 @@ use std::sync::Arc;
 pub use core_model::looper::LOOPER_ID;
 
 /// Whether the looper can be picked. A song that has one opens either way.
-pub const LOOPER_OFFERED: bool = false;
+pub const LOOPER_OFFERED: bool = true;
 
 /// The looper as a unit: nothing to automate and no presets.
-const LOOPER: UnitDescriptor = UnitDescriptor {
+pub(super) const LOOPER: UnitDescriptor = UnitDescriptor {
     id: LOOPER_ID,
     name: "Looper",
     category: Category::Delay,

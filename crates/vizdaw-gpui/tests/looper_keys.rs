@@ -161,29 +161,18 @@ fn a_learned_press_counts_from_its_message(cx: &mut TestAppContext) {
     assert_eq!(s.fake.looper_presses(), want, "all, in order");
 }
 
-/// A looper in the song brings its commands into the open lists.
+/// The looper's commands are in the lists of a song without one.
 #[gpui::test]
-fn the_lists_show_the_commands_beside_a_looper(cx: &mut TestAppContext) {
+fn the_lists_show_the_commands_without_a_looper(cx: &mut TestAppContext) {
     let mut s = setup(cx, mixer_fake());
-    let shown = |s: &mut Setup| {
-        s.cx.run_until_parked();
-        s.cx.update(|_, cx| {
-            let window = shortcuts_window::open_window(cx).expect("the window");
-            let view = window.read(cx).expect("the view");
-            let drawn = view.registry().borrow();
-            let mut heads = drawn.elements().iter().filter(|e| e.role == "heading");
-            heads.any(|e| e.label == "Looper")
-        })
-    };
     s.cx.update(|_, cx| shortcuts_window::open_shortcuts(cx));
-    assert!(!shown(&mut s));
-    let with = with_looper().mixer_snapshot();
-    s.fake.edit_mixer(|m| *m = with);
-    let doc = s.doc();
-    let app = s.app.clone();
-    app.update(&mut s.cx, |a, cx| {
-        a.store.with_document(doc, |d, _| d.undo());
-        cx.notify();
+    s.cx.run_until_parked();
+    let shown = s.cx.update(|_, cx| {
+        let window = shortcuts_window::open_window(cx).expect("the window");
+        let view = window.read(cx).expect("the view");
+        let drawn = view.registry().borrow();
+        let mut heads = drawn.elements().iter().filter(|e| e.role == "heading");
+        heads.any(|e| e.label == "Looper")
     });
-    assert!(shown(&mut s));
+    assert!(shown);
 }

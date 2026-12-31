@@ -334,7 +334,8 @@ impl DocumentModel {
         read_at(&mut read, (), version, || {
             let mut all = vec![];
             for strip in self.session().mixer()?.strips {
-                for slot in strip.inserts.iter().filter(|s| is_looper(s)) {
+                let slots = strip.eq.iter().chain(&strip.inserts);
+                for slot in slots.filter(|s| is_looper(s)) {
                     all.push(LooperPlace {
                         slot: slot.id,
                         strip: strip.name.clone(),

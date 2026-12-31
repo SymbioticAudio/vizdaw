@@ -118,6 +118,19 @@ fn a_looper_added_or_removed_is_seen() {
     assert_eq!(got, Ok(vec!["looper.stop slot=30".to_owned()]));
 }
 
+/// A looper picked for a strip's EQ slot is one as any other.
+#[test]
+fn a_looper_in_the_eq_slot_is_found() {
+    let (f, mut m) = song(&[10]);
+    f.edit_mixer(|m| {
+        let strip = &mut m.strips[0];
+        strip.eq = strip.inserts.pop();
+    });
+    m.undo();
+    let got = key("looper.loop_1", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.loop_1 slot=10".to_owned()]));
+}
+
 #[test]
 fn layer_commands_use_the_last_pressed_loop() {
     let (f, mut m) = song(&[10, 20]);

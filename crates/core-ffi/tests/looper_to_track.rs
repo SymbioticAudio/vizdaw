@@ -1068,6 +1068,31 @@ fn effects_after_the_looper_are_told_of() {
     }
 }
 
+/// One in the EQ slot comes before every insert.
+#[test]
+fn an_insert_after_a_looper_in_the_eq_slot_is_told_of() {
+    let _g = serial();
+    for told in [false, true] {
+        let mut a = Song::new();
+        let strip = a.strip;
+        a.b.mixer(MixerCmd::SetEq {
+            strip,
+            plugin: Some(looper_ref()),
+        })
+        .unwrap();
+        let eq = a.b.doc().mixer().strip(strip).unwrap().eq.as_ref();
+        let slot = eq.unwrap().id;
+        if told {
+            let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+            a.b.insert(strip, limiter).unwrap();
+        }
+        a.plain(slot, SLOT_ONE, Long::Beats(1));
+        let x = a.open();
+        assert_eq!(x.put(slot, SLOT_ONE, false).effects_not_copied, told);
+        x.s.close().unwrap();
+    }
+}
+
 /// A looper on a bus has no track of its own.
 #[test]
 fn a_bus_loopers_track_goes_to_the_end() {

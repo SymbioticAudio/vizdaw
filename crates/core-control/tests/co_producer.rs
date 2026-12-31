@@ -5145,10 +5145,10 @@ fn looper_values_are_checked() {
     }
 }
 
-/// Looper plan Task 10: with the looper not offered, its commands show only
-/// where the song has one.
+/// Looper plan Tasks 10 and 15: the looper's commands show in any song, and
+/// where its loopers are when it has some.
 #[test]
-fn looper_commands_show_only_beside_a_looper() {
+fn looper_commands_show_and_the_songs_loopers() {
     let ids = |list: &Value| -> Vec<String> {
         let all = list["commands"].as_array().unwrap().iter();
         all.map(|c| c["id"].as_str().unwrap().to_owned())
@@ -5156,7 +5156,7 @@ fn looper_commands_show_only_beside_a_looper() {
             .collect()
     };
     let without = co_producer::list_json();
-    assert_eq!(ids(&without).is_empty(), !looper::OFFERED);
+    assert_eq!(ids(&without), looper::IDS);
     assert!(without.get("loopers").is_none());
     let state = json!({"slot": 3, "strip": "Gtr", "loops": []});
     let with = co_producer::list_json_with(std::slice::from_ref(&state));
@@ -5165,7 +5165,7 @@ fn looper_commands_show_only_beside_a_looper() {
     let press = with["commands"].as_array().unwrap().iter();
     let press = press.clone().find(|c| c["id"] == "looper.loop_1").unwrap();
     assert_eq!(press["class"], "change", "it asks");
-    assert_eq!(looper::is_hidden("looper.stop", false), !looper::OFFERED);
+    assert!(!looper::is_hidden("looper.stop", false));
     assert!(!looper::is_hidden("looper.stop", true));
     assert!(!looper::is_hidden("transport.stop", false));
 }

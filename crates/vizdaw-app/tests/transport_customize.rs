@@ -158,12 +158,7 @@ fn picker_by_title_and_menu() {
         all.len()
     };
     let all = core_control::looper::IDS.len();
-    let hidden = if core_control::looper::OFFERED {
-        all
-    } else {
-        0
-    };
-    assert_eq!((looper(true), looper(false)), (all, hidden));
+    assert_eq!((looper(true), looper(false)), (all, all));
     let row = c.commands("window.mixer", true).remove(0);
     assert_eq!((row.1, row.2), ("Mixer", "Window"));
 }

@@ -514,9 +514,10 @@ fn catalog_json_of_a_clap_entry_is_unchanged() {
 fn browser_lists_builtins_first_and_never_scans_them() {
     let mut c = Catalog::new();
     assert!(c.rows().is_empty(), "built-ins are not catalogue entries");
-    let ids: Vec<&str> = core_dsp::registry().iter().map(|d| d.id).collect();
+    let units = core_host::builtin::units();
+    let ids: Vec<&str> = units.iter().map(|d| d.id).collect();
     assert!(
-        ids.contains(&"compressor") && ids.contains(&"test-gain"),
+        ids.contains(&"compressor") && ids.contains(&"test-gain") && ids.contains(&"looper"),
         "{ids:?}"
     );
     let fx = c.browser(PluginKind::Effect);

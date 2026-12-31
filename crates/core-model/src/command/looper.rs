@@ -200,7 +200,7 @@ impl LooperCmd {
 fn strip_of(d: &Document, slot: PluginInstanceId) -> Result<StripId> {
     check_looper(d, slot)?;
     match d.find_slot(slot) {
-        Some(SlotOwner::Insert(strip, _)) => Ok(strip),
+        Some(SlotOwner::Insert(strip, _) | SlotOwner::Eq(strip)) => Ok(strip),
         _ => Err(ModelError::invalid("that plug-in is not a looper")),
     }
 }

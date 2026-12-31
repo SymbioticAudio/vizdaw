@@ -16,6 +16,7 @@ use core_host::builtin::looper::{
     LOOPER_ID, LOOPER_OFFERED, LayerChunk, LayerSound, LoopStore, LooperInstance, StoreEvent,
     layer_at_rate, looper_ref,
 };
+use core_host::builtin::{builtin_ref, category_word};
 use core_host::catalog::builtin_rows;
 use core_host::{AudioProcessor, ParamOut, PluginHost, PluginInstance, ProcessCtx};
 use core_model::command::MixerCmd;
@@ -2489,10 +2490,17 @@ fn a_bounce_passes_the_strips_own_sound() {
 }
 
 #[test]
-fn an_unoffered_looper_is_not_in_the_catalogue_but_a_song_with_one_opens() {
-    let listed = builtin_rows().iter().any(|r| r.plugin.id == LOOPER_ID);
-    assert_eq!(listed, LOOPER_OFFERED);
-    const { assert!(!LOOPER_OFFERED) };
+fn the_looper_is_in_the_catalogue_and_a_song_with_one_opens() {
+    let rows = builtin_rows();
+    let listed: Vec<_> = rows.iter().filter(|r| r.plugin.id == LOOPER_ID).collect();
+    const { assert!(LOOPER_OFFERED) };
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].plugin, looper_ref());
+    let names: Vec<&str> = rows.iter().map(|r| r.plugin.name.as_str()).collect();
+    assert!(names.is_sorted(), "{names:?}");
+    // It can be named, as `mixer.add_insert` does.
+    assert_eq!(builtin_ref(LOOPER_ID), Some(looper_ref()));
+    assert_eq!(category_word(LOOPER_ID), Some("delay"));
     let h = Hosted::new();
     assert_eq!(h.host.failure(h.slot), None);
     assert!(h.host.looper(h.slot).is_some());
