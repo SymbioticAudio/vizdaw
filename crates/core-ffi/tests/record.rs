@@ -4816,6 +4816,8 @@ fn a_patch_picked_at_any_time_before_the_removal_is_kept() {
         "count-in, after an edit",
         "rolling",
         "rolling, then a save",
+        "rolling, then an autosave",
+        "rolling, and nothing said",
     ];
     for (i, case) in cases.into_iter().enumerate() {
         let d = doc(8, false, true);
@@ -4859,10 +4861,19 @@ fn a_patch_picked_at_any_time_before_the_removal_is_kept() {
         hear(&s, 4_800);
         if case.starts_with("rolling") {
             edit("Early");
-            pick(patch);
+            if case.ends_with("nothing said") {
+                test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).pick_memo(patch);
+            } else {
+                pick(patch);
+            }
         }
-        if case == "rolling, then a save" {
+        if case.ends_with("then a save") {
             s.save().unwrap();
+        }
+        if case.ends_with("autosave") {
+            vizdaw_ffi::recovery::set_autosave_interval_ms(0);
+            s.idle().unwrap();
+            vizdaw_ffi::recovery::set_autosave_interval_ms(120_000);
         }
         edit("Renamed");
         s.remove_insert(slot).unwrap();
@@ -4912,51 +4923,63 @@ fn a_recording_stores_no_patch_and_asks_for_none() {
     }
 }
 
-/// A knob turned while recording is a step of the recording: Undo gives its
-/// old value and the patch, also after a save that has the turned value.
+/// Turns the test plug-in's gain, and waits until its processor, and so its
+/// settings, have it.
+fn turn_gain(s: &Session, slot: u64, value: f64) {
+    let id = u64::from(test_plugins::VST3_PARAM_GAIN);
+    s.set_param(slot, id, value).unwrap();
+    s.commit_params(slot, vec![vizdaw_ffi::ParamValue { id, value }])
+        .unwrap();
+    let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
+    wait_until("the knob's value", || {
+        s.idle().unwrap();
+        let got = probe.counters().param_in(test_plugins::VST3_PARAM_GAIN);
+        got.is_some_and(|v| (v - gain_norm(value)).abs() < 1e-4)
+    });
+    ticks(s);
+}
+
+fn gain_norm(db: f64) -> f64 {
+    (db + 60.0) / 72.0
+}
+
+fn gain(s: &Session, slot: u64) -> f64 {
+    let id = u64::from(test_plugins::VST3_PARAM_GAIN);
+    let rows = s.params(slot).unwrap();
+    let value = rows.iter().find(|p| p.id == id).unwrap().value;
+    (value * 100.0).round() / 100.0
+}
+
+/// Once a knob of the plug-in was turned as a step of the recording, Undo
+/// gives the settings the song had before that step: the old value with the
+/// old patch, or with a new one a save stored before the knob.
 #[test]
-fn undo_of_a_recording_turns_a_knob_back_and_keeps_the_patch() {
+fn undo_of_a_recording_turns_a_knob_back_with_the_patch_it_had() {
     let g = serial(Some(FakeInput::Signals));
-    let gain = u64::from(test_plugins::VST3_PARAM_GAIN);
+    let old = 5;
+    // Whether the song had the new patch before the knob's step.
     let orders = [
-        ["knob", "patch", ""],
-        ["patch", "knob", ""],
-        ["knob", "save", "patch"],
-        ["patch", "save", "knob"],
-        ["knob and patch", "save", ""],
-        ["knob", "save", ""],
+        (["knob", "patch", ""], false),
+        (["patch", "knob", ""], false),
+        (["knob", "save", "patch"], false),
+        (["patch", "save", "knob"], true),
+        (["knob and patch", "save", ""], false),
+        (["knob", "save", ""], false),
     ];
     for removed in [true, false] {
-        for (i, order) in orders.into_iter().enumerate() {
+        for (i, (order, stored)) in orders.into_iter().enumerate() {
             let d = doc(8, false, true);
             let (s, slot) = with_vst3(&g, &d, &format!("knob {removed} {i}"));
-            let value = || {
-                let rows = s.params(slot).unwrap();
-                rows.iter().find(|p| p.id == gain).unwrap().value
-            };
-            let knob = |value: f64| {
-                s.set_param(slot, gain, value).unwrap();
-                let to = vizdaw_ffi::ParamValue { id: gain, value };
-                s.commit_params(slot, vec![to]).unwrap();
-                // Its processor has it, so its settings do.
-                let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
-                let norm = (value + 60.0) / 72.0;
-                wait_until("the knob's value", || {
-                    s.idle().unwrap();
-                    let got = probe.counters().param_in(test_plugins::VST3_PARAM_GAIN);
-                    got.is_some_and(|v| (v - norm).abs() < 1e-4)
-                });
-                ticks(&s);
-            };
             let patch = 90 + i as u64;
+            pick_patch(old);
             s.play(d.seq.0).unwrap();
-            knob(-6.0);
+            turn_gain(&s, slot, -6.0);
             s.stop().unwrap();
             s.save().unwrap();
             s.record(d.seq.0, spec()).unwrap();
             for what in order {
                 if what.starts_with("knob") {
-                    knob(-30.0);
+                    turn_gain(&s, slot, -30.0);
                 }
                 if what.ends_with("patch") {
                     pick_patch(patch);
@@ -4975,25 +4998,83 @@ fn undo_of_a_recording_turns_a_knob_back_and_keeps_the_patch() {
             s.undo().unwrap();
             units_live(&s);
             let (now, given) = given_patch();
-            if removed {
-                // Without a patch, the settings from before the recording.
-                let want = if i == 5 { 0 } else { patch };
-                assert_eq!(now, want, "{order:?}");
-            } else if i == 2 || i == 5 {
-                // The save stored the knob only, so Undo loads the settings
-                // from before it, as without a recording.
-                assert!(given > before, "{order:?}");
-            } else if i == 3 {
-                // Stop saves again, now with the knob turned: Undo loads the
-                // patch that was saved before that.
-                assert_eq!(now, patch, "{order:?}");
+            if !removed && !order.contains(&"save") {
+                // Nothing was stored, so nothing is loaded: the patch, in no
+                // version, plays on.
+                assert_eq!(given, before, "{order:?}");
             } else {
-                assert_eq!(given, before, "{order:?}: it plays on");
+                assert_eq!(now, if stored { patch } else { old }, "{order:?}");
             }
-            assert!((value() + 6.0).abs() < 0.01, "{order:?}: {}", value());
+            assert_eq!(gain(&s, slot), -6.0, "{order:?}");
             s.close().unwrap();
         }
     }
+}
+
+/// A patch that sets a parameter itself, and the plug-in only says that
+/// something changed, over a knob the song has as a step since its last
+/// save: Undo gives one sound or the other, never a mixture.
+#[test]
+fn undo_of_a_recording_never_mixes_two_patches() {
+    let g = serial(Some(FakeInput::Signals));
+    for (i, (knob, want)) in [(false, (4, -20.0)), (true, (2, -6.0))]
+        .into_iter()
+        .enumerate()
+    {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("mix {i}"));
+        pick_patch(2);
+        ticks(&s);
+        s.save().unwrap();
+        s.play(d.seq.0).unwrap();
+        turn_gain(&s, slot, -6.0);
+        s.stop().unwrap();
+        s.record(d.seq.0, spec()).unwrap();
+        hear(&s, 4_800);
+        s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        if knob {
+            turn_gain(&s, slot, -30.0);
+        }
+        test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).pick_gain(gain_norm(-20.0));
+        pick_patch(4);
+        ticks(&s);
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        for _ in 0..2 {
+            s.undo().unwrap();
+            units_live(&s);
+            assert_eq!((given_patch().0, gain(&s, slot)), want, "knob {knob}");
+            s.redo().unwrap();
+            ticks(&s);
+        }
+        s.close().unwrap();
+    }
+}
+
+/// Two recordings, a patch picked in each: Undo of the second, in which the
+/// plug-in was removed, gives the second one.
+#[test]
+fn undo_of_the_second_recording_gives_its_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "second");
+    for patch in [31, 32] {
+        s.record(d.seq.0, spec()).unwrap();
+        hear(&s, 4_800);
+        s.rename_sequence(d.seq.0, format!("Take {patch}")).unwrap();
+        pick_patch(patch);
+        ticks(&s);
+        if patch == 32 {
+            s.remove_insert(slot).unwrap();
+        }
+        s.stop().unwrap();
+        ticks(&s);
+    }
+    s.undo().unwrap();
+    units_live(&s);
+    assert_eq!(given_patch().0, 32);
+    s.close().unwrap();
 }
 
 /// Undo and Redo while recording, and then of the recording.

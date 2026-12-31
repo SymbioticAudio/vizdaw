@@ -129,6 +129,13 @@ fn set_state(bytes: Vec<u8>) -> Command {
     })
 }
 
+fn set_param(value: f64) -> Command {
+    Command::Mixer(MixerCmd::SetPluginParams {
+        slot: PluginInstanceId(0),
+        params: vec![(ParamId(1), value)],
+    })
+}
+
 fn blob(fill: u8, len: usize) -> Vec<u8> {
     vec![fill; len]
 }
@@ -166,52 +173,73 @@ fn shared_blobs_count_once() {
 }
 
 /// What a plug-in changed without a step goes also into the version undo of
-/// the open group goes back to, with the values that version has; and the
-/// budget counts the bytes once.
+/// the open group goes back to; the budget counts the bytes once.
 #[test]
 fn a_state_goes_into_the_version_before_an_open_group() {
     let pad = PluginInstanceId(0);
-    let was = std::collections::BTreeMap::from([(ParamId(1), 0.25)]);
+    let keep = std::collections::BTreeMap::from([(ParamId(1), 0.25)]);
     let slot = |h: &History| {
         let s = h.doc().plugin_slot(pad).unwrap();
         let bytes = s.state.and_then(|id| h.doc().state_blob(id)).unwrap()[0];
-        (bytes, s.params.iter().map(|(p, v)| (p.0, *v)).collect())
+        let params: Vec<(u64, f64)> = s.params.iter().map(|(p, v)| (p.0, *v)).collect();
+        (bytes, params)
     };
-    let old: (u8, Vec<(u64, f64)>) = (1, vec![]);
-    let new = (2, vec![(1, 0.25)]);
     let mut h = plugin_hist();
     h.execute(&set_state(blob(1, 400 * 1024)), &f()).unwrap();
     h.execute(&new_seq("before"), &f()).unwrap();
     let depth = h.undo_depth();
-    // No group, and a group without a step: nothing to do.
-    assert!(!h.capture_state_in_group_base(pad, &was));
     h.begin_group().unwrap();
-    assert!(!h.capture_state_in_group_base(pad, &was));
     h.execute(&new_seq("one"), &f()).unwrap();
     h.execute(&new_seq("two"), &f()).unwrap();
-    h.capture_state(pad, &blob(2, 400 * 1024)).unwrap();
-    // Not inside a drag, nor for a slot that is not there.
+    // A drag that is rolled back, with the plug-in's knob in it.
     h.begin("Drag").unwrap();
-    assert!(!h.capture_state_in_group_base(pad, &was));
+    h.execute(&set_param(0.9), &f()).unwrap();
+    assert!(h.capture_state(pad, b"no").is_err());
     h.abort().unwrap();
-    assert!(!h.capture_state_in_group_base(PluginInstanceId(9), &was));
-    assert!(h.capture_state_in_group_base(pad, &was));
-    assert_eq!(slot(&h), (2, vec![]));
+    h.capture_state_keeping(pad, &blob(2, 400 * 1024), &keep)
+        .unwrap();
     assert_eq!(h.undo_depth(), depth + 2, "no step");
+    // Stored again, as a save after it does.
+    h.capture_state_keeping(pad, &blob(3, 400 * 1024), &keep)
+        .unwrap();
     h.end_group("Record").unwrap();
     // 400 KiB of each state: all fits in 1 MiB, so no step was dropped.
     assert_eq!(h.undo_depth(), depth + 1);
+    let new = (3, vec![(1, 0.25)]);
+    assert_eq!(slot(&h), new);
     h.undo().unwrap();
     assert_eq!(slot(&h), new);
     h.undo().unwrap();
-    assert_eq!(slot(&h), old, "older versions keep theirs");
+    assert_eq!(slot(&h), (1, vec![]), "older versions keep theirs");
     h.redo().unwrap();
     assert_eq!(slot(&h), new);
-    h.redo().unwrap();
-    assert_eq!(slot(&h), (2, vec![]));
 }
 
-/// So its state goes nowhere else.
+/// Its own settings stay in that version when a step of the group changed
+/// them, and when the group has no step yet the present one is that version.
+#[test]
+fn a_version_before_a_group_keeps_settings_a_step_changed() {
+    let pad = PluginInstanceId(0);
+    let state = |h: &History| {
+        let s = h.doc().plugin_slot(pad).unwrap();
+        s.state.and_then(|id| h.doc().state_blob(id)).unwrap()[0]
+    };
+    for step in [set_param(0.9), set_state(vec![9])] {
+        let mut h = plugin_hist();
+        h.execute(&set_state(vec![1]), &f()).unwrap();
+        h.begin_group().unwrap();
+        h.capture_state(pad, &[2]).unwrap();
+        h.execute(&step, &f()).unwrap();
+        h.capture_state(pad, &[3]).unwrap();
+        h.capture_state(pad, &[4]).unwrap();
+        h.end_group("Record").unwrap();
+        assert_eq!(state(&h), 4);
+        h.undo().unwrap();
+        assert_eq!(state(&h), 2);
+    }
+}
+
+/// A plug-in the version before the group does not have.
 #[test]
 fn a_plugin_added_in_the_group_is_not_in_the_version_before_it() {
     let mut h = History::new(Document::new());
@@ -226,8 +254,9 @@ fn a_plugin_added_in_the_group_is_not_in_the_version_before_it() {
     )
     .unwrap();
     h.capture_state(PluginInstanceId(0), b"new").unwrap();
-    assert!(h.group_base_slot(PluginInstanceId(0)).is_none());
-    assert!(!h.capture_state_in_group_base(PluginInstanceId(0), &Default::default()));
+    h.end_group("Record").unwrap();
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &Document::new());
 }
 
 #[test]

@@ -90,9 +90,6 @@ pub struct Script {
     /// The plug-in posted a "values changed" notice: reported by the next
     /// `idle` as `params_changed` (B-018).
     pub own: AtomicBool,
-    /// It says that something changed: reported by the next `idle` as
-    /// `state_dirty`.
-    pub dirty: AtomicBool,
     /// It posts that notice for the host's writes too (`set_params`,
     /// `load_state` and values its processor receives), as some plug-ins
     /// do.
@@ -375,7 +372,6 @@ impl PluginInstance for FakeInstance {
         InstanceEvents {
             restart: self.script.restart.swap(false, Ordering::Relaxed),
             params_changed: self.notice(),
-            state_dirty: self.script.dirty.swap(false, Ordering::Relaxed),
             ..InstanceEvents::default()
         }
     }

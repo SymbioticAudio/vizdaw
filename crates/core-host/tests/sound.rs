@@ -7,10 +7,11 @@ use common::script::*;
 use core_engine::engine::Engine;
 use core_engine::offline::OfflineBackend;
 use core_host::{OWN_CHANGE_LABEL, ParamEvent, PluginHost, Sound, SoundError};
-use core_model::command::MixerCmd;
+use core_model::command::{Command, MixerCmd, SequenceCmd};
 use core_model::history::History;
 use core_model::ids::{PluginInstanceId, SeqId};
 use core_model::mixer::ParamId;
+use core_model::selection::ViewFilter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -541,21 +542,19 @@ fn a_stored_sound_is_in_the_song_without_a_step() {
     drop(engine);
 }
 
-/// In a recording that has a step, a setting the plug-in only reported as
-/// changed goes also into the version Undo of the recording goes back to:
-/// when it is stored, when another sound is loaded over it, and when that
-/// takes a restart. Gain, a step of the recording, has its old value there.
+/// In a recording that has a step, a setting no version has goes also into
+/// the version Undo of the recording goes back to: when it is stored, when
+/// another sound is loaded over it, and when that takes a restart.
 #[test]
 fn the_old_sound_goes_into_the_version_before_a_recording() {
     for case in ["store", "load", "restart"] {
         let (mut hist, song, id, mut host, script, mut engine, mut be) = playing();
         hist.begin_group().unwrap();
-        set_gain(&mut hist, id, 0.6);
-        host.sync(hist.doc());
-        script.dirty.store(true, Ordering::Relaxed);
-        for _ in 0..3 {
-            tick(&mut host, &mut engine, &mut be, &hist, song);
-        }
+        let rename = Command::Sequence(SequenceCmd::Rename {
+            seq: song,
+            name: "Renamed".into(),
+        });
+        hist.execute(&rename, &ViewFilter::default()).unwrap();
         let depth = hist.undo_depth();
         match case {
             "store" => {

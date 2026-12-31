@@ -538,6 +538,16 @@ pub extern "C" fn vizdaw_test_vst3_set_memo(memo: u64) {
 /// state (0: none).
 static PICKED_MEMO: AtomicU64 = AtomicU64::new(0);
 
+/// The gain (normalised, as bits) the latest component takes when it is
+/// next asked for its state ([`u64::MAX`]: none).
+static PICKED_GAIN: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Sets the gain the running component has from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_pick_gain(gain: f64) {
+    PICKED_GAIN.store(gain.to_bits(), Ordering::SeqCst);
+}
+
 /// Sets the memo the running controller has from now on.
 #[unsafe(no_mangle)]
 pub extern "C" fn vizdaw_test_vst3_pick_memo(memo: u64) {
@@ -1173,6 +1183,10 @@ impl Proc {
         let Some(s) = (unsafe { ComRef::from_raw(state) }) else {
             return kInvalidArgument;
         };
+        let picked = PICKED_GAIN.swap(u64::MAX, Ordering::SeqCst);
+        if picked != u64::MAX {
+            self.gain.store(picked, Ordering::SeqCst);
+        }
         let mut b = f64::from_bits(self.gain.load(Ordering::SeqCst)).to_le_bytes();
         let mut n: int32 = 0;
         // SAFETY: `b` holds 8 bytes.
@@ -2529,6 +2543,19 @@ impl Vst3Probe {
         }
         .unwrap();
         f(memo);
+    }
+
+    /// The patch the user picks has this gain (normalised) too, and the
+    /// plug-in tells nobody. As with [`Vst3Probe::pick_memo`], the first
+    /// one asked for its state has it.
+    pub fn pick_gain(&self, gain: f64) {
+        // SAFETY: the exported function takes an `f64`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(f64)>(b"vizdaw_test_vst3_pick_gain\0")
+        }
+        .unwrap();
+        f(gain);
     }
 
     /// Sets the latency and tail (frames; `u32::MAX` is an infinite tail)

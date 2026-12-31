@@ -5,10 +5,10 @@
 
 use crate::error::HostError;
 use crate::host::{
-    Comeback, GroupBase, Held, Live, OWN_CHANGE_LABEL, PluginHost, Slot, State, Swap, adopt_blob,
+    Comeback, Held, Live, OWN_CHANGE_LABEL, PluginHost, Slot, State, Swap, adopt_blob,
     automated_with, current_values, forget_own_change, held_sound, holds, keep_for,
     keep_refused_state, kept_refused, note_own_values, overlay_of, push, push_loaded, queued,
-    settings_step, store_capture, swap_state,
+    settings_step, swap_state,
 };
 use core_model::document::Document;
 use core_model::history::History;
@@ -93,13 +93,15 @@ impl PluginHost {
             return Err(SoundError::Busy);
         }
         let sound = self.read_sound(history.doc(), id, riding)?;
+        let blob = history
+            .capture_state_keeping(id, &sound.state, &sound.params)
+            .map_err(|e| SoundError::Document(e.to_string()))?;
         if let Some(Slot {
             want,
             state: State::Live(live),
         }) = self.slots.get_mut(&id)
         {
-            store_capture(live, want, history, id, &sound.state, sound.params.clone())
-                .map_err(|e| SoundError::Document(e.to_string()))?;
+            adopt_blob(live, want, history, blob, sound.params.clone());
         }
         Ok(sound)
     }
@@ -181,12 +183,11 @@ impl PluginHost {
             sound.state.len(),
             given.len()
         );
-        let group = GroupBase::of(live, history, id, &old.params);
         match swap_state(live, &sound.state, &held) {
             Swap::Loaded => {}
             Swap::Kept(why) => return Err(SoundError::Refused(why)),
             Swap::Lost(why) => {
-                self.restart_with_old(history, id, &old, held, group);
+                self.restart_with_old(history, id, &old, held);
                 return Err(SoundError::Restarted(why));
             }
         }
@@ -210,12 +211,7 @@ impl PluginHost {
             Some(blob) => keep_refused_state(live, want, history, id, blob, &automated).map(drop),
             None => history
                 .capture_state_keeping(id, &old.state, &old.params)
-                .map(|_| {
-                    // Undo of an open recording leads past this step too.
-                    if let Some(g) = &group {
-                        g.store(history, id);
-                    }
-                })
+                .map(drop)
                 .map_err(|e| HostError::StateRejected(e.to_string())),
         }
         .and_then(|()| {
@@ -232,7 +228,7 @@ impl PluginHost {
                 if held.put_back(live) {
                     return Err(SoundError::Document(why));
                 }
-                self.restart_with_old(history, id, &old, held, group);
+                self.restart_with_old(history, id, &old, held);
                 return Err(SoundError::Restarted(why));
             }
         };
@@ -264,16 +260,12 @@ impl PluginHost {
         id: PluginInstanceId,
         old: &Sound,
         held: Held,
-        group: Option<GroupBase>,
     ) {
         let kept = self
             .live_mut(id)
             .is_some_and(|l| kept_refused(l, history, id).is_some());
         if !kept {
-            let stored = history.capture_state_keeping(id, &old.state, &old.params);
-            if let (Ok(_), Some(g)) = (stored, group) {
-                g.store(history, id);
-            }
+            let _ = history.capture_state_keeping(id, &old.state, &old.params);
         }
         let song = history.doc().plugin_slot(id).and_then(|s| s.state);
         self.take_down(id, Comeback { song, held });

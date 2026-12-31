@@ -293,13 +293,6 @@ pub(crate) struct Live {
     /// The plug-in said its values changed outside a gesture: they are
     /// read once no gesture of it is open.
     pub(crate) own_pending: bool,
-    /// It said that something changed ([`IdleReport::state_dirty`]) since
-    /// its state was last stored in the document or loaded from it.
-    unstored: bool,
-    /// The values (as [`Live::base`]) it had with an older state: of the
-    /// version undo of the open group goes back to, when a capture went
-    /// into a later version only.
-    before_group: Option<(Option<StateBlobId>, BTreeMap<ParamId, f64>)>,
     /// When it last changed its own values, until the change is reported
     /// ([`IdleReport::own_changes`], after the quiet time).
     pub(crate) own_at: Option<Instant>,
@@ -1422,8 +1415,6 @@ impl PluginHost {
             last_event: None,
             own_pending: false,
             own_at: None,
-            unstored: false,
-            before_group: None,
         });
         let comeback = self
             .comebacks
@@ -1707,7 +1698,6 @@ impl PluginHost {
             r.own_changes.push(id);
         }
         if ev.state_dirty {
-            live.unstored = true;
             r.state_dirty.push(id);
         }
         if let Some(size) = ev.editor_resize {
@@ -2002,8 +1992,11 @@ impl PluginHost {
             bytes.len(),
             map_values(&keep)
         );
-        store_capture(live, want, history, id, &bytes, keep)
-            .map_err(|e| HostError::StateRejected(e.to_string()))
+        let blob = history
+            .capture_state_keeping(id, &bytes, &keep)
+            .map_err(|e| HostError::StateRejected(e.to_string()))?;
+        adopt_blob(live, want, history, blob, keep);
+        Ok(blob)
     }
 
     /// Whether a slot still runs (or is loading) a plugin the user turned
@@ -2371,85 +2364,6 @@ pub(crate) fn keep_for(
     keep
 }
 
-/// An instance as the version undo of the open group goes back to has it.
-pub(crate) struct GroupBase {
-    /// Its state there.
-    state: Option<StateBlobId>,
-    /// Its values there before the overlay.
-    values: BTreeMap<ParamId, f64>,
-    /// The overlay that brings its present state to its values there.
-    keep: BTreeMap<ParamId, f64>,
-    /// [`Live::unstored`].
-    unstored: bool,
-}
-
-impl GroupBase {
-    /// For a capture of `live` that keeps `keep`; call it before the
-    /// capture. None without such a version, and when the state there is
-    /// not one that `live` came from by captures alone: a step in the group
-    /// gave it another, and undo has to bring back the old one.
-    pub(crate) fn of(
-        live: &Live,
-        history: &History,
-        id: PluginInstanceId,
-        keep: &BTreeMap<ParamId, f64>,
-    ) -> Option<GroupBase> {
-        let slot = history.group_base_slot(id)?;
-        let values = match &live.before_group {
-            Some((state, values)) if *state == slot.state => values,
-            _ if live.applied_state == slot.state => &live.base,
-            _ => return None,
-        };
-        let there: BTreeMap<ParamId, f64> = slot.params.iter().map(|(p, v)| (*p, *v)).collect();
-        // What a step, a capture or a held control may have moved since.
-        let folded = values.iter().filter(|(p, v)| live.base.get(p) != Some(v));
-        let moved: BTreeSet<ParamId> = (keep.keys().chain(live.sent.keys()))
-            .chain(live.pending.keys())
-            .chain(folded.map(|(p, _)| p))
-            .copied()
-            .collect();
-        let mut back: BTreeMap<ParamId, f64> = moved
-            .into_iter()
-            .filter_map(|p| values.get(&p).map(|v| (p, *v)))
-            .collect();
-        back.extend(there);
-        Some(GroupBase {
-            state: slot.state,
-            values: values.clone(),
-            keep: back,
-            unstored: live.unstored,
-        })
-    }
-
-    /// After the capture: what the plug-in changed without a step would go
-    /// with the open group, so it belongs to the version before it too.
-    /// False when it said nothing (`unstored`), or could not be stored.
-    pub(crate) fn store(&self, history: &mut History, id: PluginInstanceId) -> bool {
-        self.unstored && history.capture_state_in_group_base(id, &self.keep)
-    }
-}
-
-/// Stores `live`'s state `bytes` with overlay `keep` in the document,
-/// without an undo step ([`GroupBase::store`] too).
-pub(crate) fn store_capture(
-    live: &mut Live,
-    want: &mut Want,
-    history: &mut History,
-    id: PluginInstanceId,
-    bytes: &[u8],
-    keep: BTreeMap<ParamId, f64>,
-) -> core_model::Result<StateBlobId> {
-    let group = GroupBase::of(live, history, id, &keep);
-    let blob = history.capture_state_keeping(id, bytes, &keep)?;
-    adopt_blob(live, want, history, blob, keep);
-    if let Some(g) = group
-        && !g.store(history, id)
-    {
-        live.before_group = Some((g.state, g.values));
-    }
-    Ok(blob)
-}
-
 /// After state blob `blob` holding `live`'s state, with overlay `keep`,
 /// went into the document: the host counts it as loaded, and `keep` as
 /// sent, so `apply_want` neither loads it again nor sends anything.
@@ -2461,8 +2375,6 @@ pub(crate) fn adopt_blob(
     keep: BTreeMap<ParamId, f64>,
 ) {
     live.applied_state = Some(blob);
-    live.unstored = false;
-    live.before_group = None;
     live.applied_bytes = history.doc().state_arc(blob);
     live.refused = None;
     live.refused_bytes = None;
@@ -2849,8 +2761,6 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Refusal
                     l.keep_refused = false;
                     l.withheld.clear();
                     l.applied_state = Some(*sid);
-                    l.unstored = false;
-                    l.before_group = None;
                     l.applied_bytes = Some(bytes.clone());
                     l.base = current_values(l.inst.as_mut());
                     l.sent.clear();
@@ -2880,7 +2790,6 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Refusal
                     }
                     if all {
                         l.applied_state = None;
-                        l.before_group = None;
                         l.applied_bytes = None;
                         l.base = defaults;
                         l.pending.clear();
