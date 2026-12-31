@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::aaf::{AafDepthRow, AafExportRequestRow, AafFpsRow, AafStereoRow};
+use vizdaw_ffi::edit::{EditCommand, LaneEdit};
 use vizdaw_ffi::for_daw::ForDawRequestRow;
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::interchange::{ClipExportRequestRow, ReportKindRow, ReportRow};
@@ -282,6 +283,31 @@ impl Song {
     fn plain(&mut self, slot: PluginInstanceId, loop_: u8, made: Made) {
         let seed = self.files.len() as u64;
         self.layer(slot, loop_, made, (1.0, false), noise(seed));
+    }
+
+    /// A track that listens to its input: the engine runs, so the looper
+    /// takes presses.
+    fn listen(&mut self) {
+        let (seq, mic) = (self.seq, self.b.lane(self.seq, "Mic", None).unwrap());
+        let channels = InputChannels::Mono(0);
+        let input = LaneInput::Audio {
+            channels,
+            return_of: None,
+        };
+        for cmd in [
+            LaneCmd::SetInput {
+                seq,
+                lane: mic,
+                input: Some(input),
+            },
+            LaneCmd::SetMonitor {
+                seq,
+                lane: mic,
+                monitor: MonitorMode::Input,
+            },
+        ] {
+            self.b.run(Command::Lane(cmd)).unwrap();
+        }
     }
 
     /// Saves it and opens it.
@@ -866,6 +892,59 @@ fn it_never_records() {
     x.s.close().unwrap();
 }
 
+/// Undo and Redo of something else leave the loops as they stand, on or off,
+/// and a bounce has them so.
+#[test]
+fn a_bounce_after_undo_and_redo_has_the_loops_that_are_on() {
+    let _g = serial();
+    set_fake_input(Some(FakeInput::Signals));
+    let mut a = Song::new();
+    a.listen();
+    let slot = a.looper(a.master());
+    a.plain(slot, 0, Made::beats(3, 0.0));
+    let x = a.open();
+    let seq = x.seq.0;
+    let lane = x.s.lanes(seq).unwrap()[0].id;
+    let now = || x.s.looper_now(slot.0).unwrap();
+    let wait = |what: &str, ok: &dyn Fn() -> bool| {
+        let until = Instant::now() + common::wait_limit();
+        while !ok() {
+            x.s.idle().unwrap();
+            assert!(Instant::now() < until, "{what}: {:?}", now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let press = |press| x.s.looper_press(slot.0, press, 0).unwrap();
+    wait("the loop to load", &|| {
+        now().view.loading == [false; 2] && now().view.loops[0].layers == 1
+    });
+    press(Press::Loop(LoopId::One));
+    wait("it to play", &|| {
+        now().view.loops[0].state == LoopState::Playing
+    });
+    let mut said = Vec::new();
+    for on in [false, true] {
+        let name = format!("Now {on}");
+        let edit = LaneEdit::Rename { seq, lane, name };
+        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+        press(if on {
+            Press::Loop(LoopId::One)
+        } else {
+            Press::Stop
+        });
+        wait("the song to hear", &|| now().set.loops[0].on == on);
+        let want = x.mix_down();
+        x.s.undo().unwrap();
+        same(&x.mix_down(), &want, &format!("{on}: undo"));
+        x.s.redo().unwrap();
+        same(&x.mix_down(), &want, &format!("{on}: redo"));
+        said.push(want);
+    }
+    assert!(said[0] != said[1], "the loop is heard");
+    x.s.close().unwrap();
+    set_fake_input(None);
+}
+
 /// The live looper goes on as it was, whatever a bounce does meanwhile, and
 /// a loop that records is neither ended by one nor in it.
 #[test]
@@ -873,26 +952,7 @@ fn a_bounce_while_a_loop_records_has_the_loops_of_the_song() {
     let _g = serial();
     set_fake_input(Some(FakeInput::Signals));
     let mut a = Song::new();
-    let (seq, mic) = (a.seq, a.b.lane(a.seq, "Mic", None).unwrap());
-    let channels = InputChannels::Mono(0);
-    let input = LaneInput::Audio {
-        channels,
-        return_of: None,
-    };
-    for cmd in [
-        LaneCmd::SetInput {
-            seq,
-            lane: mic,
-            input: Some(input),
-        },
-        LaneCmd::SetMonitor {
-            seq,
-            lane: mic,
-            monitor: MonitorMode::Input,
-        },
-    ] {
-        a.b.run(Command::Lane(cmd)).unwrap();
-    }
+    a.listen();
     let slot = a.looper(a.master());
     a.plain(slot, 0, Made::beats(2, 0.0));
     a.change(

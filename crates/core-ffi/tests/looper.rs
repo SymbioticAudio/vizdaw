@@ -2569,6 +2569,53 @@ fn drags_levels_and_mixer_moves_do_not_wait_for_a_loop() {
 
 // ---- What Undo and Redo leave as it is, and autosaves ----
 
+/// Starting and stopping are no steps: the song keeps them over an Undo and
+/// a Redo of something else, as the looper does.
+#[test]
+fn undo_and_redo_leave_the_loops_on_as_they_are() {
+    let _g = serial();
+    for stops in [true, false] {
+        let x = song();
+        x.record(One, 400);
+        x.wait_layers(One, 1);
+        x.until("on", |x| x.set().loops[0].on);
+        if !stops {
+            x.press(Press::Stop);
+            x.until("off", |x| !x.set().loops[0].on);
+        }
+        rename(&x, "New");
+        if stops {
+            x.press(Press::Stop);
+        } else {
+            x.press(Press::Loop(One));
+        }
+        x.until("the song to hear", |x| x.set().loops[0].on != stops);
+        let now = x.set().loops[0].offset_beats;
+        for undo in [true, false, true] {
+            if undo {
+                assert_eq!(undo_as_named(&x), "Rename Track");
+            } else {
+                x.s.redo().unwrap();
+            }
+            for ms in [0, 200] {
+                x.run(ms);
+                let row = &x.set().loops[0];
+                let view = x.s.debug_looper_engine(x.slot).unwrap().loops[0];
+                assert_eq!((row.on, row.offset_beats), (!stops, now), "{undo}");
+                assert_eq!((view.on, view.offset_beats), (!stops, now), "{undo}");
+            }
+        }
+        // The saved song has it too.
+        let pkg = x.save_as("P");
+        x.s.close().unwrap();
+        reset_host();
+        let y = open(&pkg, x.slot);
+        assert_eq!(y.set().loops[0].on, !stops);
+        y.s.close().unwrap();
+        reset_host();
+    }
+}
+
 #[test]
 fn an_overdub_held_in_a_bypass_does_not_stop_an_undo() {
     let _g = serial();

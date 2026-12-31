@@ -688,6 +688,9 @@ impl History {
             .pop()
             .ok_or_else(|| ModelError::invalid("nothing to undo"))?;
         self.future.push(std::mem::replace(&mut self.present, prev));
+        if let Some(left) = self.future.last() {
+            crate::looper::keep_places(&left.doc, &mut self.present.doc);
+        }
         self.selection = self.selection.retain_existing(&self.present.doc);
         Ok(())
     }
@@ -705,6 +708,9 @@ impl History {
             .pop()
             .ok_or_else(|| ModelError::invalid("nothing to redo"))?;
         self.past.push(std::mem::replace(&mut self.present, next));
+        if let Some(left) = self.past.last() {
+            crate::looper::keep_places(&left.doc, &mut self.present.doc);
+        }
         self.selection = self.selection.retain_existing(&self.present.doc);
         Ok(())
     }

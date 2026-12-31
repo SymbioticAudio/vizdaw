@@ -208,6 +208,34 @@ pub fn loop_sets(d: &Document) -> impl Iterator<Item = (PluginInstanceId, &LoopS
         .filter_map(|(_, p)| Some((p.id, p.looper.as_deref()?)))
 }
 
+/// After an undo or a redo from `left` to `now`: starting and stopping are not
+/// steps, so a loop that both have stands as it did. It is the same loop if
+/// its first layer is.
+pub(crate) fn keep_places(left: &Document, now: &mut Document) {
+    let mut kept = Vec::new();
+    for (slot, was) in loop_sets(left) {
+        let Some(is) = now.plugin_slot(slot).and_then(|p| p.looper.as_deref()) else {
+            continue;
+        };
+        let mut set = is.clone();
+        for (to, from) in set.loops.iter_mut().zip(&was.loops) {
+            let first = |l: &LoopRow| l.layers.front().map(|x| x.media);
+            if first(from).is_some() && first(from) == first(to) {
+                to.on = from.on;
+                to.offset_beats = from.offset_beats;
+            }
+        }
+        if set != *is {
+            kept.push((slot, set));
+        }
+    }
+    for (slot, set) in kept {
+        if let Ok(p) = now.slot_mut(slot) {
+            p.looper = Some(std::sync::Arc::new(set));
+        }
+    }
+}
+
 /// Every media item some loop uses, undone layers included.
 pub fn looped_media(d: &Document) -> BTreeSet<MediaId> {
     loop_sets(d).flat_map(|(_, s)| s.media()).collect()

@@ -755,6 +755,50 @@ fn where_loops_stand_is_kept_without_a_step() {
     );
 }
 
+/// Undo and Redo of something else leave a loop as it stands; of a Clear and
+/// the like it is another version's.
+#[test]
+fn undo_and_redo_keep_where_a_loop_stands() {
+    let mut s = Song::new();
+    let place = |on, offset_beats| LoopPlace { on, offset_beats };
+    let stands = |s: &Song, i: usize| (s.row(i).on, s.row(i).offset_beats);
+    s.add(0, 0);
+    s.add(1, 0);
+    s.set(0, LoopChange::Level(-3.0));
+    s.add(0, 0);
+    for (one, two) in [
+        (place(false, 3.0), place(true, 1.5)),
+        (place(true, 0.5), place(false, 0.0)),
+    ] {
+        s.h.capture_loops(s.slot, [one, two]).unwrap();
+        let want = [(one.on, one.offset_beats), (two.on, two.offset_beats)];
+        for undoes in [true, true, false, false] {
+            if undoes {
+                s.h.undo().unwrap();
+            } else {
+                s.h.redo().unwrap();
+            }
+            assert_eq!([stands(&s, 0), stands(&s, 1)], want);
+        }
+        assert_eq!(s.row(0).layers.len(), 2);
+    }
+    // Cleared, there is nothing to keep: it comes back as it was.
+    s.clear([true, false]);
+    s.h.undo().unwrap();
+    assert_eq!(stands(&s, 0), (true, 0.5));
+    s.h.redo().unwrap();
+    assert_eq!(stands(&s, 0), (false, 0.0));
+    assert!(s.row(0).layers.is_empty());
+    // A new loop is another than the one before.
+    s.add(0, 0);
+    s.h.capture_loops(s.slot, [place(false, 7.0), place(false, 0.0)])
+        .unwrap();
+    s.h.undo().unwrap();
+    s.h.undo().unwrap();
+    assert_eq!(stands(&s, 0), (true, 0.5));
+    assert_eq!(validate(s.h.doc()), Vec::<String>::new());
+}
+
 #[test]
 fn an_instruments_own_slot_has_no_loops() {
     let mut s = Song::new();
