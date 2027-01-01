@@ -69,14 +69,17 @@ impl Net {
 
     fn graph(&self) -> Graph {
         let p = plan(&self.spec, 96_000).unwrap();
-        Graph::build(&self.spec, &p, self.max_frames, |idx, _| {
-            let (m, l) = &self.modes[idx];
-            let node = TestNode::new(m.clone(), *l);
-            InsertInit::Fresh(Box::new(match self.ports.contains(&idx) {
-                true => node.with_ports(1024),
-                false => node,
-            }))
-        })
+        Graph::build(&self.spec, &p, self.max_frames, |idx, _| self.fresh(idx))
+    }
+
+    /// The test node of insert `idx`.
+    fn fresh(&self, idx: usize) -> InsertInit {
+        let (m, l) = &self.modes[idx];
+        let node = TestNode::new(m.clone(), *l);
+        InsertInit::Fresh(Box::new(match self.ports.contains(&idx) {
+            true => node.with_ports(1024),
+            false => node,
+        }))
     }
 
     /// Its graph with the inserts of the one it replaces.
@@ -634,6 +637,87 @@ fn an_impulse_from_an_insert_tap_lands_with_the_rest() {
     }
 }
 
+/// A port that goes straight to master waits there for what comes after its
+/// insert, as the other one does behind its bus.
+#[test]
+fn an_impulse_from_a_tap_waits_for_the_later_inserts() {
+    for before in [0, 100] {
+        let mut n = Net::new();
+        let gain = TestMode::Gain(1.0);
+        let s = n.strip(&[], &[(TestMode::Impulse, 0)]);
+        let inserts = [
+            (gain.clone(), before),
+            (gain.clone(), 0),
+            (gain.clone(), 300),
+        ];
+        let c = n.strip(&[s], &inserts);
+        n.ports.push(2);
+        let b = n.strip(&[], &[(gain, 40)]);
+        n.strip_mut(b).inputs = vec![port(c, 1, 1)];
+        let m = n.strip(&[c, b], &[]);
+        n.strip_mut(m).inputs.push(port(c, 1, 0));
+        let p = plan(&n.spec, 96_000).unwrap();
+        assert_eq!(p.input_delays[m], vec![0, 260, 300]);
+        let at = before as usize + 300;
+        // All of it, and each edge by itself.
+        for (gains, want) in [
+            ([1.0, 1.0, 1.0], 1.75),
+            ([1.0, 0.0, 0.0], 1.0),
+            ([0.0, 1.0, 0.0], 0.5),
+            ([0.0, 0.0, 1.0], 0.25),
+        ] {
+            for (x, gain) in n.strip_mut(m).inputs.iter_mut().zip(gains) {
+                x.gain = gain;
+            }
+            for sizes in CUTS {
+                let (l, r) = Runner::serial(n.graph()).render(1000, sizes);
+                assert_eq!(nonzero(&l), vec![(at, want)], "{gains:?} in {sizes:?}");
+                assert_eq!(nonzero(&r), vec![(at, want)], "{gains:?} in {sizes:?}");
+            }
+        }
+    }
+}
+
+/// An insert can listen to a port: it hears that alone, in time.
+#[test]
+fn a_sidechain_can_be_fed_by_a_port() {
+    let mut n = Net::new();
+    let gain = TestMode::Gain(1.0);
+    let s = n.strip(&[], &[(TestMode::Impulse, 0)]);
+    let c = n.strip(&[s], &[(gain.clone(), 30), (gain.clone(), 300)]);
+    n.ports.push(1);
+    let b = n.strip(&[], &[(gain, 50), (TestMode::AddSidechain, 0)]);
+    n.strip(&[b], &[]);
+    for (k, want) in [(0, 0.25), (1, 0.5)] {
+        n.strip_mut(b).inserts[1].sidechain = Some(port(c, 0, k));
+        for sizes in CUTS {
+            let (l, _) = Runner::serial(n.graph()).render(600, sizes);
+            assert_eq!(nonzero(&l), vec![(50, want)], "port {k} in {sizes:?}");
+        }
+    }
+}
+
+/// `plan` refuses a strip that feeds itself, and `build` drops the edge: the
+/// port is not routed by it, and stays in the channel.
+#[test]
+fn a_port_routed_to_its_own_strip_stays_in_it() {
+    let n = with_ports(&[], 1.0, false);
+    let p = plan(&n.spec, 96_000).unwrap();
+    for as_key in [false, true] {
+        let mut own = n.clone();
+        let strip = own.strip_mut(1);
+        if as_key {
+            strip.inserts[1].sidechain = Some(port(1, 0, 0));
+        } else {
+            strip.inputs.push(port(1, 0, 0));
+        }
+        assert!(plan(&own.spec, 96_000).is_err());
+        let g = Graph::build(&own.spec, &p, 1024, |i, _| own.fresh(i));
+        let (l, _) = Runner::serial(g).render(1000, &[64]);
+        assert_eq!(bits(&l), noise_times(0.75, 1000), "as a key: {as_key}");
+    }
+}
+
 #[test]
 fn a_routed_port_leaves_the_channel() {
     for sizes in CUTS {
@@ -798,6 +882,55 @@ fn an_insert_that_fails_hands_out_silence() {
         }
         let faults = r.shared().take_plugin_faults();
         assert_eq!(faults.is_empty(), how == Wrong::NoPort, "{how:?}");
+    }
+}
+
+/// Plays 0.5, and hands out 0.25 and 0.125; port `bad` goes wrong in blocks 2
+/// and 3.
+struct OneBadPort {
+    block: usize,
+    bad: u16,
+}
+
+impl EffectNode for OneBadPort {
+    fn latency(&self) -> u32 {
+        0
+    }
+    fn process(&mut self, _: u32, io: &mut StereoBuf, _: Option<&StereoBuf>) -> ProcessStatus {
+        self.block += 1;
+        io.left.fill(0.5);
+        io.right.fill(0.5);
+        ProcessStatus::Ok
+    }
+    fn reset(&mut self) {}
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let level = if port == 0 { 0.25 } else { 0.125 };
+        out.left[..frames].fill(level);
+        out.right[..frames].fill(level);
+        if port == self.bad && matches!(self.block, 3 | 4) {
+            out.left[0] = f32::NAN;
+        }
+        true
+    }
+}
+
+/// One port that goes wrong silences all that its insert gives, the channel
+/// and the other port too, whichever of them it is.
+#[test]
+fn one_bad_port_silences_the_insert() {
+    for bad in [0, 1] {
+        let mut n = Net::new();
+        let c = n.strip(&[], &[(TestMode::Gain(1.0), 0)]);
+        let m = n.strip(&[c], &[]);
+        n.strip_mut(m).inputs.extend([port(c, 0, 0), port(c, 0, 1)]);
+        let p = plan(&n.spec, 96_000).unwrap();
+        let mut r = Runner::serial(Graph::build(&n.spec, &p, 64, |_, _| {
+            InsertInit::Fresh(Box::new(OneBadPort { block: 0, bad }))
+        }));
+        for i in 0..6 {
+            let want = if matches!(i, 2 | 3) { 0.0 } else { 0.875 };
+            assert_eq!(block(&mut r), [want; 128], "port {bad}, block {i}");
+        }
     }
 }
 

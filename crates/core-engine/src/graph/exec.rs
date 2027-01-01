@@ -414,15 +414,16 @@ fn carries(g: &Graph, inp: &Input) -> bool {
 }
 
 /// Per node, its inserts' ports that an edge reads, as `(insert, port)`,
-/// sorted: the order of `NodeState::ports`. Not RT.
+/// sorted: the order of `NodeState::ports`. Without a strip's edge to itself,
+/// which `build` drops: its port stays in the strip. Not RT.
 fn tapped_ports(spec: &GraphSpec) -> Vec<Vec<(u16, u16)>> {
     let mut ports = vec![Vec::new(); spec.nodes.len()];
-    for node in &spec.nodes {
+    for (i, node) in spec.nodes.iter().enumerate() {
         let NodeSpec::Strip(s) = node else {
             continue;
         };
         let keys = s.inserts.iter().filter_map(|k| k.sidechain.as_ref());
-        for x in s.inputs.iter().chain(keys) {
+        for x in s.inputs.iter().chain(keys).filter(|x| x.from != i) {
             if let (Tap::Insert { insert, port }, Some(p)) = (x.tap, ports.get_mut(x.from)) {
                 p.push((insert, port));
             }
