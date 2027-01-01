@@ -1008,6 +1008,8 @@ fn the_lane_of_a_narrow_editor_changes_the_bar_pressed(cx: &mut TestAppContext) 
 fn a_line_through_the_lane_is_kept(cx: &mut TestAppContext) {
     let mut s = verse_setup(cx);
     s.click("row", "Closed Hat");
+    // The first Undo would clear this line, and the lane would move.
+    s.click("button", "Dismiss");
     let line = [(1, 127.), (3, 102.), (5, 76.), (7, 51.), (9, 25.)];
     let path: Vec<_> = line
         .iter()
