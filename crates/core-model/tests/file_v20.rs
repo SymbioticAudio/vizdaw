@@ -2,11 +2,15 @@
 //! locked. A version-19 song opens unchanged.
 
 use core_model::ModelError;
-use core_model::command::{Command, LaneCmd, SequenceCmd, apply};
+use core_model::command::{Command, EventCmd, LaneCmd, SequenceCmd, apply};
 use core_model::document::Document;
+use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::file::{VERSION, from_json, migrate_v19_to_v20, to_json};
-use core_model::ids::{LaneId, SeqId};
+use core_model::ids::{LaneId, SeqId, StepRowId};
+use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
+use core_model::time::Tick;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const S0: SeqId = SeqId(0);
 
@@ -115,4 +119,79 @@ fn a_hidden_or_locked_track_loads_unarmed() {
             (false, false, true)
         ]
     );
+}
+
+/// The flags came with version 20 and patterns with 19: a version-19 song
+/// with a pattern opens, and one song holds both.
+#[test]
+fn a_pattern_beside_the_flags() {
+    let with_pattern = |d: &Document| {
+        let row = StepRow {
+            id: StepRowId(1),
+            name: "Kick".into(),
+            note: 36,
+            dest: None,
+            mute: false,
+            size: StepSize::Quarter,
+            hit_len: 50,
+            steps: vec![
+                Step {
+                    velocity: NEW_HIT,
+                    repeats: 2,
+                };
+                4
+            ],
+        };
+        let body = EventBody::MidiRegion {
+            length: Tick(61_440),
+            name: Some("Beat".into()),
+            loop_count: LoopCount::Count(2),
+            fill_cap: None,
+            pattern: Some(Arc::new(StepPattern {
+                phase: Tick(0),
+                swing: 50,
+                rows: vec![row],
+            })),
+        };
+        let insert = EventCmd::Insert {
+            seq: S0,
+            lane: LaneId(0),
+            events: vec![EventSpec::new(Tick(0), body)],
+        };
+        apply(d, &Command::Event(insert)).unwrap().doc
+    };
+    let patterns = |d: &Document| {
+        let take = d.lane(S0, LaneId(0)).unwrap().active().unwrap();
+        take.events.values().filter_map(|e| e.pattern()).count()
+    };
+
+    let plain = with_pattern(&plain_song());
+    let old = to_json(&plain)
+        .unwrap()
+        .replace("\"version\": 20", "\"version\": 19");
+    assert!(old.contains("\"version\": 19"));
+    let back = from_json(&old).unwrap();
+    assert_eq!(back, plain);
+    assert_eq!(patterns(&back), 1);
+
+    let flag = |d: &Document, cmd| apply(d, &Command::Lane(cmd)).unwrap().doc;
+    let (seq, lanes) = (S0, vec![LaneId(0)]);
+    let hide = LaneCmd::SetHidden {
+        seq,
+        lanes: lanes.clone(),
+        hidden: true,
+    };
+    let lock = LaneCmd::SetLocked {
+        seq,
+        lanes,
+        locked: true,
+    };
+    let both = flag(&flag(&plain, hide), lock);
+    let text = to_json(&both).unwrap();
+    let back = from_json(&text).unwrap();
+    assert_eq!(back, both);
+    assert_eq!(to_json(&back).unwrap(), text);
+    let lane = back.lane(S0, LaneId(0)).unwrap();
+    assert!(lane.hidden && lane.locked);
+    assert_eq!(patterns(&back), 1);
 }

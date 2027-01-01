@@ -14,17 +14,20 @@ use core_media::caf::CafReader;
 use core_model::automation::AutomationTarget;
 use core_model::command::{Command, LaneCmd, MixerCmd, SequenceCmd, SettingsCmd};
 use core_model::document::Document;
-use core_model::event::{EventBody, EventSpec, Fade};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StepRowId, StripId};
 use core_model::lane::{InputChannels, LaneInput};
 use core_model::mixer::{ParamId, StripKind};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::sequence::LoopRange;
 use core_model::time::Tick;
 use in_place::*;
 use std::path::Path;
+use std::sync::Arc;
 use vizdaw_ffi::automation::{AutomationModeRow, GesturePhaseRow};
 use vizdaw_ffi::host::set_fake_input;
+use vizdaw_ffi::pattern::PatternEdit;
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::{
     AutomationTargetRow, BitDepthRow, BounceRequestRow, ContainerRow, EditCommand, EventEdit,
@@ -1991,5 +1994,161 @@ fn automation_of_a_sequence_that_uses_the_song_is_said() {
     let (said, _) = d.land(&[pad], &[]);
     let bounced = "Bounced Pad to “Pad (bounced)”. Pad is muted. Undo brings it back.";
     assert_eq!(said, [bounced, OWN_FADER]);
+    done(d.x);
+}
+
+/// A pattern region `beats` long at `beat`: 3 steps of a sixteenth against
+/// 4, swung, a roll among them, and a row muted.
+fn pattern(
+    s: &mut Song,
+    beat: i64,
+    beats: i64,
+    loops: LoopCount,
+    other: Option<DestId>,
+) -> EventId {
+    let step = |velocity, repeats| Step { velocity, repeats };
+    let row = |id, note, steps| StepRow {
+        id: StepRowId(id),
+        name: format!("Row {id}"),
+        note,
+        dest: None,
+        mute: false,
+        size: StepSize::Sixteenth,
+        hit_len: 60,
+        steps,
+    };
+    let mut muted = row(3, 72, vec![step(60_000, 1)]);
+    muted.mute = true;
+    let mut second = row(
+        2,
+        67,
+        vec![step(30_000, 3), step(0, 1), step(0, 1), step(50_000, 1)],
+    );
+    second.dest = other;
+    let steps = StepPattern {
+        phase: Tick(0),
+        swing: 62,
+        rows: vec![
+            row(1, 60, vec![step(40_000, 1), step(0, 1), step(0, 1)]),
+            second,
+            muted,
+        ],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(beats * Q),
+        name: Some("Beat".into()),
+        loop_count: loops,
+        fill_cap: None,
+        pattern: Some(Arc::new(steps)),
+    };
+    let (seq, pad) = (s.seq, s.pad);
+    s.b.event(seq, pad, beat * Q, body).unwrap()
+}
+
+/// A track of patterns, looped and muted ones too, sounds the same, and so
+/// do chosen ones of them.
+#[test]
+fn patterns_sound_the_same() {
+    let _g = serial();
+    let song = || {
+        let mut s = Song::new();
+        let once = pattern(&mut s, 1, 3, LoopCount::Count(1), None);
+        let twice = pattern(&mut s, 4, 2, LoopCount::Count(2), None);
+        let muted = pattern(&mut s, 9, 3, LoopCount::Count(1), None);
+        s.mute(muted);
+        let fills = pattern(&mut s, 12, 2, LoopCount::Fill, None);
+        let pad = s.pad;
+        let region = s.region(pad, 17, 2);
+        (s, [once, twice, muted, fills, region])
+    };
+    let (s, ids) = song();
+    let pad = s.pad;
+    let d = s.saved(&[]);
+    let before = d.sound();
+    let (_, new) = d.land(&[pad], &[]);
+    assert_eq!(new.len(), 1);
+    assert!(d.doc().lane(d.x.seq, pad).unwrap().mute);
+    same_sound(&before, &d.sound());
+    // The patterns are as they were.
+    let doc = d.doc();
+    let mutes = ids.map(|id| doc.event(id).unwrap().0.mute);
+    assert_eq!(mutes, [false, false, true, false, false]);
+    done(d.x);
+
+    let (s, ids) = song();
+    let pad = s.pad;
+    let d = s.saved(&[]);
+    let before = d.sound();
+    for (chosen, now) in [
+        (vec![ids[1]], [false, true, true, false, false]),
+        (vec![ids[0], ids[3]], [true, true, true, true, false]),
+    ] {
+        let (_, new) = d.land(&[], &chosen);
+        assert_eq!(new.len(), 1, "{chosen:?}");
+        let doc = d.doc();
+        assert!(!doc.lane(d.x.seq, pad).unwrap().mute);
+        assert_eq!(ids.map(|id| doc.event(id).unwrap().0.mute), now);
+        same_sound(&before, &d.sound());
+    }
+    // A muted one is heard when it is what is bounced.
+    let job = d.ask(&[], &[ids[2]], false);
+    assert!(job.is_err(), "a muted region plays nothing: {job:?}");
+    done(d.x);
+}
+
+/// Rows on an instrument of their own are on a track of their own.
+#[test]
+fn a_patterns_rows_on_two_instruments() {
+    let _g = serial();
+    let mut s = Song::new();
+    let instrument = in_place::plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+    let (other, _) = s.b.plugin_dest("Other", instrument).unwrap();
+    let one = pattern(&mut s, 1, 4, LoopCount::Count(2), Some(other));
+    let pad = s.pad;
+    for (lanes, regions) in [(vec![pad], vec![]), (vec![], vec![one])] {
+        let copy = Song {
+            b: core_engine::fixtures::Builder::from_doc(s.b.doc().clone()),
+            ..s
+        };
+        let d = copy.saved(&[]);
+        let before = d.sound();
+        let (_, new) = d.land(&lanes, &regions);
+        assert_eq!(new.len(), 2);
+        same_sound(&before, &d.sound());
+        done(d.x);
+    }
+}
+
+/// Steps changed during the render, or a pattern made into notes, make the
+/// bounce stale.
+#[test]
+fn a_pattern_changed_meanwhile_adds_nothing() {
+    let _g = serial();
+    let mut s = Song::new();
+    let beat = pattern(&mut s, 0, 4, LoopCount::Count(1), None);
+    let pad = s.pad;
+    let d = s.saved(&[]);
+    let job = d.ask(&[], &[beat], false).unwrap();
+    d.x.s
+        .edit(
+            EditCommand::Pattern {
+                edit: PatternEdit::SetSwing {
+                    region: beat.0,
+                    swing: 70,
+                },
+            },
+            None,
+        )
+        .unwrap();
+    let row = d.wait(job);
+    assert_ne!(row.state, JobStateRow::Done, "{row:?}");
+    assert_eq!(d.lanes(), [("Pad".to_string(), false)]);
+    assert!(!d.doc().event(beat).unwrap().0.mute);
+    lock(&d, pad);
+    let refused = d.ask(&[], &[beat], false);
+    assert!(
+        matches!(&refused, Err(e) if e.to_string().contains("Pad is locked. Nothing was changed.")),
+        "{refused:?}"
+    );
     done(d.x);
 }

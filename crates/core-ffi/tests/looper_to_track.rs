@@ -20,15 +20,16 @@ use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
-use core_model::command::{Command, MixerCmd, NewMedia, SequenceCmd, SettingsCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, NewMedia, SequenceCmd, SettingsCmd};
 use core_model::document::Document;
-use core_model::event::{EventBody, Fade};
+use core_model::event::{EventBody, Fade, LoopCount};
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::ids::{LaneId, MediaId, PluginInstanceId, SeqId, StepRowId, StripId};
 use core_model::looper::{LoopStopAt, LoopUnit, loop_sets};
 use core_model::marks::lane_strip;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
-use core_model::mixer::{Output, StripKind};
+use core_model::mixer::{BUILTIN_SYNTH_REF, Output, StripKind};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::sequence::LoopRange;
 use core_model::time::{PPQ, Tick};
 use std::path::{Path, PathBuf};
@@ -719,9 +720,16 @@ fn a_range_with_too_many_copies_is_refused() {
 // ---- What is heard ----
 
 /// The track sounds as the looper did from bar 1 on, over a range of 10
-/// beats. The first round is not compared: the looper fades in.
+/// beats. The first round is not compared: the looper fades in. Returns the
+/// song with the track.
 #[track_caller]
-fn sounds_as_the_looper(a: Song, slot: PluginInstanceId, round: f64, split: bool, what: &str) {
+fn sounds_as_the_looper(
+    a: Song,
+    slot: PluginInstanceId,
+    round: f64,
+    split: bool,
+    what: &str,
+) -> Document {
     let mut a = a;
     a.range(0, 10 * Q);
     let x = a.open();
@@ -746,6 +754,7 @@ fn sounds_as_the_looper(a: Song, slot: PluginInstanceId, round: f64, split: bool
         .collect();
     alike(&track, &live, round as usize, &joins, what);
     x.s.close().unwrap();
+    doc
 }
 
 #[test]
@@ -772,6 +781,64 @@ fn the_track_sounds_as_the_looper_did() {
     .unwrap();
     a.b.mixer(MixerCmd::SetPan { strip, pan: -0.4 }).unwrap();
     sounds_as_the_looper(a, slot, 2.0 * BEAT as f64, false, "fader");
+}
+
+/// Beside a track that plays a pattern, hidden and locked: it is heard with
+/// both, and the job leaves the track as it was.
+#[test]
+fn a_pattern_plays_on_beside_it() {
+    let _g = serial();
+    let mut a = Song::new();
+    let slot = a.looper(a.strip);
+    a.plain(slot, SLOT_ONE, Long::Beats(3));
+    let synth = a.b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
+    let seq = a.seq;
+    let beat = a.b.lane(seq, "Beat", Some(synth)).unwrap();
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Row 1".into(),
+        note: 60,
+        dest: None,
+        mute: false,
+        size: StepSize::Eighth,
+        hit_len: 60,
+        steps: vec![
+            Step {
+                velocity: 40_000,
+                repeats: 1,
+            };
+            2
+        ],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(4 * Q),
+        name: Some("Beat".into()),
+        loop_count: LoopCount::Count(2),
+        fill_cap: None,
+        pattern: Some(Arc::new(StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        })),
+    };
+    a.b.event(seq, beat, 0, body).unwrap();
+    let lanes = vec![beat];
+    let hide = LaneCmd::SetHidden {
+        seq,
+        lanes: lanes.clone(),
+        hidden: true,
+    };
+    let lock = LaneCmd::SetLocked {
+        seq,
+        lanes,
+        locked: true,
+    };
+    for cmd in [hide, lock] {
+        a.b.run(Command::Lane(cmd)).unwrap();
+    }
+    let was = a.b.doc().lane(seq, beat).unwrap().clone();
+    let doc = sounds_as_the_looper(a, slot, 3.0 * BEAT as f64, false, "pattern");
+    assert_eq!(doc.lane(seq, beat).unwrap(), &was);
 }
 
 /// A loop keeps its speed at another tempo, where a tick is no whole number of

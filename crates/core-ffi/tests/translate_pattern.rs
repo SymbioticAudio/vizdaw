@@ -248,11 +248,8 @@ fn pattern_get_shows_rows_steps_and_meeting() {
     assert!(s.pattern_read(999_999).is_err());
 }
 
-/// The words are the core's (Task 6); nothing changes until it runs.
-#[test]
-fn each_pattern_edit_is_previewed() {
-    let _g = serial();
-    let (s, fx) = fixture();
+/// Each pattern command the assistant has, with what its preview says.
+fn edits(fx: &Fixture) -> Vec<(&'static str, Vec<ControlArg>, &'static str)> {
     let region = || vec![int("region", fx.own_pattern)];
     let steps = "100 . . . . . . 90 100 . . . 100 . . .";
     let new = vec![
@@ -260,7 +257,7 @@ fn each_pattern_edit_is_previewed() {
         int("tick", 0),
         int("length", BAR),
     ];
-    let edits: Vec<(&str, Vec<ControlArg>, &str)> = vec![
+    vec![
         (
             "pattern.create",
             new,
@@ -268,27 +265,27 @@ fn each_pattern_edit_is_previewed() {
         ),
         (
             "pattern.set_steps",
-            with(own(&fx, 0), vec![text("steps", steps)]),
+            with(own(fx, 0), vec![text("steps", steps)]),
             "region \"Fixture Beat\": 1 step on, 1 off in Kick",
         ),
         (
             "pattern.set_row",
-            with(own(&fx, 1), vec![text("name", "Rim")]),
+            with(own(fx, 1), vec![text("name", "Rim")]),
             "Snare",
         ),
         ("pattern.add_row", region(), "Open Hat"),
-        ("pattern.remove_row", own(&fx, 2), "Closed Hi-Hat"),
-        ("pattern.row_up", own(&fx, 1), "order"),
-        ("pattern.row_down", own(&fx, 1), "order"),
+        ("pattern.remove_row", own(fx, 2), "Closed Hi-Hat"),
+        ("pattern.row_up", own(fx, 1), "order"),
+        ("pattern.row_down", own(fx, 1), "order"),
         (
             "pattern.spread",
-            with(own(&fx, 1), vec![int("hits", 5)]),
+            with(own(fx, 1), vec![int("hits", 5)]),
             "5 steps on in Snare",
         ),
         (
             "pattern.turn",
             with(
-                own(&fx, 0),
+                own(fx, 0),
                 vec![ControlArg {
                     name: "by".into(),
                     value: ControlValue::Int { value: -1 },
@@ -307,7 +304,15 @@ fn each_pattern_edit_is_previewed() {
             vec![int("region", fx.own_midi_region)],
             "made a pattern",
         ),
-    ];
+    ]
+}
+
+/// The words are the core's (Task 6); nothing changes until it runs.
+#[test]
+fn each_pattern_edit_is_previewed() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let edits = edits(&fx);
     let ids: Vec<&str> = edits.iter().map(|e| e.0).collect();
     let all = core_control::pattern::IDS.iter().copied();
     let want: Vec<&str> = all
@@ -329,6 +334,41 @@ fn each_pattern_edit_is_previewed() {
         s.undo().unwrap();
         assert_eq!(s.debug_document_json(), before, "{id}: one step");
     }
+}
+
+/// Turns flag `name` of track `lane` on, as the composer.
+fn set_flag(s: &Session, fx: &Fixture, lane: u64, name: &str) {
+    let args = vec![int("seq", fx.seq), int("lane", lane), flag(name, true)];
+    run(s, "track.set_flags", args);
+}
+
+/// On a locked track neither the preview nor the run goes through, with the
+/// lock's own sentence. Hidden is no reason.
+#[test]
+fn a_locked_track_refuses_each_pattern_edit() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let lanes = [fx.own_synth_midi, fx.own_pattern_track, fx.own_midi];
+    for lane in lanes {
+        set_flag(&s, &fx, lane, "hidden");
+    }
+    for (id, args, _) in edits(&fx) {
+        preview(&s, id, args);
+    }
+    for lane in lanes {
+        set_flag(&s, &fx, lane, "locked");
+    }
+    let before = s.debug_document_json();
+    for (id, args, _) in edits(&fx) {
+        let p = s.co_producer_preview(planned(id, args.clone()));
+        let said = message(p.map(|_| ()).unwrap_err());
+        assert!(
+            said.ends_with(" is locked. Nothing was changed."),
+            "{id}: {said}"
+        );
+        assert_eq!(message(run_edit(&s, id, args).unwrap_err()), said, "{id}");
+    }
+    assert_eq!(s.debug_document_json(), before);
 }
 
 #[test]
