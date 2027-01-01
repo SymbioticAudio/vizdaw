@@ -2402,6 +2402,7 @@ fn put_looper(r: &Rig, cx: &mut TestAppContext) {
         input: None,
         not_hearing: false,
         own_strip: false,
+        outputs: vec![],
     };
     let still = LoopView {
         state: LoopState::Empty,
@@ -2455,6 +2456,7 @@ fn the_pump_tells_of_the_songs_loopers(cx: &mut TestAppContext) {
         (&json!(1), &json!(1))
     );
     assert_eq!(one["level_db"], json!("-3.5"));
+    assert_eq!(one["output"], json!({"to": "channel"}));
     assert_eq!(l["loops"][1]["state"], json!("empty"));
     for l in [one, &l["loops"][1]] {
         assert_eq!(l.get("files_missing"), None, "{l}");
@@ -2538,6 +2540,7 @@ fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
         copies: 4,
         in_range: true,
         effects_not_copied: true,
+        warnings: Vec::new(),
     });
     r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
     let p = json!({ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } });

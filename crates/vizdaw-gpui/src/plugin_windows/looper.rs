@@ -11,6 +11,7 @@
 //!   end the hold.
 //! - **A level** drags along its track, a double-click sets 0 dB, and the
 //!   arrow keys step it when it is focused (⇧ ten steps).
+//! - **Output**, at a card's foot, opens its menu upward.
 //! - Every control sends its command through [`PluginWindowView::send`].
 //! - **For screen readers** each control has a role, a name and a state,
 //!   in `ui.tree` and in the system's tree; [`Status`] says a loop's new
@@ -30,20 +31,21 @@ use gpui::{
 };
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::looper::{
-    self as model, Action, BODY, Choice, Control, Ink, Level, LoopCard, LoopId, LooperCommand,
-    LooperPanel, RING, RingShape,
+    self as model, Action, BODY, Choice, Control, Ink, Level, LoopCard, LoopId, LoopOutput,
+    LooperCommand, LooperPanel, OutputEntry, RING, RingShape,
 };
 use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::theme::{Color, Theme};
 
-use super::view::{Drag, Menu, PluginWindowView, popup_menu};
+use super::view::{Drag, Menu, PluginWindowView, popup_menu, popup_menu_above};
 use crate::appearance::{ThemedCorners as _, corner, current, legend_on};
 use crate::arrangement::colors::paint;
 use crate::cascade_menu::CascadeEntry;
 use crate::controls::STEP;
-use crate::icons::icon;
+use crate::icons::{SIZE, icon};
 use crate::legend::Typed as _;
-use crate::registry::RegistryScope;
+use crate::popup_list::MARGIN;
+use crate::registry::{Does, RegistryScope};
 use crate::sheet_host::with_help;
 
 /// A control that is off (the mockup's).
@@ -62,6 +64,8 @@ pub(super) struct LooperState {
     hold: Option<Task<()>>,
     /// Each level's focus.
     focus: [Option<FocusHandle>; 2],
+    /// Where each output was drawn last: its menu has the room above it.
+    outputs: [Rc<Cell<Bounds<Pixels>>>; 2],
 }
 
 /// What the pointer holds on the panel.
@@ -244,6 +248,7 @@ impl PluginWindowView {
             t: current(),
             menu: self.menu(),
             stop_held: self.stop_held(),
+            outputs: self.looper.outputs.clone(),
             scope: &mut inner,
             window,
         };
@@ -341,9 +346,14 @@ const SEEN: Duration = Duration::from_millis(50);
 /// element to learn it.
 fn measured() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
     let place = Rc::new(Cell::new(Bounds::default()));
-    let laid = place.clone();
-    let measure = canvas(move |b, _, _| laid.set(b), |_, _, _, _| {});
-    (place, measure.absolute().top_0().left_0().size_full())
+    let measure = measure(place.clone());
+    (place, measure)
+}
+
+/// What fills an element to keep its place in `place`.
+fn measure(place: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    let measure = canvas(move |b, _, _| place.set(b), |_, _, _, _| {});
+    measure.absolute().top_0().left_0().size_full()
 }
 
 /// A level's slider as the system's screen reader knows it: its way from
@@ -358,11 +368,24 @@ fn said_level(el: Stateful<gpui::Div>, l: &Level) -> Stateful<gpui::Div> {
         .aria_numeric_value_step(STEP)
 }
 
+/// The button that opens an output's menu as the system's screen reader
+/// knows it.
+fn said_output(el: Stateful<gpui::Div>, o: &LoopOutput, open: bool) -> Stateful<gpui::Div> {
+    el.role(Role::Button)
+        .aria_label(o.name.clone())
+        .aria_value(o.title.clone())
+        .aria_expanded(open)
+}
+
 /// The ink on a badge of `fill`.
 fn ink_on(fill: Color, t: &Theme) -> Hsla {
     rgb(legend_on(t, fill.rgb)).into()
 }
 
+/// A menu's least width (`menu_list`).
+const MENU_WIDTH: f32 = 160.;
+/// Between an output and its menu.
+const MENU_GAP: f32 = 3.;
 /// The level slider's thumb.
 const THUMB: f32 = 16.;
 
@@ -372,6 +395,7 @@ struct Draw<'a> {
     t: &'static Theme,
     menu: Option<Menu>,
     stop_held: bool,
+    outputs: [Rc<Cell<Bounds<Pixels>>>; 2],
     scope: &'a mut RegistryScope,
     window: &'a mut Window,
 }
@@ -580,6 +604,7 @@ impl Draw<'_> {
                     .w(px(112.)),
             )
             .child(self.step(&c.longer));
+        let output = self.output(i, &c.output);
         div()
             .relative()
             .flex_1()
@@ -598,7 +623,8 @@ impl Draw<'_> {
                     .py(px(10.))
                     .gap(px(GAP))
                     .child(div().flex().gap(px(PAD)).child(ring).child(side))
-                    .child(line),
+                    .child(line)
+                    .child(output),
             )
             .children(c.armed.then(|| {
                 // The one pressed last: pedals act on it.
@@ -732,6 +758,104 @@ impl Draw<'_> {
             self.scope,
         ))
         .into_any_element()
+    }
+
+    /// Where the loop goes: a display that opens its menu above it, or only
+    /// says so where there is nothing to choose.
+    fn output(&mut self, i: usize, o: &LoopOutput) -> AnyElement {
+        let line = div()
+            .relative()
+            .flex_none()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(heading("OUTPUT", 10., self.t));
+        let face = lcd(12., self.t)
+            .id(ElementId::Name(format!("looper:{}", o.name).into()))
+            .flex_1()
+            .min_w_0()
+            .h(px(26.))
+            .px(px(10.))
+            .gap(px(8.))
+            .justify_between()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(o.text.clone()),
+            );
+        // It may be cut off: a bus can have a long name.
+        let face = with_help(face, o.title.clone());
+        if o.menu.is_empty() {
+            let said = (self.scope).control_with("text", &o.name, true, Some(&o.title), false);
+            return line.child(face.child(said)).into_any_element();
+        }
+        let menu = Menu::LoopOutput(i);
+        let open = self.menu == Some(menu);
+        let opening = self.view.clone();
+        let place = self.outputs[i].clone();
+        let face = face
+            .cursor_pointer()
+            .child(measure(place.clone()))
+            .child(icon(self.scope, AppIcon::MenuDown, SIZE))
+            .child(self.scope.control_valued_doing(
+                "button",
+                &o.name,
+                true,
+                Some(&o.title),
+                Does::Opens,
+            ))
+            .on_click(move |_, _, cx| {
+                opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();
+            });
+        let face = said_output(face, o, open);
+        let list = open.then(|| {
+            let entries = o.menu.iter().map(|e| self.output_entry(e)).collect();
+            // The room from the window's edge to the face: over the face, a
+            // row would take the second click of two.
+            let edge = px(MARGIN) + self.window.client_inset().unwrap_or(Pixels::ZERO);
+            let room = (place.get().top() - px(MENU_GAP) - edge).max(Pixels::ZERO);
+            let list = popup_menu_above(&self.view, "looper-output", entries, room, self.scope);
+            // At the face's right end, a little above it, and not in it: its
+            // rows have the letters of a menu, not of a display.
+            div()
+                .absolute()
+                .top(px(-MENU_GAP))
+                .right_0()
+                .w(px(MENU_WIDTH))
+                .children(list)
+        });
+        line.child(face).children(list).into_any_element()
+    }
+
+    fn output_entry(&self, e: &OutputEntry) -> CascadeEntry {
+        match e {
+            OutputEntry::Separator => CascadeEntry::Separator,
+            OutputEntry::Choice {
+                title,
+                on,
+                why_not,
+                action,
+            } => {
+                let (view, action) = (self.view.clone(), *action);
+                // A bus by its ID: the buses can change while the menu is open.
+                let id = match action {
+                    Action::SetOutput { to, .. } => format!("loop-output:{to:?}"),
+                    _ => "loop-output:new".to_owned(),
+                };
+                CascadeEntry::Choice {
+                    id: ElementId::Name(id.into()),
+                    title: title.clone(),
+                    checked: *on,
+                    why_not: why_not.clone(),
+                    pick: Rc::new(move |_, cx: &mut App| {
+                        view.update(cx, |v, cx| v.send_now(action, cx)).ok();
+                    }),
+                }
+            }
+        }
     }
 
     /// − or + beside the length.
@@ -1119,6 +1243,25 @@ mod tests {
         assert_eq!(node.min_numeric_value(), Some(0.));
         assert_eq!(node.max_numeric_value(), Some(1.));
         assert_eq!(node.numeric_value_step(), Some(STEP));
+    }
+
+    #[test]
+    fn an_output_has_its_name_value_and_state() {
+        let o = LoopOutput {
+            name: "Loop 1 output".into(),
+            title: "Echo".into(),
+            text: "\u{2192} Echo".into(),
+            menu: vec![],
+        };
+        for open in [false, true] {
+            let el = said_output(div().id("output"), &o, open);
+            assert_eq!(el.a11y_role(), Some(Role::Button));
+            let mut node = accesskit::Node::new(Role::Button);
+            el.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Loop 1 output"));
+            assert_eq!(node.value(), Some("Echo"));
+            assert_eq!(node.is_expanded(), Some(open));
+        }
     }
 
     /// The system's screen reader is told to say the text when it changes.

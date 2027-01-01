@@ -9,8 +9,14 @@
 //! loops are silent before bar 1.
 //!
 //! **What is left out is said**: by a bounce for loops that Play does not
-//! start, by the other exports for every looper whose loops are in none of
-//! their files. A looper without loops is never named.
+//! start, and for those that the channels of its stems do not have; by the
+//! other exports for every loop that is in none of their files. A looper
+//! without loops is never named, and one whose loops are all left out for the
+//! same reason is named once.
+//!
+//! **A loop with an output of its own** is in the stem of the bus it goes to,
+//! not in its channel's, and its channel's mute silences it there too. One
+//! that goes to Master is in no channel's stem.
 
 use crate::bounce::{Song, media_words, strip_name};
 use crate::media::OfflineReasonRow;
@@ -48,6 +54,35 @@ fn loopers(doc: &Document) -> impl Iterator<Item = Looper<'_>> {
     })
 }
 
+impl<'a> Looper<'a> {
+    /// Its loops with layers; 0 is Loop 1.
+    fn loops(&self) -> impl Iterator<Item = (usize, &'a LoopRow)> + use<'a> {
+        let all = self.set.loops.iter().enumerate();
+        all.filter(|(_, l)| !l.layers.is_empty())
+    }
+
+    /// That `out` of its loops are in none of `stems`, and what to do.
+    fn not_in(&self, stems: &Stems, doc: &Document, out: &[usize]) -> Option<String> {
+        let which = match out {
+            [] => return None,
+            [only] if self.loops().count() > 1 => format!(": Loop {}", only + 1),
+            _ => String::new(),
+        };
+        // The stem of a bus would have them.
+        let played = out.iter().filter(|i| self.set.starts(**i));
+        let mut outputs = played.filter_map(|i| Some(self.set.loops.get(*i)?.output));
+        let first = outputs.next().flatten();
+        let one_bus = matches!(first, Some(Output::Bus(_))) && outputs.all(|o| o == first);
+        let end = if one_bus && !self.bypass && stems.heard.contains(&self.strip) {
+            "Choose its bus too, or use To Track first."
+        } else {
+            "Use To Track first."
+        };
+        let on = strip_name(doc, self.strip);
+        Some(format!("Looper on {on}{which} was left out. {end}"))
+    }
+}
+
 /// "Looper on ‹strip› was left out", and how the sentence ends.
 fn left_out(doc: &Document, strip: StripId, end: &str) -> String {
     format!("Looper on {} was left out{end}", strip_name(doc, strip))
@@ -72,48 +107,90 @@ fn not_played(doc: &Document, seq: SeqId, x: &Looper<'_>) -> Option<String> {
     Some(left_out(doc, x.strip, &end))
 }
 
-/// The strips whose sound is in the stem of one of `stems`: those, and what
-/// is heard through them. A stem is taken before its own mute and solo.
-fn in_stems(doc: &Document, stems: &[StripId]) -> BTreeSet<StripId> {
-    let m = doc.mixer();
-    let on = audible(m);
-    let mut found: BTreeSet<StripId> = stems.iter().copied().collect();
-    loop {
-        let before = found.len();
-        for s in m.strips().values() {
-            if s.mute || vca_muted(m, s.id) || !on.contains(&s.id) {
-                continue;
+/// What is in the stems of some strips.
+struct Stems {
+    /// The strips whose sound is in one of them: those, and what is heard
+    /// through them. A stem is taken before its own mute and solo.
+    found: BTreeSet<StripId>,
+    /// The strips that mutes and solos let through.
+    heard: BTreeSet<StripId>,
+    master: StripId,
+}
+
+impl Stems {
+    fn of(doc: &Document, stems: &[StripId]) -> Stems {
+        let m = doc.mixer();
+        let mut heard = audible(m);
+        heard.retain(|id| !vca_muted(m, *id) && m.strip(*id).is_ok_and(|s| !s.mute));
+        let mut x = Stems {
+            found: stems.iter().copied().collect(),
+            heard,
+            master: m.master(),
+        };
+        loop {
+            let before = x.found.len();
+            for s in m.strips().values().filter(|s| x.heard.contains(&s.id)) {
+                let sends = s.sends.iter().filter(|x| x.enabled).map(|x| x.target);
+                if sends
+                    .chain([x.target(s.output)])
+                    .any(|to| x.found.contains(&to))
+                {
+                    x.found.insert(s.id);
+                }
             }
-            let output = match s.output {
-                Output::Master => m.master(),
-                Output::Bus(b) => b,
-            };
-            let sends = s.sends.iter().filter(|x| x.enabled).map(|x| x.target);
-            if sends.chain([output]).any(|to| found.contains(&to)) {
-                found.insert(s.id);
+            if x.found.len() == before {
+                return x;
             }
         }
-        if found.len() == before {
-            return found;
+    }
+
+    fn target(&self, to: Output) -> StripId {
+        match to {
+            Output::Master => self.master,
+            Output::Bus(b) => b,
+        }
+    }
+
+    /// Whether what loop `l` of a looper on `strip` plays is in one of them.
+    fn have(&self, strip: StripId, l: &LoopRow) -> bool {
+        match l.output {
+            None => self.found.contains(&strip),
+            // The channel's mute acts on it, and is not the stem's own.
+            Some(to) => self.heard.contains(&strip) && self.found.contains(&self.target(to)),
         }
     }
 }
 
 /// What a bounce of `seq` leaves out: a sentence for each looper that Play
 /// would not start either. With `stems`, only for those that would be in one
-/// of them. One that is bypassed is silent in the song too. The same sentence
-/// twice is one with a count, as in the file reports.
+/// of them, and for the loops of those that are heard in the song and in none
+/// of the stems. So is every loop that goes to Master, as no choice of
+/// channels has it. A looper that is bypassed is silent in the song too. The
+/// same sentence twice is one with a count, as in the file reports.
 pub(crate) fn not_in_bounce(
     doc: &Document,
     seq: SeqId,
     stems: Option<&Vec<StripId>>,
 ) -> Vec<String> {
-    let within = stems.map(|s| in_stems(doc, s));
+    let within = stems.map(|s| Stems::of(doc, s));
     let mut said = Report::default();
     for x in loopers(doc).filter(|x| !x.bypass) {
-        if within.as_ref().is_none_or(|w| w.contains(&x.strip))
-            && let Some(line) = not_played(doc, seq, &x)
-        {
+        let concerned = within.as_ref().is_none_or(|w| {
+            w.found.contains(&x.strip) || x.loops().any(|(_, l)| w.have(x.strip, l))
+        });
+        let line = match (not_played(doc, seq, &x), &within) {
+            (Some(line), _) => concerned.then_some(line),
+            (None, None) => None,
+            (None, Some(w)) => {
+                let misses = |l: &LoopRow| {
+                    let asked = concerned || l.output == Some(Output::Master);
+                    asked && w.heard.contains(&x.strip) && !w.have(x.strip, l)
+                };
+                let out = x.loops().filter(|(i, l)| x.set.starts(*i) && misses(l));
+                x.not_in(w, doc, &out.map(|(i, _)| i).collect::<Vec<_>>())
+            }
+        };
+        if let Some(line) = line {
             said.add(ItemKind::LeftOut, &line, None);
         }
     }
@@ -133,15 +210,19 @@ pub(crate) fn not_in_file(doc: &Document, report: &mut Report) {
     }
 }
 
-/// Adds the loopers whose loops are in none of the stems of `strips`, which
-/// play `seq`.
+/// Adds the loops that are in none of the stems of `strips`, which play
+/// `seq`. One that Play does not start is not missed beside one that is there.
 pub(crate) fn not_in_stems(doc: &Document, seq: SeqId, strips: &[StripId], report: &mut Report) {
-    let within = in_stems(doc, strips);
+    let within = Stems::of(doc, strips);
     for x in loopers(doc) {
-        let sounds = x.set.loops.iter().any(|l| l.on && !l.layers.is_empty());
-        let there = sounds && !x.bypass && within.contains(&x.strip);
-        let line =
-            not_played(doc, seq, &x).or_else(|| (!there).then(|| use_to_track(doc, x.strip)));
+        let there =
+            |(i, l): &(usize, &LoopRow)| x.set.starts(*i) && !x.bypass && within.have(x.strip, l);
+        let some = x.loops().any(|l| there(&l));
+        let out = x
+            .loops()
+            .filter(|l| !there(l) && (x.set.starts(l.0) || !some));
+        let out: Vec<_> = out.map(|(i, _)| i).collect();
+        let line = not_played(doc, seq, &x).or_else(|| x.not_in(&within, doc, &out));
         if let Some(line) = line {
             report.add(ItemKind::LeftOut, &line, None);
         }

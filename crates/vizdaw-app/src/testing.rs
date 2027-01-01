@@ -31,7 +31,7 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, LaneEvents, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow,
 };
 use vizdaw_ffi::live::InputChannelsRow;
-use vizdaw_ffi::looper::{LooperRow, ToTrackReport};
+use vizdaw_ffi::looper::{LoopOutputRow, LooperRow, ToTrackReport};
 use vizdaw_ffi::mixer::{
     BusRow, DestRow, GroupRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot,
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
@@ -2870,14 +2870,31 @@ impl DocSession for FakeSession {
     ) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();
         Self::scripted(&mut s, "looper_change")?;
-        let args = args.iter().map(|(name, v)| match v {
+        let words = args.iter().map(|(name, v)| match v {
             ArgValue::Text(t) => format!(" {name}={t}"),
             ArgValue::Flag(f) => format!(" {name}={f}"),
             ArgValue::Int(i) => format!(" {name}={i}"),
         });
-        let line = format!("{id}{}", args.collect::<String>());
+        let line = format!("{id}{}", words.collect::<String>());
         s.calls.push(line);
+        if id == "looper.set_output" {
+            set_loop_output(&mut s.windows.loopers, args);
+        }
         Ok(Self::command_result(&mut s))
+    }
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError> {
+        let mut bus = 0;
+        let logged = format!("new_bus_for_loop({slot},{loop_},{name})");
+        let snap = self.mixer_edit("new_bus_for_loop", logged, |m| {
+            bus = add_bus_strip(m, name);
+            Ok(())
+        })?;
+        let mut s = self.st();
+        let row = s.windows.loopers.get_mut(&slot);
+        if let Some(l) = row.and_then(|(r, _)| r.loops.get_mut(usize::from(loop_))) {
+            l.output = LoopOutputRow::Bus(bus);
+        }
+        Ok(snap)
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         let mut s = self.st();
@@ -6451,6 +6468,29 @@ pub fn beat_row(id: u64, tick: i64, bars: i64) -> EventRow {
             rows: vec![row(1, "Kick", 36, [0, 8]), row(2, "Snare", 38, [4, 12])],
         }),
         ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+    }
+}
+
+/// The loop that `looper.set_output` names goes where it says.
+fn set_loop_output(
+    loopers: &mut HashMap<u64, (LooperRow, LooperLive)>,
+    args: &[(String, ArgValue)],
+) {
+    let int = |name: &str| {
+        args.iter().find_map(|(n, v)| match v {
+            ArgValue::Int(i) if n == name => u64::try_from(*i).ok(),
+            _ => None,
+        })
+    };
+    let master = (args.iter()).any(|(n, v)| n == "to" && *v == ArgValue::Text("master".into()));
+    let row = int("slot").and_then(|s| loopers.get_mut(&s));
+    let loop_ = int("loop").map_or(0, |l| usize::from(l == 2));
+    if let Some(l) = row.and_then(|(r, _)| r.loops.get_mut(loop_)) {
+        l.output = match int("bus") {
+            Some(b) => LoopOutputRow::Bus(b),
+            None if master => LoopOutputRow::Master,
+            None => LoopOutputRow::Channel,
+        };
     }
 }
 

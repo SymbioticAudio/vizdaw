@@ -16,8 +16,8 @@ use vizdaw_app::plugin_window::PluginWindowModel;
 use vizdaw_app::surface_relay::{RelayStep, SurfaceCommand};
 use vizdaw_app::testing::JobScript;
 use vizdaw_app::{DocumentModel, commands};
-use vizdaw_ffi::looper::{LooperRow, LooperView, ToTrackReport};
-use vizdaw_ffi::snapshot::PluginFormatTag;
+use vizdaw_ffi::looper::{LoopOutputChoice, LoopOutputRow, LooperRow, LooperView, ToTrackReport};
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::surfaces::SurfaceEventRow;
 use vizdaw_ffi::{JobKindRow, VizError};
 
@@ -250,6 +250,7 @@ fn every_panel_command_reaches_the_core() {
         unit: LoopUnit::Bars,
         count: 4,
     };
+    let output = |to| SetOutput { loop_: two, to };
     for (action, want) in [
         (Loop(one), "looper.loop_1 slot=10"),
         (Stop, "looper.stop slot=10"),
@@ -260,6 +261,18 @@ fn every_panel_command_reaches_the_core() {
         (
             StopAt(LoopStopAt::LoopEnd),
             "looper.set_option slot=10 option=stop_at value=loop_end",
+        ),
+        (
+            output(LoopOutputRow::Channel),
+            "looper.set_output slot=10 loop=2 to=channel",
+        ),
+        (
+            output(LoopOutputRow::Master),
+            "looper.set_output slot=10 loop=2 to=master",
+        ),
+        (
+            output(LoopOutputRow::Bus(5)),
+            "looper.set_output slot=10 loop=2 to=bus bus=5",
         ),
     ] {
         f.clear_calls();
@@ -281,6 +294,11 @@ fn to_track_is_a_job_that_says_what_it_made() {
         copies,
         in_range: copies > 1,
         effects_not_copied,
+        warnings: Vec::new(),
+    };
+    let cut = ToTrackReport {
+        warnings: vec!["Loop 2 ends where the song ended.".into()],
+        ..made(false, 1, 1, false)
     };
     let two = LoopId::Two;
     for (split, report, says) in [
@@ -299,6 +317,11 @@ fn to_track_is_a_job_that_says_what_it_made() {
             true,
             made(true, 4, 3, false),
             "Loop 2 is on 3 new tracks, one for each layer, 4 copies on each.",
+        ),
+        (
+            false,
+            cut,
+            "Loop 2 is on a new track. Loop 2 ends where the song ended.",
         ),
     ] {
         f.clear_calls();
@@ -472,6 +495,7 @@ fn show(f: &FakeSession, slot: u64) {
         input: None,
         not_hearing: false,
         own_strip: false,
+        outputs: vec![],
     };
     f.set_looper(slot, row, view.into());
 }
@@ -527,4 +551,202 @@ fn the_channels_command_leaves_the_active_looper() {
     let other = vec![("slot".to_owned(), ArgValue::Int(99))];
     assert!(commands::run("looper.stop", &other, &mut m).is_err());
     assert!(looped(&f).is_empty());
+}
+
+/// Looper `slot`'s loops may go to `outputs`, this channel aside.
+fn may_go(f: &FakeSession, slot: u64, outputs: &[(LoopOutputRow, &str, bool)]) {
+    use vizdaw_app::DocSession;
+    show(f, slot);
+    let (mut row, live) = f.looper(slot).unwrap();
+    let channel = [(LoopOutputRow::Channel, "This channel", true)];
+    let all = channel.iter().chain(outputs);
+    row.outputs = all
+        .map(|(to, title, allowed)| LoopOutputChoice {
+            to: *to,
+            title: (*title).into(),
+            allowed: *allowed,
+        })
+        .collect();
+    f.set_looper(slot, row, live);
+}
+
+#[test]
+fn next_output_steps_in_menu_order() {
+    let (f, mut m) = song(&[10, 20]);
+    let buses = [
+        (LoopOutputRow::Master, "Master", true),
+        (LoopOutputRow::Bus(5), "A", true),
+        // It feeds the looper's channel.
+        (LoopOutputRow::Bus(6), "B", false),
+        (LoopOutputRow::Bus(7), "C", true),
+    ];
+    may_go(&f, 10, &buses);
+    may_go(&f, 20, &[]);
+    const NEXT: &str = "looper.next_output";
+    let set = |loop_: u8, to: &str| format!("looper.set_output slot=10 loop={loop_} to={to}");
+    panel(10, Action::Stop, &mut m);
+    for (to, title) in [
+        ("master", "Master"),
+        ("bus bus=5", "A"),
+        ("bus bus=7", "C"),
+        ("channel", "This channel"),
+        ("master", "Master"),
+    ] {
+        assert_eq!(key(NEXT, &f, &mut m), Ok(vec![set(1, to)]));
+        assert_eq!(m.status(), Some(format!("Loop 1 → {title}").as_str()));
+    }
+    // The loop pressed last, by a learned pedal.
+    panel(10, Action::Loop(LoopId::Two), &mut m);
+    f.clear_calls();
+    let c = learned(NEXT, None, &f, &mut m);
+    looper::run_key(&c.id, c.host_time_ns, &mut m).unwrap();
+    assert_eq!(looped(&f), [set(2, "master")]);
+    assert_eq!(m.status(), Some("Loop 2 → Master"));
+    // One that Co-Producer or a script names.
+    f.clear_calls();
+    let args = [
+        ("slot".to_owned(), ArgValue::Int(10)),
+        ("loop".to_owned(), ArgValue::Int(1)),
+    ];
+    commands::run(NEXT, &args, &mut m).unwrap();
+    assert_eq!(looped(&f), [set(1, "bus bus=5")]);
+    // On Master there is no other, and nothing is asked of the core.
+    panel(20, Action::Stop, &mut m);
+    let none = "On Master, a loop has no other output.".to_owned();
+    assert_eq!(key(NEXT, &f, &mut m), Err(none));
+    assert!(looped(&f).is_empty());
+    // A step the core refuses says why, and is not told as done.
+    panel(10, Action::Stop, &mut m);
+    let why = "The song is busy.";
+    let busy = VizError::Busy {
+        message: why.into(),
+    };
+    f.fail_next("looper_change", busy);
+    assert_eq!(key(NEXT, &f, &mut m), Err(why.into()));
+}
+
+#[test]
+fn co_producer_is_told_where_a_loop_goes() {
+    use serde_json::json;
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[(LoopOutputRow::Bus(5), "Echo", true)]);
+    let told = |m: &DocumentModel| m.loopers_json()[0]["loops"][0]["output"].clone();
+    assert_eq!(told(&m), json!({"to": "channel"}));
+    key("looper.next_output", &f, &mut m).unwrap();
+    assert_eq!(told(&m), json!({"to": "bus", "bus": 5, "name": "Echo"}));
+}
+
+#[test]
+fn a_new_bus_for_a_loop_reaches_the_core() {
+    use vizdaw_app::DocSession;
+    let (f, _m) = song(&[10]);
+    may_go(&f, 10, &[]);
+    f.clear_calls();
+    f.new_bus_for_loop(10, 1, "Echo").unwrap();
+    assert_eq!(f.calls(), ["new_bus_for_loop(10,1,Echo)"]);
+    let made = f.mixer().unwrap().buses.last().unwrap().clone();
+    assert_eq!(made.name, "Echo");
+    let row = f.looper(10).unwrap().0;
+    assert_eq!(row.loops[1].output, LoopOutputRow::Bus(made.id));
+}
+
+/// The app's own session: the bus is for the loop that is named.
+#[test]
+fn a_new_bus_is_for_the_loop_named() {
+    use vizdaw_app::DocSession;
+    vizdaw_ffi::host::force_offline();
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let s: &dyn DocSession = session.as_ref();
+    s.add_bus("Loops").unwrap();
+    let on = s.mixer().unwrap().buses[0].id;
+    let plugin = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: core_model::looper::LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    s.add_insert(on, None, plugin).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let strip = strips.iter().find(|x| x.id == on).unwrap();
+    let slot = strip.inserts.last().unwrap().id;
+    let snap = s.new_bus_for_loop(slot, 1, "Echo").unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("New Bus"));
+    let buses = s.mixer().unwrap().buses;
+    let echo = buses.iter().find(|b| b.name == "Echo").unwrap().id;
+    let outputs = s.looper(slot).unwrap().0.loops.map(|l| l.output);
+    assert_eq!(outputs, [LoopOutputRow::Channel, LoopOutputRow::Bus(echo)]);
+    session.close().unwrap();
+}
+
+#[test]
+fn next_output_waits_for_an_open_drag() {
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[(LoopOutputRow::Master, "Master", true)]);
+    const NEXT: &str = "looper.next_output";
+    let drag = || Err("Finish the drag first.".to_owned());
+    // A drag in the editor.
+    assert!(m.begin_gesture("Move Block", vec![(3, 31)]));
+    assert_eq!(key(NEXT, &f, &mut m), drag());
+    assert!(looped(&f).iter().all(|c| !c.contains("set_output")));
+    assert!(m.cancel_gesture());
+    // A level's, whose end the core was too busy to take.
+    looper::run(&level(-1., true), &mut m);
+    let busy = || VizError::Busy {
+        message: "busy".into(),
+    };
+    f.fail_next("end_edit", busy());
+    assert_eq!(key(NEXT, &f, &mut m), drag());
+    assert!(looped(&f).iter().all(|c| !c.contains("set_output")));
+    let set = "looper.set_output slot=10 loop=1 to=master".to_owned();
+    assert!(key(NEXT, &f, &mut m).unwrap().contains(&set));
+}
+
+/// From the panel: one call to the core, with the name that the Send menu
+/// would give it, and a refusal is an alert.
+#[test]
+fn the_panels_new_bus_is_one_call() {
+    let (f, mut m) = song(&[10, 20]);
+    may_go(&f, 10, &[]);
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::Two), &mut m);
+    let mut calls = f.calls();
+    calls.retain(|c| c.contains("bus") || c.starts_with("looper."));
+    assert_eq!(calls, ["new_bus_for_loop(10,1,Bus 2)"]);
+    assert!(m.alert.is_none());
+    // The looper is the one used last.
+    let got = key("looper.stop", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.stop slot=10".to_owned()]));
+    let why = "On Master, a loop has no other output.";
+    let refused = VizError::Model {
+        message: why.into(),
+    };
+    f.fail_next("new_bus_for_loop", refused);
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert_eq!(alert.message, why);
+    // Not into another edit's step.
+    looper::run(&level(-1., true), &mut m);
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let calls = f.calls();
+    let ended = calls.iter().position(|c| c == "end_edit");
+    let made = calls.iter().position(|c| c.starts_with("new_bus_for_loop"));
+    assert!(ended.is_some() && ended < made, "{calls:?}");
+}
+
+/// While a drag in an editor holds its edit open, New Bus is refused and the
+/// core is not asked.
+#[test]
+fn the_panels_new_bus_waits_for_an_editors_drag() {
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[]);
+    assert!(m.begin_gesture("Move", vec![]));
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert!(!f.calls().iter().any(|c| c.contains("bus")));
+    assert!(m.gesture_open(), "the drag goes on");
 }

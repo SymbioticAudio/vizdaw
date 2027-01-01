@@ -12493,17 +12493,33 @@ fn gpui_manual_search_over_the_channel() {
     app.quit();
 }
 
-/// The looper (looper plan Task 15): picked in the plug-in browser, its
-/// Loop 1 button recorded and closed over the channel, saved, opened by a new
-/// app, put on a track and bounced. The bounce holds only that track: its
-/// range lies after the imported tone, and the looper is gone by then.
-#[test]
-#[ignore = "needs a window server and VIZDAW_E2E_APP"]
-fn a_loop_is_recorded_saved_and_sent_to_a_track() {
-    const BAR: i64 = 4 * 15_360;
-    let home = temp_home();
-    let mut app = App::start(home.path(), false);
-    let src = home.path().join("tone.caf");
+/// Ticks in a bar of four beats.
+const BAR: i64 = 4 * 15_360;
+
+/// A new song that plays four bars of a tone into a looper.
+struct Looped {
+    app: App,
+    w: Value,
+    mixer: Value,
+    /// The looper's own window.
+    panel: Value,
+    slot: Value,
+}
+
+/// Waits until the looper's window says that Loop 1 is `state`.
+fn loop_1_is(app: &mut App, panel: &Value, state: &str) {
+    wait_in_tree(app, panel, &format!("Loop 1 {state}"), |n| {
+        let button = find_role(n, "button", "Loop 1")?;
+        let now = button["value"].as_str()?;
+        now.starts_with(state).then_some(())
+    });
+}
+
+/// Picks a looper in the plug-in browser for "Audio 1" and records a beat of
+/// its tone into Loop 1. The song and the loop play on.
+fn song_with_a_loop(home: &std::path::Path) -> Looped {
+    let mut app = App::start(home, false);
+    let src = home.join("tone.caf");
     // Four bars at 120 BPM.
     audio_file(&src, 4 * 96_000);
     let w = app.command("file.new", json!({}))["window"].clone();
@@ -12542,27 +12558,44 @@ fn a_loop_is_recorded_saved_and_sent_to_a_track() {
         assert!(Instant::now() < deadline, "no window for the looper");
         std::thread::sleep(Duration::from_millis(100));
     };
-    let loop_is = |app: &mut App, state: &str| {
-        wait_in_tree(app, &panel, &format!("Loop 1 {state}"), |n| {
-            let button = find_role(n, "button", "Loop 1")?;
-            let now = button["value"].as_str()?;
-            now.starts_with(state).then_some(())
-        });
-    };
-    loop_is(&mut app, "Empty");
+    loop_1_is(&mut app, &panel, "Empty");
     let params = json!({"slot": slot, "loop": 1, "unit": "beats"});
     run_in(&mut app, &w, "looper.set_length", params);
+    // The song would stop at the tone's end.
+    let range = json!({"start": 0, "end": 4 * BAR});
+    run_in(&mut app, &w, "transport.set_loop_range", range);
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
     run_in(&mut app, &w, "transport.play_stop", json!({}));
     // Past the tone's own fade in.
     app.wait(&w, json!({"condition": "tick_at_least", "tick": BAR / 2}));
     run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
-    loop_is(&mut app, "Recording");
+    loop_1_is(&mut app, &panel, "Recording");
     let t = app.call("state.get", json!({"target": "transport", "window": w}));
     let beat_on = t["tick"].as_i64().unwrap() + BAR / 4;
     app.wait(&w, json!({"condition": "tick_at_least", "tick": beat_on}));
     run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
-    loop_is(&mut app, "Playing");
+    loop_1_is(&mut app, &panel, "Playing");
     wait_for_undo(&mut app, &w, "Record Loop");
+    Looped {
+        app,
+        w,
+        mixer,
+        panel,
+        slot,
+    }
+}
+
+/// The looper (looper plan Task 15): picked in the plug-in browser, its
+/// Loop 1 button recorded and closed over the channel, saved, opened by a new
+/// app, put on a track and bounced. The bounce holds only that track: its
+/// range lies after the imported tone, and the looper is gone by then.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_loop_is_recorded_saved_and_sent_to_a_track() {
+    let home = temp_home();
+    let Looped {
+        mut app, w, slot, ..
+    } = song_with_a_loop(home.path());
     run_in(&mut app, &w, "transport.stop", json!({}));
     app.wait(&w, json!({"condition": "stopped"}));
     let saved = home.path().join("Looped.vizdaw");
@@ -12604,6 +12637,127 @@ fn a_loop_is_recorded_saved_and_sent_to_a_track() {
     let quiet = |s: &&i16| s.unsigned_abs() < 1_000;
     let inside = &samples[2 * 480..2 * 95_500];
     assert_eq!(inside.iter().filter(quiet).count(), 0, "the loop is heard");
+    app.quit();
+}
+
+/// The meter of channel `name` in the Mixer window, as drawn: 14 points wide,
+/// 4 to the right of the fader.
+fn meter_drawn(app: &mut App, mixer: &Value, name: &str) -> Vec<[u8; 3]> {
+    let fader = wait_for_node(app, mixer, &format!("Fader of {name}"));
+    let windows = app.call("state.get", json!({"target": "windows"}));
+    let rows = windows["windows"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["number"] == *mixer).unwrap();
+    let shot = app.launched.home.join("meter.png");
+    app.call("ui.screenshot", json!({"window": mixer, "path": shot}));
+    let image = image::open(&shot).unwrap().to_rgb8();
+    let scale = f64::from(image.width()) / row["content"]["width"].as_f64().unwrap();
+    let at = |key: &str| fader["frame"][key].as_f64().unwrap();
+    let px = |points: f64| (points * scale).round() as u32;
+    let x = at("x") + at("width") + 4.0;
+    let (left, right) = (px(x), px(x + 14.0));
+    let (top, bottom) = (px(at("y")), px(at("y") + at("height")));
+    // A window on a small screen can hide its lower end.
+    let bottom = bottom.min(image.height());
+    assert!(
+        right <= image.width() && bottom > top + px(100.0),
+        "the meter of {name} in a picture of {:?}: {fader}",
+        image.dimensions()
+    );
+    let rows = (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)));
+    rows.map(|(x, y)| image.get_pixel(x, y).0).collect()
+}
+
+/// An output for Loop 1 (loop outputs Task 9): sent to a new bus, whose meter
+/// shows it while the channel's falls silent; undone and done again; back on
+/// its channel when the bus goes, which the status line says; and kept in the
+/// file.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_loop_gets_its_own_output() {
+    let home = temp_home();
+    let Looped {
+        mut app,
+        w,
+        mixer,
+        panel,
+        slot,
+    } = song_with_a_loop(home.path());
+    let goes_to = |app: &mut App, to: &str| {
+        wait_in_tree(app, &panel, &format!("Loop 1 output {to}"), |n| {
+            let output = find_role(n, "button", "Loop 1 output")?;
+            (output["value"] == to).then_some(())
+        });
+    };
+    let r = run_in(&mut app, &w, "mixer.new_bus", json!({}));
+    assert_eq!(r["status"], "Bus 1", "{r}");
+    goes_to(&mut app, "This channel");
+    // Only the loop plays on.
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let (seq, track) = (&d["selected_seq"], &d["lanes"][0]);
+    assert_eq!(track["name"], "Audio 1", "{d}");
+    let params = json!({"seq": seq, "lane": track["id"], "mute": true});
+    run_in(&mut app, &w, "track.set_flags", params);
+    let silent = meter_drawn(&mut app, &mixer, "Bus 1");
+    // Waits until the loop is on the meter of `on` and not on that of `off`.
+    let heard = |app: &mut App, on: &str, off: &str| {
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            let lit = meter_drawn(app, &mixer, on) != silent;
+            if lit && meter_drawn(app, &mixer, off) == silent {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the loop is not on {on} alone");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    heard(&mut app, "Audio 1", "Bus 1");
+
+    let bus = strip_named(&mixer_state(&mut app, &w), "Bus 1")["id"].clone();
+    let params = json!({"slot": slot, "loop": 1, "to": "bus", "bus": bus});
+    let r = run_in(&mut app, &w, "looper.set_output", params);
+    assert_eq!(r["undo"], "Change Looper", "{r}");
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    goes_to(&mut app, "This channel");
+    heard(&mut app, "Audio 1", "Bus 1");
+    run_in(&mut app, &w, "edit.redo", json!({}));
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+
+    let r = run_in(&mut app, &w, "mixer.remove_bus", json!({"strip": bus}));
+    let said = "Loop 1 on Audio 1 is back on its channel: Bus 1 was deleted.";
+    assert_eq!(r["status"], said, "{r}");
+    goes_to(&mut app, "This channel");
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+    let saved = home.path().join("Routed.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+    let project = |path: &std::path::Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap()
+    };
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    wait_for_insert(&mut app, &w, slot.as_u64().unwrap(), |i| {
+        i["status"] == "live"
+    });
+    let again = home.path().join("Again.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": again}));
+    let (was, now) = (project(&saved), project(&again));
+    assert_eq!(now["mixer"], was["mixer"]);
+    let (mut before, mut loops) = (Vec::new(), Vec::new());
+    values_of(&was, "loops", &mut before);
+    values_of(&now, "loops", &mut loops);
+    assert_eq!(loops, before, "the loops are as they were saved");
+    assert_eq!(loops.len(), 1, "one looper: {loops:?}");
+    assert_eq!(loops[0][0]["output"], json!({"bus": bus}), "{loops:?}");
+    assert!(loops[0][1].get("output").is_none(), "{loops:?}");
     app.quit();
 }
 

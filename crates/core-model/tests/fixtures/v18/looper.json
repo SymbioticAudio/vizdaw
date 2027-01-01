@@ -1,0 +1,198 @@
+{
+  "format": "vizdaw-project",
+  "version": 18,
+  "document": {
+    "settings": {
+      "history_depth": 200,
+      "autosave_keep": 10,
+      "templates": {},
+      "format": {
+        "sample_rate": 48000,
+        "depth": "int24"
+      }
+    },
+    "instruments": [],
+    "outputs": [],
+    "media": [
+      {
+        "id": 0,
+        "path": "Media/Loops/Loop 1.caf",
+        "sample_rate": 44100,
+        "channels": 2,
+        "length_frames": 88163,
+        "content_hash": "hash-1",
+        "name": "Loop 1",
+        "origin": "looped"
+      },
+      {
+        "id": 1,
+        "path": "Media/Loops/Loop 2.caf",
+        "sample_rate": 44100,
+        "channels": 2,
+        "length_frames": 88163,
+        "content_hash": "hash-2",
+        "name": "Loop 2",
+        "origin": "looped"
+      }
+    ],
+    "sequences": [
+      {
+        "id": 0,
+        "name": "S",
+        "kind": "normal",
+        "keyboard_slot": null,
+        "tempo": {
+          "points": [
+            {
+              "tick": 0,
+              "bpm": 120000,
+              "shape": "hold"
+            }
+          ]
+        },
+        "meter": {
+          "entries": [
+            {
+              "tick": 0,
+              "meter": {
+                "num": 4,
+                "den": 4
+              },
+              "key": {
+                "sharps": 0,
+                "minor": false
+              }
+            }
+          ]
+        },
+        "markers": [],
+        "comment": "",
+        "start_offset": 0,
+        "length": "derived",
+        "lanes": [
+          {
+            "id": 0,
+            "name": "Track 1",
+            "midi_dest": null,
+            "audio_out": null,
+            "mute": false,
+            "solo": false,
+            "arm": false,
+            "length": null,
+            "looped": false,
+            "length_locked": false,
+            "play_quantize": null,
+            "play_shift": 0,
+            "drum": null,
+            "takes": [
+              {
+                "id": 0,
+                "name": "Take 1",
+                "events": []
+              }
+            ],
+            "active_take": 0
+          }
+        ]
+      }
+    ],
+    "mixer": {
+      "master": 0,
+      "order": [],
+      "strips": [
+        {
+          "id": 0,
+          "name": "Master",
+          "kind": "master",
+          "inserts": [
+            {
+              "id": 0,
+              "plugin": {
+                "format": "builtin",
+                "id": "looper",
+                "name": "Looper",
+                "vendor": "VizDAW",
+                "version": "1"
+              },
+              "bypass": false,
+              "sidechain": null,
+              "state": null,
+              "params": [],
+              "looper": {
+                "seq": 0,
+                "take_turns": false,
+                "stop_at": "now",
+                "with_song": true,
+                "loops": [
+                  {
+                    "unit": "bars",
+                    "count": 0,
+                    "beats": 4,
+                    "frames_exact": 88163.26530612246,
+                    "rate": 44100.0,
+                    "bpm": 120.05,
+                    "beats_per_bar": 4,
+                    "offset_beats": 0.3333333333333333,
+                    "level_db": 0.0,
+                    "reverse": false,
+                    "half": false,
+                    "on": true,
+                    "shown": 1,
+                    "layers": [
+                      {
+                        "media": 0,
+                        "speed": 1.0,
+                        "reversed": false
+                      },
+                      {
+                        "media": 1,
+                        "speed": 2.0,
+                        "reversed": true
+                      }
+                    ]
+                  },
+                  {
+                    "unit": "beats",
+                    "count": 6,
+                    "beats": null,
+                    "frames_exact": 0.0,
+                    "rate": 0.0,
+                    "bpm": 0.0,
+                    "beats_per_bar": 0,
+                    "offset_beats": 0.0,
+                    "level_db": 0.0,
+                    "reverse": false,
+                    "half": false,
+                    "on": false,
+                    "shown": 0,
+                    "layers": []
+                  }
+                ]
+              }
+            }
+          ],
+          "gain_db": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "sends": [],
+          "output": "master"
+        }
+      ]
+    },
+    "counters": {
+      "seq": 1,
+      "lane": 1,
+      "event": 0,
+      "dest": 0,
+      "output": 0,
+      "media": 2,
+      "take": 1,
+      "drum_row": 0,
+      "strip": 1,
+      "plugin": 1,
+      "group": 1,
+      "vca": 1
+    }
+  }
+}

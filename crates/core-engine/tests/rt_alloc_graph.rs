@@ -5,17 +5,25 @@
 use core_engine::backend::AudioBackend;
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
-use core_engine::graph::TestInserts;
+use core_engine::graph::{
+    EffectNode, Graph, GraphSpec, InputSpec, InsertFactory, InsertInit, InsertSpec, NodeSpec,
+    Runner, StripSpec, Tap, TestInserts, TestMode, TestNode, plan,
+};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
+use core_engine::pool::StdPlatform;
 use core_engine::render::{Faults, RETIRE_CAPACITY};
 use core_engine::rt_check::{self, CountingAlloc};
 use core_engine::schedule::BuiltinRoute;
 use core_model::automation::{AutomationTarget, fader_norm};
+use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec};
-use core_model::ids::{AnyId, SeqId, StripId, VcaId};
-use core_model::mixer::{AuxSend, Output, ParamId, StripKind, Swatch};
+use core_model::ids::{AnyId, PluginInstanceId, SeqId, StripId, VcaId};
+use core_model::looper::LOOPER_ID;
+use core_model::mixer::{
+    AuxSend, Output, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind, Swatch,
+};
 use core_model::time::Tick;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -165,6 +173,104 @@ fn play_graph(workers: usize, callback_helps: bool, blocks: u32) {
     }
     drop(b.stop().unwrap());
     drop(engine);
+}
+
+/// 0 noise → 1 a channel whose second insert has two ports; those `routed`
+/// → 2 a bus, late by 100; a delay of 40 after them, which `bypass` bypasses
+/// with the ports' insert; 3 master.
+fn tapped(routed: &[u16], bypass: bool) -> GraphSpec {
+    let input = |from, tap| InputSpec {
+        from,
+        tap,
+        gain: 1.0,
+    };
+    let insert = |n: u64, latency, bypass| InsertSpec {
+        instance: Some(PluginInstanceId(n)),
+        latency,
+        bypass,
+        sidechain: None,
+    };
+    let strip = |inputs, inserts| {
+        NodeSpec::Strip(StripSpec {
+            inputs,
+            inserts,
+            ..StripSpec::new(None)
+        })
+    };
+    let ports = routed.iter().map(|&port| {
+        let insert = 1;
+        input(1, Tap::Insert { insert, port })
+    });
+    GraphSpec {
+        nodes: vec![
+            strip(vec![], vec![insert(0, 0, false)]),
+            strip(
+                vec![input(0, Tap::Post)],
+                vec![
+                    insert(1, 30, false),
+                    insert(2, 7, bypass),
+                    insert(3, 40, bypass),
+                ],
+            ),
+            strip(ports.collect(), vec![insert(4, 100, false)]),
+            strip(vec![input(1, Tap::Post), input(2, Tap::Post)], vec![]),
+        ],
+        master: 3,
+    }
+}
+
+/// Plays taps at an insert over `workers` threads beside this one. Every 50
+/// blocks another graph comes: the insert is bypassed and comes back, a tap
+/// goes and is added again. Neither the blocks nor the swaps allocate.
+fn play_taps(workers: usize) {
+    let graph = |routed: &[u16], bypass, first: bool| {
+        let spec = tapped(routed, bypass);
+        let p = plan(&spec, 96_000).unwrap();
+        Graph::build(&spec, &p, 1024, |i, s| {
+            if !first {
+                return InsertInit::Adopt(i);
+            }
+            let noise = TestMode::Noise {
+                seed: 1,
+                level: 0.25,
+            };
+            let mode = if i == 0 { noise } else { TestMode::Gain(1.0) };
+            InsertInit::Fresh(Box::new(TestNode::new(mode, s.latency).with_ports(1024)))
+        })
+    };
+    let first = graph(&[0, 1], false, true);
+    let mut r = Runner::parallel(first, workers, Arc::new(StdPlatform)).unwrap();
+    let (mut left, mut right) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+    let before = rt_check::count();
+    let mut heard = 0;
+    let turns: [(&[u16], bool); 4] = [
+        (&[0, 1], true),
+        (&[0, 1], false),
+        (&[1], false),
+        (&[], false),
+    ];
+    for i in 0..1000usize {
+        if i % 50 == 49 {
+            let (routed, bypass) = turns[i / 50 % turns.len()];
+            let next = graph(routed, bypass, false);
+            rt_check::arm();
+            let old = r.replace_graph(next);
+            rt_check::disarm();
+            drop(old);
+        }
+        let n = 1 + (i * 37) % 1024;
+        rt_check::arm();
+        let done = r.block(n as u32, &mut left[..n], &mut right[..n]);
+        rt_check::disarm();
+        assert!(done);
+        heard += left[..n].iter().filter(|x| **x != 0.0).count();
+    }
+    assert_eq!(
+        rt_check::count() - before,
+        0,
+        "allocations with taps at an insert"
+    );
+    assert!(heard > 400_000, "{heard} frames sound");
 }
 
 /// The counter is global: the tests take `serial`.
@@ -359,6 +465,10 @@ fn graph_render_path_never_allocates() {
     );
     drop(b.stop().unwrap());
     drop(engine);
+
+    // Phase 5: the taps at an insert.
+    play_taps(0);
+    play_taps(3);
     rt_check::set_arm_workers(false);
 }
 
@@ -500,6 +610,157 @@ fn vca_graphs_never_allocate() {
     let held = engine.overrides().unwrap();
     assert!(held.fader_db(bus("Bus 0")).is_some() && held.fader_db(bus("Bus 45")).is_some());
     drop(b.stop().unwrap());
+    drop(engine);
+    rt_check::set_arm_workers(false);
+}
+
+/// Looks like the looper, and is the test plug-in with two ports.
+struct Loops(TestInserts);
+
+impl InsertFactory for Loops {
+    fn make(
+        &mut self,
+        slot: &PluginSlot,
+        _: f64,
+        max_frames: u32,
+    ) -> Result<Box<dyn EffectNode>, String> {
+        let id = match slot.plugin.id.as_str() {
+            LOOPER_ID => "vizdaw.test:ports",
+            other => other,
+        };
+        Ok(Box::new(self.0.parse(id, max_frames)?))
+    }
+}
+
+/// An output of a loop changes every 20 blocks: the wait for its fade, the
+/// swap and the opening allocate nothing, in the callback or a worker.
+#[test]
+fn a_changed_route_never_allocates() {
+    let _g = serial();
+    rt_check::set_arm_workers(true);
+    let mut b = Builder::new();
+    let (song, _) = b.sequence("Song", "Keys", None).unwrap();
+    let channel = b.bus("Loops").unwrap();
+    b.insert(channel, TestInserts::plugin("noise=1")).unwrap();
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    let slot = b.insert(channel, plugin).unwrap();
+    let bus = b.bus("Echo").unwrap();
+    let doc = b.finish();
+    let ways = [Some(Output::Bus(bus)), Some(Output::Master), None];
+    let docs = ways.map(|output| {
+        let mut b = Builder::from_doc(doc.clone());
+        let (loop_, change) = (0, LoopChange::Output(output));
+        b.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_,
+            change,
+        }))
+        .unwrap();
+        b.finish()
+    });
+    let mut cfg = EngineConfig::new(48_000.0);
+    cfg.workers = 2;
+    let (mut engine, renderer) = Engine::new(cfg, Box::new(OfflineSinks::new(1 << 12))).unwrap();
+    engine.set_insert_factory(Box::new(Loops(TestInserts::new())));
+    engine.load(&doc, song).unwrap();
+    let mut out = OfflineBackend::new(48_000.0, 512);
+    out.start(renderer).unwrap();
+    out.reserve(4096);
+    for _ in 0..10 {
+        armed_block(&mut out, 64);
+    }
+    let before = rt_check::count();
+    let applied = engine.graphs_applied();
+    for i in 0..600usize {
+        if i % 20 == 0 {
+            engine.load(&docs[i / 20 % 3], song).unwrap();
+        }
+        armed_block(&mut out, 64);
+        // It waits for four blocks.
+        let taken = i / 20 + usize::from(i % 20 >= 4);
+        assert_eq!(engine.graphs_applied() - applied, taken as u64, "{i}");
+    }
+    assert_eq!(rt_check::count() - before, 0, "allocations at a swap");
+    assert!(engine.faults().is_empty(), "{:?}", engine.faults().names());
+    drop(out.stop().unwrap());
+    drop(engine);
+    rt_check::set_arm_workers(false);
+}
+
+/// Mutes and solos that routed loops hear at two other times than the
+/// channel: reading them, cutting at them, a Stop between two and a new
+/// graph allocate nothing.
+#[test]
+fn a_drawn_mute_of_a_routed_loop_never_allocates() {
+    let _g = serial();
+    rt_check::set_arm_workers(true);
+    let mut b = Builder::new();
+    let (song, lane) = b.sequence("Song", "Keys", None).unwrap();
+    let channel = b.bus("Loops").unwrap();
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    b.insert(channel, TestInserts::plugin("noise=1")).unwrap();
+    let slot = b.insert(channel, plugin).unwrap();
+    b.insert(channel, TestInserts::plugin("latency=300"))
+        .unwrap();
+    let bus = b.bus("Echo").unwrap();
+    b.insert(bus, TestInserts::plugin("latency=500")).unwrap();
+    for (loop_, output) in [(0, Output::Bus(bus)), (1, Output::Master)] {
+        let change = LoopChange::Output(Some(output));
+        b.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_,
+            change,
+        }))
+        .unwrap();
+    }
+    for i in 0..200i64 {
+        let on = (i % 2) as f64;
+        for (at, target) in [
+            (i * 90, AutomationTarget::StripMute(channel)),
+            (i * 130, AutomationTarget::StripSolo(bus)),
+        ] {
+            let body = EventBody::automation(target, on);
+            b.event(song, lane, at, body).unwrap();
+        }
+    }
+    let doc = b.finish();
+    let mut cfg = EngineConfig::new(48_000.0);
+    cfg.workers = 2;
+    let (mut engine, renderer) = Engine::new(cfg, Box::new(OfflineSinks::new(1 << 12))).unwrap();
+    engine.set_insert_factory(Box::new(Loops(TestInserts::new())));
+    engine.load(&doc, song).unwrap();
+    let mut out = OfflineBackend::new(48_000.0, 512);
+    out.start(renderer).unwrap();
+    out.reserve(4096);
+    for _ in 0..10 {
+        armed_block(&mut out, 64);
+    }
+    engine.play().unwrap();
+    let before = rt_check::count();
+    for i in 0..400usize {
+        match i % 100 {
+            40 => drop(engine.load(&doc, song).unwrap()),
+            70 => engine.stop().unwrap(),
+            80 => engine.play().unwrap(),
+            _ => {}
+        }
+        armed_block(&mut out, 256);
+    }
+    assert_eq!(rt_check::count() - before, 0, "allocations at a mute");
+    assert!(engine.faults().is_empty(), "{:?}", engine.faults().names());
+    drop(out.stop().unwrap());
     drop(engine);
     rt_check::set_arm_workers(false);
 }

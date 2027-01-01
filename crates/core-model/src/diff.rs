@@ -2735,11 +2735,18 @@ fn slot_parts(
             sidechain_name(after, b.sidechain)
         ));
     }
-    loop_parts(label, a, b, parts);
+    loop_parts(before, after, label, a, b, parts);
 }
 
 /// What changed in a looper: its loops, then its options.
-fn loop_parts(label: &str, a: &PluginSlot, b: &PluginSlot, parts: &mut Vec<String>) {
+fn loop_parts(
+    before: &Document,
+    after: &Document,
+    label: &str,
+    a: &PluginSlot,
+    b: &PluginSlot,
+    parts: &mut Vec<String>,
+) {
     if a.looper == b.looper {
         return;
     }
@@ -2765,6 +2772,10 @@ fn loop_parts(label: &str, a: &PluginSlot, b: &PluginSlot, parts: &mut Vec<Strin
         if o.level_db != n.level_db {
             let (from, to) = (db(o.level_db.into()), db(n.level_db.into()));
             say(format!("{name} level {from} → {to}"));
+        }
+        if o.output != n.output {
+            let (from, to) = (loop_output(before, o.output), loop_output(after, n.output));
+            say(format!("{name} output {from} → {to}"));
         }
         // A cleared loop has neither.
         if n.layers.is_empty() && !o.layers.is_empty() {
@@ -2794,6 +2805,10 @@ fn loop_parts(label: &str, a: &PluginSlot, b: &PluginSlot, parts: &mut Vec<Strin
     if old.with_song != set.with_song {
         say(format!("With Song {}", on(set.with_song)));
     }
+}
+
+fn loop_output(doc: &Document, o: Option<Output>) -> String {
+    o.map_or_else(|| "This channel".into(), |o| output_name(doc, o))
 }
 
 /// A loop's length setting: "Auto", "1 bar", "6 beats" or "Free".

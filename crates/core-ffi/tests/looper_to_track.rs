@@ -527,6 +527,76 @@ fn one_pass_at_the_nearest_beat_to_the_playhead() {
     x.s.close().unwrap();
 }
 
+/// Another track loops to the song's end, so the song gets no longer and
+/// the report says why the region is short. Also on a track that is locked and
+/// hidden.
+#[test]
+fn near_the_songs_end_it_ends_there() {
+    use core_model::command::{LaneCmd, RegionCmd};
+    use core_model::event::{EventSpec, LoopCount};
+    let _g = serial();
+    for (followed, flags) in [(true, false), (false, false), (true, true)] {
+        let mut a = Song::new();
+        let (strip, song) = (a.strip, a.seq);
+        let slot = a.looper(strip);
+        a.plain(slot, SLOT_ONE, Long::Beats(3));
+        if followed {
+            let lanes = &a.b.doc().sequence(song).unwrap().lanes;
+            let (seq, lane) = (song, lanes.last().unwrap().id);
+            let note = EventBody::note(60, 100, Tick(Q));
+            let insert = RegionCmd::Insert {
+                seq,
+                lane,
+                tick: Tick(0),
+                length: Tick(Q),
+                name: None,
+                events: vec![EventSpec::new(Tick(0), note)],
+            };
+            a.b.run(Command::Region(insert)).unwrap();
+            let take = a.b.doc().lane(seq, lane).unwrap().active().unwrap();
+            let is_region =
+                |e: &&core_model::event::Event| matches!(e.body, EventBody::MidiRegion { .. });
+            let regions = take.events.values().filter(is_region);
+            let fill = RegionCmd::SetLoop {
+                regions: regions.map(|e| e.id).collect(),
+                loop_count: LoopCount::Fill,
+            };
+            a.b.run(Command::Region(fill)).unwrap();
+        }
+        if flags {
+            let keys = a.b.doc().sequence(song).unwrap().lanes[0].id;
+            let (seq, lanes) = (song, vec![keys]);
+            for cmd in [
+                LaneCmd::SetHidden {
+                    seq,
+                    lanes: lanes.clone(),
+                    hidden: true,
+                },
+                LaneCmd::SetLocked {
+                    seq,
+                    lanes,
+                    locked: true,
+                },
+            ] {
+                a.b.run(Command::Lane(cmd)).unwrap();
+            }
+        }
+        let x = a.open();
+        // The song is 32 beats long.
+        x.s.locate(31 * Q).unwrap();
+        let made = x.put(slot, SLOT_ONE, false);
+        let copies = x.copies(made.tracks[0]);
+        let beats = if followed { 1 } else { 3 };
+        assert_eq!((copies.len(), copies[0].tick), (1, 31 * Q));
+        assert_eq!(copies[0].length, beats * BEAT as u64, "{followed}");
+        let says =
+            "Loop 1 ends where the song ended, so that the rest of the song plays as before.";
+        let want: &[&str] = if followed { &[says] } else { &[] };
+        assert_eq!(made.warnings, want);
+        x.s.close().unwrap();
+    }
+}
+
 /// The beat is the meter's, and a pickup has beats too.
 #[test]
 fn the_nearest_beat_follows_the_meter_and_never_comes_before_the_song() {
@@ -841,6 +911,87 @@ fn a_pattern_plays_on_beside_it() {
     assert_eq!(doc.lane(seq, beat).unwrap(), &was);
 }
 
+/// A song whose Loop 1 goes to bus Echo and has an effect that delays after
+/// the looper; its channel is at −6 dB, panned left, and goes to Drums.
+fn routed() -> (Song, PluginInstanceId, [Output; 2]) {
+    let limiter = || core_host::builtin::builtin_ref("limiter").unwrap();
+    let mut a = Song::new();
+    let strip = a.strip;
+    let [drums, echo] = ["Drums", "Echo"].map(|name| Output::Bus(a.b.bus(name).unwrap()));
+    for cmd in [
+        MixerCmd::SetOutput {
+            strip,
+            output: drums,
+        },
+        MixerCmd::SetGain {
+            strip,
+            gain_db: -6.0,
+        },
+        MixerCmd::SetPan { strip, pan: -0.5 },
+    ] {
+        a.b.mixer(cmd).unwrap();
+    }
+    let slot = a.looper(strip);
+    a.b.insert(strip, limiter()).unwrap();
+    a.change(slot, SLOT_ONE, LoopChange::Output(Some(echo)));
+    (a, slot, [drums, echo])
+}
+
+impl Open {
+    /// Where a new track's channel goes, its fader and its pan.
+    fn channel(&self, lane: LaneId) -> (Output, f64, f64) {
+        let doc = self.doc();
+        let strip = lane_strip(&doc, lane).unwrap();
+        let s = doc.mixer().strip(strip).unwrap();
+        (s.output, s.gain_db, s.pan)
+    }
+}
+
+#[test]
+fn a_routed_loops_track_has_its_output() {
+    let _g = serial();
+    let (mut a, slot, [drums, echo]) = routed();
+    a.plain(slot, 0, Long::Beats(2));
+    a.plain(slot, 1, Long::Beats(2));
+    let x = a.open();
+    for split in [false, true] {
+        let made = x.put(slot, 0, split);
+        assert_eq!(x.channel(made.tracks[0]), (echo, 0.0, 0.0));
+        let made = x.put(slot, 1, split);
+        assert_eq!(x.channel(made.tracks[0]), (drums, -6.0, -0.5));
+    }
+    x.s.close().unwrap();
+}
+
+#[test]
+fn the_track_of_a_routed_loop_sounds_as_it_did() {
+    let _g = serial();
+    for split in [false, true] {
+        let (mut a, slot, [_, echo]) = routed();
+        let Output::Bus(echo) = echo else {
+            unreachable!()
+        };
+        // What comes after the loop's own way out.
+        a.b.insert(echo, core_host::builtin::builtin_ref("limiter").unwrap())
+            .unwrap();
+        for cmd in [
+            MixerCmd::SetGain {
+                strip: echo,
+                gain_db: 2.0,
+            },
+            MixerCmd::SetPan {
+                strip: echo,
+                pan: 0.3,
+            },
+        ] {
+            a.b.mixer(cmd).unwrap();
+        }
+        a.plain(slot, SLOT_ONE, Long::Beats(3));
+        a.plain(slot, SLOT_ONE, Long::Beats(3));
+        sounds_as_the_looper(a, slot, 3.0 * BEAT as f64, split, "routed");
+    }
+}
+
 /// A loop keeps its speed at another tempo, where a tick is no whole number of
 /// frames, and at another sample rate.
 #[test]
@@ -1142,6 +1293,19 @@ fn effects_after_the_looper_are_told_of() {
     }
 }
 
+/// A loop with an output of its own skipped them already.
+#[test]
+fn effects_after_the_looper_do_not_matter_to_a_routed_loop() {
+    let _g = serial();
+    let (mut a, slot, _) = routed();
+    a.plain(slot, 0, Long::Beats(1));
+    a.plain(slot, 1, Long::Beats(1));
+    let x = a.open();
+    assert!(!x.put(slot, 0, false).effects_not_copied);
+    assert!(x.put(slot, 1, false).effects_not_copied, "the other loop");
+    x.s.close().unwrap();
+}
+
 /// One in the EQ slot comes before every insert.
 #[test]
 fn an_insert_after_a_looper_in_the_eq_slot_is_told_of() {
@@ -1408,6 +1572,39 @@ fn a_loop_that_is_set_otherwise_by_then_plays_on() {
         x.s.debug_hold_jobs(false).unwrap();
         assert_eq!(x.wait(job).state, JobStateRow::Done);
         assert_eq!(x.on(slot), [true, false]);
+        x.s.close().unwrap();
+    }
+}
+
+/// The output is not in the file: the track gets the one that the loop has
+/// when it lands, and the loop stops as usual.
+#[test]
+fn an_output_changed_during_the_job() {
+    let _g = serial();
+    for (from, to) in [(1, Some(0)), (1, None), (0, Some(1))] {
+        let (mut a, slot, ways) = routed();
+        a.plain(slot, SLOT_ONE, Long::Beats(1));
+        a.change(slot, SLOT_ONE, LoopChange::Output(Some(ways[from])));
+        let x = a.open();
+        x.s.debug_hold_jobs(true).unwrap();
+        let job = x.s.looper_to_track(slot.0, 0, false, 0).unwrap();
+        let output = to.map(|i: usize| ways[i]);
+        x.s.looper_edit(LooperCmd::Set {
+            slot,
+            loop_: 0,
+            change: LoopChange::Output(output),
+        })
+        .unwrap();
+        x.s.debug_hold_jobs(false).unwrap();
+        assert_eq!(x.wait(job).state, JobStateRow::Done);
+        let made = x.s.looper_to_track_report(job).unwrap().unwrap();
+        let want = match output {
+            Some(output) => (output, 0.0, 0.0),
+            None => (ways[0], -6.0, -0.5),
+        };
+        assert_eq!(x.channel(made.tracks[0]), want, "{from} {to:?}");
+        assert_eq!(made.effects_not_copied, to.is_none(), "{from} {to:?}");
+        assert_eq!(x.on(slot), [false, false], "{from} {to:?}");
         x.s.close().unwrap();
     }
 }

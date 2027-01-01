@@ -182,6 +182,35 @@ fn slot(id: &str) -> PluginSlot {
 }
 
 #[test]
+fn a_test_insert_has_ports() {
+    let mut f = TestInserts::new();
+    let mut ones = |mask: u8, spec: &str| {
+        let spec = slot(&format!("vizdaw.test:{spec}"));
+        let mut node = f.make(&spec, 48_000.0, 8).unwrap();
+        node.set_ports(mask);
+        let mut io = StereoBuf::new(8);
+        io.left.fill(1.0);
+        io.right.fill(-1.0);
+        node.process(8, &mut io, None);
+        let ports = [0, 1, 2].map(|k| {
+            let mut out = StereoBuf::new(8);
+            let some = node.read_port(k, &mut out, 8);
+            assert_eq!(out.left[7], -out.right[7]);
+            some.then_some((out.left[0], out.left[7]))
+        });
+        ((io.left[0], io.left[7]), ports)
+    };
+    let both = [Some((0.25, 0.25)), Some((0.5, 0.5)), None];
+    for (mask, main) in [(0, 2.75), (1, 2.5), (2, 2.25), (3, 2.0)] {
+        assert_eq!(ones(mask, "gain=2,ports"), ((main, main), both));
+    }
+    // The ports are as late as the rest.
+    let late = [Some((0.0, 0.25)), Some((0.0, 0.5)), None];
+    assert_eq!(ones(1, "ports,latency=5"), ((0.0, 1.5), late));
+    assert_eq!(ones(0, "gain=1"), ((1.0, 1.0), [None; 3]));
+}
+
+#[test]
 fn test_inserts_parse_their_ids() {
     let mut f = TestInserts::new();
     let p = TestInserts::plugin("gain=0.5,latency=64");
@@ -210,7 +239,8 @@ fn test_inserts_parse_their_ids() {
         "latency=0",
         "",
     ] {
-        assert!(f.parse(&format!("vizdaw.test:{ok}")).is_ok(), "{ok}");
+        let id = format!("vizdaw.test:{ok}");
+        assert!(f.parse(&id, 512).is_ok(), "{ok}");
     }
     let e = NoInserts
         .make(&slot("com.example.synth"), 48_000.0, 512)

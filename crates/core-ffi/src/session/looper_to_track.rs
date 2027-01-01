@@ -9,7 +9,7 @@ use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, host, recording_busy, remove_unkept,
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
-use crate::loop_to_track::{Job, Plan, loop_name, plan, run};
+use crate::loop_to_track::{Job, Plan, effects_not_copied, loop_name, plan, run};
 use crate::looper::ToTrackReport;
 use core_dsp::looper::{LoopId, Press};
 use core_engine::schedule::TempoTable;
@@ -248,7 +248,9 @@ impl Session {
             split: plan.split,
             copies: plan.copies.len(),
             in_range: plan.in_range,
-            effects_not_copied: plan.effects_not_copied,
+            // The output may have changed since the plan.
+            effects_not_copied: effects_not_copied(inner.doc(), slot, id),
+            warnings: made.warnings,
         })
     }
 }

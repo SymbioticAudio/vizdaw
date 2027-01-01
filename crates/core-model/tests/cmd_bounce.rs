@@ -1068,7 +1068,8 @@ fn tail_song() -> (Song, LaneId, StripId, LaneId) {
     (s, pad, strip, drums)
 }
 
-const CUT: &str = "Pad (bounced) ends where the song ended, so that other tracks play as before.";
+const CUT: &str =
+    "Pad (bounced) ends where the song ended, so that the rest of the song plays as before.";
 
 #[test]
 fn a_tail_does_not_lengthen_a_fill_loop() {

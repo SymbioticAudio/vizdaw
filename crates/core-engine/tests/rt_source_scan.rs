@@ -4,7 +4,8 @@
 //! its doc comment, after the `///`, ends exactly in `// RT`; "Not RT"
 //! functions (`build`, `snapshot`, …) are never scanned. The metronome's
 //! `metronome.rs` is scanned the same way (groups-vcas Task 10), and so
-//! are a bounce's stem taps (bounce-in-place Task 2).
+//! are a bounce's stem taps (bounce-in-place Task 2), an insert's ports and a
+//! swap that changes where they go (loop outputs, Tasks 2 and 5).
 
 const CONTROLS: &str = include_str!("../src/graph/controls.rs");
 const METRONOME: &str = include_str!("../src/metronome.rs");
@@ -159,6 +160,38 @@ fn the_stem_taps_take_no_lock() {
         scanned.retain(|f| taps.contains(&f.name));
         let names: Vec<&str> = scanned.iter().map(|f| f.name).collect();
         for rt in taps {
+            assert!(names.contains(rt), "{rt} not scanned: {names:?}");
+        }
+        let found = forbidden_in(&scanned);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+/// The sound of an insert's ports: taken from it, silenced, and read.
+#[test]
+fn the_ports_take_no_lock() {
+    const PORTS: [&str; 4] = ["run_insert", "clear_ports", "tap_buf", "carries"];
+    let mut scanned = rt_functions(EXEC);
+    scanned.retain(|f| PORTS.contains(&f.name));
+    let names: Vec<&str> = scanned.iter().map(|f| f.name).collect();
+    for rt in PORTS {
+        assert!(names.contains(&rt), "{rt} not scanned: {names:?}");
+    }
+    let found = forbidden_in(&scanned);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Waiting for a port that goes elsewhere, and the swap after it.
+#[test]
+fn the_swap_takes_no_lock() {
+    for (src, parts) in [
+        (EXEC, &["close_changed", "open_ports", "adopt_from"][..]),
+        (RENDER, &["drain_commands"][..]),
+    ] {
+        let mut scanned = rt_functions(src);
+        scanned.retain(|f| parts.contains(&f.name));
+        let names: Vec<&str> = scanned.iter().map(|f| f.name).collect();
+        for rt in parts {
             assert!(names.contains(rt), "{rt} not scanned: {names:?}");
         }
         let found = forbidden_in(&scanned);

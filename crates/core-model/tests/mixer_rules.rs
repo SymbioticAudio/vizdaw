@@ -1,15 +1,17 @@
 use core_model::ModelError;
 use core_model::document::{Document, DocumentRepr, Settings};
-use core_model::ids::{Counters, PluginInstanceId, StripId};
+use core_model::ids::{Counters, PluginInstanceId, SeqId, StripId};
+use core_model::looper::{LOOPER_ID, LoopSet};
 use core_model::mixer::{
-    AuxSend, Mixer, MixerRepr, Output, PluginRef, PluginSlot, Strip, StripKind,
+    AuxSend, Mixer, MixerRepr, Output, PluginFormat, PluginRef, PluginSlot, Strip, StripKind,
 };
 use core_model::mixer_rules::{
-    EdgeKind, audible, check_routing, find_routing_cycle, routing_edges,
+    EdgeKind, audible, check_routing, find_routing_cycle, loop_outputs, routing_edges,
 };
 use core_model::rules::validate;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Master 0 plus buses 1..=n, built from (output, sends, sidechain
 /// sources) per bus.
@@ -40,6 +42,36 @@ fn buses(spec: &[(Option<u64>, Vec<u64>, Vec<u64>)]) -> Mixer {
         vcas: vec![],
     })
     .unwrap()
+}
+
+const LOOPER: PluginInstanceId = PluginInstanceId(50);
+
+/// `m` with an empty looper on `strip`, in its EQ slot or as an insert, whose
+/// loops have these outputs.
+fn with_looper(m: &Mixer, strip: u64, eq: bool, outputs: [Option<Output>; 2]) -> Mixer {
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        ..PluginRef::from_legacy("clap:x")
+    };
+    let mut slot = PluginSlot::new(LOOPER, plugin);
+    let mut set = LoopSet::new(SeqId(0));
+    for (l, o) in set.loops.iter_mut().zip(outputs) {
+        l.output = o;
+    }
+    slot.looper = Some(Arc::new(set));
+    let mut r = MixerRepr::from(m.clone());
+    let s = &mut r.strips[strip as usize];
+    if eq {
+        s.eq = Some(slot);
+    } else {
+        s.inserts.push_back(slot);
+    }
+    Mixer::try_from(r).unwrap()
+}
+
+fn bus(id: u64) -> Output {
+    Output::Bus(StripId(id))
 }
 
 fn doc_with(m: Mixer, strips: u64, plugins: u64) -> Document {
@@ -126,7 +158,9 @@ fn validate_reports_mixer_problems() {
     let m = buses(&[(Some(2), vec![], vec![]), (Some(1), vec![], vec![])]);
     let problems = validate(&doc_with(m, 3, 0));
     assert!(
-        problems.iter().any(|p| p.contains("routing cycle")),
+        problems
+            .iter()
+            .any(|p| p.contains("The routing cannot go in a circle: ")),
         "{problems:?}"
     );
     // Counters too low, a duplicate instance ID, a bad fader.
@@ -304,4 +338,81 @@ proptest! {
             .collect();
         prop_assert_eq!(audible(&m), want);
     }
+}
+
+/// Voice is 1 and Echo 2. The loops are empty, and count all the same.
+#[test]
+fn a_routed_loop_is_an_edge() {
+    let m = buses(&[(None, vec![2], vec![]), (None, vec![], vec![1])]);
+    let plain = routing_edges(&m);
+    assert_eq!(routing_edges(&with_looper(&m, 1, false, [None; 2])), plain);
+    for eq in [false, true] {
+        let routed = with_looper(&m, 1, eq, [Some(bus(2)), Some(Output::Master)]);
+        let mut want = plain.clone();
+        want.push((StripId(1), StripId(2), EdgeKind::Loop(LOOPER, 0)));
+        want.push((StripId(1), StripId(0), EdgeKind::Loop(LOOPER, 1)));
+        assert_eq!(routing_edges(&routed), want, "after the others");
+        assert_eq!(check_routing(&routed), Ok(()));
+    }
+}
+
+#[test]
+fn a_routed_loop_counts_for_solo() {
+    let m = buses(&[(None, vec![], vec![]), (None, vec![], vec![])]);
+    let soloed = |m: &Mixer, strip: usize| {
+        let mut r = MixerRepr::from(m.clone());
+        r.strips[strip].solo = true;
+        audible(&Mixer::try_from(r).unwrap())
+    };
+    let ids = |ids: &[u64]| ids.iter().map(|i| StripId(*i)).collect::<BTreeSet<_>>();
+    assert_eq!(soloed(&m, 1), ids(&[0, 1]));
+    let routed = with_looper(&m, 1, false, [Some(bus(2)), None]);
+    assert_eq!(soloed(&routed, 1), ids(&[0, 1, 2]));
+    assert_eq!(soloed(&routed, 2), ids(&[0, 1, 2]));
+}
+
+#[test]
+fn loop_outputs_grey_what_feeds_the_channel() {
+    // A, B and C; A → B by a send.
+    let m = buses(&[
+        (None, vec![2], vec![]),
+        (None, vec![], vec![]),
+        (None, vec![], vec![]),
+    ]);
+    let all = [(Output::Master, true), (bus(1), false), (bus(3), true)];
+    assert_eq!(loop_outputs(&m, StripId(2)), all);
+    // What its own loops do changes nothing.
+    let routed = with_looper(&m, 2, false, [Some(bus(3)), None]);
+    assert_eq!(loop_outputs(&routed, StripId(2)), all);
+    assert_eq!(loop_outputs(&m, StripId(0)), []);
+    // 1 → 2 → 4 by outputs; 3 keys a plug-in on 4; a loop of 5 goes to 4; 6
+    // stands alone.
+    let far = buses(&[
+        (Some(2), vec![], vec![]),
+        (Some(4), vec![], vec![]),
+        (None, vec![], vec![]),
+        (None, vec![], vec![3]),
+        (None, vec![], vec![]),
+        (None, vec![], vec![]),
+    ]);
+    let far = with_looper(&far, 5, false, [None, Some(bus(4))]);
+    assert_eq!(
+        loop_outputs(&far, StripId(4)),
+        [
+            (Output::Master, true),
+            (bus(1), false),
+            (bus(2), false),
+            (bus(3), false),
+            (bus(5), false),
+            (bus(6), true),
+        ]
+    );
+    // The order is the mixer's.
+    let mut r = MixerRepr::from(m);
+    r.order.reverse();
+    let m = Mixer::try_from(r).unwrap();
+    assert_eq!(
+        loop_outputs(&m, StripId(2)),
+        [(Output::Master, true), (bus(3), true), (bus(1), false)]
+    );
 }

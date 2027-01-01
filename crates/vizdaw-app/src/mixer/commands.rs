@@ -403,10 +403,10 @@ pub(crate) fn control_args(args: &[(String, ArgValue)]) -> Vec<ControlArg> {
         .collect()
 }
 
-/// A strip, group or VCA edit: one `run_mixer` call with the arguments as given (a send
-/// `index` counts from 1, as the core takes it). The status line is the
-/// command's title; a refusal is `failed` in the session's words, Busy
-/// `busy`.
+/// A strip, group or VCA edit: one `run_mixer` call with the arguments as
+/// given (a send `index` counts from 1, as the core takes it). The status
+/// line is what the core says of the edit, else the command's title; a
+/// refusal is `failed` in the session's words, Busy `busy`.
 fn strip_edit(
     id: &str,
     args: &[(String, ArgValue)],
@@ -416,8 +416,11 @@ fn strip_edit(
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
     let result = doc.session().run_mixer(id, control_args(args));
+    let told = result.as_ref().is_ok_and(|s| !s.edit_notes.is_empty());
     doc.apply_result(result).map_err(|e| from_viz(&e))?;
-    doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    if !told {
+        doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    }
     Ok(ran(doc))
 }
 

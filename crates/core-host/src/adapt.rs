@@ -421,6 +421,30 @@ impl EffectNode for PluginEffect {
 
     fn skipped(&mut self) {
         self.core.collapse();
+        // Its ports still hold the block before.
+        self.set_ports(0);
+    }
+
+    fn set_ports(&mut self, mask: u8) {
+        if let Some(p) = self.core.proc.as_mut() {
+            p.set_ports(mask);
+        }
+    }
+
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let proc = self.core.proc.as_mut();
+        proc.is_some_and(|p| p.read_port(port, out, frames))
+    }
+
+    fn close_port(&mut self, port: u16) -> bool {
+        let proc = self.core.proc.as_mut();
+        proc.is_some_and(|p| p.close_port(port))
+    }
+
+    fn open_ports(&mut self) {
+        if let Some(p) = self.core.proc.as_mut() {
+            p.open_ports();
+        }
     }
 
     fn needs_exact_wraps(&self) -> bool {

@@ -22,7 +22,7 @@ mod song;
 mod tape;
 
 pub use clock::{Grid, LengthSpec, Unit, meet_beats, round_start, rounded_beats};
-pub use engine::LoopEngine;
+pub use engine::{LoopEngine, LoopOut};
 pub use memory::{CHUNK_FRAMES, Chunk, Holding, LayerAudio, LayerPcm, SharedChunk};
 pub use port::{
     BlockFacts, LayerFacts, LoadedLayer, LoadedLoop, LoopSource, LoopView, MAX_LAYERS, Out, Port,
