@@ -3,11 +3,14 @@ use core_engine::graph::dsp::strip_gains;
 use core_engine::graph::mixer::{MixerGraph, mixer_spec};
 use core_engine::graph::{InputSpec, InstrumentFeed, NodeSpec, StripSpec, Tap, VcaControlSpec};
 use core_engine::schedule::TargetIdx;
+use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::{DestKind, Document, DocumentRepr, Settings};
-use core_model::ids::{AnyId, Counters, StripId, VcaId};
+use core_model::ids::{AnyId, Counters, PluginInstanceId, StripId, VcaId};
+use core_model::looper::LOOPER_ID;
 use core_model::mixer::{
-    AuxSend, GAIN_FLOOR_DB, GAIN_MAX_DB, Mixer, PluginRef, PluginSlot, StripKind, Swatch,
+    AuxSend, GAIN_FLOOR_DB, GAIN_MAX_DB, Mixer, Output, PluginFormat, PluginRef, PluginSlot,
+    StripKind, Swatch, pan_gains,
 };
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -555,4 +558,169 @@ fn vca_mute_and_solo_in_the_graph() {
     })
     .unwrap();
     assert_eq!(g.spec, graph(&own).spec);
+}
+
+/// A looper with the ID the song knows it by; no sound comes of it here.
+fn looper(b: &mut Builder, strip: StripId) -> PluginInstanceId {
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    b.insert(strip, plugin).unwrap()
+}
+
+fn send_loop(b: &mut Builder, slot: PluginInstanceId, loop_: u8, output: Option<Output>) {
+    let change = LoopChange::Output(output);
+    b.run(Command::Looper(LooperCmd::Set {
+        slot,
+        loop_,
+        change,
+    }))
+    .unwrap();
+}
+
+/// A loop with an output of its own leaves its channel at the looper: past
+/// the later inserts, the fader and the pan, but not past the mute.
+#[test]
+fn a_routed_loop_becomes_an_insert_tap() {
+    // Nodes as `routed`: 1 master, 2 synth, 3 bus A, 4 bus B.
+    let (synth, a, bus_b) = (StripId(1), StripId(2), StripId(3));
+    let mut b = routed();
+    b.mixer(MixerCmd::SetEq {
+        strip: synth,
+        plugin: Some(PluginRef::from_legacy("clap:eq")),
+    })
+    .unwrap();
+    b.insert(synth, PluginRef::from_legacy("clap:i1")).unwrap();
+    let slot = looper(&mut b, synth);
+    b.insert(synth, PluginRef::from_legacy("clap:i2")).unwrap();
+    let plain = graph(&b);
+    let tap = |port, gain| InputSpec {
+        from: 2,
+        tap: Tap::Insert { insert: 2, port },
+        gain,
+    };
+    let (l, r) = pan_gains(0.0);
+    let centre = l as f32;
+    assert_eq!((centre, centre), (FRAC_1_SQRT_2, r as f32));
+    // `node` has its inputs of `plain`, then `more`.
+    let after = |g: &MixerGraph, node: usize, more: &[InputSpec]| {
+        let mut want = strip(&plain.spec, node).inputs.clone();
+        want.extend_from_slice(more);
+        assert_eq!(strip(&g.spec, node).inputs, want, "node {node}");
+    };
+
+    // Loop 1 is unset: there is no edge for it. An empty loop has one.
+    send_loop(&mut b, slot, 1, Some(Output::Bus(bus_b)));
+    let g = graph(&b);
+    assert_eq!(strip(&g.spec, 2), strip(&plain.spec, 2));
+    after(&g, 1, &[]);
+    after(&g, 3, &[]);
+    after(&g, 4, &[tap(1, centre)]);
+
+    // Both, whatever the fader and the pan are, and bypassed.
+    send_loop(&mut b, slot, 0, Some(Output::Master));
+    let (gain_db, pan) = (-20.0, -1.0);
+    b.mixer(MixerCmd::SetGain {
+        strip: synth,
+        gain_db,
+    })
+    .unwrap();
+    b.mixer(MixerCmd::SetPan { strip: synth, pan }).unwrap();
+    let g = graph(&b);
+    after(&g, 1, &[tap(0, centre)]);
+    after(&g, 3, &[]);
+    after(&g, 4, &[tap(1, centre)]);
+    let mut bypassed = Builder::from_doc(b.doc().clone());
+    bypassed
+        .mixer(MixerCmd::SetBypass { slot, bypass: true })
+        .unwrap();
+    let off = graph(&bypassed);
+    after(&off, 1, &[tap(0, centre)]);
+    after(&off, 4, &[tap(1, centre)]);
+    assert_eq!(off.spec.shape(), g.spec.shape());
+
+    // Silent with its channel: muted, muted by a VCA, or not audible.
+    let silent = |b: &Builder, what: &str| {
+        let g = graph(b);
+        let last = |node| *strip(&g.spec, node).inputs.last().unwrap();
+        assert_eq!((last(1), last(4)), (tap(0, 0.0), tap(1, 0.0)), "{what}");
+    };
+    let copy = || Builder::from_doc(b.doc().clone());
+    let mut muted = copy();
+    muted
+        .mixer(MixerCmd::SetMute {
+            strip: synth,
+            mute: true,
+        })
+        .unwrap();
+    silent(&muted, "muted");
+    let mut by_vca = copy();
+    let v = vca(&mut by_vca, vec![synth], 0.0);
+    by_vca
+        .run(Command::Groups(GroupCmd::SetVcaMute { vca: v, mute: true }))
+        .unwrap();
+    silent(&by_vca, "muted by a VCA");
+    let mut unheard = copy();
+    let c = unheard.bus("C").unwrap();
+    unheard
+        .mixer(MixerCmd::SetSolo {
+            strip: c,
+            solo: true,
+        })
+        .unwrap();
+    silent(&unheard, "another is soloed");
+
+    // Solo the bus that only the loop goes to: the loop is heard.
+    let mut solo = copy();
+    solo.mixer(MixerCmd::SetSolo {
+        strip: bus_b,
+        solo: true,
+    })
+    .unwrap();
+    let g = graph(&solo);
+    assert_eq!(strip(&g.spec, 4).inputs.last(), Some(&tap(1, centre)));
+    assert_eq!(strip(&g.spec, 2).audible, strip(&g.spec, 4).audible);
+
+    // A VCA's level is part of the fader.
+    let mut down = copy();
+    vca(&mut down, vec![synth], -6.0);
+    after(&graph(&down), 4, &[tap(1, centre)]);
+
+    // Both into one bus, after the send that goes there.
+    send_loop(&mut b, slot, 0, Some(Output::Bus(a)));
+    send_loop(&mut b, slot, 1, Some(Output::Bus(a)));
+    after(&graph(&b), 3, &[tap(0, centre), tap(1, centre)]);
+    // Back on the channel, nothing is left.
+    send_loop(&mut b, slot, 0, None);
+    send_loop(&mut b, slot, 1, None);
+    let g = graph(&b);
+    for node in [1, 3, 4] {
+        after(&g, node, &[]);
+    }
+}
+
+/// A looper in the EQ's place is insert 0.
+#[test]
+fn a_looper_in_the_eq_slot_is_the_first_insert() {
+    let mut b = routed();
+    let slot = looper(&mut b, StripId(1));
+    let looper = b.doc().plugin_slot(slot).unwrap().plugin.clone();
+    b.mixer(MixerCmd::RemoveInsert { slot }).unwrap();
+    b.insert(StripId(1), PluginRef::from_legacy("clap:i1"))
+        .unwrap();
+    let r = b.mixer(MixerCmd::SetEq {
+        strip: StripId(1),
+        plugin: Some(looper),
+    });
+    let Some(AnyId::Plugin(slot)) = r.unwrap().created.first().copied() else {
+        panic!("no EQ");
+    };
+    send_loop(&mut b, slot, 1, Some(Output::Master));
+    let g = graph(&b);
+    let want = Tap::Insert { insert: 0, port: 1 };
+    assert_eq!(strip(&g.spec, 1).inputs.last().unwrap().tap, want);
 }

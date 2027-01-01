@@ -1,19 +1,24 @@
 //! The looper's changes to the song (looper plan Task 10): undoing and
-//! redoing a layer, Reverse, Half, the length, the level and the options.
+//! redoing a layer, Reverse, Half, the length, the level, the output and the
+//! options.
 //! The session runs them ([`Session::looper_change`]) as Co-Producer's
 //! preview builds them. Its presses and clears act on the running looper and
 //! are no model edits: `crate::co_producer_branches` describes those.
 //!
 //! [`Session::looper_change`]: crate::session::Session::looper_change
 
-use super::args::{model, need_id, need_int, need_text, opt_db, opt_int};
+use super::args::{model, need_id, need_int, need_text, opt_db, opt_id, opt_int};
 use crate::error::VizError;
+use crate::looper::ON_MASTER;
 use crate::mixer_chores::PluginLookup;
 use core_control::registry::ArgValue;
 use core_model::command::{Command, LoopChange, LooperCmd};
+use core_model::diff::shown_name;
 use core_model::document::Document;
-use core_model::ids::{PluginInstanceId, SeqId};
+use core_model::ids::{PluginInstanceId, SeqId, StripId};
 use core_model::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit, is_looper};
+use core_model::mixer::Output;
+use core_model::mixer_rules::loop_outputs;
 
 type Args = [(String, ArgValue)];
 
@@ -39,9 +44,70 @@ pub(crate) fn loop_of(id: &str, args: &Args) -> Result<u8, VizError> {
     }
 }
 
-/// What `id` changes of loop `l`; none if it is so already.
-fn change_of(id: &str, args: &Args, l: &LoopRow) -> Result<Option<LoopChange>, VizError> {
+/// The strip looper `slot` is on, whose loops can go elsewhere: not Master.
+pub(crate) fn routable_strip(doc: &Document, slot: PluginInstanceId) -> Result<StripId, VizError> {
+    let mixer = doc.mixer();
+    let on = mixer.slots().find(|(_, p)| p.id == slot);
+    match on {
+        Some((strip, _)) if strip == mixer.master() => Err(model(ON_MASTER)),
+        Some((strip, _)) => Ok(strip),
+        None => Err(model("The looper is not in this song.")),
+    }
+}
+
+/// The output that `to` and `bus` name for a loop of looper `slot`.
+fn output_of(
+    doc: &Document,
+    id: &str,
+    args: &Args,
+    slot: PluginInstanceId,
+) -> Result<Option<Output>, VizError> {
+    let bus = opt_id(id, args, "bus")?;
+    let to = match (need_text(id, args, "to")?, bus) {
+        ("channel", None) => return Ok(None),
+        ("master", None) => Output::Master,
+        ("bus", Some(b)) => Output::Bus(StripId(b)),
+        ("bus", None) => return Err(model(format!("{id}: give `bus`"))),
+        ("channel" | "master", Some(_)) => {
+            return Err(model(format!("{id}: `bus` goes only with `to` bus")));
+        }
+        _ => {
+            return Err(model(format!("{id}: `to` must be channel, master or bus")));
+        }
+    };
+    let strip = routable_strip(doc, slot)?;
+    if to == Output::Bus(strip) {
+        return Err(model("A loop cannot go to the channel it is on."));
+    }
+    let all = loop_outputs(doc.mixer(), strip);
+    match (all.iter().find(|(o, _)| *o == to), to) {
+        (Some((_, true)), _) => Ok(Some(to)),
+        (Some(_), Output::Bus(b)) => {
+            let name = shown_name(&doc.mixer().strip(b)?.name);
+            Err(model(format!(
+                "{name} feeds this channel, so a loop here cannot go to it."
+            )))
+        }
+        _ => Err(model(format!("{id}: `bus` names no bus"))),
+    }
+}
+
+/// What `id` changes of loop `l` of looper `slot`; none if it is so already.
+fn change_of(
+    doc: &Document,
+    id: &str,
+    args: &Args,
+    slot: PluginInstanceId,
+    l: &LoopRow,
+) -> Result<Option<LoopChange>, VizError> {
     Ok(Some(match id {
+        "looper.set_output" => {
+            let to = output_of(doc, id, args, slot)?;
+            if to == l.output {
+                return Ok(None);
+            }
+            LoopChange::Output(to)
+        }
         "looper.reverse" => LoopChange::Reverse(!l.reverse),
         "looper.half" => LoopChange::Half(!l.half),
         "looper.set_level" => {
@@ -138,7 +204,7 @@ pub(crate) fn change(
         "looper.redo_layer" if l.shown < all => l.shown + 1,
         "looper.redo_layer" => return Err(model(format!("{name} has no layer to redo."))),
         _ => {
-            let change = change_of(id, args, l)?;
+            let change = change_of(doc, id, args, slot, l)?;
             let cmd = change.map(|change| {
                 Command::Looper(LooperCmd::Set {
                     slot,

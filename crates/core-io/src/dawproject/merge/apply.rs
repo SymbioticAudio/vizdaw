@@ -85,6 +85,7 @@ use core_model::lane::Take;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
 use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot, Strip};
+use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::query::{event_has_pattern, lane_has_pattern};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
@@ -103,12 +104,14 @@ pub(super) use loops::any_fill;
 /// The merge's one undo step.
 pub const LABEL: &str = "Merge DAWproject";
 
-/// The lines only an apply knows (Ruling 8's, looped regions');
+/// The lines only an apply knows (Ruling 8's, looped regions', loops
+/// on a deleted bus');
 /// `decide::plan` lists them in the preview from a dry run of
 /// [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 11] = [
+pub(super) const APPLIED_LINES: [&str; 12] = [
     text::SEND_CURVES_GONE,
     text::BUILTINS_GONE,
+    text::LOOPS_BACK,
     text::LOOPS_KEPT,
     text::LOOPS_WRITTEN,
     text::LOOPS_LONGER,
@@ -2596,6 +2599,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             )?;
         }
     }
+    let mut loops = Vec::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         if d.unit == Unit::Bus
@@ -2627,11 +2631,36 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                 }
             }
             let held = builtin_strips(h.doc());
+            loops.extend(loops_to(h.doc(), strip));
             run(h, Command::Mixer(MixerCmd::RemoveBus { strip }))?;
             builtins_gone(h.doc(), held, None, out);
         }
     }
+    // One whose own bus went too is not back on it.
+    for ((from, _), detail) in loops {
+        if h.doc().mixer().strip(from).is_ok() {
+            let detail = Some(detail);
+            out.report.add(ItemKind::Changed, text::LOOPS_BACK, detail);
+        }
+    }
     Ok(())
+}
+
+/// The loops that go to `bus`, by their strip and loop, and how the report
+/// says it of each.
+fn loops_to(doc: &Document, bus: StripId) -> BTreeMap<(StripId, u8), String> {
+    let m = doc.mixer();
+    let edges = routing_edges(m).into_iter();
+    edges
+        .filter_map(|(from, to, kind)| match kind {
+            EdgeKind::Loop(_, i) if to == bus => {
+                let (on, to) = (&m.strip(from).ok()?.name, &m.strip(bus).ok()?.name);
+                let detail = format!("Strip '{on}': Loop {} to '{to}'", i + 1);
+                Some(((from, i), detail))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The strips holding built-in effects, with their names.

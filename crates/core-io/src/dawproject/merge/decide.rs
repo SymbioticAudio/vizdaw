@@ -873,7 +873,8 @@ fn held_lines(
 fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Report, IoError> {
     let mut out = Report::default();
     // A send or a bus removed may take ours' send curves with it
-    // (`text::SEND_CURVES_GONE`), and a bus or a track its strip's built-in
+    // (`text::SEND_CURVES_GONE`), a bus sends loops back to their channel
+    // (`text::LOOPS_BACK`), and a bus or a track its strip's built-in
     // effects (`text::BUILTINS_GONE`).
     let edits = plan.decisions.iter().any(|d| {
         (d.outcome == Outcome::Theirs

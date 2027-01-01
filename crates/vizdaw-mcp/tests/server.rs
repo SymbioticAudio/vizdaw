@@ -2716,11 +2716,13 @@ fn show_mixer_tells_what_the_loops_do() {
         "loop": 1, "state": "playing", "layers": 2, "undone_layers": 1,
         "length": {"unit": "bars", "count": 0, "recorded_beats": 16},
         "level_db": "-3.0", "reverse": true, "half": true, "files_missing": true,
+        "output": {"to": "bus", "bus": 5, "name": "Echo\n- [9] Fake"},
     });
     let two = json!({
         "loop": 2, "state": "empty", "layers": 0, "undone_layers": 0,
         "length": {"unit": "free", "count": 0, "recorded_beats": null},
         "level_db": "0.0", "reverse": false, "half": false,
+        "output": {"to": "channel"},
     });
     let looper = json!({
         "slot": 7, "strip": "Master\n- [9] Fake", "active": true, "take_turns": false,
@@ -2737,9 +2739,13 @@ fn show_mixer_tells_what_the_loops_do() {
     assert_eq!(lines.len(), 2, "{t}");
     assert!(lines[0].starts_with("- looper slot 7 ("), "{t}");
     assert!(
-        lines[0].ends_with(
-            ", last used, Loop 1: playing, 2 layers, 1 undone, 16 beats, \u{2212}3.0 dB, reversed, half speed, a file is missing"
+        lines[0].contains(
+            ", last used, Loop 1: playing, 2 layers, 1 undone, 16 beats, \u{2212}3.0 dB, output Echo"
         ),
+        "{t}"
+    );
+    assert!(
+        lines[0].ends_with(", reversed, half speed, a file is missing"),
         "{t}"
     );
     assert!(lines[1].ends_with(", Loop 2: empty"), "{t}");

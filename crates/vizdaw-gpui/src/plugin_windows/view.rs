@@ -48,7 +48,7 @@ use super::panel::{PanelDrag, PanelState, segments};
 use super::{
     AppState, EditorHost, Model, PresetAsk, Subject, close, later, preset_menu, user_resized,
 };
-use crate::cascade_menu::{CascadeEntry, OnOpen, cascade};
+use crate::cascade_menu::{CascadeEntry, OnOpen, Pick, cascade, cascade_above};
 use crate::cut_text::CutText;
 use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT, RunCommand};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
@@ -151,6 +151,8 @@ pub(super) enum Menu {
     Choice(u64),
     /// To Track on a loop's card, by the card's index.
     LoopToTrack(usize),
+    /// The output on a loop's card, by the card's index.
+    LoopOutput(usize),
 }
 
 impl Menu {
@@ -159,7 +161,7 @@ impl Menu {
     fn covers_editor(self) -> bool {
         match self {
             Menu::Preset => true,
-            Menu::Choice(_) | Menu::LoopToTrack(_) => false,
+            Menu::Choice(_) | Menu::LoopToTrack(_) | Menu::LoopOutput(_) => false,
         }
     }
 
@@ -177,6 +179,11 @@ impl Menu {
                 m.editor_size().is_none()
                     && (m.looper_panel().and_then(|p| p.cards.get(i)))
                         .is_some_and(|c| !c.track_menu.is_empty())
+            }
+            Menu::LoopOutput(i) => {
+                m.editor_size().is_none()
+                    && (m.looper_panel().and_then(|p| p.cards.get(i)))
+                        .is_some_and(|c| !c.output.menu.is_empty())
             }
         }
     }
@@ -1005,6 +1012,27 @@ pub(super) fn popup_menu(
     popup_cascade(view, id, entries, &[], Rc::new(|_, _, _| {}), scope)
 }
 
+/// [`popup_menu`] for a face low in the window: the list opens above the
+/// top left corner of what holds it, at most `tall`.
+pub(super) fn popup_menu_above(
+    view: &WeakEntity<PluginWindowView>,
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    tall: Pixels,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    let (stay, close) = (Rc::new(|_, _: &mut Window, _: &mut App| {}), closing(view));
+    cascade_above(id, entries, &[], Some(tall), stay, close, scope)
+}
+
+/// Closes the pop-up menu.
+fn closing(view: &WeakEntity<PluginWindowView>) -> Pick {
+    let view = view.clone();
+    Rc::new(move |_, cx: &mut App| {
+        view.update(cx, |v, cx| v.close_menu(cx)).ok();
+    })
+}
+
 /// [`popup_menu`] with the submenu along `open` open; `on_open` opens one.
 pub(super) fn popup_cascade(
     view: &WeakEntity<PluginWindowView>,
@@ -1014,11 +1042,7 @@ pub(super) fn popup_cascade(
     on_open: OnOpen,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
-    let closing = view.clone();
-    let on_close = Rc::new(move |_: &mut Window, cx: &mut App| {
-        closing.update(cx, |v, cx| v.close_menu(cx)).ok();
-    });
-    cascade(id, entries, open, None, on_open, on_close, scope)
+    cascade(id, entries, open, None, on_open, closing(view), scope)
 }
 
 /// The parameter rows, scrolling down when they do not fit.

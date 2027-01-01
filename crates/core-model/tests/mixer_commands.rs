@@ -1,9 +1,9 @@
 use core_model::ModelError;
-use core_model::command::{Command, MixerCmd, RoutingCmd, apply};
+use core_model::command::{Command, LoopChange, LooperCmd, MixerCmd, RoutingCmd, apply};
 use core_model::document::{DestKind, Document};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, PluginInstanceId, StripId};
-use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, StripKind};
+use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind};
 use core_model::mixer_rules::audible;
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
@@ -1149,4 +1149,193 @@ fn a_strip_colour_is_set_saved_and_undone() {
         Err(ModelError::UnknownId(AnyId::Strip(StripId(99))))
     ));
     assert_eq!(h.doc(), &before);
+}
+
+/// Master 0 and these buses from 1, with a looper (slot 0) on `on`.
+fn looper_on(on: u64, names: &[&str]) -> History {
+    let mut h = History::new(Document::new());
+    for name in names {
+        exec(
+            &mut h,
+            MixerCmd::AddBus {
+                name: (*name).into(),
+                index: None,
+            },
+        );
+    }
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: "looper".into(),
+        ..plug("clap:x")
+    };
+    exec(
+        &mut h,
+        MixerCmd::AddInsert {
+            strip: StripId(on),
+            index: None,
+            plugin,
+        },
+    );
+    h
+}
+
+/// Runs `c`; what it warned of.
+fn exec(h: &mut History, c: MixerCmd) -> Vec<String> {
+    let r = h
+        .execute(&Command::Mixer(c), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(validate(h.doc()), Vec::<String>::new());
+    r.warnings
+}
+
+fn route(h: &mut History, loop_: u8, to: Output) {
+    let c = Command::Looper(LooperCmd::Set {
+        slot: PluginInstanceId(0),
+        loop_,
+        change: LoopChange::Output(Some(to)),
+    });
+    h.execute(&c, &ViewFilter::default()).unwrap();
+}
+
+fn loop_routes(h: &History) -> [Option<Output>; 2] {
+    let slot = h.doc().plugin_slot(PluginInstanceId(0)).unwrap();
+    slot.looper
+        .as_ref()
+        .unwrap()
+        .loops
+        .each_ref()
+        .map(|l| l.output)
+}
+
+fn to_bus(id: u64) -> Output {
+    Output::Bus(StripId(id))
+}
+
+fn move_looper(h: &mut History, strip: u64) -> Vec<String> {
+    exec(
+        h,
+        MixerCmd::MoveInsert {
+            slot: PluginInstanceId(0),
+            strip: StripId(strip),
+            index: 0,
+        },
+    )
+}
+
+#[test]
+fn routing_that_closes_a_circle_through_a_loop_is_refused() {
+    let mut h = looper_on(1, &["B", "C"]);
+    route(&mut h, 0, to_bus(2));
+    for c in [
+        MixerCmd::SetOutput {
+            strip: StripId(2),
+            output: to_bus(1),
+        },
+        MixerCmd::AddSend {
+            strip: StripId(2),
+            send: AuxSend::new(StripId(1)),
+        },
+    ] {
+        let r = mx(h.doc(), c);
+        assert!(matches!(r, Err(ModelError::RoutingCycle { .. })), "{r:?}");
+    }
+}
+
+#[test]
+fn deleting_a_bus_brings_its_loops_back() {
+    let mut h = looper_on(1, &["Voice", "Echo", "Other"]);
+    route(&mut h, 0, to_bus(2));
+    route(&mut h, 1, to_bus(3));
+    let before = h.doc().clone();
+    let said = exec(&mut h, MixerCmd::RemoveBus { strip: StripId(2) });
+    assert_eq!(
+        said,
+        ["Loop 1 on Voice is back on its channel: Echo was deleted."]
+    );
+    assert_eq!(loop_routes(&h), [None, Some(to_bus(3))]);
+    h.undo().unwrap();
+    assert_eq!(*h.doc(), before);
+    // Both loops, and a bus that no loop goes to.
+    route(&mut h, 1, to_bus(2));
+    assert!(exec(&mut h, MixerCmd::RemoveBus { strip: StripId(3) }).is_empty());
+    let said = exec(&mut h, MixerCmd::RemoveBus { strip: StripId(2) });
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(loop_routes(&h), [None; 2]);
+}
+
+#[test]
+fn two_loopers_on_a_channel_say_the_same_once() {
+    let mut h = looper_on(1, &["Voice", "Echo"]);
+    let plugin = h.doc().plugin_slot(PluginInstanceId(0)).unwrap();
+    let plugin = plugin.plugin.clone();
+    exec(
+        &mut h,
+        MixerCmd::AddInsert {
+            strip: StripId(1),
+            index: None,
+            plugin,
+        },
+    );
+    for slot in [0, 1] {
+        let c = Command::Looper(LooperCmd::Set {
+            slot: PluginInstanceId(slot),
+            loop_: 0,
+            change: LoopChange::Output(Some(to_bus(2))),
+        });
+        h.execute(&c, &ViewFilter::default()).unwrap();
+    }
+    assert_eq!(
+        exec(&mut h, MixerCmd::RemoveBus { strip: StripId(2) }),
+        ["Loop 1 on Voice is back on its channel: Echo was deleted."]
+    );
+}
+
+#[test]
+fn a_moved_looper_keeps_what_it_can() {
+    // Voice 1, A 2, B 3 and C 4; A feeds B.
+    let song = || {
+        let mut h = looper_on(1, &["Voice", "A", "B", "C"]);
+        exec(
+            &mut h,
+            MixerCmd::SetOutput {
+                strip: StripId(2),
+                output: to_bus(3),
+            },
+        );
+        h
+    };
+    let mut h = song();
+    route(&mut h, 0, to_bus(2));
+    route(&mut h, 1, to_bus(4));
+    let before = h.doc().clone();
+    assert_eq!(
+        move_looper(&mut h, 3),
+        ["Loop 1 is back on its channel: A feeds B."]
+    );
+    assert_eq!(loop_routes(&h), [None, Some(to_bus(4))]);
+    h.undo().unwrap();
+    assert_eq!(*h.doc(), before);
+
+    assert_eq!(
+        move_looper(&mut h, 0),
+        ["On Master, a loop has no other output."]
+    );
+    assert_eq!(loop_routes(&h), [None; 2]);
+
+    let mut h = song();
+    route(&mut h, 0, to_bus(3));
+    route(&mut h, 1, Output::Master);
+    assert_eq!(
+        move_looper(&mut h, 3),
+        ["Loop 1 is back on its channel, which is B now."]
+    );
+    assert_eq!(loop_routes(&h), [None, Some(Output::Master)]);
+    // Nothing to say where both may stay, or have no output.
+    assert!(move_looper(&mut h, 4).is_empty());
+    assert_eq!(loop_routes(&h), [None, Some(Output::Master)]);
+    let mut h = song();
+    route(&mut h, 0, to_bus(4));
+    route(&mut h, 0, Output::Master);
+    assert!(move_looper(&mut h, 1).is_empty());
+    assert_eq!(loop_routes(&h), [Some(Output::Master), None]);
 }

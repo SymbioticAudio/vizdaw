@@ -6,6 +6,7 @@
 //!
 //! No plug-in loads: the strips are audio tracks' with no EQ. Offline only.
 
+use core_control::registry::ArgValue;
 use core_model::document::Document;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer::{CoProducerApproval, NEEDS_APPROVAL, PlannedRow, PreviewRow};
@@ -282,6 +283,47 @@ fn changing_the_output_of_a_bus_the_composer_feeds_asks() {
             true
         )
     );
+    s.co_producer_end().unwrap();
+    s.close().unwrap();
+}
+
+/// A loop of the composer's Kick goes to Drums by its own output: Kick's
+/// output and sends leave the bus alone, yet it feeds it.
+#[test]
+fn a_loop_of_the_composers_feeds_a_bus_as_a_send_does() {
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let looper = core_host::builtin::looper::looper_ref();
+    s.add_insert(t.kick, None, (&looper).into()).unwrap();
+    let slot = strip_row(s, t.kick).inserts.last().unwrap().id;
+    let args = [
+        ("slot".to_owned(), ArgValue::Int(slot as i64)),
+        ("loop".to_owned(), ArgValue::Int(2)),
+        ("to".to_owned(), ArgValue::Text("bus".into())),
+        ("bus".to_owned(), ArgValue::Int(t.drums as i64)),
+    ];
+    s.looper_change("looper.set_output", &args).unwrap();
+    s.co_producer_begin("change the drums".into()).unwrap();
+    let says = |row: PlannedRow, end: &str| {
+        let p = s.co_producer_preview(vec![row]).unwrap();
+        assert!(p.needs_yes, "{end}: {p:?}");
+        let (change, asks) = item_of(&p, DRUMS);
+        assert!(asks && change.ends_with(end), "{end}: {p:?}");
+        s.co_producer_forget(p.token);
+    };
+    let silent = "; Kick goes silent through it";
+    says(mute(t.drums, true), &format!("muted{silent}"));
+    says(fader(t.drums, "-144"), &format!("−∞ dB{silent}"));
+    says(
+        output(t.drums, t.verb),
+        "; Kick now reaches Verb (Co-Producer) through it",
+    );
+    let muted = format!("mute:{}", t.drums);
+    says(automate(t.seq, &muted, "0:1"), silent);
+    // Everything else on the bus stays free.
+    let p = s.co_producer_preview(vec![fader(t.drums, "-6")]).unwrap();
+    assert!(!p.needs_yes, "{p:?}");
     s.co_producer_end().unwrap();
     s.close().unwrap();
 }

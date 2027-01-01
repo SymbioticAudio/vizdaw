@@ -5,7 +5,7 @@ use crate::count_in::{CountIn, Counting};
 use crate::gesture::GestureTap;
 use crate::graph::exec::{Exec, RunResult, SinkTable};
 use crate::graph::regions::InputCopy;
-use crate::graph::{Graph, MAX_INSERTS, MAX_NODES};
+use crate::graph::{Graph, MAX_INSERTS, MAX_NODES, PORT_FADE_SECONDS};
 use crate::input::{InputRoutes, MIDI_IN_PER_BLOCK, MidiIn, PlaybackRoute};
 use crate::loudness::LoudnessTap;
 use crate::measure::MeasureTap;
@@ -690,6 +690,10 @@ pub struct Renderer {
     /// frames start with the chased state.
     chase_pending: bool,
     graph: Option<Box<Graph>>,
+    /// Frames until the graph at the front of the queue may be taken: a
+    /// port that it sends elsewhere fades out first. The renderer's own
+    /// count, so that no insert can hold up the queue.
+    swap_hold: Option<u32>,
     exec: Box<Exec>,
     /// Graph latency `L` in frames (Plan Ruling 17).
     latency: u64,
@@ -1083,6 +1087,7 @@ impl Renderer {
             block_ns: 0,
             chase_pending: false,
             graph: None,
+            swap_hold: None,
             exec: Exec::new(pool),
             latency: 0,
             pending_skip: 0,
@@ -1234,6 +1239,7 @@ impl Renderer {
         self.process_inner(out, frames, time, &input);
         // Whatever became of the block, the device played its frames.
         self.run = self.run.saturating_add(u64::from(frames));
+        self.swap_hold = self.swap_hold.map(|left| left.saturating_sub(frames));
         #[cfg(feature = "rt-check")]
         crate::rt_check::disarm();
     }
@@ -1611,8 +1617,7 @@ impl Renderer {
         let mut run = u64::from(left);
         let g = self.graph.as_deref();
         let auto = &s.automation;
-        for lane in auto.lanes() {
-            let a = lane_arrival(g, lane);
+        let mut cut = |lane: &crate::schedule::AutoLane, a: u64| {
             let r = lane_frame(regions, pos, a, past);
             let pts = auto.points(lane);
             if a > 0 {
@@ -1626,11 +1631,22 @@ impl Renderer {
                 }
             }
             let Some(r) = r else {
-                continue;
+                return;
             };
             let i = pts.partition_point(|p| p.frame <= r);
             if let Some(p) = pts.get(i) {
                 run = run.min(p.frame.saturating_sub(r).max(u64::from(MIN_RUN)));
+            }
+        };
+        for lane in auto.lanes() {
+            let a = lane_arrival(g, lane);
+            cut(lane, a);
+            // A mute or solo also where routed loops hear it.
+            for clock in 0..g.map_or(0, Graph::clocks) {
+                let own = g.and_then(|g| clock_arrival(g, clock, lane.dest));
+                if let Some(own) = own.filter(|own| *own != a) {
+                    cut(lane, own);
+                }
             }
         }
         if let Some(b) = self.transport.boundary(length) {
@@ -1647,7 +1663,8 @@ impl Renderer {
     /// at the run boundary nearest their point); a plugin parameter gets
     /// its start value and, on a ramp, a value every `max(MIN_RUN, run /
     /// 16)` frames, each only when it changed. Each lane is read at its
-    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5).
+    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5), a mute or solo
+    /// once more at each arrival of loops with an output of their own.
     ///
     /// Live gestures (plan 5e-1 Rulings 6, 10, 11): a live target's value
     /// replaces its lane's in both commits; live targets no lane set
@@ -1677,24 +1694,43 @@ impl Renderer {
             if released {
                 g.release_overrides(|d| auto.is_some_and(|a| a.drives(d)) || live.has(d));
             }
+            // Nothing is read: no loop stays behind its strip's mute.
+            let joined = at.is_none() && g.join_clocks();
             for ramp in [false, true] {
-                let mut any = released;
+                let mut any = released || joined;
                 let into = if ramp { run } else { 0 };
                 if let (Some((pos, past)), Some(auto)) = (at, auto) {
                     for lane in auto.lanes() {
+                        let read = |f0: u64| {
+                            let mid = f0.saturating_add(u64::from(run / 2));
+                            let end = f0.saturating_add(u64::from(run));
+                            match (ramp, lane.dest) {
+                                (false, _) => auto.value(lane, f0, false),
+                                (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
+                                    auto.value(lane, mid, false)
+                                }
+                                (true, _) => auto.value(lane, end, true),
+                            }
+                        };
+                        for clock in 0..g.clocks() {
+                            let (Some(a), AutoDest::Strip(id, p)) =
+                                (clock_arrival(g, clock, lane.dest), lane.dest)
+                            else {
+                                continue;
+                            };
+                            let Some(f0) = lane_frame(regions, pos, a, past) else {
+                                continue;
+                            };
+                            let v = read(f0);
+                            let v = live.value(lane.dest, v, into).unwrap_or(v);
+                            g.automate_switch(clock, id, p, v);
+                            any = true;
+                        }
                         let a = lane_arrival(Some(g), lane);
                         let Some(f0) = lane_frame(regions, pos, a, past) else {
                             continue;
                         };
-                        let mid = f0.saturating_add(u64::from(run / 2));
-                        let end = f0.saturating_add(u64::from(run));
-                        let v = match (ramp, lane.dest) {
-                            (false, _) => auto.value(lane, f0, false),
-                            (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
-                                auto.value(lane, mid, false)
-                            }
-                            (true, _) => auto.value(lane, end, true),
-                        };
+                        let v = read(f0);
                         let under = v;
                         let v = match live.value(lane.dest, v, into) {
                             Some(lv) => {
@@ -1710,7 +1746,7 @@ impl Renderer {
                         };
                         match lane.dest {
                             AutoDest::Strip(id, p) => {
-                                g.automate_strip(id, p, v);
+                                g.automate_own(id, p, v);
                                 any = true;
                             }
                             AutoDest::Send(id, i) => {
@@ -1941,9 +1977,11 @@ impl Renderer {
 
     /// Applies queued commands. A `SetSchedule` or `SetGraph` waits when
     /// the retire ring is full (and everything after it waits too, to keep
-    /// order). Gestures sent before a Stop or Locate are taken just
-    /// before it acts (see `live_gestures`). // RT
+    /// order), and a `SetGraph` also for [`PORT_FADE_SECONDS`] if it changes
+    /// where a port goes that sounds. Gestures sent before a Stop or Locate
+    /// are taken just before it acts (see `live_gestures`). // RT
     fn drain_commands(&mut self) {
+        let mut swapped = false;
         loop {
             let deferred = match self.cmds.peek() {
                 Ok(EngineCmd::SetSchedule(_)) => {
@@ -1963,6 +2001,23 @@ impl Renderer {
                 self.shared.swaps_deferred.fetch_add(1, Ordering::Relaxed);
                 break;
             }
+            if let (Ok(EngineCmd::SetGraph(new)), Some(old)) =
+                (self.cmds.peek(), self.graph.as_deref_mut())
+            {
+                let left = match self.swap_hold {
+                    Some(left) => left,
+                    None if old.close_changed(new) => {
+                        (self.cfg.sample_rate * PORT_FADE_SECONDS).ceil() as u32
+                    }
+                    None => 0,
+                };
+                if left > 0 {
+                    self.swap_hold = Some(left);
+                    break;
+                }
+                self.swap_hold = None;
+                swapped = true;
+            }
             let Ok(cmd) = self.cmds.pop() else {
                 break;
             };
@@ -1974,6 +2029,14 @@ impl Renderer {
             }
             self.cmds_applied = self.cmds_applied.saturating_add(1);
             self.apply(cmd);
+        }
+        // Also when nothing was waited for: a silent port was closed too.
+        // After the last swap of the block, so that a port that several of
+        // them change is waited for once; not while another waits.
+        if swapped && self.swap_hold.is_none() {
+            if let Some(g) = self.graph.as_deref_mut() {
+                g.open_ports();
+            }
         }
     }
 
@@ -3085,6 +3148,16 @@ fn dest_arrival(graph: Option<&Graph>, dest: AutoDest) -> u64 {
         AutoDest::Send(s, i) => g.feed_arrival(s, Some(i)),
         AutoDest::Plugin(id, _) => g.insert_arrival(id),
         AutoDest::Vca(v) => g.vca_arrival(v),
+    }
+}
+
+/// Where the routed loops of `clock` hear `dest`, if it is a mute or solo
+/// that acts on one of them: each at the input time of the node it feeds, as
+/// a send's level. // RT
+fn clock_arrival(g: &Graph, clock: usize, dest: AutoDest) -> Option<u64> {
+    match dest {
+        AutoDest::Strip(s, p) => g.clock_arrival(clock, s, p),
+        AutoDest::Send(..) | AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
     }
 }
 

@@ -3,18 +3,19 @@
 //! commands with undo.
 
 use core_model::command::{
-    AudioCmd, Command, LaneCmd, LoopChange, LoopCopy, LoopTrack, LooperCmd, MediaCmd, MixerCmd,
-    NewLoop, NewMedia, RoutingCmd, SequenceCmd,
+    AudioCmd, Command, EventCmd, LaneCmd, LoopChange, LoopCopy, LoopTrack, LooperCmd, MediaCmd,
+    MixerCmd, NewLoop, NewMedia, RoutingCmd, SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MediaOrigin};
-use core_model::event::{Fade, LoopCount};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::history::History;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS};
-use core_model::mixer::{PluginFormat, PluginRef, PluginSlot};
+use core_model::mixer::{Output, PluginFormat, PluginRef, PluginSlot};
+use core_model::query::seq_length;
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
-use core_model::time::Tick;
+use core_model::time::{PPQ, Tick};
 use core_model::{ModelError, Result};
 use std::sync::Arc;
 
@@ -1003,6 +1004,7 @@ fn a_change_to_a_looper_is_put_in_words() {
     s.add(0, 0);
     s.add(0, 0);
     let slot = s.slot;
+    let echo = Output::Bus(s.bus("Echo"));
     let set = |loop_, change| LooperCmd::Set {
         slot,
         loop_,
@@ -1048,6 +1050,14 @@ fn a_change_to_a_looper_is_put_in_words() {
             "insert Looper Loop 1 plays at half speed",
         ),
         (
+            set(0, LoopChange::Output(Some(echo))),
+            "insert Looper Loop 1 output This channel → Echo",
+        ),
+        (
+            set(0, LoopChange::Output(Some(Output::Master))),
+            "insert Looper Loop 1 output Echo → Master",
+        ),
+        (
             options(true, LoopStopAt::Fade, false),
             "insert Looper Take Turns on, insert Looper Stop At Now → Fade, insert Looper With Song off",
         ),
@@ -1067,6 +1077,24 @@ fn a_change_to_a_looper_is_put_in_words() {
         assert_eq!(said.join("; "), words);
         assert_eq!(items[0].thing, "Strip Bus");
     }
+    // A bus that is gone has its name from the song before.
+    s.set(0, LoopChange::Output(Some(echo)));
+    let before = s.h.doc().clone();
+    let Output::Bus(strip) = echo else {
+        panic!("a bus");
+    };
+    s.run(Command::Mixer(MixerCmd::RemoveBus { strip }));
+    let items = core_model::diff::describe(&before, s.h.doc());
+    let said: Vec<_> = (items.iter())
+        .map(|i| (i.thing.as_str(), i.change.as_str()))
+        .collect();
+    assert!(
+        said.contains(&(
+            "Strip Bus",
+            "insert Looper Loop 1 output Echo → This channel"
+        )),
+        "{said:?}"
+    );
 }
 
 /// A new file on a new track, with `copies` at (tick, offset, length).
@@ -1106,6 +1134,7 @@ fn to_track_is_one_step() {
     // No track plays through the bus: the new ones go to the end.
     let both = Command::Looper(LooperCmd::ToTrack {
         slot: s.slot,
+        loop_: 0,
         seq,
         tracks: vec![
             track("Loop 1 layer 1", &[(0, 0, 1_000), (700, 3, 500)]),
@@ -1169,13 +1198,285 @@ fn to_track_is_one_step() {
     let before = s.h.doc().clone();
     for slot in [PluginInstanceId(999), other] {
         let tracks = vec![track("Loop 2", &[(0, 0, 10)])];
-        let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+        let cmd = Command::Looper(LooperCmd::ToTrack {
+            slot,
+            loop_: 1,
+            seq,
+            tracks,
+        });
         assert!(s.try_run(cmd).is_err());
     }
     // A copy past the file's end is none.
     let tracks = vec![track("Loop 2", &[(0, 600, 500)])];
     let slot = s.slot;
-    let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+    let cmd = Command::Looper(LooperCmd::ToTrack {
+        slot,
+        loop_: 1,
+        seq,
+        tracks,
+    });
     assert!(s.try_run(cmd).is_err());
     assert_eq!(*s.h.doc(), before);
+}
+
+/// The track of a loop with an output of its own goes there, at 0 dB and
+/// centred, as the loop did. The other loop's is set as the channel.
+#[test]
+fn to_track_of_a_routed_loop_takes_its_output() {
+    let mut s = Song::new();
+    let (strip, slot, seq) = (s.strip, s.slot, SeqId(0));
+    let [drums, echo] = ["Drums", "Echo"].map(|name| Output::Bus(s.bus(name)));
+    s.run(Command::Mixer(MixerCmd::SetOutput {
+        strip,
+        output: drums,
+    }));
+    let gain_db = -6.0;
+    s.run(Command::Mixer(MixerCmd::SetGain { strip, gain_db }));
+    s.run(Command::Mixer(MixerCmd::SetPan { strip, pan: -0.5 }));
+    s.add(0, 0);
+    s.add(1, 0);
+    let mut put = |loop_: u8, output: Option<Output>| {
+        s.set(0, LoopChange::Output(output));
+        let tracks = vec![track("One", &[(0, 0, 10)]), track("Two", &[(0, 0, 10)])];
+        let r = s.run(Command::Looper(LooperCmd::ToTrack {
+            slot,
+            loop_,
+            seq,
+            tracks,
+        }));
+        let doc = s.h.doc();
+        let made: Vec<_> = (r.created.iter())
+            .filter_map(|id| match id {
+                AnyId::Lane(l) => core_model::marks::lane_strip(doc, *l),
+                _ => None,
+            })
+            .map(|id| doc.mixer().strip(id).unwrap())
+            .map(|s| (s.output, s.gain_db, s.pan))
+            .collect();
+        s.h.undo().unwrap();
+        made
+    };
+    let as_channel = [(drums, -6.0, -0.5); 2];
+    assert_eq!(put(0, Some(echo)), [(echo, 0.0, 0.0); 2]);
+    assert_eq!(put(1, Some(echo)), as_channel);
+    let master = Output::Master;
+    assert_eq!(put(0, Some(master)), [(master, 0.0, 0.0); 2]);
+    assert_eq!(put(0, None), as_channel);
+}
+
+#[test]
+fn an_output_is_one_step_and_undo_restores_it() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    s.set(0, LoopChange::Output(Some(echo)));
+    assert_eq!((s.row(0).output, s.row(1).output), (Some(echo), None));
+    assert_eq!(s.label(), "Change Looper");
+    s.h.undo().unwrap();
+    assert_eq!(*s.h.doc(), before);
+    s.h.redo().unwrap();
+    assert_eq!(s.row(0).output, Some(echo));
+    s.set(0, LoopChange::Output(None));
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn clear_keeps_the_output() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    s.add(0, 0);
+    s.add(1, 0);
+    s.set(0, LoopChange::Output(Some(echo)));
+    s.set(1, LoopChange::Output(Some(Output::Master)));
+    s.clear([true, true]);
+    assert!(s.loops().unwrap().is_empty());
+    assert_eq!(s.row(0).output, Some(echo));
+    assert_eq!(s.row(1).output, Some(Output::Master));
+}
+
+#[test]
+fn an_output_that_closes_a_circle_is_refused() {
+    let mut s = Song::new();
+    let feeds = s.bus("Feeds");
+    s.run(Command::Mixer(MixerCmd::SetOutput {
+        strip: feeds,
+        output: Output::Bus(s.strip),
+    }));
+    s.add(0, 0);
+    let before = s.h.doc().clone();
+    let set = |to| {
+        Command::Looper(LooperCmd::Set {
+            slot: s.slot,
+            loop_: 0,
+            change: LoopChange::Output(Some(to)),
+        })
+    };
+    let (circle, itself) = (set(Output::Bus(feeds)), set(Output::Bus(s.strip)));
+    let r = s.try_run(circle);
+    assert!(matches!(r, Err(ModelError::RoutingCycle { .. })), "{r:?}");
+    let r = s.try_run(itself);
+    assert!(
+        matches!(r, Err(ModelError::InvalidRoutingTarget { .. })),
+        "{r:?}"
+    );
+    assert_eq!(*s.h.doc(), before);
+}
+
+#[test]
+fn an_output_may_be_set_on_an_empty_loop_and_while_it_has_layers() {
+    let mut s = Song::new();
+    let echo = Output::Bus(s.bus("Echo"));
+    // To where it goes already: still nothing to keep.
+    s.set(0, LoopChange::Output(None));
+    assert!(s.loops().is_none());
+    s.set(0, LoopChange::Output(Some(echo)));
+    assert_eq!(s.row(0).output, Some(echo));
+    // Recording keeps it.
+    s.add(0, 0);
+    s.add(0, 0);
+    assert_eq!(s.row(0).output, Some(echo));
+    s.set(0, LoopChange::Output(Some(Output::Master)));
+    assert_eq!(s.row(0).output, Some(Output::Master));
+    assert_eq!(s.layers(0).len(), 2);
+}
+
+impl Song {
+    /// Loop `i` stops, which is no step.
+    fn stop(&mut self, i: usize) {
+        let set = self.loops().unwrap();
+        let mut at = set.loops.each_ref().map(|l| LoopPlace {
+            on: l.on,
+            offset_beats: l.offset_beats,
+        });
+        at[i].on = false;
+        self.h.capture_loops(self.slot, at).unwrap();
+    }
+
+    /// What To Track makes, on two tracks, of a file of 1,000 frames at these
+    /// places: the lengths, the song's end and what is said. Undone again.
+    fn put(&mut self, ticks: &[i64]) -> (Vec<u64>, Tick, Vec<String>) {
+        let copies: Vec<_> = ticks.iter().map(|t| (*t, 0, 1_000)).collect();
+        let r = self.run(Command::Looper(LooperCmd::ToTrack {
+            slot: self.slot,
+            loop_: 0,
+            seq: SeqId(0),
+            tracks: vec![track("One", &copies), track("Two", &copies)],
+        }));
+        let doc = self.h.doc();
+        let lengths = (r.created.iter()).filter_map(|id| match id {
+            AnyId::Event(e) => match doc.event(*e).unwrap().0.body {
+                EventBody::AudioRegion { length, .. } => Some(length),
+                _ => None,
+            },
+            _ => None,
+        });
+        let (lengths, end) = (lengths.collect(), seq_length(doc, SeqId(0)).unwrap());
+        self.h.undo().unwrap();
+        (lengths, end, r.warnings)
+    }
+}
+
+/// A looper that plays with the song plays to its end.
+#[test]
+fn to_track_keeps_the_end_that_loops_play_to() {
+    let song = || {
+        let mut s = Song::new();
+        let seq = SeqId(0);
+        let lane = s.h.doc().sequence(seq).unwrap().lanes[0].id;
+        let note = EventBody::note(60, 100, Tick(4 * PPQ));
+        let events = vec![EventSpec::new(Tick(0), note)];
+        s.run(Command::Event(EventCmd::Insert { seq, lane, events }));
+        s
+    };
+    let cut = |s: &mut Song, what: &str| {
+        let end = seq_length(s.h.doc(), SeqId(0)).unwrap();
+        let (lengths, now, said) = s.put(&[end.0 - PPQ / 100]);
+        let is = now == end;
+        assert_eq!(is, lengths[0] < 1_000, "{what}");
+        let says =
+            "One and Two end where the song ended, so that the rest of the song plays as before.";
+        let want: &[&str] = if is { &[says] } else { &[] };
+        assert_eq!(said, want, "{what}");
+        is
+    };
+    let options = |s: &mut Song, take_turns, with_song| {
+        let slot = s.slot;
+        s.run(Command::Looper(LooperCmd::SetOptions {
+            slot,
+            take_turns,
+            stop_at: LoopStopAt::LoopEnd,
+            with_song,
+        }));
+    };
+    let mut s = song();
+    s.add(0, 0);
+    s.add(1, 0);
+    assert!(cut(&mut s, "both play"));
+    s.stop(0);
+    assert!(cut(&mut s, "Loop 2 plays"));
+    options(&mut s, true, true);
+    assert!(cut(&mut s, "it is its turn"));
+    let (strip, slot) = (s.strip, s.slot);
+    s.run(Command::Mixer(MixerCmd::SetMute { strip, mute: true }));
+    assert!(cut(&mut s, "it can be unmuted"));
+    options(&mut s, true, false);
+    assert!(!cut(&mut s, "not with the song"));
+    options(&mut s, true, true);
+    s.run(Command::Mixer(MixerCmd::SetBypass { slot, bypass: true }));
+    assert!(!cut(&mut s, "bypassed"));
+    s.run(Command::Mixer(MixerCmd::SetBypass {
+        slot,
+        bypass: false,
+    }));
+    s.stop(1);
+    assert!(!cut(&mut s, "none plays"));
+    // Loops of another sequence do not play with this one.
+    let mut s = song();
+    s.add(0, 1);
+    assert!(!cut(&mut s, "another sequence's"));
+}
+
+/// A copy near the song's end does not make a longer song of it when that
+/// would change what plays to its end.
+#[test]
+fn to_track_keeps_the_end_that_another_sequence_follows() {
+    let mut s = Song::new();
+    let seq = SeqId(0);
+    s.add(0, 0);
+    let first = |s: &Song, seq| s.h.doc().sequence(seq).unwrap().lanes[0].id;
+    let insert = |s: &mut Song, seq, body| {
+        let (lane, events) = (first(s, seq), vec![EventSpec::new(Tick(0), body)]);
+        s.run(Command::Event(EventCmd::Insert { seq, lane, events }));
+    };
+    insert(&mut s, seq, EventBody::note(60, 100, Tick(4 * PPQ)));
+    let end = seq_length(s.h.doc(), seq).unwrap();
+    // As the session does before it: this loop does not play on.
+    s.stop(0);
+    let put = |s: &mut Song, ticks: &[i64]| {
+        let (lengths, now, said) = s.put(ticks);
+        (lengths, now > end, said)
+    };
+    // A beat is 24,000 frames.
+    let near = end.0 - PPQ / 100;
+    let whole = |n| (vec![1_000; n], true, Vec::<String>::new());
+    assert_eq!(put(&mut s, &[near]), whole(2), "nothing follows the end");
+
+    insert(&mut s, SeqId(1), EventBody::reference(seq));
+    let says =
+        "One and Two end where the song ended, so that the rest of the song plays as before.";
+    let cut = |lengths: &[u64]| (lengths.to_vec(), false, vec![says.to_string()]);
+    let (lengths, longer, said) = put(&mut s, &[near]);
+    assert!((239..=241).contains(&lengths[0]), "{lengths:?}");
+    assert_eq!((lengths.clone(), longer, said), cut(&[lengths[0]; 2]));
+    // Only the last one reaches it.
+    let two = [1_000, lengths[0], 1_000, lengths[0]];
+    assert_eq!(put(&mut s, &[0, near]), cut(&two));
+    // Before it nothing changes, and who puts one after it wants it there.
+    let inside = (vec![1_000; 2], false, Vec::new());
+    assert_eq!(put(&mut s, &[0]), inside);
+    for at in [end.0, end.0 + 4 * PPQ] {
+        assert_eq!(put(&mut s, &[at]), whole(2), "{at}");
+    }
+    assert_eq!(put(&mut s, &[near, end.0]), whole(4));
 }

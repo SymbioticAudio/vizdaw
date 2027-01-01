@@ -12,14 +12,14 @@ pub enum ModelError {
         /// The cycle, first element repeated at the end.
         path: Vec<SeqId>,
     },
-    /// An output, send or sidechain would make the routing graph cyclic.
+    /// An output, send, sidechain or loop would make the routing graph cyclic.
     /// `path` starts and ends with the same strip.
     #[error("routing cycle through strips {path:?}")]
     RoutingCycle {
         /// The cycle, first element repeated at the end.
         path: Vec<StripId>,
     },
-    /// An output or send targets a strip it may not target.
+    /// An output, send or loop targets a strip it may not target.
     #[error("{strip} cannot route to {target}: {reason}")]
     InvalidRoutingTarget {
         /// The routed strip.

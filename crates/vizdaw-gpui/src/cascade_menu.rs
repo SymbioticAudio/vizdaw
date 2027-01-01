@@ -92,6 +92,17 @@ pub(crate) enum CascadeEntry {
         command: &'static str,
         pick: Pick,
     },
+    /// One of several of which one is checked: each row keeps the check's
+    /// column, and one that cannot be picked says why (its help).
+    Choice {
+        /// Names the row whatever its place: a press on it is not another's
+        /// when the rows change before the button is let go.
+        id: gpui::ElementId,
+        title: String,
+        checked: bool,
+        why_not: Option<String>,
+        pick: Pick,
+    },
     /// A line that names the menu and does nothing (recorded as `text`).
     Heading(String),
     /// A line that tells something and does nothing (recorded as `text`).
@@ -219,7 +230,7 @@ pub(crate) fn cascade(
         shown: false,
         lists: Lists::default(),
     };
-    placed(id, entries, open, at, false, handlers, scope)
+    placed(id, entries, open, at, false, None, handlers, scope)
 }
 
 /// [`cascade`] with `open` a path that the app opened itself, to show what
@@ -240,15 +251,17 @@ pub(crate) fn cascade_shown(
         shown: true,
         lists: Lists::default(),
     };
-    placed(id, entries, open, at, false, handlers, scope)
+    placed(id, entries, open, at, false, None, handlers, scope)
 }
 
 /// [`cascade`] for a face at the foot of a pane: the list opens above its
-/// face (so the pointer is not over a row when it opens).
+/// face (so the pointer is not over a row when it opens), at most `tall`:
+/// with more rows than fit there it would be pushed down over its face.
 pub(crate) fn cascade_above(
     id: &'static str,
     entries: Vec<CascadeEntry>,
     open: &[usize],
+    tall: Option<Pixels>,
     on_open: OnOpen,
     on_close: Pick,
     scope: &mut RegistryScope,
@@ -259,15 +272,17 @@ pub(crate) fn cascade_above(
         shown: false,
         lists: Lists::default(),
     };
-    placed(id, entries, open, None, true, handlers, scope)
+    placed(id, entries, open, None, true, tall, handlers, scope)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn placed(
     id: &'static str,
     entries: Vec<CascadeEntry>,
     open: &[usize],
     at: Option<Point<Pixels>>,
     above: bool,
+    tall: Option<Pixels>,
     handlers: Handlers,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
@@ -286,6 +301,7 @@ fn placed(
     .into_any_element();
     let lists = handlers.lists.clone();
     let list = rows(id, entries, open, &[], &handlers, scope)
+        .when_some(tall, |list, tall| list.max_h(tall))
         .on_placed(move |bounds| lists.put(0, bounds, Side::Right));
     let list = match at {
         Some(at) => deferred(popup_anchor().position(at).child(list))
@@ -472,6 +488,28 @@ fn rows(
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));
                 if enabled {
+                    el = el.on_click(picking(pick, handlers));
+                }
+                list = list.row(el, checked);
+            }
+            CascadeEntry::Choice {
+                id,
+                title,
+                checked,
+                why_not,
+                pick,
+            } => {
+                let (enabled, why) = (why_not.is_none(), why_not.as_deref());
+                let mut el = row_div(row, enabled)
+                    .child(crate::icons::check_slot(
+                        checked.then(|| "\u{2713}".into_any_element()),
+                    ))
+                    .child(title.clone())
+                    .child(scope.control_selected("menuitem", &title, enabled, why, checked));
+                el.interactivity().element_id = Some(id);
+                if let Some(why) = why_not {
+                    el = crate::sheet_host::with_help(el, why);
+                } else {
                     el = el.on_click(picking(pick, handlers));
                 }
                 list = list.row(el, checked);

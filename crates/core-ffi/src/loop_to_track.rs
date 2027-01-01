@@ -183,18 +183,6 @@ pub(crate) fn plan(
         }
     }
     let needed = copies.iter().map(|c| c.source_offset + c.length).max();
-    let place = match doc.find_slot(slot) {
-        Some(SlotOwner::Insert(strip, i)) => Some((strip, i + 1)),
-        // The EQ comes before the inserts.
-        Some(SlotOwner::Eq(strip)) => Some((strip, 0)),
-        _ => None,
-    };
-    let effects_not_copied = place.is_some_and(|(strip, after)| {
-        // What is on the master is heard on the new tracks too.
-        doc.mixer().strip(strip).is_ok_and(|s| {
-            s.kind != StripKind::Master && s.inserts.iter().skip(after).any(|p| !p.bypass)
-        })
-    });
     Ok(Plan {
         slot,
         id,
@@ -202,11 +190,31 @@ pub(crate) fn plan(
         split,
         copies,
         in_range: range.is_some(),
-        effects_not_copied,
+        effects_not_copied: effects_not_copied(doc, slot, id),
         rate,
         round: best,
         frames: long(&best).max(needed.unwrap_or(0)),
         row,
+    })
+}
+
+/// Whether loop `id` of looper `slot` plays through effects after the looper
+/// that new tracks do not: one with an output of its own skips them.
+pub(crate) fn effects_not_copied(doc: &Document, slot: PluginInstanceId, id: LoopId) -> bool {
+    let set = doc.plugin_slot(slot).and_then(|s| s.looper.as_deref());
+    let row = set.and_then(|s| s.loops.get(usize::from(id == LoopId::Two)));
+    if row.is_some_and(|r| r.output.is_some()) {
+        return false;
+    }
+    let (strip, after) = match doc.find_slot(slot) {
+        Some(SlotOwner::Insert(strip, i)) => (strip, i + 1),
+        // The EQ comes before the inserts.
+        Some(SlotOwner::Eq(strip)) => (strip, 0),
+        _ => return false,
+    };
+    // What is on the master is heard on the new tracks too.
+    doc.mixer().strip(strip).is_ok_and(|s| {
+        s.kind != StripKind::Master && s.inserts.iter().skip(after).any(|p| !p.bypass)
     })
 }
 
@@ -265,6 +273,7 @@ impl Plan {
         });
         LooperCmd::ToTrack {
             slot: self.slot,
+            loop_: u8::from(self.id == LoopId::Two),
             seq: self.seq,
             tracks: tracks.collect(),
         }

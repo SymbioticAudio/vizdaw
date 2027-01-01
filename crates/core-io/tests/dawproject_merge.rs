@@ -30,8 +30,8 @@ use core_io::limits::PackageLimits;
 use core_io::report::{ItemKind, Report};
 use core_model::automation::{AutomationMode, AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, LooperCmd, MixerCmd, NewLoop, NewMedia,
-    ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, LoopChange, LooperCmd, MixerCmd,
+    NewLoop, NewMedia, ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
@@ -44,7 +44,7 @@ use core_model::input_fx::{InputFx, InputFxKind};
 use core_model::lane::{Lane, LaneInput, MonitorMode, QuantizeSpec};
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
 use core_model::looper::LoopUnit;
-use core_model::mixer::{AuxSend, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind};
+use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind};
 use core_model::mpe::MpeConfig;
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::rules;
@@ -8952,4 +8952,168 @@ fn patterns_flags_and_loops_survive_the_exchange_together() {
     );
     assert_eq!(patterns(h.doc()), patterns(&flagged));
     assert_eq!(loops(h.doc()), loops(&flagged));
+}
+
+/// A bus theirs deleted sends ours' loops back to their channel: the report
+/// and the preview name each loop. Loops that go elsewhere add no line.
+#[test]
+fn loops_to_a_bus_deleted_there_are_named() {
+    for routed in [true, false] {
+        let (doc, seq) = fixture();
+        let reverb = ids(&trip(&doc, seq)).reverb;
+        let keys = keys_strip(&doc, seq);
+        let mut slot = PluginInstanceId(0);
+        let doc = changed(&doc, |h| {
+            let looper = Command::Mixer(MixerCmd::AddInsert {
+                strip: keys,
+                index: None,
+                plugin: PluginRef {
+                    format: PluginFormat::Builtin,
+                    id: "looper".into(),
+                    name: "Looper".into(),
+                    vendor: "VizDAW".into(),
+                    version: "1".into(),
+                },
+            });
+            let r = h.execute(&looper, &ViewFilter::default()).expect("runs");
+            slot = created(&r, |c| match c {
+                AnyId::Plugin(p) => Some(*p),
+                _ => None,
+            });
+            let to = if routed {
+                Output::Bus(reverb)
+            } else {
+                Output::Master
+            };
+            for (loop_, to) in [(0, Output::Master), (1, to)] {
+                run(
+                    h,
+                    Command::Looper(LooperCmd::Set {
+                        slot,
+                        loop_,
+                        change: LoopChange::Output(Some(to)),
+                    }),
+                );
+            }
+        });
+        let t = trip(&doc, seq);
+        let theirs_doc_ = changed(&t.base_doc, |h| {
+            run(h, Command::Mixer(MixerCmd::RemoveBus { strip: reverb }))
+        });
+        let p = plan_doc(&t, &theirs_doc_, &t.base_doc);
+        let (h, report) = apply_checked(&t.base_doc, &p, &format!("routed {routed}"));
+        assert!(!has_bus(h.doc(), "Reverb"));
+        let set = h.doc().plugin_slot(slot).unwrap().looper.clone().unwrap();
+        let second = (!routed).then_some(Output::Master);
+        assert_eq!(
+            set.loops.each_ref().map(|l| l.output),
+            [Some(Output::Master), second]
+        );
+        for r in [&p.report, &report] {
+            assert_eq!(has(r, text::LOOPS_BACK), routed);
+            if routed {
+                assert_eq!(
+                    item(r, ItemKind::Changed, text::LOOPS_BACK).details,
+                    ["Strip 'Keys Synth': Loop 2 to 'Reverb'"]
+                );
+            }
+        }
+    }
+}
+
+/// A looper on `strip` whose Loop 1 goes to bus `to`.
+fn routed_looper(h: &mut History, strip: StripId, to: StripId) {
+    let looper = Command::Mixer(MixerCmd::AddInsert {
+        strip,
+        index: None,
+        plugin: PluginRef {
+            format: PluginFormat::Builtin,
+            id: "looper".into(),
+            name: "Looper".into(),
+            vendor: "VizDAW".into(),
+            version: "1".into(),
+        },
+    });
+    let r = h.execute(&looper, &ViewFilter::default()).expect("runs");
+    let slot = created(&r, |c| match c {
+        AnyId::Plugin(p) => Some(*p),
+        _ => None,
+    });
+    let change = LoopChange::Output(Some(Output::Bus(to)));
+    run(
+        h,
+        Command::Looper(LooperCmd::Set {
+            slot,
+            loop_: 0,
+            change,
+        }),
+    );
+}
+
+/// A loop whose own bus theirs deleted too went with it: it is not back on
+/// any channel, whichever bus goes first.
+#[test]
+fn a_loop_deleted_with_its_own_bus_is_not_back() {
+    for reverb_first in [true, false] {
+        let (doc, seq) = fixture();
+        let reverb = ids(&trip(&doc, seq)).reverb;
+        let mut hall = reverb;
+        let doc = changed(&doc, |h| {
+            let add = Command::Mixer(MixerCmd::AddBus {
+                name: "Hall".into(),
+                index: None,
+            });
+            let r = h.execute(&add, &ViewFilter::default()).expect("runs");
+            hall = created(&r, |c| match c {
+                AnyId::Strip(s) => Some(*s),
+                _ => None,
+            });
+            let (on, to) = if reverb_first {
+                (hall, reverb)
+            } else {
+                (reverb, hall)
+            };
+            routed_looper(h, on, to);
+        });
+        let t = trip(&doc, seq);
+        let theirs_doc_ = changed(&t.base_doc, |h| {
+            for strip in [reverb, hall] {
+                run(h, Command::Mixer(MixerCmd::RemoveBus { strip }));
+            }
+        });
+        let p = plan_doc(&t, &theirs_doc_, &t.base_doc);
+        let case = format!("reverb first {reverb_first}");
+        let (h, report) = apply_checked(&t.base_doc, &p, &case);
+        assert!(!has_bus(h.doc(), "Reverb") && !has_bus(h.doc(), "Hall"));
+        for r in [&p.report, &report] {
+            assert!(!has(r, text::LOOPS_BACK), "{case}: {:#?}", r.items);
+            assert!(has(r, text::BUILTINS_GONE), "{case}");
+        }
+    }
+}
+
+/// Channels of one name are still two channels: each one's loop counts.
+#[test]
+fn loops_of_channels_with_one_name_are_told_apart() {
+    let (doc, seq) = fixture();
+    let i = ids(&trip(&doc, seq));
+    let strips = [i.bass_strip, keys_strip(&doc, seq)];
+    let doc = changed(&doc, |h| {
+        for strip in strips {
+            let name = "Vox".into();
+            run(h, Command::Mixer(MixerCmd::RenameStrip { strip, name }));
+            routed_looper(h, strip, i.reverb);
+        }
+    });
+    let t = trip(&doc, seq);
+    let theirs_doc_ = changed(&t.base_doc, |h| {
+        run(h, Command::Mixer(MixerCmd::RemoveBus { strip: i.reverb }))
+    });
+    let p = plan_doc(&t, &theirs_doc_, &t.base_doc);
+    let (_, report) = apply_checked(&t.base_doc, &p, "one name");
+    for r in [&p.report, &report] {
+        let line = item(r, ItemKind::Changed, text::LOOPS_BACK);
+        assert_eq!(line.count, 2);
+        assert_eq!(line.details, ["Strip 'Vox': Loop 1 to 'Reverb'"; 2]);
+    }
 }

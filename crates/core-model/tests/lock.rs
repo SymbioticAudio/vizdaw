@@ -1570,6 +1570,11 @@ fn free_cases(s: &Song) -> Vec<Command> {
                 loop_: 0,
                 change: LoopChange::Level(-6.0),
             },
+            LooperCmd::Set {
+                slot,
+                loop_: 0,
+                change: LoopChange::Output(Some(Output::Master)),
+            },
             LooperCmd::SetOptions {
                 slot,
                 take_turns: true,
@@ -1578,6 +1583,7 @@ fn free_cases(s: &Song) -> Vec<Command> {
             },
             LooperCmd::ToTrack {
                 slot,
+                loop_: 0,
                 seq: MAIN,
                 tracks: vec![LoopTrack {
                     name: "Loop 1".into(),

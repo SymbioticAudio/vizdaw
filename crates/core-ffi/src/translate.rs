@@ -213,6 +213,7 @@ pub const TABLE: &[Entry] = &[
     entry_of("looper.set_length", looper::change),
     entry_of("looper.set_level", looper::change),
     entry_of("looper.set_option", looper::change),
+    entry_of("looper.set_output", looper::change),
     entry_of("pattern.create", pattern::create),
     entry_of("pattern.set_steps", pattern::set_steps),
     entry_of("pattern.set_row", pattern::set_row),

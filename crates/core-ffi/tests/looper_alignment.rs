@@ -103,6 +103,9 @@ struct Case {
     elsewhere: u32,
     /// The looper is on a bus that the source's strip goes to.
     bus: bool,
+    /// Both loops go to another bus, which has a plug-in with a latency of
+    /// 512 frames.
+    routed: bool,
     /// The track goes to that bus as well.
     mixed: bool,
     /// How late the input comes in.
@@ -124,6 +127,7 @@ impl Case {
             elsewhere: 0,
             bus: false,
             mixed: false,
+            routed: false,
             delay: 700,
             output: 0,
             unit: LoopUnit::Bars,
@@ -256,6 +260,19 @@ impl Song {
             }
         }
         let slot = song.b.insert(place, looper_ref()).unwrap();
+        if c.routed {
+            let out = song.b.bus("Out").unwrap();
+            song.latency(out, 512);
+            for loop_ in [0, 1] {
+                let change = LoopChange::Output(Some(Output::Bus(out)));
+                let cmd = LooperCmd::Set {
+                    slot,
+                    loop_,
+                    change,
+                };
+                song.b.run(Command::Looper(cmd)).unwrap();
+            }
+        }
         (song, slot)
     }
 
@@ -528,7 +545,11 @@ fn lands(c: Case) -> Rig {
         on_the_beat(&again, zero, count, &format!("{what}: the loop"));
         return rig;
     }
-    let count = if without > 0 { 4 } else { 5 };
+    // With a plug-in after the looper, here on the loops' bus, a beat is heard
+    // after it has left the looper. So a press on it comes too late for the
+    // loop's first click, routed or not.
+    let missed = c.routed && c.count == 0;
+    let count = if without > 0 || missed { 4 } else { 5 };
     on_the_beat(&again, zero, count, &format!("{what}: the loop"));
     rig
 }
@@ -573,6 +594,21 @@ fn a_singer_lands_on_the_beat() {
 #[test]
 fn a_synth_that_is_played_lands_on_the_beat() {
     both_ways(Keys);
+}
+
+#[test]
+fn a_loop_with_an_output_of_its_own_is_recorded_on_the_beat() {
+    for src in [Track, Mic, Keys] {
+        for before in [0, 512] {
+            let c = Case {
+                before,
+                routed: true,
+                ..Case::new(src)
+            };
+            lands(c);
+            lands(Case { count: 1, ..c });
+        }
+    }
 }
 
 #[test]

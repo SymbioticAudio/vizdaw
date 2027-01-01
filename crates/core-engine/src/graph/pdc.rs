@@ -9,8 +9,11 @@
 //! the node's latency, so no delay line sits after it on that path, and a
 //! live input mixed into the node is delayed only by the inserts on its
 //! own path.
+//!
+//! A tap at an insert ([`Tap::Insert`]) is ready when that insert is, before
+//! the strip's later ones.
 
-use crate::graph::spec::{GraphSpec, NodeSpec};
+use crate::graph::spec::{GraphSpec, INSERT_PORTS, InputSpec, NodeSpec, Tap};
 use std::collections::BTreeSet;
 
 /// Most nodes a graph may have.
@@ -37,6 +40,16 @@ pub enum PlanError {
     BadIndex {
         /// The missing index.
         node: usize,
+    },
+    /// An edge names an insert or a port that does not exist.
+    #[error("graph refers to port {port} of insert {insert} of node {node}, which does not exist")]
+    BadTap {
+        /// The node it reads.
+        node: usize,
+        /// The insert.
+        insert: u16,
+        /// The port.
+        port: u16,
     },
     /// An insert, instrument or edge needs more than the maximum delay.
     #[error("a latency or compensation delay of {frames} frames exceeds the maximum delay")]
@@ -77,6 +90,46 @@ fn bounded(frames: u64, max: u64) -> Result<u32, PlanError> {
         return Err(PlanError::LatencyTooLarge { frames });
     }
     u32::try_from(frames).map_err(|_| PlanError::LatencyTooLarge { frames })
+}
+
+/// The latency of `node`'s inserts up to and with number `insert`; `None`
+/// when it has no such insert.
+fn latency_to(spec: &GraphSpec, node: usize, insert: u16) -> Option<u64> {
+    let Some(NodeSpec::Strip(s)) = spec.nodes.get(node) else {
+        return None;
+    };
+    let upto = s.inserts.get(..=usize::from(insert))?;
+    Some(upto.iter().map(|k| u64::from(k.latency)).sum())
+}
+
+/// When the sound of edge `x` is ready: with its node's output or, of a tap
+/// at an insert, when that insert is done.
+fn ready(spec: &GraphSpec, t_in: &[u64], t_out: &[u64], x: &InputSpec) -> u64 {
+    match x.tap {
+        Tap::Insert { insert, .. } => {
+            at(t_in, x.from) + latency_to(spec, x.from, insert).unwrap_or(0)
+        }
+        Tap::Pre | Tap::Post | Tap::Out(_) => at(t_out, x.from),
+    }
+}
+
+/// Refuses a tap at an insert or a port that is not there.
+fn check_taps(spec: &GraphSpec) -> Result<(), PlanError> {
+    for n in &spec.nodes {
+        let NodeSpec::Strip(s) = n else {
+            continue;
+        };
+        let keys = s.inserts.iter().filter_map(|k| k.sidechain.as_ref());
+        for x in s.inputs.iter().chain(keys) {
+            if let Tap::Insert { insert, port } = x.tap {
+                if port >= INSERT_PORTS || latency_to(spec, x.from, insert).is_none() {
+                    let node = x.from;
+                    return Err(PlanError::BadTap { node, insert, port });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Plans `spec` (see the PDC rule in spec §6), giving `Regions` nodes
@@ -143,6 +196,7 @@ pub fn plan_capped(
             }
         }
     }
+    check_taps(spec)?;
     let mut ready: BTreeSet<usize> = (0..n).filter(|i| indeg.get(*i) == Some(&0)).collect();
     let mut order = Vec::with_capacity(n);
     while let Some(i) = ready.pop_first() {
@@ -224,26 +278,28 @@ fn forward(
                 let mut tin = s
                     .inputs
                     .iter()
-                    .map(|x| at(&t_out, x.from))
+                    .map(|x| ready(spec, &t_in, &t_out, x))
                     .max()
                     .unwrap_or(0);
                 let mut prefix = 0u64;
                 for k in &s.inserts {
                     if let Some(sc) = &k.sidechain {
-                        tin = tin.max(at(&t_out, sc.from).saturating_sub(prefix));
+                        let key = ready(spec, &t_in, &t_out, sc);
+                        tin = tin.max(key.saturating_sub(prefix));
                     }
                     prefix += u64::from(k.latency);
                 }
                 let mut d = Vec::with_capacity(s.inputs.len());
                 for x in &s.inputs {
-                    d.push(bounded(tin.saturating_sub(at(&t_out, x.from)), max_delay)?);
+                    let from = ready(spec, &t_in, &t_out, x);
+                    d.push(bounded(tin.saturating_sub(from), max_delay)?);
                 }
                 let mut sd = Vec::with_capacity(s.inserts.len());
                 let mut before = 0u64;
                 for k in &s.inserts {
                     sd.push(match &k.sidechain {
                         Some(sc) => bounded(
-                            (tin + before).saturating_sub(at(&t_out, sc.from)),
+                            (tin + before).saturating_sub(ready(spec, &t_in, &t_out, sc)),
                             max_delay,
                         )?,
                         None => 0,
@@ -284,6 +340,8 @@ fn forward(
 /// Each `Regions` node's lead: `latency` minus the insert latency on its
 /// slowest signal path to master (inputs only: a sidechain carries no
 /// signal to master), at most `cap`; 0 for a node that reaches no master.
+/// A tap at an insert leaves its strip there: that path has the inserts up to
+/// it, and not the later ones.
 fn region_leads(
     spec: &GraphSpec,
     order: &[usize],
@@ -292,33 +350,39 @@ fn region_leads(
     cap: u64,
 ) -> Vec<u64> {
     let n = spec.nodes.len();
-    // `down[i]`: insert latency from node i's output to master's output
-    // along its slowest path; `None` when no path reaches master.
+    // Along the slowest path to master's output; `None` when none reaches
+    // it. `down[i]`: insert latency from node i's output. `through[i]`: from
+    // its input, whether by its output or by a tap at one of its inserts.
     let mut down: Vec<Option<u64>> = vec![None; n];
-    if let Some(m) = down.get_mut(spec.master) {
-        *m = Some(0);
-    }
+    let mut through: Vec<Option<u64>> = vec![None; n];
     for &i in order.iter().rev() {
-        if i == spec.master {
-            continue;
-        }
-        let mut best: Option<u64> = None;
-        for &k in succ.get(i).map(Vec::as_slice).unwrap_or(&[]) {
+        let mut by_tap: Option<u64> = None;
+        // Master's output is the device's: what it feeds does not count.
+        let mut best = (i == spec.master).then_some(0);
+        let feeds = if i == spec.master { None } else { succ.get(i) };
+        for &k in feeds.map(Vec::as_slice).unwrap_or(&[]) {
             let Some(NodeSpec::Strip(s)) = spec.nodes.get(k) else {
                 continue;
             };
-            if !s.inputs.iter().any(|x| x.from == i) {
-                continue;
+            let below = through.get(k).copied().flatten();
+            for x in s.inputs.iter().filter(|x| x.from == i) {
+                match x.tap {
+                    Tap::Insert { insert, .. } => {
+                        let to = latency_to(spec, i, insert).unwrap_or(0);
+                        by_tap = by_tap.max(below.map(|b| b.saturating_add(to)));
+                    }
+                    Tap::Pre | Tap::Post | Tap::Out(_) => best = best.max(below),
+                }
             }
-            let Some(below) = down.get(k).copied().flatten() else {
-                continue;
-            };
-            let own: u64 = s.inserts.iter().map(|x| u64::from(x.latency)).sum();
-            let via = own.saturating_add(below);
-            best = Some(best.map_or(via, |b| b.max(via)));
         }
-        if let Some(d) = down.get_mut(i) {
+        let own: u64 = match spec.nodes.get(i) {
+            Some(NodeSpec::Strip(s)) => s.inserts.iter().map(|x| u64::from(x.latency)).sum(),
+            _ => 0,
+        };
+        let by_output = best.map(|b| b.saturating_add(own));
+        if let (Some(d), Some(t)) = (down.get_mut(i), through.get_mut(i)) {
             *d = best;
+            *t = by_output.max(by_tap);
         }
     }
     (0..n)

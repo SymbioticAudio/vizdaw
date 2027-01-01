@@ -244,6 +244,7 @@ fn the_named_rules_are_carried_over() {
             "into_composers_strip",
             "synth_sound",
             "loop_layers",
+            "loop_output",
             "unlock"
         ]
     );

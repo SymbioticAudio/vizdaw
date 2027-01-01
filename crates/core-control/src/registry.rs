@@ -6988,6 +6988,30 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_OUTPUT,
+        help: "Where the loop goes: on through its channel, to Master or to a bus.",
+        ..key_only(cmd(
+            "looper.set_output",
+            "Looper",
+            "Set Loop Output",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Sends the loop to the next output of its menu.",
+        ..key_only(cmd(
+            "looper.next_output",
+            "Looper",
+            "Next Loop Output",
+            None,
+            true,
+        ))
+    },
     // Patterns (step sequencer design, "Commands").
     CommandSpec {
         class: Class::Read,

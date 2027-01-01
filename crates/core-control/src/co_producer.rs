@@ -196,6 +196,7 @@ pub const TRANSLATED: &[&str] = &[
     "looper.set_length",
     "looper.set_level",
     "looper.set_option",
+    "looper.set_output",
     "pattern.create",
     "pattern.set_steps",
     "pattern.set_row",
@@ -339,6 +340,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     (
         "automation.suspend",
         "app-wide: suspends automation in every open song",
+    ),
+    (
+        "looper.next_output",
+        "It steps from what is set now. Use looper.set_output.",
     ),
     ("track.make_mine", MAKE_MINE),
     ("track.select_previous", TRACK_STEP),
@@ -875,6 +880,11 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         id: "looper.set_level",
+        params: LOOP,
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "looper.set_output",
         params: LOOP,
         message: LOOP_MESSAGE,
     },

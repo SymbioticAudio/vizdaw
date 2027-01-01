@@ -45,6 +45,7 @@ use core_model::document::Document;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId};
 use core_model::looper::{LOOPER_SECONDS, LoopPlace, LoopRow, LoopSet, LoopUnit, is_looper};
 use core_model::selection::ViewFilter;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,6 +74,13 @@ pub(super) const BOTH: [LoopId; 2] = [LoopId::One, LoopId::Two];
 fn not_ready() -> VizError {
     VizError::Busy {
         message: "The looper is not ready yet.".into(),
+    }
+}
+
+/// The engine gets a song only when its last plug-in has loaded or failed.
+fn plug_ins_load() -> VizError {
+    VizError::Busy {
+        message: "The song's plug-ins are still loading.".into(),
     }
 }
 
@@ -886,24 +894,7 @@ impl Inner {
                     None
                 }
             };
-            match shown.set.as_deref() {
-                Some(x) if shown.with_song == x.with_song && cleared == [false; 2] => {
-                    s.store.show(x, &audio);
-                }
-                x => {
-                    let mut x = x.cloned().unwrap_or_else(|| LoopSet::new(SeqId(0)));
-                    x.with_song = shown.with_song;
-                    for (row, _) in x.loops.iter_mut().zip(cleared).filter(|(_, c)| *c) {
-                        *row = LoopRow {
-                            unit: row.unit,
-                            count: row.count,
-                            level_db: row.level_db,
-                            ..LoopRow::default()
-                        };
-                    }
-                    s.store.show(&x, &audio);
-                }
-            }
+            s.store.show(&shown.loops(), &audio);
             s.wants = wants.into_inner();
             s.shown = Some(shown);
         }
@@ -1003,6 +994,24 @@ impl Inner {
 }
 
 impl Shown {
+    /// What the looper is to play: the song's loops, without those whose
+    /// Clear is still to come.
+    fn loops(&self) -> Cow<'_, LoopSet> {
+        match self.set.as_deref() {
+            Some(x) if self.with_song == x.with_song && self.cleared == [false; 2] => {
+                Cow::Borrowed(x)
+            }
+            x => {
+                let mut x = x.cloned().unwrap_or_else(|| LoopSet::new(SeqId(0)));
+                x.with_song = self.with_song;
+                for (row, _) in x.loops.iter_mut().zip(self.cleared).filter(|(_, c)| *c) {
+                    *row = row.cleared();
+                }
+                Cow::Owned(x)
+            }
+        }
+    }
+
     fn is(&self, other: &Shown) -> bool {
         let same = match (&self.set, &other.set) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1416,6 +1425,8 @@ impl Session {
     /// the press would be an overdub on a loop that is gone, and one on a
     /// loop that gets ready does nothing. Nor does one before the first block
     /// after the engine was another song's, or the device was opened again.
+    /// While plug-ins load, that block can be long in coming: the press is
+    /// refused at once.
     fn until_ready<'a>(
         &'a self,
         mut inner: std::sync::MutexGuard<'a, Inner>,
@@ -1444,6 +1455,10 @@ impl Session {
             let behind = slots.get(&slot).is_some_and(behind);
             if !clears && !begins && !behind {
                 return Ok(inner);
+            }
+            let load = plugins::with(self.id, |p| p.is_some_and(|p| p.pending() > 0));
+            if begins && load == Ok(true) {
+                return Err(plug_ins_load());
             }
             if start.elapsed() >= 2 * STILL {
                 return Err(match (clears, begins) {
@@ -2087,6 +2102,28 @@ fn add_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_model::ids::StripId;
+    use core_model::mixer::Output;
+
+    #[test]
+    fn a_loop_whose_clear_is_still_to_come_is_shown_empty_with_its_output() {
+        let mut set = LoopSet::new(SeqId(0));
+        for row in &mut set.loops {
+            row.on = true;
+            row.level_db = -6.0;
+            row.output = Some(Output::Bus(StripId(2)));
+        }
+        let shown = Shown {
+            set: Some(Arc::new(set.clone())),
+            with_song: true,
+            cleared: [true, false],
+        };
+        let seen = shown.loops();
+        assert_eq!(seen.loops[1], set.loops[1]);
+        let one = &seen.loops[0];
+        assert!(!one.on);
+        assert_eq!((one.level_db, one.output), (-6.0, set.loops[0].output));
+    }
 
     #[test]
     fn a_reason_that_is_a_sentence_brings_no_second_full_stop() {

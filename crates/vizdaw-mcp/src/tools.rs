@@ -1664,6 +1664,16 @@ fn looper_lines(looper: &Value) -> String {
             let db = l.get("level_db").and_then(Value::as_str);
             text.push_str(&format!(", {}", level(db.and_then(|x| x.parse().ok()))));
         }
+        // The channel's own output is not said.
+        let output = l.get("output");
+        match output.and_then(|o| o.get("to")).and_then(Value::as_str) {
+            Some("master") => text.push_str(", output Master"),
+            Some("bus") => {
+                let name = shown(output.and_then(|o| o.get("name")), "a bus");
+                text.push_str(&format!(", output {name}"));
+            }
+            _ => {}
+        }
         for (key, words) in [
             ("reverse", "reversed"),
             ("half", "half speed"),

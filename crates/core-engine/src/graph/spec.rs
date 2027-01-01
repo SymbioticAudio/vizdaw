@@ -15,7 +15,19 @@ pub enum Tap {
     /// Output `k` (≥ 1) of an instrument node (a multi-output plugin
     /// instrument's extra output).
     Out(u16),
+    /// The sound of `port` of insert number `insert` in the strip's chain
+    /// ([`EffectNode::read_port`](crate::graph::EffectNode::read_port)),
+    /// before the later inserts, the fader and the pan.
+    Insert {
+        /// Its place in the strip's inserts.
+        insert: u16,
+        /// Below [`INSERT_PORTS`].
+        port: u16,
+    },
 }
+
+/// How many ports an insert has.
+pub const INSERT_PORTS: u16 = 2;
 
 /// An edge into a strip: `gain × tap(from)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +139,7 @@ fn tap_code(t: Tap) -> u64 {
         Tap::Pre => 1,
         Tap::Post => 2,
         Tap::Out(k) => 3 + u64::from(k),
+        Tap::Insert { insert, port } => 1 << 32 | u64::from(insert) << 16 | u64::from(port),
     }
 }
 

@@ -10,12 +10,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// One random strip: inputs `(raw source, pre-fader, gain index)` and
-/// inserts `(kind, latency, bypass, raw sidechain source)`; raw sources
+/// One random strip: inputs `(raw source, tap, gain index)`, where tap 0 is
+/// post, 1 pre and from 2 on a port of one of the source's inserts, and
+/// inserts `(kind, latency, bypass, raw sidechain source)`, all with ports
+/// that sound; raw sources
 /// are reduced modulo the strip's index so the graph is a DAG.
 #[derive(Debug, Clone)]
 struct RStrip {
-    inputs: Vec<(u16, bool, u8)>,
+    inputs: Vec<(u16, u8, u8)>,
     inserts: Vec<(u8, u16, bool, Option<u16>)>,
 }
 
@@ -30,10 +32,23 @@ fn build(strips: &[RStrip]) -> (GraphSpec, Vec<(TestMode, u32)>) {
     for (i, r) in strips.iter().enumerate() {
         let mut s = StripSpec::new(None);
         if i > 0 {
-            for &(raw, pre, g) in &r.inputs {
+            for &(raw, tap, g) in &r.inputs {
+                let from = raw as usize % i;
+                let inserts = match &spec.nodes[from] {
+                    NodeSpec::Strip(s) => s.inserts.len() as u8,
+                    _ => 0,
+                };
                 s.inputs.push(InputSpec {
-                    from: raw as usize % i,
-                    tap: if pre { Tap::Pre } else { Tap::Post },
+                    from,
+                    tap: match tap {
+                        0 => Tap::Post,
+                        1 => Tap::Pre,
+                        _ if inserts == 0 => Tap::Post,
+                        k => Tap::Insert {
+                            insert: u16::from(k / 2 % inserts),
+                            port: u16::from(k % 2),
+                        },
+                    },
                     gain: GAINS[g as usize % 4],
                 });
             }
@@ -99,7 +114,8 @@ fn build(strips: &[RStrip]) -> (GraphSpec, Vec<(TestMode, u32)>) {
 fn graph(spec: &GraphSpec, modes: &[(TestMode, u32)]) -> Graph {
     let p = plan(spec, 96_000).unwrap();
     Graph::build(spec, &p, 512, |idx, _| {
-        InsertInit::Fresh(Box::new(TestNode::new(modes[idx].0.clone(), modes[idx].1)))
+        let node = TestNode::new(modes[idx].0.clone(), modes[idx].1);
+        InsertInit::Fresh(Box::new(node.with_ports(512)))
     })
 }
 
@@ -128,7 +144,7 @@ fn fixed() -> Vec<RStrip> {
     (0..14)
         .map(|_| RStrip {
             inputs: (0..(next() % 3))
-                .map(|_| (next(), next() % 2 == 0, (next() % 4) as u8))
+                .map(|_| (next(), (next() % 6) as u8, (next() % 4) as u8))
                 .collect(),
             inserts: (0..(next() % 3))
                 .map(|_| {
@@ -148,6 +164,13 @@ fn fixed() -> Vec<RStrip> {
 #[test]
 fn workers_match_serial_for_every_worker_count() {
     let strips = fixed();
+    let (spec, _) = build(&strips);
+    let taps = spec.nodes.iter().flat_map(|n| match n {
+        NodeSpec::Strip(s) => s.inputs.as_slice(),
+        _ => &[],
+    });
+    let taps = taps.filter(|x| matches!(x.tap, Tap::Insert { .. }));
+    assert!(taps.count() >= 3, "it has taps at inserts");
     for w in 1..=8 {
         assert_same(&strips, w);
     }
@@ -155,7 +178,7 @@ fn workers_match_serial_for_every_worker_count() {
 
 fn arb_strip() -> impl Strategy<Value = RStrip> {
     (
-        proptest::collection::vec((any::<u16>(), any::<bool>(), 0u8..4), 0..3),
+        proptest::collection::vec((any::<u16>(), 0u8..6, 0u8..4), 0..3),
         proptest::collection::vec(
             (
                 0u8..4,
@@ -173,7 +196,9 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     #[test]
     fn random_graphs_render_identically(strips in proptest::collection::vec(arb_strip(), 2..16), w in 1usize..=8) {
-        assert_same(&strips, w);
+        for w in [1, 2, 4, w] {
+            assert_same(&strips, w);
+        }
     }
 }
 

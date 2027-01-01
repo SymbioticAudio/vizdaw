@@ -21,15 +21,17 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
-use core_model::command::{Command, LaneCmd, MixerCmd, NewMedia, SequenceCmd, SettingsCmd};
+use core_model::command::{
+    Command, GroupCmd, LaneCmd, MixerCmd, NewMedia, SequenceCmd, SettingsCmd,
+};
 use core_model::document::Document;
 use core_model::event::Fade;
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{PluginInstanceId, SeqId, StripId};
+use core_model::ids::{AnyId, PluginInstanceId, SeqId, StripId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopStopAt, LoopUnit, loop_sets};
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
-use core_model::mixer::{Output, StripKind};
+use core_model::mixer::{Output, StripKind, Swatch};
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -393,14 +395,16 @@ fn same(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
 
 impl Open {
     /// Presses as soon as the looper takes it. A press is refused, and does
-    /// nothing, while no block of the device has come yet.
+    /// nothing, while plug-ins load and no block of the device has come yet.
     #[track_caller]
     fn press(&self, slot: PluginInstanceId, press: Press) {
         let until = Instant::now() + common::wait_limit();
         loop {
             match self.s.looper_press(slot.0, press, 0) {
                 Err(VizError::Busy { message })
-                    if message == "The looper is not ready yet." && Instant::now() < until =>
+                    if (message == "The looper is not ready yet."
+                        || message == "The song's plug-ins are still loading.")
+                        && Instant::now() < until =>
                 {
                     self.s.idle().unwrap();
                 }
@@ -870,6 +874,263 @@ fn stems_carry_the_loop_on_its_strip() {
         assert!((m[0] - sum).abs() < 1e-6, "{i}: {} and not {sum}", m[0]);
     }
     x.s.close().unwrap();
+}
+
+/// A track "Voice" with a looper that has both loops, and a bus "Echo" that
+/// Loop 1 goes to. Both strips go to Master.
+fn voice() -> (Song, PluginInstanceId, StripId) {
+    let mut a = Song::new();
+    let strip = a.strip;
+    let name = "Voice".to_string();
+    a.b.mixer(MixerCmd::RenameStrip { strip, name }).unwrap();
+    let echo = a.b.bus("Echo").unwrap();
+    let slot = a.looper(strip);
+    a.plain(slot, 0, Made::beats(2, 0.0));
+    a.plain(slot, 1, Made::beats(3, 0.0));
+    a.change(slot, 0, LoopChange::Output(Some(Output::Bus(echo))));
+    (a, slot, echo)
+}
+
+/// The same with one of the loops cleared.
+fn voice_without(loop_: usize) -> (Song, StripId) {
+    let (mut a, slot, echo) = voice();
+    let mut loops = [false; 2];
+    loops[loop_] = true;
+    a.edit(LooperCmd::Clear { slot, loops });
+    (a, echo)
+}
+
+#[test]
+fn a_routed_loop_is_in_the_stem_of_its_bus() {
+    let _g = serial();
+    let both = |a: Song, echo: StripId| {
+        let voice = a.strip;
+        let x = a.open();
+        let mut stems = x.bounce(x.stems(&[voice, echo]));
+        let mix = x.mix_down();
+        x.s.close().unwrap();
+        (stems.remove(0), stems.remove(0), mix)
+    };
+    let (a, _, echo) = voice();
+    let (on_voice, on_echo, mix) = both(a, echo);
+    let (a, echo) = voice_without(0);
+    let (only_two, nothing, _) = both(a, echo);
+    let (a, echo) = voice_without(1);
+    let (no_loop, only_one, _) = both(a, echo);
+    same(&on_echo[..SONG], &only_one[..SONG], "Echo");
+    same(&on_voice[..SONG], &only_two[..SONG], "Voice");
+    assert_eq!(loudest(&nothing), 0.0);
+    assert!(loudest(&only_one[SONG - BEAT..]) > 0.05);
+    assert!(loudest(&only_two[SONG - BEAT..]) > 2.0 * loudest(&no_loop));
+    for (i, m) in mix.iter().enumerate().take(SONG) {
+        let sum = on_voice[i][0] + on_echo[i][0];
+        assert!((m[0] - sum).abs() < 1e-6, "{i}: {} and not {sum}", m[0]);
+    }
+}
+
+const VOICE_OUT: &str = "Looper on Voice was left out. Use To Track first.";
+const ONE_OUT: &str = "Looper on Voice: Loop 1 was left out. Use To Track first.";
+const TWO_OUT: &str = "Looper on Voice: Loop 2 was left out. Use To Track first.";
+const ONE_NOT_CHOSEN: &str =
+    "Looper on Voice: Loop 1 was left out. Choose its bus too, or use To Track first.";
+
+impl Open {
+    /// What a bounce of these stems says, before and after.
+    #[track_caller]
+    fn stems_say(&self, strips: &[StripId]) -> Vec<String> {
+        let (_, said) = self.bounce_says(self.stems(strips));
+        let warning = self.warning(self.stems(strips));
+        assert_eq!(warning.unwrap_or_default(), said.join(" "));
+        said
+    }
+
+    /// What an export of them for another program says.
+    #[track_caller]
+    fn for_daw_says(&self, strips: &[StripId]) -> Vec<String> {
+        let ids = strips.iter().map(|s| s.0).collect();
+        self.export_for_daw(Some(ids)).1
+    }
+}
+
+#[test]
+fn a_loop_in_a_stem_is_not_named() {
+    let _g = serial();
+    let (a, _, echo) = voice();
+    let (voice_, master) = (a.strip, a.master());
+    let x = a.open();
+    for (strips, want) in [
+        (vec![echo], vec![TWO_OUT]),
+        (vec![voice_], vec![ONE_NOT_CHOSEN]),
+        (vec![voice_, echo], vec![]),
+    ] {
+        assert_eq!(x.stems_say(&strips), want, "{strips:?}");
+        assert_eq!(x.for_daw_says(&strips), want, "{strips:?}");
+    }
+    assert_eq!(x.stems_say(&[master]), Vec::<String>::new());
+    assert_eq!(x.warning(x.mix()), None);
+    x.s.close().unwrap();
+    // Both out for the same reason: one line.
+    let (mut a, slot, echo) = voice();
+    let other = a.b.bus("Other").unwrap();
+    let x = a.open();
+    assert_eq!(x.stems_say(&[other]), Vec::<String>::new());
+    assert_eq!(x.for_daw_says(&[other]), [VOICE_OUT]);
+    x.s.close().unwrap();
+    let (mut a, slot_, _) = voice();
+    assert_eq!(slot, slot_);
+    a.options(slot, false, false);
+    let voice_ = a.strip;
+    let x = a.open();
+    let off = "Looper on Voice was left out: With Song is off.";
+    for strips in [vec![voice_], vec![echo], vec![voice_, echo]] {
+        assert_eq!(x.stems_say(&strips), [off], "{strips:?}");
+        assert_eq!(x.for_daw_says(&strips), [off], "{strips:?}");
+    }
+    x.s.close().unwrap();
+}
+
+/// Both loops out, and one bus would have both.
+#[test]
+fn a_bus_that_was_not_chosen_is_offered() {
+    let _g = serial();
+    let (mut a, slot, echo) = voice();
+    a.change(slot, 1, LoopChange::Output(Some(Output::Bus(echo))));
+    let voice_ = a.strip;
+    let x = a.open();
+    let both = "Looper on Voice was left out. Choose its bus too, or use To Track first.";
+    assert_eq!(x.stems_say(&[voice_]), [both]);
+    assert_eq!(x.for_daw_says(&[voice_]), [both]);
+    x.s.close().unwrap();
+    // Two buses are not one.
+    let (mut a, slot, _) = voice();
+    let other = a.b.bus("Other").unwrap();
+    a.change(slot, 1, LoopChange::Output(Some(Output::Bus(other))));
+    let voice_ = a.strip;
+    let x = a.open();
+    assert_eq!(x.stems_say(&[voice_]), [VOICE_OUT]);
+    assert_eq!(x.for_daw_says(&[voice_]), [VOICE_OUT]);
+    x.s.close().unwrap();
+}
+
+/// With Take Turns Play starts Loop 1 alone.
+#[test]
+fn a_loop_whose_turn_it_is_not_is_not_named() {
+    let _g = serial();
+    let (mut a, slot, echo) = voice();
+    a.options(slot, true, true);
+    a.change(slot, 1, LoopChange::Output(Some(Output::Master)));
+    let voice_ = a.strip;
+    let x = a.open();
+    let none = Vec::<String>::new();
+    assert_eq!(x.stems_say(&[voice_, echo]), none);
+    assert_eq!(x.for_daw_says(&[voice_, echo]), none);
+    assert_eq!(x.stems_say(&[voice_]), [ONE_NOT_CHOSEN]);
+    x.s.close().unwrap();
+}
+
+/// No channel is chosen: a bus that only a loop goes to is a stem too.
+#[test]
+fn a_bus_that_a_loop_goes_to_is_in_the_default_stems() {
+    let _g = serial();
+    let all = |a: &Song| core_io::for_daw::default_strips(a.b.doc(), a.seq).unwrap();
+    let (mut a, slot, echo) = voice();
+    let voice_ = a.strip;
+    assert_eq!(all(&a), [voice_, echo]);
+    // Loops the song does not play bring no stem.
+    a.options(slot, false, false);
+    assert_eq!(all(&a), [voice_]);
+    a.options(slot, false, true);
+    a.b.mixer(MixerCmd::SetBypass { slot, bypass: true })
+        .unwrap();
+    assert_eq!(all(&a), [voice_]);
+    a.b.mixer(MixerCmd::SetBypass {
+        slot,
+        bypass: false,
+    })
+    .unwrap();
+    let x = a.open();
+    assert_eq!(x.export_for_daw(None).1, Vec::<String>::new());
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_loop_on_master_is_in_no_channels_stem() {
+    let _g = serial();
+    let (mut a, slot, echo) = voice();
+    a.change(slot, 0, LoopChange::Output(Some(Output::Master)));
+    let (voice_, master) = (a.strip, a.master());
+    let x = a.open();
+    let stems = x.bounce_says(x.stems(&[voice_, echo])).0;
+    assert_eq!(loudest(&stems[1]), 0.0);
+    let (a, _) = voice_without(0);
+    let without = a.open();
+    let want = without.bounce(without.stems(&[voice_])).remove(0);
+    same(&stems[0][..SONG], &want[..SONG], "Voice");
+    without.s.close().unwrap();
+    assert_eq!(x.stems_say(&[voice_, echo]), [ONE_OUT]);
+    assert_eq!(x.for_daw_says(&[voice_, echo]), [ONE_OUT]);
+    // No choice of channels has it.
+    assert_eq!(x.stems_say(&[echo]), [ONE_OUT]);
+    assert_eq!(x.stems_say(&[master]), Vec::<String>::new());
+    assert_eq!(x.warning(x.mix()), None);
+    x.s.close().unwrap();
+    let (mut a, slot, echo) = voice();
+    for loop_ in [0, 1] {
+        a.change(slot, loop_, LoopChange::Output(Some(Output::Master)));
+    }
+    let voice_ = a.strip;
+    let x = a.open();
+    assert_eq!(x.stems_say(&[voice_, echo]), [VOICE_OUT]);
+    assert_eq!(x.for_daw_says(&[voice_, echo]), [VOICE_OUT]);
+    x.s.close().unwrap();
+}
+
+/// Puts `strip` under a VCA that is muted.
+fn muted_vca(b: &mut Builder, strip: StripId) {
+    let made = b
+        .run(Command::Groups(GroupCmd::NewVca {
+            name: "V".into(),
+            colour: Swatch::Purple,
+            members: vec![strip],
+        }))
+        .unwrap();
+    let vca = made.created.iter().find_map(|i| match i {
+        AnyId::Vca(v) => Some(*v),
+        _ => None,
+    });
+    let (vca, mute) = (vca.unwrap(), true);
+    b.run(Command::Groups(GroupCmd::SetVcaMute { vca, mute }))
+        .unwrap();
+}
+
+/// A stem is taken before its own mute, so Voice's has Loop 2. The song is
+/// silent, and a bounce says nothing of that.
+#[test]
+fn a_muted_channel_silences_its_routed_loop_in_stems_too() {
+    let _g = serial();
+    for how in ["mute", "VCA", "solo"] {
+        let (mut a, _, echo) = voice();
+        let strip = a.strip;
+        match how {
+            "mute" => {
+                let mute = true;
+                a.b.mixer(MixerCmd::SetMute { strip, mute }).unwrap();
+            }
+            "VCA" => muted_vca(&mut a.b, strip),
+            _ => {
+                let strip = a.b.bus("Other").unwrap();
+                let solo = true;
+                a.b.mixer(MixerCmd::SetSolo { strip, solo }).unwrap();
+            }
+        }
+        let x = a.open();
+        let (stems, said) = x.bounce_says(x.stems(&[strip, echo]));
+        assert!(loudest(&stems[0][SONG - BEAT..]) > 0.05, "{how}");
+        assert_eq!(loudest(&stems[1]), 0.0, "{how}");
+        assert_eq!(said, Vec::<String>::new(), "{how}");
+        assert_eq!(x.for_daw_says(&[strip, echo]), [ONE_OUT], "{how}");
+        x.s.close().unwrap();
+    }
 }
 
 /// Everything a bounce must leave as it is.

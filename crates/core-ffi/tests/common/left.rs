@@ -96,13 +96,15 @@ pub fn autosave_ten_times(s: &Session, pkg: &Path, seq: u64) {
     set_autosave_interval_ms(3_600_000);
 }
 
-/// Waits for an autosave that names the file `rel`; no other comes after it.
+/// Waits for a new autosave that names the file `rel`; no other comes after it.
 pub fn autosaved(s: &Session, pkg: &Path, rel: &str) {
+    let old = list_autosaves(pkg).unwrap();
     set_autosave_interval_ms(1);
     wait_until("an autosave", || {
         s.idle().unwrap();
         let all = list_autosaves(pkg).unwrap();
         all.iter()
+            .filter(|a| !old.contains(a))
             .any(|a| std::fs::read_to_string(a).unwrap().contains(rel))
     });
     set_autosave_interval_ms(3_600_000);

@@ -4,6 +4,7 @@
 
 use super::Report;
 use super::audio::{self, AudioCmd};
+use super::bounce::{Before, Made, keep_song_end, passes_end};
 use super::media::{NewMedia, add_file};
 use super::new_audio_track::{add_audio_track, index_below};
 use crate::document::{Document, MediaOrigin, SlotOwner};
@@ -13,7 +14,9 @@ use crate::ids::{AnyId, PluginInstanceId, SeqId, StripId};
 use crate::looper::{
     LoopLayer, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS, check, is_looper, next_shown,
 };
-use crate::mixer::StripKind;
+use crate::mixer::{Output, StripKind};
+use crate::mixer_rules::check_routing;
+use crate::query::seq_length;
 use crate::time::Tick;
 use std::sync::Arc;
 
@@ -61,6 +64,8 @@ pub enum LoopChange {
     Reverse(bool),
     /// Half speed or not.
     Half(bool),
+    /// Where the loop goes; none is the looper's channel.
+    Output(Option<Output>),
 }
 
 /// One new track that a loop is put on.
@@ -113,7 +118,8 @@ pub enum LooperCmd {
         /// How many layers.
         shown: u16,
     },
-    /// Empty the loops marked true. Their length setting and level stay.
+    /// Empty the loops marked true. Their length setting, level and
+    /// output stay.
     Clear {
         /// The looper.
         slot: PluginInstanceId,
@@ -142,10 +148,16 @@ pub enum LooperCmd {
     },
     /// Put a loop on new audio tracks, below the looper's own track or else
     /// at the end. Each has a channel of its own with the output, fader and
-    /// pan of the looper's. The loop stays as it is.
+    /// pan of the looper's, or for a loop with an output of its own with that,
+    /// at 0 dB and centred. The loop stays as it is.
+    ///
+    /// A copy that would make the song longer, and change what other tracks
+    /// play by that, ends where the song ended, with a warning.
     ToTrack {
         /// The looper.
         slot: PluginInstanceId,
+        /// Which loop.
+        loop_: u8,
         /// The sequence the tracks are in.
         seq: SeqId,
         /// The tracks, from the top.
@@ -285,25 +297,31 @@ pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<u
 }
 
 /// Makes one track of audio that `strip` played, at `index`; its media is of
-/// `origin`.
+/// `origin`. `routed` is where it went if not through the rest of `strip`.
+/// Returns its regions.
 fn add_track(
     d: &mut Document,
     seq: SeqId,
     index: usize,
-    strip: StripId,
+    (strip, routed): (StripId, Option<Output>),
     t: &LoopTrack,
     origin: MediaOrigin,
     r: &mut Report,
-) -> Result<()> {
+) -> Result<Vec<Made>> {
     let media = add_file(d, &t.media, origin, r)?;
     let own = d.mixer().strip(strip)?;
-    // The master's fader works on the new track too.
-    let set = (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan));
+    let set = match routed {
+        // As it enters there.
+        Some(output) => Some((output, 0.0, 0.0)),
+        // The master's fader works on the new track too.
+        None => (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan)),
+    };
     let (lane, new) = add_audio_track(d, seq, index, &t.name, r)?;
     if let Some((output, gain_db, pan)) = set {
-        let new = d.mixer_mut().strip_mut(new)?;
-        (new.output, new.gain_db, new.pan) = (output, gain_db, pan);
+        let s = d.mixer_mut().strip_mut(new)?;
+        (s.output, s.gain_db, s.pan) = (output, gain_db, pan);
     }
+    let mut made = Vec::with_capacity(t.copies.len());
     for copy in &t.copies {
         let region = AudioCmd::Insert {
             seq,
@@ -317,8 +335,15 @@ fn add_track(
             fade_out: Fade::default(),
         };
         audio::apply(d, &region, r)?;
+        if let Some(AnyId::Event(region)) = r.created.last() {
+            made.push(Made {
+                lane,
+                strip: new,
+                region: *region,
+            });
+        }
     }
-    Ok(())
+    Ok(made)
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result<()> {
@@ -353,12 +378,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
         }),
         LooperCmd::Clear { slot, loops } => edit(d, *slot, |set| {
             for (l, _) in set.loops.iter_mut().zip(loops).filter(|(_, c)| **c) {
-                *l = LoopRow {
-                    unit: l.unit,
-                    count: l.count,
-                    level_db: l.level_db,
-                    ..LoopRow::default()
-                };
+                *l = l.cleared();
             }
             Ok(())
         }),
@@ -366,23 +386,30 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             slot,
             loop_,
             change,
-        } => edit(d, *slot, |set| {
-            let l = row_mut(set, *loop_)?;
-            match *change {
-                LoopChange::Length { unit, count } => {
-                    let same = (l.unit, l.count) == (unit, count);
-                    if !l.layers.is_empty() && !same {
-                        return Err(ModelError::invalid("clear the loop to change its length"));
+        } => {
+            edit(d, *slot, |set| {
+                let l = row_mut(set, *loop_)?;
+                match *change {
+                    LoopChange::Length { unit, count } => {
+                        let same = (l.unit, l.count) == (unit, count);
+                        if !l.layers.is_empty() && !same {
+                            return Err(ModelError::invalid("clear the loop to change its length"));
+                        }
+                        l.unit = unit;
+                        l.count = count;
                     }
-                    l.unit = unit;
-                    l.count = count;
+                    LoopChange::Level(db) => l.level_db = db,
+                    LoopChange::Reverse(on) => l.reverse = on,
+                    LoopChange::Half(on) => l.half = on,
+                    LoopChange::Output(to) => l.output = to,
                 }
-                LoopChange::Level(db) => l.level_db = db,
-                LoopChange::Reverse(on) => l.reverse = on,
-                LoopChange::Half(on) => l.half = on,
+                Ok(())
+            })?;
+            if matches!(change, LoopChange::Output(_)) {
+                check_routing(d.mixer())?;
             }
             Ok(())
-        }),
+        }
         LooperCmd::SetOptions {
             slot,
             take_turns,
@@ -394,11 +421,38 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             set.with_song = *with_song;
             Ok(())
         }),
-        LooperCmd::ToTrack { slot, seq, tracks } => {
+        LooperCmd::ToTrack {
+            slot,
+            loop_,
+            seq,
+            tracks,
+        } => {
             let strip = strip_of(d, *slot)?;
+            let set = d.plugin_slot(*slot).and_then(|p| p.looper.as_deref());
+            let row = set.and_then(|s| s.loops.get(usize::from(*loop_)));
+            let routed = row.and_then(|l| l.output);
             let first = index_below(d, *seq, strip)?;
+            let before = d.clone();
+            let (mut made, mut names) = (Vec::new(), Vec::new());
             for (i, t) in tracks.iter().enumerate() {
-                add_track(d, *seq, first + i, strip, t, MediaOrigin::Looped, r)?;
+                let new = add_track(
+                    d,
+                    *seq,
+                    first + i,
+                    (strip, routed),
+                    t,
+                    MediaOrigin::Looped,
+                    r,
+                )?;
+                names.extend(new.iter().map(|_| t.name.clone()));
+                made.extend(new);
+            }
+            // One that starts there is meant to make the song longer.
+            let end = seq_length(&before, *seq)?;
+            let inside = tracks.iter().flat_map(|t| &t.copies).all(|c| c.tick < end);
+            if inside && passes_end(d, *seq, &made, end)? {
+                let before = Before::new(&before, *seq, &[])?;
+                keep_song_end(d, &before, &made, &names, r)?;
             }
             Ok(())
         }

@@ -3,13 +3,13 @@
 
 use core_model::ModelError;
 use core_model::command::{
-    Command, LoopChange, LooperCmd, MixerCmd, NewLoop, NewMedia, SequenceCmd, apply,
+    Command, LoopChange, LooperCmd, MixerCmd, NewLoop, NewMedia, RoutingCmd, SequenceCmd, apply,
 };
 use core_model::document::{Document, MediaOrigin};
 use core_model::file::{VERSION, from_json, migrate_v17_to_v18, to_json};
-use core_model::ids::{PluginInstanceId, SeqId};
+use core_model::ids::{PluginInstanceId, SeqId, StripId};
 use core_model::looper::LoopUnit;
-use core_model::mixer::{PluginFormat, PluginRef};
+use core_model::mixer::{Output, PluginFormat, PluginRef};
 use serde_json::{Value, json};
 
 fn run(d: &Document, c: Command) -> Document {
@@ -23,8 +23,13 @@ fn with_insert(id: &str) -> Document {
         Command::Sequence(SequenceCmd::New { name: "S".into() }),
     );
     let strip = d.mixer().master();
+    insert(&d, strip, id)
+}
+
+/// `d` with the built-in `id` on `strip`.
+fn insert(d: &Document, strip: StripId, id: &str) -> Document {
     run(
-        &d,
+        d,
         Command::Mixer(MixerCmd::AddInsert {
             strip,
             index: None,
@@ -271,4 +276,126 @@ fn a_v21_song_is_refused_as_newer() {
         from_json(&v.to_string()),
         Err(ModelError::NewerFormat { found: 21 })
     );
+}
+
+/// A looper on bus 1, "Voice", which bus 2, "Feeds", feeds; bus 3 is "Echo"
+/// and strip 4 an output path. Each loop goes where `outputs` says.
+fn routed_song(outputs: [Option<Output>; 2]) -> Document {
+    let mut d = Document::new();
+    for name in ["Voice", "Feeds", "Echo"] {
+        let bus = MixerCmd::AddBus {
+            name: name.into(),
+            index: None,
+        };
+        d = run(&d, Command::Mixer(bus));
+    }
+    let feeds = MixerCmd::SetOutput {
+        strip: StripId(2),
+        output: Output::Bus(StripId(1)),
+    };
+    d = run(&d, Command::Mixer(feeds));
+    let path = RoutingCmd::AddOutput {
+        name: "Main".into(),
+        reference: "bus:0".into(),
+    };
+    d = run(&d, Command::Routing(path));
+    d = insert(&d, StripId(1), "looper");
+    for (loop_, to) in (0..).zip(outputs) {
+        for change in [LoopChange::Level(-1.0), LoopChange::Output(to)] {
+            let set = LooperCmd::Set {
+                slot: SLOT,
+                loop_,
+                change,
+            };
+            d = run(&d, Command::Looper(set));
+        }
+    }
+    d
+}
+
+#[test]
+fn a_loop_on_its_channel_writes_no_output() {
+    // As saved before a loop could have an output.
+    let old = include_str!("fixtures/v18/looper.json");
+    let now = to_json(&looper_song()).unwrap();
+    let now = now.replace("\"version\": 20", "\"version\": 18");
+    assert_eq!(now, old.trim_end());
+    assert_eq!(from_json(old).unwrap(), looper_song());
+    // Both loops recorded.
+    let mut v = json_of(&looper_song());
+    let l = &mut v["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"];
+    l[1] = l[0].clone();
+    let both = json_of(&from_json(&v.to_string()).unwrap());
+    assert_eq!(both, v);
+    let loops = &both["document"]["mixer"]["strips"][0]["inserts"][0]["looper"]["loops"];
+    for l in loops.as_array().unwrap() {
+        assert!(!l["layers"].as_array().unwrap().is_empty());
+        assert!(l.get("output").is_none());
+    }
+}
+
+#[test]
+fn a_loops_output_round_trips() {
+    let d = routed_song([Some(Output::Master), Some(Output::Bus(StripId(3)))]);
+    let text = to_json(&d).unwrap();
+    let back = from_json(&text).unwrap();
+    assert_eq!(back, d);
+    assert_eq!(to_json(&back).unwrap(), text);
+    let v = json_of(&d);
+    assert_eq!(v["version"], VERSION);
+    let loops = &v["document"]["mixer"]["strips"][1]["inserts"][0]["looper"]["loops"];
+    assert_eq!(loops[0]["output"], json!("master"));
+    assert_eq!(loops[1]["output"], json!({ "bus": 3 }));
+}
+
+/// "Feeds" feeds the first looper's channel, not the second's.
+#[test]
+fn a_second_looper_may_go_to_what_feeds_the_first() {
+    let d = routed_song([Some(Output::Master), None]);
+    let d = insert(&d, StripId(3), "looper");
+    let set = LooperCmd::Set {
+        slot: PluginInstanceId(1),
+        loop_: 0,
+        change: LoopChange::Output(Some(Output::Bus(StripId(2)))),
+    };
+    let d = run(&d, Command::Looper(set));
+    assert_eq!(from_json(&to_json(&d).unwrap()).unwrap(), d);
+}
+
+#[test]
+fn a_bad_loop_output_is_refused_with_the_slot_named() {
+    let on_voice = json_of(&routed_song([None; 2]));
+    let on_master = json_of(&looper_song());
+    let bus = |id: u64| json!({ "bus": id });
+    for (what, song, strip, to) in [
+        ("unknown bus", &on_voice, 1, bus(9)),
+        ("no bus", &on_voice, 1, bus(4)),
+        ("Master as a bus", &on_voice, 1, bus(0)),
+        ("its own channel", &on_voice, 1, bus(1)),
+        ("a bus that feeds it", &on_voice, 1, bus(2)),
+        ("on Master, to Master", &on_master, 0, json!("master")),
+        ("on Master, to a bus", &on_master, 0, bus(1)),
+    ] {
+        for i in 0..2 {
+            let mut v = song.clone();
+            let slot = &mut v["document"]["mixer"]["strips"][strip]["inserts"][0];
+            slot["looper"]["loops"][i]["output"] = to.clone();
+            match from_json(&v.to_string()) {
+                Err(ModelError::Corrupt { problems }) => assert!(
+                    problems.iter().any(|p| p.contains(&SLOT.to_string())),
+                    "{what}: {problems:?}"
+                ),
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+    }
+    let mut v = on_voice.clone();
+    let slot = &mut v["document"]["mixer"]["strips"][1]["inserts"][0];
+    slot["looper"]["loops"][0]["output"] = bus(2);
+    let Err(ModelError::Corrupt { problems }) = from_json(&v.to_string()) else {
+        panic!("a circle opened");
+    };
+    let circle =
+        format!("strip1/{SLOT}: strip1 cannot route to strip2: it feeds the looper's channel");
+    assert!(problems.contains(&circle), "{problems:?}");
 }

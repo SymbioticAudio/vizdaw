@@ -216,8 +216,8 @@ fn plays(doc: &Document, s: &Sequence) -> Result<Plays, IoError> {
 
 impl Plays {
     /// Every strip a track plays through: the strips it plays into, and
-    /// the buses they output or send to, onward. Not the master.
-    fn reached(&self, doc: &Document) -> BTreeSet<StripId> {
+    /// the buses they output, send or play loops to, onward. Not the master.
+    fn reached(&self, doc: &Document, seq: SeqId) -> BTreeSet<StripId> {
         let m = doc.mixer();
         let mut seen: BTreeSet<StripId> = self.feeds.keys().copied().collect();
         let mut todo: Vec<StripId> = seen.iter().copied().collect();
@@ -227,7 +227,8 @@ impl Plays {
                 Output::Bus(b) => Some(b),
                 Output::Master => None,
             };
-            for next in out.into_iter().chain(s.sends.iter().map(|x| x.target)) {
+            let sent = s.sends.iter().map(|x| x.target).chain(loops_to(s, seq));
+            for next in out.into_iter().chain(sent) {
                 if next != m.master() && seen.insert(next) {
                     todo.push(next);
                 }
@@ -237,12 +238,12 @@ impl Plays {
     }
 
     /// Ruling 4's strips, in mixer order: those the tracks play into,
-    /// plus every bus a strip they play through sends to and no such strip
-    /// outputs to (a bus the tracks' strips output to is heard in the
-    /// stems' mix and is not a stem of its own).
-    fn defaults(&self, doc: &Document) -> Vec<StripId> {
+    /// plus every bus that a strip they play through sends to, or plays a
+    /// loop to, and that no such strip outputs to (a bus the tracks' strips
+    /// output to is heard in the stems' mix and is not a stem of its own).
+    fn defaults(&self, doc: &Document, seq: SeqId) -> Vec<StripId> {
         let m = doc.mixer();
-        let reached = self.reached(doc);
+        let reached = self.reached(doc, seq);
         let outputs_to: BTreeSet<StripId> = m
             .strips()
             .values()
@@ -256,7 +257,7 @@ impl Plays {
             .strips()
             .values()
             .filter(|s| reached.contains(&s.id))
-            .flat_map(|s| s.sends.iter().map(|x| x.target))
+            .flat_map(|s| s.sends.iter().map(|x| x.target).chain(loops_to(s, seq)))
             .collect();
         m.order()
             .iter()
@@ -271,6 +272,18 @@ impl Plays {
     }
 }
 
+/// The buses that loops of loopers on `s` go to when `seq` plays.
+fn loops_to(s: &Strip, seq: SeqId) -> impl Iterator<Item = StripId> {
+    let sets = s.chain().filter(|p| !p.bypass);
+    let sets = sets.filter_map(|p| p.looper.as_deref());
+    sets.filter(move |x| x.with_song && x.seq == seq)
+        .flat_map(|x| (0..).zip(&x.loops).filter(|(i, _)| x.starts(*i)))
+        .filter_map(|(_, l)| match l.output {
+            Some(Output::Bus(b)) => Some(b),
+            _ => None,
+        })
+}
+
 fn sequence(doc: &Document, seq: SeqId) -> Result<&Sequence, IoError> {
     doc.sequence(seq)
         .map_err(|_| IoError::Refused(NO_SEQ.to_string()))
@@ -279,11 +292,11 @@ fn sequence(doc: &Document, seq: SeqId) -> Result<&Sequence, IoError> {
 /// The strips exported when the user chooses none (Ruling 4), in mixer
 /// order: the strips this sequence's tracks play into (the instrument
 /// strips of their destinations, the audio path strips of their regions),
-/// plus every bus some strip they play through sends to and no strip
-/// outputs to. Refuses an unknown sequence.
+/// plus every bus that some strip they play through sends to, or plays a loop
+/// to, and that no strip outputs to. Refuses an unknown sequence.
 pub fn default_strips(doc: &Document, seq: SeqId) -> Result<Vec<StripId>, IoError> {
     let s = sequence(doc, seq)?;
-    Ok(plays(doc, s)?.defaults(doc))
+    Ok(plays(doc, s)?.defaults(doc, seq))
 }
 
 /// The MIDI tracks (Ruling 6), in track order: tracks whose active take
@@ -492,7 +505,7 @@ pub fn route_report(doc: &Document, seq: SeqId, strips: &[StripId], midi: Report
         tracks(&|l| !p.midi.contains(&l) && !p.audio.contains(&l)),
     );
     let unchosen: Vec<String> = p
-        .defaults(doc)
+        .defaults(doc, seq)
         .into_iter()
         .filter(|id| !strips.contains(id))
         .filter_map(|id| m.strip(id).ok().map(|x| x.name.clone()))
@@ -527,7 +540,7 @@ pub fn route_report(doc: &Document, seq: SeqId, strips: &[StripId], midi: Report
         UNROUTED,
         tracks(&|l| p.unrouted.contains(&l)),
     );
-    let reached = p.reached(doc);
+    let reached = p.reached(doc, seq);
     named(
         &mut r,
         ItemKind::LeftOut,

@@ -20,7 +20,9 @@ use vizdaw_app::looper::{
 };
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
 use vizdaw_ffi::edit::MonitorModeRow;
-use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
+use vizdaw_ffi::looper::{
+    LoopOutputChoice, LoopOutputRow, LooperInputRow, LooperLoopRow, LooperRow, LooperView,
+};
 use vizdaw_ffi::snapshot::PluginFormatTag;
 use vizdaw_gpui::plugin_windows::{self, PluginWindowView};
 use vizdaw_gpui::press_time::{KeyFacts, set_key_facts};
@@ -52,7 +54,25 @@ fn row() -> LooperRow {
         }),
         not_hearing: false,
         own_strip: false,
+        outputs: outputs(&[]),
     }
+}
+
+/// The outputs of a looper on a channel: the channel, Master and `buses`,
+/// each with its ID and whether a loop may go there.
+fn outputs(buses: &[(u64, &str, bool)]) -> Vec<LoopOutputChoice> {
+    let choice = |to, title: &str, allowed| LoopOutputChoice {
+        to,
+        title: title.into(),
+        allowed,
+    };
+    let mut all = vec![
+        choice(LoopOutputRow::Channel, "This channel", true),
+        choice(LoopOutputRow::Master, "Master", true),
+    ];
+    let buses = buses.iter();
+    all.extend(buses.map(|(id, title, ok)| choice(LoopOutputRow::Bus(*id), title, *ok)));
+    all
 }
 
 const NOTHING: LoopView = LoopView {
@@ -721,6 +741,14 @@ fn every_control_runs_its_command(cx: &mut TestAppContext) {
     for (label, want) in options {
         w.sends("radio", label, &format!("looper.set_option slot=10 {want}"));
     }
+    w.click("button", "Loop 2 output");
+    w.sent_nothing("the menu opens");
+    w.sends(
+        "menuitem",
+        "Master",
+        "looper.set_output slot=10 loop=2 to=master",
+    );
+    assert!(w.menu().is_empty(), "a pick closes the menu");
     w.click("button", "Listen");
     assert_eq!(w.alert(), None);
     let heard = "run_translated(lane.set_monitor)".to_owned();
@@ -1078,6 +1106,448 @@ fn a_level_drags_resets_and_steps(cx: &mut TestAppContext) {
     assert_eq!(w.sent(), vec![format!("{level}0.0")]);
 }
 
+impl Win {
+    /// The menu that is open.
+    fn menu(&mut self) -> Vec<Element> {
+        let all = self.elements().into_iter();
+        all.filter(|e| e.role == "menuitem").collect()
+    }
+
+    /// What loop 1's output says.
+    fn output(&mut self) -> String {
+        let value = self.element("button", "Loop 1 output").value;
+        value.expect("an output")
+    }
+
+    /// What shows of `e`.
+    fn shown(&mut self, e: &Element) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let h = self.handle.downcast::<PluginWindowView>().unwrap();
+        h.read_with(&self.cx, |v, _| v.registry().borrow().visible_part(e))
+            .unwrap()
+    }
+
+    fn quads(&mut self) -> usize {
+        self.cx.update(|window, _| window.painted_quads().len())
+    }
+
+    /// Whether resting on `at` shows a help.
+    fn has_help(&mut self, at: gpui::Point<gpui::Pixels>) -> bool {
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.run_until_parked();
+        let before = self.quads();
+        self.wait(1_000);
+        self.quads() > before
+    }
+}
+
+#[gpui::test]
+fn the_card_names_its_output(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    let long = "A bus with a name that is far too long for the line of a card ".repeat(3);
+    r.outputs = outputs(&[(5, "Echo", true), (6, &long, true)]);
+    let text = |r: &LooperRow| LooperPanel::of(r, &l).cards[0].output.text.clone();
+    let mut w = open(cx, r.clone(), l.clone());
+    for (to, name) in [
+        (LoopOutputRow::Channel, "This channel"),
+        (LoopOutputRow::Master, "Master"),
+        (LoopOutputRow::Bus(5), "Echo"),
+        (LoopOutputRow::Bus(6), &*long),
+    ] {
+        r.loops[0].output = to;
+        assert_eq!(text(&r), format!("\u{2192} {name}"));
+        w.set(r.clone(), l.clone());
+        assert_eq!(w.output(), name);
+        // The other loop's stays.
+        let other = w.element("button", "Loop 2 output").value;
+        assert_eq!(other.as_deref(), Some("This channel"));
+    }
+    // The line keeps its width, and its help has the name.
+    let [one, two] = ["Loop 1 output", "Loop 2 output"].map(|l| w.element("button", l).bounds);
+    assert_eq!(one.size, two.size);
+    assert!(w.has_help(one.center()), "no help shown");
+}
+
+#[gpui::test]
+fn the_output_menu_is_in_order(cx: &mut TestAppContext) {
+    use vizdaw_app::looper::OutputEntry;
+    let (mut r, l) = busy();
+    r.outputs = outputs(&[(7, "Hall", true), (5, "Drums", false), (6, "Echo", true)]);
+    r.loops[0].output = LoopOutputRow::Bus(6);
+    let menu = LooperPanel::of(&r, &l).cards[0].output.menu.clone();
+    let lines = menu.iter().map(|e| match e {
+        OutputEntry::Separator => "-",
+        OutputEntry::Choice { title, .. } => title,
+    });
+    let want = [
+        "This channel",
+        "Master",
+        "-",
+        "Hall",
+        "Drums",
+        "Echo",
+        "-",
+        "New Bus",
+    ];
+    assert_eq!(lines.collect::<Vec<_>>(), want);
+    let mut w = open(cx, r.clone(), l.clone());
+    w.click("button", "Loop 1 output");
+    let menu = w.menu();
+    let drawn: Vec<&str> = menu.iter().map(|e| &*e.label).collect();
+    let titles = want.into_iter().filter(|t| *t != "-");
+    assert_eq!(drawn, titles.collect::<Vec<_>>());
+    let of = |is: fn(&Element) -> bool| -> Vec<&str> {
+        let all = menu.iter().filter(|e| is(e));
+        all.map(|e| &*e.label).collect()
+    };
+    assert_eq!(of(|e| e.selected), ["Echo"]);
+    assert_eq!(of(|e| !e.enabled), ["Drums"]);
+    // The grey one says why, and does nothing.
+    let drums = menu.iter().find(|e| !e.enabled).unwrap();
+    assert_eq!(drums.value.as_deref(), Some("Drums feeds this channel."));
+    assert!(w.has_help(drums.bounds.center()), "no help shown");
+    w.click("menuitem", "Drums");
+    w.sent_nothing("it feeds the looper");
+    assert_eq!(w.menu().len(), 6, "the menu stays");
+    w.sends(
+        "menuitem",
+        "Hall",
+        "looper.set_output slot=10 loop=1 to=bus bus=7",
+    );
+    // A song without a bus has one line between the two parts.
+    r.outputs = outputs(&[]);
+    r.loops[0].output = LoopOutputRow::Channel;
+    let menu = LooperPanel::of(&r, &l).cards[0].output.menu.clone();
+    let lines = menu.iter().filter(|e| **e == OutputEntry::Separator);
+    assert_eq!((menu.len(), lines.count()), (4, 1));
+}
+
+#[gpui::test]
+fn the_menu_opens_upward_and_stays_in_the_window(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    r.outputs = outputs(&[(5, "Echo", true)]);
+    let mut w = open(cx, r.clone(), l.clone());
+    for label in ["Loop 1 output", "Loop 2 output"] {
+        let face = w.element("button", label).bounds;
+        w.click("button", label);
+        let menu = w.menu();
+        assert_eq!(menu.len(), 4, "{label}");
+        for e in &menu {
+            assert!(e.bounds.bottom() <= face.top(), "{e:#?}");
+            assert!(e.bounds.left() >= face.left(), "{e:#?}");
+            assert!(e.bounds.right() <= face.right(), "{e:#?}");
+        }
+        // A press beside it closes it, and is not the ring's.
+        let ring = w.element("button", "Loop 1").bounds.center();
+        w.cx.simulate_click(ring, Modifiers::none());
+        w.sent_nothing("the press closed the menu");
+        assert!(w.menu().is_empty());
+    }
+    // Thirty buses: the list scrolls, and opens at the output the loop has.
+    r.outputs = many(30);
+    r.loops[1].output = LoopOutputRow::Bus(33);
+    w.set(r, l);
+    w.click("button", "Loop 2 output");
+    let (wide, high) = vizdaw_app::looper::CONTENT;
+    for (wide, high) in [(wide, high), (480., 320.), (200., 150.)] {
+        let window = gpui::size(px(wide as f32), px(high as f32));
+        w.cx.simulate_resize(window);
+        let inside = gpui::Bounds::new(point(px(0.), px(0.)), window);
+        let menu = w.menu();
+        assert_eq!(menu.len(), 33);
+        let parts: Vec<_> = menu.iter().filter_map(|e| w.shown(e)).collect();
+        assert!(parts.len() > 3 && parts.len() < 33, "{}", parts.len());
+        for b in &parts {
+            assert!(b.is_contained_within(&inside), "{b:?} in {window:?}");
+        }
+        if high == vizdaw_app::looper::CONTENT.1 {
+            let face = w.element("button", "Loop 2 output").bounds;
+            assert!(parts.iter().all(|b| b.bottom() <= face.top()), "{parts:#?}");
+            let now = menu.iter().find(|e| e.selected).unwrap();
+            assert_eq!((&*now.label, w.shown(now)), ("Bus 29", Some(now.bounds)));
+        }
+        // The wheel brings its end.
+        w.cx.simulate_event(gpui::ScrollEvent {
+            position: parts[1].center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5_000.))),
+            ..Default::default()
+        });
+        let last = w.element("menuitem", "New Bus");
+        assert_eq!(w.shown(&last), Some(last.bounds), "{window:?}");
+    }
+}
+
+/// `n` buses, "Bus 1" with ID 5 and so on.
+fn many(n: u64) -> Vec<LoopOutputChoice> {
+    let names: Vec<String> = (1..=n).map(|n| format!("Bus {n}")).collect();
+    let buses = names.iter().zip(5..);
+    outputs(
+        &buses
+            .map(|(name, id)| (id, &**name, true))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// However long the menu is, it does not come under the pointer: the second
+/// click of two is the button's or nobody's, and never a row's.
+#[gpui::test]
+fn a_double_click_on_the_line_picks_nothing(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    let mut w = open(cx, r.clone(), l.clone());
+    let faces = ["Loop 1 output", "Loop 2 output"].map(|f| w.element("button", f).bounds);
+    let (wide, high) = vizdaw_app::looper::CONTENT;
+    let least = vizdaw_app::plugin_window::MIN_CONTENT;
+    // As it opens, just tall enough to show the line's top, and the least.
+    let windows = [(wide, high), (wide, 395.), (300., 395.), least];
+    for (wide, high) in windows {
+        w.cx.simulate_resize(gpui::size(px(wide as f32), px(high as f32)));
+        for n in [9, 10, 11, 12, 30] {
+            r.outputs = many(n);
+            w.set(r.clone(), l.clone());
+            for face in faces {
+                let top = point(face.center().x, face.top() + px(2.));
+                for at in [face.center(), top] {
+                    w.s.fake.clear_calls();
+                    for click_count in [1, 2] {
+                        w.cx.simulate_event(gpui::MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: at,
+                            modifiers: Modifiers::none(),
+                            click_count,
+                            first_mouse: false,
+                        });
+                        w.cx.simulate_event(gpui::MouseUpEvent {
+                            button: MouseButton::Left,
+                            position: at,
+                            modifiers: Modifiers::none(),
+                            click_count,
+                        });
+                        w.cx.run_until_parked();
+                    }
+                    let mut calls = w.s.fake.calls();
+                    calls.retain(|c| c.contains("bus") || c.starts_with("looper."));
+                    let none: [&str; 0] = [];
+                    assert_eq!(calls, none, "{n} buses, {at:?} in {wide} × {high}");
+                    // Shut for the next one.
+                    let shut = |v: &mut Win| v.menu().is_empty();
+                    if !shut(&mut w) {
+                        w.cx.simulate_click(point(px(1.), px(1.)), Modifiers::none());
+                    }
+                    assert!(shut(&mut w), "{n} buses, {at:?} in {wide} × {high}");
+                }
+            }
+        }
+    }
+}
+
+/// On Master the menu is gone for good, not until the looper comes back.
+#[gpui::test]
+fn the_menu_closes_when_the_looper_goes_to_master(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r.clone(), l.clone());
+    w.click("button", "Loop 1 output");
+    assert!(!w.menu().is_empty());
+    let mut master = r.clone();
+    master.outputs.truncate(1);
+    w.set(master, l.clone());
+    assert!(w.menu().is_empty());
+    w.set(r, l);
+    assert!(w.menu().is_empty(), "it opened by itself");
+    // One click opens it again.
+    w.click("button", "Loop 1 output");
+    assert!(!w.menu().is_empty());
+}
+
+/// A bus above the pressed one goes before the button is let go: another is
+/// under the pointer then, and is not picked.
+#[gpui::test]
+fn a_bus_that_moves_under_the_press_is_not_picked(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    r.outputs = many(30);
+    let mut w = open(cx, r.clone(), l.clone());
+    w.click("button", "Loop 1 output");
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let at = w.element("menuitem", "Bus 4").bounds.center();
+    w.cx.simulate_mouse_down(at, left, none);
+    r.outputs.remove(3);
+    w.set(r, l);
+    assert!(w.element("menuitem", "Bus 5").bounds.contains(&at));
+    w.cx.simulate_mouse_up(at, left, none);
+    w.sent_nothing("Bus 4 was pressed");
+    // Pressed and let go, it is picked.
+    w.sends(
+        "menuitem",
+        "Bus 5",
+        "looper.set_output slot=10 loop=1 to=bus bus=9",
+    );
+}
+
+/// Keeps every line of text that is laid out. Its letters are all alike.
+struct Written(gpui::NoopTextSystem, std::sync::Mutex<Vec<String>>);
+
+impl Written {
+    /// The lines since the last look.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.1.lock().unwrap())
+    }
+}
+
+impl gpui::PlatformTextSystem for Written {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+    fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        self.0.font_id(font)
+    }
+    fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+        self.0.font_metrics(font)
+    }
+    fn typographic_bounds(
+        &self,
+        font: gpui::FontId,
+        glyph: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Bounds<f32>> {
+        self.0.typographic_bounds(font, glyph)
+    }
+    fn advance(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> gpui::Result<gpui::Size<f32>> {
+        self.0.advance(font, glyph)
+    }
+    fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        self.0.glyph_for_char(font, ch)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        glyph: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        self.0.glyph_raster_bounds(glyph)
+    }
+    fn rasterize_glyph(
+        &self,
+        glyph: &gpui::RenderGlyphParams,
+        bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(glyph, bounds)
+    }
+    fn layout_line(
+        &self,
+        text: &str,
+        size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        self.1.lock().unwrap().push(text.to_owned());
+        self.0.layout_line(text, size, runs)
+    }
+    fn recommended_rendering_mode(
+        &self,
+        font: gpui::FontId,
+        size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        self.0.recommended_rendering_mode(font, size)
+    }
+}
+
+/// The line has its text, cut where there is no room for it, and its help
+/// has the whole name; a grey bus's help says why.
+#[test]
+fn the_line_and_the_helps_have_their_words() {
+    let text = Arc::new(Written(gpui::NoopTextSystem::new(), Default::default()));
+    let dispatcher = gpui::TestDispatcher::new(0);
+    let mut cx = TestAppContext::build_with_text_system(dispatcher, None, text.clone());
+    let (mut r, l) = busy();
+    let long = "A bus with a name that is far too long for the line of a card";
+    r.outputs = outputs(&[(5, "Echo", true), (6, long, true), (7, "Drums", false)]);
+    r.loops[0].output = LoopOutputRow::Bus(5);
+    let mut w = open(&mut cx, r.clone(), l.clone());
+    let lines = text.take();
+    assert!(lines.iter().any(|t| t == "\u{2192} Echo"), "{lines:?}");
+    assert!(lines.iter().any(|t| t == "\u{2192} This channel"));
+    r.loops[0].output = LoopOutputRow::Bus(6);
+    w.set(r, l);
+    let face = w.element("button", "Loop 1 output").bounds;
+    let lines = text.take();
+    let cut = |t: &&String| t.starts_with("\u{2192} A bus with") && t.ends_with('\u{2026}');
+    assert!(lines.iter().any(|t| cut(&t)), "{lines:?}");
+    let helped = |w: &mut Win, at| {
+        text.take();
+        assert!(w.has_help(at), "no help shown");
+        text.take()
+    };
+    let help = helped(&mut w, face.center());
+    assert!(help.iter().any(|t| t == long), "{help:?}");
+    w.click("button", "Loop 1 output");
+    let drums = w.element("menuitem", "Drums").bounds;
+    let help = helped(&mut w, drums.center());
+    let why = "Drums feeds this channel.";
+    assert!(help.iter().any(|t| t == why), "{help:?}");
+    drop(w);
+    cx.run_until_parked();
+    cx.quit();
+}
+
+#[gpui::test]
+fn new_bus_names_it_like_the_send_menu(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    // The song has a Bus 1.
+    for (label, want) in [
+        ("Loop 2 output", "new_bus_for_loop(10,1,Bus 2)"),
+        ("Loop 1 output", "new_bus_for_loop(10,0,Bus 3)"),
+    ] {
+        w.click("button", label);
+        w.s.fake.clear_calls();
+        w.click("menuitem", "New Bus");
+        let mut calls = w.s.fake.calls();
+        calls.retain(|c| c.contains("bus"));
+        assert_eq!(calls, [want]);
+        w.sent_nothing("one call does both");
+        assert_eq!(w.alert(), None);
+    }
+}
+
+#[gpui::test]
+fn on_master_the_line_is_fixed(cx: &mut TestAppContext) {
+    let (mut r, l) = busy();
+    r.outputs.truncate(1);
+    let output = LooperPanel::of(&r, &l).cards[0].output.clone();
+    assert_eq!(output.text, "\u{2192} This channel");
+    assert!(output.menu.is_empty());
+    let mut w = open(cx, r, l);
+    let line = w.element("text", "Loop 1 output");
+    assert_eq!(line.value.as_deref(), Some("This channel"));
+    let buttons = w.elements();
+    let mut buttons = buttons.iter().filter(|e| e.role == "button");
+    assert!(buttons.all(|e| !e.label.ends_with("output")));
+    w.click("text", "Loop 1 output");
+    assert!(w.menu().is_empty());
+    w.sent_nothing("there is nothing to choose");
+}
+
+#[gpui::test]
+fn a_loading_or_recording_loop_can_change_its_output(cx: &mut TestAppContext) {
+    let (r, mut l) = busy();
+    let mut w = open(cx, r.clone(), l.clone());
+    let set = "looper.set_output slot=10 loop=1 to=master";
+    l.loading[0] = true;
+    w.set(r.clone(), l.clone());
+    assert!(!w.element("button", "Loop 1").enabled, "it loads");
+    w.click("button", "Loop 1 output");
+    w.sends("menuitem", "Master", set);
+    l.loading[0] = false;
+    for state in [
+        LoopState::Waiting,
+        LoopState::Recording,
+        LoopState::Finishing,
+        LoopState::Overdubbing,
+    ] {
+        l.view.loops[0].state = state;
+        w.set(r.clone(), l.clone());
+        w.click("button", "Loop 1 output");
+        w.sends("menuitem", "Master", set);
+    }
+}
+
 #[gpui::test]
 fn every_control_has_a_name_and_a_state(cx: &mut TestAppContext) {
     let (mut r, l) = busy();
@@ -1097,6 +1567,8 @@ fn every_control_has_a_name_and_a_state(cx: &mut TestAppContext) {
     assert_eq!(text(&mut w, "Loops Meet"), "Ready");
     assert_eq!(text(&mut w, "Loop 1 Length"), "1 bar");
     assert_eq!(text(&mut w, "Loop 1 Layers"), "2 layers");
+    let output = w.element("button", "Loop 1 output");
+    assert_eq!(output.value.as_deref(), Some("This channel"));
     // No two controls that act share a name, and none is without one.
     let mut names: Vec<String> = vec![];
     for e in w.elements() {
@@ -1133,6 +1605,11 @@ fn the_panel_fits_in_every_theme(cx: &mut TestAppContext) {
     r.not_hearing = true;
     l.view.out_of_tempo[0] = true;
     l.view.loops[1] = made(LoopState::Ending, 6, 128);
+    let long = "A bus with a name that is far too long for the line of a card ".repeat(3);
+    r.outputs = outputs(&[(5, &long, true)]);
+    for l in &mut r.loops {
+        l.output = LoopOutputRow::Bus(5);
+    }
     let mut w = open(cx, r, l);
     for theme in vizdaw_app::theme::themes() {
         let app = w.s.app.clone();
@@ -1202,6 +1679,34 @@ fn demo() -> (LooperRow, LooperLive) {
     };
     l.peaks = [vec![peaks(0.1), peaks(0.5), peaks(0.9)], vec![peaks(0.3)]];
     l.armed = Some(LoopId::Two);
+    r.outputs = outputs(&[
+        (5, "Drum Room", true),
+        (6, "Dub Echo", true),
+        (7, "Hall", true),
+    ]);
+    r.loops[1].output = LoopOutputRow::Bus(6);
+    (r, l)
+}
+
+/// Thirty buses, one of which feeds the looper, and a name that is cut.
+fn crowded() -> (LooperRow, LooperLive) {
+    let (mut r, l) = demo();
+    let names: Vec<String> = (1..=30).map(|n| format!("Bus {n}")).collect();
+    let buses = names.iter().zip(5..);
+    let buses = buses.map(|(name, id)| (id, &**name, id != 6));
+    let mut buses: Vec<(u64, &str, bool)> = buses.collect();
+    buses[2].1 = "Long plate for the second guitar and the choir behind it";
+    r.outputs = outputs(&buses);
+    r.loops[0].output = LoopOutputRow::Bus(7);
+    r.loops[1].output = LoopOutputRow::Bus(5);
+    (r, l)
+}
+
+/// On Master, where a loop has no other output.
+fn on_master() -> (LooperRow, LooperLive) {
+    let (mut r, l) = demo();
+    r.outputs.truncate(1);
+    r.loops[1].output = LoopOutputRow::Channel;
     (r, l)
 }
 
@@ -1250,16 +1755,42 @@ fn the_panel_is_painted_in_all_six_themes() {
     paint(Arc::new(gpui::NoopTextSystem::new()), |_, _| ());
 }
 
+/// A click at `position`, with no test window's help.
+fn press(position: gpui::Point<gpui::Pixels>, w: &mut gpui::Window, cx: &mut gpui::App) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+    w.draw(cx).clear(cx);
+    let down = gpui::MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+        first_mouse: false,
+    };
+    w.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+    let up = gpui::MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+    };
+    w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+}
+
 /// Draws the panel in each theme with the typefaces of `text`, and gives
 /// each picture with its name to `keep`.
 pub fn paint(text: Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(&str, &image::RgbaImage)) {
+    // Each with the line whose menu is open.
     let all = [
-        ("demo", demo()),
-        ("quiet", quiet()),
-        ("layers-4", layered(4)),
-        ("layers-12", layered(12)),
+        ("demo", demo(), None),
+        ("menu", demo(), Some("Loop 2 output")),
+        ("crowded", crowded(), Some("Loop 1 output")),
+        ("cut", crowded(), None),
+        ("master", on_master(), None),
+        ("quiet", quiet(), None),
+        ("layers-4", layered(4), None),
+        ("layers-12", layered(12), None),
     ];
-    for (name, (r, l)) in all {
+    for (name, (r, l), menu) in all {
         let session = Arc::new(fake(r, l));
         let mut cx = HeadlessAppContext::with_platform(text.clone(), Arc::new(()), || {
             Ok(gpui_platform::current_headless_renderer().ok().flatten())
@@ -1280,6 +1811,18 @@ pub fn paint(text: Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(&str, &image
         // The test platform resizes a window without telling it.
         cx.update(|cx| handle.update(cx, |_, w, cx| w.bounds_changed(cx)))
             .unwrap();
+        let view = handle.downcast::<PluginWindowView>().unwrap();
+        let find = |cx: &gpui::App, label: &str| {
+            let all = view.read_with(cx, |v, _| v.registry().borrow().elements().to_vec());
+            all.unwrap().into_iter().find(|e| e.label == label)
+        };
+        if let Some(label) = menu {
+            cx.update(|cx| {
+                let at = find(cx, label).expect("the line").bounds.center();
+                handle.update(cx, |_, w, cx| press(at, w, cx)).unwrap();
+            });
+            cx.run_until_parked();
+        }
         for theme in vizdaw_app::theme::themes() {
             let shot = cx.update(|cx| {
                 app.update(cx, |a, cx| a.set_theme(&theme.id, cx));
@@ -1297,6 +1840,8 @@ pub fn paint(text: Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(&str, &image
                 return;
             };
             keep(&format!("{name}-{}", theme.id), &image);
+            let item = cx.update(|cx| find(cx, "This channel"));
+            assert_eq!(item.is_some(), menu.is_some(), "{name}: the menu");
             let scale = image.width() as f32 / BODY.0 as f32;
             let at = |x: f32, y: f32| {
                 let p = image
