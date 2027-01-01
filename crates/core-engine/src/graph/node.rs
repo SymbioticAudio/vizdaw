@@ -199,13 +199,27 @@ pub struct TestNode {
 }
 
 /// The two ports of a [`TestNode`]: port `k` is its input × 0.25 × (k + 1),
-/// after its latency.
+/// after its latency. Each fades before that, in [`TEST_FADE`] frames.
 #[derive(Debug, Clone)]
 struct TestPorts {
     /// Which have an edge; the others go into the main output.
     mask: u8,
-    ports: [(StereoBuf, DelayLine); 2],
+    ports: [TestPort; 2],
 }
+
+#[derive(Debug, Clone)]
+struct TestPort {
+    buf: StereoBuf,
+    delay: DelayLine,
+    /// The last block was not silent, but for the fade.
+    sounds: bool,
+    open: bool,
+    /// How far it is open, of [`TEST_FADE`].
+    level: u32,
+}
+
+/// [`PORT_FADE_SECONDS`] at 48 kHz.
+const TEST_FADE: u32 = 240;
 
 impl TestNode {
     /// A node of `mode` delayed by `latency` frames.
@@ -227,9 +241,15 @@ impl TestNode {
 
     /// The node with two ports, for blocks of up to `max_frames`: port `k`
     /// is its input × 0.25 × (k + 1), and is added to the main output while
-    /// it has no edge.
+    /// it has no edge. Closed or opened, it fades in 240 frames.
     pub fn with_ports(mut self, max_frames: u32) -> TestNode {
-        let port = || (StereoBuf::new(max_frames), DelayLine::new(self.latency));
+        let port = || TestPort {
+            buf: StereoBuf::new(max_frames),
+            delay: DelayLine::new(self.latency),
+            sounds: false,
+            open: true,
+            level: TEST_FADE,
+        };
         self.ports = Some(Box::new(TestPorts {
             mask: 0,
             ports: [port(), port()],
@@ -241,20 +261,38 @@ impl TestNode {
 impl TestPorts {
     /// Takes the ports from `io`, the node's input. // RT
     fn fill(&mut self, io: &StereoBuf, frames: u32) {
-        for ((buf, _), gain) in self.ports.iter_mut().zip([0.25, 0.5]) {
-            dsp::copy(buf, io, frames);
-            dsp::scale(buf, gain, gain, frames);
+        for (p, gain) in self.ports.iter_mut().zip([0.25, 0.5]) {
+            dsp::copy(&mut p.buf, io, frames);
+            dsp::scale(&mut p.buf, gain, gain, frames);
+            p.sounds = dsp::peak(&p.buf, frames) > 0.0;
+            p.fade(frames);
         }
     }
 
     /// Adds those without an edge to `io`, the node's output before its
     /// latency, and delays all by it. // RT
     fn finish(&mut self, io: &mut StereoBuf, frames: u32) {
-        for (k, (buf, delay)) in self.ports.iter_mut().enumerate() {
+        for (k, p) in self.ports.iter_mut().enumerate() {
             if self.mask & (1 << k) == 0 {
-                dsp::mix_into(io, buf, 1.0, frames);
+                dsp::mix_into(io, &p.buf, 1.0, frames);
             }
-            delay.process_buf(buf, frames);
+            p.delay.process_buf(&mut p.buf, frames);
+        }
+    }
+}
+
+impl TestPort {
+    /// Opens or closes it on, a step for every frame. // RT
+    fn fade(&mut self, frames: u32) {
+        let sides = self.buf.left.iter_mut().zip(self.buf.right.iter_mut());
+        for (l, r) in sides.take(frames as usize) {
+            match self.open {
+                true => self.level = (self.level + 1).min(TEST_FADE),
+                false => self.level = self.level.saturating_sub(1),
+            }
+            let gain = self.level as f32 / TEST_FADE as f32;
+            *l *= gain;
+            *r *= gain;
         }
     }
 }
@@ -367,8 +405,8 @@ impl EffectNode for TestNode {
 
     fn reset(&mut self) {
         self.delay.clear();
-        for (_, delay) in self.ports.iter_mut().flat_map(|p| p.ports.iter_mut()) {
-            delay.clear();
+        for p in self.ports.iter_mut().flat_map(|p| p.ports.iter_mut()) {
+            p.delay.clear();
         }
     }
 
@@ -380,11 +418,32 @@ impl EffectNode for TestNode {
 
     fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
         let ports = self.ports.as_ref().map(|p| &p.ports);
-        let Some((buf, _)) = ports.and_then(|p| p.get(usize::from(port))) else {
+        let Some(p) = ports.and_then(|p| p.get(usize::from(port))) else {
             return false;
         };
-        dsp::copy(out, buf, u32::try_from(frames).unwrap_or(u32::MAX));
+        dsp::copy(out, &p.buf, u32::try_from(frames).unwrap_or(u32::MAX));
         true
+    }
+
+    fn close_port(&mut self, port: u16) -> bool {
+        let ports = self.ports.as_mut().map(|p| &mut p.ports);
+        let Some(p) = ports.and_then(|p| p.get_mut(usize::from(port))) else {
+            return false;
+        };
+        p.open = false;
+        if !p.sounds {
+            p.level = 0;
+        }
+        p.level > 0
+    }
+
+    fn open_ports(&mut self) {
+        for p in self.ports.iter_mut().flat_map(|p| p.ports.iter_mut()) {
+            p.open = true;
+            if !p.sounds {
+                p.level = TEST_FADE;
+            }
+        }
     }
 }
 
