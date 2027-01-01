@@ -29,25 +29,28 @@
 //! length is locked to the length its use played. A looped use whose
 //! passes differ is listed under [`text::LOOPS_UNROLLED`], any other
 //! unrolled use under [`text::USES_AS_NOTES`]. A paired event is edited in place
-//! (`EventCmd::Replace`), so it keeps its event.
+//! (`EventCmd::Replace`), so it keeps its event, unless that would remove
+//! what ours' trimmed region hides.
 //!
 //! [`text::LOOPS_UNROLLED`]: super::text::LOOPS_UNROLLED
 //! [`text::SHARED_ELSEWHERE`]: super::text::SHARED_ELSEWHERE
 //! [`text::PRIVATE_COPIES`]: super::text::PRIVATE_COPIES
 //! [`text::USES_AS_NOTES`]: super::text::USES_AS_NOTES
 
+use super::loops::beside;
 use super::{Cx, LaneEdit, lane_rows, run};
 use crate::dawproject::merge::decide::{same_note, same_region, ticks_near, used_elsewhere};
 use crate::dawproject::merge::text;
 use crate::dawproject::record::{EventAt, PNote, PRegion, UseAt};
 use crate::unlocked::{locked_lanes, set_locked, unlocked};
-use core_model::command::{Command, EventCmd, ReferenceCmd, SequenceCmd};
+use core_model::command::{Command, EventCmd, ReferenceCmd, SequenceCmd, apply};
 use core_model::document::Document;
 use core_model::error::ModelError;
 use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::history::History;
-use core_model::ids::{AnyId, EventId, SeqId};
+use core_model::ids::{AnyId, EventId, LaneId, SeqId};
 use core_model::lane::Lane;
+use core_model::midi_region::ownable;
 use core_model::query::{reference_span, seq_length};
 use core_model::sequence::{SeqLength, Sequence};
 use core_model::time::Tick;
@@ -828,8 +831,15 @@ pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> 
     Ok(())
 }
 
+/// Whether `cmd`, an edit of MIDI events, would grow a trimmed region and
+/// remove what its edge hides.
+fn uncovers(h: &History, cmd: &Command) -> Result<bool, ModelError> {
+    Ok(!apply(h.doc(), cmd)?.report.removed.is_empty())
+}
+
 /// `edit` written into sequence `s`, its events named through `map` (a
-/// private copy's).
+/// private copy's). MIDI events that would grow a trimmed region over what
+/// it hides go into a region of their own, so what is hidden stays stored.
 fn edit_seq(
     h: &mut History,
     s: SeqId,
@@ -848,16 +858,20 @@ fn edit_seq(
         run(h, Command::Event(EventCmd::Delete { events: dels }))?;
     }
     let mut inserts: BTreeMap<usize, Vec<EventSpec>> = BTreeMap::new();
+    let mut apart: BTreeMap<LaneId, Vec<EventSpec>> = BTreeMap::new();
     for r in &edit.adds {
         match r.replaces.and_then(id) {
             Some(event) => {
-                run(
-                    h,
-                    Command::Event(EventCmd::Replace {
-                        event,
-                        spec: r.spec.clone(),
-                    }),
-                )?;
+                let spec = r.spec.clone();
+                let replace = Command::Event(EventCmd::Replace { event, spec });
+                if ownable(&r.spec.body) && uncovers(h, &replace)? {
+                    let lane = h.doc().event(event)?.1.lane;
+                    let events = vec![event];
+                    run(h, Command::Event(EventCmd::Delete { events }))?;
+                    apart.entry(lane).or_default().push(r.spec.clone());
+                } else {
+                    run(h, replace)?;
+                }
             }
             None => inserts.entry(r.lane).or_default().push(r.spec.clone()),
         }
@@ -866,14 +880,25 @@ fn edit_seq(
         let Some(lane) = h.doc().sequence(s)?.lanes.get(li).map(|l| l.id) else {
             continue;
         };
-        run(
-            h,
-            Command::Event(EventCmd::Insert {
+        let (midi, rest): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| ownable(&e.body));
+        for (events, midi) in [(midi, true), (rest, false)] {
+            if events.is_empty() {
+                continue;
+            }
+            let insert = Command::Event(EventCmd::Insert {
                 seq: s,
                 lane,
-                events,
-            }),
-        )?;
+                events: events.clone(),
+            });
+            if midi && uncovers(h, &insert)? {
+                apart.entry(lane).or_default().extend(events);
+            } else {
+                run(h, insert)?;
+            }
+        }
+    }
+    for (lane, events) in apart {
+        beside(h, (s, lane), events)?;
     }
     Ok(())
 }

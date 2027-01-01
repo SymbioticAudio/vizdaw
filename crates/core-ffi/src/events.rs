@@ -23,6 +23,7 @@ use core_model::event::{
 };
 use core_model::ids::{DestId, LaneId, MediaId, SeqId};
 use core_model::ids::{PluginInstanceId, StripId, VcaId};
+use core_model::midi_region::{Heard, Hearing};
 use core_model::mixer::ParamId;
 use core_model::query::length::{reference_span, seq_length};
 use core_model::sequence::SeqKind;
@@ -323,7 +324,8 @@ pub struct EventRow {
     pub velocity: u16,
     /// 16-bit release velocity.
     pub release_velocity: u16,
-    /// Length in ticks (note length, reference span, region length).
+    /// Length in ticks (note length, reference span, region length). A note
+    /// its MIDI region's end cuts has the length it is heard with.
     pub duration: i64,
     /// Kind-specific value.
     pub value: i64,
@@ -388,6 +390,10 @@ pub struct EventRow {
     /// region's own.
     #[uniffi(default = None)]
     pub pattern: Option<PatternRow>,
+    /// Its MIDI region's window does not hold it: it is silent, and only
+    /// Delete and edits of the region touch it. Inserts ignore it.
+    #[uniffi(default = false)]
+    pub hidden: bool,
 }
 
 const NO_FADE: FadeRow = FadeRow {
@@ -435,6 +441,7 @@ impl EventRow {
             overlap_frames: 0,
             region: None,
             pattern: None,
+            hidden: false,
         }
     }
 }
@@ -663,16 +670,19 @@ fn region_ticks(doc: &Document, tempo: &TempoMap, tick: Tick, media: MediaId, fr
     (end - tick).0.max(0)
 }
 
-/// One event as a row. `spans` memoises referenced sequences' lengths.
+/// One event as a row. `spans` memoises referenced sequences' lengths;
+/// `heard` is what its region's window does to it.
 pub fn row(
     doc: &Document,
     tempo: &TempoMap,
     spans: &mut BTreeMap<SeqId, Tick>,
     ev: &Event,
+    heard: Heard,
 ) -> EventRow {
     let mut r = EventRow::blank(ev.id.0, ev.tick.0, kind_row(&ev.body));
     r.mute = ev.mute;
     r.region = ev.region.map(|o| o.0);
+    r.hidden = heard.hidden;
     r.dest = ev.dest.map(|d| d.0);
     r.group_channel = ev
         .group_channel
@@ -689,12 +699,17 @@ pub fn row(
             r.pitch = *pitch;
             r.velocity = *velocity;
             r.release_velocity = *release_velocity;
-            r.duration = duration.0;
+            let heard = heard.cut.unwrap_or(*duration);
+            r.duration = heard.0;
             r.attribute = attribute.map(|a| NoteAttributeRow {
                 kind: a.kind,
                 data: a.data,
             });
-            r.per_note = per_note.iter().map(per_note_row).collect();
+            r.per_note = per_note
+                .iter()
+                .filter(|p| heard == *duration || p.offset < heard)
+                .map(per_note_row)
+                .collect();
         }
         EventBody::Cc { index, value } => {
             r.value = i64::from(*value);
@@ -903,10 +918,12 @@ pub fn lane_events(
             } else {
                 BTreeMap::new()
             };
+            let mut hearing = Hearing::new(doc);
             t.events
                 .values()
                 .map(|e| {
-                    let mut r = row(doc, &s.tempo, &mut spans, e);
+                    let heard = hearing.heard(e, (seq, lane, t.id));
+                    let mut r = row(doc, &s.tempo, &mut spans, e, heard);
                     if let Some(o) = overlaps.get(&e.id) {
                         r.overlap_with = Some(o.with.0);
                         r.overlap_frames = o.frames;

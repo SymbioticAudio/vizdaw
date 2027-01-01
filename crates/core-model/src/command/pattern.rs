@@ -45,7 +45,7 @@ pub const OWN_CHANNEL: &str =
     "This region has notes on a channel of their own. A pattern cannot keep it.";
 
 /// The refusal of notes that do not sound.
-pub const SILENT_NOTES: &str = "This region has muted or hidden notes. Delete them first.";
+pub const SILENT_NOTES: &str = "This region has muted notes. Delete them first.";
 
 /// The refusal when a row would need more steps than it can have.
 pub const TOO_MANY_STEPS: &str = "A row has at most 64 steps. Split the region first.";
@@ -604,7 +604,13 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
     let quantized = Quantized::of(d, id)?;
     let mut notes: BTreeMap<(u8, Option<DestId>), Vec<Played>> = BTreeMap::new();
     let (mut own_channel, mut silent) = (false, false);
+    let mut hidden = 0;
     for e in &events {
+        // What a trim hid is not heard, so the pattern goes without it.
+        if !(start <= e.tick && e.tick < end) {
+            hidden += usize::from(matches!(e.body, EventBody::Note { .. }));
+            continue;
+        }
         let EventBody::Note {
             pitch,
             velocity,
@@ -625,7 +631,7 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
         };
         own_channel |= e.group_channel.is_some()
             && (e.dest.is_none() || resolve(d, lane, e) != resolve(d, lane, &plain));
-        silent |= e.mute || !(start <= e.tick && e.tick < end);
+        silent |= e.mute;
         notes.entry((*pitch, e.dest)).or_default().push(Played {
             at: (e.tick - start).0,
             length: (*duration).min(end - e.tick).0,
@@ -690,6 +696,7 @@ fn from_notes(d: &mut Document, id: EventId, r: &mut Report) -> Result<()> {
         d.remove_event(note)?;
         r.removed.push(AnyId::Event(note));
     }
+    r.hidden_removed += hidden;
     put_pattern(d, id, Some(pattern))?;
     r.warnings.extend(fitted.words());
     Ok(())

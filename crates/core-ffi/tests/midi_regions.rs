@@ -999,3 +999,72 @@ fn an_empty_region_is_no_event_but_its_track_is_not_blank() {
     assert_eq!(r.region_count, 0);
     assert!(vizdaw_ffi::tracks::row_refusal(&r, audio).is_some());
 }
+
+// --- What a trim cut stays cut (owner, 2026-12-30), through a drag and a
+// saved song. ---
+
+/// A drag as the app sends it: each step replaces the one before, so an
+/// edge pulled out and back in loses nothing, and only where it ends counts.
+/// The end result is saved and read back.
+#[test]
+fn an_edge_drag_out_and_in_loses_nothing_and_one_out_brings_nothing_back() {
+    let (s, seq, lane) = drawing_song();
+    let row = |tick: i64, duration: i64| EventRow {
+        pitch: 60,
+        velocity: 0x8000,
+        duration,
+        ..EventRow::blank(0, tick, EventKindRow::Note)
+    };
+    let insert = RegionEdit::Insert {
+        seq,
+        lane,
+        tick: 0,
+        length: 2 * BAR,
+        name: None,
+        events: vec![row(2 * Q, 4 * Q), row(BAR + 2 * Q, Q)],
+    };
+    s.edit(EditCommand::Region { edit: insert }, None).unwrap();
+    let region = regions_of(&s, seq, lane)[0].2;
+    let trim = |length: i64| EditCommand::Region {
+        edit: RegionEdit::Trim {
+            region,
+            start: 0,
+            length,
+        },
+    };
+    let rows = |s: &Session| s.lane_events(seq, lane).unwrap().events;
+    let notes = |s: &Session| -> Vec<(i64, i64)> {
+        rows(s)
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Note)
+            .map(|e| (e.tick, e.duration))
+            .collect()
+    };
+    s.edit(trim(BAR), None).unwrap();
+    let before = rows(&s);
+    let drag = |steps: &[i64]| {
+        s.begin_edit("Trim Region".into()).unwrap();
+        for length in steps {
+            s.edit_gesture(trim(*length), None).unwrap();
+        }
+        s.end_edit().unwrap();
+    };
+    drag(&[3 * BAR, 2 * BAR, 3 * Q]);
+    // The cut note is as long as it is heard, the hidden one still there.
+    let kept = vec![(2 * Q, Q), (BAR + 2 * Q, Q)];
+    assert_eq!(notes(&s), kept, "out and back in");
+    s.undo().unwrap();
+    drag(&[2 * Q, 4 * BAR, 2 * BAR]);
+    assert_eq!(notes(&s), vec![(2 * Q, 2 * Q)], "in and out");
+    assert_eq!(regions_of(&s, seq, lane), vec![(0, 2 * BAR, region)]);
+    let grown = rows(&s);
+    s.undo().unwrap();
+    assert_eq!(rows(&s), before, "one Undo");
+    s.redo().unwrap();
+    assert_eq!(rows(&s), grown);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Trim.vizdaw").display().to_string();
+    s.save_as(path.clone()).unwrap();
+    drop(s);
+    assert_eq!(rows(&Session::open(path).unwrap()), grown);
+}

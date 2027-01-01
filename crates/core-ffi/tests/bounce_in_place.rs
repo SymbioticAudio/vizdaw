@@ -12,7 +12,7 @@ use core_engine::fixtures::Q;
 use core_engine::offline::FakeInput;
 use core_media::caf::CafReader;
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, LaneCmd, MixerCmd, SequenceCmd, SettingsCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, RegionCmd, SequenceCmd, SettingsCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::format::{AudioFormat, BitDepth};
@@ -2094,6 +2094,58 @@ fn patterns_sound_the_same() {
     let job = d.ask(&[], &[ids[2]], false);
     assert!(job.is_err(), "a muted region plays nothing: {job:?}");
     done(d.x);
+}
+
+/// Trimmed regions, one of notes and one a pattern, bounced by track and by
+/// region: the sound is the same, what the trims hide is not in it, and a
+/// locked track beside them stays as it is.
+#[test]
+fn trimmed_regions_sound_the_same() {
+    let _g = serial();
+    for by_region in [false, true] {
+        let mut s = Song::new();
+        let (seq, pad) = (s.seq, s.pad);
+        let beat = pattern(&mut s, 6, 5, LoopCount::Count(1), None);
+        // Of its own, as the same key on one instrument is one voice.
+        let instrument = in_place::plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+        let (other, _) = s.b.plugin_dest("Other", instrument).unwrap();
+        let free = s.b.lane(seq, "Free", Some(other)).unwrap();
+        let trim = |region, start: i64, length: i64| {
+            Command::Region(RegionCmd::Trim {
+                region,
+                start: Tick(start * Q),
+                length: Tick(length * Q),
+            })
+        };
+        // Alike on the locked track: the end cuts a note and hides one.
+        let [region, _] = [pad, free].map(|lane| {
+            let id = s.region(lane, 1, 4);
+            s.notes(lane, vec![note(2, 3), note(4, 1)]);
+            s.run(trim(id, 1, 2));
+            id
+        });
+        s.run(trim(beat, 7, 2));
+        s.run(Command::Lane(LaneCmd::SetLocked {
+            seq,
+            lanes: vec![free],
+            locked: true,
+        }));
+        let d = s.saved(&[]);
+        let was = d.doc();
+        let before = d.sound();
+        let (lanes, regions) = if by_region {
+            (vec![], vec![region, beat])
+        } else {
+            (vec![pad], vec![])
+        };
+        d.land(&lanes, &regions);
+        same_sound(&before, &d.sound());
+        let now = d.doc();
+        assert_eq!(now.lane(seq, free).unwrap(), was.lane(seq, free).unwrap());
+        let stored = |doc: &Document| doc.lane(seq, pad).unwrap().active().unwrap().events.len();
+        assert_eq!(stored(&now), stored(&was), "what is hidden is still there");
+        done(d.x);
+    }
 }
 
 /// Rows on an instrument of their own are on a track of their own.

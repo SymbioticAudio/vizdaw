@@ -1460,3 +1460,49 @@ fn a_take_that_unlocks_needs_the_sheet() {
     take(&hide, By::Standing).unwrap();
     s.co_producer_end().unwrap();
 }
+
+/// Trimmed notes beside locks: a growth that removes what a trim hid is
+/// previewed and asked for, changes nothing until it runs, and leaves the
+/// locked track alone. On a locked track it is refused, as it is without
+/// hidden notes.
+#[test]
+fn a_growth_over_hidden_notes_beside_a_lock() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let trim = |event: u64, length: u64| {
+        let args = vec![
+            int("event", event),
+            int("tick", 0),
+            int("length_ticks", length),
+        ];
+        planned("region.trim", args)
+    };
+    let track = |lane: u64| {
+        let json = s.debug_document_json();
+        let doc = core_model::file::from_json(&json).unwrap();
+        let seq = core_model::ids::SeqId(fx.seq);
+        let lane = core_model::ids::LaneId(lane);
+        doc.lane(seq, lane).unwrap().clone()
+    };
+    let stored = |lane: u64| track(lane).active().unwrap().events.len();
+    let (own, theirs) = (fx.own_midi, fx.composers_midi);
+    for r in [fx.own_midi_region, fx.composers_midi_region] {
+        by_hand(&s, trim(r, 2 * Q));
+    }
+    by_hand(&s, set_flag(fx.seq, theirs, "locked", true));
+    let (locked, before) = (track(theirs), s.debug_document_json());
+    let all = stored(own);
+
+    let p = preview(&s, trim(fx.own_midi_region, 4 * Q));
+    assert!(p.needs_yes && !p.always_asks, "{p:?}");
+    let refused = s.co_producer_preview(trim(fx.composers_midi_region, 4 * Q));
+    let Err(vizdaw_ffi::VizError::Model { message }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(message.ends_with("is locked. Nothing was changed."));
+    assert_eq!(s.debug_document_json(), before, "a preview changes nothing");
+
+    by_hand(&s, trim(fx.own_midi_region, 4 * Q));
+    assert_eq!(stored(own), all - 2, "the two hidden notes are gone");
+    assert_eq!(track(theirs), locked);
+}

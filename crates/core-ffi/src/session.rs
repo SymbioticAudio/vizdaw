@@ -6467,9 +6467,10 @@ impl Session {
         use core_editor::step::{Effect, commit, press};
         use core_model::command::EventCmd;
         use core_model::event::{EventBody, EventSpec};
+        use core_model::midi_region::{cut_length, is_hidden};
         ffi_guard(|| {
             self.settle_before_edit();
-            let (seq_id, lane_id, next, effect, live, beside) = {
+            let (seq_id, lane_id, next, effect, live, beside, cut) = {
                 let inner = self.lock_inner();
                 if inner.edit_label.is_some() {
                     return Err(edit_open_busy());
@@ -6517,7 +6518,12 @@ impl Session {
                     Effect::Extend { notes, .. } => live(notes),
                     Effect::TakeBack {
                         delete, shorten, ..
-                    } => [live(delete), live(shorten)].concat(),
+                    } => {
+                        // A note a trim hid since is left alone.
+                        let mut short = live(shorten);
+                        short.retain(|e| !is_hidden(doc, *e));
+                        [live(delete), short].concat()
+                    }
                     _ => Vec::new(),
                 };
                 // Where the notes' own region would end a loop.
@@ -6530,7 +6536,47 @@ impl Session {
                     )?,
                     _ => None,
                 };
-                (seq_id, lane_id, next, effect, live, beside)
+                // Of the notes a step taken back shortens, those a trim cut
+                // since, with their stored lengths: the step comes off that.
+                // And of those a tie lengthens, the ones their region's end
+                // still cuts after it, as the region cannot grow: the tie
+                // goes onto the stored length, to be taken back from it.
+                let blocked = match &effect {
+                    Effect::Extend { by, .. }
+                        if live.iter().any(|e| cut_length(doc, *e).is_some()) =>
+                    {
+                        let tie = Command::Event(EventCmd::Resize {
+                            events: live.clone(),
+                            delta: *by,
+                        });
+                        core_model::command::apply(doc, &tie).ok()
+                    }
+                    _ => None,
+                };
+                let cut: Vec<(core_model::ids::EventId, Tick)> = match &effect {
+                    Effect::Extend { .. } => live
+                        .iter()
+                        .filter(|e| cut_length(doc, **e).is_some())
+                        .filter(|e| {
+                            let after = blocked.as_ref();
+                            after.is_some_and(|a| cut_length(&a.doc, **e).is_some())
+                        })
+                        .filter_map(|e| match doc.event(*e).ok()?.0.body {
+                            EventBody::Note { duration, .. } => Some((*e, duration)),
+                            _ => None,
+                        })
+                        .collect(),
+                    Effect::TakeBack { shorten, .. } => live
+                        .iter()
+                        .filter(|e| shorten.contains(e) && cut_length(doc, **e).is_some())
+                        .filter_map(|e| match doc.event(*e).ok()?.0.body {
+                            EventBody::Note { duration, .. } => Some((*e, duration)),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (seq_id, lane_id, next, effect, live, beside, cut)
             };
             let cmds: Vec<Command> = match &effect {
                 Effect::Nothing | Effect::Rest { .. } => Vec::new(),
@@ -6554,10 +6600,22 @@ impl Session {
                     })]
                 }
                 Effect::Extend { by, .. } if !live.is_empty() => {
-                    vec![Command::Event(EventCmd::Resize {
-                        events: live.clone(),
-                        delta: *by,
-                    })]
+                    let is_cut = |e: &&core_model::ids::EventId| cut.iter().any(|(c, _)| c == *e);
+                    let whole: Vec<_> = live.iter().filter(|e| !is_cut(e)).copied().collect();
+                    let mut c = Vec::new();
+                    for (e, stored) in &cut {
+                        c.push(Command::Event(EventCmd::SetDuration {
+                            events: vec![*e],
+                            duration: *stored + *by,
+                        }));
+                    }
+                    if !whole.is_empty() {
+                        c.push(Command::Event(EventCmd::Resize {
+                            events: whole,
+                            delta: *by,
+                        }));
+                    }
+                    c
                 }
                 Effect::Extend { .. } => Vec::new(),
                 Effect::TakeBack {
@@ -6577,9 +6635,15 @@ impl Session {
                     }
                     let short: Vec<_> = shorten
                         .iter()
-                        .filter(|e| live.contains(e))
+                        .filter(|e| live.contains(e) && !cut.iter().any(|(c, _)| c == *e))
                         .copied()
                         .collect();
+                    for (e, stored) in cut {
+                        c.push(Command::Event(EventCmd::SetDuration {
+                            events: vec![e],
+                            duration: Tick((stored.0 - by.0).max(1)),
+                        }));
+                    }
                     if !short.is_empty() {
                         c.push(Command::Event(EventCmd::Resize {
                             events: short,

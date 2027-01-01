@@ -6,7 +6,7 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec};
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
-use crate::midi_region::{expand_regions, rehome, window};
+use crate::midi_region::{Hearing, expand_regions, hear, rehome, window};
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
@@ -91,9 +91,16 @@ pub(crate) fn apply(
                 _ => r.warnings.push(PATTERNS_LEFT.to_string()),
             }
         }
+        // An event its region hides is not there for them.
         targets = expand_regions(d, &targets, !delete);
         if !delete {
             targets.retain(|id| !regions.contains(id));
+            let picked = !targets.is_empty() && rule.is_none();
+            let mut hearing = Hearing::new(d);
+            targets.retain(|id| !hearing.of(*id).hidden);
+            if picked && targets.is_empty() && !matches!(m, Modify::Line(_)) {
+                return Err(crate::error::ModelError::invalid(super::NOTES_HIDDEN));
+            }
         }
         if to_copy {
             let mut copies = Vec::with_capacity(targets.len());
@@ -110,6 +117,20 @@ pub(crate) fn apply(
                 copies.push(new_id);
             }
             targets = copies;
+        }
+        // A change of starts or lengths works from the notes as heard.
+        if matches!(
+            m,
+            Modify::Quantize(_)
+                | Modify::Duration(_)
+                | Modify::Legato
+                | Modify::ScaleTime { .. }
+                | Modify::Move { .. }
+                | Modify::TrimStart { .. }
+                | Modify::Change { .. }
+                | Modify::Humanize { .. }
+        ) {
+            hear(d, &targets)?;
         }
         let before = spans(d, &targets)?;
         let made = r.created.len();
@@ -215,7 +236,12 @@ fn would_change_patterns(
         return Ok(false);
     }
     let mut targets = expand_regions(&trial, chosen, true);
-    targets.retain(|id| trial.event(*id).is_ok_and(|(e, _)| window(e).is_none()));
+    {
+        // As for the edit itself: a hidden note takes no part.
+        let mut hearing = Hearing::new(&trial);
+        targets.retain(|id| trial.event(*id).is_ok_and(|(e, _)| window(e).is_none()));
+        targets.retain(|id| !hearing.of(*id).hidden);
+    }
     run_modify(
         &mut trial,
         base,
@@ -230,9 +256,10 @@ fn would_change_patterns(
 }
 
 /// A selection of the notes of `lanes`' active takes in `seq` that start
-/// in `range` (`[start, end)`; `None`: all of them), for a `ModifyNotes`
-/// (plan 8c Ruling 2). `Invalid` "Track <id> has no notes there." for
-/// the first lane that is not in `seq` or has no such note.
+/// in `range` (`[start, end)`; `None`: all of them) and that no region
+/// hides, for a `ModifyNotes` (plan 8c Ruling 2). `Invalid` "Track <id>
+/// has no notes there." for the first lane that is not in `seq` or has no
+/// such note.
 pub(crate) fn notes_of(
     d: &Document,
     seq: SeqId,
@@ -240,6 +267,7 @@ pub(crate) fn notes_of(
     range: Option<(Tick, Tick)>,
 ) -> Result<Selection> {
     let mut sel = Selection::default();
+    let mut hearing = Hearing::new(d);
     for lane in lanes {
         let notes: Vec<EventId> = d
             .sequence(seq)
@@ -251,6 +279,7 @@ pub(crate) fn notes_of(
                     .values()
                     .filter(|e| matches!(e.body, EventBody::Note { .. }))
                     .filter(|e| range.is_none_or(|(a, b)| e.tick >= a && e.tick < b))
+                    .filter(|e| !hearing.heard(e, (seq, *lane, t.id)).hidden)
                     .map(|e| e.id)
                     .collect()
             })

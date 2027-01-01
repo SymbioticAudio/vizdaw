@@ -1194,6 +1194,62 @@ fn not_made(d: &Document, words: &str) {
     refused(d, PatternCmd::FromNotes { region }, words);
 }
 
+/// `d` with its region trimmed to `length` ticks from `start`.
+fn trimmed(d: &Document, start: i64, length: i64) -> Document {
+    let trim = RegionCmd::Trim {
+        region: region(d),
+        start: Tick(start),
+        length: Tick(length),
+    };
+    run(d, Command::Region(trim))
+}
+
+/// A trimmed region becomes the pattern of what is heard: the notes and
+/// controllers its edges hide go, whatever they are, and it says how many
+/// notes. One undo brings them back.
+#[test]
+fn make_pattern_takes_only_what_is_heard() {
+    let mut muted = note(3 * Q, 38, 100, S16);
+    muted.mute = true;
+    let cc = EventBody::Cc { index: 1, value: 5 };
+    let d = notes_region(
+        &song(),
+        0,
+        BAR,
+        vec![
+            note(0, 40, 100, S16),
+            note(Q, 36, 100, S16),
+            // The end cuts this one to half a sixteenth.
+            note(2 * Q - S16, 36, 90, S16),
+            EventSpec::new(Tick(2 * Q + 5), cc),
+            muted,
+            note(3 * Q, 37, 100, S16),
+        ],
+    );
+    let d = trimmed(&d, Q, Q - S16 / 2);
+    assert_eq!(heard(&d).len(), 2);
+    let mut h = History::new(d.clone());
+    let c = PatternCmd::FromNotes { region: region(&d) };
+    let said = h
+        .execute(&Command::Pattern(c), &ViewFilter::default())
+        .unwrap();
+    let after = h.doc().clone();
+    assert_eq!(starts(&after), starts(&d));
+    assert_eq!(row_notes(&after), [36], "no row for a hidden note");
+    assert_eq!(events(&after).len(), 1, "a pattern owns no events");
+    let words = "3 notes hidden by the trim were removed.";
+    assert_eq!(
+        said.warnings
+            .iter()
+            .filter(|w| w.contains("hidden"))
+            .collect::<Vec<_>>(),
+        [words]
+    );
+    assert!(validate(&after).is_empty());
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d);
+}
+
 #[test]
 fn make_pattern_refuses() {
     let hit = || note(0, 36, 100, S16);
@@ -1238,25 +1294,14 @@ fn make_pattern_refuses() {
 
     assert_eq!(
         SILENT_NOTES,
-        "This region has muted or hidden notes. Delete them first."
+        "This region has muted notes. Delete them first."
     );
     let mut muted = note(S16, 36, 100, S16);
     muted.mute = true;
     not_made(&made(muted), SILENT_NOTES);
-    let d = made(note(2 * Q, 36, 100, S16));
-    let trim = RegionCmd::Trim {
-        region: region(&d),
-        start: Tick(0),
-        length: Tick(Q),
-    };
-    not_made(&run(&d, Command::Region(trim)), SILENT_NOTES);
-    // Hidden before its start.
-    let trim = RegionCmd::Trim {
-        region: region(&d),
-        start: Tick(Q),
-        length: Tick(3 * Q),
-    };
-    not_made(&run(&d, Command::Region(trim)), SILENT_NOTES);
+    // All its notes hidden.
+    let d = notes_region(&song(), 0, BAR, vec![hit()]);
+    not_made(&trimmed(&d, Q, 3 * Q), NOT_NOTES);
 
     assert_eq!(
         TOO_MANY_STEPS,

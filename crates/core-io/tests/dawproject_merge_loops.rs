@@ -1213,3 +1213,188 @@ fn random_loops_play_as_the_other_file() {
     }
     assert!(wrote > 100 && kept > 100, "{wrote} {kept}");
 }
+
+/// Every stored note's key on a track, hidden ones too.
+fn keys(doc: &Document, seq: SeqId, lane: LaneId) -> Vec<u8> {
+    let l = doc.lane(seq, lane).unwrap();
+    let all = l.active().unwrap().events.values();
+    all.filter_map(|e| match e.body {
+        EventBody::Note { pitch, .. } => Some(pitch),
+        _ => None,
+    })
+    .collect()
+}
+
+fn trim(region: EventId, start: i64, length: i64) -> Command {
+    Command::Region(RegionCmd::Trim {
+        region,
+        start: Tick(start),
+        length: Tick(length),
+    })
+}
+
+/// A loop until the next region keeps what a trim hid, wherever that lies:
+/// where the loop plays, or past where it stops.
+#[test]
+fn a_loop_written_out_keeps_notes_hidden_past_its_stop() {
+    for hidden_at in [BAR + Q, BAR + 3 * Q] {
+        let x = r("Loop", BAR, Q, &[(BAR, 72, E)], FILL);
+        let (doc, seq, ids) = song(std::slice::from_ref(&x), 3);
+        let lane = lane_id(&doc, seq, "Loop");
+        let doc = changed(&doc, |h| {
+            set_loop(h, ids[0], ONCE);
+            run(h, trim(ids[0], BAR, 4 * Q));
+            let events = vec![note((hidden_at, 31, E))];
+            run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+            run(h, trim(ids[0], BAR, Q));
+            set_loop(h, ids[0], FILL);
+            let next = r("Loop", BAR + 2 * Q, Q, &[(BAR + 2 * Q, 40, E)], ONCE);
+            put(h, seq, &next);
+        });
+        let there = changed(&doc, |h| {
+            flat(h, seq, &x, ids[0], BAR + 2 * Q, |n| n[1].1 = 74)
+        });
+        let (after, _) = merge(&doc, seq, &there, &doc);
+        assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+        assert!(keys(&after, seq, lane).contains(&31), "{hidden_at}");
+    }
+}
+
+/// A sequence "Riff" of one region trimmed to two beats, with a note on
+/// beat 1 and one hidden on beat 4, used at `uses` bars. The song, its
+/// sequence and track, Riff and its track.
+fn riff(uses: &[i64]) -> (Document, SeqId, LaneId, SeqId, LaneId) {
+    let (doc, seq, _) = song(&[], 4);
+    let mut b = Builder::from_doc(doc);
+    let (d, _) = b.plugin_dest("Riff", clap("org.example.C")).unwrap();
+    let (riff, rl) = b.sequence("Riff", "R", Some(d)).unwrap();
+    let mut h = History::new(b.finish());
+    let made = run(
+        &mut h,
+        Command::Region(RegionCmd::Insert {
+            seq: riff,
+            lane: rl,
+            tick: Tick(0),
+            length: Tick(BAR),
+            name: None,
+            events: vec![note((0, 72, E)), note((3 * Q, 31, E))],
+        }),
+    );
+    run(&mut h, trim(made[0], 0, 2 * Q));
+    lock(&mut h, riff, 1);
+    let lane = lane_id(h.doc(), seq, "Loop");
+    let events = uses
+        .iter()
+        .map(|bar| EventSpec::new(Tick(bar * BAR), EventBody::reference(riff)))
+        .collect();
+    run(
+        &mut h,
+        Command::Event(EventCmd::Insert { seq, lane, events }),
+    );
+    (h.doc().clone(), seq, lane, riff, rl)
+}
+
+/// Theirs' longer note, or new note, in a used sequence runs past the end
+/// of ours' trimmed region: it plays as theirs has it, and what the trim
+/// hid stays stored.
+#[test]
+fn an_edit_in_a_used_sequence_keeps_its_hidden_notes() {
+    let edits: [&[N]; 2] = [
+        &[(BAR, 72, 2 * Q + E)],
+        &[(BAR, 72, E), (BAR + Q, 74, 2 * Q)],
+    ];
+    for uses in [&[1][..], &[1, 2]] {
+        for want in edits {
+            let (doc, seq, lane, riff, rl) = riff(uses);
+            let there = changed(&doc, |h| {
+                let l = h.doc().lane(seq, lane).unwrap();
+                let first = l.active().unwrap().events.values().next().unwrap().id;
+                let events = vec![first];
+                run(h, Command::Event(EventCmd::Delete { events }));
+                put(h, seq, &r("Loop", BAR, BAR, want, ONCE));
+            });
+            let (after, _) = merge(&doc, seq, &there, &doc);
+            assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+            let hidden: Vec<usize> = after
+                .sequences()
+                .values()
+                .filter(|s| s.id != seq)
+                .map(|s| {
+                    let all = keys(&after, s.id, s.lanes[0].id);
+                    all.iter().filter(|k| **k == 31).count()
+                })
+                .collect();
+            assert!(keys(&after, riff, rl).contains(&31), "{uses:?} {want:?}");
+            assert_eq!(hidden, vec![1; uses.len()], "{uses:?} {want:?}");
+        }
+    }
+}
+
+/// The track's lock on or off.
+fn set_lock(h: &mut History, seq: SeqId, lane: LaneId, locked: bool) {
+    let lanes = vec![lane];
+    run(h, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }));
+}
+
+/// The same with the used sequence's track locked: the copy made for the
+/// use keeps what its trim hid, takes the edit and is locked as well.
+#[test]
+fn an_edit_in_a_locked_used_sequence_keeps_its_hidden_notes() {
+    let (doc, seq, lane, riff, rl) = riff(&[1, 2]);
+    let doc = changed(&doc, |h| set_lock(h, riff, rl, true));
+    let want = [(BAR, 72, 2 * Q + E), (BAR + Q, 74, 2 * Q)];
+    let there = changed(&doc, |h| {
+        let l = h.doc().lane(seq, lane).unwrap();
+        let events = vec![l.active().unwrap().events.values().next().unwrap().id];
+        run(h, Command::Event(EventCmd::Delete { events }));
+        put(h, seq, &r("Loop", BAR, BAR, &want, ONCE));
+    });
+    let (after, _) = merge(&doc, seq, &there, &doc);
+    assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+    assert_eq!(after.sequence(riff).unwrap(), doc.sequence(riff).unwrap());
+    let others = after.sequences().values();
+    let copies: Vec<_> = others.filter(|s| s.id != seq && s.id != riff).collect();
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0].lanes[0];
+    assert!(copy.locked);
+    let stored = keys(&after, copies[0].id, copy.id);
+    assert_eq!(stored.iter().filter(|k| **k == 31).count(), 1);
+}
+
+/// A trimmed region on a locked track keeps its length and all it hides,
+/// whatever theirs made of it; one on another track grows with theirs'
+/// longer note, and plays as theirs.
+#[test]
+fn a_trimmed_region_on_a_locked_track_stays() {
+    let x = r("Loop", 0, 2 * Q, &[(0, 72, E), (Q, 73, 3 * Q)], ONCE);
+    let y = R {
+        lane: "Keys",
+        ..x.clone()
+    };
+    let (doc, seq, ids) = song(&[x, y], 4);
+    let doc = changed(&doc, |h| {
+        for (id, name) in ids.iter().zip(["Loop", "Keys"]) {
+            run(h, trim(*id, 0, BAR));
+            let lane = lane_id(h.doc(), seq, name);
+            let events = vec![note((3 * Q, 31, E))];
+            run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+            run(h, trim(*id, 0, 2 * Q));
+        }
+    });
+    let there = changed(&doc, |h| {
+        for (id, name) in ids.iter().zip(["Loop", "Keys"]) {
+            run(h, Command::Event(EventCmd::Delete { events: vec![*id] }));
+            let longer = [(0, 72, 3 * Q), (Q, 73, Q)];
+            put(h, seq, &r(name, 0, BAR, &longer, ONCE));
+        }
+    });
+    let lane = lane_id(&doc, seq, "Loop");
+    let ours = changed(&doc, |h| set_lock(h, seq, lane, true));
+    let (after, _) = merge(&doc, seq, &there, &ours);
+    assert_eq!(
+        after.lane(seq, lane).unwrap(),
+        ours.lane(seq, lane).unwrap()
+    );
+    assert_eq!(plays(&after, seq, "Loop"), plays(&doc, seq, "Loop"));
+    assert_eq!(plays(&after, seq, "Keys"), plays(&there, seq, "Keys"));
+}

@@ -1302,7 +1302,8 @@ mod in_a_pattern {
     }
 
     /// Tie is for the note that ends where the playhead is, also when a
-    /// pattern starts there.
+    /// pattern starts there. The note's region cannot grow into the
+    /// pattern's place, so the note is heard, and shown, up to there.
     #[test]
     fn tie_lengthens_a_note_that_ends_where_the_pattern_starts() {
         let mut b = beat(1);
@@ -1316,10 +1317,11 @@ mod in_a_pattern {
         b.m.move_to(BAR - quarter).unwrap();
         b.hit(60, 90 << 9);
         go("step.tie", &mut b.m).unwrap();
-        assert_eq!(b.notes(), [(BAR - quarter, 2 * quarter)]);
+        assert_eq!(b.notes(), [(BAR - quarter, quarter)]);
         assert_eq!(b.at(), BAR + quarter);
         go("step.tie", &mut b.m).unwrap();
-        assert_eq!(b.notes(), [(BAR - quarter, 3 * quarter)], "and again");
+        assert_eq!(b.notes(), [(BAR - quarter, quarter)]);
+        assert_eq!(b.at(), BAR + 2 * quarter, "and again");
         // A hit has no tie, nor has a note that ends elsewhere.
         b.hit(KICK, 90 << 9);
         let why = "A pattern has no ties. Use Hit Length instead.";

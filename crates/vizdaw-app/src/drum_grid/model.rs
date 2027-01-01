@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::{
-    DrumEdit, DrumGridLayoutRow, DrumGridSettingsRow, DrumLaneRow, DrumRowRow, DrumSpotRow,
-    drum_grid_cells, drum_grid_hits_at, drum_grid_layout, drum_grid_spot,
+    DrumEdit, DrumGridLayoutRow, DrumGridSettingsRow, DrumHitRow, DrumLaneRow, DrumRowRow,
+    DrumSpotRow, drum_grid_cells, drum_grid_hits_at, drum_grid_layout, drum_grid_spot,
 };
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -73,6 +73,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// (`M/DrumGridModel.swift:382`).
 pub fn drum_grid_offers(row: &LaneRow) -> bool {
     row.kind != TrackKindRow::Audio
+}
+
+/// `row`'s hits, less those their region hides: they are drawn, and no
+/// press or stroke finds them.
+pub(super) fn heard_hits(row: &DrumRowRow) -> Vec<DrumHitRow> {
+    row.hits.iter().filter(|h| !h.hidden).copied().collect()
 }
 
 impl DocumentModel {
@@ -140,9 +146,9 @@ impl DocumentModel {
         let Some(r) = l.rows.get(row) else { return };
         let set = self.drum_settings();
         let found = match set.view {
-            DrumView::Matrix => drum_grid_cells(r.hits.clone(), at, at.saturating_add(1), set.step)
+            DrumView::Matrix => drum_grid_cells(heard_hits(r), at, at.saturating_add(1), set.step)
                 .map(|c| c.into_iter().flat_map(|c| c.hits).collect()),
-            DrumView::Timeline => drum_grid_hits_at(r.hits.clone(), at, grab),
+            DrumView::Timeline => drum_grid_hits_at(heard_hits(r), at, grab),
         };
         let events: Vec<u64> = found.unwrap_or_default();
         if events.is_empty() || events.iter().any(|e| self.selection().events.contains(e)) {
@@ -171,11 +177,12 @@ impl DocumentModel {
         let inside = |tick: i64| scope.is_none_or(|r| r.start <= tick && tick < r.end);
         for l in self.drum_lanes_in(slot).iter() {
             let before = s.events.len();
-            s.events.extend(
-                l.rows
-                    .iter()
-                    .flat_map(|r| r.hits.iter().filter(|h| inside(h.tick)).map(|h| h.id)),
-            );
+            s.events.extend(l.rows.iter().flat_map(|r| {
+                heard_hits(r)
+                    .into_iter()
+                    .filter(|h| inside(h.tick))
+                    .map(|h| h.id)
+            }));
             if s.events.len() > before {
                 s.lanes.push(LaneRef { seq, lane: l.lane });
             }
