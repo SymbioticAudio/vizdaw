@@ -1323,22 +1323,12 @@ mod join {
         }));
         assert!(!m.join_selected_regions());
         assert_eq!(m.status(), Some("Join works on MIDI regions"));
-        // The hidden notes it brought back.
-        let (f, mut m) = song();
-        pick(&mut m, 31, 5, false);
-        pick(&mut m, 31, 6, true);
-        let mut next = f.snap();
-        next.version += 1;
-        next.edit_notes = vec!["Join brought back 2 hidden notes".into()];
-        f.bump(next);
-        assert!(m.join_selected_regions());
-        assert_eq!(m.status(), Some("Join brought back 2 hidden notes"));
     }
 
-    /// Fix round 1: through a real session, the core's warning reaches
-    /// the status line.
+    /// Through a real session: Join brings no trimmed note back, and the
+    /// status line says it is gone.
     #[test]
-    fn join_brought_back_hidden_notes_says_so_through_a_real_session() {
+    fn join_with_a_hidden_note_says_it_is_removed_through_a_real_session() {
         use vizdaw_app::session::DocSession;
         use vizdaw_ffi::tracks::TrackKindRow;
         let session = vizdaw_ffi::Session::new_empty().unwrap();
@@ -1392,7 +1382,7 @@ mod join {
         pick(&mut m, lane, a, false);
         pick(&mut m, lane, b, true);
         assert!(m.join_selected_regions(), "{:?}", m.status());
-        assert_eq!(m.status(), Some("Join brought back 1 hidden note"));
+        assert_eq!(m.status(), Some("1 note hidden by the trim was removed."));
     }
 }
 

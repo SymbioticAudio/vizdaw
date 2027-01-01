@@ -6060,8 +6060,9 @@ impl Session {
         use core_editor::step::{Effect, commit, press};
         use core_model::command::EventCmd;
         use core_model::event::{EventBody, EventSpec};
+        use core_model::midi_region::{cut_length, is_hidden};
         ffi_guard(|| {
-            let (seq_id, lane_id, next, effect, live) = {
+            let (seq_id, lane_id, next, effect, live, cut) = {
                 let inner = self.lock_inner();
                 if inner.edit_label.is_some() {
                     return Err(edit_open_busy());
@@ -6109,10 +6110,28 @@ impl Session {
                     Effect::Extend { notes, .. } => live(notes),
                     Effect::TakeBack {
                         delete, shorten, ..
-                    } => [live(delete), live(shorten)].concat(),
+                    } => {
+                        // A note a trim hid since is left alone.
+                        let mut short = live(shorten);
+                        short.retain(|e| !is_hidden(doc, *e));
+                        [live(delete), short].concat()
+                    }
                     _ => Vec::new(),
                 };
-                (seq_id, lane_id, next, effect, live)
+                // Of the notes a step taken back shortens, those a trim cut
+                // since, with their stored lengths: the step comes off that.
+                let cut: Vec<(core_model::ids::EventId, Tick)> = match &effect {
+                    Effect::TakeBack { shorten, .. } => live
+                        .iter()
+                        .filter(|e| shorten.contains(e) && cut_length(doc, **e).is_some())
+                        .filter_map(|e| match doc.event(*e).ok()?.0.body {
+                            EventBody::Note { duration, .. } => Some((*e, duration)),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (seq_id, lane_id, next, effect, live, cut)
             };
             let cmds: Vec<Command> = match &effect {
                 Effect::Nothing | Effect::Rest { .. } => Vec::new(),
@@ -6159,9 +6178,15 @@ impl Session {
                     }
                     let short: Vec<_> = shorten
                         .iter()
-                        .filter(|e| live.contains(e))
+                        .filter(|e| live.contains(e) && !cut.iter().any(|(c, _)| c == *e))
                         .copied()
                         .collect();
+                    for (e, stored) in cut {
+                        c.push(Command::Event(EventCmd::SetDuration {
+                            events: vec![e],
+                            duration: Tick((stored.0 - by.0).max(1)),
+                        }));
+                    }
                     if !short.is_empty() {
                         c.push(Command::Event(EventCmd::Resize {
                             events: short,

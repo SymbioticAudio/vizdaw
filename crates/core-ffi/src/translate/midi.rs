@@ -384,13 +384,16 @@ pub(crate) fn delete_notes(
 
 /// `midi.move_notes`: the notes that start in the range moved by `ticks`
 /// and `semitones`; none may move before 0 or past the timeline's end.
+/// The notes a trimmed region hides stay where they are, hidden.
 pub(crate) fn move_notes(
     doc: &Document,
     id: &str,
     args: &[(String, ArgValue)],
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
-    let (_, _, events) = targets(doc, id, args)?;
+    let (_, _, mut events) = targets(doc, id, args)?;
+    let mut hearing = core_model::midi_region::Hearing::new(doc);
+    events.retain(|e| !hearing.of(*e).hidden);
     let ticks = need_int(id, args, "ticks")?;
     let semitones = opt_int(id, args, "semitones")?.unwrap_or(0);
     let semitones = i8::try_from(semitones)

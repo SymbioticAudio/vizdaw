@@ -1017,3 +1017,119 @@ fn random_loops_play_as_the_other_file() {
     }
     assert!(wrote > 100 && kept > 100, "{wrote} {kept}");
 }
+
+/// Every stored note's key on a track, hidden ones too.
+fn keys(doc: &Document, seq: SeqId, lane: LaneId) -> Vec<u8> {
+    let l = doc.lane(seq, lane).unwrap();
+    let all = l.active().unwrap().events.values();
+    all.filter_map(|e| match e.body {
+        EventBody::Note { pitch, .. } => Some(pitch),
+        _ => None,
+    })
+    .collect()
+}
+
+fn trim(region: EventId, start: i64, length: i64) -> Command {
+    Command::Region(RegionCmd::Trim {
+        region,
+        start: Tick(start),
+        length: Tick(length),
+    })
+}
+
+/// A loop until the next region keeps what a trim hid, wherever that lies:
+/// where the loop plays, or past where it stops.
+#[test]
+fn a_loop_written_out_keeps_notes_hidden_past_its_stop() {
+    for hidden_at in [BAR + Q, BAR + 3 * Q] {
+        let x = r("Loop", BAR, Q, &[(BAR, 72, E)], FILL);
+        let (doc, seq, ids) = song(std::slice::from_ref(&x), 3);
+        let lane = lane_id(&doc, seq, "Loop");
+        let doc = changed(&doc, |h| {
+            set_loop(h, ids[0], ONCE);
+            run(h, trim(ids[0], BAR, 4 * Q));
+            let events = vec![note((hidden_at, 31, E))];
+            run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+            run(h, trim(ids[0], BAR, Q));
+            set_loop(h, ids[0], FILL);
+            let next = r("Loop", BAR + 2 * Q, Q, &[(BAR + 2 * Q, 40, E)], ONCE);
+            put(h, seq, &next);
+        });
+        let there = changed(&doc, |h| {
+            flat(h, seq, &x, ids[0], BAR + 2 * Q, |n| n[1].1 = 74)
+        });
+        let (after, _) = merge(&doc, seq, &there, &doc);
+        assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+        assert!(keys(&after, seq, lane).contains(&31), "{hidden_at}");
+    }
+}
+
+/// A sequence "Riff" of one region trimmed to two beats, with a note on
+/// beat 1 and one hidden on beat 4, used at `uses` bars. The song, its
+/// sequence and track, Riff and its track.
+fn riff(uses: &[i64]) -> (Document, SeqId, LaneId, SeqId, LaneId) {
+    let (doc, seq, _) = song(&[], 4);
+    let mut b = Builder::from_doc(doc);
+    let (d, _) = b.plugin_dest("Riff", clap("org.example.C")).unwrap();
+    let (riff, rl) = b.sequence("Riff", "R", Some(d)).unwrap();
+    let mut h = History::new(b.finish());
+    let made = run(
+        &mut h,
+        Command::Region(RegionCmd::Insert {
+            seq: riff,
+            lane: rl,
+            tick: Tick(0),
+            length: Tick(BAR),
+            name: None,
+            events: vec![note((0, 72, E)), note((3 * Q, 31, E))],
+        }),
+    );
+    run(&mut h, trim(made[0], 0, 2 * Q));
+    lock(&mut h, riff, 1);
+    let lane = lane_id(h.doc(), seq, "Loop");
+    let events = uses
+        .iter()
+        .map(|bar| EventSpec::new(Tick(bar * BAR), EventBody::reference(riff)))
+        .collect();
+    run(
+        &mut h,
+        Command::Event(EventCmd::Insert { seq, lane, events }),
+    );
+    (h.doc().clone(), seq, lane, riff, rl)
+}
+
+/// Theirs' longer note, or new note, in a used sequence runs past the end
+/// of ours' trimmed region: it plays as theirs has it, and what the trim
+/// hid stays stored.
+#[test]
+fn an_edit_in_a_used_sequence_keeps_its_hidden_notes() {
+    let edits: [&[N]; 2] = [
+        &[(BAR, 72, 2 * Q + E)],
+        &[(BAR, 72, E), (BAR + Q, 74, 2 * Q)],
+    ];
+    for uses in [&[1][..], &[1, 2]] {
+        for want in edits {
+            let (doc, seq, lane, riff, rl) = riff(uses);
+            let there = changed(&doc, |h| {
+                let l = h.doc().lane(seq, lane).unwrap();
+                let first = l.active().unwrap().events.values().next().unwrap().id;
+                let events = vec![first];
+                run(h, Command::Event(EventCmd::Delete { events }));
+                put(h, seq, &r("Loop", BAR, BAR, want, ONCE));
+            });
+            let (after, _) = merge(&doc, seq, &there, &doc);
+            assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+            let hidden: Vec<usize> = after
+                .sequences()
+                .values()
+                .filter(|s| s.id != seq)
+                .map(|s| {
+                    let all = keys(&after, s.id, s.lanes[0].id);
+                    all.iter().filter(|k| **k == 31).count()
+                })
+                .collect();
+            assert!(keys(&after, riff, rl).contains(&31), "{uses:?} {want:?}");
+            assert_eq!(hidden, vec![1; uses.len()], "{uses:?} {want:?}");
+        }
+    }
+}

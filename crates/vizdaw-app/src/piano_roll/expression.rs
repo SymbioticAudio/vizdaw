@@ -237,11 +237,12 @@ pub fn steps(n: &EventRow, kind: PerNoteKindRow, neutral: u32) -> Vec<Step> {
 }
 
 /// The notes a stroke over `from..=to` edits: the selected ones among
-/// those it overlaps, else all it overlaps (`:32-36`).
+/// those it overlaps, else all it overlaps (`:32-36`); never one its
+/// region hides.
 pub fn targets(notes: &[EventRow], from: i64, to: i64, selected: &HashSet<u64>) -> Vec<u64> {
     let under: Vec<&EventRow> = notes
         .iter()
-        .filter(|n| n.tick <= to && n.tick + n.duration >= from)
+        .filter(|n| !n.hidden && n.tick <= to && n.tick + n.duration >= from)
         .collect();
     let chosen: Vec<u64> = under
         .iter()

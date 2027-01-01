@@ -18,7 +18,9 @@ pub(crate) mod strips;
 
 pub use audio::{AudioCmd, CrossfadeLength, FadeEdge};
 pub use drum::DrumCmd;
-pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
+pub use event::{
+    EVENTS_ON_AUDIO, EventCmd, NOTES_HIDDEN, NOTHING_TO_PASTE, PasteEvent, PasteTrack,
+};
 pub use groups::GroupCmd;
 pub use lane::LaneCmd;
 pub use media::{MediaCmd, MediaSwap};
@@ -60,6 +62,9 @@ pub struct Report {
     /// with that event: a later line about the same event replaces an
     /// earlier one when notes are merged. The lines are also in `warnings`.
     pub settled: Vec<(crate::ids::EventId, String)>,
+    /// How many notes a growing MIDI region removed because its old window
+    /// hid them; one line in `warnings` says so.
+    pub hidden_removed: usize,
 }
 
 /// The result of applying a command.
@@ -297,6 +302,15 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
             None
         }
     };
+    match report.hidden_removed {
+        0 => {}
+        1 => report
+            .warnings
+            .push("1 note hidden by the trim was removed.".to_owned()),
+        n => report
+            .warnings
+            .push(format!("{n} notes hidden by the trim were removed.")),
+    }
     crate::crossfade::settle(doc, &mut d, &mut report)?;
     Ok(Applied {
         doc: d,

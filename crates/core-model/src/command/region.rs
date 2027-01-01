@@ -2,7 +2,8 @@
 //! region moves and copies with every event it owns, hidden ones
 //! included. Audio regions are accepted and own nothing. Automation never
 //! moves with a region. Trim changes a MIDI region's window and leaves its
-//! events where they are; Split cuts regions in two at a tick; Join makes
+//! events where they are, but an edge that moves out brings back nothing it
+//! hid or cut (`keep_cut`); Split cuts regions in two at a tick; Join makes
 //! MIDI regions on one take one.
 
 use super::AudioCmd;
@@ -13,7 +14,9 @@ use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::midi_region::{copy_events, expand_regions, ownable, owned, set_window, uncap, window};
+use crate::midi_region::{
+    Owners, copy_events, expand_regions, keep_cut, ownable, owned, set_window, uncap, window,
+};
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields, check_region_name};
 use crate::time::Tick;
@@ -88,7 +91,9 @@ pub enum RegionCmd {
     },
     /// Set a MIDI region's start and length (>= 1). Its owned events stay
     /// where they are: the ones outside the new window are hidden, not
-    /// deleted.
+    /// deleted. An edge that moves out makes its old cut real: the events
+    /// it hid are removed and the notes it cut keep the length they were
+    /// heard with, so nothing comes back.
     Trim {
         /// The MIDI region.
         region: EventId,
@@ -150,11 +155,10 @@ pub enum RegionCmd {
     /// Join two or more MIDI regions on one take into the earliest (the
     /// lowest id among those starting together), which keeps its id, name
     /// and mute and spans from the earliest start to the latest end. It
-    /// takes every event the others own, hidden ones too, and the others
-    /// are removed; regions in between that are not named are untouched.
-    /// An audible note the old region's end cut keeps that cut, so the
-    /// regions play as before; hidden notes inside the new span become
-    /// audible, and the report says how many. Refused with
+    /// takes the events the others own, and the others are removed;
+    /// regions in between that are not named are untouched. The regions
+    /// play as before: a note its old region's end cut keeps that cut, and
+    /// what an edge inside the new span hid is removed. Refused with
     /// [`JOIN_NEEDS_TWO`], [`JOIN_MIDI_ONLY`], [`JOIN_ONE_TRACK`],
     /// [`UNLOOP_TO_JOIN`], [`JOIN_SAME_MUTE`] or [`UNLOOP_BETWEEN_TO_JOIN`].
     Join {
@@ -195,7 +199,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
             region,
             start,
             length,
-        } => trim_region(d, *region, *start, *length),
+        } => trim_region(d, *region, *start, *length, r),
         RegionCmd::Split { regions, at } => split_regions(d, regions, *at, r),
         RegionCmd::SplitEvery { region, every } => split_every(d, *region, *every, r),
         RegionCmd::Insert {
@@ -286,56 +290,32 @@ fn join_regions(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result
         return Err(ModelError::invalid(JOIN_NEEDS_TWO));
     };
     let loc = d.locate(first)?;
-    // Each region's window and what it owns, read before anything changes.
-    let mut parts = Vec::with_capacity(regions.len());
-    {
+    let (mut start, mut end) = (Tick::MAX, Tick::MIN);
+    for id in &regions {
+        let (s, x) = window(d.event(*id)?.0).ok_or_else(|| ModelError::invalid(JOIN_MIDI_ONLY))?;
+        (start, end) = (start.min(s), end.max(x));
+    }
+    // Each grows to the whole span, then all are one.
+    let mut owners = Owners::default();
+    for id in &regions {
+        keep_cut(d, *id, (start, end), &mut owners, r)?;
+    }
+    for id in regions.iter().filter(|id| **id != first) {
         let take = d
             .lane(loc.seq, loc.lane)?
             .takes
             .iter()
             .find(|t| t.id == loc.take)
             .ok_or(ModelError::UnknownId(AnyId::Take(loc.take)))?;
-        for id in &regions {
-            let w = window(d.event(*id)?.0).ok_or_else(|| ModelError::invalid(JOIN_MIDI_ONLY))?;
-            parts.push((*id, w, owned(take, *id)));
-        }
-    }
-    let start = parts.iter().map(|p| p.1.0).min().unwrap_or(Tick::ZERO);
-    let end = parts.iter().map(|p| p.1.1).max().unwrap_or(Tick::ZERO);
-    let mut brought_back = 0usize;
-    for (id, (from, to), members) in &parts {
-        for m in members {
-            let mut e = d.event(*m)?.0.clone();
-            let before = e.clone();
+        for m in owned(take, *id) {
+            let mut e = d.event(m)?.0.clone();
             e.region = Some(first);
-            if *from <= e.tick && e.tick < *to {
-                // Audible: a note its region's end cut keeps the cut.
-                if let EventBody::Note { duration, .. } = &mut e.body
-                    && *to < end
-                    && e.tick + *duration > *to
-                {
-                    *duration = *to - e.tick;
-                }
-            } else if start <= e.tick && e.tick < end && matches!(e.body, EventBody::Note { .. }) {
-                brought_back += 1;
-            }
-            if e != before {
-                d.replace_event(e)?;
-            }
+            d.replace_event(e)?;
         }
-        if *id != first {
-            d.remove_event(*id)?;
-            r.removed.push(AnyId::Event(*id));
-        }
+        d.remove_event(*id)?;
+        r.removed.push(AnyId::Event(*id));
     }
-    set_window(d, first, start, end)?;
-    if brought_back > 0 {
-        r.warnings.push(format!(
-            "Join brought back {brought_back} hidden {}",
-            if brought_back == 1 { "note" } else { "notes" }
-        ));
-    }
-    Ok(())
+    set_window(d, first, start, end)
 }
 
 /// Sets each MIDI region's loop count; refuses the list when any region
@@ -639,7 +619,13 @@ fn copy_regions(
     Ok(())
 }
 
-fn trim_region(d: &mut Document, region: EventId, start: Tick, length: Tick) -> Result<()> {
+fn trim_region(
+    d: &mut Document,
+    region: EventId,
+    start: Tick,
+    length: Tick,
+    r: &mut Report,
+) -> Result<()> {
     let mut e = d.event(region)?.0.clone();
     let EventBody::MidiRegion { length: l, .. } = &mut e.body else {
         return Err(ModelError::invalid(format!(
@@ -650,6 +636,13 @@ fn trim_region(d: &mut Document, region: EventId, start: Tick, length: Tick) -> 
     e.tick = start;
     uncap(&mut e.body);
     check_event_fields(d, &e.spec())?;
+    keep_cut(
+        d,
+        region,
+        (start, start + length),
+        &mut Owners::default(),
+        r,
+    )?;
     d.replace_event(e)?;
     Ok(())
 }
@@ -835,8 +828,7 @@ fn split_midi_at(
         };
         let mut changed = owner != e.region;
         e.region = owner;
-        // Only an audible note is cut: a hidden one keeps its length so
-        // trimming open again shows it whole.
+        // Only an audible note is cut: a hidden one stays as it is.
         let audible = start <= e.tick && e.tick < end;
         if let (Some(next), EventBody::Note { duration, .. }) = (cuts.get(p), &mut e.body)
             && audible

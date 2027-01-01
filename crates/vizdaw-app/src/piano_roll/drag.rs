@@ -71,7 +71,7 @@ impl NoteDrag {
         }
     }
 
-    /// Every selected note of the shown tracks when the pressed one is
+    /// Every selected note heard on the shown tracks when the pressed one is
     /// selected, the pressed one first; else the pressed one alone.
     pub fn events(pressed: u64, selected: &HashSet<u64>, lanes: &[LaneNotes]) -> Vec<u64> {
         if !selected.contains(&pressed) {
@@ -79,7 +79,7 @@ impl NoteDrag {
         }
         let others = lanes
             .iter()
-            .flat_map(|l| l.notes().iter().map(|n| n.id))
+            .flat_map(|l| l.notes().iter().filter(|n| !n.hidden).map(|n| n.id))
             .filter(|id| *id != pressed && selected.contains(id));
         std::iter::once(pressed).chain(others).collect()
     }

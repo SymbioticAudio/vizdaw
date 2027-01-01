@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use core_model::command::NOTES_HIDDEN;
 use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
@@ -57,7 +58,12 @@ impl DocumentModel {
 
     /// A failure of a user action, in the status line.
     pub(crate) fn report(&mut self, e: &VizError) {
-        self.say(error_message(e));
+        let text = error_message(e);
+        // Any edit of a note can meet this one: the status shows its words.
+        match text.strip_prefix(INVALID) {
+            Some(NOTES_HIDDEN) => self.say(NOTES_HIDDEN.to_owned()),
+            _ => self.say(text),
+        }
     }
 
     /// Sends one editor command (one undo step): its snapshot is applied
@@ -712,8 +718,8 @@ impl DocumentModel {
     /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
     /// selected regions joined into one, one undo step. Fewer than two
     /// says "Select two or more regions to join"; the core's refusals
-    /// (audio, more than one track, a loop) and the hidden notes it
-    /// brought back show in the status line. Whether it applied.
+    /// (audio, more than one track, a loop) show in the status line.
+    /// Whether it applied.
     pub fn join_selected_regions(&mut self) -> bool {
         let regions = self.selected_regions();
         if regions.len() < 2 {

@@ -364,7 +364,8 @@ pub const TRIM_AUDIO: &str =
 /// `start_frames`, both within the media; its start moves with
 /// `start_frames`, so the audio stays where it was. A MIDI region's
 /// window becomes `tick` for `length_ticks`; its notes stay where they
-/// are, those outside hidden, not deleted. Each kind takes only its own
+/// are, those outside hidden, not deleted; an edge moved out brings back
+/// none that it hid. Each kind takes only its own
 /// pair, both given.
 pub(crate) fn trim(
     doc: &Document,

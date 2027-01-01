@@ -4,8 +4,8 @@
 //! gesture and sends what these compute.
 //!
 //! A MIDI region trims through `RegionEdit::Trim` (its events stay where
-//! they are; those outside the new window are hidden, not deleted). An
-//! audio region trims through `AudioEdit::Trim` in media frames, with the
+//! they are; those outside the new window are hidden, not deleted, and an
+//! edge moved out again brings none back). An audio region trims through `AudioEdit::Trim` in media frames, with the
 //! bounds and zero-crossing snap of the audio editor's trim
 //! ([`trim_frames`]).
 

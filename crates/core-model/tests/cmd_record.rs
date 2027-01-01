@@ -2008,3 +2008,32 @@ proptest! {
         }
     }
 }
+
+/// An overdub grows no region whose end cuts a note as it plays, though
+/// the note ends inside as it is written (play quantize).
+#[test]
+fn an_overdub_leaves_a_note_cut_as_it_plays() {
+    use core_model::lane::QuantizeSpec;
+    let (d, r) = bar_region(&empty_b(), 0, 40, LoopCount::Count(1));
+    // Plays on beat 4, for a beat; written to end past that.
+    let long = EventSpec::new(
+        Tick(3 * Q - 300),
+        EventBody::note(41, 0x8000, Tick(Q + 300)),
+    );
+    let (d, _) = place_owned(&d, long, r);
+    let mut d = apply(
+        &d,
+        &Command::Lane(LaneCmd::SetPlayQuantize {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            quantize: Some(QuantizeSpec::grid(Tick(Q), 100)),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let before = heard_b(&d);
+    assert!(before.contains(&(3 * Q, 41, 4 * Q)), "{before:?}");
+    d = overdub(&d, (0, 2 * BAR), &[(5 * Q, 90)]);
+    let after: Vec<_> = heard_b(&d).into_iter().filter(|n| n.1 != 90).collect();
+    assert_eq!(after, before);
+}

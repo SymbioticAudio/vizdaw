@@ -7,7 +7,10 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
-use crate::midi_region::{copy_events, expand_regions, rehome, uncap, uncap_if_placed};
+use crate::midi_region::{
+    Hearing, Owners, copy_events, cut_length, expand_regions, hear, keep_cut, rehome, uncap,
+    uncap_if_placed, window,
+};
 use crate::modify::scale_step;
 use crate::placement::{TrackKind, region_refusal};
 use crate::rules::{check_event, check_event_fields};
@@ -207,6 +210,9 @@ pub const NOTHING_TO_PASTE: &str = "There is nothing to paste.";
 /// The refusal of notes and other MIDI events pasted on an audio track.
 pub const EVENTS_ON_AUDIO: &str = "MIDI events go only on a MIDI or instrument track.";
 
+/// The refusal of an edit given only events their region hides.
+pub const NOTES_HIDDEN: &str = "These notes are hidden by the region's edge.";
+
 impl EventCmd {
     /// Stable command name.
     pub fn name(&self) -> &'static str {
@@ -359,23 +365,50 @@ pub(crate) fn rehome_changed(
     crate::midi_region::rehome_moved(d, &ids, Some(&deltas), r)
 }
 
-/// The events a command acts on when its list names MIDI regions: Delete,
-/// Move, Nudge and Duplicate carry every owned event, hidden ones too;
-/// the note edits act on owned audible events only. Other commands act on
-/// the list as given (a region's mute is its own).
-fn targets(d: &Document, cmd: &EventCmd) -> Option<Vec<EventId>> {
-    match cmd {
-        EventCmd::Delete { events }
-        | EventCmd::Move { events, .. }
+/// The events a command acts on (`None`: it names none). Where its list
+/// names MIDI regions, Delete, Move, Nudge and Duplicate carry every owned
+/// event, hidden ones too; the note edits act on owned audible events only,
+/// and other commands on the list as given (a region's mute is its own).
+/// An event its region hides is not there for an edit: only Delete, or the
+/// region it moves with, takes it. [`NOTES_HIDDEN`] with nothing else given.
+fn targets(d: &Document, cmd: &EventCmd) -> Result<Option<Vec<EventId>>> {
+    let (given, all, carry) = match cmd {
+        EventCmd::Insert { .. } | EventCmd::Paste { .. } => return Ok(None),
+        EventCmd::Delete { events } => return Ok(Some(expand_regions(d, events, false))),
+        EventCmd::Move { events, .. }
         | EventCmd::Nudge { events, .. }
-        | EventCmd::Duplicate { events, .. } => Some(expand_regions(d, events, false)),
+        | EventCmd::Duplicate { events, .. } => {
+            (events.as_slice(), expand_regions(d, events, false), true)
+        }
         EventCmd::SetVelocity { events, .. }
         | EventCmd::SetPitch { events, .. }
         | EventCmd::TransposeInScale { events, .. }
         | EventCmd::Resize { events, .. }
-        | EventCmd::SetDuration { events, .. } => Some(expand_regions(d, events, true)),
-        _ => None,
+        | EventCmd::SetDuration { events, .. } => {
+            (events.as_slice(), expand_regions(d, events, true), false)
+        }
+        EventCmd::SetValue { events, .. }
+        | EventCmd::SetDest { events, .. }
+        | EventCmd::SetGroupChannel { events, .. }
+        | EventCmd::SetMute { events, .. }
+        | EventCmd::SetPerNote { events, .. }
+        | EventCmd::SetShape { events, .. }
+        | EventCmd::ThinAutomation { events, .. } => (events.as_slice(), events.clone(), false),
+        EventCmd::Replace { event, .. } => (std::slice::from_ref(event), vec![*event], false),
+    };
+    let named: BTreeSet<EventId> = all.iter().copied().collect();
+    let owner = |id: EventId| d.event(id).ok().and_then(|(e, _)| e.region);
+    let mut hearing = Hearing::new(d);
+    let kept: Vec<EventId> = all
+        .into_iter()
+        .filter(|id| {
+            !hearing.of(*id).hidden || (carry && owner(*id).is_some_and(|o| named.contains(&o)))
+        })
+        .collect();
+    if kept.is_empty() && !given.is_empty() {
+        return Err(ModelError::invalid(NOTES_HIDDEN));
     }
+    Ok(Some(kept))
 }
 
 /// Moves `events` by `delta`, and onto another track's active take when
@@ -390,6 +423,9 @@ fn move_events(
     r: &mut Report,
 ) -> Result<()> {
     let Some((seq, lane)) = to_lane else {
+        if delta != Tick::ZERO {
+            hear(d, events)?;
+        }
         let before = spans(d, events)?;
         edit_events(d, events, r, |e| {
             e.tick = e.tick + delta;
@@ -398,6 +434,7 @@ fn move_events(
         return rehome_changed(d, &before, r);
     };
     d.lane(seq, lane)?;
+    hear(d, events)?;
     for id in events {
         let body = &d.event(*id)?.0.body;
         if matches!(body, EventBody::MidiRegion { .. })
@@ -445,6 +482,13 @@ fn duplicate_events(
         let loc = d.locate(src.id)?;
         if copy.region.is_none() {
             copy.region = src.region;
+            // The copy of a note its region's end cuts sounds as it does.
+            if let (Some(heard), EventBody::Note { duration, .. }) =
+                (cut_length(d, src.id), &mut copy.body)
+            {
+                *duration = heard;
+                copy.body.trim_per_note();
+            }
         }
         copy.tick = copy.tick + ticks;
         uncap(&mut copy.body);
@@ -536,8 +580,8 @@ pub(crate) fn paste(
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<()> {
-    let expanded = targets(d, cmd);
-    let expanded = expanded.as_deref();
+    let targets = targets(d, cmd)?.unwrap_or_default();
+    let targets = targets.as_slice();
     match cmd {
         EventCmd::Insert { seq, lane, events } => {
             insert_specs(d, *seq, *lane, events, r)?;
@@ -545,22 +589,14 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
         EventCmd::Paste { seq, tracks } => {
             paste(d, *seq, tracks, r)?;
         }
-        EventCmd::Delete { events } => {
-            let events = expanded.unwrap_or(events);
-            let unique: BTreeSet<EventId> = events.iter().copied().collect();
+        EventCmd::Delete { .. } => {
+            let unique: BTreeSet<EventId> = targets.iter().copied().collect();
             for id in unique {
                 d.remove_event(id)?;
                 r.removed.push(AnyId::Event(id));
             }
         }
-        EventCmd::Move {
-            events,
-            delta,
-            to_lane,
-        } => {
-            let events = expanded.unwrap_or(events);
-            move_events(d, events, *delta, *to_lane, r)?
-        }
+        EventCmd::Move { delta, to_lane, .. } => move_events(d, targets, *delta, *to_lane, r)?,
         EventCmd::Replace { event, spec } => {
             let (kind, loc) = {
                 let (e, l) = d.event(*event)?;
@@ -575,38 +611,49 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             let mut ev = spec.clone().with_id(*event);
             ev.region = owner;
             uncap_if_placed(d.event(*event)?.0, &mut ev);
+            // A cut note given a new start and no new length keeps the one
+            // it is heard with.
+            let (from, _) = d.event(*event)?;
+            if let (
+                EventBody::Note { duration: was, .. },
+                EventBody::Note { duration: now, .. },
+                Some(heard),
+            ) = (&from.body, &mut ev.body, cut_length(d, *event))
+                && ev.tick != from.tick
+                && *now == *was
+            {
+                *now = heard;
+            }
+            // A region given a longer window grows as its edges do.
+            if let Some(to) = window(&ev) {
+                keep_cut(d, *event, to, &mut Owners::default(), r)?;
+            }
             d.replace_event(ev)?;
             ensure_drum_row(d, *event, r)?;
             rehome_changed(d, &before, r)?;
         }
-        EventCmd::SetPitch { events, pitch } => {
-            edit_events(d, expanded.unwrap_or(events), r, |e| {
-                match &mut e.body {
-                    EventBody::Note { pitch: p, .. } | EventBody::PolyPressure { pitch: p, .. } => {
-                        *p = *pitch
-                    }
-                    _ => {}
+        EventCmd::SetPitch { pitch, .. } => edit_events(d, targets, r, |e| {
+            match &mut e.body {
+                EventBody::Note { pitch: p, .. } | EventBody::PolyPressure { pitch: p, .. } => {
+                    *p = *pitch
                 }
-                Ok(())
-            })?
-        }
-        EventCmd::SetVelocity { events, velocity } => {
-            edit_events(d, expanded.unwrap_or(events), r, |e| {
-                if let EventBody::Note { velocity: v, .. } = &mut e.body {
-                    *v = *velocity;
-                }
-                Ok(())
-            })?
-        }
-        EventCmd::SetDuration { events, duration } => {
-            edit_events(d, expanded.unwrap_or(events), r, |e| {
-                if let EventBody::Note { duration: v, .. } = &mut e.body {
-                    *v = *duration;
-                }
-                Ok(())
-            })?
-        }
-        EventCmd::SetValue { events, value } => edit_events(d, events, r, |e| {
+                _ => {}
+            }
+            Ok(())
+        })?,
+        EventCmd::SetVelocity { velocity, .. } => edit_events(d, targets, r, |e| {
+            if let EventBody::Note { velocity: v, .. } = &mut e.body {
+                *v = *velocity;
+            }
+            Ok(())
+        })?,
+        EventCmd::SetDuration { duration, .. } => edit_events(d, targets, r, |e| {
+            if let EventBody::Note { duration: v, .. } = &mut e.body {
+                *v = *duration;
+            }
+            Ok(())
+        })?,
+        EventCmd::SetValue { value, .. } => edit_events(d, targets, r, |e| {
             match &mut e.body {
                 EventBody::Cc { value: v, .. }
                 | EventBody::PitchBend { value: v }
@@ -616,16 +663,16 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             }
             Ok(())
         })?,
-        EventCmd::SetShape { events, shape } => {
+        EventCmd::SetShape { shape, .. } => {
             shape.check()?;
             let cant = || ModelError::invalid("this value can't be curved");
-            for id in events {
+            for id in targets {
                 match &d.event(*id)?.0.body {
                     EventBody::Automation { target, .. } if target.is_curvable() => {}
                     _ => return Err(cant()),
                 }
             }
-            edit_events(d, events, r, |e| {
+            edit_events(d, targets, r, |e| {
                 if let EventBody::Automation { shape: s, .. } = &mut e.body {
                     *s = *shape;
                 }
@@ -633,33 +680,28 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             })?
         }
         EventCmd::ThinAutomation {
-            events,
-            thinning,
-            stepped,
-        } => crate::thin::thin_events(d, events, *thinning, stepped, r)?,
-        EventCmd::SetDest { events, dest } => edit_events(d, events, r, |e| {
+            thinning, stepped, ..
+        } => crate::thin::thin_events(d, targets, *thinning, stepped, r)?,
+        EventCmd::SetDest { dest, .. } => edit_events(d, targets, r, |e| {
             e.dest = *dest;
             Ok(())
         })?,
-        EventCmd::SetGroupChannel {
-            events,
-            group_channel,
-        } => edit_events(d, events, r, |e| {
+        EventCmd::SetGroupChannel { group_channel, .. } => edit_events(d, targets, r, |e| {
             e.group_channel = *group_channel;
             Ok(())
         })?,
-        EventCmd::SetMute { events, mute } => edit_events(d, events, r, |e| {
+        EventCmd::SetMute { mute, .. } => edit_events(d, targets, r, |e| {
             e.mute = *mute;
             Ok(())
         })?,
         EventCmd::Nudge {
-            events,
-            ticks,
-            semitones,
+            ticks, semitones, ..
         } => {
-            let events = expanded.unwrap_or(events);
-            let before = spans(d, events)?;
-            edit_events(d, events, r, |e| {
+            if *ticks != Tick::ZERO {
+                hear(d, targets)?;
+            }
+            let before = spans(d, targets)?;
+            edit_events(d, targets, r, |e| {
                 e.tick = e.tick + *ticks;
                 match &mut e.body {
                     EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
@@ -672,14 +714,20 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             rehome_changed(d, &before, r)?;
         }
         EventCmd::Duplicate {
-            events,
-            ticks,
-            semitones,
-        } => duplicate_events(d, expanded.unwrap_or(events), *ticks, *semitones, r)?,
-        EventCmd::Resize { events, delta } => {
-            let events = expanded.unwrap_or(events);
-            let before = spans(d, events)?;
-            edit_events(d, events, r, |e| {
+            ticks, semitones, ..
+        } => duplicate_events(d, targets, *ticks, *semitones, r)?,
+        EventCmd::Resize { delta, .. } => {
+            if *delta != Tick::ZERO {
+                // A region named here stands for its notes: none is carried.
+                let notes: Vec<EventId> = targets
+                    .iter()
+                    .copied()
+                    .filter(|id| d.event(*id).is_ok_and(|(e, _)| window(e).is_none()))
+                    .collect();
+                hear(d, &notes)?;
+            }
+            let before = spans(d, targets)?;
+            edit_events(d, targets, r, |e| {
                 if let EventBody::Note { duration, .. } = &mut e.body {
                     if delta.0 != 0 {
                         *duration = Tick(duration.0.saturating_add(delta.0).max(1));
@@ -690,10 +738,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             rehome_changed(d, &before, r)?;
         }
         EventCmd::TransposeInScale {
-            events,
-            steps,
-            root,
-            mask,
+            steps, root, mask, ..
         } => {
             if *root > 11 {
                 return Err(ModelError::range("scale.root", root));
@@ -701,7 +746,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             if mask & 0x0fff == 0 {
                 return Err(ModelError::range("scale.mask", mask));
             }
-            edit_events(d, expanded.unwrap_or(events), r, |e| {
+            edit_events(d, targets, r, |e| {
                 match &mut e.body {
                     EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                         *pitch = scale_step(*pitch, i32::from(*steps), *root, *mask)
@@ -712,11 +757,11 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             })?
         }
         EventCmd::SetPerNote {
-            events,
             kind,
             from,
             to,
             points,
+            ..
         } => {
             if from > to {
                 return Err(ModelError::range(
@@ -724,7 +769,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
                     format!("{}..={}", from.0, to.0),
                 ));
             }
-            edit_events(d, events, r, |e| {
+            edit_events(d, targets, r, |e| {
                 let start = e.tick;
                 if let EventBody::Note {
                     duration, per_note, ..
