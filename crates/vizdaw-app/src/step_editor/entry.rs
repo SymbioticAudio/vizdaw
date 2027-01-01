@@ -20,6 +20,7 @@ use super::model::{OpenPattern, row_ticks};
 use crate::commands::failed;
 use crate::document::{DocumentModel, plain_refusal};
 use crate::editor::{DetailSlot, EditorTarget, PaneView};
+use crate::track_flags::locked_text;
 
 /// Delete Last Step on a hit whose pattern left the track, or is no more.
 const MOVED: &str = "The pattern is on another track now, so its hit was not deleted.";
@@ -215,6 +216,13 @@ impl DocumentModel {
         next: StepStateRow,
         notes: &[StepNoteRow],
     ) -> Result<(), ControlError> {
+        // Hits that change no step are no edit for the core to refuse. The
+        // caller says it.
+        if self.lane_locked(p.seq, p.lane) {
+            let lanes = self.lane_rows(p.seq);
+            let name = lanes.iter().find(|l| l.id == p.lane).map(|l| &l.name);
+            return Err(failed(locked_text(name.map_or("", |n| n))));
+        }
         let selected = self.entry_row(p);
         let mut changes = Vec::with_capacity(notes.len());
         for n in notes {

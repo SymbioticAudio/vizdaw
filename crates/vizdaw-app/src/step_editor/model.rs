@@ -905,6 +905,9 @@ impl DocumentModel {
         };
         let pending = self.gesture().is_some();
         let track = vec![(from.seq, from.lane)];
+        if !pending && self.refuse_locked(&track) {
+            return false;
+        }
         if !self.begin_gesture_from(label, track, GestureOrigin::Other) {
             if pending {
                 self.say(GESTURE_OPEN.into());
