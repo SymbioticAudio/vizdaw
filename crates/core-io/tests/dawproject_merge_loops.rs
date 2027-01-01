@@ -20,11 +20,13 @@ use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::file::to_json;
 use core_model::history::History;
-use core_model::ids::{AnyId, EventId, LaneId, SeqId};
+use core_model::ids::{AnyId, EventId, LaneId, SeqId, StepRowId};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
 use core_model::sequence::SeqLength;
 use core_model::time::Tick;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// A note: tick, key, length.
@@ -236,6 +238,7 @@ fn merge(doc: &Document, seq: SeqId, there: &Document, ours: &Document) -> (Docu
             text::LOOPS_KEPT,
             text::LOOPS_LONGER,
             text::LOOPS_SHORTER,
+            text::PATTERNS_COUNTED,
             text::LOOPS_UNROLLED,
             text::USES_AS_NOTES,
         ]
@@ -668,6 +671,104 @@ fn a_loop_on_a_locked_track_is_not_written_out() {
     let line = ["Track 'Loop': region 'Beat' at bar 1"];
     assert_eq!(details(&report, text::LOOPS_SHORTER), line);
     assert_eq!(details(&report, WRITTEN), Vec::<String>::new());
+}
+
+/// A pattern has no notes to write out. Where the song gets shorter it keeps
+/// the repeats it had, as patterns; on a locked track it stays a loop that
+/// repeats less often. Where the song gets longer it plays on. Each is
+/// listed.
+#[test]
+fn a_looped_pattern_keeps_its_repeats() {
+    let hits = |on: &[u32]| StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 36,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: (0..4)
+            .map(|i| Step {
+                velocity: if on.contains(&i) { 0x8000 } else { 0 },
+                repeats: 1,
+            })
+            .collect(),
+    };
+    const START: i64 = 2 * Q;
+    const END: i64 = 4 * BAR;
+    let y = r("Keys", 0, BAR, &[(0, 40, Q)], ONCE);
+    let z = r("Keys", 3 * BAR, BAR, &[(3 * BAR, 41, Q)], ONCE);
+    let (doc, seq, ids) = song(&[y, z], 0);
+    let lane = lane_id(&doc, seq, "Loop");
+    let doc = changed(&doc, |h| {
+        let body = EventBody::MidiRegion {
+            length: Tick(BAR),
+            name: Some("Beat".into()),
+            loop_count: FILL,
+            fill_cap: None,
+            pattern: Some(Arc::new(StepPattern {
+                phase: Tick(0),
+                swing: 50,
+                rows: vec![hits(&[0, 3])],
+            })),
+        };
+        let events = vec![EventSpec::new(Tick(START), body)];
+        run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+    });
+    let before = plays(&doc, seq, "Loop");
+    assert_eq!(before.len(), 7, "three passes and a half: {before:?}");
+    let patterns = |d: &Document| {
+        let take = d.lane(seq, lane).unwrap().active().unwrap();
+        take.events
+            .values()
+            .filter(|e| e.pattern().is_some())
+            .count()
+    };
+    let line = ["Track 'Loop': region 'Beat' at bar 1"];
+    let none = Vec::<String>::new();
+
+    // The other DAW has the notes it plays.
+    let id = regions(&doc, seq, "Loop")[0].0;
+    let x = r(
+        "Loop",
+        START,
+        BAR,
+        &[(START, 36, E), (START + 3 * Q, 36, E)],
+        ONCE,
+    );
+    let shorter = changed(&doc, |h| {
+        flat(h, seq, &x, id, END, |_| {});
+        let events = vec![ids[1]];
+        run(h, Command::Event(EventCmd::Delete { events }));
+    });
+    let locked = changed(&doc, |h| {
+        let (lanes, locked) = (vec![lane], true);
+        run(h, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }));
+    });
+    let p = |ours: &Document| merge(&doc, seq, &shorter, ours);
+
+    let (after, report) = p(&doc);
+    assert_eq!(plays(&after, seq, "Loop"), before);
+    assert_eq!(patterns(&after), 2, "three whole passes and half a one");
+    assert_eq!(details(&report, text::PATTERNS_COUNTED), line);
+    assert_eq!(details(&report, WRITTEN), none);
+
+    let (after, report) = p(&locked);
+    assert_eq!(
+        after.lane(seq, lane).unwrap(),
+        locked.lane(seq, lane).unwrap()
+    );
+    assert_eq!(details(&report, text::LOOPS_SHORTER), line);
+    assert_eq!(details(&report, text::PATTERNS_COUNTED), none);
+
+    let longer = changed(&doc, |h| {
+        flat(h, seq, &x, id, END, |_| {});
+        put(h, seq, &r("Keys", 6 * BAR, BAR, &[(6 * BAR, 43, Q)], ONCE));
+    });
+    let (after, report) = merge(&doc, seq, &longer, &doc);
+    assert_eq!(patterns(&after), 1);
+    assert!(plays(&after, seq, "Loop").len() > before.len());
+    assert_eq!(details(&report, text::LOOPS_LONGER), line);
 }
 
 /// A loop inside a used sequence: a change to one of its passes turns the

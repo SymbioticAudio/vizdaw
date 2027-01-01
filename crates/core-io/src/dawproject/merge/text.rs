@@ -84,6 +84,11 @@ pub const LOOPS_LONGER: &str =
 /// repeats than before: a locked track takes no written-out notes. Detail:
 /// [`region_at`].
 pub const LOOPS_SHORTER: &str = "Looped regions on locked tracks that now repeat less often than before (they stop at the end of the song)";
+/// Changed: patterns that looped until the next region and would stop
+/// earlier. They have no notes to write out: they repeat as often as they
+/// did. Detail: [`region_at`].
+pub const PATTERNS_COUNTED: &str =
+    "Looped patterns that no longer follow the end of the song (they repeat as often as before)";
 /// Changed: the automation of sends ours kept to a bus the other DAW
 /// removed, removed with those sends (Task 7 case B re-review, N2).
 /// Detail: "Strip '<strip>': send to '<bus>'".
@@ -140,7 +145,7 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 24] = [
+pub const LINES: [(&str, ItemKind); 25] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
     (THEIRS_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
@@ -156,6 +161,7 @@ pub const LINES: [(&str, ItemKind); 24] = [
     (LOOPS_WRITTEN, ItemKind::Changed),
     (LOOPS_LONGER, ItemKind::Changed),
     (LOOPS_SHORTER, ItemKind::Changed),
+    (PATTERNS_COUNTED, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
     (BUILTINS_GONE, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),

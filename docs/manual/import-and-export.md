@@ -64,6 +64,7 @@ VizDAW opens that song (or asks you to find it), reads the file and shows a prev
 ## Merging into locked tracks
 
 A track locked with [[cmd:track.lock]] keeps its name, regions, notes, automation and takes when you merge. What the other program changed on it is not applied: the report lists it, with the name of the locked track. Its mixer settings are merged as usual. A looped region on it stays a loop, also when the other program made the song shorter: it then repeats less often, and the report names it.
+A looped [pattern](step-editor.md) on a track that is not locked keeps its repeats when the other program made the song shorter: it no longer follows the end of the song, and the report names it.
 A sequence that your song uses can have a locked track too. If the other program changed that track in the sequence itself, nothing is merged and the message names the sequence. Unlock the track and merge again. Changes to the sequence's other tracks are merged.
 If the other program changed only one of several uses of the sequence, that use gets its own copy of it with the change, and the track is locked in the copy too. The sequence and its other uses stay as they are.
 

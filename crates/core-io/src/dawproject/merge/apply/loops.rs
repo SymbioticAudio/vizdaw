@@ -18,6 +18,9 @@
 //!   under [`text::LOOPS_LONGER`] when more of it is heard.
 //! - **On a locked track** a loop is never written out. One that now stops
 //!   earlier is listed under [`text::LOOPS_SHORTER`].
+//! - **A pattern** has no notes to write out, and theirs' changes never go
+//!   into it. One that would stop earlier repeats as often as it did instead
+//!   ([`count_out`]), listed under [`text::PATTERNS_COUNTED`].
 //!
 //! Each region written out is listed under [`text::LOOPS_WRITTEN`]. One with
 //! more repeats than [`MAX_GHOSTS`] (as many as the export and the editors
@@ -30,7 +33,7 @@ use crate::dawproject::merge::NOTE_TICKS;
 use crate::dawproject::merge::decide::{Outcome, Unit, ticks_near};
 use crate::dawproject::record::EventAt;
 use crate::limits::MAX_EVENTS;
-use core_model::command::{Command, RegionCmd};
+use core_model::command::{Command, EventCmd, RegionCmd};
 use core_model::document::Document;
 use core_model::error::ModelError;
 use core_model::event::{Event, EventBody, EventSpec, LoopCount};
@@ -440,6 +443,33 @@ fn write_out(
     Ok(true)
 }
 
+/// Looped pattern `s` with the repeats it had up to `s.end`: a count of
+/// whole passes, and a region of its own for a last one that was cut.
+fn count_out(h: &mut History, (seq, lane): (SeqId, LaneId), s: &Span) -> Result<(), ModelError> {
+    let played = s.end.saturating_sub(s.start);
+    let whole = played.div_euclid(s.len).max(1);
+    let mut rest = h.doc().event(s.region)?.0.spec();
+    let n = u32::try_from(whole).unwrap_or(u32::MAX);
+    set_loop(h, s.region, LoopCount::Count(n))?;
+    let done = s.len.saturating_mul(whole);
+    if let EventBody::MidiRegion {
+        length,
+        loop_count,
+        fill_cap,
+        ..
+    } = &mut rest.body
+        && played > done
+    {
+        rest.tick = Tick(s.start.saturating_add(done));
+        *length = Tick(played.saturating_sub(done));
+        *loop_count = LoopCount::Count(1);
+        *fill_cap = None;
+        let events = vec![rest];
+        run(h, Command::Event(EventCmd::Insert { seq, lane, events }))?;
+    }
+    Ok(())
+}
+
 /// "Track 'Drums': region 'Beat' at bar 3".
 fn detail(doc: &Document, seq: SeqId, lane: LaneId, s: &Span) -> String {
     let track = doc
@@ -543,18 +573,26 @@ impl Fills {
     }
 }
 
-/// Whether `s`, ending at `now` instead, plays notes or MIDI events again
-/// that it did not before.
+/// Whether `s`, ending at `now` instead, plays notes, MIDI events or a
+/// pattern's hits again that it did not before.
 fn more_heard(l: &Lane, s: &Span, now: i64) -> bool {
+    let again = |tick: i64| {
+        // Its first time at or after the old end.
+        let passes = s.end.saturating_sub(tick).saturating_add(s.len - 1);
+        let passes = passes.div_euclid(s.len).max(0);
+        tick.saturating_add(passes.saturating_mul(s.len)) < now
+    };
+    let region = events(l).find(|e| e.id == s.region);
+    if let Some(pattern) = region.and_then(|e| e.pattern()) {
+        let sounds = |row: usize| pattern.rows.get(row).is_some_and(|r| !r.mute);
+        let hits = pattern.hits(Tick(s.len));
+        let mut heard = hits.iter().filter(|h| sounds(h.row));
+        return heard.any(|h| again(s.start.saturating_add(h.at.0)));
+    }
     events(l)
         .filter(|e| e.region == Some(s.region) && !e.mute)
         .filter(|e| (s.start..s.start.saturating_add(s.len)).contains(&e.tick.0))
-        .any(|e| {
-            // Its first time at or after the old end.
-            let passes = s.end.saturating_sub(e.tick.0).saturating_add(s.len - 1);
-            let passes = passes.div_euclid(s.len).max(0);
-            e.tick.0.saturating_add(passes.saturating_mul(s.len)) < now
-        })
+        .any(|e| again(e.tick.0))
 }
 
 /// Last of all: writes out each of `before`'s loops whose end the merge
@@ -590,6 +628,18 @@ pub(super) fn settle(
             let Some(now) = now else { continue };
             let moved = now.end < was.end || (now.end > was.end && edited.contains(&lane.0));
             let l = h.doc().lane(cx.seq, lane)?;
+            let steps = events(l).any(|e| e.id == was.region && e.pattern().is_some());
+            if steps && moved && !l.locked {
+                // A silent one is fixed too, but there is nothing to say.
+                let heard = more_heard(l, &now, was.end);
+                count_out(h, (cx.seq, lane), &was)?;
+                wrote = true;
+                if heard {
+                    let line = detail(h.doc(), cx.seq, lane, &was);
+                    out.loops.push((text::PATTERNS_COUNTED, line));
+                }
+                continue;
+            }
             // A locked track takes no notes; it is listed below.
             if !moved || l.locked || !events(l).any(|e| e.region == Some(was.region)) {
                 next.push((lane, was));
