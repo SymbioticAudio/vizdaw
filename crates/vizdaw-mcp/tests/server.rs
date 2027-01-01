@@ -1476,7 +1476,7 @@ fn notes_from_another_song_are_not_shown() {
 /// Plan 8b Task 6 (Ruling 11): VizDAW's own no.
 const VIZDAW_NO: &str = "The composer did not allow this in VizDAW.";
 /// The sentence `change` and `apply_change` add.
-const ASKS_TOO: &str = "VizDAW then asks the composer too, unless they always allow this app.";
+const ASKS_TOO: &str = "VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.";
 
 impl Mcp {
     /// Spawned and initialized with `clientInfo.name` = `name`, able to

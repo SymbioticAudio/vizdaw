@@ -5807,7 +5807,8 @@ impl Session {
     /// or a standing approval for the asking app). With
     /// [`CoProducerApproval::None`](crate::co_producer::CoProducerApproval)
     /// it is `Model` "VizDAW's own approval is needed for this change.",
-    /// and the token is used up as by any take.
+    /// and the token is used up as by any take. A standing approval is none
+    /// for a command that always asks.
     pub fn co_producer_take(
         &self,
         token: String,
@@ -5839,7 +5840,14 @@ impl Session {
                 path: inner.path.as_deref(),
             };
             crate::co_producer::check_take(pending, &token, &plan, now)?;
-            if yes && approval == CoProducerApproval::None {
+            let given = match approval {
+                CoProducerApproval::None => false,
+                CoProducerApproval::Sheet => true,
+                CoProducerApproval::Standing => !plan
+                    .iter()
+                    .any(|p| core_control::co_producer::always_asks(&p.id)),
+            };
+            if yes && !given {
                 return Err(VizError::Model {
                     message: NEEDS_APPROVAL.into(),
                 });

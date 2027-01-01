@@ -235,6 +235,13 @@ pub const OWN_BRANCHES: &[&str] = &[
     "mixer.delete_preset",
 ];
 
+/// Whether changing command `id` is asked about every time, whatever the
+/// composer always allows: Undo cannot bring back what it does, and it is
+/// in no song.
+pub fn always_asks(id: &str) -> bool {
+    matches!(id, "mixer.rename_preset" | "mixer.delete_preset")
+}
+
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
 /// [`OWN_BRANCHES`] (gap slice spec §5.2: derived, not hand-kept).
 pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>> =

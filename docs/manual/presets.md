@@ -74,6 +74,7 @@ The Built-in Synth has its five sounds and no presets: it is not a plug-in in a 
 
 Co-Producer can load your presets and save new ones. Loading asks first on your strips, as any change does.
 - It never replaces a preset: it saves under a new name.
-- It asks before it renames or deletes one, always. A deleted one goes to the Trash.
+- It asks before it renames or deletes one, always, also when you always allow the app. A deleted one goes to the Trash.
+- The song's notes say which presets it saved, renamed or deleted.
 - When a preset changes after Co-Producer showed you what it will do, nothing is done and it has to ask again.
 - Undoing a request does not take away a preset it saved.

@@ -373,6 +373,7 @@ pub fn preview_document_shown(
     }
     h.set_acting(true)?;
     let mut out = Vec::new();
+    let mut presets = crate::session::presets::commands::Planned::default();
     let filter = ViewFilter::default();
     for p in plan {
         match p.id.as_str() {
@@ -419,6 +420,7 @@ pub fn preview_document_shown(
                     package,
                     shown.map(core_model::ids::SeqId),
                     host.playhead(),
+                    &mut presets,
                     p,
                 )?);
             }
@@ -432,6 +434,9 @@ pub fn preview_document_shown(
                     // Plan 8d Ruling 1: new strips get the EQ the apply
                     // gives them, so the clone is armed first.
                     crate::bundled::arm(&mut h);
+                }
+                if id == "mixer.load_preset" {
+                    presets.check_load(h.doc(), &p.args)?;
                 }
                 let cmds = crate::translate::translate(h.doc(), id, &p.args, host)?;
                 // A translator with nothing to do changes nothing (a fade

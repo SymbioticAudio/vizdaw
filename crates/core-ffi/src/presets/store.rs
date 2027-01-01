@@ -50,6 +50,8 @@ const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct PresetStore {
     root: PathBuf,
     trash: Option<PathBuf>,
+    /// How long it waits for the lock.
+    wait: Duration,
 }
 
 /// A plug-in's presets.
@@ -81,6 +83,9 @@ pub enum StoreError {
     Trash(String),
     /// The old file is in the Trash, and the new one could not be placed.
     InTrash(String),
+    /// Another running copy is changing the presets, for longer than this
+    /// one waits.
+    Busy,
     /// A file or folder could not be read or written.
     File(FileError),
 }
@@ -93,7 +98,11 @@ impl From<FileError> for StoreError {
 
 impl From<io::Error> for StoreError {
     fn from(e: io::Error) -> StoreError {
-        StoreError::File(FileError::Io(e.to_string()))
+        match e.kind() {
+            // Only the lock's.
+            ErrorKind::WouldBlock => StoreError::Busy,
+            _ => StoreError::File(FileError::Io(e.to_string())),
+        }
     }
 }
 
@@ -116,7 +125,13 @@ impl PresetStore {
     /// The presets under `root`, the `Presets` folder. Files go to the
     /// folder `trash`, or to the system's Trash.
     pub fn new(root: PathBuf, trash: Option<PathBuf>) -> PresetStore {
-        PresetStore { root, trash }
+        let wait = LOCK_WAIT;
+        PresetStore { root, trash, wait }
+    }
+
+    /// It waits only `wait` for another running copy, not 10 s.
+    pub fn waiting(self, wait: Duration) -> PresetStore {
+        PresetStore { wait, ..self }
     }
 
     /// `plugin`'s presets, by name. Stops at 2,000 files or 64 MiB of
@@ -300,7 +315,7 @@ impl PresetStore {
     /// the digits alone: a plug-in that changed its name has two folders.
     fn lock(&self, plugin: &PluginRef) -> io::Result<Lock> {
         let name = format!(".{}.lock", folder_digits(plugin));
-        Lock::take(&self.format_dir(plugin).join(name), LOCK_WAIT)
+        Lock::take(&self.format_dir(plugin).join(name), self.wait)
     }
 
     /// [`PresetStore::lock`], and what a crash left is tidied up.
