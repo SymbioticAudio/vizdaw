@@ -1,6 +1,7 @@
 //! Shared test helpers: load a test plugin and shelve its processor.
 #![allow(dead_code)]
 
+pub mod script;
 pub mod vst3;
 
 use core_host::adapt::{PluginEffect, PluginSynth, Returned};

@@ -309,7 +309,7 @@ struct Surfaces {
 struct Windows {
     /// Each slot's parameters (none: an empty list, not running).
     params: HashMap<u64, Vec<ParamRow>>,
-    /// Each built-in slot's factory presets (plugin-suite Task 6).
+    /// What `plugin_presets` answers for each slot.
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
     /// The loopers.
     loopers: HashMap<u64, (LooperRow, LooperLive)>,
@@ -1890,13 +1890,38 @@ impl FakeSession {
 
     /// Slot `slot`'s factory presets and the one it holds (a built-in).
     pub fn set_presets(&self, slot: u64, names: &[&str], current: Option<u32>) {
-        self.st().windows.presets.insert(
+        let current = current.and_then(|i| names.get(i as usize));
+        self.set_preset_row(
             slot,
             vizdaw_ffi::PluginPresetsRow {
-                names: names.iter().map(|n| (*n).to_owned()).collect(),
-                current,
+                factory: names.iter().map(|n| (*n).to_owned()).collect(),
+                current: current.map(|n| vizdaw_ffi::CurrentPreset {
+                    from: vizdaw_ffi::PresetFrom::Factory,
+                    name: (*n).to_owned(),
+                }),
+                offered: true,
+                ..Default::default()
             },
         );
+    }
+
+    /// What `plugin_presets` answers for slot `slot`.
+    pub fn set_preset_row(&self, slot: u64, row: vizdaw_ffi::PluginPresetsRow) {
+        self.st().windows.presets.insert(slot, row);
+    }
+
+    /// Preset work that begins: logged, or refused as scripted. Its files
+    /// are none.
+    fn preset_work(
+        &self,
+        call: &str,
+        slot: u64,
+        args: &str,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, call)?;
+        s.calls.push(format!("{call} slot={slot}{args}"));
+        Ok(vizdaw_ffi::PresetWork::scripted(slot))
     }
 
     /// Slot `slot` has no parameters (it is not running).
@@ -2693,6 +2718,71 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "plugin_presets")?;
         Ok(s.windows.presets.get(&slot).cloned().unwrap_or_default())
+    }
+    fn preset_list(&self, slot: u64) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        self.preset_work("preset_list", slot, "")
+    }
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<vizdaw_ffi::PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} from={from:?} mark={mark:?}");
+        self.preset_work("preset_load", slot, &args)
+    }
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} replace={replace:?}");
+        self.preset_work("preset_save", slot, &args)
+    }
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} to={to} mark={mark}");
+        self.preset_work("preset_rename", slot, &args)
+    }
+    fn preset_delete(
+        &self,
+        slot: u64,
+        name: String,
+        mark: String,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        self.preset_work("preset_delete", slot, &format!(" name={name} mark={mark}"))
+    }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let slot = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Int(i) if n == "slot" => u64::try_from(*i).ok(),
+            _ => None,
+        });
+        self.preset_work(id, slot.unwrap_or(0), &format!(" {args:?}"))
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "presets_folder")?;
+        Ok(format!("/presets/slot {slot}"))
+    }
+    fn preset_finish(&self, done: vizdaw_ffi::PresetDone) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "preset_finish")?;
+        s.calls.push(format!("preset_finish slot={}", done.slot()));
+        if let Some(next) = s.next_snapshot.take() {
+            s.snap = next;
+        }
+        Ok(s.snap.clone())
     }
     fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
         self.st().windows.loopers.get(&slot).cloned()
@@ -5516,6 +5606,7 @@ impl DocSession for FakeSession {
                 running: true,
                 params: vec![],
                 presets: vec![],
+                your_presets: vec![],
             },
         )
     }
@@ -7338,6 +7429,10 @@ impl CoreCalls for FakeCore {
     }
     fn bundled_au_present(&self) -> bool {
         self.source("bundled_au_present", |s| !s.no_bundled_au)
+    }
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Self::scripted(&mut self.st(), "presets_folder")?;
+        Ok("/presets".into())
     }
     /// Logged even when refused, so a test sees what was asked.
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {

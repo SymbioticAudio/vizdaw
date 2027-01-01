@@ -15,6 +15,7 @@ use crate::instance::{
 use crate::process::ParamEvent;
 use crate::queue::{GestureReceiver, ParamSender, param_queues};
 use crate::shelf::{Ready, Shelf, ShelfFactory};
+use crate::sound::reason;
 use crate::trace;
 use crate::vst3::Vst3Format;
 use core_engine::EngineError;
@@ -62,7 +63,9 @@ pub struct IdleReport {
     /// host closed itself (plan 5e-1 Ruling 15): automation writes from
     /// them.
     pub param_events: Vec<(PluginInstanceId, ParamEvent)>,
-    /// Saved states a plugin rejected on load (it plays with its defaults).
+    /// States of the song a plugin refused, and why: on load (it plays with
+    /// its defaults), or on an undo or a redo (it plays on as it was, if
+    /// need be in a fresh instance).
     pub rejected_state: Vec<(PluginInstanceId, String)>,
     /// Instances whose parameter list or values changed outside a gesture
     /// (refresh their parameter lists).
@@ -138,11 +141,11 @@ pub const OWN_CHANGE_LABEL: &str = "Change Plugin Settings";
 
 /// What the document wants of a slot.
 #[derive(Clone)]
-struct Want {
+pub(crate) struct Want {
     plugin: PluginRef,
     instrument: bool,
     state: Option<(StateBlobId, Arc<[u8]>)>,
-    params: BTreeMap<ParamId, f64>,
+    pub(crate) params: BTreeMap<ParamId, f64>,
     /// Its parameters some lane of the document automates: never the
     /// plug-in's own change (plan b018 Ruling 4).
     automated: BTreeSet<ParamId>,
@@ -171,7 +174,7 @@ impl Want {
 /// gesture in the plugin's UI (open, or reported and not yet committed) or
 /// from [`PluginHost::set_param`] (a mixer control that commits later).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Pending {
+pub(crate) struct Pending {
     /// What the plugin holds.
     value: f64,
     /// The document's overlay value for the parameter when `value` was
@@ -233,13 +236,13 @@ fn refresh_values(id: PluginInstanceId, live: &mut Live) {
 
 /// Whether a plug-in reporting `held` holds `v`: equal to single
 /// precision, as most plug-ins keep their values.
-fn holds(held: f64, v: f64) -> bool {
+pub(crate) fn holds(held: f64, v: f64) -> bool {
     (held - v).abs() <= 1e-6 * v.abs().max(1.0)
 }
 
 /// A live instance and its main-thread ends.
-struct Live {
-    inst: Box<dyn PluginInstance>,
+pub(crate) struct Live {
+    pub(crate) inst: Box<dyn PluginInstance>,
     params: ParamSender,
     gestures: GestureReceiver,
     /// The processor is out (on the shelf or in the engine).
@@ -263,31 +266,36 @@ struct Live {
     /// overlay, over that blob, so a version that reads it gets both.
     /// Cleared by the instance's own change (a preset it loads), which an
     /// overlay cannot hold, and by a state that loads.
-    keep_refused: bool,
+    pub(crate) keep_refused: bool,
+    /// Overlay values of the document over the state it refused on an undo
+    /// or a redo: they belong to that state, so they do not go over the
+    /// sound it plays on with. One counts while the document says it, and
+    /// until the parameter is set to it (`own_the_value`).
+    withheld: BTreeMap<ParamId, f64>,
     /// Parameter values before the overlay (to restore when an overlay
     /// entry goes away, e.g. on undo).
-    base: BTreeMap<ParamId, f64>,
+    pub(crate) base: BTreeMap<ParamId, f64>,
     /// The values it was loaded with when it had no state: restored when an
     /// undo goes back past its first capture (Plan Ruling 15).
     defaults: Option<BTreeMap<ParamId, f64>>,
     /// Overlay values the plugin holds (sent by the host, or set by a
     /// gesture).
-    sent: BTreeMap<ParamId, f64>,
+    pub(crate) sent: BTreeMap<ParamId, f64>,
     /// Values the document has not caught up with (Plan Ruling 16: never
     /// echoed over).
-    pending: BTreeMap<ParamId, Pending>,
+    pub(crate) pending: BTreeMap<ParamId, Pending>,
     /// Values of the gesture in progress.
     gesture: Vec<(ParamId, f64)>,
     /// Parameters whose gesture is open.
-    open: BTreeSet<ParamId>,
+    pub(crate) open: BTreeSet<ParamId>,
     /// When the plugin last reported a parameter event.
     last_event: Option<Instant>,
     /// The plug-in said its values changed outside a gesture: they are
     /// read once no gesture of it is open.
-    own_pending: bool,
+    pub(crate) own_pending: bool,
     /// When it last changed its own values, until the change is reported
     /// ([`IdleReport::own_changes`], after the quiet time).
-    own_at: Option<Instant>,
+    pub(crate) own_at: Option<Instant>,
 }
 
 /// A removed instance whose processor is still out.
@@ -297,7 +305,7 @@ struct Retired {
     live: Box<Live>,
 }
 
-enum State {
+pub(crate) enum State {
     /// Waiting for the loader or for the main-thread step.
     Loading(u64),
     /// Running.
@@ -306,9 +314,63 @@ enum State {
     Failed(String),
 }
 
-struct Slot {
-    want: Want,
-    state: State,
+pub(crate) struct Slot {
+    pub(crate) want: Want,
+    pub(crate) state: State,
+}
+
+/// The sound a plug-in plays before a state is loaded into it: the way back
+/// when it refuses that state.
+pub(crate) struct Held {
+    /// Its state (never empty).
+    pub(crate) bytes: Arc<[u8]>,
+    /// The values that state does not hold yet.
+    unsaved: Vec<(ParamId, f64)>,
+    /// Every value it plays: the last resort, when no instance takes
+    /// `bytes`.
+    values: Vec<(ParamId, f64)>,
+}
+
+impl Held {
+    /// Loads it back into `l`; false when the plug-in refuses it.
+    pub(crate) fn put_back(&self, l: &mut Live) -> bool {
+        if l.inst.load_state(&self.bytes).is_err() {
+            return false;
+        }
+        for (p, v) in &self.unsaved {
+            if !push(l, *p, *v) && l.sent.remove(p).is_none() {
+                // Sent again by the next `apply_want`, as below.
+                l.sent.insert(*p, *v);
+            }
+        }
+        true
+    }
+}
+
+/// What loading a state did ([`swap_state`]).
+pub(crate) enum Swap {
+    /// The plug-in took it.
+    Loaded,
+    /// Refused, and why: the old sound is back.
+    Kept(String),
+    /// Refused, and so was the old sound: the instance is of no more use.
+    Lost(String),
+}
+
+/// The sound a fresh instance gets after the last one refused to take it
+/// back.
+pub(crate) struct Comeback {
+    /// The song's state then: with any other the song's counts.
+    pub(crate) song: Option<StateBlobId>,
+    pub(crate) held: Held,
+}
+
+/// The document's state a running plug-in refused ([`apply_want`]).
+struct Refusal {
+    why: String,
+    /// Set when it did not take its old state back either: the instance is
+    /// to be taken down for a fresh one.
+    comeback: Option<Comeback>,
 }
 
 /// An engine load `service` ran that the engine refused (an error, or a
@@ -355,7 +417,7 @@ pub struct PluginHost {
     disabled: BTreeSet<(Format, String)>,
     sample_rate: f64,
     max_frames: u32,
-    slots: BTreeMap<PluginInstanceId, Slot>,
+    pub(crate) slots: BTreeMap<PluginInstanceId, Slot>,
     /// Instances removed from the document whose processor is still out
     /// (several per id when an id was reused), oldest first.
     retiring: BTreeMap<PluginInstanceId, Vec<Retired>>,
@@ -385,7 +447,10 @@ pub struct PluginHost {
     /// Instances [`PluginHost::unload_unavailable`] unloaded: the engine
     /// keeps a running instance of a slot it still has, so it must be told
     /// to drop them ([`PluginHost::take_evicted`]; `service` does).
+    /// So are those taken down ([`PluginHost::take_down`]).
     evicted: BTreeSet<PluginInstanceId>,
+    /// What the fresh instances of slots taken down load.
+    comebacks: BTreeMap<PluginInstanceId, Comeback>,
     /// Gestures closed by [`PluginHost::end_gestures`], reported by the
     /// next `idle` or `service`.
     ended: Vec<Gesture>,
@@ -393,6 +458,9 @@ pub struct PluginHost {
     /// read (with the ends the host made itself), reported by the next
     /// `idle` or `service` as `param_events`.
     raw: Vec<(PluginInstanceId, ParamEvent)>,
+    /// States `sync` found refused since the last report, reported by the
+    /// next `idle` or `service` as `rejected_state`.
+    refusals: Vec<(PluginInstanceId, String)>,
     gesture_timeout: Duration,
     own_change_quiet: Duration,
     /// The document's automated plug-in parameters, with the sequences
@@ -466,8 +534,10 @@ impl PluginHost {
             generation: 0,
             held: BTreeMap::new(),
             evicted: BTreeSet::new(),
+            comebacks: BTreeMap::new(),
             ended: Vec::new(),
             raw: Vec::new(),
+            refusals: Vec::new(),
             gesture_timeout: GESTURE_TIMEOUT,
             own_change_quiet: OWN_CHANGE_QUIET,
             automated: None,
@@ -639,7 +709,7 @@ impl PluginHost {
         Some(l.inst.presets_with(&coming))
     }
 
-    fn live_mut(&mut self, id: PluginInstanceId) -> Option<&mut Live> {
+    pub(crate) fn live_mut(&mut self, id: PluginInstanceId) -> Option<&mut Live> {
         match self.slots.get_mut(&id).map(|s| &mut s.state) {
             Some(State::Live(l)) => Some(l),
             _ => None,
@@ -781,8 +851,7 @@ impl PluginHost {
         riding: &BTreeSet<ParamId>,
         undo: bool,
     ) -> Result<bool, HostError> {
-        let mut automated = core_model::automation::automated_params(history.doc(), id);
-        automated.extend(riding.iter().copied());
+        let automated = automated_with(history.doc(), id, riding);
         let Some(Slot { want, state }) = self.slots.get_mut(&id) else {
             return Err(HostError::NotFound(format!("instance {id} is not loaded")));
         };
@@ -795,8 +864,8 @@ impl PluginHost {
         // Adopted now: nothing left to report.
         live.own_pending = false;
         live.own_at = None;
-        let before = slot_settings(history.doc(), id);
         if !undo {
+            let before = slot_settings(history.doc(), id);
             self.capture_kept(history, id, &automated)?;
             let changed = slot_settings(history.doc(), id) != before;
             crate::plugin_trace!(
@@ -809,37 +878,11 @@ impl PluginHost {
         let overlay = overlay_of(history.doc(), id);
         let keep = keep_for(live, overlay.as_ref(), &automated);
         let bytes = live.inst.save_state()?;
-        let rejected = |e: core_model::ModelError| HostError::StateRejected(e.to_string());
-        history.begin(OWN_CHANGE_LABEL).map_err(rejected)?;
-        let filter = ViewFilter::default();
-        let mut step = history.execute(
-            &Command::Mixer(MixerCmd::SetPluginState {
-                slot: id,
-                bytes: Arc::from(bytes),
-            }),
-            &filter,
-        );
-        if step.is_ok() && !keep.is_empty() {
-            step = history.execute(
-                &Command::Mixer(MixerCmd::SetPluginParams {
-                    slot: id,
-                    params: keep.iter().map(|(p, v)| (*p, *v)).collect(),
-                }),
-                &filter,
-            );
-        }
-        if let Err(e) = step {
-            let _ = history.abort();
-            crate::plugin_trace!("host", "slot={} own-change refused: {e}", id.0);
-            return Err(rejected(e));
-        }
-        let changed = slot_settings(history.doc(), id) != before;
-        if changed {
-            history.commit().map_err(rejected)?;
-        } else {
-            // The document already has it (a save took it): no empty step.
-            history.abort().map_err(rejected)?;
-        }
+        let changed = settings_step(history, id, &Arc::from(bytes), &keep, OWN_CHANGE_LABEL)
+            .map_err(|e| {
+                crate::plugin_trace!("host", "slot={} own-change refused: {e}", id.0);
+                HostError::StateRejected(e.to_string())
+            })?;
         let Some(blob) = history.doc().plugin_slot(id).and_then(|s| s.state) else {
             return Err(HostError::StateRejected("no state stored".into()));
         };
@@ -899,6 +942,7 @@ impl PluginHost {
                 id.0,
                 trace::values(&[(param, value)])
             );
+            own_the_value(l, param, value);
             if push(l, param, value) {
                 l.sent.insert(param, value);
                 l.pending.insert(
@@ -939,7 +983,7 @@ impl PluginHost {
         let State::Live(l) = state else {
             return;
         };
-        let overlay = want.params.get(&param).copied();
+        let overlay = overlay_value(l, &want.params, param);
         let Some(v) = overlay.or_else(|| l.base.get(&param).copied()) else {
             return;
         };
@@ -998,6 +1042,7 @@ impl PluginHost {
         for id in gone {
             self.remove(id);
         }
+        let mut refused: Vec<(PluginInstanceId, Refusal)> = Vec::new();
         for (id, want) in wanted {
             if !want.instrument && is_looper(&want.plugin) {
                 self.loopers.entry(id).or_default();
@@ -1008,7 +1053,9 @@ impl PluginHost {
                 Some(s) => {
                     s.want = want;
                     match &mut s.state {
-                        State::Live(l) => apply_want(id, l, &s.want),
+                        State::Live(l) => {
+                            refused.extend(apply_want(id, l, &s.want).map(|r| (id, r)));
+                        }
                         State::Failed(w) if w.is_empty() => {
                             self.start_load(id);
                         }
@@ -1020,7 +1067,7 @@ impl PluginHost {
                     // removed instance back (an undo): the engine still
                     // plays it, so keep using it.
                     if let Some(mut live) = self.revive(id, &want) {
-                        apply_want(id, &mut live, &want);
+                        refused.extend(apply_want(id, &mut live, &want).map(|r| (id, r)));
                         self.slots.insert(
                             id,
                             Slot {
@@ -1042,6 +1089,13 @@ impl PluginHost {
                         None => self.start_load(id),
                     }
                 }
+            }
+        }
+        for (id, r) in refused {
+            self.refusals.push((id, r.why));
+            if let Some(comeback) = r.comeback {
+                self.take_down(id, comeback);
+                self.start_load(id);
             }
         }
         let ready = self.pending() == 0;
@@ -1136,6 +1190,7 @@ impl PluginHost {
         self.shelf.clear_reason(id);
         self.parked.remove(&id);
         self.offline_states.remove(&id);
+        self.comebacks.remove(&id);
         let Some(Slot { want, state }) = self.slots.remove(&id) else {
             return;
         };
@@ -1163,6 +1218,28 @@ impl PluginHost {
                 });
             }
         }
+    }
+
+    /// Takes the instance of slot `id` down, as an unloaded one goes; the
+    /// next `sync` loads a fresh one, which gets `comeback`.
+    pub(crate) fn take_down(&mut self, id: PluginInstanceId, comeback: Comeback) {
+        let Some(want) = self.slots.get(&id).map(|s| s.want.clone()) else {
+            return;
+        };
+        crate::plugin_trace!("host", "slot={} restart reason=refused-state", id.0);
+        self.remove(id);
+        self.slots.insert(
+            id,
+            Slot {
+                want,
+                state: State::Failed(String::new()),
+            },
+        );
+        self.shelf.set_reason(id, "restarting");
+        self.comebacks.insert(id, comeback);
+        // The engine still plays the old one.
+        self.evicted.insert(id);
+        self.owed_load = true;
     }
 
     /// Takes back a removed instance of `want`'s plugin whose processor is
@@ -1269,6 +1346,7 @@ impl PluginHost {
             self.service_instance(id, &mut r);
         }
         r.param_events.append(&mut self.raw);
+        r.rejected_state.append(&mut self.refusals);
         r
     }
 
@@ -1327,6 +1405,7 @@ impl PluginHost {
             refused: None,
             refused_bytes: None,
             keep_refused: false,
+            withheld: BTreeMap::new(),
             base: BTreeMap::new(),
             defaults: None,
             sent: BTreeMap::new(),
@@ -1337,17 +1416,44 @@ impl PluginHost {
             own_pending: false,
             own_at: None,
         });
+        let comeback = self
+            .comebacks
+            .remove(&id)
+            .filter(|c| c.song == want.state.as_ref().map(|(sid, _)| *sid));
+        // Whether the song itself holds that sound.
+        let in_song = comeback.as_ref().is_some_and(|c| {
+            want.state
+                .as_ref()
+                .is_some_and(|(_, b)| b[..] == c.held.bytes[..])
+        });
         // State first, then the overlay (spec §4).
-        if let Some((sid, bytes)) = &want.state {
+        if let Some(c) = comeback.as_ref().filter(|_| !in_song) {
+            if let Some((sid, bytes)) = &want.state {
+                refuse_state(&mut live, *sid, bytes);
+                // As when a refusal leaves it playing (`apply_want`): no
+                // stored state holds what it plays, and the document's
+                // values go with the refused one.
+                live.applied_state = Some(*sid);
+                live.applied_bytes = Some(Arc::default());
+                live.defaults = Some(current_values(live.inst.as_mut()));
+                live.withheld.clone_from(&want.params);
+            }
+            if !c.held.put_back(&mut live) {
+                let _ = live.inst.set_params(&c.held.values);
+                let why = "it refused its own settings".to_string();
+                r.rejected_state.push((id, why));
+            }
+        } else if let Some((sid, bytes)) = &want.state {
             match live.inst.load_state(bytes) {
                 Ok(()) => {
                     live.applied_state = Some(*sid);
                     live.applied_bytes = Some(bytes.clone());
                 }
                 Err(e) => {
-                    live.refused = Some(*sid);
-                    live.refused_bytes = Some(bytes.clone());
-                    live.keep_refused = true;
+                    refuse_state(&mut live, *sid, bytes);
+                    if let Some(c) = &comeback {
+                        let _ = live.inst.set_params(&c.held.values);
+                    }
                     r.rejected_state.push((id, e.to_string()));
                 }
             }
@@ -1356,9 +1462,10 @@ impl PluginHost {
         if live.applied_state.is_none() {
             live.defaults = Some(live.base.clone());
         }
-        let overlay: Vec<(ParamId, f64)> = want.params.iter().map(|(k, v)| (*k, *v)).collect();
+        let params = overlay_to_send(&live, &want.params);
+        let overlay: Vec<(ParamId, f64)> = params.iter().map(|(k, v)| (*k, *v)).collect();
         if live.inst.set_params(&overlay).is_ok() {
-            live.sent = want.params.clone();
+            live.sent = params;
         }
         match self.activate(id, &mut live, want.instrument) {
             Ok(()) => {
@@ -1694,8 +1801,10 @@ impl PluginHost {
             self.owed_load = true;
         }
         let ready = self.sync(doc);
-        // The ends of gestures the sync closed (a slot that went).
+        // The ends of gestures the sync closed (a slot that went), and the
+        // states refused in it.
         r.param_events.append(&mut self.raw);
+        r.rejected_state.append(&mut self.refusals);
         let changed = self.refused.as_ref().is_some_and(|f| {
             !r.loaded.is_empty()
                 || !r.failed.is_empty()
@@ -1849,8 +1958,7 @@ impl PluginHost {
         id: PluginInstanceId,
         riding: &BTreeSet<ParamId>,
     ) -> Result<StateBlobId, HostError> {
-        let mut automated = core_model::automation::automated_params(history.doc(), id);
-        automated.extend(riding.iter().copied());
+        let automated = automated_with(history.doc(), id, riding);
         self.capture_kept(history, id, &automated)
     }
 
@@ -1870,11 +1978,7 @@ impl PluginHost {
         };
         // A state it refused stays as stored: what it plays instead is not
         // what the user saved. The user's edits stay in the overlay.
-        let stored = history.doc().plugin_slot(id).and_then(|s| s.state);
-        if let Some(blob) = live
-            .refused
-            .filter(|b| live.keep_refused && stored == Some(*b))
-        {
+        if let Some(blob) = kept_refused(live, history, id) {
             crate::plugin_trace!("host", "slot={} capture kept a refused state", id.0);
             return keep_refused_state(live, want, history, id, blob, automated);
         }
@@ -2023,9 +2127,179 @@ impl PluginHost {
     }
 }
 
+/// Slot `id`'s automated parameters in `doc`, and those in `riding`.
+pub(crate) fn automated_with(
+    doc: &Document,
+    id: PluginInstanceId,
+    riding: &BTreeSet<ParamId>,
+) -> BTreeSet<ParamId> {
+    let mut automated = core_model::automation::automated_params(doc, id);
+    automated.extend(riding.iter().copied());
+    automated
+}
+
+/// One undo step `label` that makes slot `id`'s settings `bytes` with
+/// overlay `params`. False, without a step, when they are already. On an
+/// error the document is unchanged.
+pub(crate) fn settings_step(
+    history: &mut History,
+    id: PluginInstanceId,
+    bytes: &Arc<[u8]>,
+    params: &BTreeMap<ParamId, f64>,
+    label: &str,
+) -> core_model::Result<bool> {
+    let before = slot_settings(history.doc(), id);
+    history.begin(label)?;
+    let filter = ViewFilter::default();
+    let mut step = history.execute(
+        &Command::Mixer(MixerCmd::SetPluginState {
+            slot: id,
+            bytes: bytes.clone(),
+        }),
+        &filter,
+    );
+    if step.is_ok() && !params.is_empty() {
+        step = history.execute(
+            &Command::Mixer(MixerCmd::SetPluginParams {
+                slot: id,
+                params: params.iter().map(|(p, v)| (*p, *v)).collect(),
+            }),
+            &filter,
+        );
+    }
+    if let Err(e) = step {
+        let _ = history.abort();
+        return Err(e);
+    }
+    let changed = slot_settings(history.doc(), id) != before;
+    if changed {
+        history.commit()?;
+    } else {
+        // The document already has them (a save took them): no empty step.
+        history.abort()?;
+    }
+    Ok(changed)
+}
+
+/// What `l` plays now, to go back to; why not, when the plug-in cannot give
+/// its state.
+pub(crate) fn held_sound(l: &mut Live) -> Result<Held, String> {
+    // Asked before the state is taken (see `keep_for`). What is on its way
+    // is newer than what the plug-in reports.
+    let coming = on_the_way(l);
+    let mut unsaved: BTreeMap<ParamId, f64> = l
+        .inst
+        .unsaved_params()
+        .into_iter()
+        .filter_map(|p| l.inst.param_value(p).map(|v| (p, v)))
+        .filter(|(_, v)| v.is_finite())
+        .collect();
+    unsaved.extend(&coming);
+    let mut values = current_values(l.inst.as_mut());
+    values.extend(coming);
+    let info = l.inst.info();
+    values.retain(|p, v| v.is_finite() && info.param(*p).is_some_and(|i| !i.read_only));
+    let bytes = l.inst.save_state().map_err(reason)?;
+    if bytes.is_empty() {
+        return Err("it gave none".into());
+    }
+    Ok(Held {
+        bytes: Arc::from(bytes),
+        unsaved: unsaved.into_iter().collect(),
+        values: values.into_iter().collect(),
+    })
+}
+
+/// Loads `bytes` into `l`; when the plug-in refuses them, loads `old` back
+/// (a plug-in may apply part of a state before it gives up).
+pub(crate) fn swap_state(l: &mut Live, bytes: &[u8], old: &Held) -> Swap {
+    let Err(e) = l.inst.load_state_over(bytes) else {
+        return Swap::Loaded;
+    };
+    if old.put_back(l) {
+        Swap::Kept(reason(e))
+    } else {
+        Swap::Lost(reason(e))
+    }
+}
+
+/// `l` does not take the document's state `sid`: it is not tried again, and
+/// a capture keeps it.
+fn refuse_state(l: &mut Live, sid: StateBlobId, bytes: &Arc<[u8]>) {
+    l.refused = Some(sid);
+    l.refused_bytes = Some(bytes.clone());
+    l.keep_refused = true;
+}
+
+/// The document's overlay value of `param` that `l` is to have: none while
+/// it is withheld.
+fn overlay_value(l: &Live, doc: &BTreeMap<ParamId, f64>, param: ParamId) -> Option<f64> {
+    doc.get(&param)
+        .copied()
+        .filter(|v| l.withheld.get(&param) != Some(v))
+}
+
+/// `param` was set to `value` here: a withheld value equal to it is the
+/// user's from now on. At any other value it stays withheld, so undoing
+/// that edit returns to what played.
+fn own_the_value(l: &mut Live, param: ParamId, value: f64) {
+    if l.withheld.get(&param) == Some(&value) {
+        l.withheld.remove(&param);
+    }
+}
+
+/// The document's overlay `doc` without the values withheld from `l`.
+fn overlay_to_send(l: &Live, doc: &BTreeMap<ParamId, f64>) -> BTreeMap<ParamId, f64> {
+    doc.keys()
+        .filter_map(|p| overlay_value(l, doc, *p).map(|v| (*p, v)))
+        .collect()
+}
+
+/// The state the document stores for `l`, slot `id`, when `l` refused it
+/// and a capture keeps it.
+pub(crate) fn kept_refused(
+    l: &Live,
+    history: &History,
+    id: PluginInstanceId,
+) -> Option<StateBlobId> {
+    let stored = history.doc().plugin_slot(id).and_then(|s| s.state);
+    l.refused.filter(|b| l.keep_refused && stored == Some(*b))
+}
+
+/// Parameters the queue to `l`'s processor may still carry a value of: it
+/// would land on a state loaded now. (A value sent as held is not counted
+/// as undelivered, so while the queue is not empty all sent ones count.)
+pub(crate) fn queued(l: &mut Live) -> BTreeSet<ParamId> {
+    if !l.active || !l.params.carrying() {
+        return BTreeSet::new();
+    }
+    let mut all: BTreeSet<ParamId> = l.params.undelivered().into_iter().collect();
+    all.extend(l.sent.keys().copied());
+    all
+}
+
+/// After a state was loaded (`base` holds its values): sends its values of
+/// the parameters in `coming` ([`queued`] before the load) after the older
+/// ones, but for those in `overlay`, which get the overlay's.
+pub(crate) fn push_loaded(
+    l: &mut Live,
+    coming: &BTreeSet<ParamId>,
+    overlay: &BTreeMap<ParamId, f64>,
+) {
+    for p in coming.iter().filter(|p| !overlay.contains_key(p)) {
+        if let Some(v) = l.base.get(p).copied() {
+            if !push(l, *p, v) {
+                // The next `apply_want` takes it for an overlay value that
+                // went away, and sends the base value: this one.
+                l.sent.insert(*p, v);
+            }
+        }
+    }
+}
+
 /// Sends `value` to a running instance (or sets it while inactive); false
 /// when it did not fit the queue (the caller sends it again later).
-fn push(l: &mut Live, param: ParamId, value: f64) -> bool {
+pub(crate) fn push(l: &mut Live, param: ParamId, value: f64) -> bool {
     if l.active {
         l.params.send(param, value)
     } else {
@@ -2049,7 +2323,7 @@ fn on_the_way(l: &mut Live) -> BTreeMap<ParamId, f64> {
 /// in `automated` it lists, at its static value (its `overlay` entry, else
 /// its value before the overlay), and each value it does not hold yet.
 /// Call it before its state is taken.
-fn keep_for(
+pub(crate) fn keep_for(
     live: &mut Live,
     overlay: Option<&BTreeMap<ParamId, f64>>,
     automated: &BTreeSet<ParamId>,
@@ -2068,7 +2342,7 @@ fn keep_for(
         .copied()
         .filter_map(|p| {
             let before = live.base.get(&p).copied()?;
-            let static_value = overlay.and_then(|o| o.get(&p)).copied();
+            let static_value = overlay.and_then(|o| overlay_value(live, o, p));
             Some((p, static_value.unwrap_or(before)))
         })
         .filter(|(_, v)| v.is_finite())
@@ -2093,7 +2367,7 @@ fn keep_for(
 /// After state blob `blob` holding `live`'s state, with overlay `keep`,
 /// went into the document: the host counts it as loaded, and `keep` as
 /// sent, so `apply_want` neither loads it again nor sends anything.
-fn adopt_blob(
+pub(crate) fn adopt_blob(
     live: &mut Live,
     want: &mut Want,
     history: &History,
@@ -2105,6 +2379,7 @@ fn adopt_blob(
     live.refused = None;
     live.refused_bytes = None;
     live.keep_refused = false;
+    live.withheld.clear();
     // The overlay, and values the document had not caught up with, are
     // now part of the state; a kept parameter's are not.
     let sent = std::mem::take(&mut live.sent);
@@ -2123,7 +2398,7 @@ fn adopt_blob(
 /// under the mouse) join the overlay, as a capture otherwise folds them
 /// into the state. Not those in `automated`: they are no static values,
 /// and the static value the refused blob holds is not known.
-fn keep_refused_state(
+pub(crate) fn keep_refused_state(
     live: &mut Live,
     want: &mut Want,
     history: &mut History,
@@ -2154,7 +2429,7 @@ fn keep_refused_state(
 }
 
 /// Slot `id`'s overlay in `doc`.
-fn overlay_of(doc: &Document, id: PluginInstanceId) -> Option<BTreeMap<ParamId, f64>> {
+pub(crate) fn overlay_of(doc: &Document, id: PluginInstanceId) -> Option<BTreeMap<ParamId, f64>> {
     doc.plugin_slot(id)
         .map(|s| s.params.iter().map(|(k, v)| (*k, *v)).collect())
 }
@@ -2191,7 +2466,7 @@ fn same_value(held: f64, v: f64, stepped: bool, range: f64) -> bool {
 /// not sent its own value back. Any other parameter's becomes its base.
 /// Main thread only, on its notice or before a re-activation; never
 /// polled. True when it found a difference.
-fn note_own_values(
+pub(crate) fn note_own_values(
     id: PluginInstanceId,
     l: &mut Live,
     doc: &BTreeMap<ParamId, f64>,
@@ -2239,6 +2514,7 @@ fn note_own_values(
     let mut queue = Vec::new();
     for &(p, _, held, overlay) in &changes {
         if overlay {
+            own_the_value(l, p, held);
             l.sent.insert(p, held);
             l.pending.insert(
                 p,
@@ -2273,7 +2549,7 @@ fn note_own_values(
 /// A state the document restored (an undo, a redo, its defaults) replaces
 /// an own change of `l` not yet reported: it is never reported, so it can
 /// make no step (that would throw the redo stack away).
-fn forget_own_change(id: PluginInstanceId, l: &mut Live) {
+pub(crate) fn forget_own_change(id: PluginInstanceId, l: &mut Live) {
     if l.own_at.is_some() || l.own_pending {
         crate::plugin_trace!(
             "host",
@@ -2338,6 +2614,7 @@ fn collect_gestures(
                 }
             }
             ParamEvent::Value(p, v) => {
+                own_the_value(l, p, v);
                 l.sent.insert(p, v);
                 l.pending.insert(
                     p,
@@ -2408,8 +2685,24 @@ fn same_bytes(want: &Want, held: &mut Option<Arc<[u8]>>) -> bool {
 /// 16) until it has them or a newer edit of that parameter replaces them.
 /// What did not fit the queue is sent again by the next call (Plan Ruling
 /// 15).
-fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
+///
+/// A state the plug-in refuses is returned, and leaves what it plays, as in
+/// [`PluginHost::load_sound`]: the document's overlay goes with that state
+/// and is withheld, until an edit sets a parameter. Unlike there, a plug-in
+/// that cannot give its settings is given the state all the same: the
+/// document has it already, and it normally loads.
+#[must_use]
+fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) -> Option<Refusal> {
     let want_state = want.state.as_ref().map(|(sid, _)| *sid);
+    if l.refused.is_some() && l.refused != want_state {
+        // Another state is wanted: the refused one is tried again when it
+        // is wanted again.
+        l.refused = None;
+        l.refused_bytes = None;
+        l.keep_refused = false;
+        l.withheld.clear();
+    }
+    let mut refusal = None;
     let applied = want_state == l.applied_state && same_bytes(want, &mut l.applied_bytes);
     // A refused state is tried once while it is wanted: a plug-in that
     // applies part of it before giving up would undo the edits made since.
@@ -2424,20 +2717,56 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     id.0,
                     bytes.len()
                 );
-                if l.inst.load_state(bytes).is_err() {
-                    l.refused = Some(*sid);
-                    l.refused_bytes = Some(bytes.clone());
-                    l.keep_refused = true;
+                let coming = queued(l);
+                let old = held_sound(l).ok();
+                let swap = match &old {
+                    Some(old) => swap_state(l, bytes, old),
+                    None => match l.inst.load_state(bytes) {
+                        Ok(()) => Swap::Loaded,
+                        Err(e) => Swap::Kept(reason(e)),
+                    },
+                };
+                let (why, lost) = match swap {
+                    Swap::Loaded => (None, false),
+                    Swap::Kept(why) => (Some(why), false),
+                    Swap::Lost(why) => (Some(why), true),
+                };
+                if let Some(why) = why {
+                    crate::plugin_trace!("host", "slot={} state refused: {why}", id.0);
+                    let unread = old.is_none();
+                    let comeback = old.filter(|_| lost).map(|held| Comeback {
+                        song: want_state,
+                        held,
+                    });
+                    if comeback.is_some() {
+                        return Some(Refusal { why, comeback });
+                    }
+                    refusal = Some(Refusal { why, comeback });
+                    refuse_state(l, *sid, bytes);
+                    let stays = keep_playing(l, want);
+                    if unread {
+                        // Nothing was put back: it may have part of the
+                        // refused state.
+                        l.base = current_values(l.inst.as_mut());
+                    }
+                    if stays || unread {
+                        // No stored state holds what it plays: the next
+                        // one wanted is loaded, the last one too.
+                        l.applied_state = Some(*sid);
+                        l.applied_bytes = Some(Arc::default());
+                    }
                 } else {
                     l.refused = None;
                     l.refused_bytes = None;
                     l.keep_refused = false;
+                    l.withheld.clear();
                     l.applied_state = Some(*sid);
                     l.applied_bytes = Some(bytes.clone());
                     l.base = current_values(l.inst.as_mut());
                     l.sent.clear();
                     l.pending.clear();
                     forget_own_change(id, l);
+                    push_loaded(l, &coming, &want.params);
                 }
             }
             None => {
@@ -2474,10 +2803,11 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
         let doc = want.params.get(p).copied();
         doc == pend.doc && doc != Some(pend.value)
     });
+    let params = overlay_to_send(l, &want.params);
     let removed: Vec<(ParamId, Option<f64>)> = l
         .sent
         .keys()
-        .filter(|k| !want.params.contains_key(k) && !l.pending.contains_key(k))
+        .filter(|k| !params.contains_key(k) && !l.pending.contains_key(k))
         .map(|k| (*k, l.base.get(k).copied()))
         .collect();
     if removed.iter().any(|(_, v)| v.is_some()) {
@@ -2504,8 +2834,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
     }
     // Decided before any is sent: a push changes neither `pending` nor
     // another parameter's `sent`.
-    let overlay: Vec<(ParamId, f64)> = want
-        .params
+    let overlay: Vec<(ParamId, f64)> = params
         .iter()
         .filter(|(p, v)| !l.pending.contains_key(p) && l.sent.get(p) != Some(v))
         .map(|(p, v)| (*p, *v))
@@ -2523,6 +2852,32 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
             l.sent.insert(p, v);
         }
     }
+    refusal
+}
+
+/// `l` plays on after it refused the document's state: the document's
+/// overlay is withheld, and the values it was sent stay, as part of what it
+/// plays. True when there was one.
+fn keep_playing(l: &mut Live, want: &Want) -> bool {
+    l.withheld.clone_from(&want.params);
+    let stay: Vec<ParamId> = l
+        .sent
+        .keys()
+        // One the document has yet to catch up with stays pending.
+        .filter(|p| {
+            l.pending
+                .get(p)
+                .is_none_or(|x| x.doc != want.params.get(p).copied())
+        })
+        .copied()
+        .collect();
+    for p in &stay {
+        l.pending.remove(p);
+        if let Some(v) = l.sent.remove(p) {
+            l.base.insert(*p, v);
+        }
+    }
+    !stay.is_empty()
 }
 
 /// An overlay as trace values (only built inside `plugin_trace!`).
@@ -2541,7 +2896,7 @@ fn automated_and(
     all
 }
 
-fn current_values(inst: &mut dyn PluginInstance) -> BTreeMap<ParamId, f64> {
+pub(crate) fn current_values(inst: &mut dyn PluginInstance) -> BTreeMap<ParamId, f64> {
     let ids: Vec<ParamId> = inst.info().params.iter().map(|p| p.id).collect();
     ids.into_iter()
         .filter_map(|id| inst.param_value(id).map(|v| (id, v)))

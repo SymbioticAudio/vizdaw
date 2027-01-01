@@ -103,6 +103,14 @@ impl EditorHost {
         }
     }
 
+    /// A menu of ours opens over the editor: the keyboard comes to our
+    /// window if the editor has it.
+    pub fn take_keyboard(&self) {
+        if let Err(e) = win32::take_keyboard(self.container) {
+            core_fsafe::app_log!("plug-in window: the keyboard could not be taken: {e}");
+        }
+    }
+
     /// The editor could not detach: the container goes under the
     /// message-only window, hidden, so GPUI destroying its window leaves it
     /// alive.

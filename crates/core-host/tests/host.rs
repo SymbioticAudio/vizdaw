@@ -6,39 +6,23 @@
 mod common;
 
 use common::plugin;
+use common::script::*;
 use core_engine::backend::AudioBackend;
-use core_engine::engine::{Engine, EngineConfig, find_sequence};
+use core_engine::engine::{Engine, find_sequence};
 use core_engine::fixtures::{Builder, demo_document};
-use core_engine::offline::{OfflineBackend, OfflineSinks};
-use core_host::{OfflineRender, PluginHost, PluginKind};
+use core_engine::offline::OfflineBackend;
+use core_host::queue::PARAM_QUEUE;
+use core_host::{HostError, OfflineRender, ParamEvent, PluginHost, PluginKind};
 use core_model::command::{Command, MixerCmd};
 use core_model::document::Document;
 use core_model::history::History;
 use core_model::ids::{PluginInstanceId, SeqId};
 use core_model::mixer::{ParamId, PluginFormat, StripKind};
 use core_model::selection::ViewFilter;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-
-const SR: f64 = 48_000.0;
-const WAIT: Duration = Duration::from_secs(10);
-
-fn host(max: u32) -> PluginHost {
-    let mut h = PluginHost::new(SR, max).unwrap();
-    for (p, _) in core_host::clap::list_bundle(&test_plugins::bundle()).unwrap() {
-        h.register_path(PluginFormat::Clap, &p.id, test_plugins::bundle());
-    }
-    h
-}
-
-fn engine(h: &PluginHost, max: u32) -> (Engine, OfflineBackend) {
-    let mut cfg = EngineConfig::new(SR);
-    cfg.max_frames = max;
-    let (mut e, r) = Engine::new(cfg, Box::new(OfflineSinks::new(1 << 16).with_tone())).unwrap();
-    e.set_insert_factory(Box::new(h.factory()));
-    let mut b = OfflineBackend::new(SR, 256);
-    b.start(r).unwrap();
-    (e, b)
-}
 
 /// The demo with a Test Gain insert on the built-in synth's strip.
 fn with_gain() -> (History, SeqId, PluginInstanceId) {
@@ -48,23 +32,6 @@ fn with_gain() -> (History, SeqId, PluginInstanceId) {
     let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
     let id = b.insert(synth, plugin("vizdaw.test.gain")).unwrap();
     (History::new(b.finish()), song, id)
-}
-
-/// Peak of the next `frames` frames.
-fn peak(b: &mut OfflineBackend, frames: usize) -> f32 {
-    let mut p = 0.0f32;
-    let mut done = 0;
-    while done < frames {
-        b.block(256);
-        p = b.output(256).0.iter().fold(p, |m, x| m.max(x.abs()));
-        done += 256;
-    }
-    p
-}
-
-fn run(h: &mut History, cmd: MixerCmd) {
-    h.execute(&Command::Mixer(cmd), &ViewFilter::default())
-        .unwrap();
 }
 
 #[test]
@@ -488,352 +455,6 @@ fn a_larger_block_size_reactivates_plugins() {
     assert!(done, "plugins re-activated for 2048-frame blocks");
     assert_eq!(engine.counters().xruns, 0);
     drop(engine);
-}
-
-// ---------------------------------------------------------------------------
-// A scripted plugin (registered as an AU so it does not clash with the CLAP
-// test bundle): its processor emits the parameter events a test queues and
-// records every value the host sends, so tests can see exactly what the
-// plugin holds.
-
-use core_engine::graph::ProcessStatus;
-use core_host::queue::PARAM_QUEUE;
-use core_host::{
-    AudioPortInfo, AudioProcessor, HostError, InstanceEvents, LoadRequest, ParamEvent, ParamInfo,
-    PluginEditor, PluginFormat as HostFormat, PluginInfo, PluginInstance, PortRole, PrepareJob,
-    Prepared, ProcessCtx, Tail,
-};
-use core_model::mixer::PluginRef;
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
-const GAIN: ParamId = ParamId(0);
-const OTHER: ParamId = ParamId(1);
-/// A read-only meter (with the `meter` switch).
-const METER: ParamId = ParamId(2);
-/// The own-change quiet time of the scripted plug-in's hosts.
-const QUIET: Duration = Duration::from_millis(30);
-
-#[derive(Default)]
-struct Script {
-    /// What the plugin holds.
-    held: Mutex<BTreeMap<ParamId, f64>>,
-    /// Events its processor emits at the next block.
-    events: Mutex<VecDeque<ParamEvent>>,
-    /// Ask for a restart at the next idle.
-    restart: AtomicBool,
-    /// Events the instance reports from the main thread (as AU listeners
-    /// do) at the next `gestures()`.
-    ui: Mutex<VecDeque<ParamEvent>>,
-    /// Every `set_params` call, in order.
-    sets: Mutex<Vec<Vec<(ParamId, f64)>>>,
-    /// Whether it names its parameters for a refresh, as the bundled
-    /// Multi-Q does.
-    refresh: AtomicBool,
-    /// Every value its processors received, in order.
-    received: Mutex<Vec<(ParamId, f64)>>,
-    /// The plug-in posted a "values changed" notice: reported by the next
-    /// `idle` as `params_changed` (B-018).
-    own: AtomicBool,
-    /// It posts that notice for the host's writes too (`set_params`,
-    /// `load_state` and values its processor receives), as some plug-ins
-    /// do.
-    notice_on_write: AtomicBool,
-    /// `save_state` answers empty bytes.
-    empty_state: AtomicBool,
-    /// `load_state` refuses every state.
-    refuse_state: AtomicBool,
-    /// A refused `load_state` leaves `Gain` at 9 all the same, as a plug-in
-    /// that reads part of a state before it gives up.
-    half_apply: AtomicBool,
-    /// `Other` is a stepped parameter.
-    stepped_other: AtomicBool,
-    /// It also lists a read-only meter, `METER`.
-    meter: AtomicBool,
-    /// Notices `idle` reported.
-    notices: AtomicUsize,
-}
-
-impl Script {
-    fn held(&self, p: ParamId) -> f64 {
-        self.held.lock().unwrap()[&p]
-    }
-    fn emit(&self, events: &[ParamEvent]) {
-        self.events.lock().unwrap().extend(events.iter().copied());
-    }
-    fn notice_for_write(&self) {
-        if self.notice_on_write.load(Ordering::Relaxed) {
-            self.own.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-/// The plug-in changes `p` to `v` itself (a preset it loads): no gesture,
-/// only its "values changed" notice.
-fn own(s: &Script, p: ParamId, v: f64) {
-    s.held.lock().unwrap().insert(p, v);
-    s.own.store(true, Ordering::Relaxed);
-}
-
-fn fake_ref() -> PluginRef {
-    PluginRef {
-        format: PluginFormat::Au,
-        id: "test/fake/vizd".into(),
-        name: "Fake".into(),
-        vendor: "VizDAW".into(),
-        version: "1.0.0".into(),
-    }
-}
-
-fn fake_info() -> PluginInfo {
-    let port = |name: &str| AudioPortInfo {
-        name: name.into(),
-        channels: 2,
-        role: PortRole::Main,
-    };
-    let param = |id, name: &str, default| ParamInfo {
-        id,
-        name: name.into(),
-        module: String::new(),
-        min: 0.0,
-        max: 10.0,
-        default,
-        stepped: false,
-        automatable: true,
-        hidden: false,
-        read_only: false,
-        taper: Default::default(),
-        unit: Default::default(),
-        choices: Vec::new(),
-    };
-    PluginInfo {
-        plugin: fake_ref(),
-        kind: PluginKind::Effect,
-        inputs: vec![port("In")],
-        outputs: vec![port("Out")],
-        note_input: false,
-        params: vec![param(GAIN, "Gain", 1.0), param(OTHER, "Other", 0.0)],
-        latency: 0,
-        tail: Tail::None,
-    }
-}
-
-struct FakeFormat(Arc<Script>);
-
-impl HostFormat for FakeFormat {
-    fn format(&self) -> PluginFormat {
-        PluginFormat::Au
-    }
-    fn prepare(&self, _req: &LoadRequest) -> PrepareJob {
-        Box::new(|| Ok(Prepared(Box::new(()))))
-    }
-    fn finish(
-        &mut self,
-        _req: &LoadRequest,
-        _prepared: Prepared,
-    ) -> Result<Box<dyn PluginInstance>, HostError> {
-        *self.0.held.lock().unwrap() = BTreeMap::from([(GAIN, 1.0), (OTHER, 0.0)]);
-        let mut info = fake_info();
-        if self.0.stepped_other.load(Ordering::Relaxed) {
-            for p in info.params.iter_mut().filter(|p| p.id == OTHER) {
-                p.stepped = true;
-            }
-        }
-        if self.0.meter.load(Ordering::Relaxed) {
-            let mut meter = info.params[0].clone();
-            meter.id = METER;
-            meter.name = "Meter".into();
-            meter.default = 0.0;
-            meter.read_only = true;
-            info.params.push(meter);
-            self.0.held.lock().unwrap().insert(METER, 0.0);
-        }
-        Ok(Box::new(FakeInstance {
-            script: self.0.clone(),
-            info,
-            active: false,
-        }))
-    }
-}
-
-struct FakeInstance {
-    script: Arc<Script>,
-    info: PluginInfo,
-    active: bool,
-}
-
-struct FakeProcessor {
-    script: Arc<Script>,
-    blocks: u64,
-}
-
-impl AudioProcessor for FakeProcessor {
-    fn process(&mut self, ctx: &mut ProcessCtx<'_>) -> ProcessStatus {
-        self.blocks += 1;
-        {
-            let mut held = self.script.held.lock().unwrap();
-            for c in ctx.params_in {
-                held.insert(c.id, c.value);
-                self.script.received.lock().unwrap().push((c.id, c.value));
-            }
-            if !ctx.params_in.is_empty() {
-                self.script.notice_for_write();
-            }
-        }
-        // The user moves the plugin's own controls.
-        while let Some(e) = self.script.events.lock().unwrap().pop_front() {
-            if let ParamEvent::Value(p, v) = e {
-                self.script.held.lock().unwrap().insert(p, v);
-            }
-            ctx.params_out.push(e);
-        }
-        for (o, i) in ctx.outputs.iter_mut().zip(ctx.input.iter()) {
-            let n = ctx.frames as usize;
-            o[..n].copy_from_slice(&i[..n]);
-        }
-        ProcessStatus::Ok
-    }
-    fn reset(&mut self) {}
-}
-
-impl FakeInstance {
-    /// Takes the plug-in's "values changed" notice, counting it.
-    fn notice(&self) -> bool {
-        let n = self.script.own.swap(false, Ordering::Relaxed);
-        if n {
-            self.script.notices.fetch_add(1, Ordering::Relaxed);
-        }
-        n
-    }
-}
-
-impl PluginInstance for FakeInstance {
-    fn info(&self) -> &PluginInfo {
-        &self.info
-    }
-    fn activate(&mut self, _sr: f64, _max: u32) -> Result<Box<dyn AudioProcessor>, HostError> {
-        assert!(!self.active, "activated twice");
-        self.active = true;
-        Ok(Box::new(FakeProcessor {
-            script: self.script.clone(),
-            blocks: 0,
-        }))
-    }
-    fn deactivate(&mut self, _processor: Box<dyn AudioProcessor>) {
-        assert!(self.active, "deactivated while inactive");
-        self.active = false;
-    }
-    fn is_active(&self) -> bool {
-        self.active
-    }
-    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
-        if self.script.empty_state.load(Ordering::Relaxed) {
-            return Ok(Vec::new());
-        }
-        let held = self.script.held.lock().unwrap();
-        Ok(held
-            .iter()
-            .map(|(k, v)| format!("{}={v};", k.0))
-            .collect::<String>()
-            .into_bytes())
-    }
-    fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
-        if self.script.refuse_state.load(Ordering::Relaxed) {
-            if self.script.half_apply.load(Ordering::Relaxed) {
-                self.script.held.lock().unwrap().insert(GAIN, 9.0);
-            }
-            return Err(HostError::StateRejected("a newer version's".into()));
-        }
-        let text = String::from_utf8(data.to_vec()).unwrap();
-        let mut held = self.script.held.lock().unwrap();
-        for kv in text.split(';').filter(|s| !s.is_empty()) {
-            let (k, v) = kv.split_once('=').unwrap();
-            held.insert(ParamId(k.parse().unwrap()), v.parse().unwrap());
-        }
-        drop(held);
-        self.script.notice_for_write();
-        Ok(())
-    }
-    fn set_params(&mut self, values: &[(ParamId, f64)]) -> Result<(), HostError> {
-        self.script.sets.lock().unwrap().push(values.to_vec());
-        let mut held = self.script.held.lock().unwrap();
-        for (k, v) in values {
-            held.insert(*k, *v);
-        }
-        drop(held);
-        self.script.notice_for_write();
-        Ok(())
-    }
-    fn param_value(&mut self, id: ParamId) -> Option<f64> {
-        self.script.held.lock().unwrap().get(&id).copied()
-    }
-    fn values_to_refresh(&self) -> Vec<ParamId> {
-        if self.script.refresh.load(Ordering::Relaxed) {
-            vec![GAIN, OTHER]
-        } else {
-            Vec::new()
-        }
-    }
-    fn editor(&mut self) -> Option<&mut dyn PluginEditor> {
-        None
-    }
-    fn idle(&mut self) -> InstanceEvents {
-        InstanceEvents {
-            restart: self.script.restart.swap(false, Ordering::Relaxed),
-            params_changed: self.notice(),
-            ..InstanceEvents::default()
-        }
-    }
-    fn gestures(&mut self) -> Vec<ParamEvent> {
-        let events: Vec<ParamEvent> = self.script.ui.lock().unwrap().drain(..).collect();
-        for e in &events {
-            if let ParamEvent::Value(p, v) = e {
-                self.script.held.lock().unwrap().insert(*p, *v);
-            }
-        }
-        events
-    }
-}
-
-/// The demo with the scripted plugin as an insert on the synth's strip,
-/// loaded (its processor on the shelf, no engine yet).
-fn with_fake() -> (History, SeqId, PluginInstanceId, PluginHost, Arc<Script>) {
-    with_script(Arc::new(Script::default()))
-}
-
-/// [`with_fake`] with a script set up before the plug-in loads.
-fn with_script(script: Arc<Script>) -> (History, SeqId, PluginInstanceId, PluginHost, Arc<Script>) {
-    let doc = demo_document().unwrap();
-    let song = find_sequence(&doc, "Song").unwrap();
-    let mut b = Builder::from_doc(doc);
-    let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
-    let id = b.insert(synth, fake_ref()).unwrap();
-    let hist = History::new(b.finish());
-    let mut h = host(4096);
-    h.set_own_change_quiet(QUIET);
-    h.add_format(Box::new(FakeFormat(script.clone())));
-    h.sync(hist.doc());
-    let r = h.wait_ready(WAIT);
-    assert_eq!(r.loaded, vec![id], "{:?}", r.failed);
-    (hist, song, id, h, script)
-}
-
-/// One timer tick: a few blocks, then `service`.
-fn tick(
-    host: &mut PluginHost,
-    engine: &mut Engine,
-    be: &mut OfflineBackend,
-    hist: &History,
-    song: SeqId,
-) -> core_host::IdleReport {
-    peak(be, 512);
-    host.service(engine, hist.doc(), song).unwrap()
-}
-
-fn gain_params(hist: &History, id: PluginInstanceId) -> Vec<(ParamId, f64)> {
-    let slot = hist.doc().plugin_slot(id).unwrap();
-    slot.params.iter().map(|(k, v)| (*k, *v)).collect()
 }
 
 #[test]
@@ -1834,56 +1455,6 @@ fn only_turning_a_plugin_off_unloads_it_blocklisted_and_missing_ones_keep_runnin
 // ---------------------------------------------------------------------------
 // Task 9b: an automated parameter keeps its static value across a capture.
 
-/// The scripted plugin as an insert on the synth's strip, with a lane of
-/// `Song` automating `params` of it (plus hostile automation: a parameter
-/// it does not list, and a second slot's parameter whose slot is then
-/// removed), loaded, with the static values `statics` committed first.
-fn with_fake_automated(
-    params: &[ParamId],
-    statics: &[(ParamId, f64)],
-) -> (History, SeqId, PluginInstanceId, PluginHost, Arc<Script>) {
-    use core_model::automation::AutomationTarget;
-    use core_model::event::{EventBody, EventSpec};
-    use core_model::time::Tick;
-    let doc = demo_document().unwrap();
-    let song = find_sequence(&doc, "Song").unwrap();
-    let mut b = Builder::from_doc(doc);
-    let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
-    let id = b.insert(synth, fake_ref()).unwrap();
-    let gone = b.insert(synth, plugin("vizdaw.test.gain")).unwrap();
-    let lane = b.lane(song, "Auto", None).unwrap();
-    let mut targets: Vec<AutomationTarget> = params
-        .iter()
-        .map(|p| AutomationTarget::PluginParam(id, *p))
-        .collect();
-    targets.push(AutomationTarget::PluginParam(id, ParamId(999)));
-    targets.push(AutomationTarget::PluginParam(gone, OTHER));
-    let events = targets
-        .into_iter()
-        .map(|target| EventSpec::new(Tick(0), EventBody::automation(target, 0.5)))
-        .collect();
-    b.events(song, lane, events).unwrap();
-    b.mixer(MixerCmd::RemoveInsert { slot: gone }).unwrap();
-    let mut hist = History::new(b.finish());
-    if !statics.is_empty() {
-        run(
-            &mut hist,
-            MixerCmd::SetPluginParams {
-                slot: id,
-                params: statics.to_vec(),
-            },
-        );
-    }
-    let script = Arc::new(Script::default());
-    let mut h = host(4096);
-    h.set_own_change_quiet(QUIET);
-    h.add_format(Box::new(FakeFormat(script.clone())));
-    h.sync(hist.doc());
-    let r = h.wait_ready(WAIT);
-    assert_eq!(r.loaded, vec![id], "{:?}", r.failed);
-    (hist, song, id, h, script)
-}
-
 /// The plugin's saved state as `(param, value)` pairs.
 fn blob_values(hist: &History, id: PluginInstanceId) -> BTreeMap<u64, f64> {
     let slot = hist.doc().plugin_slot(id).unwrap();
@@ -2566,7 +2137,8 @@ fn a_window_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
     let (mut hist, _song, id, mut host, script) = with_fake();
     let saved = b"0=3;1=7;";
     let blob = hist.capture_state(id, saved).unwrap();
-    script.refuse_state.store(true, Ordering::Relaxed);
+    let refused = String::from_utf8(saved.to_vec()).unwrap();
+    script.refused_states.lock().unwrap().push(refused);
     host.sync(hist.doc());
     script.ui.lock().unwrap().extend([
         ParamEvent::Begin(GAIN),
@@ -2601,10 +2173,15 @@ fn a_window_edit_after_a_refused_state_keeps_the_state_and_the_edit() {
 fn a_refused_state_is_not_tried_again_over_an_edit() {
     let (mut hist, _song, id, mut host, script) = with_fake();
     hist.capture_state(id, b"0=3;1=7;").unwrap();
-    script.refuse_state.store(true, Ordering::Relaxed);
-    script.half_apply.store(true, Ordering::Relaxed);
+    script
+        .refused_states
+        .lock()
+        .unwrap()
+        .push("0=3;1=7;".into());
     host.sync(hist.doc());
-    assert_eq!(script.held(GAIN), 9.0, "tried");
+    let loads = script.loads.lock().unwrap().clone();
+    assert_eq!(loads.first().map(String::as_str), Some("0=3;1=7;"), "tried");
+    assert_eq!(script.held(GAIN), 1.0, "and what it applied taken back");
     script.ui.lock().unwrap().extend([
         ParamEvent::Begin(GAIN),
         ParamEvent::Value(GAIN, 0.7),
@@ -2616,8 +2193,9 @@ fn a_refused_state_is_not_tried_again_over_an_edit() {
         host.sync(hist.doc());
         assert_eq!(script.held(GAIN), 0.7, "the edit still plays");
     }
+    assert_eq!(*script.loads.lock().unwrap(), loads, "not tried again");
     // Another state loads; an undo back to the refused one tries it again.
-    script.refuse_state.store(false, Ordering::Relaxed);
+    script.refused_states.lock().unwrap().clear();
     hist.execute(
         &Command::Mixer(MixerCmd::SetPluginState {
             slot: id,
@@ -2727,5 +2305,368 @@ fn a_moving_meter_is_not_an_own_change() {
     own(&script, OTHER, 4.0);
     let reports = meter_ticks(&mut host, &mut engine, &mut be, true);
     assert_eq!(reports, vec![id], "the meter does not hold the report back");
+    drop(engine);
+}
+
+/// An undo to a state the plug-in refuses part way: what it played is put
+/// back, whole, and the song keeps the state it asked for.
+#[test]
+fn undo_to_a_state_the_plugin_refuses_keeps_what_it_plays() {
+    let (mut hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let old = "0=0.25;1=3;";
+    let blob = hist.capture_state(id, old.as_bytes()).unwrap();
+    host.sync(hist.doc());
+
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=4;soft=0.5;"[..]),
+        },
+    );
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginParams {
+            slot: id,
+            params: vec![(OTHER, 6.0)],
+        },
+    );
+    host.sync(hist.doc());
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    script.refused_states.lock().unwrap().push(old.into());
+    hist.undo().unwrap();
+    hist.undo().unwrap();
+    script.loads.lock().unwrap().clear();
+    host.sync(hist.doc());
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!((script.held(GAIN), script.held(OTHER)), (0.75, 6.0));
+    assert_eq!(*script.soft.lock().unwrap(), Some(0.5));
+    assert_eq!(script.loads.lock().unwrap().len(), 2, "tried once");
+    assert_eq!(host.capture(&mut hist, id).unwrap(), blob);
+    // Redo plays on as before.
+    hist.redo().unwrap();
+    host.sync(hist.doc());
+    assert_eq!((script.held(GAIN), script.held(OTHER)), (0.75, 4.0));
+    drop(engine);
+}
+
+/// The same when it will not take its own state back either: a fresh
+/// instance plays it.
+#[test]
+fn undo_refused_both_ways_restarts_the_plugin_with_what_it_played() {
+    let (mut hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let blob = hist.capture_state(id, b"0=0.25;1=3;").unwrap();
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=4;soft=0.5;"[..]),
+        },
+    );
+    host.sync(hist.doc());
+    script.refuse_until.store(1, Ordering::Relaxed);
+    hist.undo().unwrap();
+    let mut loaded = Vec::new();
+    let start = Instant::now();
+    while loaded.is_empty() && start.elapsed() < Duration::from_secs(2) {
+        loaded = tick(&mut host, &mut engine, &mut be, &hist, song).loaded;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(loaded, vec![id]);
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!((script.held(GAIN), script.held(OTHER)), (0.75, 4.0));
+    assert_eq!(*script.soft.lock().unwrap(), Some(0.5));
+    assert_eq!(host.capture(&mut hist, id).unwrap(), blob);
+    // Redo loads the stored state, over an edit made since.
+    host.set_param(id, OTHER, 9.0);
+    hist.redo().unwrap();
+    host.sync(hist.doc());
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!((script.held(GAIN), script.held(OTHER)), (0.75, 4.0));
+    drop(engine);
+}
+
+/// The playing plug-in, its song at a second state (0.75, 4, `soft` 0.5);
+/// one undo goes to `VALUED` with 3.5 for `Other` over it.
+fn over_a_valued_state() -> (
+    History,
+    SeqId,
+    PluginInstanceId,
+    PluginHost,
+    Arc<Script>,
+    Engine,
+    OfflineBackend,
+) {
+    let (mut hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let values = BTreeMap::from([(OTHER, 3.5)]);
+    hist.capture_state_keeping(id, VALUED.as_bytes(), &values)
+        .unwrap();
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=4;soft=0.5;"[..]),
+        },
+    );
+    for _ in 0..4 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    (hist, song, id, host, script, engine, be)
+}
+
+const VALUED: &str = "0=0.25;1=3;";
+
+fn plays(s: &Script) -> (f64, f64, Option<f64>) {
+    (s.held(GAIN), s.held(OTHER), *s.soft.lock().unwrap())
+}
+
+/// Several ticks: the slots reported as refusing a state.
+fn refusals(
+    host: &mut PluginHost,
+    engine: &mut Engine,
+    be: &mut OfflineBackend,
+    hist: &History,
+    song: SeqId,
+) -> Vec<PluginInstanceId> {
+    (0..5)
+        .flat_map(|_| tick(host, engine, be, hist, song).rejected_state)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// A plug-in that cannot give its settings now: there is no way back, but
+/// the undone state normally loads.
+#[test]
+fn undo_loads_its_state_when_the_old_settings_cannot_be_read() {
+    let (mut hist, song, _id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.save_fails.store(true, Ordering::Relaxed);
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(plays(&script), (0.25, 3.5, None));
+    drop(engine);
+}
+
+#[test]
+fn an_unreadable_plugin_that_refuses_an_undo_is_reported() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.save_fails.store(true, Ordering::Relaxed);
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(told, vec![id], "once");
+    assert_eq!(script.held(OTHER), 4.0, "that version's value is not sent");
+    // It has part of the refused state: a redo loads its own again.
+    assert_eq!(script.held(GAIN), 0.25);
+    hist.redo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    drop(engine);
+}
+
+/// The undone version's own values belong to the state the plug-in refused:
+/// they do not go over what it plays. Edits made after that do.
+#[test]
+fn a_refused_undo_is_reported_and_sends_none_of_its_values() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    let old = (0.75, 4.0, Some(0.5));
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    // Undo, redo and undo again: refused and reported each time.
+    for _ in 0..2 {
+        hist.undo().unwrap();
+        let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert_eq!(told, vec![id], "once");
+        assert_eq!(plays(&script), old);
+        hist.redo().unwrap();
+        let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert!(told.is_empty(), "{told:?}");
+        assert_eq!(plays(&script), old);
+    }
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    // A restart does not send them either, nor takes them for its own.
+    script.restart.store(true, Ordering::Relaxed);
+    assert!(until_reloaded(&mut host, &mut engine, &mut be, &hist, song));
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(plays(&script), old);
+    assert!(host.pending_own_changes().is_empty());
+    // What a preset saved now would hold.
+    let riding = std::collections::BTreeSet::from([OTHER]);
+    let now = host.read_sound(hist.doc(), id, &riding).unwrap();
+    assert_eq!(now.params.get(&OTHER), Some(&4.0));
+    // The song keeps its own.
+    host.capture(&mut hist, id).unwrap();
+    assert_eq!(gain_params(&hist, id), vec![(OTHER, 3.5)]);
+    for (param, v) in [(GAIN, 0.6), (OTHER, 5.0)] {
+        run(
+            &mut hist,
+            MixerCmd::SetPluginParams {
+                slot: id,
+                params: vec![(param, v)],
+            },
+        );
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        assert_eq!(script.held(param), v, "a later edit goes through");
+        hist.undo().unwrap();
+        for _ in 0..3 {
+            tick(&mut host, &mut engine, &mut be, &hist, song);
+        }
+        assert_eq!(plays(&script), old, "and its undo");
+    }
+    drop(engine);
+}
+
+/// Refused both ways, the fresh instance plays the old sound without them.
+#[test]
+fn a_restart_after_a_refused_undo_sends_none_of_its_values() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.refuse_until.store(1, Ordering::Relaxed);
+    hist.undo().unwrap();
+    let mut told = Vec::new();
+    let start = Instant::now();
+    while script.made.load(Ordering::Relaxed) < 2 && start.elapsed() < Duration::from_secs(2) {
+        told.extend(refusals(&mut host, &mut engine, &mut be, &hist, song));
+    }
+    told.extend(refusals(&mut host, &mut engine, &mut be, &hist, song));
+    assert_eq!(told, vec![id], "once");
+    assert_eq!(plays(&script), (0.75, 4.0, Some(0.5)));
+    drop(engine);
+}
+
+/// Who sets a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Mixer,
+    Window,
+    /// The plug-in itself, by a preset of its own.
+    Own,
+}
+
+#[test]
+fn a_mixer_control_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Mixer);
+}
+
+#[test]
+fn the_plugin_window_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Window);
+}
+
+#[test]
+fn a_plugins_own_change_can_set_the_value_a_refused_undo_withholds() {
+    sets_a_withheld_switch(By::Own);
+}
+
+/// The refused version has a switch at 1 while the plug-in plays 0; `by`
+/// can set it to 1 all the same.
+fn sets_a_withheld_switch(by: By) {
+    let script = Arc::new(Script::default());
+    script.stepped_other.store(true, Ordering::Relaxed);
+    let (mut hist, song, id, mut host, script) = with_script(script);
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    let on = BTreeMap::from([(OTHER, 1.0)]);
+    hist.capture_state_keeping(id, VALUED.as_bytes(), &on)
+        .unwrap();
+    host.sync(hist.doc());
+    run(
+        &mut hist,
+        MixerCmd::SetPluginState {
+            slot: id,
+            bytes: Arc::from(&b"0=0.75;1=0;"[..]),
+        },
+    );
+    host.sync(hist.doc());
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    let told = refusals(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(told, vec![id]);
+    assert_eq!(script.held(OTHER), 0.0, "withheld");
+    assert_eq!(gain_params(&hist, id), vec![(OTHER, 1.0)]);
+
+    let mut set = |host: &mut PluginHost, hist: &mut History, by: By, v: f64| {
+        let step = MixerCmd::SetPluginParams {
+            slot: id,
+            params: vec![(OTHER, v)],
+        };
+        match by {
+            By::Mixer => {
+                host.set_param(id, OTHER, v);
+                run(hist, step);
+            }
+            By::Window => script.emit(&[
+                ParamEvent::Begin(OTHER),
+                ParamEvent::Value(OTHER, v),
+                ParamEvent::End(OTHER),
+            ]),
+            By::Own => own(&script, OTHER, v),
+        }
+        for _ in 0..5 {
+            let r = tick(host, &mut engine, &mut be, hist, song);
+            PluginHost::commit_gestures(hist, &r.gestures).unwrap();
+        }
+        script.held(OTHER)
+    };
+    if by != By::Own {
+        // Another value, and its undo: back to what played.
+        assert_eq!(set(&mut host, &mut hist, by, 5.0), 5.0, "{by:?}");
+        hist.undo().unwrap();
+    }
+    assert_eq!(set(&mut host, &mut hist, by, 1.0), 1.0, "{by:?}: on");
+    if by != By::Own {
+        assert_eq!(set(&mut host, &mut hist, by, 0.0), 0.0, "{by:?}: off");
+        assert_eq!(set(&mut host, &mut hist, by, 1.0), 1.0, "{by:?}: on");
+    }
+    drop(engine);
+}
+
+/// Undoing an edit to another value returns to what played, and to
+/// the song's value once the user had set that.
+#[test]
+fn undoing_an_edit_after_a_refused_undo_returns_to_what_played() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = over_a_valued_state();
+    script.refused_states.lock().unwrap().push(VALUED.into());
+    hist.undo().unwrap();
+    refusals(&mut host, &mut engine, &mut be, &hist, song);
+    for (first, played) in [(None, 4.0), (Some(3.5), 3.5)] {
+        for v in first.into_iter().chain([5.0]) {
+            host.set_param(id, OTHER, v);
+            run(
+                &mut hist,
+                MixerCmd::SetPluginParams {
+                    slot: id,
+                    params: vec![(OTHER, v)],
+                },
+            );
+            refusals(&mut host, &mut engine, &mut be, &hist, song);
+            assert_eq!(script.held(OTHER), v);
+        }
+        hist.undo().unwrap();
+        refusals(&mut host, &mut engine, &mut be, &hist, song);
+        assert_eq!(script.held(OTHER), played);
+    }
     drop(engine);
 }

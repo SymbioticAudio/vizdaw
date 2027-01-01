@@ -72,15 +72,21 @@ pub(crate) fn expecting<T>(files: &[FileDigest], f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Notes for [`recording_reads`] that `path` was read and is known by
+/// `digest`.
+pub(crate) fn note_read(path: std::path::PathBuf, digest: [u8; 32]) {
+    READ.with(|c| {
+        if let Some(read) = c.borrow_mut().as_mut() {
+            read.push((path, digest));
+        }
+    });
+}
+
 /// Notes `bytes`, read from `path`, for [`recording_reads`], and checks
 /// them against [`expecting`]'s digest of `path`.
 fn check_read(path: &std::path::Path, bytes: &[u8]) -> Result<(), VizError> {
     let digest: [u8; 32] = *blake3::hash(bytes).as_bytes();
-    READ.with(|c| {
-        if let Some(read) = c.borrow_mut().as_mut() {
-            read.push((path.to_path_buf(), digest));
-        }
-    });
+    note_read(path.to_path_buf(), digest);
     let changed = EXPECTED.with(|c| {
         c.borrow()
             .as_ref()

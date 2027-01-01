@@ -445,6 +445,16 @@ pub(crate) fn key<'l>(
     words.join(" ")
 }
 
+/// The strip's row and the send's target row that a send curve's key names.
+pub(crate) fn send_of(key: &str) -> Option<(usize, usize)> {
+    let mut words = key.split(' ');
+    if words.next() != Some("send") {
+        return None;
+    }
+    let strip = words.next()?.parse().ok()?;
+    Some((strip, send_word(words.next()?)?.0))
+}
+
 /// The strip's row and the plug-in that a plug-in curve's key names.
 pub(crate) fn plugin_of(key: &str) -> Option<(usize, PluginAt)> {
     let mut words = key.split(' ');

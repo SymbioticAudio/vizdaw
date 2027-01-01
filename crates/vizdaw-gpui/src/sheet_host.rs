@@ -22,10 +22,11 @@ use crate::appearance::ThemedCorners as _;
 use futures::channel::oneshot;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Context, Div, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement,
-    PromptButton, PromptHandle, PromptLevel, PromptResponse, Render, RenderablePromptHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
+    ParentElement, PromptButton, PromptHandle, PromptLevel, PromptResponse, Render,
+    RenderablePromptHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    div, px, rgb,
 };
 
 use crate::registry::RegistryScope;
@@ -174,6 +175,12 @@ pub trait Sheet: 'static {
     /// Button `index` was pressed (clicked, or by Return or Esc); true
     /// closes the sheet.
     fn press(&mut self, index: usize, window: &mut Window, cx: &mut App) -> bool;
+    /// What its buttons answer now, when that can change while it shows: in
+    /// a [`SheetDialog`] a click that began on another question counts for
+    /// nothing.
+    fn question(&self, _cx: &App) -> String {
+        String::new()
+    }
     /// The card's width (Swift's sheets are about 460 wide; Relink 540).
     fn width(&self) -> f32 {
         CARD_WIDTH
@@ -595,18 +602,23 @@ struct HelpTip(SharedString);
 
 impl Render for HelpTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(280.))
-            .px_2()
-            .py_1()
-            .round_md()
-            .border_1()
-            .border_color(colors::border())
-            .bg(rgb(card_colours().background))
-            .text_color(rgb(colors::text()))
-            .text_xs()
-            .child(self.0.clone())
+        help_tip(self.0.clone())
     }
+}
+
+/// What a tooltip that says `help` looks like.
+pub(crate) fn help_tip(help: SharedString) -> Div {
+    div()
+        .max_w(px(280.))
+        .px_2()
+        .py_1()
+        .round_md()
+        .border_1()
+        .border_color(colors::border())
+        .bg(rgb(card_colours().background))
+        .text_color(rgb(colors::text()))
+        .text_xs()
+        .child(help)
 }
 
 // ---------------------------------------------------------------------
@@ -932,6 +944,8 @@ impl Render for AskDialog {
 /// closing the window presses the cancel button.
 pub struct SheetDialog {
     host: SheetHost,
+    /// The question that showed when the mouse went down on a button.
+    pressed: Option<String>,
     registry: crate::registry::SharedRegistry,
     /// It draws again when the app's state changes.
     _state: Option<gpui::Subscription>,
@@ -959,6 +973,7 @@ impl SheetDialog {
                 host.put_up(sheet, window, cx);
                 let dialog = cx.new(|cx| SheetDialog {
                     host,
+                    pressed: None,
                     registry: Default::default(),
                     _state: crate::app_state::AppState::try_global(cx)
                         .map(|s| cx.observe(&s, |_, _, cx| cx.notify())),
@@ -1004,6 +1019,23 @@ impl SheetDialog {
         cx.notify();
     }
 
+    /// A click on button `index`. Only the first of a multiple click counts,
+    /// and only on the question it began on: the button may say something
+    /// else by now.
+    fn clicked(
+        &mut self,
+        index: usize,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let began = self.pressed.take();
+        let now = self.host.sheet.as_ref().map(|s| s.question(cx));
+        if click.click_count() <= 1 && began == now {
+            self.press(index, window, cx);
+        }
+    }
+
     /// A key, before any binding or field sees it ([`install`]). True: it
     /// stops here.
     fn sheet_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1025,14 +1057,21 @@ impl Render for SheetDialog {
         let mut body = None;
         let mut buttons = vec![];
         let mut label = String::new();
+        let mut question = String::new();
         if let Some(mut sheet) = self.host.sheet.take() {
             label = sheet.label();
+            question = sheet.question(cx);
             buttons = sheet.buttons(cx);
             body = Some(sheet.render(&mut card.container(), window, cx));
             self.host.sheet = Some(sheet);
         }
         let row = buttons_row(&buttons, &mut card.container(), |i, b| {
-            b.on_click(cx.listener(move |this, _, window, cx| this.press(i, window, cx)))
+            let question = question.clone();
+            b.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.pressed = Some(question.clone())),
+            )
+            .on_click(cx.listener(move |this, e, window, cx| this.clicked(i, e, window, cx)))
         });
         crate::co_producer::probe::watch_input(div())
             .relative()

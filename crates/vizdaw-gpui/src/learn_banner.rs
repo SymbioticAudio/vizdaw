@@ -173,6 +173,11 @@ pub fn install(cx: &mut App) {
         {
             return;
         }
+        if let Some(Some(root)) = window.root::<PluginWindowView>()
+            && root.update(cx, |v, cx| v.escape_menu(cx))
+        {
+            return;
+        }
         cancel(None, cx);
     })
     .detach();

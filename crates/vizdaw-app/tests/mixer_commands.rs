@@ -491,6 +491,26 @@ fn plugin_edits() -> Vec<(&'static str, Args, &'static str)> {
             vec![i("slot", 7), i("param", 0), t("value", "0.5")],
             "Set Plug-in Parameter",
         ),
+        (
+            "mixer.load_preset",
+            vec![i("slot", 7), t("preset", "Bass"), t("from", "yours")],
+            "Load Preset",
+        ),
+        (
+            "mixer.save_preset",
+            vec![i("slot", 7), t("name", "Bass")],
+            "Save Preset",
+        ),
+        (
+            "mixer.rename_preset",
+            vec![i("slot", 7), t("preset", "Bass"), t("name", "Low")],
+            "Rename Preset",
+        ),
+        (
+            "mixer.delete_preset",
+            vec![i("slot", 7), t("preset", "Bass")],
+            "Delete Preset",
+        ),
     ]
 }
 

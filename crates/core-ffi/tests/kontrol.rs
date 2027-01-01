@@ -692,6 +692,34 @@ fn preset_buttons_step_the_focused_plugins_presets() {
     s.stop().unwrap();
 }
 
+/// The user's own presets are in the app only (own presets Task 5).
+#[test]
+fn a_controllers_preset_buttons_still_step_the_factory_ones() {
+    use vizdaw_ffi::plugins::{debug_current_preset, debug_set_presets};
+    use vizdaw_ffi::{CurrentPreset, PresetFrom};
+    let _g = serial();
+    let (s, id, _, slots) = plugin_mode(&[("vizdaw.test.gain", "Test Gain")]);
+    let slot = slots[0];
+    // The support folder of a test is a temporary one.
+    let trash = tempfile::tempdir().unwrap();
+    s.debug_set_trash_dir(Some(trash.path().to_string_lossy().into_owned()));
+    let done = s.preset_save(slot, "Alone".into(), None).unwrap().run();
+    s.preset_finish(done).unwrap();
+    let shown = || s.plugin_presets(slot).unwrap().current;
+    let alone = CurrentPreset {
+        from: PresetFrom::Yours,
+        name: "Alone".into(),
+    };
+    assert_eq!(shown(), Some(alone));
+    debug_set_presets(slot, vec!["Init".into(), "Warm".into()], None);
+    s.inject_surface(id, vec![0xBF, 0x36, 0x01]).unwrap();
+    assert_eq!(debug_current_preset(slot), Some(0));
+    has(&feed(&s), &sysex(0x76, 0, 0, b"Init"));
+    s.inject_surface(id, [0xBF, 0x36, 0x01].repeat(3)).unwrap();
+    assert_eq!(debug_current_preset(slot), Some(1), "no step to Alone");
+    s.stop().unwrap();
+}
+
 #[test]
 fn a_preset_load_refreshes_the_parameters_and_is_no_undo_step() {
     use vizdaw_ffi::plugins::debug_set_presets;

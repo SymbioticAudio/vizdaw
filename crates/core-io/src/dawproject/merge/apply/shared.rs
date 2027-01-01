@@ -13,8 +13,9 @@
 //! off. A looped use's passes must all have the same edit; otherwise, or
 //! when an edit cannot be written into the sequence so that it plays the
 //! same (a nested use, an inner track with its own loop, length or play
-//! quantize, a key out of range, an event outside the pass's window, a
-//! crossfaded or muted region), the use is replaced by what theirs plays
+//! quantize, a MIDI edit on an inner track with a looped region, a key out
+//! of range, an event outside the pass's window, a crossfaded or muted
+//! region), the use is replaced by what theirs plays
 //! (`unroll`, [`text::LOOPS_UNROLLED`]).
 //!
 //! **Each sequence:** when every exported use of it has the same edit
@@ -431,6 +432,7 @@ fn pass_edits(
         if let Some(l) = &c.ours {
             let (i, body, lane) = index_of(&l.at)?;
             if !plain(lane)
+                || (body.is_midi() && super::loops::any(lane))
                 || matches!(
                     body,
                     EventBody::AudioRegion {
@@ -468,7 +470,7 @@ fn pass_edits(
             None => note_lane,
         };
         let lane = target.lanes.get(li)?;
-        if !plain(lane) {
+        if !plain(lane) || (!matches!(g.key, Key::Region(_)) && super::loops::any(lane)) {
             return None;
         }
         let tick = x.saturating_sub(lane.play_shift.0);

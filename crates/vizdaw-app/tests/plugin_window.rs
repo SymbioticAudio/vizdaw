@@ -724,10 +724,11 @@ fn the_content_is_the_editor_or_the_parameter_list_under_the_header() {
     let f = fake();
     let (mut d, mut w) = window(&f);
     assert_eq!(w.empty_text(), NO_PARAMETERS);
-    assert_eq!(w.content_size(), (360., 120. + HEADER_HEIGHT));
+    // Never under the least content size.
+    assert_eq!(w.content_size(), (360., 240.));
     f.set_params(10, (0..3).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
-    assert_eq!(w.content_size(), (400., 120. + HEADER_HEIGHT));
+    assert_eq!(w.content_size(), (400., 240.));
     f.set_params(10, (0..20).map(|i| param(i, "P")).collect());
     w.refresh(&mut d);
     assert_eq!(w.content_size(), (400., 420. + HEADER_HEIGHT));
@@ -797,9 +798,7 @@ fn builtin_fake() -> Arc<FakeSession> {
 fn builtin_window_offers_presets_and_choice_rows() {
     let f = builtin_fake();
     let (_d, w) = window(&f);
-    assert_eq!(w.presets(), ["Unity", "Minus Six"]);
-    assert_eq!(w.current_preset(), Some(0));
-    assert_eq!(w.preset_text(), "Unity");
+    assert_eq!(face(&w).as_deref(), Some("Unity"));
     let choices: Vec<&str> = w.choice_rows().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(choices, ["Mode"]);
     let mode = w.choice_rows()[0];
@@ -813,43 +812,71 @@ fn builtin_window_offers_presets_and_choice_rows() {
         PluginWindowModel::accessibility_value(w.read_only_rows()[0]),
         "-3.0 dB, read-only"
     );
-    // A plug-in of another format has no presets, and no call is made.
+    // A slot without presets has no button; one of another format has.
     let other = fake();
-    other.set_presets(10, &["Never"], Some(0));
     let (_d, w) = window(&other);
-    assert!(w.presets().is_empty());
-    assert_eq!(w.preset_text(), "Custom");
+    assert_eq!(face(&w), None);
+    other.set_presets(10, &[], None);
+    let (_d, w) = window(&other);
+    assert_eq!(face(&w).as_deref(), Some("Custom"));
+}
+
+fn face(w: &PluginWindowModel) -> Option<String> {
+    w.preset_menu().face.as_ref().map(|f| f.text.clone())
+}
+
+/// Preset work changes no version of the song: the window reads its
+/// presets again all the same, also when the work failed.
+#[test]
+fn a_window_reads_its_presets_after_preset_work() {
+    use vizdaw_app::presets;
+    let f = builtin_fake();
+    let (mut d, mut w) = window(&f);
+    assert!(!w.needs_refresh(&d));
+    f.set_presets(10, &["Unity", "Minus Six"], Some(1));
+    let work = presets::list(&d, 10).unwrap();
+    presets::finish_list(work.run(), &mut d).unwrap();
+    assert!(w.needs_refresh(&d));
+    assert!(w.refresh(&mut d));
+    assert_eq!(face(&w).as_deref(), Some("Minus Six"));
+    assert!(!w.needs_refresh(&d));
+    let work = presets::list(&d, 10).unwrap();
+    f.set_call_error("preset_finish", Some(busy()));
+    assert!(presets::finish_list(work.run(), &mut d).is_err());
+    assert!(w.needs_refresh(&d));
+}
+
+/// Own presets Task 5: preset work begins and ends on the main thread, and
+/// runs on another; the fake's touches no file.
+#[test]
+fn the_scripted_session_does_preset_work() {
+    use vizdaw_app::session::DocSession;
+    use vizdaw_ffi::PresetFrom::Yours;
+    let f = builtin_fake();
+    let s: Arc<dyn DocSession> = f.clone();
+    let work = s.preset_load(10, "Bass".into(), Some(Yours), None).unwrap();
+    let done = std::thread::spawn(move || work.run()).join().unwrap();
+    s.preset_finish(done).unwrap();
+    let calls = f.calls();
+    let [load, finish] = &calls[calls.len() - 2..] else {
+        panic!("{calls:?}");
+    };
+    assert_eq!(
+        load,
+        "preset_load slot=10 name=Bass from=Some(Yours) mark=None"
+    );
+    assert_eq!(finish, "preset_finish slot=10");
+    let busy = VizError::Busy {
+        message: "later".into(),
+    };
+    f.set_call_error("preset_save", Some(busy));
+    assert!(s.preset_save(10, "Bass".into(), None).is_err());
 }
 
 #[test]
-fn picking_a_preset_runs_load_preset() {
-    use vizdaw_ffi::control::ControlValue;
+fn a_choice_pick_is_one_click() {
     let f = builtin_fake();
     let (mut d, mut w) = window(&f);
-    w.pick_preset(&mut d, 1);
-    let runs = f.run_mixers();
-    let (id, args) = runs.last().expect("one run");
-    assert_eq!(id, "mixer.load_preset");
-    let got: Vec<(String, ControlValue)> = args
-        .iter()
-        .map(|a| (a.name.clone(), a.value.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        [
-            ("slot".to_string(), ControlValue::Int { value: 10 }),
-            (
-                "preset".to_string(),
-                ControlValue::Text {
-                    value: "Minus Six".into()
-                }
-            ),
-        ]
-    );
-    assert!(d.alert.is_none());
-    // Out of range: nothing runs.
-    w.pick_preset(&mut d, 9);
-    assert_eq!(f.run_mixers().len(), runs.len());
     // A choice pick is one click: touch, value, release.
     f.clear_gestures();
     w.pick_choice(&mut d, 3, 2, now());

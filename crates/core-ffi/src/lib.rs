@@ -68,6 +68,7 @@ pub mod overviews;
 pub mod passes;
 pub mod platform;
 pub mod plugins;
+pub mod presets;
 pub mod project_id;
 pub mod record;
 pub mod recovery;
@@ -194,10 +195,13 @@ pub use revs::LaneRev;
 pub use selection::{SelectionRow, TickRange};
 pub use session::click::{ClickModeRow, ClickRow};
 pub use session::co_producer_mixer::CoProducerParamsRow;
+pub use session::presets::commands::{all_presets_folder, wait_for_preset_writes};
+pub use session::presets::{PresetDone, PresetWork};
 pub use session::{CopyRow, NotesRow, OpenOptions, RemovedCopiesRow, Session};
 pub use snapshot::{
-    DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
-    PluginPresetsRow, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
+    CurrentPreset, DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, OwnPresetRow, ParamRow,
+    ParamValue, PluginFormatTag, PluginPresetsRow, PluginRefRow, PresetFrom, SeqRow, SlotRow,
+    SlotStatus, TakeRow, TransportState,
 };
 pub use stems::{StemTrackRow, StemsImportRequestRow, StemsInfoRow};
 pub use step::{

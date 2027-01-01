@@ -1010,6 +1010,10 @@ fn command_in(id: &str, args: &[(String, ArgValue)], entry: &WindowEntry, cx: &m
     // track); the composer's own import keeps its job.
     let handled = if vizdaw_app::interchange_commands::imports_onto_track(id, args) {
         Handled::Reply(super::run_translated(id, args, entry, cx))
+    } else if vizdaw_app::presets::IDS.contains(&id) {
+        // Co-Producer acts only in this stretch, so the files are read or
+        // written in it too.
+        Handled::Reply(super::run_command(id, args, entry, cx))
     } else {
         super::handle(&command, cx)
     };

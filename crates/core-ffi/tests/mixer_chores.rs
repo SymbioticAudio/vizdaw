@@ -623,6 +623,7 @@ fn params_answer_for_this_song_only() {
             running: false,
             params: Vec::new(),
             presets: Vec::new(),
+            your_presets: Vec::new(),
         }
     );
     let row = s.co_producer_params(eq).unwrap();
@@ -724,6 +725,7 @@ fn plugin_results_json() {
                 text: String::new(),
             }],
             presets: Vec::new(),
+            your_presets: Vec::new(),
         },
     });
     assert_eq!(
@@ -3402,6 +3404,703 @@ mod task4 {
         assert!(doc(&s).lane(seq, keys).unwrap().mute);
         s.close().unwrap();
     }
+
+    /// The user's presets by command and by Co-Producer (own presets Task
+    /// 6). Every song has a support folder and a Trash of its own.
+    mod own_presets {
+        use super::*;
+        use vizdaw_ffi::presets::{PresetFile, PresetName, PresetStore};
+        use vizdaw_ffi::recovery::set_support_dir;
+
+        const LOAD: &str = "mixer.load_preset";
+        const SAVE: &str = "mixer.save_preset";
+        const RENAME: &str = "mixer.rename_preset";
+        const DELETE: &str = "mixer.delete_preset";
+        const PREVIEW_AGAIN: &str = "The preset \"Bass\" changed since the preview; preview again.";
+
+        struct World {
+            t: Song,
+            support: tempfile::TempDir,
+            trash: tempfile::TempDir,
+            /// A Compressor on the composer's strip Bass, and one on
+            /// Co-Producer's Drums.
+            comp: u64,
+            own: u64,
+        }
+
+        fn world() -> World {
+            let support = tempfile::tempdir().unwrap();
+            set_support_dir(support.path().to_string_lossy().into_owned()).unwrap();
+            let trash = tempfile::tempdir().unwrap();
+            let t = song();
+            let dir = trash.path().to_string_lossy().into_owned();
+            t.s.debug_set_trash_dir(Some(dir));
+            let add = |strip: u64| {
+                let had: Vec<u64> = strip_row(&t.s, strip)
+                    .inserts
+                    .iter()
+                    .map(|i| i.id)
+                    .collect();
+                t.s.run_mixer(
+                    "mixer.add_insert".into(),
+                    vec![id("strip", strip), text("plugin", "builtin:compressor")],
+                )
+                .unwrap();
+                let now = strip_row(&t.s, strip).inserts;
+                now.iter().find(|i| !had.contains(&i.id)).unwrap().id
+            };
+            let (comp, own) = (add(t.bass), add(t.drums));
+            for slot in [comp, own, t.bass_insert] {
+                wait_live(&t.s, slot);
+            }
+            World {
+                t,
+                support,
+                trash,
+                comp,
+                own,
+            }
+        }
+
+        impl World {
+            fn run(&self, id: &str, args: Vec<ControlArg>) -> Result<(), VizError> {
+                self.t.s.run_mixer(id.into(), args).map(|_| ())
+            }
+
+            /// Threshold of the Compressor on Bass, in the song.
+            fn threshold(&self) -> Option<f64> {
+                let d = doc(&self.t.s);
+                let slot = d.plugin_slot(PluginInstanceId(self.comp)).unwrap();
+                slot.params.get(&ParamId(1)).copied()
+            }
+
+            fn turn(&self, v: f64) {
+                let p = vizdaw_ffi::ParamValue { id: 1, value: v };
+                self.t.s.commit_params(self.comp, vec![p]).unwrap();
+            }
+
+            /// "Bass" with −33 dB, then the control at −9.
+            fn bass(&self) {
+                self.turn(-33.0);
+                self.run(SAVE, named(self.comp, "Bass")).unwrap();
+                self.turn(-9.0);
+            }
+
+            fn store(&self) -> PresetStore {
+                PresetStore::new(
+                    self.support.path().join("Presets"),
+                    Some(self.trash.path().to_path_buf()),
+                )
+            }
+
+            fn plugin(&self, slot: u64) -> PluginRef {
+                let d = doc(&self.t.s);
+                d.plugin_slot(PluginInstanceId(slot))
+                    .unwrap()
+                    .plugin
+                    .clone()
+            }
+
+            fn names(&self) -> Vec<String> {
+                self.t.s.co_producer_params(self.comp).unwrap().your_presets
+            }
+
+            /// Another running copy puts another sound in "Bass".
+            fn elsewhere(&self) {
+                let name = PresetName::new("Bass").unwrap();
+                let (mut file, mark) = self
+                    .store()
+                    .load(&self.plugin(self.comp), &name, None)
+                    .unwrap();
+                let was = file.params.get(&ParamId(1)).copied();
+                file.params.insert(ParamId(1), was.unwrap_or(-33.0) - 1.0);
+                self.store().save(&file, Some(mark)).unwrap();
+            }
+
+            fn trashed(&self) -> usize {
+                std::fs::read_dir(self.trash.path()).unwrap().count()
+            }
+
+            fn lines(&self, plan: &[PlannedRow]) -> (Vec<String>, bool) {
+                let p = self.t.s.co_producer_preview(plan.to_vec()).unwrap();
+                (p.items.iter().map(|i| i.line()).collect(), p.needs_yes)
+            }
+
+            /// What Co-Producer does without a preview (class Add).
+            fn directly(&self, id: &str, args: Vec<ControlArg>) -> Result<(), VizError> {
+                self.t.s.co_producer_enter(STAMP.into()).unwrap();
+                let r = self.run(id, args);
+                self.t.s.co_producer_leave();
+                r
+            }
+
+            fn begin(&self) {
+                self.t.s.co_producer_begin("use a preset".into()).unwrap();
+            }
+        }
+
+        fn named(slot: u64, name: &str) -> Vec<ControlArg> {
+            vec![id("slot", slot), text("name", name)]
+        }
+
+        fn preset(slot: u64, name: &str) -> Vec<ControlArg> {
+            vec![id("slot", slot), text("preset", name)]
+        }
+
+        fn renamed(slot: u64, name: &str, to: &str) -> Vec<ControlArg> {
+            let mut a = preset(slot, name);
+            a.push(text("name", to));
+            a
+        }
+
+        #[track_caller]
+        fn refused(r: Result<(), VizError>, end: &str) {
+            let m = message(r);
+            assert!(m.ends_with(end), "{m}\nis not\n{end}");
+        }
+
+        macro_rules! alone {
+            ($name:literal) => {
+                if !in_temp_home(concat!("task4::own_presets::", $name)) {
+                    return;
+                }
+                let _g = serial();
+            };
+        }
+
+        #[test]
+        fn co_producer_never_replaces_a_preset() {
+            alone!("co_producer_never_replaces_a_preset");
+            let w = world();
+            w.bass();
+            w.begin();
+            let mut over = named(w.comp, "Bass");
+            over.push(flag("replace", true));
+            refused(w.directly(SAVE, over), "Co-Producer never replaces a file.");
+            refused(
+                w.directly(SAVE, named(w.comp, "Bass")),
+                "You already have a Compressor preset named \"Bass\".",
+            );
+            assert_eq!(w.names(), ["Bass"]);
+            assert_eq!(w.trashed(), 0);
+        }
+
+        #[test]
+        fn co_producer_asks_before_renaming_or_deleting() {
+            alone!("co_producer_asks_before_renaming_or_deleting");
+            let w = world();
+            w.bass();
+            w.begin();
+            for slot in [w.comp, w.own] {
+                assert_eq!(
+                    w.lines(&[planned(DELETE, preset(slot, "Bass"))]),
+                    (
+                        vec!["Delete the Compressor preset \"Bass\" (to the Trash)".into()],
+                        true
+                    )
+                );
+                let plan = [planned(RENAME, renamed(slot, "Bass", "Bass 2"))];
+                assert_eq!(
+                    w.lines(&plan),
+                    (
+                        vec!["Rename the Compressor preset \"Bass\" to \"Bass 2\"".into()],
+                        true
+                    )
+                );
+                let p = w.t.s.co_producer_preview(plan.to_vec()).unwrap();
+                let r = take_with(&w.t.s, p.token, &plan, CoProducerApproval::None);
+                refused(r, NEEDS_APPROVAL);
+            }
+            assert_eq!(w.names(), ["Bass"], "a preview changes nothing");
+            apply(
+                &w.t.s,
+                vec![planned(RENAME, renamed(w.own, "Bass", "Bass 2"))],
+            );
+            assert_eq!(w.names(), ["Bass 2"]);
+            apply(&w.t.s, vec![planned(DELETE, preset(w.own, "Bass 2"))]);
+            assert!(w.names().is_empty());
+            assert_eq!(w.trashed(), 2, "the file with the old name too");
+            // Without a preview neither runs.
+            w.bass();
+            let r = w.directly(DELETE, preset(w.comp, "Bass"));
+            assert!(r.is_err());
+            assert_eq!(w.names(), ["Bass"]);
+        }
+
+        #[test]
+        fn a_rename_or_delete_that_cannot_be_is_refused_in_the_preview() {
+            alone!("a_rename_or_delete_that_cannot_be_is_refused_in_the_preview");
+            let w = world();
+            w.bass();
+            w.run(SAVE, named(w.comp, "Lead")).unwrap();
+            w.begin();
+            let no = |id: &str, args: Vec<ControlArg>, end: &str| {
+                let r = w.t.s.co_producer_preview(vec![planned(id, args)]);
+                refused(r.map(|_| ()), end);
+            };
+            no(
+                RENAME,
+                renamed(w.comp, "Bass", "Lead"),
+                "You already have a Compressor preset named \"Lead\".",
+            );
+            no(
+                DELETE,
+                preset(w.comp, "Nope"),
+                "Compressor has no preset \"Nope\".",
+            );
+            no(DELETE, preset(9999, "Bass"), "This song has no slot 9999.");
+            // Only its capitals.
+            let plan = [planned(RENAME, renamed(w.comp, "Bass", "BASS"))];
+            assert_eq!(
+                w.lines(&plan).0,
+                ["Rename the Compressor preset \"Bass\" to \"BASS\""]
+            );
+        }
+
+        #[test]
+        fn the_sheet_says_what_a_load_changes() {
+            alone!("the_sheet_says_what_a_load_changes");
+            let w = world();
+            w.bass();
+            w.begin();
+            let mut args = preset(w.comp, "Bass");
+            let plan = [planned(LOAD, args.clone())];
+            let want = vec!["Compressor on Bass: load your preset \"Bass\"".to_owned()];
+            assert_eq!(w.lines(&plan), (want.clone(), true));
+            args.push(text("from", "yours"));
+            assert_eq!(w.lines(&[planned(LOAD, args)]), (want, true));
+            assert_eq!(w.threshold(), Some(-9.0), "a preview changes nothing");
+            apply(&w.t.s, plan.to_vec());
+            assert_eq!(w.threshold(), Some(-33.0));
+        }
+
+        #[test]
+        fn a_preset_changed_after_the_preview_is_refused() {
+            alone!("a_preset_changed_after_the_preview_is_refused");
+            let w = world();
+            w.bass();
+            w.begin();
+            for plan in [
+                planned(LOAD, preset(w.comp, "Bass")),
+                planned(RENAME, renamed(w.comp, "Bass", "Bass 2")),
+                planned(DELETE, preset(w.comp, "Bass")),
+            ] {
+                let p = w.t.s.co_producer_preview(vec![plan.clone()]).unwrap();
+                w.elsewhere();
+                let (before, trashed) = (shape(&w.t.s), w.trashed());
+                refused(take_and_run(&w.t.s, p.token, &[plan]), PREVIEW_AGAIN);
+                assert_eq!(shape(&w.t.s), before);
+                assert_eq!(w.names(), ["Bass"]);
+                assert_eq!(w.trashed(), trashed);
+            }
+            assert_eq!(w.t.s.co_producer_end().unwrap(), None);
+        }
+
+        #[test]
+        fn a_refused_load_fails_the_command() {
+            alone!("a_refused_load_fails_the_command");
+            let w = world();
+            let slot = w.t.bass_insert;
+            let file = PresetFile {
+                name: PresetName::new("Bad").unwrap(),
+                plugin: w.plugin(slot),
+                state: b"nonsense".as_slice().into(),
+                params: BTreeMap::new(),
+            };
+            w.store().save(&file, None).unwrap();
+            w.begin();
+            let plan = [planned(LOAD, preset(slot, "Bad"))];
+            let p = w.t.s.co_producer_preview(plan.to_vec()).unwrap();
+            let before = shape(&w.t.s);
+            refused(
+                take_and_run(&w.t.s, p.token, &plan),
+                "Test Gain refused the preset \"Bad\". Its sound is as it was.",
+            );
+            assert_eq!(shape(&w.t.s), before);
+            assert_eq!(w.t.s.co_producer_end().unwrap(), None, "no step");
+        }
+
+        #[test]
+        fn a_request_that_loads_and_edits_undoes_as_one() {
+            alone!("a_request_that_loads_and_edits_undoes_as_one");
+            let w = world();
+            w.bass();
+            let before = shape(&w.t.s);
+            w.begin();
+            let gain = |db: &str| {
+                let args = vec![id("strip", w.t.bass), text("gain_db", db)];
+                planned("mixer.set_strip", args)
+            };
+            apply(
+                &w.t.s,
+                vec![
+                    gain("-3"),
+                    planned(LOAD, preset(w.comp, "Bass")),
+                    gain("-6"),
+                ],
+            );
+            assert_eq!(w.threshold(), Some(-33.0));
+            let label = w.t.s.co_producer_end().unwrap();
+            assert_eq!(w.t.s.snapshot().unwrap().undo_label, label);
+            w.t.s.undo().unwrap();
+            assert_eq!(w.threshold(), Some(-9.0));
+            let gain = strip_row(&w.t.s, w.t.bass).gain_db;
+            assert_eq!(gain, 0.0);
+            assert_eq!(shape(&w.t.s)["mixer"], before["mixer"]);
+        }
+
+        #[test]
+        fn a_saved_preset_stays_after_the_request_is_undone() {
+            alone!("a_saved_preset_stays_after_the_request_is_undone");
+            let w = world();
+            w.begin();
+            w.directly(SAVE, named(w.comp, "Bass")).unwrap();
+            let gain = vec![id("strip", w.t.bass), text("gain_db", "-6")];
+            apply(&w.t.s, vec![planned("mixer.set_strip", gain)]);
+            w.t.s.co_producer_end().unwrap();
+            w.t.s.undo().unwrap();
+            assert_eq!(strip_row(&w.t.s, w.t.bass).gain_db, 0.0);
+            assert_eq!(w.names(), ["Bass"]);
+            let help = core_control::registry::find(SAVE).unwrap().help;
+            assert!(help.contains("stays when"), "{help}");
+        }
+
+        #[test]
+        fn plugin_params_lists_both_kinds() {
+            alone!("plugin_params_lists_both_kinds");
+            use vizdaw_ffi::control::{ControlResult, result_json};
+            let w = world();
+            let json = || {
+                result_json(&ControlResult::CoProducerParams {
+                    doc: "d1".into(),
+                    row: w.t.s.co_producer_params(w.comp).unwrap(),
+                })
+            };
+            let factory = json()["presets"].clone();
+            assert!(!factory.as_array().unwrap().is_empty());
+            assert!(json().get("your_presets").is_none());
+            w.bass();
+            assert_eq!(json()["presets"], factory);
+            assert_eq!(json()["your_presets"], serde_json::json!(["Bass"]));
+        }
+
+        #[test]
+        fn a_script_that_replaces_must_say_so() {
+            alone!("a_script_that_replaces_must_say_so");
+            let w = world();
+            w.bass();
+            refused(
+                w.run(SAVE, named(w.comp, "Bass")),
+                "You already have a Compressor preset named \"Bass\".",
+            );
+            assert_eq!(w.trashed(), 0);
+            let mut over = named(w.comp, "Bass");
+            over.push(flag("replace", true));
+            w.run(SAVE, over).unwrap();
+            assert_eq!(w.trashed(), 1, "the old file");
+            assert_eq!(w.names(), ["Bass"]);
+            w.turn(-20.0);
+            w.run(LOAD, preset(w.comp, "Bass")).unwrap();
+            assert_eq!(w.threshold(), Some(-9.0));
+        }
+
+        #[test]
+        fn quitting_can_wait_for_a_save() {
+            alone!("quitting_can_wait_for_a_save");
+            let w = world();
+            let none = Duration::from_millis(1);
+            assert!(vizdaw_ffi::wait_for_preset_writes(none));
+            let work = w.t.s.preset_save(w.comp, "Bass".into(), None).unwrap();
+            assert!(!vizdaw_ffi::wait_for_preset_writes(none));
+            let run = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                work.run()
+            });
+            assert!(vizdaw_ffi::wait_for_preset_writes(Duration::from_secs(20)));
+            assert_eq!(w.names(), ["Bass"], "the file is there");
+            w.t.s.preset_finish(run.join().unwrap()).unwrap();
+            // A rename and a delete too, and a load not: it loses nothing.
+            use core_control::registry::ArgValue;
+            let begin = |id: &str, more: Option<&str>| {
+                let mut args = vec![
+                    ("slot".to_owned(), ArgValue::Int(w.comp as i64)),
+                    ("preset".to_owned(), ArgValue::Text("Bass".into())),
+                ];
+                args.extend(more.map(|n| ("name".to_owned(), ArgValue::Text(n.into()))));
+                w.t.s.preset_command(id, &args).unwrap()
+            };
+            for (id, name, counts) in [
+                (LOAD, None, false),
+                (RENAME, Some("Low"), true),
+                (DELETE, None, true),
+            ] {
+                let work = begin(id, name);
+                assert_eq!(!vizdaw_ffi::wait_for_preset_writes(none), counts, "{id}");
+                drop(work);
+                assert!(vizdaw_ffi::wait_for_preset_writes(none), "{id}");
+            }
+        }
+
+        /// The lines of the newest entry in the song's notes, without its
+        /// title and the saved copy.
+        fn entry(w: &World) -> Vec<String> {
+            let text = w.t.s.co_producer_notes().unwrap().text;
+            let at = text.rfind("## ").expect("an entry");
+            text[at..]
+                .lines()
+                .skip(1)
+                .filter(|l| !l.is_empty() && !l.starts_with("- Saved copy"))
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// The notes are all that is left in the song of a preset that was
+        /// saved, renamed or deleted: Undo does not cover the files.
+        #[test]
+        fn the_notes_say_what_became_of_a_preset() {
+            alone!("the_notes_say_what_became_of_a_preset");
+            let w = world();
+            w.bass();
+            w.begin();
+            w.directly(SAVE, named(w.comp, "Lead")).unwrap();
+            w.directly(SAVE, named(w.t.bass_insert, "Loud")).unwrap();
+            w.t.s.co_producer_end().unwrap();
+            assert_eq!(
+                entry(&w),
+                ["- Added: Compressor preset \"Lead\": added; Test Gain preset \"Loud\": added"]
+            );
+
+            w.begin();
+            apply(
+                &w.t.s,
+                vec![planned(RENAME, renamed(w.comp, "Bass", "Low"))],
+            );
+            w.t.s.co_producer_end().unwrap();
+            assert_eq!(
+                entry(&w),
+                ["- Changed (yes in chat): Compressor preset \"Bass\": renamed to \"Low\""]
+            );
+
+            w.begin();
+            apply(&w.t.s, vec![planned(DELETE, preset(w.comp, "Low"))]);
+            w.t.s.co_producer_end().unwrap();
+            assert_eq!(
+                entry(&w),
+                ["- Deleted (yes in chat): Compressor preset \"Low\": deleted (to the Trash)"]
+            );
+
+            // A load, and with it what changed the song in the same request.
+            w.turn(-20.0);
+            w.begin();
+            let gain = vec![id("strip", w.t.bass), text("gain_db", "-6")];
+            apply(
+                &w.t.s,
+                vec![
+                    planned("mixer.set_strip", gain),
+                    planned(LOAD, preset(w.comp, "Lead")),
+                    planned(DELETE, preset(w.comp, "Lead")),
+                ],
+            );
+            let label = w.t.s.co_producer_end().unwrap().unwrap();
+            assert_eq!(
+                entry(&w),
+                [
+                    "- Changed (yes in chat): Strip Bass: volume 0.0 dB → −6.0 dB; Compressor on Bass: load your preset \"Lead\"".to_owned(),
+                    "- Deleted (yes in chat): Compressor preset \"Lead\": deleted (to the Trash)".to_owned(),
+                    format!("- Undo step: \"{label}\""),
+                ]
+            );
+        }
+
+        /// What fails is in no entry.
+        #[test]
+        fn the_notes_have_nothing_of_a_refused_save() {
+            alone!("the_notes_have_nothing_of_a_refused_save");
+            let w = world();
+            w.bass();
+            w.begin();
+            assert!(w.directly(SAVE, named(w.comp, "Bass")).is_err());
+            w.t.s.co_producer_end().unwrap();
+            let text = w.t.s.co_producer_notes().unwrap().text;
+            assert!(!text.contains("preset"), "{text}");
+        }
+
+        /// The preview goes by what the steps before a step do to the files.
+        #[test]
+        fn a_plan_follows_the_presets_its_steps_change() {
+            alone!("a_plan_follows_the_presets_its_steps_change");
+            let w = world();
+            w.bass();
+            w.run(SAVE, named(w.comp, "Lead")).unwrap();
+            w.begin();
+            let load = |n: &str| planned(LOAD, preset(w.comp, n));
+            let delete = |n: &str| planned(DELETE, preset(w.comp, n));
+            let rename = |n: &str, to: &str| planned(RENAME, renamed(w.comp, n, to));
+            let gone = "The preset \"Bass\" is renamed or deleted by an earlier step of this plan. Nothing was changed.";
+            let low = "The preset \"Low\" gets its name from an earlier step of this plan: use it in the next plan. Nothing was changed.";
+            for (plan, why) in [
+                (vec![delete("Bass"), load("Bass")], gone),
+                (
+                    vec![delete("Bass"), load("bass")],
+                    "The preset \"bass\" is renamed or deleted by an earlier step of this plan. Nothing was changed.",
+                ),
+                (vec![delete("Bass"), delete("Bass")], gone),
+                (vec![delete("Bass"), rename("Bass", "Low")], gone),
+                (vec![rename("Bass", "Low"), load("Bass")], gone),
+                (vec![rename("Bass", "Low"), load("Low")], low),
+                (vec![rename("Bass", "Low"), delete("Low")], low),
+                (
+                    vec![rename("Bass", "Low"), rename("Lead", "Low")],
+                    "You already have a Compressor preset named \"Low\".",
+                ),
+            ] {
+                let r = w.t.s.co_producer_preview(plan.clone());
+                refused(r.map(|_| ()), why);
+                assert_eq!(w.names(), ["Bass", "Lead"]);
+            }
+            // The other plug-in's preset of that name is another one.
+            w.t.s.co_producer_end().unwrap();
+            w.run(SAVE, named(w.t.bass_insert, "Bass")).unwrap();
+            w.begin();
+            apply(
+                &w.t.s,
+                vec![
+                    load("Bass"),
+                    delete("Bass"),
+                    planned(LOAD, preset(w.t.bass_insert, "Bass")),
+                    // The name is free again.
+                    rename("Lead", "Bass"),
+                ],
+            );
+            assert_eq!(w.threshold(), Some(-33.0));
+            assert_eq!(w.names(), ["Bass"]);
+        }
+
+        /// Another running copy has the lock. Co-Producer's files are read
+        /// and written on the UI thread, so it waits only a moment.
+        #[cfg(unix)]
+        #[test]
+        fn a_co_producer_call_does_not_wait_long_for_another_copy() {
+            use std::os::fd::AsRawFd;
+            alone!("a_co_producer_call_does_not_wait_long_for_another_copy");
+            let w = world();
+            w.bass();
+            let format = w.support.path().join("Presets/builtin");
+            let lock = std::fs::read_dir(&format)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|e| e == "lock"))
+                .unwrap();
+            w.begin();
+            let plan = [planned(DELETE, preset(w.comp, "Bass"))];
+            let p = w.t.s.co_producer_preview(plan.to_vec()).unwrap();
+            let held = std::fs::File::open(lock).unwrap();
+            // SAFETY: `held` owns a valid open descriptor for the call.
+            assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+            let why = "Another running copy of VizDAW is changing your presets. Wait until it is done, or quit it, and try again.";
+            let timed = |f: &dyn Fn() -> Result<(), VizError>| {
+                let start = Instant::now();
+                refused(f(), why);
+                let took = start.elapsed();
+                assert!(took >= Duration::from_millis(900), "{took:?}");
+                assert!(took < Duration::from_secs(5), "{took:?}");
+            };
+            timed(&|| take_and_run(&w.t.s, p.token.clone(), &plan));
+            timed(&|| w.directly(SAVE, named(w.comp, "Lead")));
+            timed(&|| {
+                let plan = vec![planned(LOAD, preset(w.comp, "Nope"))];
+                w.t.s.co_producer_preview(plan).map(|_| ())
+            });
+            drop(held);
+            assert_eq!(w.names(), ["Bass"]);
+        }
+
+        /// Undo cannot bring the file back, so an app that is always
+        /// allowed is asked about all the same.
+        #[test]
+        fn a_standing_approval_is_not_enough_for_a_file() {
+            alone!("a_standing_approval_is_not_enough_for_a_file");
+            let w = world();
+            w.bass();
+            w.begin();
+            let standing = |plan: Vec<PlannedRow>| {
+                let p = w.t.s.co_producer_preview(plan.clone()).unwrap();
+                take_with(&w.t.s, p.token, &plan, CoProducerApproval::Standing)
+            };
+            let load = planned(LOAD, preset(w.comp, "Bass"));
+            standing(vec![load.clone()]).unwrap();
+            for file in [
+                planned(RENAME, renamed(w.comp, "Bass", "Low")),
+                planned(DELETE, preset(w.comp, "Bass")),
+            ] {
+                refused(standing(vec![load.clone(), file]), NEEDS_APPROVAL);
+            }
+            assert_eq!(w.names(), ["Bass"]);
+        }
+
+        #[test]
+        fn a_disk_error_in_a_rename_is_called_one() {
+            alone!("a_disk_error_in_a_rename_is_called_one");
+            let w = world();
+            w.bass();
+            let format = w.support.path().join("Presets/builtin");
+            let folder = std::fs::read_dir(&format)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.is_dir())
+                .unwrap();
+            // Something with that name that cannot be read.
+            std::fs::create_dir(folder.join("Low.vizpreset")).unwrap();
+            w.begin();
+            let plan = vec![planned(RENAME, renamed(w.comp, "Bass", "Low"))];
+            let m = message(w.t.s.co_producer_preview(plan).map(|_| ()));
+            let start = "The preset \"Low\" could not be read or written (";
+            assert!(m.contains(start), "{m}");
+        }
+
+        /// While quitting nobody hears of it any more, so the log has it.
+        #[test]
+        fn a_save_that_failed_is_in_the_log() {
+            alone!("a_save_that_failed_is_in_the_log");
+            let w = world();
+            let logs = tempfile::tempdir().unwrap();
+            core_fsafe::app_log::start(logs.path(), "test").unwrap();
+            std::fs::write(w.support.path().join("Presets"), "no folder").unwrap();
+            let work = w.t.s.preset_save(w.comp, "Bass".into(), None).unwrap();
+            // The app is gone before the result is taken.
+            drop(work.run());
+            let log = core_fsafe::app_log::collect().unwrap();
+            assert!(log.contains("a preset was not saved: "), "{log}");
+            assert!(log.contains("The preset \"Bass\" could not be"), "{log}");
+        }
+
+        /// The steps before it in the plan are no news of the composer's.
+        #[test]
+        fn a_factory_preset_loads_in_the_middle_of_a_plan() {
+            alone!("a_factory_preset_loads_in_the_middle_of_a_plan");
+            let w = world();
+            w.bass();
+            let factory = w.t.s.co_producer_params(w.comp).unwrap().presets[0].clone();
+            w.begin();
+            let param = |slot: u64, param: i64, value: &str| {
+                let args = vec![id("slot", slot), int("param", param), text("value", value)];
+                planned("mixer.set_param", args)
+            };
+            apply(
+                &w.t.s,
+                vec![
+                    param(w.t.bass_insert, 0, "0.25"),
+                    planned(LOAD, preset(w.comp, "Bass")),
+                    planned(LOAD, preset(w.comp, &factory)),
+                    param(w.comp, 1, "-12"),
+                ],
+            );
+            assert_eq!(w.threshold(), Some(-12.0));
+            assert!(w.t.s.co_producer_end().unwrap().is_some());
+            w.t.s.undo().unwrap();
+            assert_eq!(w.threshold(), Some(-9.0), "one step");
+        }
+    }
 }
 
 // ---- groups-vcas-transport Task 7: groups and VCAs, where the members
@@ -4324,6 +5023,17 @@ mod load_preset {
         }
         let _g = serial();
         let (s, slot, clap) = song();
+        let start = std::time::Instant::now();
+        while !s
+            .plugin_slots()
+            .unwrap()
+            .iter()
+            .all(|r| ![slot, clap].contains(&r.id) || r.status == vizdaw_ffi::SlotStatus::Live)
+        {
+            assert!(start.elapsed().as_secs() < 20, "never ran");
+            s.idle().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         let json = s.debug_document_json();
         let label = s.snapshot().unwrap().undo_label;
         let long = "x".repeat(600);
@@ -4337,14 +5047,14 @@ mod load_preset {
         );
         assert_eq!(
             refusal(vec![int("slot", clap), text("preset", "Unity")]),
-            "Presets of that plug-in are not available here."
+            "Test Gain has no preset \"Unity\"."
         );
         assert_eq!(
             refusal(vec![int("slot", slot), text("preset", "Nope")]),
-            "Test Gain has no preset Nope."
+            "Test Gain has no preset \"Nope\"."
         );
         let m = refusal(vec![int("slot", slot), text("preset", &long)]);
-        assert!(m.starts_with("Test Gain has no preset x"), "{m}");
+        assert!(m.starts_with("Test Gain has no preset \"x"), "{m}");
         assert!(m.chars().count() < 200, "the name is cut: {m}");
         assert_eq!(s.debug_document_json(), json, "nothing changed");
         assert_eq!(s.snapshot().unwrap().undo_label, label);

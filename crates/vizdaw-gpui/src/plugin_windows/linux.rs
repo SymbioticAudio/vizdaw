@@ -118,6 +118,15 @@ impl EditorHost {
         }
     }
 
+    /// A menu of ours opens over the editor: the keyboard comes to our
+    /// window if the editor has it, whatever the plug-in's toolkit does
+    /// when its window hides.
+    pub fn take_keyboard(&self) {
+        if let Err(e) = x11::take_keyboard(self.container) {
+            core_fsafe::app_log!("plug-in window: the keyboard could not be taken: {e}");
+        }
+    }
+
     /// The editor could not detach: the container goes to the root,
     /// unmapped, so GPUI destroying its window leaves it alive.
     pub fn park(self) -> Parked {

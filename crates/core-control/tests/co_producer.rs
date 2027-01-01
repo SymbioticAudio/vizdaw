@@ -53,6 +53,7 @@ const READ: &[&str] = &[
     "help.manual",
     "help.shortcuts",
     "help.show",
+    "plugins.show_presets_folder",
     "mixer.reset_loudness",
     "transport.play_stop",
     "transport.play",
@@ -93,6 +94,7 @@ const ADD: &[&str] = &[
     "track.new_plugin_instrument",
     "mixer.new_group",
     "mixer.new_vca",
+    "mixer.save_preset",
     "sequence.new",
     "sequence.duplicate",
 ];
@@ -186,6 +188,7 @@ const CHANGE: &[&str] = &[
     "mixer.replace_insert",
     "mixer.set_param",
     "mixer.load_preset",
+    "mixer.rename_preset",
     "track.set_instrument",
     "automation.write",
     "automation.set_shape",
@@ -263,6 +266,7 @@ const REMOVE: &[&str] = &[
     "mixer.remove_bus",
     "mixer.delete_group",
     "mixer.delete_vca",
+    "mixer.delete_preset",
     "transport.clear_loop_range",
     "sequence.delete",
     "transport.remove_tempo",
@@ -330,10 +334,10 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        354 - usize::from(!cfg!(feature = "multiq-install"))
+        358 - usize::from(!cfg!(feature = "multiq-install"))
             // Hiding and locking tracks.
             + track_flags::IDS.len(),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo; Bounce in Place adds track.bounce_in_place and region.bounce_in_place"
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo; Bounce in Place adds track.bounce_in_place and region.bounce_in_place; own presets add mixer.save_preset, mixer.rename_preset, mixer.delete_preset and plugins.show_presets_folder"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -642,7 +646,8 @@ fn track_duplicate_is_an_add() {
 /// The adds Co-Producer may run, sorted. The new tracks start empty,
 /// `media.import` (without `lane`) puts audio on new tracks,
 /// `mixer.new_bus` (without `strip`) is a free bus, `mixer.new_group` and
-/// `mixer.new_vca` (without `strips`) an empty group or VCA, and
+/// `mixer.new_vca` (without `strips`) an empty group or VCA,
+/// `mixer.save_preset` a new file (`replace` is refused), and
 /// `marker.add` is a marker. `file.import_midi` and `track.duplicate` copy
 /// notes; gap slice Task 10's `sequence.duplicate` and `sequence.new` copy
 /// tracks (a copy keeps its source's owner). A new add
@@ -658,6 +663,7 @@ const CLASSIFIED_ADDS: &[&str] = &[
     "mixer.new_bus",
     "mixer.new_group",
     "mixer.new_vca",
+    "mixer.save_preset",
     "sequence.duplicate",
     "sequence.new",
     "track.duplicate",
@@ -3331,8 +3337,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        147,
-        "Bounce in Place adds its two commands, of a track and of regions; the looper adds its seven changes, and the branches of its three presses, two clears and To Track; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset"
+        149,
+        "own presets add mixer.rename_preset and mixer.delete_preset; Bounce in Place adds its two commands, of a track and of regions; the looper adds its seven changes, and the branches of its three presses, two clears and To Track; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -5349,5 +5355,63 @@ fn hiding_and_locking_wait_for_the_switch() {
                 format!("track.set_flags: `{name}` is not a parameter")
             );
         }
+    }
+}
+
+#[test]
+fn every_preset_command_has_its_class() {
+    for (id, title, class) in [
+        ("mixer.load_preset", "Load Preset", Class::Change),
+        ("mixer.save_preset", "Save Preset", Class::Add),
+        ("mixer.rename_preset", "Rename Preset", Class::Change),
+        ("mixer.delete_preset", "Delete Preset", Class::Remove),
+        (
+            "plugins.show_presets_folder",
+            "Show Presets Folder",
+            Class::Read,
+        ),
+    ] {
+        let c = registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
+        assert_eq!((c.title, c.class), (title, class), "{id}");
+        assert_eq!(effective_class(c, &[]), class, "{id}");
+        assert!(!c.menu_item && c.shortcut.is_none(), "{id} is key-only");
+        assert_eq!(c.document, id.starts_with("mixer."), "{id}");
+        let changes = matches!(class, Class::Change | Class::Remove);
+        assert_eq!(PREVIEWABLE.contains(&id), changes, "{id}");
+    }
+    assert!(co_producer::excluded_reason("plugins.show_presets_folder").is_some());
+    // What Undo does not take back is said where Co-Producer reads it.
+    let save = registry::find("mixer.save_preset").unwrap();
+    assert!(save.help.contains("stays"), "{}", save.help);
+    let list = co_producer::list_json();
+    let listed = list["commands"].as_array().unwrap();
+    let listed = listed.iter().find(|c| c["id"] == "mixer.save_preset");
+    assert_eq!(listed.unwrap()["help"], save.help);
+}
+
+#[test]
+fn co_producer_never_replaces_a_preset() {
+    let save = |replace| json!({"slot": 4, "name": "Bass", "replace": replace});
+    assert_eq!(
+        gate("command.run", run("mixer.save_preset", save(false))),
+        Ok(())
+    );
+    let m = assert_code(
+        "command.run",
+        run("mixer.save_preset", save(true)),
+        ErrorCode::NotAllowed,
+    );
+    assert_eq!(m, "Co-Producer never replaces a file.");
+    // Rename, delete and load go through the preview.
+    for (id, params) in [
+        ("mixer.load_preset", json!({"slot": 4, "preset": "Bass"})),
+        (
+            "mixer.rename_preset",
+            json!({"slot": 4, "preset": "Bass", "name": "Bass 2"}),
+        ),
+        ("mixer.delete_preset", json!({"slot": 4, "preset": "Bass"})),
+    ] {
+        let m = assert_code("command.run", run(id, params), ErrorCode::NotAllowed);
+        assert!(m.contains("co_producer.preview"), "{m}");
     }
 }

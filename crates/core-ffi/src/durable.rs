@@ -23,6 +23,10 @@ pub enum DiskFault {
     FolderSync,
     /// The folder those are in cannot be synced.
     OuterSync,
+    /// A file cannot get a new name.
+    Place,
+    /// The disk has no file locks.
+    Lock,
 }
 
 static FAULTS: Mutex<Vec<DiskFault>> = Mutex::new(Vec::new());
@@ -37,7 +41,7 @@ fn faulty(f: DiskFault) -> bool {
     crate::guard::lock(&FAULTS).contains(&f)
 }
 
-fn refuse(f: DiskFault) -> io::Result<()> {
+pub(crate) fn refuse(f: DiskFault) -> io::Result<()> {
     if faulty(f) {
         return Err(io::Error::other(format!("{f:?} refused by a test")));
     }
@@ -181,6 +185,7 @@ pub(crate) fn refuse_taken(to: &Path) -> io::Result<()> {
 /// Where the file system cannot refuse it in the rename itself, `to` is
 /// looked at just before.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    refuse(DiskFault::Place)?;
     match rename_exclusive(from, to) {
         Some(r) => r,
         None => {

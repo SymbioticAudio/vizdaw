@@ -4125,6 +4125,129 @@ fn a_removed_buses_send_curves_go_with_it_and_never_drive_another() {
     assert_eq!(to_json(h.doc()).unwrap(), json);
 }
 
+/// Bass's send to Reverb as theirs takes it away: the send, or its bus.
+fn send_removed(h: &mut History, i: &Ids, bus: bool) {
+    let strip = i.bass_strip;
+    run(
+        h,
+        Command::Mixer(if bus {
+            MixerCmd::RemoveBus { strip: i.reverb }
+        } else {
+            MixerCmd::RemoveSend { strip, index: 0 }
+        }),
+    );
+}
+
+/// The curve decisions of `p` that count as kept.
+fn curves_kept(p: &MergePlan) -> usize {
+    p.decisions
+        .iter()
+        .filter(|d| matches!(d.unit, Unit::Automation(_)) && d.outcome == Outcome::Ours)
+        .count()
+}
+
+/// Automation drawn here on a send the other DAW removed: the send was
+/// changed on both sides, so it stays as it is here, points and all, and
+/// is listed so. Merging again answers the same.
+#[test]
+fn points_drawn_here_on_a_send_theirs_removed_keep_it() {
+    let (doc, seq) = fixture();
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let there = edited(&t, &t.base_doc, |h, i| send_removed(h, i, false));
+    let o = ours(&t, |h, i| send_curve(h, seq, i.bass, i.bass_strip, 0));
+    let points = send_points(&o, seq, i.bass_strip, i.reverb);
+    assert_eq!(points.len(), 2);
+    let p = plan_doc(&t, &there, &o);
+    let (h, report) = apply_on(&o, &p);
+    assert_eq!(send_points(h.doc(), seq, i.bass_strip, i.reverb), points);
+    let line = "Strip 'Bass': send to 'Reverb': here \u{2212}10.0 dB, there none".to_owned();
+    for r in [&p.report, &report] {
+        assert_eq!(
+            item(r, ItemKind::Conflict, CONFLICT_SETTING).details,
+            vec![line.clone()]
+        );
+        assert!(!has(r, text::SEND_CURVES_GONE));
+    }
+    assert_eq!(to_json(h.doc()).unwrap(), to_json(&o).unwrap());
+}
+
+/// Automation drawn here on a send whose bus the other DAW removed goes
+/// with the bus: listed in the preview and the report, and not counted as
+/// kept.
+#[test]
+fn points_drawn_here_on_a_send_to_a_bus_theirs_removed_are_listed() {
+    let (doc, seq) = fixture();
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let there = edited(&t, &t.base_doc, |h, i| send_removed(h, i, true));
+    let o = ours(&t, |h, i| send_curve(h, seq, i.bass, i.bass_strip, 0));
+    let p = plan_doc(&t, &there, &o);
+    let (mut h, report) = apply_on(&o, &p);
+    assert!(!has_bus(h.doc(), "Reverb"));
+    let name = &o.mixer().strip(i.bass_strip).unwrap().name;
+    let line = format!("Strip '{name}': send to 'Reverb'");
+    for r in [&p.report, &report] {
+        assert_eq!(
+            item(r, ItemKind::Changed, text::SEND_CURVES_GONE).details,
+            vec![line.clone()]
+        );
+    }
+    assert_eq!(curves_kept(&p), 0, "{:#?}", p.decisions);
+    assert_eq!(p.preview.kept, 0, "{:?}", p.preview);
+    h.undo().unwrap();
+    assert_eq!(to_json(h.doc()).unwrap(), to_json(&o).unwrap());
+}
+
+/// Points on another take of the track, which the file does not hold, go
+/// with a send the other DAW removed, or with its bus: listed either way,
+/// in the preview and the report.
+#[test]
+fn points_on_another_take_on_a_send_theirs_removed_are_listed() {
+    for bus in [false, true] {
+        let (doc, seq) = fixture();
+        let t = trip(&doc, seq);
+        let i = ids(&t);
+        let there = edited(&t, &t.base_doc, |h, i| send_removed(h, i, bus));
+        let o = ours(&t, |h, i| {
+            let lane = i.bass;
+            let was = h.doc().lane(seq, lane).unwrap().active_take;
+            let other = Command::Lane(LaneCmd::AddTake {
+                seq,
+                lane,
+                name: "Other".into(),
+            });
+            let r = h.execute(&other, &ViewFilter::default()).unwrap();
+            let take = created(&r, |id| match id {
+                AnyId::Take(t) => Some(*t),
+                _ => None,
+            });
+            let active = |take| Command::Lane(LaneCmd::SetActiveTake { seq, lane, take });
+            run(h, active(take));
+            send_curve(h, seq, lane, i.bass_strip, 0);
+            run(h, active(was));
+        });
+        let p = plan_doc(&t, &there, &o);
+        let (h, report) = apply_on(&o, &p);
+        assert!(
+            h.doc()
+                .mixer()
+                .strip(i.bass_strip)
+                .unwrap()
+                .sends
+                .is_empty()
+        );
+        let name = &o.mixer().strip(i.bass_strip).unwrap().name;
+        for r in [&p.report, &report] {
+            assert_eq!(
+                item(r, ItemKind::Changed, text::SEND_CURVES_GONE).details,
+                vec![format!("Strip '{name}': send to 'Reverb'")],
+                "{bus}"
+            );
+        }
+    }
+}
+
 /// Task 7 case B re-review (Minor): Bass sends to Reverb twice, both
 /// automated. Theirs edits the second send's curve; it lands on the second
 /// send alone (the key names the target and which send to it), and
@@ -7517,6 +7640,9 @@ stripped!(
     a_private_copy_of_a_locked_track_takes_the_edit,
     a_muted_region_on_a_locked_track_does_not_stop_a_merge,
     a_send_or_bus_a_locked_track_automates_is_kept,
+    points_drawn_here_on_a_send_theirs_removed_keep_it,
+    points_drawn_here_on_a_send_to_a_bus_theirs_removed_are_listed,
+    points_on_another_take_on_a_send_theirs_removed_are_listed,
 );
 
 /// Task 7 fix round (review Minor): every test of this file runs in the

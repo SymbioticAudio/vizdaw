@@ -18,7 +18,7 @@ use crate::snapshot::{
     DocSnapshot, IdleUpdate, LaneRow, SlotRow, TransportState, lane_rows, position_bbu, seconds,
     seq_id, seq_rows, warnings,
 };
-use crate::snapshot::{ParamRow, ParamValue, PluginPresetsRow, PluginRefRow};
+use crate::snapshot::{ParamRow, ParamValue, PluginRefRow};
 use crate::surfaces::{
     LearnMapRow, LearnModeRow, LearnSourceRow, SurfaceEventRow, SurfaceStateRow,
 };
@@ -59,6 +59,7 @@ pub mod looper;
 mod looper_commands;
 pub mod looper_row;
 mod looper_to_track;
+pub mod presets;
 mod translated;
 
 /// Package extension.
@@ -359,6 +360,8 @@ pub(crate) struct Inner {
     copy_title: Option<String>,
     /// What the loopers recorded, on its way into the song.
     loops: looper::Loops,
+    /// The presets slots show, and the user's as last listed.
+    presets: presets::Presets,
 }
 
 /// A held merge (plan 6e Task 8): its job, the merged history and the
@@ -529,6 +532,7 @@ impl Inner {
             co_producer_entered: None,
             copy_title: None,
             loops: Default::default(),
+            presets: Default::default(),
         }
     }
 
@@ -1002,12 +1006,21 @@ impl Inner {
     /// so it is on disk before any of them can run code. Skipped while
     /// the registry is busy (no sync can run then) and after `close`.
     fn mark(&mut self, id: u64, ahead: bool) {
+        self.mark_with(id, ahead, None);
+    }
+
+    /// [`Inner::mark`], also naming `also`: a running plug-in that is about
+    /// to be given a preset.
+    fn mark_with(&mut self, id: u64, ahead: bool, also: Option<&PluginRef>) {
         let (Some(key), false) = (self.key.clone(), self.closed) else {
             return;
         };
-        let Some(loading) = marker_names(id, self.history.doc(), ahead) else {
+        let Some(mut loading) = marker_names(id, self.history.doc(), ahead) else {
             return;
         };
+        if let Some(r) = also.filter(|r| !loading.contains(r)) {
+            loading.push(r.clone());
+        }
         if loading != self.marked {
             // Before they can run code: the log of a run a plug-in ended
             // names it last.
@@ -1486,6 +1499,7 @@ impl Session {
             });
         }
         self.adopt_quiet_own(inner)?;
+        let shown = self.all_shown(inner);
         let riding = inner.riding_params();
         let unchanged = self.unchanged_plugins(inner);
         let history = &mut inner.history;
@@ -1494,6 +1508,7 @@ impl Session {
                 .unwrap_or_default()
         })?;
         inner.stored(&unchanged);
+        Self::keep_shown(inner, shown);
         let all = failed.is_empty();
         for (id, e) in failed {
             let line = format!("{}: state not saved ({e})", slot_name(inner.doc(), id));
@@ -1585,6 +1600,7 @@ impl Session {
         inner: &mut Inner,
     ) -> Result<crate::dawproject::Uncaptured, VizError> {
         self.adopt_quiet_own(inner)?;
+        let shown = self.all_shown(inner);
         let riding = inner.riding_params();
         let all = crate::dawproject::all_slots(inner.doc());
         let cached = inner.live_slots.clone();
@@ -1603,6 +1619,7 @@ impl Session {
             None => (Vec::new(), None),
         })?;
         inner.stored(&unchanged);
+        Self::keep_shown(inner, shown);
         if let Some(l) = &live {
             inner.live_slots.clone_from(l);
         }
@@ -1767,6 +1784,9 @@ impl Session {
         }
         inner.autosave_soon |= !r.loaded.is_empty();
         inner.plugins_reported(&r.state_dirty);
+        inner
+            .presets
+            .note_dirty(inner.history.doc(), &r.state_dirty);
         if !r.state_dirty.is_empty() && !inner.plugin_dirty {
             inner.plugin_dirty = true;
             // The title shows Edited.
@@ -2034,7 +2054,7 @@ impl Session {
     /// The same; what loopers recorded is waited for until `until`.
     fn capture_removed_by(&self, next: &Document, until: Instant) -> Result<(), VizError> {
         self.finish_loops(next, until)?;
-        let (mut scratch, gone, riding) = {
+        let (mut scratch, gone, riding, shown) = {
             let inner = self.lock_inner();
             let before = mixer::slot_ids(inner.doc());
             let after = mixer::slot_ids(next);
@@ -2042,7 +2062,9 @@ impl Session {
             if gone.is_empty() {
                 return Ok(());
             }
-            (inner.history.clone(), gone, inner.riding_params())
+            let mut shown = self.all_shown(&inner);
+            shown.retain(|s| gone.contains(&s.slot));
+            (inner.history.clone(), gone, inner.riding_params(), shown)
         };
         let captured = plugins::with(self.id, |p| {
             let Some(p) = p else { return Vec::new() };
@@ -2076,6 +2098,7 @@ impl Session {
                     .capture_state_keeping(id, bytes, &kept_overlay(scratch.doc(), id))?;
             }
         }
+        Self::keep_shown(&mut inner, shown);
         Ok(())
     }
 
@@ -2094,12 +2117,13 @@ impl Session {
         if due != Ok(true) {
             return false;
         }
-        let (mut scratch, riding) = {
+        let (mut scratch, riding, shown) = {
             let inner = self.lock_inner();
             if inner.history.in_transaction() {
                 return false;
             }
-            (inner.history.clone(), inner.riding_params())
+            let shown = self.all_shown(&inner);
+            (inner.history.clone(), inner.riding_params(), shown)
         };
         let Ok(unloaded) = plugins::with(self.id, |p| {
             p.map(|p| p.unload_unavailable(&mut scratch, &riding))
@@ -2126,6 +2150,7 @@ impl Session {
                 inner.news.problems.push(line);
             }
         }
+        Self::keep_shown(&mut inner, shown);
         inner.news.slots_changed = true;
         // The title shows Edited when a captured state is new.
         inner.news.doc_changed = true;
@@ -2154,29 +2179,11 @@ impl Session {
             let mut inner = self.lock_inner();
             // A gesture the plugin finished since the last timer tick is
             // the newest step: undo must see it (3b: sync after commit,
-            // before undo). It is the composer's, so it lands with
-            // Co-Producer not acting; and a Co-Producer Undo or Redo was
-            // approved for the song before it, so it is refused (plan 8a
-            // Task 4 review I1).
-            let acting = inner.history.acting();
-            let was = approved;
-            if acting {
-                inner.set_acting(false);
-            }
-            if self.pump(&mut inner) {
-                inner.news.doc_changed = true;
-            }
+            // before undo). A Co-Producer Undo or Redo was approved for the
+            // song before it, so it is refused (plan 8a Task 4 review I1).
             // A plug-in's own change still in its quiet time is the
             // newest step too: undo takes it back first (b018).
-            let _ = self.adopt_quiet_own(&mut inner);
-            if acting {
-                inner.sync_acting();
-                if (inner.version, inner.history.present_serial()) != was {
-                    return Err(VizError::Model {
-                        message: crate::co_producer::CHANGED.into(),
-                    });
-                }
-            }
+            self.land_newest(&mut inner, Some(approved))?;
             let next = if undo {
                 inner.history.peek_undo().cloned()
             } else {
@@ -2209,6 +2216,10 @@ impl Session {
         self.mark(&mut inner);
         self.release_vanished(&mut inner);
         self.resync_plugin_automation(&mut inner, Some(&before));
+        // Settings that came back have the automated parameters where they
+        // rest.
+        let other = presets::changed_slots(&before, inner.doc());
+        self.sync_loaded_plugins(&mut inner, &other);
         self.send_mix_changes(&mut inner, &before);
         let snapshot = inner.snapshot()?;
         // An undone or redone arm, monitor or input edit claims as the
@@ -3517,30 +3528,6 @@ impl Session {
         })
     }
 
-    /// Slot `slot`'s factory presets and the one its values match now
-    /// (plugin-suite Task 6): a built-in's; empty for any other plug-in
-    /// and while the slot is not running.
-    pub fn plugin_presets(&self, slot: u64) -> Result<PluginPresetsRow, VizError> {
-        ffi_guard(|| {
-            plugins::with(self.id, |p| {
-                let id = PluginInstanceId(slot);
-                let Some(p) = p else {
-                    return PluginPresetsRow::default();
-                };
-                let builtin = p.instance(id).is_some_and(|i| {
-                    i.info().plugin.format == core_model::mixer::PluginFormat::Builtin
-                });
-                let Some(got) = p.presets(id).filter(|_| builtin) else {
-                    return PluginPresetsRow::default();
-                };
-                PluginPresetsRow {
-                    names: got.names,
-                    current: got.current.and_then(|i| u32::try_from(i).ok()),
-                }
-            })
-        })
-    }
-
     /// Records parameter values in the slot's overlay as one undo step
     /// (`SetPluginParams`, spec §4): the step of a non-gesture edit made
     /// with `set_param` (spec §7.1; gestures land their own step).
@@ -4514,6 +4501,13 @@ impl Session {
                 .and_then(|s| s.state)
                 .map(|b| b.0))
         })
+    }
+
+    /// The Undo history may hold this many bytes of plug-in settings (test
+    /// hook).
+    pub fn debug_blob_budget(&self, bytes: u64) {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self.lock_inner().history.set_blob_budget_for_tests(bytes);
     }
 
     /// Holds this session's job threads before they start (`true`), or
@@ -5541,6 +5535,29 @@ impl Session {
             return;
         };
         Self::log_changes(inner, &before, yes);
+    }
+
+    /// Logs what this Co-Producer call changed until now, so that a change
+    /// with words of its own can follow ([`Session::log_instead`]).
+    fn log_so_far(inner: &mut Inner) {
+        if let Some(before) = inner.co_producer_entered.take() {
+            let yes = inner.co_producer_yes;
+            Self::log_changes(inner, &before, yes);
+            inner.co_producer_entered = Some(inner.doc().clone());
+        }
+    }
+
+    /// Logs `item` for what changed since [`Session::log_so_far`]; without
+    /// one, nothing is said of it.
+    fn log_instead(inner: &mut Inner, item: Option<core_model::diff::ChangeItem>) {
+        if inner.co_producer_entered.is_none() {
+            return;
+        }
+        inner.co_producer_entered = Some(inner.doc().clone());
+        let yes = inner.co_producer_yes;
+        if let (Some(log), Some(item)) = (inner.co_producer_log.as_mut(), item) {
+            log.items.push((item, yes));
+        }
     }
 
     /// What changed since `before` goes in the request's log (flagged

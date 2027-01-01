@@ -22,13 +22,14 @@ use vizdaw_ffi::VizError;
 use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::looper::LooperRow;
 use vizdaw_ffi::snapshot::{ParamRow, SlotRow, SlotStatus};
-use vizdaw_ffi::{EditorResize, EditorSize};
+use vizdaw_ffi::{EditorResize, EditorSize, PluginPresetsRow};
 
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
 use crate::looper::{self, LooperLive, LooperPanel};
 use crate::mixer::MixerModel;
 use crate::plugin_panel::PanelKind;
+use crate::presets::PresetMenu;
 
 pub use crate::mixer::BYPASS_FAILED;
 
@@ -51,14 +52,6 @@ pub const LEARN: &str = "Learn";
 pub const LEARN_HELP: &str = "Touch a parameter, then learn a MIDI control for it";
 /// The accessibility value's suffix of a parameter the user cannot set.
 pub const READ_ONLY: &str = ", read-only";
-/// The header's preset pop-up (built-ins only; plugin-suite Task 6).
-pub const PRESET: &str = "Preset";
-/// The preset pop-up's text when the values match no preset.
-pub const NO_PRESET: &str = "Custom";
-/// The alert of a refused preset load.
-pub const PRESET_FAILED: &str = "Preset Failed";
-/// The command a preset pick runs.
-pub const LOAD_PRESET: &str = "mixer.load_preset";
 
 /// The header's height in points, its divider included (Swift
 /// `headerHeight`).
@@ -71,8 +64,9 @@ pub const PARAM_ROW_HEIGHT: f64 = 30.0;
 pub const PARAMS_MAX_HEIGHT: f64 = 420.0;
 /// The empty list's height.
 pub const EMPTY_PARAMS_HEIGHT: f64 = 120.0;
-/// The least content size of a window showing a resizable editor.
-pub const MIN_CONTENT: (f64, f64) = (120.0, HEADER_HEIGHT + 60.0);
+/// The least content size of a plug-in window, its header included: the
+/// header's menus fit in it.
+pub const MIN_CONTENT: (f64, f64) = (300.0, 240.0);
 /// The window's size before its content is known.
 pub const INITIAL_SIZE: (f64, f64) = (420.0, 360.0);
 
@@ -87,6 +81,8 @@ pub(crate) struct PluginNews {
     editors: BTreeSet<u64>,
     params_changed: BTreeSet<u64>,
     resizes: HashMap<u64, EditorResize>,
+    /// Goes up when preset work ends: names and lists may have changed.
+    presets: u64,
 }
 
 impl PluginNews {
@@ -127,6 +123,17 @@ impl DocumentModel {
     pub fn params_changed(&self) -> &BTreeSet<u64> {
         &self.plugin_news.params_changed
     }
+
+    /// Preset work ended: every plug-in window reads its presets again.
+    pub(crate) fn presets_changed(&mut self) {
+        self.plugin_news.presets += 1;
+    }
+
+    /// The (document, slots, presets) versions a plug-in window goes by.
+    fn plugin_versions(&self) -> (u64, u64, u64) {
+        let presets = self.plugin_news.presets;
+        (self.snapshot().version, self.slots_version(), presets)
+    }
 }
 
 /// One plug-in window's state.
@@ -147,8 +154,9 @@ pub struct PluginWindowModel {
     open_owed: bool,
     /// The editor could not detach yet: its parent view stays alive.
     close_pending: bool,
-    /// The (document, slots) versions of the last good read.
-    seen: Option<(u64, u64)>,
+    /// The document's [`DocumentModel::plugin_versions`] at the last good
+    /// read.
+    seen: Option<(u64, u64, u64)>,
     /// Parameters whose slider's editing span is open (mouse-down to
     /// mouse-up), touched or not: a value outside one is a click.
     editing: HashSet<u64>,
@@ -156,10 +164,9 @@ pub struct PluginWindowModel {
     dragging: Vec<u64>,
     /// The plain value shown for each parameter mid-drag.
     live: HashMap<u64, f64>,
-    /// A built-in's factory presets (none for any other plug-in).
-    presets: Vec<String>,
-    /// The preset whose every value the slot holds now.
-    current_preset: Option<usize>,
+    /// The slot's presets as last read, and the menu made from them.
+    presets: PluginPresetsRow,
+    preset_menu: Arc<PresetMenu>,
     /// A built-in shows its panel (the app's `pluginPanels` preference).
     show_panel: bool,
     /// The looper in the slot: what its panel was made from, and the panel.
@@ -187,8 +194,8 @@ impl PluginWindowModel {
             editing: HashSet::new(),
             dragging: vec![],
             live: HashMap::new(),
-            presets: vec![],
-            current_preset: None,
+            presets: PluginPresetsRow::default(),
+            preset_menu: Arc::default(),
             show_panel: true,
             looper: None,
             looper_news: String::new(),
@@ -374,47 +381,26 @@ impl PluginWindowModel {
             .is_some_and(|r| r.plugin.format == vizdaw_ffi::snapshot::PluginFormatTag::Builtin)
     }
 
-    /// A built-in's presets (no call for any other plug-in); false when
-    /// the read was refused.
-    fn read_presets(&mut self, doc: &DocumentModel) -> bool {
-        if !self.is_builtin() {
-            self.presets.clear();
-            self.current_preset = None;
-            return true;
-        }
-        let Ok(p) = doc.session().plugin_presets(self.slot) else {
+    /// Reads the slot's presets again; false when the read was refused.
+    pub fn read_presets(&mut self, doc: &DocumentModel) -> bool {
+        let Ok(now) = doc.session().plugin_presets(self.slot) else {
             return false;
         };
-        self.presets = p.names;
-        self.current_preset = p
-            .current
-            .map(|i| i as usize)
-            .filter(|i| *i < self.presets.len());
+        if now != self.presets {
+            self.preset_menu = Arc::new(PresetMenu::of(&now));
+            self.presets = now;
+        }
         true
+    }
+
+    /// The header's Preset button and its menu.
+    pub fn preset_menu(&self) -> &Arc<PresetMenu> {
+        &self.preset_menu
     }
 
     /// The parameters a user sees (not hidden).
     pub fn visible_params(&self) -> Vec<&ParamRow> {
         self.params.iter().filter(|p| !p.hidden).collect()
-    }
-
-    /// A built-in's factory presets, in order (empty for any other
-    /// plug-in: the header shows no Preset pop-up).
-    pub fn presets(&self) -> &[String] {
-        &self.presets
-    }
-
-    /// The preset the slot's values match now, if any.
-    pub fn current_preset(&self) -> Option<usize> {
-        self.current_preset
-    }
-
-    /// The Preset pop-up's text: the current preset's name, else
-    /// "Custom".
-    pub fn preset_text(&self) -> &str {
-        self.current_preset
-            .and_then(|i| self.presets.get(i))
-            .map_or(NO_PRESET, String::as_str)
     }
 
     /// Whether `p` is a choice row: a pop-up menu of its value names.
@@ -528,8 +514,14 @@ impl PluginWindowModel {
 
     /// The window's content size in points: the editor under the header,
     /// a built-in's panel, or the parameter list (400 wide, 30 a row plus 30, at most 420; 360
-    /// × 120 when empty) under it.
+    /// × 120 when empty) under it; never under [`MIN_CONTENT`].
     pub fn content_size(&self) -> (f64, f64) {
+        let (w, h) = self.shown_size();
+        (w.max(MIN_CONTENT.0), h.max(MIN_CONTENT.1))
+    }
+
+    /// The size of what the window shows, its header included.
+    fn shown_size(&self) -> (f64, f64) {
         if let Some(s) = self.editor_size {
             return (f64::from(s.width), f64::from(s.height) + HEADER_HEIGHT);
         }
@@ -549,11 +541,11 @@ impl PluginWindowModel {
 
     // Updates.
 
-    /// The document or its slots moved since the last good read, the last
-    /// read failed, or the plug-in tick said this slot's parameters
-    /// changed.
+    /// The document, its slots or its presets moved since the last good
+    /// read, the last read failed, or the plug-in tick said this slot's
+    /// parameters changed.
     pub fn needs_refresh(&self, doc: &DocumentModel) -> bool {
-        self.seen != Some((doc.snapshot().version, doc.slots_version()))
+        self.seen != Some(doc.plugin_versions())
             || doc.plugin_news.params_changed.contains(&self.slot)
     }
 
@@ -605,7 +597,7 @@ impl PluginWindowModel {
         ok &= self.read_presets(doc);
         if ok {
             doc.plugin_news.params_changed.remove(&self.slot);
-            self.seen = Some((doc.snapshot().version, doc.slots_version()));
+            self.seen = Some(doc.plugin_versions());
         } else {
             self.seen = None;
         }
@@ -734,29 +726,6 @@ impl PluginWindowModel {
         match doc.session().set_bypass(self.slot, !on) {
             Ok(s) => doc.apply(s),
             Err(e) => doc.alert = Some(AlertItem::from_error(&e, BYPASS_FAILED)),
-        }
-        self.refresh(doc);
-    }
-
-    /// The Preset pop-up's pick: `mixer.load_preset` with the slot and
-    /// the preset's name, one undo step "Load Preset"; a refusal is the
-    /// alert "Preset Failed".
-    pub fn pick_preset(&mut self, doc: &mut DocumentModel, index: usize) {
-        let Some(name) = self.presets.get(index).cloned() else {
-            return;
-        };
-        let args = [
-            (
-                "slot".to_owned(),
-                core_control::registry::ArgValue::Int(self.slot as i64),
-            ),
-            (
-                "preset".to_owned(),
-                core_control::registry::ArgValue::Text(name),
-            ),
-        ];
-        if let Err(e) = crate::commands::run(LOAD_PRESET, &args, doc) {
-            doc.alert = Some(AlertItem::new(PRESET_FAILED, e.message));
         }
         self.refresh(doc);
     }

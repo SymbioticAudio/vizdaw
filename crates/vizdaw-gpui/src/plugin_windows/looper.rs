@@ -242,7 +242,7 @@ impl PluginWindowView {
         let mut d = Draw {
             view: cx.entity().downgrade(),
             t: current(),
-            menu: self.menu,
+            menu: self.menu(),
             stop_held: self.stop_held(),
             scope: &mut inner,
             window,

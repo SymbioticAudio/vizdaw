@@ -35,33 +35,34 @@ The pages in reading order. Pages marked *upcoming* describe features still bein
 ## Sound and mixing
 
 19. [Instruments and Plug-ins](instruments-and-plug-ins.md)
-20. [MIDI Effects](midi-effects.md)
-21. [Print MIDI Effects](midi-effects-print.md) *(upcoming)*
-22. [The Mixer](mixer.md)
-23. [Groups and VCAs](groups-and-vcas.md)
-24. [Mixer Channel Menu](mixer-channel-menu.md)
-25. [Automation](automation.md)
+20. [Presets](presets.md)
+21. [MIDI Effects](midi-effects.md)
+22. [Print MIDI Effects](midi-effects-print.md) *(upcoming)*
+23. [The Mixer](mixer.md)
+24. [Groups and VCAs](groups-and-vcas.md)
+25. [Mixer Channel Menu](mixer-channel-menu.md)
+26. [Automation](automation.md)
 
 ## Built-in effects
 
-26. [Built-in Effects](built-in-effects.md)
-27. [Channel EQ](channel-eq.md)
-28. [Compressor](compressor.md)
-29. [Delay](delay.md)
-30. [Gate](gate.md)
-31. [Limiter](limiter.md)
-32. [Looper](looper.md)
-33. [Modulation](modulation.md)
-34. [Reverb](reverb.md)
-35. [Saturator](saturator.md)
-36. [Utility](utility.md)
+27. [Built-in Effects](built-in-effects.md)
+28. [Channel EQ](channel-eq.md)
+29. [Compressor](compressor.md)
+30. [Delay](delay.md)
+31. [Gate](gate.md)
+32. [Limiter](limiter.md)
+33. [Looper](looper.md)
+34. [Modulation](modulation.md)
+35. [Reverb](reverb.md)
+36. [Saturator](saturator.md)
+37. [Utility](utility.md)
 
 ## Setup, sharing and help
 
-37. [MIDI Devices and Setup](midi-devices.md)
-38. [Import and Export](import-and-export.md)
-39. [Co-Producer](co-producer.md)
-40. [Settings and Key Bindings](settings-and-keys.md)
-41. [Themes](themes.md)
-42. [Troubleshooting](troubleshooting.md)
-43. [Help and the Manual](help.md)
+38. [MIDI Devices and Setup](midi-devices.md)
+39. [Import and Export](import-and-export.md)
+40. [Co-Producer](co-producer.md)
+41. [Settings and Key Bindings](settings-and-keys.md)
+42. [Themes](themes.md)
+43. [Troubleshooting](troubleshooting.md)
+44. [Help and the Manual](help.md)

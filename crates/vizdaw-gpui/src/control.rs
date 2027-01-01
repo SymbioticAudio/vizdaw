@@ -93,7 +93,7 @@ use crate::transport_fields::NO_FIELDS;
 
 pub mod co_producer;
 pub(crate) mod files;
-pub use files::QuitsWithLastWindow;
+pub use files::{QuitsWithLastWindow, show_presets_folder};
 mod measure;
 #[cfg(test)]
 mod tests;
@@ -250,6 +250,10 @@ pub fn channel_on(cx: &App) -> bool {
 fn set_channel_on(cx: &mut App) {
     if !channel_on(cx) {
         cx.set_global(ChannelOn(true));
+        // What may not show under the channel goes now.
+        if let Some(app) = AppState::try_global(cx) {
+            cx.notify(app.entity_id());
+        }
     }
 }
 
@@ -521,6 +525,14 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
             if vizdaw_app::plugin_prefs::PLUGIN_COMMANDS.contains(&id.as_str()) =>
         {
             files::run_plugins(id, args, cx)
+        }
+        Command::CommandRun { id, args, window }
+            if vizdaw_app::presets::IDS.contains(&id.as_str()) =>
+        {
+            match target(window.as_ref(), cx) {
+                Ok(entry) => files::run_preset(id, args, &entry, cx),
+                Err(e) => Handled::Reply(Err(e)),
+            }
         }
         // A Region command: Reload's import is answered when it ends, as
         // `media.import`'s; so are To Track and Bounce in Place.
@@ -1890,7 +1902,8 @@ fn end_broken_drag(doc: Option<DocId>, cx: &mut App) {
 /// A mouse down and up at window point `at` (top-left origin, in points),
 /// through the window's hit-testing as a user's click: the element under
 /// it handles it, as a real press there would. `ui.click {point}` and
-/// `ui.click {element}` both end here.
+/// `ui.click {element}` both end here. A click with a count sends every
+/// click of it, as a hand does; a click that closes the window is the last.
 fn click_at(
     any: AnyWindowHandle,
     at: gpui::Point<gpui::Pixels>,
@@ -1899,40 +1912,47 @@ fn click_at(
     modifiers: keys::Modifiers,
     cx: &mut App,
 ) -> Result<Value, ControlError> {
-    let count = count.max(1) as usize;
     let button = match button {
         Button::Left => MouseButton::Left,
         Button::Right => MouseButton::Right,
     };
     let modifiers = gpui_modifiers(modifiers);
-    // Through the window, not its view: the click's handlers update the
-    // view, which a view update would hold.
     let _channel = ChannelClick::begin();
-    any.update(cx, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-            }),
-            cx,
-        );
-    })
-    .map_err(|_| gone())?;
+    let mut events = 0;
+    for click_count in 1..=count.max(1) as usize {
+        // The next click lands on what the one before it left there.
+        if click_count > 1 && fresh_frame(any, cx).is_err() {
+            break;
+        }
+        // Through the window, not its view: the click's handlers update the
+        // view, which a view update would hold.
+        any.update(cx, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+                cx,
+            );
+        })
+        .map_err(|_| gone())?;
+        events += 2;
+    }
     Ok(json!({
         "window": number(any),
-        "events": 2,
+        "events": events,
         "x": f32::from(at.x),
         "y": f32::from(at.y),
     }))
@@ -2000,6 +2020,23 @@ fn key_strokes(
         if let Some(id) = bound_command(entry, k, cx)
             && !closes_itself(entry, id)
         {
+            // A preset key opens a menu or a dialog on the plug-in window.
+            if vizdaw_app::presets::IDS.contains(&id) {
+                crate::plugin_windows::preset_key(id, entry.handle, cx)?;
+                sent += 1;
+                continue;
+            }
+            // In a plug-in window this key shows that plug-in's folder.
+            if id == vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER
+                && let Some(h) = entry
+                    .handle
+                    .downcast::<crate::plugin_windows::PluginWindowView>()
+            {
+                let slot = h.read_with(cx, |v, _| v.slot()).map_err(|_| gone())?;
+                show_presets_folder(slot, entry.doc, cx);
+                sent += 1;
+                continue;
+            }
             // A Region key runs as the keyboard runs it, through the
             // window (Ruling 9: Open with no editor says so in the status
             // line and never asks).
