@@ -496,6 +496,15 @@ impl ListRow {
         }
     }
 
+    /// Whether its event, or its note, is hidden by its region's edge.
+    pub fn hidden(&self) -> bool {
+        match &self.source {
+            ListSource::Event { row, .. } => row.hidden,
+            ListSource::PerNote { note, .. } => note.hidden,
+            _ => false,
+        }
+    }
+
     pub fn lane(&self) -> Option<LaneRef> {
         match &self.source {
             ListSource::Event { lane, .. } | ListSource::PerNote { lane, .. } => Some(*lane),

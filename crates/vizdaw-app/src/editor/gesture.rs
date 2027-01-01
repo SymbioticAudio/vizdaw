@@ -142,7 +142,10 @@ impl DocumentModel {
         };
         let session = self.session.clone();
         match session.edit_gesture(target.clone()) {
-            Ok(s) => {
+            Ok(mut s) => {
+                // What an edit has to say waits for the drag's end: the
+                // next step may undo it.
+                s.edit_notes.clear();
                 self.apply(s);
                 g.applied = Some(target);
                 g.uncertain = false;

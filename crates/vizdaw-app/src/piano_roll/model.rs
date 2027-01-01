@@ -623,8 +623,8 @@ impl DocumentModel {
     }
 
     /// Select All in `slot`'s Piano Roll: every note of its shown tracks
-    /// in its scope (a block's or a region's ticks). Whether there was
-    /// anything to select.
+    /// in its scope (a block's or a region's ticks) that no region hides.
+    /// Whether there was anything to select.
     pub fn roll_select_all_in(&mut self, slot: DetailSlot) -> bool {
         let mut s = SelectionRow {
             time_range: None,
@@ -635,8 +635,12 @@ impl DocumentModel {
         let inside = |tick: i64| scope.is_none_or(|r| r.start <= tick && tick < r.end);
         for l in self.roll_lane_notes_in(slot).iter() {
             let before = s.events.len();
-            s.events
-                .extend(l.notes.iter().filter(|n| inside(n.tick)).map(|n| n.id));
+            s.events.extend(
+                l.notes
+                    .iter()
+                    .filter(|n| !n.hidden && inside(n.tick))
+                    .map(|n| n.id),
+            );
             if s.events.len() > before {
                 s.lanes.push(l.lane);
             }

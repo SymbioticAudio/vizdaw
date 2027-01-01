@@ -22,7 +22,8 @@ The song plays exactly as before. The Blocks menu then only affects events that 
 
 - Drag a region with the Arrow to move it, with all its events. Drop it on another track to move it there.
 - Hold Option (Alt on Linux and Windows) while dragging to copy it.
-- Drag a region's left or right edge to trim it. The pointer changes over the edge. Events outside the region stay but are silent; trim back out to hear them again. Audio regions get edge trimming too.
+- Drag a region's left or right edge to trim it. The pointer changes over the edge. Events outside the region are silent, and a note that crosses the end stops there. What you trimmed away does not come back when the region gets longer again, by its edge or because you made a note longer: a cut note keeps its cut length, and hidden notes are removed; the status line says how many. Undo brings it all back. Audio regions get edge trimming too, and there trimming out brings the audio back.
+- What you hear is the note. The editors draw a cut note as long as it sounds, and moving, resizing, copying or typing a new start works from that length. A hidden note is drawn faint, like a muted one: you can't grab it, Select All and Copy leave it out, and an edit passes it by. Only deleting and trimming reach it. Moving or copying the region takes all its notes along.
 
 Moving a region moves only its own events. Automation on the track stays where it is.
 
@@ -39,7 +40,7 @@ When a MIDI region splits, events before the cut stay in the left region and eve
 ## Split at Playhead and Join
 
 [[cmd:edit.split_at_playhead]] (**Edit ▸ Split at Playhead**) splits the selected regions at the playhead, or every region under the playhead on the shown tracks when none is selected.
-[[cmd:edit.join]] (**Edit ▸ Join**) joins two or more selected MIDI regions on one track into one. It spans the earliest start to the latest end and takes the first region's name. Notes that a trim had hidden inside the joined span are heard again; the status line says how many.
+[[cmd:edit.join]] (**Edit ▸ Join**) joins two or more selected MIDI regions on one track into one. It spans the earliest start to the latest end and takes the first region's name. It plays as the regions did: notes a trim had hidden or cut inside the joined span stay so. Hidden notes there are removed, and the status line says how many.
 
 A looped region cannot be split or joined. Set its loop to Off first. Join does not work on audio regions yet.
 
@@ -62,7 +63,7 @@ Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI fil
 - A note moved out of its region joins the region it lands in, or its region grows to cover it.
 - Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, or the one that starts last if there are several, and that region grows to hold it. The next two points are the exceptions.
 - An overdub leaves patterns and muted and looped regions as they are. With no other region there, the overdub gets a region of its own. Over a region that loops until the next one, or over its repeats, that new region starts where the loop starts, so the loop keeps playing. Step entry does the same over the repeats. Replace does the same when its region would otherwise stop such a loop early. If you Replace over the start of the region a loop runs up to, the loop keeps its length but no longer follows the next region. To make it follow again, delete any short piece at its end and choose **Loop ▸ Until next region**.
-- A region that can't grow without changing what you hear takes only an overdub that lies wholly inside it. Growing could bring back notes, ends of held notes or controller moves you trimmed away, or change where a loop ends. Any other overdub goes into a newer region there that can take it, or else into a new one, which further passes like it join.
+- A region takes only an overdub that lies wholly inside it when growing would reach notes, ends of held notes or controller moves you trimmed away, or change where a loop ends. Any other overdub goes into a newer region there that can take it, or else into a new one, which further passes like it join.
 
 ## For Co-Producer and scripts
 

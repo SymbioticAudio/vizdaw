@@ -3470,7 +3470,7 @@ const REGION_TRIM_PARAMS: &[ParamSpec] = &[
             max: i64::MAX / 2,
         },
         required: false,
-        help: "A MIDI region: where it starts, in ticks (15360 per quarter note; with length_ticks). Its notes stay where they are; those outside are hidden, not deleted.",
+        help: "A MIDI region: where it starts, in ticks (15360 per quarter note; with length_ticks). Its notes stay where they are; those outside are hidden, not deleted. Making it longer again does not bring them back: what an edge hid or cut is removed when that edge moves out (undo restores it).",
     },
     ParamSpec {
         name: "length_ticks",
@@ -3553,7 +3553,7 @@ const REGION_JOIN_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "events",
     kind: ParamKind::Text,
     required: true,
-    help: "MIDI region event ids (state.get regions), comma-separated: 2 to 64, each once, all on one track and take and none looped. They become one region, the earliest, from the earliest start to the latest end; regions between them that are not named stay as they are.",
+    help: "MIDI region event ids (state.get regions), comma-separated: 2 to 64, each once, all on one track and take and none looped. They become one region, the earliest, from the earliest start to the latest end, and play as they did: notes a trim hid stay silent. Regions between them that are not named stay as they are.",
 }];
 
 /// The most bars `region.create` makes one region.

@@ -419,10 +419,11 @@ impl Scene {
         }
     }
 
-    /// Row `r`'s cells over the view's width (`:146-150`).
+    /// Row `r`'s cells, with the hits heard in each, over the view's width
+    /// (`:146-150`).
     fn cells(&self, r: &DrumRowRow, w: f32) -> Vec<DrumCellRow> {
         drum_grid_cells(
-            r.hits.clone(),
+            r.hits.iter().filter(|h| !h.hidden).copied().collect(),
             self.axis.tick_at(0.),
             self.axis.tick_at(w).saturating_add(1),
             self.step,
@@ -550,6 +551,8 @@ impl Scene {
     /// velocity, outlined (selected when one of its hits is).
     fn cell_shapes(&self, r: &DrumRowRow, b: &DrumBandRow, w: f32) -> Vec<Shape> {
         let mut out = vec![];
+        // In time order, as the row's hits are.
+        let hidden: Vec<i64> = r.hits.iter().filter(|h| h.hidden).map(|h| h.tick).collect();
         for c in self.cells(r, w) {
             let rect = self.cell_rect(c.tick, b).inset(CELL_INSET.0, CELL_INSET.1);
             // Narrower than its inset: nothing shows (Swift's inset rect
@@ -558,10 +561,18 @@ impl Scene {
                 continue;
             }
             if c.hits.is_empty() {
+                // A hit its region hides shows faint, as a muted one.
+                let end = c.tick.saturating_add(self.step.max(1));
+                let next = hidden.partition_point(|t| *t < c.tick);
+                let hidden = hidden.get(next).is_some_and(|t| *t < end);
                 out.push(Shape {
                     rect,
-                    fill: empty_cell_fill(),
-                    outline: None,
+                    fill: if hidden {
+                        region_fill_at(MUTED_HIT_ALPHA)
+                    } else {
+                        empty_cell_fill()
+                    },
+                    outline: hidden.then_some(false),
                 });
             } else {
                 let strength =
@@ -637,7 +648,8 @@ impl Scene {
         out
     }
 
-    /// The timeline's hits (`:198-206`): muted at 0.3, others at 0.85.
+    /// The timeline's hits (`:198-206`): muted and hidden at 0.3, others
+    /// at 0.85.
     fn hit_shapes(&self, r: &DrumRowRow, b: &DrumBandRow, w: f32) -> Vec<Shape> {
         r.hits
             .iter()
@@ -645,7 +657,11 @@ impl Scene {
                 let rect = self.hit_rect(x, b).inset(0., CELL_INSET.1);
                 (rect.x + rect.w >= 0. && rect.x <= w && !rect.empty()).then(|| Shape {
                     rect,
-                    fill: region_fill_at(if x.mute { MUTED_HIT_ALPHA } else { HIT_ALPHA }),
+                    fill: region_fill_at(if x.mute || x.hidden {
+                        MUTED_HIT_ALPHA
+                    } else {
+                        HIT_ALPHA
+                    }),
                     outline: Some(self.selected.contains(&x.id)),
                 })
             })
@@ -660,6 +676,7 @@ impl Scene {
         let bars = r
             .hits
             .iter()
+            .filter(|x| !x.hidden)
             .filter_map(|x| {
                 let at = self.axis.x(x.tick);
                 (at >= -4. && at <= w).then(|| {

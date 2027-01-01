@@ -225,7 +225,8 @@ impl RollGeometry {
 
     /// The note under `p`: the active lane's first, then the others in
     /// order; within a lane the latest-starting one whose pitch is the
-    /// row's (notes are in time order).
+    /// row's (notes are in time order). A note its region hides is drawn
+    /// but never under the pointer.
     pub fn hit(
         p: Point,
         lanes: &[LaneNotes],
@@ -242,7 +243,7 @@ impl RollGeometry {
             let under = Self::candidates(l, time, p.x, p.x)
                 .iter()
                 .rev()
-                .find(|n| n.pitch == target && Self::rect(n, time, pitch).contains(p));
+                .find(|n| !n.hidden && n.pitch == target && Self::rect(n, time, pitch).contains(p));
             if let Some(n) = under {
                 let r = Self::rect(n, time, pitch);
                 return RollHit::Note(Box::new(NoteHit {
@@ -281,7 +282,8 @@ impl RollGeometry {
     ) -> Vec<u64> {
         let mut hits: Vec<(f32, usize, u64)> = vec![];
         for l in lanes {
-            for n in Self::candidates(l, time, a.x.min(b.x), a.x.max(b.x)) {
+            let near = Self::candidates(l, time, a.x.min(b.x), a.x.max(b.x));
+            for n in near.iter().filter(|n| !n.hidden) {
                 if let Some(t) = Self::entry(a, b, &Self::rect(n, time, pitch)) {
                     hits.push((t, hits.len(), n.id));
                 }
@@ -338,7 +340,7 @@ impl RollGeometry {
             .flat_map(|l| {
                 Self::candidates(l, time, r.x, r.max_x())
                     .iter()
-                    .filter(|n| Self::rect(n, time, pitch).intersects(r))
+                    .filter(|n| !n.hidden && Self::rect(n, time, pitch).intersects(r))
                     .map(|n| (l.lane, n.id))
             })
             .collect()
@@ -388,7 +390,7 @@ impl CursorKind {
 
 /// A note's label: "Note C4, bar 1 beat 1, velocity 100", with " tick N"
 /// off the beat, the track's name when more than one shows
-/// (`lane_name`), and ", muted".
+/// (`lane_name`), and ", muted" or ", hidden".
 pub fn a11y_label(n: &EventRow, lane_name: Option<&str>, bars: &MeterBars) -> String {
     let bar = bars.bar_at(n.tick);
     let beat = beat_ticks(&bar.meter);
@@ -408,6 +410,9 @@ pub fn a11y_label(n: &EventRow, lane_name: Option<&str>, bars: &MeterBars) -> St
     }
     if n.mute {
         s += ", muted";
+    }
+    if n.hidden {
+        s += ", hidden";
     }
     s
 }

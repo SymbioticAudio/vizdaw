@@ -6279,6 +6279,7 @@ pub fn drum_hit(id: u64, tick: i64) -> DrumHitRow {
         duration: 15_360 / 4,
         velocity: 100 << 9,
         mute: false,
+        hidden: false,
     }
 }
 

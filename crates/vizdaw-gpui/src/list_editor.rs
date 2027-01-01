@@ -437,6 +437,8 @@ pub struct RowState {
     pub selected: bool,
     /// A per-note row, drawn indented under its note.
     pub child: bool,
+    /// Hidden by its region's edge: drawn faint.
+    pub hidden: bool,
 }
 
 /// What the list draws of the document this frame.
@@ -478,6 +480,7 @@ impl ListState {
                     .collect(),
                 selected: editor.selected_set.contains(r.id()),
                 child: r.is_child(),
+                hidden: r.hidden(),
             })
             .collect();
         let filter = d.list_filter_in(slot);
@@ -1097,7 +1100,7 @@ fn row(
                     .when(r.child && column == ListColumn::Kind, |c| {
                         c.pl(px(4. + CHILD_INDENT))
                     })
-                    .when(!editable, |c| {
+                    .when(!editable || r.hidden, |c| {
                         c.when(!r.selected, |c| c.text_color(rgb(colors::dim())))
                     })
                     .child(text.clone())

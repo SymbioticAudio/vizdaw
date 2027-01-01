@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use core_model::command::NOTES_HIDDEN;
 use core_model::command::event::PATTERNS_LEFT;
 use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
@@ -43,10 +44,13 @@ pub fn sentences(notes: &[String]) -> String {
 }
 
 /// The status line for the refusal `message`: the core's words, but
-/// shortly when an edit of notes met only patterns.
+/// shortly when an edit of notes met only patterns, and alone when it met
+/// only notes their region hides.
 fn refusal_status(message: String) -> String {
     if message.contains(PATTERNS_LEFT) {
         PATTERNS_UNCHANGED.to_owned()
+    } else if message.strip_prefix(INVALID) == Some(NOTES_HIDDEN) {
+        NOTES_HIDDEN.to_owned()
     } else {
         message
     }
@@ -795,8 +799,8 @@ impl DocumentModel {
     /// Edit > Join and the region menu's Join (MIDI regions Task 19): the
     /// selected regions joined into one, one undo step. Fewer than two
     /// says "Select two or more regions to join"; the core's refusals
-    /// (audio, more than one track, a loop) and the hidden notes it
-    /// brought back show in the status line. Whether it applied.
+    /// (audio, more than one track, a loop) show in the status line.
+    /// Whether it applied.
     pub fn join_selected_regions(&mut self) -> bool {
         let regions = self.selected_regions();
         if regions.len() < 2 {

@@ -377,8 +377,8 @@ fn join(h: &mut History, regions: Vec<EventId>) -> Result<(), ModelError> {
 /// Looped region `s` as the notes it plays, less what `skip` names (an
 /// event and its pass, the first excepted: the caller deletes those). The
 /// region stops looping and spans every pass to `s.end`, each note cut at
-/// its pass's end as it was heard. When it hides events past its first pass,
-/// which its longer window would bring back, or another looped region starts
+/// its pass's end as it was heard. When it hides events after its first pass,
+/// however late, which joining would remove, or another looped region starts
 /// inside it, it keeps its first pass and a region right after it, of the
 /// same name, holds the others. False, with nothing done, when it repeats
 /// too often.
@@ -402,7 +402,7 @@ fn write_out(
         if (s.start..first_end).contains(&e.tick.0) {
             played.push(e);
         } else {
-            hides |= (first_end..s.end).contains(&e.tick.0);
+            hides |= e.tick.0 >= first_end;
         }
     }
     let many = usize::try_from(repeats).unwrap_or(usize::MAX);
