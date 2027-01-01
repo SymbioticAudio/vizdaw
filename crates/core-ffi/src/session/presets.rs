@@ -607,6 +607,7 @@ impl Session {
             no_open_edit(&inner)?;
             self.land_newest(&mut inner, None)?;
             let was = self.showed(&inner, id);
+            let unchanged = self.unchanged_plugins(&inner);
             let riding = inner.riding_of(id);
             let had = Settings::of(inner.doc(), id);
             Self::log_so_far(&mut inner);
@@ -628,6 +629,7 @@ impl Session {
                         plugin.name
                     )),
                 })?;
+            inner.stored(&unchanged);
             Self::keep_shown(&mut inner, was.into_iter().collect());
             // Storing it is no change of the song's sound.
             Self::log_instead(&mut inner, None);
@@ -862,6 +864,7 @@ impl Session {
         no_open_edit(inner)?;
         self.land_newest(inner, None)?;
         let was = self.shown_preset(inner, slot)?;
+        let unchanged = self.unchanged_plugins(inner);
         Self::log_so_far(inner);
         let riding = inner.riding_of(slot);
         let sound = Sound {
@@ -906,6 +909,7 @@ impl Session {
                     "This preset is large: the {n} oldest undo steps were dropped."
                 )),
             }
+            inner.stored_before(&unchanged);
             // The old sound went into the song without a step. Undo of a
             // whole request may come back to another one, without this name.
             let old = inner.history.before_last_step();
@@ -931,6 +935,7 @@ impl Session {
                     p.is_some_and(|p| p.store_sound(history, slot, &riding).is_ok())
                 })
             })?;
+            inner.stored(&unchanged);
             // As in a save of a preset.
             Self::log_instead(inner, None);
             inner.news.doc_changed |= Settings::of(inner.doc(), slot) != had;
