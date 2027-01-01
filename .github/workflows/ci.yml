@@ -18,17 +18,21 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       # Line tables only: full debug info for every test binary of the
-      # workspace outgrows the hosted runners' disk.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # workspace outgrows the hosted runners' disk. On the hosted Linux
+      # runner even those fill its 117 GB (PR #153: 701 test binaries), so
+      # none there: a panic still names its line, a backtrace does not.
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.debug }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.debug }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-26
             runner: [self-hosted, macOS, ARM64, vizdaw-mac]
+            debug: line-tables-only
           - os: ubuntu-latest
             runner: ubuntu-latest
+            debug: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space (macOS)
