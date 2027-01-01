@@ -798,7 +798,12 @@ impl Session {
             let mut inner = self.lock_inner();
             still_there(&inner, slot, plugin).ok_or_else(|| slot_gone_text(&name))?;
             no_open_edit(&inner)?;
-            self.land_newest(&mut inner, None)?;
+            // In a plan of Co-Producer's the user's changes landed as it
+            // began. One that waits now is what a plug-in did because of an
+            // earlier step; as the user's it would stop the plan.
+            if !inner.history.acting() {
+                self.land_newest(&mut inner, None)?;
+            }
         }
         let args = [
             ("slot".to_owned(), ArgValue::Int(slot.0 as i64)),

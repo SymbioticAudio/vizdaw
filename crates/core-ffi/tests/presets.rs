@@ -1120,6 +1120,58 @@ fn a_load_during_a_co_producer_request_is_the_composers() {
     });
 }
 
+/// A step of a plan may make its plug-in change more of its own values.
+/// That is the plan's doing, and a factory preset elsewhere still loads.
+#[test]
+fn a_factory_preset_loads_after_a_plugin_changed_itself_in_the_plan() {
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    let int = |name: &str, value: u64| ControlArg {
+        name: name.into(),
+        value: ControlValue::Int {
+            value: value as i64,
+        },
+    };
+    let text = |name: &str, value: &str| ControlArg {
+        name: name.into(),
+        value: ControlValue::Text {
+            value: value.into(),
+        },
+    };
+    let w = world();
+    for playing in [true, false] {
+        let x = w.song(CLAP);
+        x.s.add_insert(x.strip, None, COMPRESSOR.row()).unwrap();
+        let slots = x.s.plugin_slots().unwrap();
+        let comp = slots.iter().find(|p| p.plugin.id == "compressor");
+        let comp = comp.unwrap().id;
+        until_live(&x.s, comp);
+        if !playing {
+            x.s.stop().unwrap();
+        }
+        x.settle();
+        x.s.co_producer_begin("a bass".into()).unwrap();
+        x.s.co_producer_enter("2026-11-17 10-00".into()).unwrap();
+        let run = |id: &str, args: Vec<ControlArg>| x.s.run_mixer(id.into(), args);
+        run(
+            "mixer.set_param",
+            vec![int("slot", x.slot), int("param", 0), text("value", "0.7")],
+        )
+        .unwrap();
+        // What the plug-in does of its own because of that step.
+        let own = u64::from(test_plugins::PARAM_SELF_PRESET);
+        x.s.set_param(x.slot, own, CLAP.lead).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let loaded = run(
+            "mixer.load_preset",
+            vec![int("slot", comp), text("preset", "Gentle Bus")],
+        );
+        x.s.co_producer_leave();
+        loaded.unwrap_or_else(|e| panic!("playing {playing}: {e}"));
+        let now = x.s.plugin_presets(comp).unwrap().current;
+        assert_eq!(now, factory("Gentle Bus"), "playing {playing}");
+    }
+}
+
 /// A save stores what the plug-in holds in the song. That is no change to
 /// tell: the notes have the new preset alone.
 #[test]
