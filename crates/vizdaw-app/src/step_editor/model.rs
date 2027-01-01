@@ -190,7 +190,7 @@ pub(super) enum Show {
 }
 
 /// How long one pass of `r` is.
-fn row_ticks(r: &StepRowRow) -> i64 {
+pub(super) fn row_ticks(r: &StepRowRow) -> i64 {
     (StepSize::from(r.size).ticks() * r.steps.len() as i64).max(1)
 }
 

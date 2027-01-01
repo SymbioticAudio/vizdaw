@@ -440,12 +440,3 @@ pub fn pattern_read_json(p: &PatternReadRow) -> Value {
         "rows": rows.collect::<Vec<_>>(),
     })
 }
-
-/// Whether any take of the song holds a pattern.
-pub fn has_pattern(doc: &Document) -> bool {
-    let lanes = doc.sequences().values().flat_map(|s| s.lanes.iter());
-    let mut events = lanes
-        .flat_map(|l| l.takes.iter())
-        .flat_map(|t| t.events.values());
-    events.any(|e| e.pattern().is_some())
-}

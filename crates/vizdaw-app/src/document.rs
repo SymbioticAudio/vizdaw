@@ -575,9 +575,11 @@ impl DocumentModel {
             reads
                 .rows
                 .retain(|seq, _| s.sequences.iter().any(|q| q.id == *seq));
-            reads.events.retain(|(seq, lane), _| {
+            let there = |(seq, lane): &(u64, u64)| {
                 s.lane_revs.iter().any(|r| r.seq == *seq && r.lane == *lane)
-            });
+            };
+            reads.events.retain(|track, _| there(track));
+            reads.patterns.retain(|track, _| there(track));
         }
         if moved {
             self.waves.document_changed();

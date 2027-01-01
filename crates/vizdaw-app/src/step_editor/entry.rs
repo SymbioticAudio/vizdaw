@@ -16,7 +16,7 @@ use vizdaw_ffi::pattern::{
 };
 use vizdaw_ffi::step::{StepInputRow, StepKindRow, StepNoteRow, StepRecordRow, StepStateRow};
 
-use super::model::OpenPattern;
+use super::model::{OpenPattern, row_ticks};
 use crate::commands::failed;
 use crate::document::{DocumentModel, plain_refusal};
 use crate::editor::{DetailSlot, EditorTarget, PaneView};
@@ -132,8 +132,11 @@ fn heard(p: &OpenPattern, row: &StepRowRow, step: u32, cell: StepCell, tick: i64
     } else {
         p.rows.swing
     };
-    // From the row's first step, as the pattern counts.
-    let phase = p.rows.phase;
+    // From the row's first step, as the pattern counts. The row and its
+    // swing are the same again after this many ticks, so a phase of any
+    // size becomes a small one.
+    let again = row_ticks(row) * StepSize::Eighth.ticks();
+    let phase = p.rows.phase.rem_euclid(again);
     let due = (tick - p.start + phase).div_euclid(size.ticks()) * size.ticks();
     let (from, to) = (swung(due, swing), swung(due + size.ticks(), swing));
     let rows = PatternRow {

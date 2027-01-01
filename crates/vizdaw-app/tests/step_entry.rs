@@ -675,30 +675,55 @@ mod in_a_pattern {
         ];
         s.run_translated("pattern.create".into(), args).unwrap();
         let region = s.regions(seq, Some(track)).unwrap()[0].event;
-        let mut m = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
-        m.select(Some(seq));
-        m.select_track(track, false);
-        m.open_detail(
-            EditorTarget::Region {
-                seq,
-                lane: track,
-                region,
-            },
-            None,
-        );
-        m.move_to(0).unwrap();
-        go("step.entry", &mut m).unwrap();
-        assert_eq!(m.step_entry().target(), Some(LaneRef { seq, lane: track }));
-        Beat {
+        let m = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+        let mut b = Beat {
             s,
             seq,
             track,
             region,
             m,
+        };
+        b.enter();
+        b
+    }
+
+    /// Gives every pattern in `v` the phase `phase`; how many there were.
+    fn set_phase(v: &mut serde_json::Value, phase: i64) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                let here = o.contains_key("swing") && o.contains_key("phase");
+                if here {
+                    o.insert("phase".into(), phase.into());
+                }
+                let inside: usize = o.values_mut().map(|v| set_phase(v, phase)).sum();
+                inside + usize::from(here)
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(|v| set_phase(v, phase)).sum(),
+            _ => 0,
         }
     }
 
     impl Beat {
+        /// The pattern open in the pane, and step entry on its track from
+        /// bar 1.
+        fn enter(&mut self) {
+            let (seq, lane, region) = (self.seq, self.track, self.region);
+            self.m.select(Some(seq));
+            self.m.select_track(lane, false);
+            self.m
+                .open_detail(EditorTarget::Region { seq, lane, region }, None);
+            self.m.move_to(0).unwrap();
+            go("step.entry", &mut self.m).unwrap();
+            assert_eq!(self.m.step_entry().target(), Some(LaneRef { seq, lane }));
+        }
+        fn set_steps(&mut self, row: usize, steps: u64) {
+            let args = [
+                int("region", self.region),
+                int("row", self.row(row)),
+                int("steps", steps),
+            ];
+            run("pattern.set_row", &args, &mut self.m).unwrap();
+        }
         fn cell(&self, row: usize, step: usize) -> StepCell {
             self.s.pattern(self.region).unwrap().unwrap().rows[row].steps[step]
         }
@@ -1225,6 +1250,55 @@ mod in_a_pattern {
         let said = b.m.status().unwrap_or_default();
         assert!(said.contains("would not be heard"), "{said:?}");
         assert_eq!(b.on().len(), 1);
+    }
+
+    /// A song file made by hand can start a pattern any number of ticks
+    /// into its rows. Six sixteenths come round in 23,040 ticks, so each
+    /// of these is as good as what is left of it.
+    #[test]
+    fn a_pattern_from_a_damaged_file_takes_hits() {
+        for phase in [i64::MAX, i64::MIN] {
+            let mut b = beat(2);
+            b.set_steps(0, 6);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Odd.vizdaw");
+            let path_text = path.to_string_lossy().into_owned();
+            b.s.save_as(path_text.clone()).unwrap();
+            let Beat {
+                seq, track, region, ..
+            } = b;
+            // Closed, as the file is open only once.
+            drop(b);
+            let file = path.join("project.json");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut song: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(set_phase(&mut song, phase), 1);
+            std::fs::write(&file, song.to_string()).unwrap();
+
+            let s = Session::open(path_text).unwrap();
+            let m = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+            let mut b = Beat {
+                s,
+                seq,
+                track,
+                region,
+                m,
+            };
+            b.enter();
+            let into = phase.rem_euclid(6 * SIXTEENTH);
+            let step = (into / SIXTEENTH) as usize;
+            let shown = frame(&b.m, DetailSlot::Pane).unwrap();
+            let cells: Vec<_> = shown.cells.iter().filter(|c| c.row == b.row(0)).collect();
+            assert_eq!(cells[0].step as usize, step);
+            assert_eq!(cells[1].start, SIXTEENTH - into % SIXTEENTH);
+            // The step under the region's start began before it.
+            b.hit(KICK, 90 << 9);
+            let said = b.m.status().unwrap_or_default();
+            assert!(said.contains("would not be heard"), "{said:?}");
+            b.m.move_to(cells[1].start).unwrap();
+            b.hit(KICK, 90 << 9);
+            assert_eq!(b.on(), [(0, (step + 1) % 6, 90 << 9)], "{phase}");
+        }
     }
 
     /// Tie is for the note that ends where the playhead is, also when a

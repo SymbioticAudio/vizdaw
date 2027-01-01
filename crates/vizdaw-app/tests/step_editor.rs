@@ -2214,6 +2214,22 @@ fn the_editors_follow_a_pattern_whose_track_goes() {
     assert!(doc.editor_window(w).is_none());
 }
 
+/// What was read of a track's patterns goes with the track.
+#[test]
+fn a_deleted_tracks_patterns_are_let_go() {
+    let (fx, mut doc) = open(2 * BAR);
+    let other = also(&fx, &mut doc, fx.empty, 0, BAR);
+    let read = Arc::downgrade(&doc.lane_patterns(fx.seq, fx.track));
+    let edit = LaneEdit::Remove {
+        seq: fx.seq,
+        lane: fx.track,
+    };
+    assert!(doc.edit(EditCommand::Lane { edit }));
+    assert!(read.upgrade().is_none());
+    let kept = doc.lane_patterns(fx.seq, fx.empty);
+    assert!(kept.region(other).is_some(), "the other track's stay");
+}
+
 /// B2: the core refuses the release; the row keeps its hits.
 #[test]
 fn a_refused_release_claims_no_loss() {

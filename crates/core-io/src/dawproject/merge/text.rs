@@ -45,7 +45,8 @@ pub const ADDED_BOTH: &str =
 /// or plug-in this project does not hold (the reason in the detail's
 /// part, [`missing_target`]), a send's or plug-in's curve in a file
 /// matched without VizDAW's tags ([`CURVES_UNMATCHED`], as it is). Notes and regions
-/// on such a track go under [`CONFLICT_TAKE`] instead. Detail
+/// on such a track go under [`CONFLICT_TAKE`] instead, or under
+/// [`THEIRS_TAKE`] when only theirs changed the track. Detail
 /// [`conflict_setting`].
 pub const NOT_APPLIED: &str =
     "Changes the other DAW made that VizDAW does not apply (kept as they are here)";

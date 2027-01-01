@@ -4743,7 +4743,7 @@ impl Session {
 
     /// Whether any take of the song holds a pattern.
     pub fn has_pattern(&self) -> bool {
-        crate::pattern::has_pattern(self.lock_inner().doc())
+        self.lock_inner().doc().has_pattern()
     }
 
     /// The hits of each pattern on the active take of lane `lane` of
