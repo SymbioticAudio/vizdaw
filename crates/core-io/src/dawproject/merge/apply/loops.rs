@@ -630,14 +630,11 @@ pub(super) fn settle(
             let l = h.doc().lane(cx.seq, lane)?;
             let steps = events(l).any(|e| e.id == was.region && e.pattern().is_some());
             if steps && moved && !l.locked {
-                // A silent one is fixed too, but there is nothing to say.
-                let heard = more_heard(l, &now, was.end);
                 count_out(h, (cx.seq, lane), &was)?;
                 wrote = true;
-                if heard {
-                    let line = detail(h.doc(), cx.seq, lane, &was);
-                    out.loops.push((text::PATTERNS_COUNTED, line));
-                }
+                // Also when nothing heard changes: the song may grow again.
+                let line = detail(h.doc(), cx.seq, lane, &was);
+                out.loops.push((text::PATTERNS_COUNTED, line));
                 continue;
             }
             // A locked track takes no notes; it is listed below.

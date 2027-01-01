@@ -771,6 +771,70 @@ fn a_looped_pattern_keeps_its_repeats() {
     assert_eq!(details(&report, text::LOOPS_LONGER), line);
 }
 
+/// Nothing heard changes, but the pattern no longer follows the song: that is
+/// said too. On a locked track it still does, and nothing is said.
+#[test]
+fn a_looped_pattern_that_stops_following_is_named_though_it_sounds_the_same() {
+    let hit = |i| Step {
+        velocity: if i == 0 { 0x8000 } else { 0 },
+        repeats: 1,
+    };
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 36,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: (0..16).map(hit).collect(),
+    };
+    let key = |bar: i64, pitch| r("Keys", bar * BAR, BAR, &[(bar * BAR, pitch, Q)], ONCE);
+    let (doc, seq, ids) = song(&[key(0, 40), key(6, 41), key(7, 42)], 0);
+    let lane = lane_id(&doc, seq, "Loop");
+    let doc = changed(&doc, |h| {
+        let body = EventBody::MidiRegion {
+            length: Tick(4 * BAR),
+            name: Some("Beat".into()),
+            loop_count: FILL,
+            fill_cap: None,
+            pattern: Some(Arc::new(StepPattern {
+                phase: Tick(0),
+                swing: 50,
+                rows: vec![row],
+            })),
+        };
+        let events = vec![EventSpec::new(Tick(0), body)];
+        run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+    });
+    let id = regions(&doc, seq, "Loop")[0].0;
+    let x = r("Loop", 0, 4 * BAR, &[(0, 36, E)], ONCE);
+    let shorter = changed(&doc, |h| {
+        flat(h, seq, &x, id, 8 * BAR, |_| {});
+        let events = vec![ids[2]];
+        run(h, Command::Event(EventCmd::Delete { events }));
+    });
+    let locked = changed(&doc, |h| {
+        let (lanes, locked) = (vec![lane], true);
+        run(h, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }));
+    });
+    let fills = |d: &Document| {
+        let take = d.lane(seq, lane).unwrap().active().unwrap();
+        take.events.values().any(
+            |e| matches!(e.body, EventBody::MidiRegion { loop_count, .. } if loop_count == FILL),
+        )
+    };
+    for (ours, follows) in [(&doc, false), (&locked, true)] {
+        let (after, report) = merge(&doc, seq, &shorter, ours);
+        assert_eq!(plays(&after, seq, "Loop"), plays(&doc, seq, "Loop"));
+        assert_eq!(fills(&after), follows);
+        let named = details(&report, text::PATTERNS_COUNTED);
+        let line = ["Track 'Loop': region 'Beat' at bar 1"];
+        assert_eq!(named, line[usize::from(follows)..]);
+        assert!(details(&report, text::LOOPS_SHORTER).is_empty());
+    }
+}
+
 /// A loop inside a used sequence: a change to one of its passes turns the
 /// use into the notes it plays.
 #[test]
