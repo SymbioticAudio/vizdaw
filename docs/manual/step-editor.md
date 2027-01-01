@@ -10,7 +10,7 @@ commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern
 
 A pattern is a MIDI region that plays rows of steps instead of notes.
 Each row plays one note, such as a kick or a snare. Its steps are on or off, and each step that is on has a velocity. The rows can have different numbers of steps, so they drift apart and meet again.
-A pattern plays for as long as its region does. Move, trim, split, loop, mute, rename and copy it as any other [MIDI region](midi-regions.md).
+A pattern plays for as long as its region does. Move, trim, split, loop, mute, rename and copy it as any other [MIDI region](midi-regions.md). Its steps are not cut by a trim: make the pattern longer again and they come back, where a region's trimmed notes do not.
 
 ## Step Editor or Drum Grid
 
@@ -31,7 +31,7 @@ With a time range selected on the track, the pattern is as long as the range.
 ## Make a pattern
 
 [[cmd:pattern.create]] puts an empty pattern on the selected MIDI or instrument track. In a Step Editor that offers a pattern, it uses that editor's track. Its rows are the track's drum rows, or kick, snare and hi-hat, with 16 steps each.
-[[cmd:pattern.from_notes]] turns a MIDI region into a pattern. Every hit goes to the nearest step, and VizDAW says what had to change, such as "3 hits moved onto steps". A region with controllers, pitch bends or muted notes cannot become a pattern.
+[[cmd:pattern.from_notes]] turns a MIDI region into a pattern. Every hit goes to the nearest step, and VizDAW says what had to change, such as "3 hits moved onto steps". A region with controllers, pitch bends or muted notes cannot become a pattern. From a trimmed region it takes what you hear: notes the trim hid are removed, and the status line says how many.
 
 ## Open the editor
 

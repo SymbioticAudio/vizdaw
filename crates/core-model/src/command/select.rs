@@ -236,7 +236,12 @@ fn would_change_patterns(
         return Ok(false);
     }
     let mut targets = expand_regions(&trial, chosen, true);
-    targets.retain(|id| trial.event(*id).is_ok_and(|(e, _)| window(e).is_none()));
+    {
+        // As for the edit itself: a hidden note takes no part.
+        let mut hearing = Hearing::new(&trial);
+        targets.retain(|id| trial.event(*id).is_ok_and(|(e, _)| window(e).is_none()));
+        targets.retain(|id| !hearing.of(*id).hidden);
+    }
     run_modify(
         &mut trial,
         base,
