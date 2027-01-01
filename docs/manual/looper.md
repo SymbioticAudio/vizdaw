@@ -1,14 +1,14 @@
 ---
 title: Looper
 topic: looper
-commands: [looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level, looper.set_option, mixer.add_insert]
+commands: [looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level, looper.set_option, looper.set_output, looper.next_output, mixer.add_insert]
 ---
 
 # Looper
 
 ## What it is for
 
-The Looper records what you play and repeats it at once, so you can build a part live, layer on layer. It has two loops, each with a length of its own, and plays them over the sound that passes through. Every layer is kept in the song, and a finished loop can go onto the timeline.
+The Looper records what you play and repeats it at once, so you can build a part live, layer on layer. It has two loops, each with a length of its own, and adds them to the sound that passes through, or sends each one to [an output of its own](looper.md#an-output-for-each-loop). Every layer is kept in the song, and a finished loop can go onto the timeline.
 It is an effect on a strip: put it on the strip of the microphone, guitar or instrument you want to loop. See [Built-in Effects](built-in-effects.md#add-one).
 
 ## Your first loop
@@ -60,7 +60,27 @@ The two loops need not be equally long. Set Loop 1 to 4 beats and Loop 2 to 6: t
 - **Half** plays it an octave lower and twice as long. [[cmd:looper.half]] switches it. A layer you add at half speed sounds as you played it, and doubles in speed when you turn Half off.
 - The level turns one loop up or down. [[cmd:looper.set_level]] sets it by command.
 
-Recording a loop, keeping an overdub, taking a layer away, clearing and **To Track** are each one step of Edit ▸ Undo. So are changes to Reverse, Half, the level, the length and the options. Starting and stopping are not.
+Recording a loop, keeping an overdub, taking a layer away, clearing and **To Track** are each one step of Edit ▸ Undo. So are changes to Reverse, Half, the level, the output, the length and the options. Starting and stopping are not.
+
+## An output for each loop
+
+**Output** at the foot of a card says where the loop goes. Click it for the menu:
+- **This channel**, as it is at first: the loop plays on through the rest of the channel, with your live sound.
+- **Master**, or any bus. A bus that feeds this channel is grey, because the sound would go round in a circle.
+- **New Bus** makes a bus and sends the loop there. One Undo takes back both.
+
+This way a loop can have effects of its own: put them on the bus. [[cmd:looper.set_output]] sets the output by command. [[cmd:looper.next_output]] steps through the outputs in the order of the menu, for a key or a pedal, and the status line names the new one.
+
+A loop that you send elsewhere leaves the channel at the Looper:
+- It skips the effects after the Looper, and the channel's fader, pan and sends. Your live playing stays on the channel.
+- The loop's level is its fader into the bus. It arrives there as from a channel with its fader at 0 dB and its pan in the centre.
+- The channel's fader does not move it. The channel's **Mute** silences it, as it does a send. To silence only your live sound, pull the fader down.
+- **Solo** on the channel lets you hear its loops through the bus. Solo on the bus lets you hear the loops, and the channels that feed the bus.
+
+Clearing a loop keeps its output, and both loops stay in step wherever they go. If you delete the bus, its loops go back to **This channel**, and the status line says so. The same happens if you move the Looper to a channel that the bus feeds. Undo brings the output back.
+On Master there is only **This channel**.
+
+A change while the loop plays makes it dip for a moment, about 10 to 30 ms, and it stays in time. If the song has plug-ins that add delay, the whole mix can have a short gap, as with any change of routing. With such a plug-in on the bus, you may also hear your live input on this channel a little later.
 
 ## With Song
 
@@ -78,7 +98,7 @@ With **With Song** off, only the Looper's own buttons start and stop the loops. 
 One switch is enough: put it on **Loop 1**, and it records, closes, overdubs and restarts. A second one on **Stop** makes a full pedal.
 In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the pedal, or give it a key. See [MIDI learn](midi-devices.md#midi-learn).
 - A pedal or key works the Looper you used last, or the only one in the song. With several and none used yet, it asks you to choose one first.
-- The card with the frame is the loop that a pedal's Clear, Undo, Reverse, Half and To Track act on. It is the loop you pressed last.
+- The card with the frame is the loop that a pedal's Clear, Undo, Reverse, Half, Next Loop Output and To Track act on. It is the loop you pressed last.
 - Holding a pedal on Stop does not clear. Give [[cmd:looper.clear]] a switch of its own.
 - A press counts from the moment you made it, so the loop's length does not depend on how busy the computer is. On Linux, a mouse click counts from when it reaches VizDAW, which can be a little later while the computer is busy.
 
@@ -89,13 +109,14 @@ In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the peda
 - With more than one layer, choose **Mixed** or **One Track per Layer**.
 - The loop's level, Half and Reverse are in the new audio.
 - The new track takes the strip's fader and pan. It does not take sends, VCA, solo or automation, so under a VCA or a soloed strip it can be louder or softer than the loop was. Effects after the Looper are not taken either, and the status line says so. On the master, the new track plays through them anyway, and through the master's fader and pan.
+- A loop with an output of its own takes that output to the new track, with the fader at 0 dB and the pan in the centre. It sounds the same there, and misses no effects, because it skipped those after the Looper anyway.
 - The loop plays until the track is there. Then it stops, and is kept. One Undo takes the track away; it does not start the loop again.
 
 While you record, the new track waits until the recording ends. So does other finished work that changes the song, such as an import or a bounce added to the project.
 
 ## Bounces and other programs
 
-A bounce plays the loops that Play would start: those that are on, with **With Song** on, in their own sequence. Stems have them too.
+A bounce plays the loops that Play would start: those that are on, with **With Song** on, in their own sequence. Stems have them too: a loop is in the stem of its channel, or of the bus you sent it to. A loop you sent to **Master** is in no channel's stem, but the bounce of the whole song has it.
 - A Looper with **With Song** off is left out, and the bounce says so.
 - With **Take Turns** and both loops on, the bounce plays Loop 1.
 - Loops are silent in the pickup and start at bar 1. A bounce that starts inside a loop fades it in over 5 ms.
@@ -105,11 +126,11 @@ A bounce plays the loops that Play would start: those that are on, with **With S
 
 VizDAW is heard a little after it plays, and an input arrives a little after you play. The Looper moves what it records by both, so a loop lies where you heard it.
 - Notes played live on a keyboard can land up to one audio buffer late, as you hear them.
-- On a bus that mixes live and played-back sound, only the live sound is on the beat. The panel says "Put the looper on the input's own strip". With two live inputs whose plug-ins delay them differently, only one fits.
+- On a bus that mixes live and played-back sound, only the live sound is on the beat. The panel says "Put the looper on the input's own strip". A loop that you send into such a bus is played-back sound there. With two live inputs whose plug-ins delay them differently, only one fits.
 - An armed or monitored track counts as live. If it is playing its own regions instead, the loop is about 10 to 20 ms early.
 - An input that is muted or behind a closed fader when you press does not count. Bring it up before you record.
 - With the length on Auto or Free, and plug-ins that add delay elsewhere in the song, the first sound after the closing press can lose its start the first time round. Setting a length avoids this.
-- Adding or removing such a plug-in while a loop records shifts what follows in that loop.
+- Adding or removing such a plug-in while a loop records shifts what follows in that loop. So can a new output whose bus has one.
 
 ## Things to know
 
@@ -125,7 +146,7 @@ VizDAW is heard a little after it plays, and an input arrives a little after you
 
 ## Not in this version
 
-MIDI loops, more than two loops, effects for each loop, layers that fade with age, speeds other than half, multiply and divide, automating the buttons, following a tempo change, and holding a pedal to clear.
+MIDI loops, more than two loops, effects on a loop's card (send the loop to a bus for that), layers that fade with age, speeds other than half, multiply and divide, automating the buttons, following a tempo change, and holding a pedal to clear.
 
 ## Latency
 
@@ -133,4 +154,4 @@ None.
 
 ## Co-Producer
 
-Co-Producer adds the Looper as `builtin:looper` with [[cmd:mixer.add_insert]]. It can set lengths, levels and options, and send a loop to a track. It asks you before it presses a loop button, clears a loop, or changes layers you recorded. An app you [always allow](co-producer.md#always-allow-an-app) does these without a question.
+Co-Producer adds the Looper as `builtin:looper` with [[cmd:mixer.add_insert]]. It can set lengths, levels, outputs and options, and send a loop to a track. It asks you before it presses a loop button, clears a loop, or changes layers you recorded. It also asks before it changes a Looper of yours, or sends a loop to a bus of yours or away from it. An app you [always allow](co-producer.md#always-allow-an-app) does these without a question.

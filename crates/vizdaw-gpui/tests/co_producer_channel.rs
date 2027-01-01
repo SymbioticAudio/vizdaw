@@ -2359,6 +2359,7 @@ fn put_looper(r: &Rig, cx: &mut TestAppContext) {
         input: None,
         not_hearing: false,
         own_strip: false,
+        outputs: vec![],
     };
     let still = LoopView {
         state: LoopState::Empty,
@@ -2412,6 +2413,7 @@ fn the_pump_tells_of_the_songs_loopers(cx: &mut TestAppContext) {
         (&json!(1), &json!(1))
     );
     assert_eq!(one["level_db"], json!("-3.5"));
+    assert_eq!(one["output"], json!({"to": "channel"}));
     assert_eq!(l["loops"][1]["state"], json!("empty"));
     for l in [one, &l["loops"][1]] {
         assert_eq!(l.get("files_missing"), None, "{l}");

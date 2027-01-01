@@ -212,6 +212,7 @@ pub const TABLE: &[Entry] = &[
     entry_of("looper.set_length", looper::change),
     entry_of("looper.set_level", looper::change),
     entry_of("looper.set_option", looper::change),
+    entry_of("looper.set_output", looper::change),
 ];
 
 /// The table's row for `id`.

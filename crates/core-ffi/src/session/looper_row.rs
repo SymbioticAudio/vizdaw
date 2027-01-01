@@ -3,7 +3,9 @@
 
 use super::looper::{BOTH, index, of, set_of};
 use super::{Inner, Session, host};
-use crate::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
+use crate::looper::{
+    LoopOutputChoice, LoopOutputRow, LooperInputRow, LooperLoopRow, LooperRow, LooperView,
+};
 use core_dsp::looper::{CHUNK_FRAMES, LoopId, LoopSource, SharedChunk};
 use core_engine::graph::OverrideSnapshot;
 use core_engine::input::MonitorRoute;
@@ -16,7 +18,7 @@ use core_model::lane::{Lane, LaneInput, MonitorMode};
 use core_model::looper::LoopSet;
 use core_model::marks::lane_strip;
 use core_model::mixer::{GAIN_FLOOR_DB, Output, Strip, StripKind};
-use core_model::mixer_rules::solo_reach;
+use core_model::mixer_rules::{loop_outputs, solo_reach};
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -149,7 +151,14 @@ pub(super) fn of_file(left: &[f32], right: &[f32], whole: u64) -> LayerPeaks {
 /// inserts come before its own mute and fader. What another sends on is let
 /// through as in the engine's graph (`Controls::commit`), with `auto`'s
 /// values where automation holds a control.
-fn feeding(doc: &Document, strip: StripId, auto: Option<&OverrideSnapshot>) -> BTreeSet<StripId> {
+///
+/// Beside them: whether a routed loop, which leaves its channel at its
+/// looper, comes in too. That is no way for the rest of the channel.
+fn feeding(
+    doc: &Document,
+    strip: StripId,
+    auto: Option<&OverrideSnapshot>,
+) -> (BTreeSet<StripId>, bool) {
     let mixer = doc.mixer();
     let held = |dest| auto.and_then(|a| a.value(dest));
     let switch = |s: &Strip, p, own: bool| held(AutoDest::Strip(s.id, p)).map_or(own, switch_on);
@@ -168,10 +177,13 @@ fn feeding(doc: &Document, strip: StripId, auto: Option<&OverrideSnapshot>) -> B
         let mut reached = solos.iter().filter_map(|s| reach.get(s));
         solos.is_empty() || reached.any(|r| r.contains(id))
     };
+    let silent = |s: &Strip| {
+        let muted = switch(s, StripParam::Mute, s.mute) || groups::vca_muted(mixer, s.id);
+        muted || !kept(&s.id)
+    };
     // Where what comes through a strip goes on to.
     let goes_to = |s: &Strip| -> Vec<StripId> {
-        let muted = switch(s, StripParam::Mute, s.mute) || groups::vca_muted(mixer, s.id);
-        if muted || !kept(&s.id) {
+        if silent(s) {
             return Vec::new();
         }
         let vcas = groups::vcas_of(mixer, s.id).map(|v| level(AutoDest::Vca(v.id), v.gain_db));
@@ -200,9 +212,43 @@ fn feeding(doc: &Document, strip: StripId, auto: Option<&OverrideSnapshot>) -> B
             }
         }
         if out.len() == before {
-            return out;
+            break;
         }
     }
+    let routed = mixer.slots().any(|(on, slot)| {
+        let into = |o: Output| match o {
+            Output::Master => out.contains(&mixer.master()),
+            Output::Bus(b) => out.contains(&b),
+        };
+        let mut loops = slot.looper.iter().flat_map(|set| &set.loops);
+        !slot.bypass
+            && loops.any(|l| !l.layers.is_empty() && l.output.is_some_and(into))
+            && mixer.strip(on).is_ok_and(|s| !silent(s))
+    });
+    (out, routed)
+}
+
+/// The menu of a loop's outputs for a looper on `strip`.
+fn outputs_of(doc: &Document, strip: StripId) -> Vec<LoopOutputChoice> {
+    let title = |o: Output| match o {
+        Output::Master => "Master".into(),
+        Output::Bus(b) => {
+            let bus = doc.mixer().strip(b);
+            bus.map_or_else(|_| String::new(), |s| s.name.clone())
+        }
+    };
+    let channel = LoopOutputChoice {
+        to: LoopOutputRow::Channel,
+        title: "This channel".into(),
+        allowed: true,
+    };
+    let others = loop_outputs(doc.mixer(), strip).into_iter();
+    let others = others.map(|(o, allowed)| LoopOutputChoice {
+        to: Some(o).into(),
+        title: title(o),
+        allowed,
+    });
+    std::iter::once(channel).chain(others).collect()
 }
 
 /// Whether a track listens to an audio input.
@@ -257,7 +303,7 @@ fn heard_on<'a>(
 ) -> Option<Heard<'a>> {
     let s = doc.sequence(seq).ok()?;
     let mixer = doc.mixer();
-    let strips = feeding(doc, strip, auto);
+    let (strips, routed) = feeding(doc, strip, auto);
     let kinds = || {
         strips
             .iter()
@@ -296,8 +342,8 @@ fn heard_on<'a>(
         let same = |x: &&Lane| of(x) == source && lane_strip(doc, x.id) == strip;
         source == LoopSource::LiveInstrument && lanes.iter().any(same)
     };
-    let mixed =
-        source != LoopSource::Playback && lanes.iter().any(|l| of(l) != source && !together(l));
+    let mixed = source != LoopSource::Playback
+        && (routed || lanes.iter().any(|l| of(l) != source && !together(l)));
     Some(Heard {
         lanes,
         source,
@@ -378,6 +424,7 @@ impl Session {
         let (input, not_hearing, own_strip) = place.map_or((None, false, false), |(seq, _)| {
             inner.looper_input(self.id, strip, seq)
         });
+        let outputs = outputs_of(doc, strip);
         let LoopSet {
             loops,
             take_turns,
@@ -399,6 +446,7 @@ impl Session {
                 },
                 beats: row.beats,
                 level_db: row.level_db,
+                output: row.output.into(),
                 reverse: row.reverse,
                 half: row.half,
                 layers: u16::try_from(row.layers.len()).unwrap_or(u16::MAX),
@@ -425,6 +473,7 @@ impl Session {
             input,
             not_hearing,
             own_strip,
+            outputs,
         };
         Some((row, now.view, peaks))
     }

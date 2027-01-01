@@ -12,7 +12,7 @@ use core_control::registry::ArgValue;
 use core_dsp::looper::{LoopId, LoopState, Press};
 use core_model::ids::PluginInstanceId;
 use serde_json::{Value, json};
-use vizdaw_ffi::looper::ToTrackReport;
+use vizdaw_ffi::looper::{LoopOutputRow, LooperRow, ON_MASTER, ToTrackReport};
 use vizdaw_ffi::{JobKindRow, VizError};
 
 use super::{LOOPER_FAILED, Loop, LooperCommand, is_looper, number, stop_name, unit_name};
@@ -292,10 +292,64 @@ fn perform(
             ..ran(doc)
         });
     }
+    if id == "looper.next_output" {
+        next_output(slot, loop_, doc)?;
+        return Ok(ran(doc));
+    }
     let result = change(id, &args, doc);
     doc.end_looper_drag();
     result.map_err(|e| from_viz(&e))?;
     Ok(ran(doc))
+}
+
+/// How commands name an output: its `to`, and its `bus`.
+fn output_name(to: LoopOutputRow) -> (&'static str, Option<u64>) {
+    match to {
+        LoopOutputRow::Channel => ("channel", None),
+        LoopOutputRow::Master => ("master", None),
+        LoopOutputRow::Bus(b) => ("bus", Some(b)),
+    }
+}
+
+/// Sends the loop to the next output of its menu that it may go to, and
+/// after the last one back to its channel; the status line names it.
+fn next_output(
+    slot: PluginInstanceId,
+    loop_: LoopId,
+    doc: &mut DocumentModel,
+) -> Result<(), ControlError> {
+    let (row, _) = (doc.session().looper(slot.0)).ok_or_else(|| unavailable(NO_LOOPER))?;
+    let [one, two] = &row.loops;
+    let now = if loop_ == LoopId::One { one } else { two }.output;
+    let allowed: Vec<_> = row.outputs.iter().filter(|o| o.allowed).collect();
+    let at = allowed.iter().position(|o| o.to == now);
+    let next = allowed.get(at.map_or(0, |i| i + 1)).or(allowed.first());
+    let next = next
+        .filter(|o| o.to != now)
+        .ok_or_else(|| unavailable(ON_MASTER))?;
+    let (to, bus) = output_name(next.to);
+    let mut args = vec![
+        ("slot".to_owned(), ArgValue::Int(slot.0 as i64)),
+        ("loop".to_owned(), ArgValue::Int(number(loop_).into())),
+        ("to".to_owned(), ArgValue::Text(to.into())),
+    ];
+    args.extend(bus.map(|b| ("bus".to_owned(), ArgValue::Int(b as i64))));
+    change("looper.set_output", &args, doc).map_err(|e| from_viz(&e))?;
+    let said = format!("Loop {} → {}", number(loop_), next.title);
+    doc.set_status(Some(said));
+    Ok(())
+}
+
+/// Where a loop goes, for Co-Producer.
+fn output_json(to: LoopOutputRow, row: &LooperRow) -> Value {
+    let (name, bus) = output_name(to);
+    let mut told = json!({ "to": name });
+    if let Some(bus) = bus {
+        let title = row.outputs.iter().find(|o| o.to == to);
+        told["bus"] = json!(bus);
+        told["name"] = json!(title.map(|o| &o.title));
+    }
+    told
 }
 
 fn change(id: &str, args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<(), VizError> {
@@ -389,6 +443,7 @@ impl DocumentModel {
                         "recorded_beats": l.beats,
                     },
                     "level_db": format!("{:.1}", l.level_db),
+                    "output": output_json(l.output, &row),
                     "reverse": l.reverse,
                     "half": l.half,
                 });

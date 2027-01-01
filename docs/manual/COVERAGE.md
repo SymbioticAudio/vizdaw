@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 352. Covered: 352. Flagged: 9.
+Commands: 354. Covered: 354. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -364,6 +364,8 @@ Commands: 352. Covered: 352. Flagged: 9.
 | `looper.set_length` | Looper | Set Loop Length | [looper.md](looper.md) |  |
 | `looper.set_level` | Looper | Set Loop Level | [looper.md](looper.md) |  |
 | `looper.set_option` | Looper | Set Looper Option | [looper.md](looper.md) |  |
+| `looper.set_output` | Looper | Set Loop Output | [looper.md](looper.md) |  |
+| `looper.next_output` | Looper | Next Loop Output | [looper.md](looper.md) |  |
 
 ## Planned commands (upcoming pages)
 
