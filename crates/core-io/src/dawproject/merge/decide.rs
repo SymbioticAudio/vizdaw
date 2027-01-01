@@ -1625,7 +1625,10 @@ impl<'a> Decider<'a> {
                 } else {
                     Outcome::Removed
                 };
-                let whole = if out == Outcome::KeptEmpty && self.keeps_pattern(o) {
+                let whole = if out == Outcome::KeptEmpty
+                    && self.keeps_pattern(o)
+                    && self.locked(o).is_none()
+                {
                     text::patterns_stay(&whole)
                 } else {
                     whole
@@ -1656,11 +1659,7 @@ impl<'a> Decider<'a> {
     /// take on a locked track.
     fn keep_locked(&mut self, row: usize, from: usize) {
         let ours = self.m.tracks.get(row).and_then(|r| r.ours);
-        let Some(lane) = ours
-            .and_then(|o| self.ids_of(Side::Ours, o))
-            .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())
-            .filter(|l| l.locked)
-        else {
+        let Some(lane) = ours.and_then(|o| self.locked(o)) else {
             return;
         };
         let why = text::track_locked(&lane.name);
@@ -1815,14 +1814,15 @@ impl<'a> Decider<'a> {
             out => (out, false),
         };
         // A pattern's hits look like notes that could be edited, so the
-        // reason is given.
+        // reason is given; of a locked track the lock is the reason.
+        let locked = self.locked(o).is_some();
         let part = |what: &str, out: &Outcome, there_only: bool| {
             let mut what = format!("Track '{name}': {what}");
             if there_only {
                 what = text::there_only(&what);
             }
             match why {
-                Some(why) if why == text::WITH_PATTERN && *out == Outcome::Conflict => {
+                Some(why) if why == text::WITH_PATTERN && *out == Outcome::Conflict && !locked => {
                     text::track_plays(&what, why)
                 }
                 _ => what,
@@ -2004,6 +2004,13 @@ impl<'a> Decider<'a> {
         }
         doc.lane(self.seq, LaneId(ids.lane))
             .is_ok_and(|l| lane_has_pattern(doc, l))
+    }
+
+    /// Ours' lane of ours track `o`, when it is locked.
+    fn locked(&self, o: usize) -> Option<&Lane> {
+        let ids = self.ids_of(Side::Ours, o)?;
+        let lane = self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok()?;
+        lane.locked.then_some(lane)
     }
 
     /// Why ours' lane of ours track `o` plays what the export transformed

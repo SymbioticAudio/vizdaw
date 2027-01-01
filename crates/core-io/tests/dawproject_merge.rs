@@ -30,8 +30,8 @@ use core_io::limits::PackageLimits;
 use core_io::report::{ItemKind, Report};
 use core_model::automation::{AutomationMode, AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, MixerCmd, ReferenceCmd, RegionCmd,
-    RoutingCmd, SequenceCmd, SettingsCmd,
+    AudioCmd, Command, CrossfadeLength, EventCmd, LaneCmd, LooperCmd, MixerCmd, NewLoop, NewMedia,
+    ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
@@ -43,6 +43,7 @@ use core_model::ids::{
 use core_model::input_fx::{InputFx, InputFxKind};
 use core_model::lane::{Lane, LaneInput, MonitorMode, QuantizeSpec};
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
+use core_model::looper::LoopUnit;
 use core_model::mixer::{AuxSend, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind};
 use core_model::mpe::MpeConfig;
 use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
@@ -8638,4 +8639,143 @@ fn a_vca_only_lane_merges_without_an_extra_track() {
     };
     assert_eq!(names(h.doc()), names(&t.base_doc));
     assert_eq!(names(h.doc()), ["Bass", "Keys", "VCA 1 Fader"]);
+}
+
+/// A looper holding a loop on the main output of `doc`, and that slot.
+fn with_a_loop(doc: &Document, seq: SeqId) -> (Document, PluginInstanceId) {
+    let mut slot = None;
+    let doc = changed(doc, |h| {
+        let strip = h.doc().mixer().master();
+        let plugin = PluginRef {
+            format: PluginFormat::Builtin,
+            id: "looper".into(),
+            name: "Looper".into(),
+            vendor: String::new(),
+            version: "1".into(),
+        };
+        let add = MixerCmd::AddInsert {
+            strip,
+            index: None,
+            plugin,
+        };
+        let r = h
+            .execute(&Command::Mixer(add), &ViewFilter::default())
+            .unwrap();
+        let id = created(&r, |i| match i {
+            AnyId::Plugin(p) => Some(*p),
+            _ => None,
+        });
+        let media = NewMedia {
+            path: "Media/looper 1.caf".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 96_000,
+            content_hash: "loop".into(),
+            name: "Loop 1".into(),
+        };
+        run(
+            h,
+            Command::Looper(LooperCmd::AddLayer {
+                slot: id,
+                seq,
+                loop_: 0,
+                media,
+                row: NewLoop {
+                    unit: LoopUnit::Beats,
+                    count: 0,
+                    beats: Some(4),
+                    frames_exact: 96_000.0,
+                    rate: 48_000.0,
+                    bpm: 120.0,
+                    beats_per_bar: 4,
+                    offset_beats: 0.0,
+                    on: true,
+                    speed: 1.0,
+                    reversed: false,
+                },
+            }),
+        );
+        slot = Some(id);
+    });
+    (doc, slot.unwrap())
+}
+
+/// The song made ready for the whole exchange: patterns, a track that is
+/// hidden and locked, and a looper with a loop. What the file cannot hold is
+/// said, and a merge of the file leaves all of it as it was.
+#[test]
+fn patterns_flags_and_loops_survive_the_exchange_together() {
+    let (doc, seq) = with_pattern(|_, _, _| {});
+    let (doc, slot) = with_a_loop(&doc, seq);
+    let id = lane(&doc, seq, "Loop").id;
+    let keys = lane(&doc, seq, "Keys").id;
+    let flagged = changed(&locked(&doc, seq, &[id]), |h| {
+        let lanes = vec![id];
+        let hidden = true;
+        run(h, Command::Lane(LaneCmd::SetHidden { seq, lanes, hidden }));
+    });
+    let loops = |d: &Document| {
+        let all = d.mixer().strips().values().flat_map(|s| s.chain());
+        let found = all.filter(|p| p.id == slot);
+        found.map(|p| p.looper.clone()).collect::<Vec<_>>()
+    };
+    assert!(loops(&flagged)[0].as_deref().is_some_and(|l| !l.is_empty()));
+
+    // Unchanged, it is the same song.
+    let (h, _, p) = merged_into(&flagged, seq, &flagged, |_| {});
+    assert_eq!(summary(&p.preview), NOTHING, "{:#?}", p.decisions);
+    assert_eq!(h.undo_depth(), 0);
+
+    // Theirs changed the pattern's notes, and Keys.
+    let t = trip(&flagged, seq);
+    let path = return_file(&t, strip(), |p, _| {
+        clip_notes(beat_clip(p))[0].key = 50;
+    });
+    let p = plan_of(&t, &path, &flagged);
+    assert_eq!(
+        p.preview.conflict_lines,
+        [
+            "Track 'Loop': notes, changed only in the other DAW (Loop is locked): \
+             here 7 notes, there 7 notes"
+        ]
+    );
+    let (h, report) = apply_on(&flagged, &p);
+    assert_eq!(
+        h.doc().lane(seq, id).unwrap(),
+        flagged.lane(seq, id).unwrap(),
+        "no take on a locked track"
+    );
+    for what in [CONFLICT_TAKE, THEIRS_TAKE] {
+        assert!(!has(&report, what), "{:#?}", report.items);
+    }
+    assert!(has(&report, NOT_APPLIED), "{:#?}", report.items);
+    assert_eq!(loops(h.doc()), loops(&flagged));
+
+    // Theirs deleted the track.
+    let gone = return_file(&t, strip(), |p, _| {
+        let id = track_id(p, "Loop");
+        remove_track(p, &id);
+    });
+    let p = plan_of(&t, &gone, &flagged);
+    assert_eq!(
+        p.preview.conflict_lines,
+        ["Track 'Loop': deleted in the other DAW (Loop is locked)"]
+    );
+    let (h, _) = apply_on(&flagged, &p);
+    assert_eq!(
+        h.doc().lane(seq, id).unwrap(),
+        flagged.lane(seq, id).unwrap()
+    );
+
+    // An edit elsewhere comes in beside them.
+    let theirs_ = changed(&t.base_doc, |h| add_note(h, seq, keys, 6 * BAR, 50));
+    let p = plan_doc(&t, &theirs_, &flagged);
+    let (h, _) = apply_on(&flagged, &p);
+    assert!(notes_of(h.doc().lane(seq, keys).unwrap()).contains(&(6 * BAR, 50)));
+    assert_eq!(
+        h.doc().lane(seq, id).unwrap(),
+        flagged.lane(seq, id).unwrap()
+    );
+    assert_eq!(patterns(h.doc()), patterns(&flagged));
+    assert_eq!(loops(h.doc()), loops(&flagged));
 }
