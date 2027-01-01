@@ -1,7 +1,7 @@
 ---
 title: The Step Editor
 topic: step-editor
-commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.fewer_hits, pattern.more_hits, pattern.swing_up, pattern.swing_down]
+commands: [editors.step_editor, editors.step_editor_window, pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes, pattern.from_notes, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.fewer_hits, pattern.more_hits, pattern.swing_up, pattern.swing_down, pattern.step_1, pattern.step_2, pattern.step_3, pattern.step_4, pattern.step_5, pattern.step_6, pattern.step_7, pattern.step_8, pattern.step_9, pattern.step_10, pattern.step_11, pattern.step_12, pattern.step_13, pattern.step_14, pattern.step_15, pattern.step_16]
 ---
 
 # The Step Editor
@@ -34,6 +34,18 @@ The pattern commands act on the row and step selected in the Step Editor you use
 - [[cmd:pattern.next_bar]] and [[cmd:pattern.previous_bar]] show another bar.
 - [[cmd:pattern.select]] selects a row and step by number.
 
+## Keys
+
+These keys work while the Step Editor has the keyboard. Click in it to give it the keyboard.
+
+- ← and → select the step before and the next one. ↑ and ↓ select the row above and below.
+- Return turns the selected step on or off.
+- ⇧↑ and ⇧↓ make it louder and softer.
+- ⇧→ and ⇧← give it one more repeat and one less.
+
+Hold a key to go on; Return acts once per press. Everywhere else, and in a menu, a dialog or a text field, these keys do what they always do. Space still plays. While [step entry](step-entry.md) is on, its keys come first.
+Settings ▸ Keys has all of them under Pattern, marked **Step Editor**. A key can be used once in the Step Editor, once in step entry and once everywhere else.
+
 Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To copy the whole region, click it in the arrangement first.
 
 ## Change the selected step
@@ -50,6 +62,30 @@ Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To co
 - [[cmd:pattern.next_size]] gives it the next step size, from 1/4 to 1/32T.
 - [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
 - [[cmd:pattern.mute_row]] mutes it, or lets it play again.
+
+## Play steps from pads
+
+Sixteen commands turn the steps of the bar shown on and off in the selected row, so pads can work as step buttons:
+- [[cmd:pattern.step_1]]
+- [[cmd:pattern.step_2]]
+- [[cmd:pattern.step_3]]
+- [[cmd:pattern.step_4]]
+- [[cmd:pattern.step_5]]
+- [[cmd:pattern.step_6]]
+- [[cmd:pattern.step_7]]
+- [[cmd:pattern.step_8]]
+- [[cmd:pattern.step_9]]
+- [[cmd:pattern.step_10]]
+- [[cmd:pattern.step_11]]
+- [[cmd:pattern.step_12]]
+- [[cmd:pattern.step_13]]
+- [[cmd:pattern.step_14]]
+- [[cmd:pattern.step_15]]
+- [[cmd:pattern.step_16]]
+
+Give each pad its command with **Learn MIDI** in Settings ▸ Keys. A learned pad is a button only: it plays no note.
+Step 1 is the first step that starts in the bar shown. When the row has fewer steps there, nothing changes and VizDAW says so, such as "Kick has only 4 steps in this bar".
+To play hits into the rows instead, use [step entry](step-entry.md#enter-hits-in-a-pattern).
 
 ## Steps
 

@@ -18,7 +18,7 @@ use vizdaw_app::step_editor::{Cell, LowerLane, StepFrame, create_in, frame, offe
 use vizdaw_app::testing::demo_fake;
 use vizdaw_app::{DocSession, DocumentModel};
 use vizdaw_ffi::co_producer_fixture::int as ffi_int;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, RegionEdit, SequenceEdit};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef, RegionEdit, SequenceEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::pattern::{
     PatternEdit, PatternRow, StepCell, StepRowRow, StepSizeRow, StepValueRow,
@@ -2070,4 +2070,206 @@ fn next_step_size_says_how_a_split_row_begins() {
         doc.status(),
         Some("This pattern was split or trimmed, so Kick now begins here with step 9")
     );
+}
+
+// Pads (Task 12)
+
+fn step_command(n: usize, doc: &mut DocumentModel) {
+    key(&format!("pattern.step_{n}"), doc);
+}
+
+#[test]
+fn step_5_toggles_the_fifth_step_of_the_bar_shown() {
+    let (fx, mut doc) = open(2 * BAR);
+    let before = fx.json();
+    step_command(5, &mut doc);
+    assert_eq!(fx.steps(0), ". . . . 100 . . . . . . . . . . .");
+    assert_eq!(shown(&doc).view.step, 4, "and selects it");
+    one_undo(&fx, &mut doc, &before);
+    doc.redo();
+    step_command(5, &mut doc);
+    assert_eq!(fx.json(), before, "off again");
+    // Six quarters: in bar 2 the row's step 5 comes first.
+    shape(&fx, &mut doc, 0, 6, StepSizeRow::Quarter);
+    doc.show_step_bar(PANE, 1);
+    step_command(1, &mut doc);
+    assert_eq!(fx.steps(0), ". . . . 100 .");
+    let view = shown(&doc).view;
+    assert_eq!((view.step, view.bar), (4, 1), "the bar shown stays");
+    // The third there starts the row over.
+    step_command(3, &mut doc);
+    assert_eq!(fx.steps(0), "100 . . . 100 .");
+    assert_eq!(shown(&doc).view.bar, 1);
+}
+
+#[test]
+fn a_missing_step_changes_nothing() {
+    let (fx, mut doc) = open(2 * BAR);
+    let refused = |doc: &mut DocumentModel, n: usize| {
+        let before = fx.json();
+        let view = shown(doc).view;
+        let e = perform_from_menu(&format!("pattern.step_{n}"), doc).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert_eq!(doc.status(), Some(e.message.as_str()));
+        assert_eq!((fx.json(), shown(doc).view), (before, view));
+        e.message
+    };
+    shape(&fx, &mut doc, 0, 4, StepSizeRow::Quarter);
+    for n in [5, 16] {
+        assert_eq!(refused(&mut doc, n), "Kick has only 4 steps in this bar");
+    }
+    step_command(4, &mut doc);
+    assert_eq!(fx.steps(0), ". . . 100");
+    // A bar of one step.
+    meter(&fx, &mut doc, &[(0, 1, 4)]);
+    assert_eq!(refused(&mut doc, 2), "Kick has only 1 step in this bar");
+}
+
+/// A step that goes on from the bar before is that bar's.
+#[test]
+fn a_step_counts_in_the_bar_it_starts_in() {
+    let (fx, mut doc) = open(2 * BAR);
+    meter(&fx, &mut doc, &[(0, 3, 8)]);
+    shape(&fx, &mut doc, 0, 16, StepSizeRow::Quarter);
+    doc.show_step_bar(PANE, 1);
+    let inside = cells(&doc, 0);
+    assert_eq!(inside[0].step, 1, "it began in bar 1");
+    step_command(1, &mut doc);
+    assert_eq!(shown(&doc).view.step, 2);
+}
+
+#[test]
+fn the_step_commands_need_an_open_pattern() {
+    let (fx, mut doc) = song_of(BAR);
+    let before = fx.json();
+    assert!(!enabled("pattern.step_1", &doc));
+    let e = perform_from_menu("pattern.step_1", &mut doc).unwrap_err();
+    assert_eq!(e.message, vizdaw_app::step_editor::NO_EDITOR);
+    assert_eq!(fx.json(), before);
+    doc.open_detail(fx.target(), None);
+    assert!(enabled("pattern.step_16", &doc));
+}
+
+/// Arrows, louder and softer, more and fewer repeats: a held key goes on.
+/// One that turns on and off does not.
+#[test]
+fn a_held_key_repeats_what_moves() {
+    use vizdaw_app::step_editor::repeats;
+    for id in [
+        "pattern.next_step",
+        "pattern.previous_step",
+        "pattern.next_row",
+        "pattern.previous_row",
+        "pattern.velocity_up",
+        "pattern.velocity_down",
+        "pattern.repeats_up",
+        "pattern.repeats_down",
+    ] {
+        assert!(repeats(id), "{id}");
+    }
+    for id in ["pattern.toggle_step", "pattern.step_1", "pattern.mute_row"] {
+        assert!(!repeats(id), "{id}");
+    }
+}
+
+/// B1: the pattern's old track goes in the change that moves it.
+#[test]
+fn the_editors_follow_a_pattern_whose_track_goes() {
+    let (fx, mut doc) = open(2 * BAR);
+    let w = doc.tear_off(DetailEditorKind::StepEditor).unwrap();
+    let slots = [PANE, DetailSlot::Window(w)];
+    doc.show_step_bar(PANE, 1);
+    let before = slots.map(|s| frame(&doc, s).unwrap().view);
+    let lane = LaneRef {
+        seq: fx.seq,
+        lane: fx.empty,
+    };
+    let edit = RegionEdit::Move {
+        regions: vec![fx.pattern],
+        delta: 0,
+        to_lane: Some(lane),
+    };
+    fx.s.edit(EditCommand::Region { edit }, None).unwrap();
+    let edit = LaneEdit::Remove {
+        seq: fx.seq,
+        lane: fx.track,
+    };
+    let s = fx.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    // The app hears of both at once.
+    doc.apply(s);
+    assert_eq!(
+        slots.map(|s| frame(&doc, s).map(|f| f.view)),
+        before.map(Some)
+    );
+    for slot in slots {
+        assert_eq!(doc.detail_in(slot).unwrap().target.lane(), Some(fx.empty));
+    }
+    // With the pattern on it, the track takes them along.
+    let edit = LaneEdit::Remove {
+        seq: fx.seq,
+        lane: fx.empty,
+    };
+    assert!(doc.edit(EditCommand::Lane { edit }));
+    assert_eq!(doc.detail_kind_name(), "none");
+    assert!(doc.editor_window(w).is_none());
+}
+
+/// B2: the core refuses the release; the row keeps its hits.
+#[test]
+fn a_refused_release_claims_no_loss() {
+    let (fx, mut doc) = open(2 * BAR);
+    write(&fx, &mut doc, 0, FULL_END);
+    let (row, before) = (fx.read().rows[0].id, fx.json());
+    doc.begin_row_end_drag(PANE, row);
+    doc.extend_row_end_drag(PANE, BAR as i64 - 2 * 3_840);
+    assert_eq!(doc.status(), Some("Kick loses 2 hits"));
+    // The open edit goes under the drag.
+    fx.s.abort_edit().unwrap();
+    doc.end_step_gesture();
+    assert_eq!(fx.json(), before);
+    let said = doc.status().unwrap_or_default();
+    assert!(!said.contains("loses"), "{said:?}");
+}
+
+/// Sixteen pads learn the sixteen steps, and each press turns its step on
+/// or off once. (The learned maps are the app's; no other test here
+/// touches them.)
+#[test]
+fn sixteen_learned_pads_toggle_sixteen_steps() {
+    use vizdaw_ffi::surfaces::{SurfaceEventRow, debug_advance, debug_reset, learn_command};
+    let (fx, mut doc) = open(2 * BAR);
+    debug_reset();
+    fx.s.focus_surfaces().unwrap();
+    let send = |bytes: [u8; 3]| fx.s.inject_midi("Pads".into(), bytes.to_vec()).unwrap();
+    for n in 1..=16u8 {
+        learn_command(format!("pattern.step_{n}")).unwrap();
+        send([0x99, 35 + n, 100]);
+        debug_advance(301);
+        fx.s.idle().unwrap();
+        send([0x89, 35 + n, 0]);
+    }
+    fx.s.idle().unwrap();
+    fx.s.take_surface_events().unwrap();
+    let before = fx.json();
+    let mut press = |pad: u8| {
+        send([0x99, pad, 90]);
+        send([0x89, pad, 0]);
+        fx.s.idle().unwrap();
+        for e in fx.s.take_surface_events().unwrap() {
+            if let SurfaceEventRow::Command { id, .. } = e {
+                key(&id, &mut doc);
+            }
+        }
+    };
+    for n in 1..=16u8 {
+        press(35 + n);
+        let on = fx.read().rows[0].steps.clone();
+        let on = on.iter().filter(|c| c.velocity > 0).count();
+        assert_eq!(on, usize::from(n), "one step for each pad");
+    }
+    for n in 1..=16u8 {
+        press(35 + n);
+    }
+    assert_eq!(fx.json(), before, "all off again");
+    debug_reset();
 }

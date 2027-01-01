@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use core_control::bindings::{Chord, Keymap};
+use core_control::bindings::{Chord, KeyPlace, Keymap};
 use core_control::registry::{COMMANDS, KeyContext};
 use futures::channel::oneshot;
 use gpui::{
@@ -211,6 +211,12 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
         all.iter()
             .any(|e| e.role == "text" && e.label == "step entry"),
         "a step entry caption"
+    );
+    assert_eq!(
+        all.iter()
+            .any(|e| e.role == "text" && e.label == "Step Editor"),
+        shown().any(|c| c.context == KeyContext::StepEditor),
+        "and one of the Step Editor's"
     );
     // The toggle, the buttons; no Learn MIDI.
     assert!(s.find("checkbox", RESERVE).is_some());
@@ -567,11 +573,15 @@ fn the_reserve_toggle_saves_and_routes(cx: &mut TestAppContext) {
     assert!(on && saved);
     // The app's routing reads it: during step entry "2" stays locator 2.
     let two = Chord::parse("2").unwrap();
+    let entering = KeyPlace {
+        step_entry: true,
+        step_editor: false,
+    };
     let route = |s: &mut Setup| {
         s.app.read_with(&s.cx, |a, _| {
             a.keys
                 .keymap()
-                .lookup(two, true, a.keys.reserve_number_row(&a.prefs))
+                .lookup(two, entering, a.keys.reserve_number_row(&a.prefs))
         })
     };
     assert_eq!(route(&mut s), Some("locator.go_2"));

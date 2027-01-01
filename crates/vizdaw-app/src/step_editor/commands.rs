@@ -31,6 +31,7 @@ const SWING: std::ops::RangeInclusive<u8> = 50..=75;
 const NEW_BARS: i64 = 4;
 
 const SELECT: &str = "pattern.select";
+const TOGGLE: &str = "pattern.toggle_step";
 pub(super) const CREATE: &str = "pattern.create";
 const FROM_NOTES: &str = "pattern.from_notes";
 const ADD_ROW: &str = "pattern.add_row";
@@ -59,6 +60,25 @@ fn is_view(id: &str) -> bool {
     )
 }
 
+/// Whether a held key runs `id` again at the key-repeat rate: what moves
+/// the selection, a velocity or the repeats. What turns on and off runs
+/// once per press.
+pub fn repeats(id: &str) -> bool {
+    matches!(
+        id,
+        "pattern.next_row"
+            | "pattern.previous_row"
+            | "pattern.next_step"
+            | "pattern.previous_step"
+            | "pattern.next_bar"
+            | "pattern.previous_bar"
+            | "pattern.velocity_up"
+            | "pattern.velocity_down"
+            | "pattern.repeats_up"
+            | "pattern.repeats_down"
+    )
+}
+
 /// The pattern open in the Step Editor used last, and what is selected.
 struct Selected {
     slot: DetailSlot,
@@ -80,6 +100,22 @@ impl Selected {
 
     fn row(&self) -> Option<&StepRowRow> {
         self.pattern.row(self.view.row)
+    }
+
+    /// The `n`th step of `row` that starts in the bar shown, from 1.
+    fn step_of_bar(&self, row: &StepRowRow, n: usize) -> Result<u32, ControlError> {
+        let bar = self.pattern.bar(self.view.bar);
+        let mut cells = super::cells_of(&self.pattern, row, &bar);
+        cells.retain(|c| c.whole_start >= bar.start);
+        if let Some(c) = n.checked_sub(1).and_then(|i| cells.get(i)) {
+            return Ok(c.step);
+        }
+        let name = &row.name;
+        Err(unavailable(&match cells.len() {
+            0 => format!("{name} has no step that starts in this bar"),
+            1 => format!("{name} has only 1 step in this bar"),
+            n => format!("{name} has only {n} steps in this bar"),
+        }))
     }
 }
 
@@ -391,8 +427,8 @@ fn run_own(
     if id == SELECT {
         return select(args, d);
     }
-    let s = Selected::of(d).ok_or_else(|| unavailable(NO_EDITOR))?;
-    let row = s.row().ok_or_else(|| unavailable(NO_EDITOR))?;
+    let mut s = Selected::of(d).ok_or_else(|| unavailable(NO_EDITOR))?;
+    let row = &s.row().ok_or_else(|| unavailable(NO_EDITOR))?.clone();
     if is_view(id) {
         look(id, args, &s, row, d)?;
         return Ok(ran(d));
@@ -405,6 +441,10 @@ fn run_own(
         d.nudge_spread_hits(s.slot, by);
         return Ok(ran(d));
     }
+    let pad = pattern::step_number(id);
+    if let Some(n) = pad {
+        s.view.step = s.step_of_bar(row, n)?;
+    }
     let Some(edit) = edit_of(id, args, &s, row)? else {
         // At its limit: nothing to change, and nothing to undo.
         return Ok(ran(d));
@@ -414,7 +454,9 @@ fn run_own(
         return Err(failed(d.status().unwrap_or(REFUSED)));
     }
     say_row_change(d, s.view.region, row.id, &s.pattern.rows);
-    if of_step {
+    if pad.is_some() {
+        d.select_step(s.slot, None, Some(s.view.step), Show::Stay);
+    } else if of_step {
         d.select_step(s.slot, None, None, Show::Next);
     }
     Ok(ran(d))
@@ -507,7 +549,9 @@ fn edit_of(
     };
     let mut change = RowChange::default();
     match id {
-        "pattern.toggle_step" => return Ok(set_step(switched(cell, cell.velocity == 0))),
+        _ if id == TOGGLE || pattern::step_number(id).is_some() => {
+            return Ok(set_step(switched(cell, cell.velocity == 0)));
+        }
         "pattern.velocity_up" | "pattern.velocity_down" => {
             on()?;
             let was = velocity7(cell.velocity);

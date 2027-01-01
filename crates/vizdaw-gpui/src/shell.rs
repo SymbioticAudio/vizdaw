@@ -23,7 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use core_control::bindings::Keymap;
+use core_control::bindings::{KeyPlace, Keymap};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -150,7 +150,7 @@ pub struct DocumentWindow {
     _dsp_poll: Option<Task<()>>,
     /// The step key last run whose key has not come up: a key-down for it
     /// before then is the key repeating.
-    step_key_down: Option<SharedString>,
+    pub(crate) step_key_down: Option<SharedString>,
     /// The pane whose picker menu is open.
     pub(crate) pane_menu: Option<PaneSide>,
     /// A pane divider being dragged.
@@ -1210,14 +1210,16 @@ impl DocumentWindow {
         .detach();
     }
 
-    /// A step entry key: runs its command, except that a held key repeats
-    /// only rest, tie and Delete Last Step (Swift `KeyDispatch.repeating`).
+    /// A key of step entry or the Step Editor: runs its command, except
+    /// that a held key repeats only rest, tie and Delete Last Step (Swift
+    /// `KeyDispatch.repeating`), and in the Step Editor what moves.
     /// A Step menu item is not a key: it always runs and leaves the held
     /// key as it was.
     pub fn step_key(&mut self, action: &StepKey, window: &mut Window, cx: &mut Context<Self>) {
         if !action.from_menu {
             if self.step_key_down.as_ref() == Some(&action.id)
                 && !vizdaw_app::step_entry::repeats(&action.id)
+                && !vizdaw_app::step_editor::repeats(&action.id)
             {
                 return;
             }
@@ -1225,7 +1227,9 @@ impl DocumentWindow {
         }
         self.run_command(&RunCommand::new(action.id.clone()), window, cx);
         // A step moves the transport: the readouts read it now.
-        self.after_transport(window, cx);
+        if !menus::is_step_editor_key(&action.id) {
+            self.after_transport(window, cx);
+        }
     }
 
     /// Modify › Templates › ‹name›: runs that template on this window's
@@ -1951,7 +1955,7 @@ impl DocumentWindow {
             self.app.update(cx, |s, _| s.poll(doc));
             return;
         }
-        if let Some(seq) = self.slot_key(&event.keystroke, cx) {
+        if let Some(seq) = self.slot_key(&event.keystroke, window, cx) {
             cx.stop_propagation();
             let doc = self.doc;
             self.app.update(cx, |s, _| {
@@ -1974,11 +1978,12 @@ impl DocumentWindow {
     }
 
     /// The sequence whose keyboard slot `k` presses in this window.
-    fn slot_key(&self, k: &Keystroke, cx: &Context<Self>) -> Option<u64> {
+    fn slot_key(&self, k: &Keystroke, window: &Window, cx: &Context<Self>) -> Option<u64> {
+        let place = self.key_place(window, cx);
         let s = self.app.read(cx);
         let reserve = s.keys.reserve_number_row(&s.prefs);
         let d = s.store.document(self.doc)?;
-        crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), reserve)
+        crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), place, reserve)
     }
 
     /// Escape's first work: a key held on the roll's keyboard strip is
@@ -2624,25 +2629,46 @@ impl Focusable for DocumentWindow {
 }
 
 impl DocumentWindow {
+    /// Which keys beside the global ones are live in this window: step
+    /// entry's while it is on, the Step Editor's while it has the keyboard
+    /// and none of its menus, nor the menu bar's, is open. A field, a sheet
+    /// and a prompt take the keyboard from it.
+    pub(crate) fn key_place(&self, window: &Window, cx: &App) -> KeyPlace {
+        let s = self.app.read(cx);
+        let Some(d) = s.store.document(self.doc) else {
+            return KeyPlace::default();
+        };
+        let menu =
+            self.menu_bar_open() || self.step_editor.menu.is_some() || self.pane_menu.is_some();
+        let editor = match self.focused_pane(window) {
+            Some(EditPane::Detail(slot)) => d.step_showing_in(slot),
+            _ => false,
+        };
+        KeyPlace {
+            step_entry: d.step_entry_on(),
+            step_editor: editor && !menu && self.sheet_label().is_none(),
+        }
+    }
+
+    /// An open menu has the arrows.
+    fn menu_bar_open(&self) -> bool {
+        self.menu_bar
+            .as_ref()
+            .is_some_and(|m| m.open_menu().is_some())
+    }
+
     /// The root's key context: step entry on adds [`menus::STEP_CONTEXT`],
+    /// the Step Editor with the keyboard [`menus::STEP_EDITOR_CONTEXT`],
     /// "reserve number row" [`menus::RESERVE_CONTEXT`], a US keyboard
     /// layout [`menus::US_LAYOUT_CONTEXT`] (read each render; a layout
     /// change redraws the window), the Arrange window with the keyboard
     /// [`menus::ARRANGE_CONTEXT`].
     fn key_context(&self, window: &Window, cx: &App) -> String {
         let s = self.app.read(cx);
-        let step = s
-            .store
-            .document(self.doc)
-            .is_some_and(DocumentModel::step_entry_on);
+        let place = self.key_place(window, cx);
         let us = menus::us_layout(&s.keyboard_layout_id(cx));
-        // An open menu has the arrows.
-        let menu = self
-            .menu_bar
-            .as_ref()
-            .is_some_and(|m| m.open_menu().is_some());
-        let arrange = !menu && self.focused_pane(window) == Some(EditPane::Arrange);
-        menus::window_context(step, s.keys.reserve_number_row(&s.prefs), us, arrange)
+        let arrange = !self.menu_bar_open() && self.focused_pane(window) == Some(EditPane::Arrange);
+        menus::window_context(place, s.keys.reserve_number_row(&s.prefs), us, arrange)
     }
 
     /// The window's root: its key context, focus, key handlers and

@@ -98,6 +98,9 @@ pub enum KeyContext {
     Global,
     /// Only while step entry is on; there it wins over a global key.
     StepEntry,
+    /// Only while the Step Editor has the keyboard; there it wins over a
+    /// global key, and step entry's wins over it.
+    StepEditor,
 }
 
 impl KeyContext {
@@ -106,6 +109,7 @@ impl KeyContext {
         match self {
             KeyContext::Global => "global",
             KeyContext::StepEntry => "step_entry",
+            KeyContext::StepEditor => "step_editor",
         }
     }
 }
@@ -293,6 +297,23 @@ const fn step(
         extra_keys: keypad,
         context: KeyContext::StepEntry,
         ..cmd(id, "Step", title, Some(key), true)
+    }
+}
+
+/// `c` on `key`, live only while the Step Editor has the keyboard.
+const fn editor_key(key: &'static str, c: CommandSpec) -> CommandSpec {
+    CommandSpec {
+        shortcut: Some(key),
+        context: KeyContext::StepEditor,
+        ..key_only(c)
+    }
+}
+
+/// "Step N": for a pad, step N of the bar shown.
+const fn pad_step(id: &'static str, title: &'static str) -> CommandSpec {
+    CommandSpec {
+        help: "Turns this step of the bar shown on or off in the selected row. Give a pad each of the sixteen in Settings \u{203A} Keys.",
+        ..key_only(cmd(id, "Pattern", title, None, true))
     }
 }
 
@@ -6860,34 +6881,46 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Read,
         help: "Selects the row below in the Step Editor.",
-        ..key_only(cmd("pattern.next_row", "Pattern", "Next Row", None, true))
+        ..editor_key(
+            "↓",
+            cmd("pattern.next_row", "Pattern", "Next Row", None, true),
+        )
     },
     CommandSpec {
         class: Class::Read,
         help: "Selects the row above in the Step Editor.",
-        ..key_only(cmd(
-            "pattern.previous_row",
-            "Pattern",
-            "Previous Row",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "↑",
+            cmd(
+                "pattern.previous_row",
+                "Pattern",
+                "Previous Row",
+                None,
+                true,
+            ),
+        )
     },
     CommandSpec {
         class: Class::Read,
         help: "Selects the next step of the row, from the last one the first.",
-        ..key_only(cmd("pattern.next_step", "Pattern", "Next Step", None, true))
+        ..editor_key(
+            "→",
+            cmd("pattern.next_step", "Pattern", "Next Step", None, true),
+        )
     },
     CommandSpec {
         class: Class::Read,
         help: "Selects the step before, from the first one the last.",
-        ..key_only(cmd(
-            "pattern.previous_step",
-            "Pattern",
-            "Previous Step",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "←",
+            cmd(
+                "pattern.previous_step",
+                "Pattern",
+                "Previous Step",
+                None,
+                true,
+            ),
+        )
     },
     CommandSpec {
         class: Class::Read,
@@ -6919,53 +6952,50 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         help: "Turns the selected step on or off.",
-        ..key_only(cmd(
-            "pattern.toggle_step",
-            "Pattern",
-            "Toggle Step",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "Return",
+            cmd("pattern.toggle_step", "Pattern", "Toggle Step", None, true),
+        )
     },
     CommandSpec {
         help: "Makes the selected step louder by 5.",
-        ..key_only(cmd(
-            "pattern.velocity_up",
-            "Pattern",
-            "Velocity Up",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "⇧↑",
+            cmd("pattern.velocity_up", "Pattern", "Velocity Up", None, true),
+        )
     },
     CommandSpec {
         help: "Makes the selected step softer by 5.",
-        ..key_only(cmd(
-            "pattern.velocity_down",
-            "Pattern",
-            "Velocity Down",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "⇧↓",
+            cmd(
+                "pattern.velocity_down",
+                "Pattern",
+                "Velocity Down",
+                None,
+                true,
+            ),
+        )
     },
     CommandSpec {
         help: "Gives the selected step one more repeat, up to 8.",
-        ..key_only(cmd(
-            "pattern.repeats_up",
-            "Pattern",
-            "More Repeats",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "⇧→",
+            cmd("pattern.repeats_up", "Pattern", "More Repeats", None, true),
+        )
     },
     CommandSpec {
         help: "Gives the selected step one repeat less.",
-        ..key_only(cmd(
-            "pattern.repeats_down",
-            "Pattern",
-            "Fewer Repeats",
-            None,
-            true,
-        ))
+        ..editor_key(
+            "⇧←",
+            cmd(
+                "pattern.repeats_down",
+                "Pattern",
+                "Fewer Repeats",
+                None,
+                true,
+            ),
+        )
     },
     CommandSpec {
         help: "Gives the selected row one step more, up to 64.",
@@ -7068,6 +7098,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    pad_step("pattern.step_1", "Step 1"),
+    pad_step("pattern.step_2", "Step 2"),
+    pad_step("pattern.step_3", "Step 3"),
+    pad_step("pattern.step_4", "Step 4"),
+    pad_step("pattern.step_5", "Step 5"),
+    pad_step("pattern.step_6", "Step 6"),
+    pad_step("pattern.step_7", "Step 7"),
+    pad_step("pattern.step_8", "Step 8"),
+    pad_step("pattern.step_9", "Step 9"),
+    pad_step("pattern.step_10", "Step 10"),
+    pad_step("pattern.step_11", "Step 11"),
+    pad_step("pattern.step_12", "Step 12"),
+    pad_step("pattern.step_13", "Step 13"),
+    pad_step("pattern.step_14", "Step 14"),
+    pad_step("pattern.step_15", "Step 15"),
+    pad_step("pattern.step_16", "Step 16"),
 ];
 
 /// What the song holds of the features the app does not offer yet: their

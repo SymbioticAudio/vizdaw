@@ -403,6 +403,16 @@ pub struct Keymap {
     explicit: BTreeSet<&'static str>,
 }
 
+/// Where a key is pressed: which keys beside the global ones are live
+/// ([`KeyContext`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct KeyPlace {
+    /// Step entry is on.
+    pub step_entry: bool,
+    /// The Step Editor has the keyboard.
+    pub step_editor: bool,
+}
+
 impl Default for Keymap {
     fn default() -> Keymap {
         Keymap::new(COMMANDS)
@@ -460,12 +470,13 @@ impl Keymap {
 
     /// The command a keyboard slot's key (`a`, `F5`) with `modifiers` (the
     /// slot's bitmask) clashes with: the global context first, then step
-    /// entry's, since a slot can be pressed in either. A key macOS or the
-    /// app menu keeps ([`RESERVED`], bound or not) clashes as its title.
+    /// entry's and the Step Editor's, since a slot can be pressed in each.
+    /// A key macOS or the app menu keeps ([`RESERVED`], bound or not) clashes as its title.
     pub fn slot_clash(&self, key: &str, modifiers: u8) -> Option<&'static str> {
         let chord = Chord::of_slot(key, modifiers)?;
         self.holder(chord, KeyContext::Global)
             .or_else(|| self.holder(chord, KeyContext::StepEntry))
+            .or_else(|| self.holder(chord, KeyContext::StepEditor))
             .or_else(|| {
                 RESERVED
                     .iter()
@@ -474,21 +485,24 @@ impl Keymap {
             })
     }
 
-    /// The command a key press runs: with step entry on, its own keys
-    /// first (except the number row's when `reserve_numbers` keeps the
-    /// row for locators), then the global ones.
+    /// The command a key press runs in `place`: step entry's keys first,
+    /// then the Step Editor's (the number row's of neither when
+    /// `reserve_numbers` keeps the row for locators), then the global ones.
     pub fn lookup(
         &self,
         chord: Chord,
-        step_entry: bool,
+        place: KeyPlace,
         reserve_numbers: bool,
     ) -> Option<&'static str> {
-        if step_entry && !(reserve_numbers && chord.number_row()) {
-            if let Some(id) = self.holder(chord, KeyContext::StepEntry) {
-                return Some(id);
-            }
-        }
-        self.holder(chord, KeyContext::Global)
+        let own = !(reserve_numbers && chord.number_row());
+        [
+            (own && place.step_entry, KeyContext::StepEntry),
+            (own && place.step_editor, KeyContext::StepEditor),
+            (true, KeyContext::Global),
+        ]
+        .into_iter()
+        .filter(|(live, _)| *live)
+        .find_map(|(_, context)| self.holder(chord, context))
     }
 
     /// Gives command `id` exactly `chords` (deduplicated, in order). A

@@ -10,7 +10,9 @@ Every command in the registry and the manual page(s) that document it. Generated
 
 The pattern commands and their page show only beside a song that has a pattern, until patterns are offered.
 
-Commands: 377. Covered: 377. Flagged: 9.
+Commands: 406. Covered: 393. Flagged: 9.
+
+The 13 looper commands have no page yet; it comes with the looper.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -354,6 +356,19 @@ Commands: 377. Covered: 377. Flagged: 9.
 | `file.open_copy` | File | Open Co-Producer Copy… | [co-producer.md](co-producer.md) |  |
 | `settings.co_producer_metrics` | Settings | Count Where My Time Goes | [co-producer.md](co-producer.md) |  |
 | `settings.delete_time_records` | Settings | Delete All Time Records | [co-producer.md](co-producer.md) |  |
+| `looper.loop_1` | Looper | Loop 1 | none yet |  |
+| `looper.loop_2` | Looper | Loop 2 | none yet |  |
+| `looper.stop` | Looper | Stop Loops | none yet |  |
+| `looper.clear` | Looper | Clear Loop | none yet |  |
+| `looper.clear_all` | Looper | Clear Both Loops | none yet |  |
+| `looper.undo_layer` | Looper | Undo Layer | none yet |  |
+| `looper.redo_layer` | Looper | Redo Layer | none yet |  |
+| `looper.reverse` | Looper | Reverse Loop | none yet |  |
+| `looper.half` | Looper | Half Speed | none yet |  |
+| `looper.to_track` | Looper | Loop to Track | none yet |  |
+| `looper.set_length` | Looper | Set Loop Length | none yet |  |
+| `looper.set_level` | Looper | Set Loop Level | none yet |  |
+| `looper.set_option` | Looper | Set Looper Option | none yet |  |
 | `pattern.get` | Pattern | Show Pattern | [step-editor.md](step-editor.md) |  |
 | `pattern.create` | Pattern | Create Pattern | [step-editor.md](step-editor.md) |  |
 | `pattern.set_steps` | Pattern | Change Steps | [step-editor.md](step-editor.md) |  |
@@ -391,6 +406,22 @@ Commands: 377. Covered: 377. Flagged: 9.
 | `pattern.more_hits` | Pattern | More Hits | [step-editor.md](step-editor.md) |  |
 | `pattern.swing_up` | Pattern | More Swing | [step-editor.md](step-editor.md) |  |
 | `pattern.swing_down` | Pattern | Less Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.step_1` | Pattern | Step 1 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_2` | Pattern | Step 2 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_3` | Pattern | Step 3 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_4` | Pattern | Step 4 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_5` | Pattern | Step 5 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_6` | Pattern | Step 6 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_7` | Pattern | Step 7 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_8` | Pattern | Step 8 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_9` | Pattern | Step 9 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_10` | Pattern | Step 10 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_11` | Pattern | Step 11 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_12` | Pattern | Step 12 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_13` | Pattern | Step 13 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_14` | Pattern | Step 14 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_15` | Pattern | Step 15 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_16` | Pattern | Step 16 | [step-editor.md](step-editor.md) |  |
 
 ## Planned commands (upcoming pages)
 

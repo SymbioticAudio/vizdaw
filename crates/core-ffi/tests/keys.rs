@@ -150,6 +150,44 @@ fn cmd() -> vizdaw_ffi::ModifiersRow {
     }
 }
 
+fn entering() -> vizdaw_ffi::KeyPlaceRow {
+    vizdaw_ffi::KeyPlaceRow {
+        step_entry: true,
+        step_editor: false,
+    }
+}
+
+/// The Step Editor's keys are its own: Return is Return to Start outside.
+#[test]
+fn a_key_runs_what_its_place_says() {
+    let k = vizdaw_ffi::Keymap::new();
+    let editing = vizdaw_ffi::KeyPlaceRow {
+        step_entry: false,
+        step_editor: true,
+    };
+    let ret = |place| k.lookup(36, Default::default(), place, false);
+    assert_eq!(ret(editing).as_deref(), Some("pattern.toggle_step"));
+    let global = Some("transport.return_to_start");
+    assert_eq!(ret(Default::default()).as_deref(), global);
+    assert_eq!(ret(entering()).as_deref(), global);
+    let rows = k.rows();
+    let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+    assert!(row("pattern.toggle_step").step_editor);
+    assert!(!row("pattern.toggle_step").step_entry);
+    assert!(!row("step.rest").step_editor && !row("pattern.step_1").step_editor);
+    assert_eq!(
+        k.slot_clash("left".into(), 0).as_deref(),
+        Some("pattern.previous_step")
+    );
+    // Each place has its own user of a key.
+    let taken = |id: &str| k.taken_by(id.into(), "Return".into());
+    assert_eq!(
+        taken("pattern.velocity_up").as_deref(),
+        Some("pattern.toggle_step")
+    );
+    assert_eq!(taken("file.save").as_deref(), global);
+}
+
 #[test]
 fn the_keymap_lists_every_command_with_its_keys() {
     let k = vizdaw_ffi::Keymap::new();
@@ -167,12 +205,25 @@ fn the_keymap_lists_every_command_with_its_keys() {
         .unwrap();
     assert!(close.keys.is_empty() && close.menu_key.is_none());
     assert_eq!(
-        k.lookup(49, Default::default(), false, false).as_deref(),
+        k.lookup(
+            49,
+            Default::default(),
+            vizdaw_ffi::KeyPlaceRow::default(),
+            false
+        )
+        .as_deref(),
         Some("transport.play_stop"),
         "Space"
     );
-    assert_eq!(k.lookup(1, cmd(), true, true).as_deref(), Some("file.save"));
-    assert_eq!(k.lookup(0xFFFF, cmd(), false, false), None, "no such key");
+    assert_eq!(
+        k.lookup(1, cmd(), entering(), true).as_deref(),
+        Some("file.save")
+    );
+    assert_eq!(
+        k.lookup(0xFFFF, cmd(), vizdaw_ffi::KeyPlaceRow::default(), false),
+        None,
+        "no such key"
+    );
     assert_eq!(k.slot_clash("s".into(), 8).as_deref(), Some("file.save"));
     assert_eq!(k.slot_clash("q".into(), 2), None);
     assert_eq!(
@@ -234,7 +285,8 @@ fn bindings_change_save_load_and_reset() {
         Err(VizError::Model { .. })
     ));
     assert_eq!(
-        k.lookup(38, cmd(), false, false).as_deref(),
+        k.lookup(38, cmd(), vizdaw_ffi::KeyPlaceRow::default(), false)
+            .as_deref(),
         Some("file.save")
     );
     let dir = tempfile::tempdir().unwrap();
@@ -245,15 +297,20 @@ fn bindings_change_save_load_and_reset() {
         .into_owned();
     k.save_file(path.clone()).unwrap();
     k.reset();
-    assert_eq!(k.lookup(38, cmd(), false, false), None);
+    assert_eq!(
+        k.lookup(38, cmd(), vizdaw_ffi::KeyPlaceRow::default(), false),
+        None
+    );
     assert!(k.load_file(path).unwrap().is_empty());
     assert_eq!(
-        k.lookup(38, cmd(), false, false).as_deref(),
+        k.lookup(38, cmd(), vizdaw_ffi::KeyPlaceRow::default(), false)
+            .as_deref(),
         Some("file.save")
     );
     k.reset_one("file.save".into());
     assert_eq!(
-        k.lookup(1, cmd(), false, false).as_deref(),
+        k.lookup(1, cmd(), vizdaw_ffi::KeyPlaceRow::default(), false)
+            .as_deref(),
         Some("file.save")
     );
     // Damaged and hostile files: refused whole, the bindings unchanged.

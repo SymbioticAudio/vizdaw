@@ -951,3 +951,38 @@ fn a_control_learned_again_does_not_miss_its_next_press() {
     }
     assert_eq!(asked(&s).len(), 1, "the next push is a press");
 }
+
+/// Step sequencer plan Task 12: sixteen pads learn the sixteen steps. A
+/// learned pad is a button: it plays no note, so step entry hears none.
+#[test]
+fn sixteen_learned_pads_ask_for_sixteen_steps() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    let ids: Vec<String> = (1..=16).map(|n| format!("pattern.step_{n}")).collect();
+    let pads = 36u8..;
+    for (id, pad) in ids.iter().zip(pads.clone()) {
+        learn(&s, id, &[0x99, pad, 100]);
+    }
+    assert_eq!(command_maps().len(), 16);
+    asked(&s);
+    let entry = vizdaw_ffi::NoteInput::new();
+    for (id, pad) in ids.iter().zip(pads) {
+        for bytes in [[0x99, pad, 90], [0x89, pad, 0]] {
+            s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+            entry.inject_from("Pedal".into(), bytes.to_vec()).unwrap();
+        }
+        let ran: Vec<String> = asked(&s).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ran, [id.as_str()], "once, when it goes down");
+    }
+    assert_eq!(entry.take().unwrap(), [], "no note");
+    // A pad that is not learned, and the same pad of another device, play.
+    entry
+        .inject_from("Pedal".into(), vec![0x99, 60, 90])
+        .unwrap();
+    entry
+        .inject_from("Keys".into(), vec![0x99, 36, 90])
+        .unwrap();
+    let heard: Vec<u8> = entry.take().unwrap().iter().map(|n| n.pitch).collect();
+    assert_eq!(heard, [60, 36]);
+}

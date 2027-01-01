@@ -498,15 +498,34 @@ impl DocumentModel {
     /// and closes when it is gone. The caller follows with the slots'
     /// change.
     pub(crate) fn drop_gone_regions(&mut self) {
+        self.retarget(|d, kind, target| match kind {
+            DetailEditorKind::StepEditor => d.kept_step_target(target),
+            _ => Some(d.live_target(target)),
+        });
+    }
+
+    /// The Step Editors whose track is gone show their pattern where it is
+    /// now; one without it is left as it is.
+    pub(crate) fn follow_moved_patterns(&mut self) {
+        self.retarget(|d, kind, target| match kind {
+            DetailEditorKind::StepEditor if !d.has_track_of(target) => {
+                d.kept_step_target(target).or(Some(target))
+            }
+            _ => Some(target),
+        });
+    }
+
+    /// Each editor shows what `now` gives for what it shows, or closes.
+    fn retarget(
+        &mut self,
+        now: impl Fn(&DocumentModel, DetailEditorKind, EditorTarget) -> Option<EditorTarget>,
+    ) {
         // What changes: its new target, or none.
         let changed: BTreeMap<DetailSlot, Option<EditorTarget>> = self
             .slot_states()
             .into_iter()
             .filter_map(|(slot, (kind, target))| {
-                let now = match kind {
-                    DetailEditorKind::StepEditor => self.kept_step_target(target),
-                    _ => Some(self.live_target(target)),
-                };
+                let now = now(self, kind, target);
                 (now != Some(target)).then_some((slot, now))
             })
             .collect();

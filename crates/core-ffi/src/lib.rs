@@ -166,7 +166,7 @@ pub use interchange::{
     SmfExportRequestRow, SongInfoRow,
 };
 pub use jobs::{ImportTargetRow, JobKindRow, JobRow, JobStateRow};
-pub use keys::{BindingRow, Keymap, chord_text, key_code_for};
+pub use keys::{BindingRow, KeyPlaceRow, Keymap, chord_text, key_code_for};
 pub use live::InputInfoRow;
 pub use media::{MediaOriginRow, MediaRow, MediaUseRow, OfflineReasonRow};
 pub use metrics::{

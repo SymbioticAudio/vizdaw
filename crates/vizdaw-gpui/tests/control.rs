@@ -4198,3 +4198,42 @@ fn manual_search_answers_with_current_keys(cx: &mut TestAppContext) {
     // Read-only: no song was made.
     assert_eq!(documents(cx), 0);
 }
+
+/// Step sequencer plan Task 12: `ui.key` presses the Step Editor's own keys
+/// in the window whose editor has the keyboard, as the keyboard does.
+#[gpui::test]
+fn ui_key_reaches_the_step_editor(cx: &mut TestAppContext) {
+    use vizdaw_ffi::co_producer_fixture::int;
+    vizdaw_ffi::host::force_offline();
+    let song = vizdaw_ffi::Session::new_demo().unwrap();
+    let seq = song.snapshot().unwrap().sequences[0].id;
+    let kind = vizdaw_ffi::tracks::TrackKindRow::Instrument;
+    song.new_track(seq, kind, None).unwrap();
+    let track = song.lanes(seq).unwrap().last().unwrap().id;
+    let args = vec![int("track", track), int("tick", 0), int("length", 61_440)];
+    song.run_translated("pattern.create".into(), args).unwrap();
+    let region = song.regions(seq, Some(track)).unwrap()[0].event;
+    let shared: Arc<dyn vizdaw_app::DocSession> = song.clone();
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || Ok(shared.clone())),
+        Box::new(|_| Ok(Arc::new(demo_fake()))),
+    );
+    cx.update(|cx| vizdaw_gpui::install(store, cx));
+    let s = Setup {
+        fake: Arc::new(demo_fake()),
+        calls: FakeCalls::default(),
+    };
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let select = json!({"id": "pattern.select", "params": {"region": region, "step": 1}});
+    ok(call(&s, cx, "command.run", select));
+    cx.run_until_parked();
+    ok(call(&s, cx, "ui.key", json!({"key": "right"})));
+    let pressed = ok(call(&s, cx, "ui.key", json!({"key": "return"})));
+    assert_eq!(pressed["events"], 2);
+    let on = |i: usize| {
+        let steps = &song.pattern(region).unwrap().unwrap().rows[0].steps;
+        steps[i].velocity > 0
+    };
+    assert!(!on(0) && on(1), "step 2 is on");
+}

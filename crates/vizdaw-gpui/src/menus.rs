@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use core_control::bindings::{self, COMMAND, CONTROL, Chord, Keymap, OPTION, SHIFT};
+use core_control::bindings::{self, COMMAND, CONTROL, Chord, KeyPlace, Keymap, OPTION, SHIFT};
 use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
@@ -76,8 +76,9 @@ impl RunCommand {
     }
 }
 
-/// A step entry key (`step.*`, T among them): runs as [`RunCommand`],
-/// but a held key runs it again only for rest, tie and Delete Last Step
+/// A key of step entry (`step.*`, T among them) or of the Step Editor:
+/// runs as [`RunCommand`], but a held key runs it again only for rest, tie
+/// and Delete Last Step, and for what moves in the Step Editor
 /// (the document window tells a repeat by the key not having come up).
 ///
 /// The Step menu's items dispatch it too, with `from_menu` set: a menu
@@ -293,6 +294,15 @@ pub const ARRANGE_CONTEXT: &str = "ArrangeKeys";
 /// Where the keys that step the selected track act: the editors, the
 /// sliders and the text fields keep their arrows.
 pub const ARRANGE_KEYS: &str = "DocumentWindow && ArrangeKeys && !TextInput";
+/// The identifier while the Step Editor has the keyboard.
+pub const STEP_EDITOR_CONTEXT: &str = "StepEditorKeys";
+/// Where the Step Editor's own keys act. Bound after the global keys and
+/// before step entry's, they win over the first and give way to the second.
+pub const STEP_EDITOR_KEYS: &str = "DocumentWindow && StepEditorKeys && !TextInput";
+/// Where its keys on the number row act: unless the row is reserved for the
+/// locators.
+pub const STEP_EDITOR_NUMBER_KEYS: &str =
+    "DocumentWindow && StepEditorKeys && !ReserveNumberRow && !TextInput";
 /// Where step entry's keys act: in a document window with step entry on,
 /// never while a text field has focus. Bound after the global keys, they
 /// win the same keystroke (GPUI takes the later of two equally deep
@@ -320,9 +330,10 @@ pub fn us_layout(id: &str) -> bool {
     )
 }
 
-/// The key context of the document window's root: step entry on, the
-/// number row reserved, a US layout, the Arrange window with the keys.
-pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange: bool) -> String {
+/// The key context of the document window's root: step entry on, the Step
+/// Editor with the keys, the number row reserved, a US layout, the Arrange
+/// window with the keys.
+pub fn window_context(place: KeyPlace, reserve_numbers: bool, us: bool, arrange: bool) -> String {
     let mut c = WINDOW_CONTEXT.to_owned();
     if us {
         c.push(' ');
@@ -332,7 +343,11 @@ pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange
         c.push(' ');
         c.push_str(ARRANGE_CONTEXT);
     }
-    if step_entry {
+    if place.step_editor {
+        c.push(' ');
+        c.push_str(STEP_EDITOR_CONTEXT);
+    }
+    if place.step_entry {
         c.push(' ');
         c.push_str(STEP_CONTEXT);
     }
@@ -1431,7 +1446,7 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     // (Keypad- and Keypad+) are not bound: GPUI does not tell the keypad
     // from the main keys, and the main - and + are not theirs.
     let ids = bound_ids();
-    for &id in &ids {
+    for &id in ids.iter().filter(|id| !is_step_editor_key(id)) {
         for chord in keymap.chords(id) {
             if bindings::key_name(chord.code).is_some_and(|n| n.starts_with("Keypad")) {
                 continue;
@@ -1474,7 +1489,46 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             keys.push(bind(interned(k), context));
         }
     }
+    keys.extend(step_editor_bindings(keymap));
     keys.extend(step_bindings(keymap));
+    keys
+}
+
+/// `id`'s keys are the Step Editor's own.
+pub(crate) fn is_step_editor_key(id: &str) -> bool {
+    registry::find(id).is_some_and(|c| c.context == registry::KeyContext::StepEditor)
+}
+
+/// The Step Editor's own keys, live only while it has the keyboard. As
+/// [`StepKey`]s: a held one repeats only what moves, and no menu item takes
+/// a bare arrow or Return as its key. Keypad twins are not bound, as for
+/// step entry.
+fn step_editor_bindings(keymap: &Keymap) -> Vec<KeyBinding> {
+    let mut keys = Vec::new();
+    let ids = core_control::pattern::IDS.iter();
+    for &id in ids.filter(|id| is_step_editor_key(id)) {
+        for chord in keymap.chords(id) {
+            if bindings::key_name(chord.code).is_some_and(|n| n.starts_with("Keypad"))
+                || owner(&chord, keymap, cfg!(target_os = "macos")).is_some()
+            {
+                continue;
+            }
+            let Some(k) = keystroke(&chord) else { continue };
+            let context = if chord.number_row() {
+                STEP_EDITOR_NUMBER_KEYS
+            } else {
+                STEP_EDITOR_KEYS
+            };
+            let bind = |k: String, context: &str| {
+                let action = StepKey::key(SharedString::new_static(id));
+                KeyBinding::new(interned(k), action, Some(context))
+            };
+            if let Some(alias) = delivered(&k, &chord) {
+                keys.push(bind(alias, &format!("{context} && {US_LAYOUT_CONTEXT}")));
+            }
+            keys.push(bind(k, context));
+        }
+    }
     keys
 }
 

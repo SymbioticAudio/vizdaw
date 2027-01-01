@@ -333,15 +333,16 @@ impl PatternGround {
     }
 }
 
-/// A refused note's pattern, while `said` shows.
+/// A refused note's pattern, while the status it was made with shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PatternOffer {
     seq: u64,
     lane: u64,
     region: u64,
-    /// The status line it goes with: the refusal, or why converting did
-    /// not work yet.
-    said: String,
+    /// The status it goes with ([`DocumentModel::status_sets`]): the
+    /// refusal, or why converting did not work yet. The same words said
+    /// again by something else are not it.
+    said: u64,
 }
 
 /// The patterns read at a snapshot version.
@@ -426,26 +427,30 @@ impl DocumentModel {
             seq,
             lane,
             region,
-            said: PATTERN_REFUSAL.to_owned(),
+            said: self.status_sets(),
         });
     }
 
     /// Another sequence shows: the offer and its text go.
     pub(crate) fn drop_pattern_offer(&mut self) {
         if let Some(o) = self.pattern_offer.take()
-            && self.status() == Some(o.said.as_str())
+            && self.says(o.said)
         {
             self.set_status(None);
         }
     }
 
+    /// Status number `n` still shows.
+    fn says(&self, n: u64) -> bool {
+        self.status().is_some() && self.status_sets() == n
+    }
+
     /// The pattern the status line offers to convert, while it shows the
-    /// offer's text and the region is still a pattern.
+    /// offer's own status and the region is still a pattern.
     pub fn pattern_offer(&self) -> Option<u64> {
         let o = self.pattern_offer.as_ref()?;
-        (self.status() == Some(o.said.as_str())
-            && self.lane_patterns(o.seq, o.lane).region(o.region).is_some())
-        .then_some(o.region)
+        (self.says(o.said) && self.lane_patterns(o.seq, o.lane).region(o.region).is_some())
+            .then_some(o.region)
     }
 
     /// The offer's button: the pattern becomes ordinary notes, one undo
@@ -470,9 +475,10 @@ impl DocumentModel {
                     self.pattern_offer = None;
                     self.say(PATTERN_GONE.to_owned());
                 } else {
-                    self.say(e.message.clone());
+                    self.say(e.message);
+                    let said = self.status_sets();
                     if let Some(o) = &mut self.pattern_offer {
-                        o.said = e.message;
+                        o.said = said;
                     }
                 }
                 false

@@ -8,6 +8,7 @@
 //! patterns can have rows with the same ID (a copy, the pieces of a split).
 
 mod commands;
+mod entry;
 mod model;
 mod overview;
 
@@ -17,7 +18,11 @@ use core_model::command::event::note_name;
 use core_model::pattern::StepSize;
 use vizdaw_ffi::pattern::{StepRowRow, velocity7};
 
-pub use commands::{NO_EDITOR, RowChange, create_in, enabled, is_command, is_on, run, run_key};
+pub use commands::{
+    NO_EDITOR, RowChange, create_in, enabled, is_command, is_on, repeats, run, run_key,
+};
+pub(crate) use entry::Entered;
+pub use entry::NO_TIES;
 pub(crate) use model::StepEditors;
 pub use overview::{Overview, OverviewBar, OverviewHit};
 

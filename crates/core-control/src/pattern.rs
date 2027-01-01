@@ -46,7 +46,30 @@ pub const IDS: &[&str] = &[
     "pattern.more_hits",
     "pattern.swing_up",
     "pattern.swing_down",
+    "pattern.step_1",
+    "pattern.step_2",
+    "pattern.step_3",
+    "pattern.step_4",
+    "pattern.step_5",
+    "pattern.step_6",
+    "pattern.step_7",
+    "pattern.step_8",
+    "pattern.step_9",
+    "pattern.step_10",
+    "pattern.step_11",
+    "pattern.step_12",
+    "pattern.step_13",
+    "pattern.step_14",
+    "pattern.step_15",
+    "pattern.step_16",
 ];
+
+/// Which step of the bar shown command `id` turns on or off (from 1):
+/// `pattern.step_5`.
+pub fn step_number(id: &str) -> Option<usize> {
+    let n = id.strip_prefix("pattern.step_")?.parse().ok()?;
+    IDS.contains(&id).then_some(n)
+}
 
 /// The commands that open the Step Editor.
 pub const EDITOR_IDS: &[&str] = &["editors.step_editor", "editors.step_editor_window"];
@@ -70,6 +93,22 @@ pub const SELECTED_IDS: &[&str] = &[
     "pattern.more_hits",
     "pattern.swing_up",
     "pattern.swing_down",
+    "pattern.step_1",
+    "pattern.step_2",
+    "pattern.step_3",
+    "pattern.step_4",
+    "pattern.step_5",
+    "pattern.step_6",
+    "pattern.step_7",
+    "pattern.step_8",
+    "pattern.step_9",
+    "pattern.step_10",
+    "pattern.step_11",
+    "pattern.step_12",
+    "pattern.step_13",
+    "pattern.step_14",
+    "pattern.step_15",
+    "pattern.step_16",
 ];
 
 /// Why Co-Producer cannot run one of [`SELECTED_IDS`], after its ID.

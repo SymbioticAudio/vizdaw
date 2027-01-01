@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use core_control::bindings::{self, Chord, Keymap};
+use core_control::bindings::{self, Chord, KeyPlace, Keymap};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, Focusable,
@@ -79,6 +79,7 @@ pub(crate) fn slot_pressed(
     k: &gpui::Keystroke,
     d: &DocumentModel,
     keys: &Keymap,
+    place: KeyPlace,
     reserve: bool,
 ) -> Option<u64> {
     let mac = cfg!(target_os = "macos");
@@ -93,9 +94,7 @@ pub(crate) fn slot_pressed(
     }
     let chord = chord_of(k, mac)?;
     let seq = slot_at(chord, &d.snapshot().sequences)?;
-    keys.lookup(chord, d.step_entry_on(), reserve)
-        .is_none()
-        .then_some(seq)
+    keys.lookup(chord, place, reserve).is_none().then_some(seq)
 }
 
 /// A template item copying `name`'s tracks (`:65`).

@@ -76,7 +76,9 @@ pub const LOAD_KEYS: PanelSpec = PanelSpec {
 struct Row {
     id: &'static str,
     title: &'static str,
-    step_entry: bool,
+    /// Where its keys are live, when not everywhere: the words shown, and
+    /// the value a screen reader hears.
+    place: Option<(&'static str, &'static str)>,
     keys: Vec<String>,
     changed: bool,
     /// A key can run it, so a MIDI control can learn it
@@ -116,7 +118,11 @@ fn groups(
         let row = Row {
             id: c.id,
             title: c.title,
-            step_entry: c.context == KeyContext::StepEntry,
+            place: match c.context {
+                KeyContext::Global => None,
+                KeyContext::StepEntry => Some(("step entry", "step")),
+                KeyContext::StepEditor => Some(("Step Editor", "step editor")),
+            },
             changed: keys != defaults,
             keys,
             learnable: vizdaw_ffi::surfaces::learnable(c.id),
@@ -476,17 +482,12 @@ impl SettingsWindow {
                     .items_center()
                     .gap(px(6.))
                     .child(text(row.title, &mut list));
-                if row.step_entry {
+                if let Some((words, value)) = row.place {
                     name = name.child(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(t.text_secondary))
-                            .child(tagged(
-                                "step entry",
-                                Some("step"),
-                                t.text_secondary,
-                                &mut list,
-                            )),
+                            .child(tagged(words, Some(value), t.text_secondary, &mut list)),
                     );
                 }
                 let keys = row.keys.join("  ");

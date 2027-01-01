@@ -91,6 +91,13 @@ impl OpenPattern {
         self.rows.phase.rem_euclid(row_ticks(r))
     }
 
+    /// The step of row `r` that sounds at `tick`.
+    pub fn step_at(&self, r: &StepRowRow, tick: i64) -> u32 {
+        let size = StepSize::from(r.size).ticks();
+        let into = (tick - self.start + self.row_phase(r)).rem_euclid(row_ticks(r));
+        (into / size) as u32
+    }
+
     /// Where row `r` first starts over in the region (or past its end).
     pub fn first_end(&self, r: &StepRowRow) -> i64 {
         self.start + row_ticks(r) - self.row_phase(r)
@@ -328,6 +335,19 @@ impl DocumentModel {
         }))
     }
 
+    /// Pattern `region` on track `lane`, as the song has it.
+    pub(super) fn open_pattern(
+        &self,
+        seq: u64,
+        lane: u64,
+        region: u64,
+    ) -> Option<Box<OpenPattern>> {
+        match self.read_pattern(seq, lane, region) {
+            PatternRead::Found(p) => Some(p),
+            PatternRead::Gone | PatternRead::Unknown => None,
+        }
+    }
+
     /// `slot` shows a Step Editor.
     pub fn step_showing_in(&self, slot: DetailSlot) -> bool {
         self.detail_in(slot)
@@ -343,16 +363,20 @@ impl DocumentModel {
         if d.kind != DetailEditorKind::StepEditor {
             return None;
         }
-        match self.read_pattern(seq, lane, region) {
-            PatternRead::Found(p) => Some(p),
-            PatternRead::Gone | PatternRead::Unknown => None,
-        }
+        self.open_pattern(seq, lane, region)
     }
 
     /// `t` is a region that holds a pattern.
     pub(crate) fn is_pattern(&self, t: EditorTarget) -> bool {
         matches!(t, EditorTarget::Region { seq, lane, region }
             if matches!(self.read_pattern(seq, lane, region), PatternRead::Found(_)))
+    }
+
+    /// The song has the track `t` is on, if it is on one.
+    pub(crate) fn has_track_of(&self, t: EditorTarget) -> bool {
+        let revs = &self.snapshot().lane_revs;
+        t.lane()
+            .is_none_or(|lane| revs.iter().any(|r| (r.seq, r.lane) == (t.seq(), lane)))
     }
 
     /// What a Step Editor on `t` shows now: its pattern, also on another
@@ -366,7 +390,9 @@ impl DocumentModel {
         let EditorTarget::Region { seq, lane, region } = t else {
             return Some(t);
         };
-        if !matches!(self.read_pattern(seq, lane, region), PatternRead::Gone) {
+        if self.has_track_of(t)
+            && !matches!(self.read_pattern(seq, lane, region), PatternRead::Gone)
+        {
             return Some(t);
         }
         let mut kept = None;
@@ -706,7 +732,7 @@ impl DocumentModel {
 
     /// Says `text` in the status line; `None` takes away what this said
     /// last, if it still shows.
-    pub(super) fn step_note(&mut self, text: Option<String>) {
+    pub(crate) fn step_note(&mut self, text: Option<String>) {
         let last = std::mem::replace(&mut self.step_editors.said, text.clone());
         if text.is_some() || (last.is_some() && self.status() == last.as_deref()) {
             self.set_status(text);

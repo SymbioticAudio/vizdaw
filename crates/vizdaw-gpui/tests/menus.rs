@@ -547,12 +547,14 @@ fn single_keys_are_off_in_text_fields() {
         if b.keystrokes().iter().any(|k| k.modifiers().modified()) {
             continue;
         }
-        // Step entry's keys act only while it is on, and never in a text
-        // field; Delete over the roll and the List too.
+        // Step entry's keys act only while it is on, the Step Editor's only
+        // while it has the keyboard, and never in a text field; Delete over
+        // the roll and the List too.
         if b.action().name() == "vizdaw::StepKey" && b.predicate().as_deref() != Some(&want) {
             let step = [
                 menus::STEP_KEYS.to_owned(),
                 menus::STEP_NUMBER_KEYS.to_owned(),
+                menus::STEP_EDITOR_KEYS.to_owned(),
                 format!(
                     "StepEntry > {} && !TextInput",
                     vizdaw_gpui::piano_roll::CONTEXT
@@ -2544,6 +2546,8 @@ fn the_midi_menu_has_the_step_editor_under_the_drum_grid() {
         .iter()
         .copied()
         .filter(|id| !core_control::pattern::needs_targets(id))
+        // The sixteen steps are for pads and keys.
+        .filter(|id| core_control::pattern::step_number(id).is_none())
         // The editor's own item opens it.
         .filter(|id| !["pattern.get", "pattern.select"].contains(id))
         .collect();

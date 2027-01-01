@@ -570,7 +570,6 @@ impl DocumentModel {
             self.end_text_editing(crate::sequences::SLOT_OWNER);
         }
         let slots = self.slot_states();
-        self.editor.prune(&s);
         {
             let reads = self.reads.get_mut().unwrap_or_else(|e| e.into_inner());
             reads
@@ -587,6 +586,10 @@ impl DocumentModel {
             self.select_modify.snapshot_moved();
         }
         self.snapshot = s;
+        // A pattern can leave its track in the change that deletes it: its
+        // editors go along before those of the track close.
+        self.follow_moved_patterns();
+        self.editor.prune(&self.snapshot);
         // A selected strip can go with no mixer showing (an Undo of Add
         // Bus): no refetch prunes the selection then.
         if moved && !self.selected_strips().is_empty() {

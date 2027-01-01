@@ -445,6 +445,27 @@ fn an_offer_refused_for_now_stays() {
     assert_eq!((doc.pattern_offer(), doc.status()), (None, None));
 }
 
+/// The same words from another command are not the offer's.
+#[test]
+fn an_offer_goes_with_the_status_it_was_made_with() {
+    let (fx, mut doc) = song();
+    insert_into_the_pattern(&fx, &mut doc);
+    fx.s.begin_edit("Drag".into()).unwrap();
+    assert!(!doc.convert_offered_pattern());
+    let why = doc.status().unwrap().to_owned();
+    assert_eq!(doc.pattern_offer(), Some(fx.pattern));
+    doc.set_status(Some("Saved".into()));
+    assert_eq!(doc.pattern_offer(), None);
+    doc.set_status(Some(why.clone()));
+    assert_eq!(doc.pattern_offer(), None, "another command's {why:?}");
+    // The words of the first refusal, said again by something else.
+    fx.s.abort_edit().unwrap();
+    insert_into_the_pattern(&fx, &mut doc);
+    assert_eq!(doc.pattern_offer(), Some(fx.pattern));
+    doc.set_status(Some(PATTERN_REFUSAL.into()));
+    assert_eq!(doc.pattern_offer(), None);
+}
+
 #[test]
 fn an_offer_goes_when_another_sequence_is_shown() {
     let (fx, mut doc) = song();
