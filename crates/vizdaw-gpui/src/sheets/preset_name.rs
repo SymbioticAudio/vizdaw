@@ -152,6 +152,12 @@ pub(crate) fn open(doc: DocId, slot: u64, ask: PresetAsk, cx: &mut App) {
         .map(|t| cx.new(|cx| TextInput::new("", cx).with_text(t).compact()));
     let focus = field.as_ref().map(|f| f.focus_handle(cx));
     let title = dialog.title();
+    // Two plug-in windows may each have one.
+    let of = {
+        let windows = &AppState::global(cx).read(cx).plugin_windows;
+        windows.plugin_model(doc, slot).map(|m| m.title())
+    };
+    let of = of.unwrap_or_else(|| held.plugin.name.clone());
     let asking = cx.new(|_| Asking {
         doc,
         slot,
@@ -163,6 +169,7 @@ pub(crate) fn open(doc: DocId, slot: u64, ask: PresetAsk, cx: &mut App) {
     let sheet = PresetSheet {
         asking: asking.clone(),
         title,
+        label: format!("{title} \u{2014} {of}"),
     };
     let Some(window) = SheetDialog::open(Box::new(sheet), cx) else {
         return say(doc, "The dialog could not be opened.".into(), cx);
@@ -320,7 +327,7 @@ fn go(asking: &Entity<Asking>, cx: &mut App) {
 }
 
 /// The files are written, or were not: the dialog closes, or says why and
-/// can be tried again. Without its window a failure is an alert.
+/// can be tried again. Without its window or its song a failure is an alert.
 fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App) {
     let a = asking.read(cx);
     let (doc, slot, command) = (a.doc, a.slot, a.dialog.command());
@@ -330,23 +337,33 @@ fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App)
         .filter(|o| windows.contains(&o.window.into()))
         .find(|o| o.asking == *asking)
         .cloned();
-    let failed = AppState::global(cx).update(cx, |s, cx| {
+    let (asks_again, failure) = (done.asks_again(), done.failure());
+    let (song, failed) = AppState::global(cx).update(cx, |s, cx| {
         let result = s
             .store
             .with_document(doc, |d, _| presets::finish(command, done, d));
         s.plugin_windows.read_presets(doc, &s.store);
         cx.notify();
-        result?.err().map(|e| e.message)
+        match result {
+            Some(r) => (true, r.err().map(|e| e.message)),
+            None => (
+                false,
+                failure.map(|e| vizdaw_app::alerts::error_message(&e)),
+            ),
+        }
     });
-    match (open, failed) {
+    // Without its song the dialog goes too ([`present`]).
+    match (open.filter(|_| song), failed) {
         (Some(open), None) => close(&open, cx),
         (Some(_), Some(why)) => {
             let yours = listed(doc, slot, cx);
             asking.update(cx, |a, _| {
                 a.work = None;
                 let told = a.dialog.check(&text).note.is_some();
-                if let Some(yours) = yours {
-                    a.dialog.refused(yours);
+                match yours {
+                    Some(yours) if asks_again => a.dialog.refused(yours),
+                    Some(yours) => a.dialog.failed(&text, yours),
+                    None => {}
                 }
                 // A name that was taken meanwhile is now the dialog's own
                 // question.
@@ -354,12 +371,14 @@ fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App)
                 a.failed = (!asks).then_some((text, why));
             });
         }
-        (None, Some(why)) => AppState::global(cx).update(cx, |s, cx| {
-            s.store.with_document(doc, |d, _| {
-                d.alert = Some(AlertItem::new(PRESET_FAILED, why));
-            });
-            cx.notify();
-        }),
+        (None, Some(why)) => {
+            let why = asking.read(cx).dialog.not_done(&text, &why);
+            AppState::global(cx).update(cx, |s, cx| {
+                let alert = AlertItem::new(PRESET_FAILED, why);
+                s.store.post_document_alert(doc, alert);
+                cx.notify();
+            })
+        }
         (None, None) => {}
     }
 }
@@ -368,11 +387,18 @@ fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App)
 struct PresetSheet {
     asking: Entity<Asking>,
     title: &'static str,
+    /// The title with the track and plug-in, as their window has them.
+    label: String,
 }
 
 impl Sheet for PresetSheet {
     fn label(&self) -> String {
-        self.title.to_owned()
+        self.label.clone()
+    }
+
+    fn question(&self, cx: &App) -> String {
+        let a = self.asking.read(cx);
+        a.dialog.question(&a.text(cx))
     }
 
     fn render(

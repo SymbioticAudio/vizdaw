@@ -26,6 +26,8 @@ Every plug-in window has a **Preset** button in its header. It shows the preset 
 - A name has at most 100 characters. It cannot be the name of one of the plug-in's factory presets.
 - When you already have a preset of that name for the plug-in, the button says **Replace**. Click it to replace the old one, which goes to the Trash. Return cancels then, so you cannot replace a preset by accident.
 - When the preset cannot be saved, the dialog says why and keeps the name you typed. Try again when the reason is gone, for example when another copy of VizDAW has finished changing your presets.
+- When another copy of VizDAW changed the preset you are about to replace, rename or delete, nothing is done. The dialog says so and asks again.
+- The title of the dialog names the track and the plug-in.
 
 Presets are kept with the app, not in the song. Undo does not take a saved preset away.
 
@@ -69,7 +71,7 @@ The keys act on the plug-in window in front:
 - **Rename Preset** and **Delete Preset** open the menu with the list of your presets to pick from.
 - **Show Presets Folder** shows the folder of that plug-in's presets. In a song's window it shows the folder of all your presets.
 
-With another window in front, the first four do nothing, and the song's status line says "Open a plug-in window first." While a plug-in's own view has the keyboard, the plug-in gets each key first. If it takes the key, click the header of the window and press it again.
+With another window in front, the first four do nothing, and the song's status line says "Open a plug-in window first." In the Built-in Synth's window it says that the Built-in Synth has no presets. While a plug-in's own view has the keyboard, the plug-in gets each key first. If it takes the key, click the header of the window and press it again.
 
 ## The presets folder
 

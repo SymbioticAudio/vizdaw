@@ -489,7 +489,10 @@ impl PluginWindowView {
     ) -> Result<(), ControlError> {
         let no = |why: &str| ControlError::new(ErrorCode::Unavailable, why);
         let Some((doc, slot)) = self.place(cx) else {
-            return Err(no(presets::NO_PLUGIN_WINDOW));
+            return Err(no(match self.subject {
+                Subject::BuiltinSynth(_) => presets::NO_SYNTH_PRESETS,
+                Subject::Plugin(_) => presets::NO_PLUGIN_WINDOW,
+            }));
         };
         let face = {
             let windows = &self.app.read(cx).plugin_windows;

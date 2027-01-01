@@ -423,6 +423,29 @@ fn a_refused_dialog_asks_about_what_is_there_now() {
     assert!(f.calls().last().unwrap().contains("b3"));
 }
 
+/// After any other failure it asks about the one it asked about: the core
+/// refuses when that changed.
+#[test]
+fn a_failed_dialog_asks_about_the_same_file() {
+    let f = Arc::new(mixer_fake());
+    let doc = DocumentModel::new(f.clone()).unwrap();
+    let now = vec![own("Bass 2", "b3"), own("Lead", "1f")];
+    let mut save = save_dialog();
+    let asked = save.question("Lead");
+    save.failed("Lead", now.clone());
+    assert_eq!(save.replaces("Lead").as_deref(), Some("1e"));
+    assert_eq!(save.question("Lead"), asked);
+    save.refused(now.clone());
+    assert_ne!(save.question("Lead"), asked, "another file");
+    // The file is gone: nothing is left to replace.
+    save.failed("Lead", vec![own("Bass 2", "b3")]);
+    assert_eq!(save.replaces("Lead"), None);
+    let mut rename = rename_dialog();
+    rename.failed("Low", now);
+    let _ = rename.begin("Low", &doc, 7).unwrap();
+    assert!(f.calls().last().unwrap().contains("b2"));
+}
+
 /// A list that lands while "Replace" shows does not change which file the
 /// question is about.
 #[test]

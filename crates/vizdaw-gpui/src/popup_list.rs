@@ -50,6 +50,7 @@ pub(crate) fn popup_list(frame: Stateful<Div>, scope: &RegistryScope) -> PopupLi
         current: None,
         beside: 0.,
         in_order: false,
+        placed: None,
         registry: scope.registry(),
     }
 }
@@ -216,6 +217,7 @@ pub(crate) struct PopupList {
     current: Option<usize>,
     beside: f32,
     in_order: bool,
+    placed: Option<Box<dyn FnOnce(Bounds<Pixels>)>>,
     registry: SharedRegistry,
 }
 
@@ -250,6 +252,12 @@ impl PopupList {
     /// `height` of the popup is not this list's (a search field over it).
     pub(crate) fn beside(mut self, height: f32) -> Self {
         self.beside = height;
+        self
+    }
+
+    /// Tells `placed` where the list is, before its rows are placed.
+    pub(crate) fn on_placed(mut self, placed: impl FnOnce(Bounds<Pixels>) + 'static) -> Self {
+        self.placed = Some(Box::new(placed));
         self
     }
 
@@ -379,6 +387,9 @@ impl Element for PopupList {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(placed) = self.placed.take() {
+            placed(bounds);
+        }
         let from = self.registry.borrow().elements().len();
         laid.list.prepaint(window, cx);
         if laid.placing {

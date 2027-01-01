@@ -3,8 +3,9 @@
 //! a backdrop that closes it, and its list under its face (or at the
 //! pointer). A submenu row shows a ▸ and opens its list beside it when
 //! hovered or clicked, at its right or else at its left; submenus nest to
-//! any depth. A list with room on neither side would cover the rows below
-//! its own: it opens on a click only, under a heading that says which it is
+//! any depth, each list on the side its parent took if it can. A side has
+//! room only where the list covers no menu that is open. A list with room on
+//! neither side opens on a click only, under a heading that says which it is
 //! ([`Beside`]). The rows are `menuitem` in the tree. It looks like the
 //! mixer's menus (`mixer_view.rs`'s `menu_rows`).
 //!
@@ -155,6 +156,28 @@ struct Handlers {
     on_close: Pick,
     /// The open path counts as clicked ([`cascade_shown`]).
     shown: bool,
+    lists: Lists,
+}
+
+/// The side of its row that a list opens at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Where the open lists are in this frame, the menu's own first, and the
+/// side each took. A list is placed before those of its rows.
+#[derive(Clone, Default)]
+struct Lists(Rc<RefCell<Vec<(Bounds<Pixels>, Side)>>>);
+
+impl Lists {
+    /// The list `depth` submenus deep is at `bounds`.
+    fn put(&self, depth: usize, bounds: Bounds<Pixels>, side: Side) {
+        let mut all = self.0.borrow_mut();
+        all.truncate(depth);
+        all.push((bounds, side));
+    }
 }
 
 /// What a click on a row that acts does: its `pick`, then `on_close`. Only
@@ -191,6 +214,7 @@ pub(crate) fn cascade(
         on_open,
         on_close,
         shown: false,
+        lists: Lists::default(),
     };
     placed(id, entries, open, at, false, handlers, scope)
 }
@@ -211,6 +235,7 @@ pub(crate) fn cascade_shown(
         on_open,
         on_close,
         shown: true,
+        lists: Lists::default(),
     };
     placed(id, entries, open, at, false, handlers, scope)
 }
@@ -229,6 +254,7 @@ pub(crate) fn cascade_above(
         on_open,
         on_close,
         shown: false,
+        lists: Lists::default(),
     };
     placed(id, entries, open, None, true, handlers, scope)
 }
@@ -255,7 +281,9 @@ fn placed(
     )
     .with_priority(1)
     .into_any_element();
-    let list = rows(id, entries, open, &[], &handlers, scope);
+    let lists = handlers.lists.clone();
+    let list = rows(id, entries, open, &[], &handlers, scope)
+        .on_placed(move |bounds| lists.put(0, bounds, Side::Right));
     let list = match at {
         Some(at) => deferred(popup_anchor().position(at).child(list))
             .with_priority(2)
@@ -596,10 +624,11 @@ impl Nested {
     }
 }
 
-/// Hangs the list of an open submenu beside its row, which it fills: at the
-/// right, or at the left where only that has room. With room on neither side
-/// it covers the menu, so it shows only once its row was clicked, and under
-/// a heading. It is in every submenu row, open or not, to know of the click
+/// Hangs the list of an open submenu beside its row, which it fills: on the
+/// side the row's own list took (the menu's: the right), or on the other
+/// where only that has room. A side where it would cover a menu that is open
+/// has none. With room on neither side it shows only once its row was
+/// clicked, and under a heading. It is in every submenu row, open or not, to know of the click
 /// that opens it.
 struct Beside {
     pinned: Pinned,
@@ -670,22 +699,42 @@ impl Element for Beside {
             }
             from + (at - from).round()
         };
-        let mut left = row.right();
-        if left + wants.width > room.width {
-            let other = row.left() - wants.width.ceil();
-            if other >= Pixels::ZERO {
-                left = other;
-            } else if kept.get() {
+        let (lists, depth) = (nested.handlers.lists.clone(), nested.path.len());
+        let first = lists.0.borrow().last().map_or(Side::Right, |l| l.1);
+        let other = match first {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        };
+        let fits = |side: Side| {
+            let left = match side {
+                Side::Right => row.right(),
+                Side::Left => row.left() - wants.width.ceil(),
+            };
+            if left < Pixels::ZERO || left + wants.width > room.width {
+                return None;
+            }
+            let at = point(left, inside(row.top(), wants.height, room.height));
+            // The row's own list only touches it. Lists side by side share
+            // their edges.
+            let takes = Bounds::new(at, wants).inset(px(2.));
+            let all = lists.0.borrow();
+            let covers = all.iter().rev().skip(1).any(|l| l.0.intersects(&takes));
+            (!covers).then_some((at, side))
+        };
+        let (at, side) = match fits(first).or_else(|| fits(other)) {
+            Some(place) => place,
+            None if kept.get() => {
                 list = nested.over();
                 wants = list.layout_as_root(any(), window, cx);
-            } else {
-                return;
+                let at = point(
+                    inside(row.right(), wants.width, room.width),
+                    inside(row.top(), wants.height, room.height),
+                );
+                (at, first)
             }
-        }
-        let at = point(
-            inside(left, wants.width, room.width),
-            inside(row.top(), wants.height, room.height),
-        );
+            None => return,
+        };
+        lists.put(depth, Bounds::new(at, wants), side);
         window.defer_draw(list, at, 3, None);
     }
 
@@ -933,6 +982,105 @@ mod tests {
         assert_eq!(items(&registry).len(), 12, "the list stays");
         press(at, 1, cx);
         assert_eq!(picked.borrow().len(), 1);
+    }
+
+    /// A menu whose "Poly" opens octaves, each of which opens notes.
+    struct Deep {
+        registry: SharedRegistry,
+        open: Vec<usize>,
+        x: f32,
+    }
+
+    impl Render for Deep {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut scope = RegistryScope::root(&self.registry);
+            let leaf = |title: String| CascadeEntry::item(title, |_, _| {});
+            let octave = |o| {
+                let notes = (0..12).map(|n| leaf(format!("Note {o}.{n}")));
+                CascadeEntry::submenu(format!("Octave {o}"), notes.collect())
+            };
+            let entries = vec![
+                leaf("Top".into()),
+                CascadeEntry::submenu("Poly", (0..8).map(octave).collect()),
+                leaf("End".into()),
+            ];
+            let me = cx.entity();
+            let menu = cascade(
+                "deep-cascade",
+                entries,
+                &self.open,
+                None,
+                Rc::new(move |path, _, cx| {
+                    me.update(cx, |h, cx| {
+                        h.open = path;
+                        cx.notify();
+                    })
+                }),
+                Rc::new(|_, _| {}),
+                &mut scope,
+            );
+            div()
+                .size_full()
+                .pl(px(self.x))
+                .child(div().relative().w(px(80.)).h(px(20.)).children(menu))
+        }
+    }
+
+    /// A third list goes on to the side of the second; it never turns back
+    /// over the first menu, and with no other room waits for its click.
+    #[gpui::test]
+    fn a_third_list_covers_no_open_menu(cx: &mut TestAppContext) {
+        // The menu's left, the window's width, and the sides of the second
+        // and the third list (none: it has no room).
+        for (x, width, second, third) in [
+            (0., 900., "right", Some("right")),
+            (900., 1152., "left", Some("left")),
+            (700., 1152., "right", None),
+            (200., 460., "left", None),
+        ] {
+            let registry = SharedRegistry::default();
+            let host = Deep {
+                registry: registry.clone(),
+                open: vec![],
+                x,
+            };
+            let (_, cx) = cx.add_window_view(move |_, _| host);
+            cx.simulate_resize(size(px(width), px(500.)));
+            cx.run_until_parked();
+            let over = |label: &str, cx: &mut VisualTestContext| {
+                let at = item(&registry, label).bounds.center();
+                cx.simulate_mouse_move(at, None, Modifiers::none());
+                cx.run_until_parked();
+                at
+            };
+            let side = |from: &str, to: &str| {
+                let (a, b) = (item(&registry, from).bounds, item(&registry, to).bounds);
+                if b.left() >= a.right() {
+                    "right"
+                } else {
+                    assert!(b.right() <= a.left(), "{b:?} beside {a:?}");
+                    "left"
+                }
+            };
+            over("Poly", cx);
+            assert_eq!(side("Poly", "Octave 0"), second, "{x} {width}");
+            let at = over("Octave 0", cx);
+            let there = items(&registry).iter().any(|e| e.label == "Note 0.0");
+            assert_eq!(there, third.is_some(), "{x} {width}");
+            assert!(texts(&registry).is_empty());
+            if let Some(third) = third {
+                assert_eq!(side("Octave 0", "Note 0.0"), third, "{x} {width}");
+                let (menu, notes) = (item(&registry, "Top"), item(&registry, "Note 0.0"));
+                let apart = notes.bounds.right() <= menu.bounds.left()
+                    || notes.bounds.left() >= menu.bounds.right();
+                assert!(apart, "{notes:?} over {menu:?}");
+                continue;
+            }
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            item(&registry, "Note 0.0");
+            assert_eq!(texts(&registry), ["Octave 0"]);
+        }
     }
 
     /// A window showing one cascading menu open along `open`.

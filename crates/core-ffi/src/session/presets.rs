@@ -384,6 +384,17 @@ enum Did {
 }
 
 impl Did {
+    /// Why the store did not write, and the preset it says so of.
+    fn error(&self) -> Option<(&PresetName, &StoreError)> {
+        match self {
+            Did::Rename(_, to, _, Err(e @ StoreError::Taken(_))) => Some((to, e)),
+            Did::Save(name, _, Err(e))
+            | Did::Rename(name, _, _, Err(e))
+            | Did::Delete(name, _, Err(e)) => Some((name, e)),
+            _ => None,
+        }
+    }
+
     /// A line in the log for a file that was not written: when the app is
     /// quitting, nobody takes the result any more.
     fn log_failure(&self, plugin: &PluginRef) {
@@ -481,6 +492,22 @@ impl PresetDone {
     /// The slot it is for.
     pub fn slot(&self) -> u64 {
         self.slot.0
+    }
+
+    /// Whether it was refused because another file has the name than the one
+    /// the user was asked about, or one has it that had none: nothing was
+    /// changed, and the user is asked about that one.
+    pub fn asks_again(&self) -> bool {
+        let e = self.did.error().map(|(_, e)| e);
+        matches!(e, Some(StoreError::Changed | StoreError::Taken(_)))
+    }
+
+    /// Why a file was not written, for when the song it is for is closed and
+    /// [`Session::preset_finish`] cannot say it.
+    pub fn failure(&self) -> Option<VizError> {
+        let (name, e) = self.did.error()?;
+        let saving = matches!(self.did, Did::Save(..));
+        Some(store_error(e.clone(), &self.plugin, name, saving))
     }
 }
 

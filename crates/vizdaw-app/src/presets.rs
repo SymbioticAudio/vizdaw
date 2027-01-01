@@ -329,6 +329,8 @@ fn notes(row: &PluginPresetsRow) -> Vec<String> {
 
 /// What a key says when no plug-in window is in front.
 pub const NO_PLUGIN_WINDOW: &str = "Open a plug-in window first.";
+/// What it says in the Built-in Synth's window, which is no plug-in's.
+pub const NO_SYNTH_PRESETS: &str = "The Built-in Synth has its five sounds and no presets.";
 /// What it says in the window of a plug-in without presets (the looper).
 pub const NO_PRESETS: &str = "This plug-in has no presets.";
 /// Nothing is done to the presets of a slot while one is on its way in.
@@ -473,6 +475,28 @@ impl PresetDialog {
         }
     }
 
+    /// What a press of the button answers, with `text` in the field: it
+    /// differs when the button does, or the file it is about.
+    pub fn question(&self, text: &str) -> String {
+        let mark = match self {
+            PresetDialog::Save { .. } => self.replaces(text),
+            PresetDialog::Rename { preset, .. } | PresetDialog::Delete { preset, .. } => {
+                Some(preset.mark.clone())
+            }
+        };
+        format!("{} {}", self.check(text).button, mark.unwrap_or_default())
+    }
+
+    /// The alert when it failed with `text` and is not there to say `why`.
+    pub fn not_done(&self, text: &str, why: &str) -> String {
+        let (name, done) = match self {
+            PresetDialog::Save { .. } => (text.trim(), "saved"),
+            PresetDialog::Rename { preset, .. } => (preset.name.as_str(), "renamed"),
+            PresetDialog::Delete { preset, .. } => (preset.name.as_str(), "deleted"),
+        };
+        format!("The preset \"{name}\" was not {done}. {why}")
+    }
+
     /// The mark of the preset that saving as `text` replaces.
     pub fn replaces(&self, text: &str) -> Option<String> {
         let PresetDialog::Save { of } = self else {
@@ -520,8 +544,23 @@ impl PresetDialog {
         of.yours = yours;
     }
 
-    /// The core refused, and the user's presets are `yours` now: the user
-    /// reads why, and is asked again about the one that has the name.
+    /// It failed with `text`, and not because of a file that is another one
+    /// now ([`refused`](Self::refused)). The question stays about the file
+    /// it was asked about, so that the core refuses the next try when that
+    /// changed. Only a preset that is gone is no longer asked about.
+    pub fn failed(&mut self, text: &str, yours: Vec<OwnPresetRow>) {
+        let mut now = self.clone();
+        now.set_yours(yours);
+        if self.replaces(text).is_none() || now.replaces(text).is_none() {
+            *self = now;
+        }
+    }
+
+    /// The core refused as another file has the name now ([`asks_again`]),
+    /// and the user's presets are `yours`: the user reads why, and is asked
+    /// again about the one that has the name.
+    ///
+    /// [`asks_again`]: PresetDone::asks_again
     pub fn refused(&mut self, yours: Vec<OwnPresetRow>) {
         if let PresetDialog::Rename { preset, .. } | PresetDialog::Delete { preset, .. } = self {
             let same: Vec<_> = yours.iter().filter(|p| p.name == preset.name).collect();

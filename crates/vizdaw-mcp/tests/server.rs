@@ -2521,7 +2521,7 @@ fn plugin_tools_are_listed() {
         .to_string();
     assert!(
         change.contains(
-            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, mixer.delete_preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
+            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, which needs the preset and its new name, and mixer.delete_preset, which needs the preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
         ),
         "{change}"
     );
@@ -4680,6 +4680,11 @@ fn saving_a_preset_has_no_replace() {
     let params = save["inputSchema"]["properties"].as_object().unwrap();
     assert!(params.contains_key("slot") && params.contains_key("name"));
     assert!(!params.contains_key("replace"), "{save}");
+    // Without a name the app would open a dialog, which no tool can answer.
+    assert_eq!(save["inputSchema"]["required"], json!(["slot", "name"]));
+    let r = m.call("mixer_save_preset", json!({"slot": 1}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text(&r).contains("missing `name`"), "{r}");
     let d = save["description"].as_str().unwrap();
     assert!(
         d.contains("it stays when the song or a request is undone"),

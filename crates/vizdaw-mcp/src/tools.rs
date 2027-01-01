@@ -209,6 +209,17 @@ fn object_schema(properties: Map<String, Value>, required: Vec<Value>) -> Value 
     })
 }
 
+/// Whether a call without param `p` of `c` is refused: it is required, or
+/// it alone answers a dialog that else always opens, which no tool can.
+fn needed(c: &Value, p: &Value) -> bool {
+    let name = str_of(p, "name");
+    let answers =
+        |d: &Value| str_of(d, "when") == "always" && d.get("answered_by") == Some(&json!([name]));
+    let dialogs = c.get("dialogs").and_then(Value::as_array);
+    p.get("required").and_then(Value::as_bool) == Some(true)
+        || dialogs.is_some_and(|all| all.iter().any(answers))
+}
+
 /// The tool of one command of the list.
 fn command_tool(c: &Value) -> Value {
     let class = str_of(c, "class");
@@ -223,7 +234,7 @@ fn command_tool(c: &Value) -> Value {
             continue;
         };
         let name = str_of(p, "name").to_string();
-        if p.get("required").and_then(Value::as_bool) == Some(true) {
+        if needed(c, p) {
             required.push(json!(name));
         }
         properties.insert(name, schema);
@@ -245,7 +256,7 @@ fn command_tool(c: &Value) -> Value {
     };
     // What only the command's own help says, such as what Undo leaves.
     let help = match str_of(c, "id") {
-        "mixer.save_preset" => format!("\n{}", str_of(c, "help")),
+        "mixer.save_preset" => format!("\nA name is needed. {}", str_of(c, "help")),
         _ => String::new(),
     };
     json!({
@@ -381,7 +392,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             CHANGE,
-            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, mixer.delete_preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.",
+            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, which needs the preset and its new name, and mixer.delete_preset, which needs the preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.",
             &[("commands", plan_schema())],
             &["commands"],
             json!({"destructiveHint": true}),
@@ -865,7 +876,7 @@ pub fn arguments_to_params(
     }
     for p in specs {
         let name = str_of(p, "name");
-        if p.get("required").and_then(Value::as_bool) == Some(true) && !params.contains_key(name) {
+        if needed(spec, p) && !params.contains_key(name) {
             return Err(format!("missing `{name}`"));
         }
     }

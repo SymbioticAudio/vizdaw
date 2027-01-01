@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use core_control::protocol::{RawRequest, RequestId};
 use core_control::server::Call;
 use core_control::{ControlError, ErrorCode};
-use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, WindowHandle, px};
+use gpui::{
+    AnyWindowHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    TestAppContext, VisualTestContext, WindowHandle, px,
+};
 use mixer_support::setup;
 use serde_json::{Value, json};
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
@@ -151,7 +154,12 @@ impl<S> Song<S> {
         let all = self.dialogs();
         assert_eq!(all.len(), 1);
         let label = all[0].read_with(&self.cx, |d, _| d.label()).unwrap();
-        assert_eq!(label.as_deref(), Some(title));
+        let label = label.unwrap();
+        let begins = label.strip_prefix(title);
+        assert!(
+            begins.is_some_and(|of| of.starts_with(" \u{2014} ")),
+            "{label}"
+        );
         all[0]
     }
 
@@ -198,10 +206,50 @@ impl<S> Song<S> {
         self.drawn().iter().any(|e| e.label == text)
     }
 
-    fn press(&mut self, button: &str) {
+    /// The middle of a button.
+    fn at(&mut self, button: &str) -> Point<Pixels> {
         let all = self.drawn();
         let b = all.iter().find(|e| e.role == "button" && e.label == button);
-        let at = b.unwrap().bounds.center();
+        b.unwrap().bounds.center()
+    }
+
+    /// The mouse goes down at `at`, for the `count`th click of a multiple
+    /// click.
+    fn down(&mut self, at: Point<Pixels>, count: usize) {
+        self.in_dialog().simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+            first_mouse: false,
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn up(&mut self, at: Point<Pixels>, count: usize) {
+        // After a key only a move tells GPUI that the mouse is there.
+        let mut w = self.in_dialog();
+        w.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        self.in_dialog().simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Both clicks of a double-click where the button is.
+    fn twice(&mut self, button: &str) {
+        let at = self.at(button);
+        for n in 1..=2 {
+            self.down(at, n);
+            self.up(at, n);
+        }
+    }
+
+    fn press(&mut self, button: &str) {
+        let at = self.at(button);
         self.in_dialog().simulate_click(at, Modifiers::none());
         self.cx.run_until_parked();
     }
@@ -674,9 +722,295 @@ fn a_failure_after_the_dialog_is_gone_is_an_alert(cx: &mut TestAppContext) {
     let shown = s.cx.update(|cx| vizdaw_gpui::alerts::showing(cx));
     let told = shown.iter().any(|(_, what)| {
         matches!(what, vizdaw_gpui::alerts::Showing::Alert(_, a)
-            if a.title == "Preset Failed" && a.message == "The disk is full.")
+            if a.title == "Preset Failed"
+                && a.message == "The preset \"Slow\" was not saved. The disk is full.")
     });
     assert!(told, "{shown:?}");
+}
+
+/// So was the song: the alert says which preset was not saved, and why.
+#[gpui::test]
+fn a_failure_after_the_song_is_closed_is_an_alert(cx: &mut TestAppContext) {
+    offline();
+    let (session, slot) = demo("limiter", "Limiter");
+    let mut s = opened(session, slot, cx);
+    let folder = PathBuf::from(s.session.presets_folder(slot).unwrap());
+    std::fs::remove_dir(&folder).unwrap();
+    std::fs::write(&folder, "in the way").unwrap();
+    s.cx.update(|cx| plugin_windows::set_preset_delay(Some(Duration::from_secs(1)), cx));
+    s.ask(SAVE, None);
+    s.typed("Too Late");
+    s.press("Save");
+    let doc = s.doc;
+    s.cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, cx| {
+            a.close_document(doc);
+            cx.notify();
+        })
+    });
+    assert!(s.dialogs().is_empty());
+    s.cx.executor().advance_clock(Duration::from_secs(2));
+    s.cx.run_until_parked();
+    let mut told: Vec<String> = s.cx.update(|cx| {
+        let waiting = AppState::global(cx).read(cx).store.alerts();
+        waiting.map(|(_, a)| a.message.clone()).collect()
+    });
+    let shown = s.cx.update(|cx| vizdaw_gpui::alerts::showing(cx));
+    told.extend(shown.into_iter().filter_map(|(_, what)| match what {
+        vizdaw_gpui::alerts::Showing::Alert(_, a) => Some(a.message),
+        _ => None,
+    }));
+    for window in s.cx.windows() {
+        if let Some(d) = window.downcast::<vizdaw_gpui::sheet_host::AskDialog>() {
+            told.extend(d.read_with(&s.cx, |d, _| d.ask().detail.clone()).unwrap());
+        }
+    }
+    let begins = "The preset \"Too Late\" was not saved. The preset \"Too Late\" could not be";
+    assert!(told.iter().any(|t| t.starts_with(begins)), "{told:?}");
+}
+
+/// Another copy saves the name while it is typed: the first click of a
+/// double-click is refused, and the second does not say yes to "Replace?".
+#[gpui::test]
+fn a_double_click_on_save_replaces_nothing(cx: &mut TestAppContext) {
+    let (mut s, trash) = song(cx);
+    s.ask(SAVE, None);
+    s.typed("Twice Save");
+    s.turn("-40");
+    s.save_elsewhere("Twice Save");
+    let theirs = s.bytes("Twice Save").unwrap();
+    s.turn("-10");
+    s.twice("Save");
+    s.dialog("Save Preset");
+    assert!(s.can("Replace") && s.says(TAKEN));
+    assert_eq!(s.bytes("Twice Save").unwrap(), theirs);
+    assert_eq!(files(&trash), 0);
+    // A click of its own does.
+    s.press("Replace");
+    assert!(s.dialogs().is_empty());
+    assert_ne!(s.bytes("Twice Save").unwrap(), theirs);
+    assert_eq!(files(&trash), 1);
+}
+
+#[gpui::test]
+fn a_double_click_on_delete_leaves_a_changed_one(cx: &mut TestAppContext) {
+    let (mut s, trash) = song(cx);
+    s.turn("-40");
+    s.save_elsewhere("Twice Delete");
+    s.ask("Delete", Some("Twice Delete"));
+    std::fs::remove_file(s.file("Twice Delete")).unwrap();
+    s.turn("-10");
+    s.save_elsewhere("Twice Delete");
+    s.twice("Delete");
+    s.dialog("Delete Preset");
+    assert!(s.file("Twice Delete").exists());
+    assert_eq!(files(&trash), 0);
+}
+
+/// The button under the mouse became "Replace" while it was down.
+#[gpui::test]
+fn a_press_that_began_on_save_does_not_replace(cx: &mut TestAppContext) {
+    let mut s = scripted(cx);
+    s.ask(SAVE, None);
+    s.typed("Lea");
+    let at = s.at("Save");
+    s.down(at, 1);
+    // The press took the keyboard from the name.
+    s.keys("tab");
+    s.in_dialog().simulate_input("d");
+    assert_eq!(s.field(), "Lead");
+    assert!(s.can("Replace"));
+    s.up(at, 1);
+    let saves = |s: &Song<FakeSession>| {
+        let calls = s.session.calls();
+        calls
+            .iter()
+            .filter(|c| c.starts_with("preset_save"))
+            .count()
+    };
+    s.dialog("Save Preset");
+    assert_eq!(saves(&s), 0);
+    s.press("Replace");
+    assert!(s.dialogs().is_empty());
+    assert_eq!(saves(&s), 1);
+}
+
+/// The refusal comes while the mouse is down on "Save": no yes either.
+#[gpui::test]
+fn a_press_answers_only_the_question_it_began_on(cx: &mut TestAppContext) {
+    let (mut s, trash) = song(cx);
+    s.ask(SAVE, None);
+    s.typed("Held Save");
+    s.turn("-40");
+    s.save_elsewhere("Held Save");
+    let theirs = s.bytes("Held Save").unwrap();
+    s.turn("-10");
+    let at = s.at("Save");
+    s.down(at, 1);
+    s.keys("enter");
+    assert!(s.can("Replace"), "the question came while it was down");
+    s.up(at, 1);
+    s.dialog("Save Preset");
+    assert_eq!(s.bytes("Held Save").unwrap(), theirs);
+    assert_eq!(files(&trash), 0);
+    // The same for the one file and then another of the name.
+    std::fs::remove_file(s.file("Held Save")).unwrap();
+    s.turn("-20");
+    s.save_elsewhere("Held Save");
+    let theirs = s.bytes("Held Save").unwrap();
+    s.turn("-5");
+    s.press("Replace");
+    assert!(s.can("Replace"), "asked again");
+    assert_eq!(s.bytes("Held Save").unwrap(), theirs);
+    s.press("Replace");
+    assert!(s.dialogs().is_empty());
+    assert_ne!(s.bytes("Held Save").unwrap(), theirs);
+}
+
+/// The write failed for another reason, and the file changed meanwhile: the
+/// next press is still about the one that was asked about.
+#[gpui::test]
+fn after_another_failure_the_question_is_about_the_same_file(cx: &mut TestAppContext) {
+    for act in ["Replace", "Delete", "Rename"] {
+        let mut s = scripted(cx);
+        match act {
+            "Replace" => s.ask(SAVE, None),
+            act => s.ask(act, Some("Lead")),
+        }
+        match act {
+            "Replace" => s.typed("Lead"),
+            "Rename" => s.typed("Solo"),
+            _ => {}
+        }
+        let busy = "Another copy is busy.";
+        let e = VizError::Io {
+            message: busy.into(),
+        };
+        s.session.set_call_error("preset_finish", Some(e));
+        s.session.set_preset_row(
+            10,
+            PluginPresetsRow {
+                yours: vec![own("Bass", "b1"), own("Lead", "ff")],
+                offered: true,
+                ..Default::default()
+            },
+        );
+        s.press(act);
+        assert!(s.says(busy), "{act}");
+        s.session.set_call_error("preset_finish", None);
+        s.press(act);
+        let calls = s.session.calls();
+        let ours = ["preset_save", "preset_rename", "preset_delete"];
+        let ours = calls
+            .iter()
+            .filter(|c| ours.iter().any(|o| c.starts_with(o)))
+            .collect::<Vec<_>>();
+        assert_eq!(ours.len(), 2, "{act}: {ours:?}");
+        assert!(ours.iter().all(|c| c.contains("1e")), "{act}: {ours:?}");
+    }
+}
+
+/// The preset to replace is gone: the user reads so, and the name is free.
+#[gpui::test]
+fn a_name_that_is_free_again_is_saved(cx: &mut TestAppContext) {
+    let (mut s, trash) = song(cx);
+    s.save_elsewhere("Free Again");
+    s.ask(SAVE, None);
+    s.typed("Free Again");
+    assert!(s.can("Replace"));
+    std::fs::remove_file(s.file("Free Again")).unwrap();
+    s.press("Replace");
+    s.dialog("Save Preset");
+    assert!(!s.file("Free Again").exists());
+    s.press("Save");
+    assert!(s.dialogs().is_empty() && s.file("Free Again").exists());
+    assert_eq!(files(&trash), 0);
+}
+
+/// Two dialogs are told apart by the track and plug-in in their titles.
+#[gpui::test]
+fn the_title_names_the_track_and_the_plug_in(cx: &mut TestAppContext) {
+    let mut s = scripted(cx);
+    let window = s.cx.update(|cx| {
+        let windows = AppState::global(cx).read(cx).plugin_windows();
+        windows.plugin_model(s.doc, 10).unwrap().title()
+    });
+    assert!(window.ends_with(" \u{2014} Compressor"), "{window}");
+    for act in ["Save", "Rename", "Delete"] {
+        match act {
+            "Save" => s.ask(SAVE, None),
+            act => s.ask(act, Some("Lead")),
+        }
+        let title = format!("{act} Preset");
+        let label = s.dialog(&title).read_with(&s.cx, |d, _| d.label()).unwrap();
+        assert_eq!(label, Some(format!("{title} \u{2014} {window}")));
+        s.keys("escape");
+    }
+}
+
+/// The sound is about to change: nothing is saved while a preset loads.
+#[gpui::test]
+fn nothing_is_saved_while_a_preset_loads(cx: &mut TestAppContext) {
+    let mut s = scripted(cx);
+    s.ask(SAVE, None);
+    s.typed("Solo");
+    s.cx.update(|cx| plugin_windows::set_preset_delay(Some(Duration::from_secs(3)), cx));
+    let doc = s.doc;
+    s.cx.update(|cx| {
+        plugin_windows::load_preset(doc, 10, "Bass", PresetFrom::Yours, Some("b1".into()), cx);
+    });
+    let saves = |s: &Song<FakeSession>| {
+        let calls = s.session.calls();
+        calls
+            .iter()
+            .filter(|c| c.starts_with("preset_save"))
+            .count()
+    };
+    s.press("Save");
+    assert!(s.says("A preset is still loading. Try again when it is done."));
+    assert_eq!(saves(&s), 0);
+    s.cx.executor().advance_clock(Duration::from_secs(4));
+    s.press("Save");
+    s.cx.executor().advance_clock(Duration::from_secs(4));
+    assert!(s.dialogs().is_empty());
+    assert_eq!(saves(&s), 1);
+}
+
+/// The dialog would save the sound of another plug-in.
+#[gpui::test]
+fn a_slot_with_another_plug_in_closes_the_dialog(cx: &mut TestAppContext) {
+    let mut s = scripted(cx);
+    for (name, stays) in [("Compressor", true), ("Gate", false)] {
+        if !stays {
+            s.keys("escape");
+        }
+        s.ask(SAVE, None);
+        s.dialog("Save Preset");
+        let f = s.session.clone();
+        f.edit_mixer(|m| m.strips[0].inserts = vec![slot_row(10, name)]);
+        f.set_idle_slots_changed();
+        let doc = s.doc;
+        s.cx.update(|cx| {
+            AppState::global(cx).update(cx, |a, cx| {
+                a.store.with_document(doc, |d, _| d.idle());
+                cx.notify();
+            })
+        });
+        assert_eq!(s.dialogs().len(), usize::from(stays), "{name}");
+    }
+}
+
+/// A key asks without the menu, which would have read the files: the dialog
+/// reads them, and says at once that another copy has the name.
+#[gpui::test]
+fn the_dialog_reads_the_presets_as_it_opens(cx: &mut TestAppContext) {
+    let (mut s, _trash) = song(cx);
+    bind(&mut s);
+    s.save_elsewhere("Read Anew");
+    let plugin = s.plugin;
+    strike(&mut s, plugin, "h");
+    s.typed("Read Anew");
+    assert!(s.can("Replace") && s.says(TAKEN));
 }
 
 /// One dialog for a slot: the same question comes to the front with what
@@ -696,7 +1030,7 @@ fn one_dialog_for_a_slot(cx: &mut TestAppContext) {
 }
 
 /// The app's keys, each with ⌘ (off macOS Ctrl) and ⌥.
-fn bind(s: &mut Song<FakeSession>) {
+fn bind<S>(s: &mut Song<S>) {
     s.cx.update(|cx| {
         AppState::global(cx).update(cx, |a, _| {
             let a = &mut *a;
@@ -717,7 +1051,7 @@ const KEYS: [(&str, &str); 5] = [
     ("plugins.show_presets_folder", "⌥⌘Y"),
 ];
 
-fn strike(s: &mut Song<FakeSession>, window: AnyWindowHandle, letter: &str) {
+fn strike<S>(s: &mut Song<S>, window: AnyWindowHandle, letter: &str) {
     let cmd = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -834,6 +1168,25 @@ fn a_key_says_why_there_are_no_presets(cx: &mut TestAppContext) {
         }
         assert!(s.dialogs().is_empty());
     }
+}
+
+/// Its window is no plug-in's.
+#[gpui::test]
+fn a_key_in_the_built_in_synths_window_says_it_has_no_presets(cx: &mut TestAppContext) {
+    let (mut s, _trash) = song(cx);
+    bind(&mut s);
+    let (doc, dests) = (s.doc, s.session.destinations().unwrap());
+    let windows = s.cx.update(|cx| {
+        let mut all = dests.iter();
+        all.find_map(|d| plugin_windows::show_builtin_synth_window(doc, d.id, cx))
+    });
+    let window = windows.expect("a Built-in Synth");
+    for letter in ["g", "h", "j", "u"] {
+        strike(&mut s, window, letter);
+        let why = "The Built-in Synth has its five sounds and no presets.";
+        assert_eq!(s.status().as_deref(), Some(why), "{letter}");
+    }
+    assert!(s.dialogs().is_empty());
 }
 
 #[derive(Default)]
