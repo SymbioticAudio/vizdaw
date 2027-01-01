@@ -64,6 +64,14 @@ pub(crate) enum CascadeEntry {
         command: &'static str,
         pick: Pick,
     },
+    /// One of several of which one is checked: each row keeps the check's
+    /// column, and one that cannot be picked says why (its help).
+    Choice {
+        title: String,
+        checked: bool,
+        why_not: Option<String>,
+        pick: Pick,
+    },
     /// A line that names the menu and does nothing (recorded as `text`).
     Heading(String),
 }
@@ -309,6 +317,30 @@ fn rows(
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));
                 if enabled {
+                    let close = handlers.on_close.clone();
+                    el = el.on_click(move |_, window, cx| {
+                        pick(window, cx);
+                        close(window, cx);
+                    });
+                }
+                list = list.row(el, checked);
+            }
+            CascadeEntry::Choice {
+                title,
+                checked,
+                why_not,
+                pick,
+            } => {
+                let (enabled, why) = (why_not.is_none(), why_not.as_deref());
+                let mut el = row_div(row, enabled)
+                    .child(crate::icons::check_slot(
+                        checked.then(|| "\u{2713}".into_any_element()),
+                    ))
+                    .child(title.clone())
+                    .child(scope.control_selected("menuitem", &title, enabled, why, checked));
+                if let Some(why) = why_not {
+                    el = crate::sheet_host::with_help(el, why);
+                } else {
                     let close = handlers.on_close.clone();
                     el = el.on_click(move |_, window, cx| {
                         pick(window, cx);
