@@ -8,7 +8,8 @@ use core_control::ErrorCode;
 use core_control::registry::ArgValue;
 use support::mixer_fake;
 use vizdaw_app::presets::{
-    self, DELETE, IDS, LOAD, OwnAct, PresetFace, PresetLine, PresetMenu, RENAME, SAVE,
+    self, DELETE, IDS, LOAD, OwnAct, PresetDialog, PresetFace, PresetLine, PresetMenu, PresetsOf,
+    RENAME, SAVE,
 };
 use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::{CurrentPreset, OwnPresetRow, PluginPresetsRow, PresetFrom, VizError};
@@ -315,4 +316,123 @@ fn nothing_else_loads_or_saves_while_a_preset_loads() {
     assert_eq!(sound.collect::<Vec<_>>(), [false; 5]);
     // These are files only.
     assert!(own_enabled(&m).iter().all(|(_, enabled, _)| *enabled));
+}
+
+// The dialogs.
+
+fn save_dialog() -> PresetDialog {
+    PresetDialog::Save {
+        of: PresetsOf::new("Compressor", &row()),
+    }
+}
+
+fn rename_dialog() -> PresetDialog {
+    PresetDialog::Rename {
+        of: PresetsOf::new("Compressor", &row()),
+        preset: own("Bass 2", "b2"),
+    }
+}
+
+const TAKEN: &str =
+    "You already have a Compressor preset with this name. The old one goes to the Trash.";
+
+#[test]
+fn what_the_save_dialog_says_of_a_name() {
+    let d = save_dialog();
+    let of = |text: &str| {
+        let s = d.check(text);
+        (s.can_save, s.note, s.button)
+    };
+    assert_eq!(of(""), (false, None, "Save"));
+    assert_eq!(of("  "), (false, None, "Save"));
+    assert_eq!(of("New"), (true, None, "Save"));
+    // Capitals and the blanks around it make no other name.
+    for taken in ["Lead", " lEAD "] {
+        assert_eq!(of(taken), (true, Some(TAKEN.into()), "Replace"));
+        assert_eq!(d.replaces(taken).as_deref(), Some("1e"));
+    }
+    assert_eq!(d.replaces("New"), None);
+    let (can, note, button) = of("vocal");
+    assert_eq!((can, button), (false, "Save"));
+    let factory = "\"Vocal\" is a factory preset. Choose another name.";
+    assert_eq!(note.as_deref(), Some(factory));
+    for bad in ["a\u{200B}b".to_owned(), "x".repeat(101)] {
+        let (can, note, button) = of(&bad);
+        assert!(!can && note.is_some() && button == "Save");
+    }
+    assert!(of(&"x".repeat(100)).0);
+}
+
+/// Replacing one of two would leave the other with the name.
+#[test]
+fn a_name_that_two_have_is_not_replaced() {
+    let twins = PluginPresetsRow {
+        yours: vec![own("Lead", "1"), own("lead", "2")],
+        ..row()
+    };
+    let d = PresetDialog::Save {
+        of: PresetsOf::new("Compressor", &twins),
+    };
+    let s = d.check("Lead");
+    assert!(!s.can_save && s.note.unwrap().contains("more than one"));
+    assert_eq!(d.replaces("Lead"), None);
+}
+
+#[test]
+fn what_the_rename_dialog_says_of_a_name() {
+    let d = rename_dialog();
+    let of = |text: &str| {
+        let s = d.check(text);
+        (s.can_save, s.note.is_some(), s.button)
+    };
+    assert_eq!(of(""), (false, false, "Rename"));
+    assert_eq!(of("Bass 2"), (false, false, "Rename"), "no change");
+    assert_eq!(of("BASS 2"), (true, false, "Rename"), "its own capitals");
+    assert_eq!(of("Low"), (true, false, "Rename"));
+    assert_eq!(of("lead"), (false, true, "Rename"), "never replaced");
+    assert_eq!(of("Vocal"), (false, true, "Rename"));
+}
+
+#[test]
+fn the_delete_dialog_names_the_preset() {
+    let d = PresetDialog::Delete {
+        of: PresetsOf::new("Compressor", &row()),
+        preset: own("Lead", "1e"),
+    };
+    let s = d.check("");
+    let says = "Delete the Compressor preset \"Lead\"? It goes to the Trash.";
+    assert_eq!((s.can_save, s.button), (true, "Delete"));
+    assert_eq!(s.note.as_deref(), Some(says));
+}
+
+/// After a refusal the user is asked about the preset that is there now.
+#[test]
+fn a_refused_dialog_asks_about_what_is_there_now() {
+    let f = Arc::new(mixer_fake());
+    let doc = DocumentModel::new(f.clone()).unwrap();
+    let now = vec![own("Bass 2", "b3"), own("Lead", "1f")];
+    let mut save = save_dialog();
+    save.refused(now.clone());
+    assert_eq!(save.replaces("Lead").as_deref(), Some("1f"));
+    let mut rename = rename_dialog();
+    rename.listed("Low", now.clone());
+    let _ = rename.begin("Low", &doc, 7).unwrap();
+    assert!(f.calls().last().unwrap().contains("b2"), "the row picked");
+    rename.refused(now);
+    let _ = rename.begin("Low", &doc, 7).unwrap();
+    assert!(f.calls().last().unwrap().contains("b3"));
+}
+
+/// A list that lands while "Replace" shows does not change which file the
+/// question is about.
+#[test]
+fn a_late_list_does_not_answer_for_another_file() {
+    let now = vec![own("Lead", "1f"), own("Solo", "50")];
+    let mut d = save_dialog();
+    d.listed("Lead", now.clone());
+    assert_eq!(d.replaces("Lead").as_deref(), Some("1e"));
+    let mut d = save_dialog();
+    d.listed("Sol", now);
+    assert_eq!(d.replaces("Lead").as_deref(), Some("1f"));
+    assert_eq!(d.replaces("Solo").as_deref(), Some("50"));
 }

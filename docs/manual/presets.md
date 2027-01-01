@@ -21,10 +21,11 @@ Every plug-in window has a **Preset** button in its header. It shows the preset 
 
 ## Save a preset
 
-[[cmd:mixer.save_preset]] saves the sound a plug-in has now under a name you give.
-- The plug-in must be running.
+[[cmd:mixer.save_preset]] saves the sound a plug-in has now under a name you give. Pick **Save Preset…** in the Preset menu, type a name and click **Save** or press Return.
+- The plug-in must be running. The sound saved is the one it has when you click **Save**.
 - A name has at most 100 characters. It cannot be the name of one of the plug-in's factory presets.
-- When you already have a preset of that name for the plug-in, saving is refused unless you say that it may replace the old one. The old one then goes to the Trash.
+- When you already have a preset of that name for the plug-in, the button says **Replace**. Click it to replace the old one, which goes to the Trash. Return cancels then, so you cannot replace a preset by accident.
+- When the preset cannot be saved, the dialog says why and keeps the name you typed. Try again when the reason is gone, for example when another copy of VizDAW has finished changing your presets.
 
 Presets are kept with the app, not in the song. Undo does not take a saved preset away.
 
@@ -54,8 +55,21 @@ The name is not saved in the song, so a song you open again shows **Custom** for
 
 ## Rename and delete
 
-[[cmd:mixer.rename_preset]] gives one of your presets another name, and [[cmd:mixer.delete_preset]] moves it to the Trash. A rename writes a new file; the one with the old name goes to the Trash too. Factory presets cannot be renamed or deleted. When two of your presets have the same name, these commands do not guess: rename or remove one of the files yourself.
+[[cmd:mixer.rename_preset]] gives one of your presets another name, and [[cmd:mixer.delete_preset]] moves it to the Trash. A rename writes a new file; the one with the old name goes to the Trash too. Factory presets cannot be renamed or deleted. In the Preset menu, pick **Rename** or **Delete**, then the preset. A name you already use for another preset of the plug-in is refused. Before a preset is deleted, a dialog asks you; Return cancels.
+When two of your presets have the same name, the menu lists both, and you pick the one you mean. A script that gives only the name is refused.
 Undo does not bring back a preset. To get back one you deleted or replaced, move its file from the Trash to the folder it was in.
+
+## Keys for presets
+
+No preset command has a key at first. Give them keys in Settings › Keys: **Load Preset**, **Save Preset**, **Rename Preset** and **Delete Preset** are in the Mixer group, **Show Presets Folder** in the Settings group.
+
+The keys act on the plug-in window in front:
+- **Load Preset** opens the Preset menu.
+- **Save Preset** opens its dialog.
+- **Rename Preset** and **Delete Preset** open the menu with the list of your presets to pick from.
+- **Show Presets Folder** shows the folder of that plug-in's presets. In a song's window it shows the folder of all your presets.
+
+With another window in front, the first four do nothing, and the song's status line says "Open a plug-in window first." While a plug-in's own view has the keyboard, the plug-in gets each key first. If it takes the key, click the header of the window and press it again.
 
 ## The presets folder
 

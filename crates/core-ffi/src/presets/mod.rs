@@ -7,5 +7,6 @@ mod names;
 mod store;
 
 pub use file::{FileError, FileMark, PresetFile, PresetHeader, encode, read, read_header};
-pub use names::{NameError, PresetName, file_stem, folder_name};
+pub(crate) use names::factory_called;
+pub use names::{NameError, PresetName, file_stem, folder_name, new_preset_name};
 pub use store::{PresetList, PresetStore, StoreError};

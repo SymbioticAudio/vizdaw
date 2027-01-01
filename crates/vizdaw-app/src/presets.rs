@@ -9,10 +9,12 @@
 //! plan is one stretch on the main thread, and for a factory preset, which
 //! has no file.
 //!
-//! [`PresetMenu`] is the Preset menu of a plug-in window, all but drawn.
+//! [`PresetMenu`] is the Preset menu of a plug-in window, all but drawn, and
+//! [`PresetDialog`] what its dialogs ask.
 
 use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, ErrorCode};
+use vizdaw_ffi::presets::{PresetName, new_preset_name};
 use vizdaw_ffi::{
     CurrentPreset, OwnPresetRow, PluginPresetsRow, PresetDone, PresetFrom, PresetWork, VizError,
 };
@@ -321,4 +323,212 @@ fn notes(row: &PluginPresetsRow) -> Vec<String> {
     };
     let more = row.more.then(|| ONLY_THE_FIRST.to_owned());
     unreadable.into_iter().chain(more).collect()
+}
+
+// The dialogs.
+
+/// What a key says when no plug-in window is in front.
+pub const NO_PLUGIN_WINDOW: &str = "Open a plug-in window first.";
+/// What it says in the window of a plug-in without presets (the looper).
+pub const NO_PRESETS: &str = "This plug-in has no presets.";
+/// Nothing is done to the presets of a slot while one is on its way in.
+pub const STILL_LOADING: &str = "A preset is still loading. Try again when it is done.";
+
+/// The plug-in a dialog is for, and its presets as they were listed last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetsOf {
+    plugin: String,
+    factory: Vec<String>,
+    yours: Vec<OwnPresetRow>,
+}
+
+impl PresetsOf {
+    /// The presets `row` of the plug-in called `plugin`.
+    pub fn new(plugin: &str, row: &PluginPresetsRow) -> PresetsOf {
+        PresetsOf {
+            plugin: plugin.to_owned(),
+            factory: row.factory.clone(),
+            yours: row.yours.clone(),
+        }
+    }
+
+    /// The user's presets that have `name`.
+    fn called(&self, name: &PresetName) -> Vec<&OwnPresetRow> {
+        let key = name.key();
+        let same = |p: &&OwnPresetRow| p.name.to_lowercase() == key;
+        self.yours.iter().filter(same).collect()
+    }
+}
+
+/// A dialog about one of the user's presets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresetDialog {
+    /// A name for the sound the plug-in has when Save is pressed.
+    Save { of: PresetsOf },
+    /// Another name for `preset`.
+    Rename { of: PresetsOf, preset: OwnPresetRow },
+    /// Whether `preset` goes to the Trash.
+    Delete { of: PresetsOf, preset: OwnPresetRow },
+}
+
+/// What a dialog shows for the name in its field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogState {
+    /// Whether the button can be pressed.
+    pub can_save: bool,
+    /// What the user should know first.
+    pub note: Option<String>,
+    /// What the button says.
+    pub button: &'static str,
+}
+
+/// The button that puts a preset in another one's place. Like [`DELETE_IT`]
+/// it is never the default.
+pub const REPLACE: &str = "Replace";
+pub const DELETE_IT: &str = "Delete";
+
+impl PresetDialog {
+    /// The command it runs; its title is the dialog's.
+    pub fn command(&self) -> &'static str {
+        match self {
+            PresetDialog::Save { .. } => SAVE,
+            PresetDialog::Rename { .. } => RENAME,
+            PresetDialog::Delete { .. } => DELETE,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            PresetDialog::Save { .. } => "Save Preset",
+            PresetDialog::Rename { .. } => "Rename Preset",
+            PresetDialog::Delete { .. } => "Delete Preset",
+        }
+    }
+
+    /// What it says while its files are written.
+    pub fn working(&self) -> &'static str {
+        match self {
+            PresetDialog::Save { .. } => "Saving\u{2026}",
+            PresetDialog::Rename { .. } => "Renaming\u{2026}",
+            PresetDialog::Delete { .. } => "Deleting\u{2026}",
+        }
+    }
+
+    /// The text its name field begins with; none: it has no field.
+    pub fn first_text(&self) -> Option<&str> {
+        match self {
+            PresetDialog::Save { .. } => Some(""),
+            PresetDialog::Rename { preset, .. } => Some(&preset.name),
+            PresetDialog::Delete { .. } => None,
+        }
+    }
+
+    /// What it shows with `text` in the field.
+    pub fn check(&self, text: &str) -> DialogState {
+        let state = |can_save, note, button| DialogState {
+            can_save,
+            note,
+            button,
+        };
+        let (of, button) = match self {
+            PresetDialog::Save { of } => (of, "Save"),
+            PresetDialog::Rename { of, .. } => (of, "Rename"),
+            PresetDialog::Delete { of, preset } => {
+                let (plugin, name) = (&of.plugin, &preset.name);
+                let asks = format!("Delete the {plugin} preset \"{name}\"? It goes to the Trash.");
+                return state(true, Some(asks), DELETE_IT);
+            }
+        };
+        if text.trim().is_empty() {
+            return state(false, None, button);
+        }
+        let name = match new_preset_name(&of.factory, text) {
+            Ok(name) => name,
+            Err(why) => return state(false, Some(why), button),
+        };
+        if let PresetDialog::Rename { preset, .. } = self
+            && name.as_str() == preset.name
+        {
+            return state(false, None, button);
+        }
+        let plugin = &of.plugin;
+        let taken = format!("You already have a {plugin} preset with this name.");
+        match (self, of.called(&name).as_slice()) {
+            (_, []) => state(true, None, button),
+            // Its own name, in other capitals.
+            (PresetDialog::Rename { preset, .. }, [one]) if one.name == preset.name => {
+                state(true, None, button)
+            }
+            (PresetDialog::Save { .. }, [_]) => {
+                let note = format!("{taken} The old one goes to the Trash.");
+                state(true, Some(note), REPLACE)
+            }
+            (PresetDialog::Save { .. }, _) => {
+                let note = format!(
+                    "You have more than one {plugin} preset with this name. Choose another name."
+                );
+                state(false, Some(note), button)
+            }
+            _ => state(false, Some(format!("{taken} Choose another name.")), button),
+        }
+    }
+
+    /// The mark of the preset that saving as `text` replaces.
+    pub fn replaces(&self, text: &str) -> Option<String> {
+        let PresetDialog::Save { of } = self else {
+            return None;
+        };
+        let name = PresetName::new(text).ok()?;
+        match of.called(&name).as_slice() {
+            [one] => Some(one.mark.clone()),
+            _ => None,
+        }
+    }
+
+    /// Begins what the button says, for slot `slot` and the name `text`.
+    pub fn begin(
+        &self,
+        text: &str,
+        doc: &DocumentModel,
+        slot: u64,
+    ) -> Result<PresetWork, ControlError> {
+        match self {
+            PresetDialog::Save { .. } => save(doc, slot, text, self.replaces(text)),
+            PresetDialog::Rename { preset, .. } => {
+                rename(doc, slot, &preset.name, text, preset.mark.clone())
+            }
+            PresetDialog::Delete { preset, .. } => {
+                delete(doc, slot, &preset.name, preset.mark.clone())
+            }
+        }
+    }
+
+    /// The user's presets are `yours` now, with `text` in the field. What is
+    /// renamed or deleted stays the preset that was picked, and a question
+    /// to replace one stays about the file it was asked about: when that
+    /// changed, the core refuses and the user is asked again.
+    pub fn listed(&mut self, text: &str, yours: Vec<OwnPresetRow>) {
+        if self.replaces(text).is_none() {
+            self.set_yours(yours);
+        }
+    }
+
+    fn set_yours(&mut self, yours: Vec<OwnPresetRow>) {
+        let (PresetDialog::Save { of }
+        | PresetDialog::Rename { of, .. }
+        | PresetDialog::Delete { of, .. }) = self;
+        of.yours = yours;
+    }
+
+    /// The core refused, and the user's presets are `yours` now: the user
+    /// reads why, and is asked again about the one that has the name.
+    pub fn refused(&mut self, yours: Vec<OwnPresetRow>) {
+        if let PresetDialog::Rename { preset, .. } | PresetDialog::Delete { preset, .. } = self {
+            let same: Vec<_> = yours.iter().filter(|p| p.name == preset.name).collect();
+            if let [one] = same.as_slice() {
+                *preset = (*one).clone();
+            }
+        }
+        self.set_yours(yours);
+    }
 }

@@ -945,6 +945,16 @@ impl DocumentWindow {
             crate::control::show_presets_folder(None, self.doc, cx);
             return;
         }
+        // They act on the plug-in window in front, which this is not.
+        if vizdaw_app::presets::IDS.contains(&action.id.as_ref()) {
+            let doc = self.doc;
+            self.app.update(cx, |s, cx| {
+                let why = vizdaw_app::presets::NO_PLUGIN_WINDOW.to_owned();
+                s.store.with_document(doc, |d, _| d.set_status(Some(why)));
+                cx.notify();
+            });
+            return;
+        }
         // Close Detail Editor in an editor window closes that window, as
         // Close Window does (owner ruling 2026-12-01).
         if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {

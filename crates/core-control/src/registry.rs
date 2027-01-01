@@ -810,7 +810,7 @@ const SAVE_PRESET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "name",
         kind: ParamKind::Text,
-        required: true,
+        required: false,
         help: "The new preset's name, at most 100 characters; not a factory preset's.",
     },
     ParamSpec {
@@ -827,12 +827,40 @@ const RENAME_PRESET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "name",
         kind: ParamKind::Text,
-        required: true,
+        required: false,
         help: "The new name, at most 100 characters; not one that is taken.",
     },
 ];
 
-const DELETE_PRESET_PARAMS: &[ParamSpec] = &[MIXER_SLOT, OWN_PRESET];
+const DELETE_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        required: false,
+        ..OWN_PRESET
+    },
+];
+
+/// The dialogs of [`PRESET_IDS`], one each in that order.
+pub const PRESET_DIALOGS: [&[DialogSpec]; 3] = [
+    &[DialogSpec {
+        name: "Save Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Rename Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Delete Preset",
+        when: "always",
+        always: true,
+        answered_by: &["preset"],
+    }],
+];
 
 /// `plugins.show_presets_folder`'s parameter.
 const SHOW_PRESETS_FOLDER_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -6456,12 +6484,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Add,
         params: SAVE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[0],
         help: "Saves a plug-in's sound as a preset of your own. The preset is kept with the app, not in the song: it stays when the song or a request is undone.",
         ..key_only(cmd("mixer.save_preset", "Mixer", "Save Preset", None, true))
     },
     CommandSpec {
         class: Class::Change,
         params: RENAME_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[1],
         help: "Renames one of your own presets. Undo does not bring the old name back.",
         ..key_only(cmd(
             "mixer.rename_preset",
@@ -6474,6 +6504,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Remove,
         params: DELETE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[2],
         help: "Moves one of your own presets to the Trash.",
         ..key_only(cmd(
             "mixer.delete_preset",

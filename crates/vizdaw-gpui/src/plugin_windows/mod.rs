@@ -90,6 +90,7 @@ pub use platform::{EditorHost, Parked};
 #[cfg(feature = "test-support")]
 pub use preset_menu::set_preset_delay;
 pub use preset_menu::{PresetAsk, load as load_preset};
+pub(crate) use preset_menu::{key as preset_key, list as list_presets, preset_delay};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 
 use std::time::{Duration, Instant};
@@ -265,7 +266,7 @@ pub struct PluginWindows {
     ticking: bool,
     /// The slots a preset is loading into, its file being read.
     preset_loads: Vec<PresetLoad>,
-    /// How long the next loads take at least.
+    /// How long the next preset work takes at least.
     #[cfg(feature = "test-support")]
     preset_delay: Option<Duration>,
     #[cfg(feature = "test-support")]
@@ -384,7 +385,7 @@ impl PluginWindows {
 
     /// Preset work on `doc` ended: its windows show it now. The rest of
     /// what it changed they read on their tick.
-    fn read_presets(&mut self, doc: DocId, store: &DocumentStore) {
+    pub(crate) fn read_presets(&mut self, doc: DocId, store: &DocumentStore) {
         let Some(d) = store.document(doc) else {
             return;
         };

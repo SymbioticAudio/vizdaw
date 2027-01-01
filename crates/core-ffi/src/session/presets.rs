@@ -27,8 +27,8 @@ use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::plugins;
 use crate::presets::{
-    FileError, FileMark, NameError, PresetFile, PresetList, PresetName, PresetStore, StoreError,
-    file_stem, read_header,
+    FileError, FileMark, PresetFile, PresetList, PresetName, PresetStore, StoreError,
+    factory_called, file_stem, new_preset_name, read_header,
 };
 use crate::recovery;
 use crate::snapshot::{CurrentPreset, DocSnapshot, OwnPresetRow, PluginPresetsRow, PresetFrom};
@@ -1124,28 +1124,12 @@ fn factory_names(plugin: &PluginRef) -> Vec<String> {
 
 /// The factory preset that `name` calls, as a command finds it.
 fn factory_name(plugin: &PluginRef, name: &str) -> Option<String> {
-    let fold = |s: &str| s.trim().replace('\u{2212}', "-").to_lowercase();
-    let mut names = factory_names(plugin).into_iter();
-    names.find(|n| fold(n) == fold(name))
+    factory_called(&factory_names(plugin), name).cloned()
 }
 
 /// `text` as the name of a new preset of `plugin`.
 fn new_name(plugin: &PluginRef, text: &str) -> Result<PresetName, VizError> {
-    let name = PresetName::new(text).map_err(|e| {
-        bad(match e {
-            NameError::Empty => "Give the preset a name.",
-            NameError::TooLong => "The name of a preset has at most 100 characters.",
-            NameError::BadCharacter => {
-                "The name has a character that cannot be seen. Type it again."
-            }
-        })
-    })?;
-    match factory_name(plugin, name.as_str()) {
-        Some(n) => Err(bad(format!(
-            "\"{n}\" is a factory preset. Choose another name."
-        ))),
-        None => Ok(name),
-    }
+    new_preset_name(&factory_names(plugin), text).map_err(bad)
 }
 
 fn mark_of(text: &str) -> Result<FileMark, VizError> {

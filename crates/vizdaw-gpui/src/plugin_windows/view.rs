@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use core_control::{ControlError, ErrorCode};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -35,15 +36,18 @@ use gpui::{
 use vizdaw_app::builtin_synth_window::{CAPTION, SOUND, SOUNDS, sound_title};
 use vizdaw_app::looper::LooperPanel;
 use vizdaw_app::plugin_panel::{LIST, PANEL, PanelKind, VIEW};
+use vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER;
 use vizdaw_app::plugin_window::{BYPASS, HEADER_HEIGHT, LEARN, PluginWindowModel};
-use vizdaw_app::presets::{OwnAct, PresetMenu};
+use vizdaw_app::presets::{self, OwnAct, PresetMenu};
 use vizdaw_app::{DocId, WindowToken};
 use vizdaw_ffi::BuiltinSound;
 use vizdaw_ffi::snapshot::ParamRow;
 
 use super::looper::{LooperDrag, LooperState};
 use super::panel::{PanelDrag, PanelState, segments};
-use super::{AppState, EditorHost, Model, Subject, close, later, preset_menu, user_resized};
+use super::{
+    AppState, EditorHost, Model, PresetAsk, Subject, close, later, preset_menu, user_resized,
+};
 use crate::cascade_menu::{CascadeEntry, OnOpen, cascade};
 use crate::cut_text::CutText;
 use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT, RunCommand};
@@ -329,7 +333,7 @@ impl PluginWindowView {
     }
 
     /// The plug-in slot this window shows.
-    pub(super) fn slot(&self) -> Option<u64> {
+    pub(crate) fn slot(&self) -> Option<u64> {
         match self.subject {
             Subject::Plugin(slot) => Some(slot),
             Subject::BuiltinSynth(_) => None,
@@ -457,7 +461,7 @@ impl PluginWindowView {
         self.tell_menu(cx);
         cx.notify();
         if opened && let Some((doc, slot)) = self.place(cx) {
-            preset_menu::list(doc, slot, cx);
+            preset_menu::list(doc, slot, cx, |_| {});
         }
         if menu.is_none() && std::mem::take(&mut self.give_back) {
             let (token, root) = (self.token, self.focus.clone());
@@ -472,6 +476,47 @@ impl PluginWindowView {
             self.preset_sub = sub;
             cx.notify();
         }
+    }
+
+    /// Preset command `id` from a key: Load opens the Preset menu, Rename
+    /// and Delete their submenu too, and Save its dialog. Nothing of it
+    /// loads, saves or deletes anything yet.
+    pub(super) fn preset_key(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ControlError> {
+        let no = |why: &str| ControlError::new(ErrorCode::Unavailable, why);
+        let Some((doc, slot)) = self.place(cx) else {
+            return Err(no(presets::NO_PLUGIN_WINDOW));
+        };
+        let face = {
+            let windows = &self.app.read(cx).plugin_windows;
+            let model = windows.plugin_model(doc, slot);
+            model.and_then(|m| m.preset_menu().face.clone())
+        };
+        match face {
+            None => return Err(no(presets::NO_PRESETS)),
+            Some(f) => f.off.map_or(Ok(()), |why| Err(no(&why)))?,
+        }
+        if id == presets::SAVE {
+            if crate::control::channel_on(cx) {
+                return Err(crate::sheets::preset_name::needs(id));
+            }
+            self.close_menu(cx);
+            preset_menu::ask(doc, slot, PresetAsk::Save, cx);
+            return Ok(());
+        }
+        if self.menu != Some(Menu::Preset) {
+            // As a press on the button: the menu's keys are ours.
+            self.face_pressed(window, cx);
+            window.focus(&self.focus, cx);
+            self.set_menu(Some(Menu::Preset), cx);
+        }
+        let all = [OwnAct::Rename, OwnAct::Delete];
+        self.open_presets(all.into_iter().find(|a| a.command() == id), cx);
+        Ok(())
     }
 
     /// The document and the slot of a plug-in window.
@@ -651,12 +696,25 @@ impl Render for PluginWindowView {
             .track_focus(&self.focus)
             .key_context(PLUGIN_WINDOW_CONTEXT)
             .on_action(move |_: &CloseWindow, _, cx| later(cx, move |cx| close(token, "cmd-w", cx)))
-            // The looper's keys: the only commands bound here.
-            .on_action(cx.listener(|this, a: &RunCommand, _, cx| {
+            // The looper's keys and the preset commands': the only ones
+            // bound here.
+            .on_action(cx.listener(|this, a: &RunCommand, window, cx| {
                 let entry = this.app.read(cx).plugin_windows.entry(this.token);
                 match entry.map(|e| e.doc) {
                     Some(doc) if vizdaw_app::looper::is_command(&a.id) => {
                         crate::looper_keys::down(&a.id, doc, cx);
+                    }
+                    Some(doc) if a.id.as_ref() == SHOW_PRESETS_FOLDER => {
+                        crate::control::show_presets_folder(this.slot(), doc, cx);
+                    }
+                    Some(doc) if presets::IDS.contains(&a.id.as_ref()) => {
+                        if let Err(e) = this.preset_key(&a.id, window, cx) {
+                            this.app.update(cx, |s, cx| {
+                                s.store
+                                    .with_document(doc, |d, _| d.set_status(Some(e.message)));
+                                cx.notify();
+                            });
+                        }
                     }
                     _ => cx.propagate(),
                 }

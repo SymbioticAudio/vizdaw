@@ -250,6 +250,10 @@ pub fn channel_on(cx: &App) -> bool {
 fn set_channel_on(cx: &mut App) {
     if !channel_on(cx) {
         cx.set_global(ChannelOn(true));
+        // What may not show under the channel goes now.
+        if let Some(app) = AppState::try_global(cx) {
+            cx.notify(app.entity_id());
+        }
     }
 }
 
@@ -2004,6 +2008,23 @@ fn key_strokes(
         if let Some(id) = bound_command(entry, k, cx)
             && !closes_itself(entry, id)
         {
+            // A preset key opens a menu or a dialog on the plug-in window.
+            if vizdaw_app::presets::IDS.contains(&id) {
+                crate::plugin_windows::preset_key(id, entry.handle, cx)?;
+                sent += 1;
+                continue;
+            }
+            // In a plug-in window this key shows that plug-in's folder.
+            if id == vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER
+                && let Some(h) = entry
+                    .handle
+                    .downcast::<crate::plugin_windows::PluginWindowView>()
+            {
+                let slot = h.read_with(cx, |v, _| v.slot()).map_err(|_| gone())?;
+                show_presets_folder(slot, entry.doc, cx);
+                sent += 1;
+                continue;
+            }
             // A Region key runs as the keyboard runs it, through the
             // window (Ruling 9: Open with no editor says so in the status
             // line and never asks).

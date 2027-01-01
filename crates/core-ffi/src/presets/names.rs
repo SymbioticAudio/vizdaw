@@ -52,6 +52,27 @@ impl PresetName {
     }
 }
 
+/// `text` as the name of a new preset of a plug-in with the factory presets
+/// `factory`, or why not, for the user.
+pub fn new_preset_name(factory: &[String], text: &str) -> Result<PresetName, String> {
+    let name = PresetName::new(text).map_err(|e| match e {
+        NameError::Empty => "Give the preset a name.",
+        NameError::TooLong => "The name of a preset has at most 100 characters.",
+        NameError::BadCharacter => "The name has a character that cannot be seen. Type it again.",
+    })?;
+    match factory_called(factory, name.as_str()) {
+        Some(n) => Err(format!("\"{n}\" is a factory preset. Choose another name.")),
+        None => Ok(name),
+    }
+}
+
+/// The one of the factory presets `factory` that `name` calls, as a command
+/// finds it.
+pub(crate) fn factory_called<'a>(factory: &'a [String], name: &str) -> Option<&'a String> {
+    let fold = |s: &str| s.trim().replace('\u{2212}', "-").to_lowercase();
+    factory.iter().find(|n| fold(n) == fold(name))
+}
+
 /// Characters that could hide, or make two names look the same: controls,
 /// zero-width characters, blanks that are no spaces, bidi controls and
 /// marks, line and paragraph separators, and tags.
