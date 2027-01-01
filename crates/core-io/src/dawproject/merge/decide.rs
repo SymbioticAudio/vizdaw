@@ -875,7 +875,8 @@ fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Rep
     // A send or a bus removed may take ours' send curves with it
     // (`text::SEND_CURVES_GONE`), a bus sends loops back to their channel
     // (`text::LOOPS_BACK`), and a bus or a track its strip's built-in
-    // effects (`text::BUILTINS_GONE`).
+    // effects (`text::BUILTINS_GONE`). A new output or send may send loops back
+    // too.
     let edits = plan.decisions.iter().any(|d| {
         (d.outcome == Outcome::Theirs
             && matches!(
@@ -887,7 +888,16 @@ fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Rep
     // Any change may move the end of a loop until the next region (the
     // song's length does), and it may be written out.
     let loops = !plan.decisions.is_empty() && super::apply::any_fill(ours, SeqId(plan.base.seq));
-    if !edits && !loops {
+    let routed = || {
+        let edges = core_model::mixer_rules::routing_edges(ours.mixer());
+        let mut kinds = edges.iter().map(|(.., kind)| kind);
+        kinds.any(|k| matches!(k, core_model::mixer_rules::EdgeKind::Loop(..)))
+    };
+    let outputs = plan
+        .decisions
+        .iter()
+        .any(|d| d.outcome == Outcome::Theirs && matches!(d.unit, Unit::Strip(StripField::Output)));
+    if !edits && !loops && !(outputs && routed()) {
         return Ok(out);
     }
     let mut h = core_model::history::History::new(ours.clone());

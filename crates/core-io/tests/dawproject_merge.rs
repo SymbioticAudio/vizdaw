@@ -9092,6 +9092,150 @@ fn a_loop_deleted_with_its_own_bus_is_not_back() {
     }
 }
 
+/// A bus that a locked track keeps keeps the loops that go to it, and the
+/// report does not send them back. Without that, the loop of a locked track's
+/// own channel goes back as any other: an output is free on a locked track.
+#[test]
+fn a_loop_stays_on_a_bus_that_a_locked_track_keeps() {
+    for keeps in [true, false] {
+        let (doc, seq) = fixture();
+        let i = ids(&trip(&doc, seq));
+        let doc = changed(&doc, |h| routed_looper(h, i.bass_strip, i.reverb));
+        let t = trip(&doc, seq);
+        let there = changed(&t.base_doc, |h| {
+            run(h, Command::Mixer(MixerCmd::RemoveBus { strip: i.reverb }))
+        });
+        let o = ours(&t, |h, i| {
+            if keeps {
+                send_curve(h, seq, i.bass, i.bass_strip, 0);
+            }
+        });
+        let o = locked(&o, seq, &[i.bass]);
+        let p = plan_doc(&t, &there, &o);
+        let (h, report) = apply_on(&o, &p);
+        assert_eq!(has_bus(h.doc(), "Reverb"), keeps);
+        let set = h.doc().mixer().slots().find_map(|(_, p)| p.looper.clone());
+        let on = keeps.then_some(Output::Bus(i.reverb));
+        assert_eq!(set.unwrap().loops[0].output, on);
+        for r in [&p.report, &report] {
+            assert_eq!(has(r, text::LOOPS_BACK), !keeps, "{:#?}", r.items);
+        }
+    }
+}
+
+/// The bus "Hall" with a looper whose Loop 1 goes to "Reverb", and "Side",
+/// which plays into Hall. Bass plays into Hall too.
+fn hall_to_reverb() -> (Document, SeqId, [StripId; 3]) {
+    let (doc, seq) = fixture();
+    let i = ids(&trip(&doc, seq));
+    let (mut hall, mut side) = (i.reverb, i.reverb);
+    let doc = changed(&doc, |h| {
+        for (name, id) in [("Hall", &mut hall), ("Side", &mut side)] {
+            let name = name.into();
+            let add = Command::Mixer(MixerCmd::AddBus { name, index: None });
+            let r = h.execute(&add, &ViewFilter::default()).expect("runs");
+            *id = created(&r, |c| match c {
+                AnyId::Strip(s) => Some(*s),
+                _ => None,
+            });
+        }
+        for strip in [side, i.bass_strip] {
+            let output = Output::Bus(hall);
+            run(h, Command::Mixer(MixerCmd::SetOutput { strip, output }));
+        }
+        routed_looper(h, hall, i.reverb);
+    });
+    (doc, seq, [i.reverb, hall, side])
+}
+
+/// Where Loop 1 of the song's looper goes.
+fn loop_1_output(doc: &Document) -> Option<Output> {
+    let found = doc.mixer().slots().find_map(|(_, p)| p.looper.clone());
+    found.unwrap().loops[0].output
+}
+
+/// The song without the loop's output, which the other program never sees, and
+/// `edit` made on it there.
+fn without_the_output(doc: &Document, edit: impl FnOnce(&mut History)) -> Document {
+    let mut slots = doc.mixer().slots();
+    let (_, slot) = slots.find(|(_, p)| p.looper.is_some()).unwrap();
+    let set = LooperCmd::Set {
+        slot: slot.id,
+        loop_: 0,
+        change: LoopChange::Output(None),
+    };
+    changed(doc, |h| {
+        run(h, Command::Looper(set));
+        edit(h);
+    })
+}
+
+/// Theirs sends Reverb to Hall, by output or by send, and does not know that a
+/// loop goes the other way: theirs is applied, and the loop goes back to its
+/// channel and is named, in the preview too. That a track of Hall is locked
+/// changes nothing: an output is free on a locked track.
+#[test]
+fn a_loop_that_would_close_a_circle_goes_back() {
+    for (by_send, lock) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("by send {by_send}, locked {lock}");
+        let (doc, seq, [reverb, hall, _]) = hall_to_reverb();
+        let t = trip(&doc, seq);
+        let theirs_ = without_the_output(&t.base_doc, |h| {
+            let strip = reverb;
+            let cmd = if by_send {
+                let send = AuxSend::new(hall);
+                MixerCmd::AddSend { strip, send }
+            } else {
+                let output = Output::Bus(hall);
+                MixerCmd::SetOutput { strip, output }
+            };
+            run(h, Command::Mixer(cmd));
+        });
+        let bass = ids(&t).bass;
+        let mut ours_ = t.base_doc.clone();
+        if lock {
+            ours_ = locked(&ours_, seq, &[bass]);
+        }
+        let p = plan_doc(&t, &theirs_, &ours_);
+        let (h, report) = apply_checked(&ours_, &p, &case);
+        let m = h.doc().mixer();
+        let from = m.strip(reverb).unwrap();
+        if by_send {
+            assert_eq!(from.sends.back().unwrap().target, hall, "{case}");
+        } else {
+            assert_eq!(from.output, Output::Bus(hall), "{case}");
+        }
+        assert_eq!(loop_1_output(h.doc()), None, "{case}");
+        for r in [&p.report, &report] {
+            let line = item(r, ItemKind::Changed, text::LOOPS_BACK);
+            assert_eq!(line.details, ["Strip 'Hall': Loop 1 to 'Reverb'"], "{case}");
+        }
+    }
+}
+
+/// Only what the merged song is counts: theirs sends Reverb to Side, and Side
+/// no longer to Hall. There is a circle between the two edits and none after
+/// them, so the loop keeps its output.
+#[test]
+fn a_loop_keeps_its_output_when_no_circle_is_left() {
+    let (doc, seq, [reverb, _, side]) = hall_to_reverb();
+    let t = trip(&doc, seq);
+    let theirs_ = without_the_output(&t.base_doc, |h| {
+        for (strip, output) in [(side, Output::Master), (reverb, Output::Bus(side))] {
+            run(h, Command::Mixer(MixerCmd::SetOutput { strip, output }));
+        }
+    });
+    let p = plan_doc(&t, &theirs_, &t.base_doc);
+    let (h, report) = apply_checked(&t.base_doc, &p, "no circle");
+    let m = h.doc().mixer();
+    assert_eq!(m.strip(reverb).unwrap().output, Output::Bus(side));
+    assert_eq!(m.strip(side).unwrap().output, Output::Master);
+    assert_eq!(loop_1_output(h.doc()), Some(Output::Bus(reverb)));
+    for r in [&p.report, &report] {
+        assert!(!has(r, text::LOOPS_BACK), "{:#?}", r.items);
+    }
+}
+
 /// Channels of one name are still two channels: each one's loop counts.
 #[test]
 fn loops_of_channels_with_one_name_are_told_apart() {

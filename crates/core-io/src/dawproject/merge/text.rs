@@ -101,9 +101,10 @@ pub const SEND_CURVES_GONE: &str =
 pub const BUILTINS_GONE: &str =
     "Strips the other DAW deleted that held built-in effects (removed with them)";
 /// Changed: ours' loops with an output of their own to a bus the other DAW
-/// removed, which play through their looper's channel again. Detail:
-/// "Strip '<strip>': Loop <1 or 2> to '<bus>'".
-pub const LOOPS_BACK: &str = "Loops to buses the other DAW removed (back on their channel)";
+/// removed, or routed back to their looper's channel. They play through that
+/// channel again. Detail: "Strip '<strip>': Loop <1 or 2> to '<bus>'".
+pub const LOOPS_BACK: &str =
+    "Loops whose bus the other DAW removed or routed into their channel (back on their channel)";
 
 // ---------------------------------------------------------------- Left out
 

@@ -74,7 +74,8 @@ use crate::dawproject::units::nearest_swatch;
 use crate::report::{ItemKind, Report};
 use core_model::automation::{AutomationTarget, SendIndex};
 use core_model::command::{
-    Command, EventCmd, LaneCmd, MediaCmd, MixerCmd, Report as CmdReport, SequenceCmd, SettingsCmd,
+    Command, EventCmd, LaneCmd, LoopChange, LooperCmd, MediaCmd, MixerCmd, Report as CmdReport,
+    SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::error::ModelError;
@@ -305,6 +306,20 @@ struct Out {
     /// Theirs' curves step 3 could not place yet (their send or device is
     /// made by the strip step): lane, key and points in ours' ticks.
     late: Vec<Late>,
+    /// Ours' loops that [`make_way`] sent back to their channel.
+    back: Vec<LoopBack>,
+}
+
+/// A loop that is back on its channel, and where it went.
+struct LoopBack {
+    /// The looper's strip.
+    on: StripId,
+    slot: PluginInstanceId,
+    /// 0 is Loop 1.
+    loop_: u8,
+    output: Output,
+    /// Its [`text::LOOPS_BACK`] detail.
+    detail: String,
 }
 
 /// A curve placed after the strip step: its lane, key and points.
@@ -2061,9 +2076,68 @@ fn strips(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<Slots, ModelErr
             }
             _ => continue,
         };
+        if let MixerCmd::SetOutput {
+            output: Output::Bus(to),
+            ..
+        } = cmd
+        {
+            make_way(h, strip, to, out)?;
+        }
         run(h, Command::Mixer(cmd))?;
     }
     Ok(slots)
+}
+
+/// Before `from` gets a way to `to`: the loops that would close a circle with
+/// it go back to their channel. The other DAW never saw where they went.
+/// [`deletions`] gives them their outputs again if it can.
+fn make_way(h: &mut History, from: StripId, to: StripId, out: &mut Out) -> Result<(), ModelError> {
+    let m = h.doc().mixer();
+    let edges = routing_edges(m);
+    // `start` and all that is reached from it, along the edges or against.
+    let reached = |start: StripId, against: bool| {
+        let mut found = BTreeSet::new();
+        let mut open = vec![start];
+        while let Some(s) = open.pop() {
+            if found.insert(s) {
+                let next = edges
+                    .iter()
+                    .map(|(a, b, _)| if against { (b, a) } else { (a, b) });
+                open.extend(next.filter(|(a, _)| **a == s).map(|(_, b)| *b));
+            }
+        }
+        found
+    };
+    let (after, before) = (reached(to, false), reached(from, true));
+    let mut closing = Vec::new();
+    for (on, bus, kind) in &edges {
+        if let EdgeKind::Loop(slot, loop_) = *kind
+            && after.contains(on)
+            && before.contains(bus)
+        {
+            closing.push(LoopBack {
+                on: *on,
+                slot,
+                loop_,
+                output: Output::Bus(*bus),
+                detail: loop_line(&m.strip(*on)?.name, loop_, &m.strip(*bus)?.name),
+            });
+        }
+    }
+    for l in closing {
+        set_output(h, &l, None)?;
+        out.back.push(l);
+    }
+    Ok(())
+}
+
+fn set_output(h: &mut History, l: &LoopBack, to: Option<Output>) -> Result<(), ModelError> {
+    let set = LooperCmd::Set {
+        slot: l.slot,
+        loop_: l.loop_,
+        change: LoopChange::Output(to),
+    };
+    run(h, Command::Looper(set)).map(|_| ())
 }
 
 /// Theirs' name for theirs strip `t` when the import made it for an audio
@@ -2109,10 +2183,13 @@ fn send(
             index,
             send: aux(s),
         },
-        (Some(s), None) => MixerCmd::AddSend {
-            strip,
-            send: aux(s),
-        },
+        (Some(s), None) => {
+            make_way(h, strip, target, out)?;
+            MixerCmd::AddSend {
+                strip,
+                send: aux(s),
+            }
+        }
         (None, Some(index)) => {
             if send_curves_follow(h, strip, index)? {
                 let m = h.doc().mixer();
@@ -2636,6 +2713,13 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             builtins_gone(h.doc(), held, None, out);
         }
     }
+    // All routing is as it stays: a loop that had to make way for a change on
+    // the way here has its output again. Else its bus is gone or feeds it.
+    for l in std::mem::take(&mut out.back) {
+        if h.doc().plugin_slot(l.slot).is_some() && set_output(h, &l, Some(l.output)).is_err() {
+            loops.push(((l.on, l.loop_), l.detail));
+        }
+    }
     // One whose own bus went too is not back on it.
     for ((from, _), detail) in loops {
         if h.doc().mixer().strip(from).is_ok() {
@@ -2644,6 +2728,11 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
         }
     }
     Ok(())
+}
+
+/// A [`text::LOOPS_BACK`] detail; 0 is Loop 1.
+fn loop_line(on: &str, loop_: u8, to: &str) -> String {
+    format!("Strip '{on}': Loop {} to '{to}'", loop_ + 1)
 }
 
 /// The loops that go to `bus`, by their strip and loop, and how the report
@@ -2655,8 +2744,7 @@ fn loops_to(doc: &Document, bus: StripId) -> BTreeMap<(StripId, u8), String> {
         .filter_map(|(from, to, kind)| match kind {
             EdgeKind::Loop(_, i) if to == bus => {
                 let (on, to) = (&m.strip(from).ok()?.name, &m.strip(bus).ok()?.name);
-                let detail = format!("Strip '{on}': Loop {} to '{to}'", i + 1);
-                Some(((from, i), detail))
+                Some(((from, i), loop_line(on, i, to)))
             }
             _ => None,
         })
