@@ -40,6 +40,8 @@ Presets are kept with the app, not in the song. Undo does not take a saved prese
 
 A new insert starts with the plug-in's own sound: there is no default preset.
 
+A lock on a track ([[cmd:track.lock]]) leaves its channel free, so you can load and save presets there too. If you load another sound while the track is being bounced, the bounce adds nothing; see [Bounce in Place](bounce-in-place.md).
+
 ## What a preset holds
 
 A preset holds the plug-in's settings and the values of its parameters. It does not hold:
