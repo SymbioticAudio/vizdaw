@@ -1236,8 +1236,27 @@ fn routing_that_closes_a_circle_through_a_loop_is_refused() {
             send: AuxSend::new(StripId(1)),
         },
     ] {
-        let r = mx(h.doc(), c);
+        let r = mx(h.doc(), c.clone());
         assert!(matches!(r, Err(ModelError::RoutingCycle { .. })), "{r:?}");
+        // In the words of the mixer, and the loop is named where only it
+        // leads on.
+        let said = |h: &History| mx(h.doc(), c.clone()).unwrap_err().to_string();
+        let way = |way: &str| format!("The routing cannot go in a circle: {way}.");
+        assert_eq!(said(&h), way("B (Loop 1) \u{2192} C \u{2192} B"));
+        let mut both = h.clone();
+        route(&mut both, 1, to_bus(2));
+        assert_eq!(
+            said(&both),
+            way("B (Loop 1 and Loop 2) \u{2192} C \u{2192} B")
+        );
+        exec(
+            &mut both,
+            MixerCmd::SetOutput {
+                strip: StripId(1),
+                output: to_bus(2),
+            },
+        );
+        assert_eq!(said(&both), way("B \u{2192} C \u{2192} B"));
     }
 }
 

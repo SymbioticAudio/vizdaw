@@ -158,7 +158,9 @@ fn validate_reports_mixer_problems() {
     let m = buses(&[(Some(2), vec![], vec![]), (Some(1), vec![], vec![])]);
     let problems = validate(&doc_with(m, 3, 0));
     assert!(
-        problems.iter().any(|p| p.contains("routing cycle")),
+        problems
+            .iter()
+            .any(|p| p.contains("The routing cannot go in a circle: ")),
         "{problems:?}"
     );
     // Counters too low, a duplicate instance ID, a bad fader.

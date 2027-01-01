@@ -18,11 +18,7 @@ fn new_ids_display() {
 }
 
 #[test]
-fn routing_errors_name_the_strips() {
-    let e = ModelError::RoutingCycle {
-        path: vec![StripId(1), StripId(2), StripId(1)],
-    };
-    assert!(e.to_string().contains("StripId(2)"), "{e}");
+fn a_routing_error_names_the_strips() {
     let e = ModelError::InvalidRoutingTarget {
         strip: StripId(1),
         target: StripId(0),

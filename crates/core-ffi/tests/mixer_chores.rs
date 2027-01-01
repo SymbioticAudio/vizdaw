@@ -1797,7 +1797,7 @@ mod task4 {
                     "mixer.set_output",
                     vec![id("strip", t.drums), id("bus", room)],
                 ),
-                "routing cycle".into(),
+                "The routing cannot go in a circle: ".into(),
             ),
             (
                 planned(
@@ -1869,7 +1869,7 @@ mod task4 {
             }
             let e = message(s.co_producer_preview(plan));
             let want = if want.is_empty() {
-                "routing cycle"
+                "The routing cannot go in a circle: "
             } else {
                 want
             };

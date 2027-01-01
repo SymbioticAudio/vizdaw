@@ -203,6 +203,32 @@ pub fn find_routing_cycle(m: &Mixer) -> Option<Vec<StripId>> {
     None
 }
 
+/// `path` in words, as [`ModelError::RoutingCycle`] shows it.
+fn way(m: &Mixer, path: &[StripId]) -> String {
+    let edges = routing_edges(m);
+    let mut said: Vec<String> = Vec::new();
+    for (i, id) in path.iter().enumerate() {
+        let name = m.strip(*id).map_or(String::new(), |s| s.name.clone());
+        let on = path.get(i + 1);
+        let on = edges.iter().filter(|(a, b, _)| a == id && Some(b) == on);
+        // None for a way that is no loop's.
+        let loops: Option<BTreeSet<u8>> = on
+            .map(|(.., kind)| match kind {
+                EdgeKind::Loop(_, l) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        let loops = loops.unwrap_or_default();
+        let loops: Vec<String> = loops.iter().map(|l| format!("Loop {}", l + 1)).collect();
+        said.push(if loops.is_empty() {
+            name
+        } else {
+            format!("{name} ({})", loops.join(" and "))
+        });
+    }
+    said.join(" \u{2192} ")
+}
+
 fn invalid(strip: StripId, target: StripId, reason: &str) -> ModelError {
     ModelError::InvalidRoutingTarget {
         strip,
@@ -289,7 +315,8 @@ pub fn check_routing(m: &Mixer) -> Result<()> {
         }
     }
     if let Some(path) = find_routing_cycle(m) {
-        return Err(ModelError::RoutingCycle { path });
+        let way = way(m, &path);
+        return Err(ModelError::RoutingCycle { path, way });
     }
     Ok(())
 }
