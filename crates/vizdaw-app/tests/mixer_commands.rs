@@ -120,6 +120,26 @@ fn strip_edits_run_through_one_call_and_answer_their_title() {
     }
 }
 
+/// What the core says of an edit is told, and not its title: that a loop is
+/// back on its channel, for one.
+#[test]
+fn a_strip_edit_answers_with_what_the_core_says_of_it() {
+    let note = "Loop 1 on Voice is back on its channel: Echo was deleted.";
+    for (id, args) in [
+        ("mixer.remove_bus", vec![i("strip", 3)]),
+        ("mixer.move_insert", vec![i("slot", 7), i("index", 1)]),
+    ] {
+        let (f, mut d) = doc();
+        let mut next = f.snap();
+        next.version += 1;
+        next.edit_notes = vec![note.into()];
+        f.bump(next);
+        let ran = run(id, &args, &mut d).unwrap();
+        assert_eq!(ran.status.as_deref(), Some(note), "{id}");
+        assert_eq!(d.status(), Some(note), "{id}");
+    }
+}
+
 #[test]
 fn a_refused_strip_edit_is_failed_in_the_sessions_words_or_busy() {
     for (id, args, _) in edits() {
