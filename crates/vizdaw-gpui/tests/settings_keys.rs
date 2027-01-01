@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use core_control::bindings::{Chord, Keymap};
+use core_control::bindings::{Chord, KeyPlace, Keymap};
 use core_control::registry::{COMMANDS, KeyContext};
 use futures::channel::oneshot;
 use gpui::{
@@ -170,8 +170,9 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
     let all = s.elements();
     // The sections are the menus in order of first appearance.
     let shown = || {
-        let hidden = |id| core_control::track_flags::is_hidden(id);
-        COMMANDS.iter().filter(move |c| !hidden(c.id))
+        // A command that needs values has none.
+        let keyed = |id| core_control::registry::InSong::default().offers_key(id);
+        COMMANDS.iter().filter(move |c| keyed(c.id))
     };
     let mut menus: Vec<&str> = vec![];
     for c in shown() {
@@ -210,6 +211,12 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
         all.iter()
             .any(|e| e.role == "text" && e.label == "step entry"),
         "a step entry caption"
+    );
+    assert_eq!(
+        all.iter()
+            .any(|e| e.role == "text" && e.label == "Step Editor"),
+        shown().any(|c| c.context == KeyContext::StepEditor),
+        "and one of the Step Editor's"
     );
     // The toggle, the buttons; no Learn MIDI.
     assert!(s.find("checkbox", RESERVE).is_some());
@@ -566,11 +573,15 @@ fn the_reserve_toggle_saves_and_routes(cx: &mut TestAppContext) {
     assert!(on && saved);
     // The app's routing reads it: during step entry "2" stays locator 2.
     let two = Chord::parse("2").unwrap();
+    let entering = KeyPlace {
+        step_entry: true,
+        step_editor: false,
+    };
     let route = |s: &mut Setup| {
         s.app.read_with(&s.cx, |a, _| {
             a.keys
                 .keymap()
-                .lookup(two, true, a.keys.reserve_number_row(&a.prefs))
+                .lookup(two, entering, a.keys.reserve_number_row(&a.prefs))
         })
     };
     assert_eq!(route(&mut s), Some("locator.go_2"));
@@ -896,4 +907,37 @@ fn keys_edit_records_nothing(cx: &mut TestAppContext) {
 
 fn s_chords(a: &AppState, id: &str) -> Vec<String> {
     a.keys.keymap().chords(id).iter().map(Chord::text).collect()
+}
+
+/// Beside a pattern its commands take a key, and act on what the Step
+/// Editor has selected; not the ones that need values.
+#[gpui::test]
+fn pattern_commands_take_a_key(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::{EventKindRow, EventRow};
+    use vizdaw_ffi::pattern::PatternRow;
+    let mut s = setup(cx);
+    let row = EventRow {
+        pattern: Some(PatternRow {
+            phase: 0,
+            swing: 50,
+            rows: vec![],
+        }),
+        ..EventRow::blank(900, 0, EventKindRow::MidiRegion)
+    };
+    s.fake.set_events(3, 30, vec![row]);
+    let app = s.app.clone();
+    app.update(&mut s.cx, |a, cx| {
+        let id = a.store.front().expect("a song");
+        a.store.with_document(id, |d, _| d.undo());
+        assert!(a.store.in_song().pattern);
+        cx.notify();
+    });
+    let all = s.elements();
+    let takes = |title: &str| {
+        all.iter()
+            .any(|e| e.label == format!("Record Key for {title}"))
+    };
+    assert!(takes("Turn Row") && takes("Toggle Step") && takes("Step Editor"));
+    assert!(!takes("Change Steps") && !takes("Change Row") && !takes("Change Swing"));
+    assert!(all.iter().any(|e| e.label.starts_with("Record Key for ")));
 }

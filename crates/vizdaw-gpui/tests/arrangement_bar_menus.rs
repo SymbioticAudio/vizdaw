@@ -79,6 +79,7 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 

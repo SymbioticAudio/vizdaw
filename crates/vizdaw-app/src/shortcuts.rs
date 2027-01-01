@@ -5,7 +5,7 @@
 //! rows whose title, id, menu or key text has it, case ignored.
 
 use core_control::manual;
-use core_control::registry::CommandSpec;
+use core_control::registry::{CommandSpec, InSong};
 
 /// What a command with no key shows.
 pub const NO_KEY: &str = "\u{2014}";
@@ -33,15 +33,17 @@ pub struct ShortcutGroup {
 }
 
 /// The commands of `table` by menu, each with its key from `keys_of`,
-/// those `filter` matches (all when it is blank); no empty group.
+/// those `filter` matches (all when it is blank); no empty group. What
+/// the app does not offer yet shows only beside its kind (`in_song`).
 pub fn groups(
     table: &'static [CommandSpec],
     keys_of: impl Fn(&str) -> Option<String>,
     filter: &str,
+    in_song: InSong,
 ) -> Vec<ShortcutGroup> {
     let needle = filter.trim().to_lowercase();
     let mut out: Vec<ShortcutGroup> = vec![];
-    let shown = |c: &&CommandSpec| !core_control::track_flags::is_hidden(c.id);
+    let shown = |c: &&CommandSpec| !in_song.hides(c.id);
     for c in table.iter().filter(shown) {
         let keys = keys_of(c.id);
         let matches = needle.is_empty()

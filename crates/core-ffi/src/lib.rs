@@ -66,6 +66,7 @@ pub mod mpe;
 pub mod notes;
 pub mod overviews;
 pub mod passes;
+pub mod pattern;
 pub mod platform;
 pub mod plugins;
 pub mod project_id;
@@ -169,7 +170,7 @@ pub use interchange::{
     SmfExportRequestRow, SongInfoRow,
 };
 pub use jobs::{ImportTargetRow, JobKindRow, JobRow, JobStateRow};
-pub use keys::{BindingRow, Keymap, chord_text, key_code_for};
+pub use keys::{BindingRow, KeyPlaceRow, Keymap, chord_text, key_code_for};
 pub use live::InputInfoRow;
 pub use media::{MediaOriginRow, MediaRow, MediaUseRow, OfflineReasonRow};
 pub use metrics::{
@@ -188,6 +189,7 @@ pub use modify::{
 };
 pub use mpe::{MpeRow, MpeZoneRow};
 pub use overviews::{OverviewRows, OverviewStateRow};
+pub use pattern::{PatternHitRow, PatternRow, StepCell, StepRowRow, StepSizeRow};
 pub use record::{RecordLaneRow, RecordSpecRow, RecordStateRow, set_record_latency_trim};
 pub use recovery::RecoveryInfo;
 pub use revs::LaneRev;

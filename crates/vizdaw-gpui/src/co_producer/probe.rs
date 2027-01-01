@@ -313,7 +313,11 @@ pub fn tick(cx: &mut App) {
             window: tag.as_ref().map(|t| t.kind),
             notes_editor: matches!(
                 detail,
-                Some(DetailEditorKind::PianoRoll | DetailEditorKind::DrumGrid)
+                Some(
+                    DetailEditorKind::PianoRoll
+                        | DetailEditorKind::DrumGrid
+                        | DetailEditorKind::StepEditor
+                )
             ),
             pencil: wd.is_some_and(|d| d.tool() == Tool::Pencil),
             step_entry: wd.is_some_and(|d| d.step_entry_on()),

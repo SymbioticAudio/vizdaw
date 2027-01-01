@@ -53,6 +53,18 @@ pub const IDS: &[&str] = &[
     "media.remove",
     "file.set_song_info",
     "transport.set_click",
+    "pattern.create",
+    "pattern.set_steps",
+    "pattern.set_row",
+    "pattern.add_row",
+    "pattern.remove_row",
+    "pattern.row_up",
+    "pattern.row_down",
+    "pattern.spread",
+    "pattern.turn",
+    "pattern.set_swing",
+    "pattern.to_notes",
+    "pattern.from_notes",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the

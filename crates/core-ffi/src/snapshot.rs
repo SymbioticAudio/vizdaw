@@ -87,7 +87,7 @@ pub struct LaneRow {
     /// Name of the lane's MIDI destination.
     pub destination: Option<String>,
     /// Events in the active take other than references, regions and
-    /// automation points.
+    /// automation points, and the hits of its patterns (one pass each).
     pub midi_event_count: u32,
     /// MIDI regions in the active take.
     #[uniffi(default)]
@@ -158,7 +158,7 @@ pub struct TakeRow {
     /// Name.
     pub name: String,
     /// Events in the take other than references, regions and
-    /// automation points (as [`LaneRow::midi_event_count`] counts them).
+    /// automation points, with patterns' hits (as [`LaneRow::midi_event_count`] counts them).
     pub midi_event_count: u32,
     /// Audio regions in the take.
     pub region_count: u32,
@@ -176,6 +176,9 @@ struct TakeCounts {
 fn take_counts(take: &core_model::lane::Take) -> TakeCounts {
     let mut n = TakeCounts::default();
     for ev in take.events.values() {
+        if let (Some(p), EventBody::MidiRegion { length, .. }) = (ev.pattern(), &ev.body) {
+            n.midi += usize::try_from(p.hit_count(*length)).unwrap_or(0);
+        }
         match ev.body {
             EventBody::Reference { .. } => n.references += 1,
             EventBody::AudioRegion { .. } => n.audio_regions += 1,

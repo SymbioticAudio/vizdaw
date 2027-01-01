@@ -298,6 +298,11 @@ impl DocumentWindow {
     ) -> bool {
         match self.sheet.key(key, window, cx) {
             SheetKey::Press(i) => {
+                // The Return that closes a sheet, still held, turns no step
+                // on or off in the Step Editor behind it.
+                if key.key == "enter" {
+                    self.step_key_down = Some("pattern.toggle_step".into());
+                }
                 self.press_sheet_button(i, window, cx);
                 true
             }

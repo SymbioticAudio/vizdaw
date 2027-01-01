@@ -972,6 +972,13 @@ impl Document {
         }
     }
 
+    /// Whether any take of the song holds a pattern. Looks only at the MIDI
+    /// regions, not at every note.
+    pub fn has_pattern(&self) -> bool {
+        let mut regions = self.regions.iter().map(|k| k.3);
+        regions.any(|id| self.event(id).is_ok_and(|(e, _)| e.pattern().is_some()))
+    }
+
     /// The MIDI regions on a take, in ID order.
     pub(crate) fn regions_on(
         &self,

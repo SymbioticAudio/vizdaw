@@ -36,6 +36,7 @@ use super::units::{
     EXPORT_LINE, TagKind, beats, copy_channel_id, linear_gain, pan_normalized, swatch_hex, tag,
 };
 use crate::IoError;
+pub use crate::midi_out::PATTERNS;
 use crate::midi_out::{self, file_start, start_bpm, start_meters};
 use crate::names::safe_part;
 use crate::report::{ItemKind, Report};
@@ -750,6 +751,7 @@ pub(super) fn layout<'a>(
     let (copy, muted) = unmute_top_level(doc, s)?;
     let mut scratch = Report::default();
     let played = midi_out::source(&copy, seq, &[], &mut scratch)?.played;
+    midi_out::patterns_became_notes(&copy, &s.lanes, &played, |_| true, report);
     drop(copy);
     stop(cancel)?;
     // From `source`'s report the track mute and solo Notes (L11), and the

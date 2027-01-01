@@ -353,7 +353,23 @@ fn targets(
     let (start, end) = note_range(id, args)?;
     let pitches = pitches(id, args)?;
     let notes = notes_in(doc, seq, lane, start, end, pitches.as_deref())?;
+    if notes.is_empty() && meets_pattern(doc, id, args)? {
+        return Err(model(super::pattern::IT_IS_A_PATTERN));
+    }
     Ok((seq, lane, notes))
+}
+
+/// Whether a pattern plays where range command `id` changes notes.
+pub(crate) fn meets_pattern(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<bool, VizError> {
+    let (seq, lane) = midi_track(id, doc, args)?;
+    let range = Some(note_range(id, args)?);
+    let pitches = pitches(id, args)?;
+    let pitches = pitches.as_deref();
+    Ok(super::pattern::meets(doc, seq, lane, range, pitches))
 }
 
 /// `midi.write_notes`: the notes added to the track's active take.

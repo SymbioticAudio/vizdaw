@@ -83,6 +83,7 @@ use other as platform;
 #[cfg(windows)]
 use windows as platform;
 
+pub(crate) use looper::{heading, lcd};
 pub use platform::{EditorHost, Parked};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 

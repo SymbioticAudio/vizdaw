@@ -195,9 +195,11 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("editors.list"),
             Some("editors.strip_chart"),
             Some("editors.drum_grid"),
+            Some("editors.step_editor"),
             None,
             Some("Sequence"),
             Some("Drum"),
+            Some("Pattern"),
             Some("Step Entry"),
         ]
     );
@@ -227,12 +229,14 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("editors.list"),
             Some("editors.strip_chart"),
             Some("editors.drum_grid"),
+            Some("editors.step_editor"),
             Some("editors.audio_editor"),
             None,
             Some("editors.piano_roll_window"),
             Some("editors.list_window"),
             Some("editors.strip_chart_window"),
             Some("editors.drum_grid_window"),
+            Some("editors.step_editor_window"),
             None,
             Some("editors.close_detail"),
             Some("editors.insert_event"),
@@ -560,12 +564,14 @@ fn single_keys_are_off_in_text_fields() {
         if b.keystrokes().iter().any(|k| k.modifiers().modified()) {
             continue;
         }
-        // Step entry's keys act only while it is on, and never in a text
-        // field; Delete over the roll and the List too.
+        // Step entry's keys act only while it is on, the Step Editor's only
+        // while it has the keyboard, and never in a text field; Delete over
+        // the roll and the List too.
         if b.action().name() == "vizdaw::StepKey" && b.predicate().as_deref() != Some(&want) {
             let step = [
                 menus::STEP_KEYS.to_owned(),
                 menus::STEP_NUMBER_KEYS.to_owned(),
+                menus::STEP_EDITOR_KEYS.to_owned(),
                 format!(
                     "StepEntry > {} && !TextInput",
                     vizdaw_gpui::piano_roll::CONTEXT
@@ -2562,4 +2568,79 @@ fn menus_made_again_look_through_no_hidden_track() {
     let again = menu_model(Some(&doc), &keymap);
     assert_eq!(item(&again, "Edit", "Copy"), item(&first, "Edit", "Copy"));
     assert_eq!((doc.hidden_walks(), fake.event_reads()), (walks, reads));
+}
+
+/// Beside a pattern the MIDI menu has the Step Editor under the Drum Grid
+/// and a Pattern submenu after Drum, and the Editors menu both of the Step
+/// Editor's commands; without one only where patterns are offered.
+#[test]
+fn the_midi_menu_has_the_step_editor_under_the_drum_grid() {
+    use vizdaw_app::testing::{beat_row, demo_fake};
+    let model = |with: bool| {
+        let fake = demo_fake();
+        if with {
+            fake.set_events(3, 31, vec![beat_row(5, 0, 1)]);
+        }
+        let doc = DocumentModel::new(Arc::new(fake)).unwrap();
+        menu_model(Some(&doc), &Keymap::default())
+    };
+    let names = |items: &[ItemSpec]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                ItemSpec::Command { id, .. } => Some((*id).to_owned()),
+                ItemSpec::Submenu { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let menu = |m: &menus::MenuModel, title: &str| -> Vec<ItemSpec> {
+        let found = m.menus.iter().find(|x| x.title == title).unwrap();
+        found.items.clone()
+    };
+    let with = model(true);
+    let midi = menu(&with, "MIDI");
+    let shown = names(&midi);
+    let after = |list: &[String], id: &str| {
+        let at = list.iter().position(|x| x == id).expect(id);
+        list[at + 1].clone()
+    };
+    assert_eq!(after(&shown, "editors.drum_grid"), "editors.step_editor");
+    assert_eq!(after(&shown, "Drum"), "Pattern");
+    let editors = names(&menu(&with, "Editors"));
+    assert_eq!(after(&editors, "editors.drum_grid"), "editors.step_editor");
+    assert_eq!(
+        after(&editors, "editors.drum_grid_window"),
+        "editors.step_editor_window"
+    );
+    // The submenu has every pattern command a menu can run.
+    let pattern = midi.iter().find_map(|i| match i {
+        ItemSpec::Submenu { title, items, .. } if title == "Pattern" => Some(names(items)),
+        _ => None,
+    });
+    let mut pattern = pattern.unwrap();
+    pattern.sort_unstable();
+    let mut want: Vec<&str> = core_control::pattern::IDS
+        .iter()
+        .copied()
+        .filter(|id| !core_control::pattern::needs_targets(id))
+        // The sixteen steps are for pads and keys.
+        .filter(|id| core_control::pattern::step_number(id).is_none())
+        // The editor's own item opens it.
+        .filter(|id| !["pattern.get", "pattern.select"].contains(id))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(pattern, want);
+
+    let without = model(false);
+    for title in ["MIDI", "Editors"] {
+        let shown = names(&menu(&without, title));
+        assert_eq!(
+            shown
+                .iter()
+                .any(|x| x.contains("step_editor") || x == "Pattern"),
+            core_control::pattern::OFFERED,
+            "{title}: {shown:?}"
+        );
+    }
 }

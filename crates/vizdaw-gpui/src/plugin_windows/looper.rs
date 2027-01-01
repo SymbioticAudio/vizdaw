@@ -291,7 +291,7 @@ fn colour(ink: Ink, t: &Theme) -> Color {
 }
 
 /// A display's face: the readout's colours in bold capitals of one width.
-fn lcd(text_size: f32, t: &Theme) -> gpui::Div {
+pub(crate) fn lcd(text_size: f32, t: &Theme) -> gpui::Div {
     div()
         .relative()
         .flex_none()
@@ -308,7 +308,7 @@ fn lcd(text_size: f32, t: &Theme) -> gpui::Div {
 }
 
 /// A small heading in the theme's legend face.
-fn heading(text: &str, points: f32, t: &Theme) -> gpui::Div {
+pub(crate) fn heading(text: &str, points: f32, t: &Theme) -> gpui::Div {
     let style = vizdaw_app::theme::TypeStyle {
         size: points,
         ..t.type_scale.label

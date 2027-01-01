@@ -336,6 +336,7 @@ fn state_get_layout_reports_both_views_and_the_left_strip() {
             "list",
             "strip_chart",
             "drum_grid",
+            "step_editor",
             "audio_editor"
         ]
     );
@@ -346,6 +347,7 @@ fn state_get_layout_reports_both_views_and_the_left_strip() {
             "list",
             "strip_chart",
             "drum_grid",
+            "step_editor",
             "audio_editor",
             "mixer"
         ]

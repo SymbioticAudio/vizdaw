@@ -83,6 +83,7 @@ pub struct ViewFilterRow {
 }
 
 /// Every edit an editor sends (spec §3.2).
+#[allow(clippy::large_enum_variant)] // as [`EventEdit`]: its rows are wide
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum EditCommand {
     /// Event edits.
@@ -138,6 +139,11 @@ pub enum EditCommand {
     Region {
         /// The edit.
         edit: RegionEdit,
+    },
+    /// The Step Editor's pattern edits (step sequencer).
+    Pattern {
+        /// The edit.
+        edit: crate::pattern::PatternEdit,
     },
 }
 
@@ -1198,6 +1204,7 @@ pub fn to_command(c: &EditCommand) -> Result<Command, VizError> {
         EditCommand::Settings { edit } => Command::Settings(crate::modify::settings_cmd(edit)?),
         EditCommand::Drum { edit } => Command::Drum(crate::drum::drum_cmd(edit)),
         EditCommand::Region { edit } => Command::Region(region_cmd(edit)?),
+        EditCommand::Pattern { edit } => Command::Pattern(crate::pattern::pattern_cmd(edit)?),
     })
 }
 

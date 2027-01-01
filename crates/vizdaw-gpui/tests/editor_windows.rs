@@ -424,7 +424,7 @@ fn the_editors_menu_offers_the_windows(cx: &mut TestAppContext) {
     let items: Vec<Option<(&str, &str, Option<&str>)>> = editors
         .items
         .iter()
-        .take(11)
+        .take(13)
         .map(|i| match i {
             ItemSpec::Command {
                 id, title, keys, ..
@@ -458,17 +458,19 @@ fn the_editors_menu_offers_the_windows(cx: &mut TestAppContext) {
             Some("List"),
             Some("Strip Chart"),
             Some("Drum Grid"),
+            Some("Step Editor"),
             Some("Audio Editor"),
             None,
             Some("Open Piano Roll in Window"),
             Some("Open List in Window"),
             Some("Open Strip Chart in Window"),
             Some("Open Drum Grid in Window"),
+            Some("Open Step Editor in Window"),
             None,
         ]
     );
     for (i, k) in keys.iter().enumerate() {
-        assert_eq!(items[6 + i].unwrap().2, k.as_deref());
+        assert_eq!(items[7 + i].unwrap().2, k.as_deref());
     }
 }
 
@@ -1122,4 +1124,36 @@ fn pruning_a_window_mid_cell_edit_frees_the_keys(cx: &mut TestAppContext) {
         s.model(|d| d.transport_keys_enabled()),
         "the keys came back"
     );
+}
+
+/// Beside a pattern a window's picker offers the Step Editor, and one on it
+/// shows the pattern under its own title.
+#[gpui::test]
+fn a_step_editor_window_shows_its_pattern(cx: &mut TestAppContext) {
+    let fake = demo_fake();
+    fake.set_events(3, 31, vec![vizdaw_app::testing::beat_row(5, 0, 1)]);
+    let mut s = setup(cx, fake);
+    let target = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region: 5,
+    };
+    s.update_model(|d| d.open_detail(target, None));
+    s.keys("secondary-alt-6");
+    let (_, h) = s.only_editor();
+    let picked = s.inside(h, editor_windows::EDITOR_PICKER, "button", "Step Editor");
+    assert!(picked.expect("the Step Editor").selected);
+    assert!(s.has(h, "row", "Kick"));
+    assert!(s.has(h, "gridcell", "Snare step 5, velocity 100"));
+    // Another editor and back.
+    let other = s
+        .inside(h, editor_windows::EDITOR_PICKER, "button", "Drum Grid")
+        .unwrap();
+    s.click_in(h, &other);
+    assert!(!s.has(h, "row", "Kick"));
+    let back = s
+        .inside(h, editor_windows::EDITOR_PICKER, "button", "Step Editor")
+        .unwrap();
+    s.click_in(h, &back);
+    assert!(s.has(h, "row", "Kick"));
 }

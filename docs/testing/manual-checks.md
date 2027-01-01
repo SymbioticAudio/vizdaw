@@ -126,6 +126,14 @@ its slice.
 | M101 | (Bounce in Place) While a track is being bounced, turn a knob in its instrument's own window | Nothing is added, and the status line says why. | open |
 | M102 | (Bounce in Place) Bounce a plug-in with random modulation | It sounds a little different, as the manual says. | open |
 | M103 | (Bounce in Place) M98–M101 with an AU instrument (macOS only) | As there. | open |
+| M104 | Select a track with a drum sound and make a four-bar beat from nothing in the Step Editor with the mouse only. Delete it and make it again with the keys only. | Both work without a detour to another window or a menu you have to search for. | open |
+| M105 | Make 6 against 4 both ways: a row of 4 steps of 1/4 beside one of 6 steps of 1/4, then 6 steps of 1/4T. Listen to each for a minute. | The first drifts and meets every 3 bars, as the editor says. The second fits every bar. Neither runs out of time. | open |
+| M106 | Set Swing to 50, 58, 66 and 75 with a row of 1/8T steps beside the hi-hat. | The sixteenths get later each time; the triplet row stays where it is. | open |
+| M107 | Settings ▸ Keys: give 16 pads Step 1 to Step 16 with Learn MIDI and tap them. Then clear them, turn on step entry and hit two or three pads together. | The pads turn steps on and off and make no note. In step entry, pads hit together land on the same step. | open |
+| M108 | Loop a pattern until the next region and record over one pass of it with Replace while it plays. Then Undo. | Only the recorded range changes; the loop goes on after it. Undo brings the pattern back as it was. | open |
+| M109 | Change steps, lengths and swing while the pattern plays. | No gap in the sound and no hanging note. | open |
+| M110 | Open the Step Editor in a window on a second screen and go through all six themes. | Steps, repeats, later passes, the playhead and the selected step are easy to tell apart in each. | open |
+| M111 | Turn VoiceOver on and go along one row of the Step Editor | It reads the row's name, and each step with its number, on or off, and its velocity. | open |
 
 ## Linux (your desktop)
 
@@ -209,6 +217,7 @@ its slice.
 | L77 | As M93–M97 | Linux (XWayland). | open |
 | L78 | As M98–M102 | Linux (XWayland). | open |
 | L79 | (Bounce in Place) M98–M101 with a CLAP and with a VST3 instrument, and the song on a slow disk | As there. | open |
+| L80 | As M104–M110 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 

@@ -10,6 +10,7 @@ pub mod looper;
 pub mod media;
 pub mod mixer;
 pub(crate) mod new_audio_track;
+pub mod pattern;
 pub mod record;
 pub mod reference;
 pub mod region;
@@ -28,9 +29,10 @@ pub use lane::LaneCmd;
 pub use looper::{LoopChange, LoopCopy, LoopTrack, LooperCmd, NewLoop};
 pub use media::{MediaCmd, MediaSwap, NewMedia};
 pub use mixer::MixerCmd;
+pub use pattern::{PatternCmd, RowChange};
 pub use record::{
     AutomationWrite, LaneRecord, MAX_WRITE_POINTS, RecordPass, RecordedContent, RecordedMedia,
-    RecordedRegion,
+    RecordedRegion, window_over_loop,
 };
 pub use reference::ReferenceCmd;
 pub use region::RegionCmd;
@@ -105,6 +107,8 @@ pub enum Command {
     /// Region edits: MIDI regions with their owned events, and audio
     /// regions.
     Region(RegionCmd),
+    /// Step-pattern edits.
+    Pattern(PatternCmd),
     /// Destination and output edits.
     Routing(RoutingCmd),
     /// Media-pool edits.
@@ -163,6 +167,7 @@ impl Command {
             Command::Reference(c) => c.name(),
             Command::Audio(c) => c.name(),
             Command::Region(c) => c.name(),
+            Command::Pattern(c) => c.name(),
             Command::Routing(c) => c.name(),
             Command::Media(c) => c.name(),
             Command::Mixer(c) => c.name(),
@@ -242,6 +247,10 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
         Command::Region(c) => {
             region::apply(&mut d, c, &mut report)?;
+            None
+        }
+        Command::Pattern(c) => {
+            pattern::apply(&mut d, c, &mut report)?;
             None
         }
         Command::Routing(c) => {

@@ -121,7 +121,7 @@ Rules:
 | Name, note, hit length, mute | `pattern.rename_row`, `pattern.change_note`, `pattern.hit_length`, `pattern.mute_row` | `pattern.set_row` |
 | Add, remove, move a row | `pattern.add_row`, `pattern.remove_row`, `pattern.row_up`, `pattern.row_down` | same, with the row named |
 | Select a row or step | `pattern.next_row`, `pattern.previous_row`, `pattern.next_step`, `pattern.previous_step` | `pattern.select` |
-| Spread, turn | `pattern.spread`, `pattern.turn` | same, with numbers |
+| Spread, turn | `pattern.spread`, `pattern.fewer_hits`, `pattern.more_hits`, `pattern.turn` | same, with numbers |
 | Swing | `pattern.swing_up`, `pattern.swing_down` | `pattern.set_swing` |
 | Convert either way | `pattern.to_notes`, `pattern.from_notes` | same |
 

@@ -16,6 +16,7 @@ use vizdaw_ffi::step::{NoteValueRow, StepInputRow, StepNoteRow, StepStateRow};
 use crate::alerts::error_message;
 use crate::commands::{Ran, TEXT_FIELD_HAS_KEYBOARD, check_names, on_flag, ran};
 use crate::document::DocumentModel;
+use crate::step_editor::Entered;
 use crate::track_flags::locked_text;
 
 /// The velocity of typed notes (a played note keeps its own): 100 as 16
@@ -119,6 +120,8 @@ pub fn title(v: NoteValueRow) -> &'static str {
 pub struct StepEntryModel {
     state: Option<StepStateRow>,
     target: Option<LaneRef>,
+    /// The hits among the past steps.
+    entered: Entered,
 }
 
 impl StepEntryModel {
@@ -139,8 +142,7 @@ impl StepEntryModel {
     }
 
     fn stop(&mut self) {
-        self.state = None;
-        self.target = None;
+        *self = StepEntryModel::default();
     }
 }
 
@@ -164,6 +166,22 @@ impl DocumentModel {
     /// Step entry's state and target.
     pub fn step_entry(&self) -> &StepEntryModel {
         &self.step
+    }
+
+    pub(crate) fn step_entered(&self) -> &Entered {
+        &self.step.entered
+    }
+
+    pub(crate) fn step_entered_mut(&mut self) -> &mut Entered {
+        &mut self.step.entered
+    }
+
+    /// The state after a step the core did not take, unless step entry
+    /// ended with it.
+    pub(crate) fn set_step_state(&mut self, s: StepStateRow) {
+        if self.step.is_on() {
+            self.step.state = Some(s);
+        }
     }
 
     /// Step entry is on (Record is refused, the step keys win).
@@ -203,6 +221,7 @@ impl DocumentModel {
         self.step = StepEntryModel {
             state: Some(vizdaw_ffi::step_state_new(tick)),
             target: Some(target),
+            entered: Entered::default(),
         };
         Ok(())
     }
@@ -274,11 +293,24 @@ impl DocumentModel {
             input,
             StepInputRow::NoteOn { .. } | StepInputRow::NoteOff { .. }
         );
+        if let Some(done) = self.step_in_pattern(t, &s, &input) {
+            return done.inspect_err(|e| {
+                if note && self.step.is_on() {
+                    let_go(&mut s);
+                    self.step.state = Some(s);
+                }
+                self.step_note(Some(e.message.clone()));
+            });
+        }
+        let back = matches!(input, StepInputRow::DeleteLast);
         let result = self
             .session()
             .step_entry(t.seq, t.lane, s.clone(), input)
             .and_then(|r| {
                 self.step.state = Some(r.state.clone());
+                if r.moved {
+                    self.step.entered.follow(back, r.state.history.len());
+                }
                 if let Some(snap) = r.snapshot {
                     self.apply(snap);
                     self.refresh_selection();

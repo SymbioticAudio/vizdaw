@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use core_control::bindings::Chord;
+use core_control::bindings::{Chord, KeyPlace};
 use core_control::registry::ArgValue;
 use core_control::{ControlError, ErrorCode};
 use vizdaw_app::commands::Ran;
@@ -385,7 +385,7 @@ fn a_key_with_no_editor_shows_the_settings_message() {
     assert_eq!(keys.message(), None);
     let chord = Chord::parse("⌃⌥⌘E").unwrap();
     assert_eq!(
-        keys.keymap().lookup(chord, false, false),
+        keys.keymap().lookup(chord, KeyPlace::default(), false),
         Some(OPEN_EXTERNAL)
     );
 }
@@ -401,7 +401,10 @@ fn the_open_key_with_an_editor_set_opens_the_copy() {
     let mut keys = KeyBindings::load(&prefs);
     keys.record(OPEN_EXTERNAL, "⌃⌥⌘E", &mut prefs);
     let chord = Chord::parse("⌃⌥⌘E").unwrap();
-    let c = keys.keymap().lookup(chord, false, false).expect("bound");
+    let c = keys
+        .keymap()
+        .lookup(chord, KeyPlace::default(), false)
+        .expect("bound");
     assert_eq!(
         region_commands::perform_from_key(c, &mut r.m),
         KeyAfter::Handled

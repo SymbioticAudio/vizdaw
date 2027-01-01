@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 357. Covered: 357. Flagged: 9.
+Commands: 412. Covered: 412. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -66,10 +66,12 @@ Commands: 357. Covered: 357. Flagged: 9.
 | `editors.strip_chart` | Editors | Strip Chart | [editors.md](editors.md), [strip-chart.md](strip-chart.md) |  |
 | `editors.drum_grid` | Editors | Drum Grid | [drum-grid.md](drum-grid.md), [editors.md](editors.md) |  |
 | `editors.audio_editor` | Editors | Audio Editor | [audio-regions.md](audio-regions.md) |  |
+| `editors.step_editor` | Editors | Step Editor | [step-editor.md](step-editor.md) |  |
 | `editors.piano_roll_window` | Editors | Open Piano Roll in Window | [editors.md](editors.md) |  |
 | `editors.list_window` | Editors | Open List in Window | [editors.md](editors.md), [list-editor.md](list-editor.md) |  |
 | `editors.strip_chart_window` | Editors | Open Strip Chart in Window | [editors.md](editors.md), [strip-chart.md](strip-chart.md) |  |
 | `editors.drum_grid_window` | Editors | Open Drum Grid in Window | [drum-grid.md](drum-grid.md), [editors.md](editors.md) |  |
+| `editors.step_editor_window` | Editors | Open Step Editor in Window | [step-editor.md](step-editor.md) |  |
 | `editors.close_detail` | Editors | Close Detail Editor | [editors.md](editors.md) |  |
 | `editors.insert_event` | Editors | Insert Event | [list-editor.md](list-editor.md) |  |
 | `editors.nudge_earlier` | Editors | Nudge Earlier | [editors.md](editors.md) |  |
@@ -369,6 +371,59 @@ Commands: 357. Covered: 357. Flagged: 9.
 | `looper.set_length` | Looper | Set Loop Length | [looper.md](looper.md) |  |
 | `looper.set_level` | Looper | Set Loop Level | [looper.md](looper.md) |  |
 | `looper.set_option` | Looper | Set Looper Option | [looper.md](looper.md) |  |
+| `pattern.get` | Pattern | Show Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.create` | Pattern | Create Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.set_steps` | Pattern | Change Steps | [step-editor.md](step-editor.md) |  |
+| `pattern.set_row` | Pattern | Change Row | [step-editor.md](step-editor.md) |  |
+| `pattern.add_row` | Pattern | Add Row | [step-editor.md](step-editor.md) |  |
+| `pattern.remove_row` | Pattern | Remove Row | [step-editor.md](step-editor.md) |  |
+| `pattern.row_up` | Pattern | Move Row Up | [step-editor.md](step-editor.md) |  |
+| `pattern.row_down` | Pattern | Move Row Down | [step-editor.md](step-editor.md) |  |
+| `pattern.spread` | Pattern | Spread Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.turn` | Pattern | Turn Row | [step-editor.md](step-editor.md) |  |
+| `pattern.set_swing` | Pattern | Change Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.to_notes` | Pattern | Convert to Notes | [step-editor.md](step-editor.md) |  |
+| `pattern.from_notes` | Pattern | Make Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.select` | Pattern | Select Step | [step-editor.md](step-editor.md) |  |
+| `pattern.next_row` | Pattern | Next Row | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_row` | Pattern | Previous Row | [step-editor.md](step-editor.md) |  |
+| `pattern.next_step` | Pattern | Next Step | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_step` | Pattern | Previous Step | [step-editor.md](step-editor.md) |  |
+| `pattern.next_bar` | Pattern | Next Bar | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_bar` | Pattern | Previous Bar | [step-editor.md](step-editor.md) |  |
+| `pattern.show_repeats` | Pattern | Show Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.toggle_step` | Pattern | Toggle Step | [step-editor.md](step-editor.md) |  |
+| `pattern.velocity_up` | Pattern | Velocity Up | [step-editor.md](step-editor.md) |  |
+| `pattern.velocity_down` | Pattern | Velocity Down | [step-editor.md](step-editor.md) |  |
+| `pattern.repeats_up` | Pattern | More Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.repeats_down` | Pattern | Fewer Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.longer` | Pattern | Longer Row | [step-editor.md](step-editor.md) |  |
+| `pattern.shorter` | Pattern | Shorter Row | [step-editor.md](step-editor.md) |  |
+| `pattern.next_size` | Pattern | Next Step Size | [step-editor.md](step-editor.md) |  |
+| `pattern.rename_row` | Pattern | Rename Row | [step-editor.md](step-editor.md) |  |
+| `pattern.change_note` | Pattern | Change Note | [step-editor.md](step-editor.md) |  |
+| `pattern.hit_length` | Pattern | Hit Length | [step-editor.md](step-editor.md) |  |
+| `pattern.mute_row` | Pattern | Mute Row | [step-editor.md](step-editor.md) |  |
+| `pattern.fewer_hits` | Pattern | Fewer Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.more_hits` | Pattern | More Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.swing_up` | Pattern | More Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.swing_down` | Pattern | Less Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.step_1` | Pattern | Step 1 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_2` | Pattern | Step 2 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_3` | Pattern | Step 3 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_4` | Pattern | Step 4 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_5` | Pattern | Step 5 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_6` | Pattern | Step 6 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_7` | Pattern | Step 7 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_8` | Pattern | Step 8 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_9` | Pattern | Step 9 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_10` | Pattern | Step 10 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_11` | Pattern | Step 11 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_12` | Pattern | Step 12 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_13` | Pattern | Step 13 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_14` | Pattern | Step 14 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_15` | Pattern | Step 15 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_16` | Pattern | Step 16 | [step-editor.md](step-editor.md) |  |
 
 ## Planned commands (upcoming pages)
 

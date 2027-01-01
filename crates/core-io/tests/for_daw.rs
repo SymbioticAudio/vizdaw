@@ -16,11 +16,13 @@ use core_model::command::{
     apply as run,
 };
 use core_model::document::{DestKind, Document};
-use core_model::event::{EventBody, EventSpec, Fade, FadeShape};
-use core_model::ids::{AnyId, DestId, LaneId, MediaId, OutputPathId, SeqId, StripId};
+use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
+use core_model::ids::{AnyId, DestId, LaneId, MediaId, OutputPathId, SeqId, StepRowId, StripId};
 use core_model::mixer::{AuxSend, BUILTIN_SYNTH_REF, Output, StripKind, Swatch};
+use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::time::Tick;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -694,6 +696,58 @@ fn route_report_lists_everything_dropped() {
         about.contains("\nAudio: none; no strips were chosen.\n"),
         "{about}"
     );
+}
+
+/// A track with nothing but a pattern is a MIDI track with a stem: its
+/// files hold the hits, and the report and the About text say so.
+#[test]
+fn a_pattern_is_in_the_midi_files_as_notes() {
+    let mut d = small_doc();
+    let dest = d.plugin("Drums");
+    let beat = d.track("Beat", Some(dest));
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 36,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: vec![Step {
+            velocity: NEW_HIT,
+            repeats: 1,
+        }],
+    };
+    let pattern = StepPattern {
+        phase: Tick(0),
+        swing: 50,
+        rows: vec![row],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(BAR),
+        name: None,
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(pattern)),
+    };
+    d.put(beat, vec![EventSpec::new(Tick(0), body)]);
+    let strips = d.defaults();
+    assert!(strips.contains(&d.strip(StripKind::Instrument(dest))));
+    let l = d.layout(&strips);
+    let (files, midi) = d.files(&l);
+    let kicks = |path: &str| {
+        let bytes = &files.iter().find(|(p, _)| p == path).unwrap().1;
+        let on = |w: &&[u8]| w[0] & 0xF0 == 0x90 && w[1] == 36 && w[2] > 0;
+        bytes.windows(3).filter(on).count()
+    };
+    assert_eq!(kicks("MIDI/01 Bass.mid"), 0);
+    assert_eq!(kicks("MIDI/02 Beat.mid"), 4);
+    assert_eq!(kicks("MIDI/All MIDI.mid"), 4);
+    let r = route_report(&d.doc, d.seq, &strips, midi);
+    let line = "Patterns became notes";
+    names_in(&r, ItemKind::Changed, line, &["Beat"]);
+    let about = about_text(&d.doc, d.seq, &l, Some(&wav()), &r);
+    assert!(about.contains(line), "{about}");
 }
 
 #[test]

@@ -187,6 +187,26 @@ fn target(id: &str, args: &[(String, ArgValue)]) -> Result<Target, VizError> {
     Ok((lanes, range))
 }
 
+/// Whether a pattern and no note is on `lane` in `range`.
+fn only_a_pattern(doc: &Document, seq: SeqId, lane: LaneId, range: Option<(Tick, Tick)>) -> bool {
+    let (start, end) = range.unwrap_or((Tick(i64::MIN), Tick(i64::MAX)));
+    let notes = crate::translate::midi::notes_in(doc, seq, lane, start, end, None);
+    notes.is_ok_and(|n| n.is_empty())
+        && crate::translate::pattern::meets(doc, seq, lane, range, None)
+}
+
+/// Whether a pattern plays where note chore `id` changes notes.
+pub(crate) fn meets_pattern(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<bool, VizError> {
+    let seq = seq_of(id, args)?;
+    let (lanes, range) = target(id, args)?;
+    let mut lanes = lanes.into_iter();
+    Ok(lanes.any(|l| crate::translate::pattern::meets(doc, seq, l, range, None)))
+}
+
 fn note_modify(id: &str, args: &[(String, ArgValue)], floor: Tick) -> Result<Modify, VizError> {
     match id {
         "modify.quantize_notes" => {
@@ -695,7 +715,12 @@ pub fn command_for(
     }
     let seq = seq_of(id, args)?;
     if id.starts_with("modify.") {
-        let (lanes, range) = target(id, args)?;
+        let (mut lanes, range) = target(id, args)?;
+        // A track where only a pattern plays has nothing to change.
+        lanes.retain(|l| !only_a_pattern(doc, seq, *l, range));
+        if lanes.is_empty() {
+            return Err(bad(crate::translate::pattern::IT_IS_A_PATTERN));
+        }
         if id == "modify.move_notes" {
             check_move(doc, seq, &lanes, range, need_int(id, args, "ticks")?)?;
         }

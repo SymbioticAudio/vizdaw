@@ -232,7 +232,9 @@ impl DocumentModel {
                 detail,
                 frame: None,
             });
-            l.last_kind = kind;
+            if kind.is_remembered() {
+                l.last_kind = kind;
+            }
         });
         self.slots_changed(before);
         id
@@ -243,15 +245,12 @@ impl DocumentModel {
     /// (`M/EditorModel+Windows.swift:35-49`). A Drum Grid prepares the
     /// track first.
     pub fn tear_off(&mut self, kind: DetailEditorKind) -> Option<TornId> {
-        let target = self
-            .layout()
-            .detail
-            .as_ref()
-            .map(|d| d.target)
-            .or_else(|| self.detail_target())?;
-        if kind == DetailEditorKind::DrumGrid {
-            self.prepare_drum_grid(target);
-        }
+        let open = self.layout().detail.as_ref().map(|d| d.target);
+        let target = match kind {
+            DetailEditorKind::StepEditor => self.step_editor_target(open),
+            _ => open.or_else(|| self.detail_target()),
+        }?;
+        let target = self.prepared_target(kind, target);
         let mut detail = DetailState::new(kind, target);
         detail.extra = copied_extra(self.layout().detail.as_ref());
         Some(self.push_window(detail))
@@ -263,9 +262,7 @@ impl DocumentModel {
     pub fn tear_off_from(&mut self, from: TornId, kind: DetailEditorKind) -> Option<TornId> {
         let mut detail = self.editor_window(from)?.detail.clone();
         detail.kind = kind;
-        if kind == DetailEditorKind::DrumGrid {
-            self.prepare_drum_grid(detail.target);
-        }
+        detail.target = self.prepared_target(kind, detail.target);
         Some(self.push_window(detail))
     }
 
@@ -301,9 +298,7 @@ impl DocumentModel {
         let Some(w) = self.editor_window(id) else {
             return;
         };
-        if w.detail.kind == DetailEditorKind::DrumGrid {
-            self.prepare_drum_grid(target);
-        }
+        let target = self.prepared_target(w.detail.kind, target);
         self.change_window(id, |l, i| l.windows[i].detail.target = target);
     }
 
@@ -313,14 +308,32 @@ impl DocumentModel {
         let Some(w) = self.editor_window(id) else {
             return;
         };
-        if kind == DetailEditorKind::DrumGrid {
-            let target = w.detail.target;
-            self.prepare_drum_grid(target);
-        }
+        let was = w.detail.target;
+        let target = self.prepared_target(kind, was);
         self.change_window(id, |l, i| {
             l.windows[i].detail.kind = kind;
-            l.last_kind = kind;
+            l.windows[i].detail.target = target;
+            if kind.is_remembered() {
+                l.last_kind = kind;
+            }
         });
+    }
+
+    /// What editor `kind` opened on `target` shows: the Step Editor a
+    /// pattern of that track. A Drum Grid prepares the track first.
+    pub(crate) fn prepared_target(
+        &mut self,
+        kind: DetailEditorKind,
+        target: EditorTarget,
+    ) -> EditorTarget {
+        match kind {
+            DetailEditorKind::DrumGrid => {
+                self.prepare_drum_grid(target);
+                target
+            }
+            DetailEditorKind::StepEditor => self.step_target(target),
+            _ => target,
+        }
     }
 
     /// Changes the layout at window `id`'s index, if it is still there

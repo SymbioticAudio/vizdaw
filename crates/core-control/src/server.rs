@@ -137,6 +137,8 @@ struct Shared {
     stopping: AtomicBool,
     /// The front song's loopers, as the app told them last.
     loopers: Mutex<Vec<Value>>,
+    /// Whether the front song has a pattern, likewise.
+    has_pattern: AtomicBool,
     /// Tests: how long a connection waits before writing a reply once
     /// stopping (a slow thread at quit).
     #[cfg(test)]
@@ -508,6 +510,7 @@ impl Server {
             connections: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
             loopers: Mutex::default(),
+            has_pattern: AtomicBool::new(false),
             #[cfg(test)]
             stop_reply_delay_ms: AtomicU64::new(0),
         });
@@ -567,6 +570,12 @@ impl Server {
     /// tells of ([`co_producer::list_json_with`]).
     pub fn set_loopers(&self, loopers: Vec<Value>) {
         *lock(&self.shared.loopers) = loopers;
+    }
+
+    /// Whether the front song has a pattern: the list then shows the
+    /// pattern commands.
+    pub fn set_has_pattern(&self, has: bool) {
+        self.shared.has_pattern.store(has, Ordering::Relaxed);
     }
 
     /// Whether a client still waits for call `token`.
@@ -847,7 +856,10 @@ fn handle(
         Command::CommandsList => {
             let list = match s.config.role {
                 Role::Developer => registry::list_json(),
-                Role::CoProducer => co_producer::list_json_with(&lock(&s.loopers)),
+                Role::CoProducer => {
+                    let pattern = s.has_pattern.load(Ordering::Relaxed);
+                    co_producer::list_json_with(&lock(&s.loopers), pattern)
+                }
             };
             return (id, Ok(list));
         }

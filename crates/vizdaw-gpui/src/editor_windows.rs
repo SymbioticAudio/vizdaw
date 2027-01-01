@@ -153,16 +153,23 @@ fn clamped(b: Bounds<gpui::Pixels>, visible: Option<Bounds<gpui::Pixels>>) -> Bo
 
 /// The window's header (`S/DetailPane.swift:24-36`): the group "Editor"
 /// holding a segment per editor, 380 wide in all, the current one
-/// selected (Ruling 9); then the target's title.
+/// selected (Ruling 9); then the target's title. `in_song`: the song has a
+/// pattern, beside which the Step Editor shows.
 pub(crate) fn header(
     id: TornId,
     kind: DetailEditorKind,
     target: &str,
+    in_song: bool,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> impl IntoElement + use<> {
     let mut group = scope.container();
-    let segment = (PICKER_WIDTH - 3.) / 4.;
+    let kinds: Vec<DetailEditorKind> = DetailEditorKind::ALL
+        .into_iter()
+        .filter(|k| k.is_available(in_song) || *k == kind)
+        .collect();
+    let gaps = kinds.len().saturating_sub(1) as f32;
+    let segment = (PICKER_WIDTH - gaps) / kinds.len() as f32;
     let mut picker = div()
         .relative()
         .flex()
@@ -170,7 +177,7 @@ pub(crate) fn header(
         .flex_none()
         .gap(px(1.))
         .child(group.this("group", EDITOR_PICKER, true));
-    for (i, k) in DetailEditorKind::ALL.into_iter().enumerate() {
+    for (i, k) in kinds.into_iter().enumerate() {
         picker = picker.child(
             crate::arrangement::bar_button(
                 ("editor-picker", i),

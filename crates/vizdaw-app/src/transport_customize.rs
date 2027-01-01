@@ -4,7 +4,7 @@
 //! takes: the cluster stays, a built-in item is on the bar once, at most
 //! 64 items.
 
-use core_control::registry;
+use core_control::registry::{self, InSong};
 
 use crate::bar_items::STALE_TOOLTIP;
 use crate::transport_bar::{MAX_LABEL, Size, TransportItem, TransportLayout, is_command_id};
@@ -264,12 +264,13 @@ impl Customizer {
     }
 
     /// The picker's commands, in registry order, whose title, menu or id
-    /// contains `query` (trimmed, any case); a blank query gives all.
-    pub fn commands(&self, query: &str) -> Vec<CommandRow> {
+    /// contains `query` (trimmed, any case); a blank query gives all. What
+    /// the app does not offer yet shows only beside its kind (`in_song`).
+    pub fn commands(&self, query: &str, in_song: InSong) -> Vec<CommandRow> {
         let q = query.trim().to_lowercase();
         registry::COMMANDS
             .iter()
-            .filter(|c| !core_control::track_flags::is_hidden(c.id))
+            .filter(|c| in_song.offers_key(c.id))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)

@@ -4867,6 +4867,40 @@ impl Session {
         })
     }
 
+    /// The pattern of region `region`; `None` for an event without one.
+    pub fn pattern(&self, region: u64) -> Result<Option<crate::pattern::PatternRow>, VizError> {
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            let (event, _) = inner.doc().event(EventId(region))?;
+            Ok(event.pattern().map(|p| crate::pattern::pattern_row(p)))
+        })
+    }
+
+    /// `pattern.get`: region `region`'s pattern in words; `Model` for
+    /// anything but a pattern.
+    pub fn pattern_read(&self, region: u64) -> Result<crate::pattern::PatternReadRow, VizError> {
+        ffi_guard(|| crate::pattern::pattern_read(self.lock_inner().doc(), region))
+    }
+
+    /// Whether any take of the song holds a pattern.
+    pub fn has_pattern(&self) -> bool {
+        self.lock_inner().doc().has_pattern()
+    }
+
+    /// The hits of each pattern on the active take of lane `lane` of
+    /// sequence `seq`, in the sequence's ticks: the first pass of a loop
+    /// only, muted rows too.
+    pub fn pattern_hits(
+        &self,
+        seq: u64,
+        lane: u64,
+    ) -> Result<Vec<crate::pattern::PatternHitRow>, VizError> {
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            crate::pattern::pattern_hits(inner.doc(), SeqId(seq), LaneId(lane))
+        })
+    }
+
     /// Seconds from tick 0 of sequence `seq` at each tick, through its own
     /// tempo map (the list's SMPTE column, 4c).
     pub fn seconds_at(&self, seq: u64, ticks: Vec<i64>) -> Result<Vec<f64>, VizError> {
@@ -5334,9 +5368,10 @@ impl Session {
             }
             // A table command builds through the table the preview builds
             // through (gap slice spec §5.2); `marker.add` only adds.
-            let cmd = {
+            let (cmd, left) = {
                 let inner = self.lock_inner();
-                if crate::translate::entry(&id).is_some() {
+                let left = crate::translate::pattern::left(inner.doc(), &id, &args);
+                let cmd = if crate::translate::entry(&id).is_some() {
                     let host = co_producer_mixer::LiveLookup(self.id);
                     let cmds = crate::translate::translate(inner.doc(), &id, &args, &host)?;
                     // Every chore in the table builds through
@@ -5355,7 +5390,8 @@ impl Session {
                         .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
                 } else {
                     crate::chores::command_for(inner.doc(), &id, &args)?
-                }
+                };
+                (cmd, left)
             };
             let label = crate::chores::label(&id, &cmd);
             match cmd {
@@ -5418,7 +5454,9 @@ impl Session {
                     if self.lock_inner().edit_label.is_some() {
                         return Err(edit_open_busy());
                     }
-                    self.execute_with(cmd, &ViewFilter::default())
+                    let mut done = self.execute_with(cmd, &ViewFilter::default())?;
+                    done.edit_notes.extend(left.map(str::to_owned));
+                    Ok(done)
                 }
             }
         })
@@ -6388,7 +6426,7 @@ impl Session {
         use core_model::event::{EventBody, EventSpec};
         ffi_guard(|| {
             self.settle_before_edit();
-            let (seq_id, lane_id, next, effect, live) = {
+            let (seq_id, lane_id, next, effect, live, beside) = {
                 let inner = self.lock_inner();
                 if inner.edit_label.is_some() {
                     return Err(edit_open_busy());
@@ -6439,7 +6477,17 @@ impl Session {
                     } => [live(delete), live(shorten)].concat(),
                     _ => Vec::new(),
                 };
-                (seq_id, lane_id, next, effect, live)
+                // Where the notes' own region would end a loop.
+                let beside = match &effect {
+                    Effect::Insert { tick, length, .. } => core_model::command::window_over_loop(
+                        doc,
+                        seq_id,
+                        lane_id,
+                        (*tick, *tick + *length),
+                    )?,
+                    _ => None,
+                };
+                (seq_id, lane_id, next, effect, live, beside)
             };
             let cmds: Vec<Command> = match &effect {
                 Effect::Nothing | Effect::Rest { .. } => Vec::new(),
@@ -6529,6 +6577,8 @@ impl Session {
                 for (i, c) in cmds.iter().enumerate() {
                     edit_all_hook(label, i);
                     crate::tracks::check_placement(inner.history.doc(), c)?;
+                    let over = beside.and_then(|window| overdub(c, window));
+                    let c = over.as_ref().unwrap_or(c);
                     let r = inner.history.execute(c, &ViewFilter::default())?;
                     // The step's notes, not the MIDI regions they were
                     // drawn into.
@@ -8320,6 +8370,29 @@ fn recording_busy() -> VizError {
     VizError::Busy {
         message: "Stop recording first.".into(),
     }
+}
+
+/// The events of `insert` over `window` as a recorded overdub puts them on
+/// the track: their new region starts with the loop there, which plays on.
+fn overdub(insert: &Command, window: (Tick, Tick)) -> Option<Command> {
+    use core_model::command::{EventCmd, LaneRecord, RecordPass, RecordedContent};
+    let Command::Event(EventCmd::Insert { seq, lane, events }) = insert else {
+        return None;
+    };
+    Some(Command::Record(RecordPass {
+        lanes: vec![LaneRecord {
+            seq: *seq,
+            lane: *lane,
+            clear: Vec::new(),
+            active: RecordedContent {
+                events: events.clone(),
+                window: Some(window),
+                ..RecordedContent::default()
+            },
+            takes: Vec::new(),
+        }],
+        ..RecordPass::default()
+    }))
 }
 
 /// Why an edit waits for the edit a drag or a fader opened (plan 5d-1

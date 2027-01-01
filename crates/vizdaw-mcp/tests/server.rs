@@ -3209,6 +3209,53 @@ fn notes_reach_the_app() {
     ));
 }
 
+/// A track with a pattern is never read as empty: each pattern has a line.
+#[test]
+fn a_pattern_is_not_read_as_empty() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let pattern = |region: u64, name: &str| json!({"region": region, "name": name, "tick": 61440, "length": 122880, "hits": 8});
+    let answer = |notes: Value, patterns: Vec<Value>| {
+        Answer::Ok(json!({
+            "doc": "d1", "seq": 1, "lane": 4, "name": "Beat", "notes": notes,
+            "patterns": patterns, "truncated": false,
+        }))
+    };
+    let mut read = |a| {
+        app.script(a);
+        text(&m.call("read_midi_notes", json!({"seq": 1, "lane": 4})))
+    };
+    assert_eq!(
+        read(answer(
+            json!([]),
+            vec![pattern(9, "Main\nBeat"), pattern(12, "Fill")]
+        )),
+        "Track 4, Beat: 0 notes and 2 patterns (start:pitch:length:velocity, 15360 ticks per quarter note):\n\
+         Patterns play hits of their own and hold no notes:\n\
+         - region 9, Main\u{fffd}Beat: start 61440, length 122880, 8 hits in one pass\n\
+         - region 12, Fill: start 61440, length 122880, 8 hits in one pass"
+    );
+    let both = read(answer(
+        json!([[0, 60, 3840, 100]]),
+        vec![pattern(9, "Fill")],
+    ));
+    assert!(
+        both.starts_with("Track 4, Beat: 1 notes and 1 pattern ("),
+        "{both}"
+    );
+    assert!(both.contains("\n0:60:3840:100\nPatterns play"), "{both}");
+
+    let list = m.result("tools/list", json!({}));
+    let tools = list["tools"].as_array().unwrap();
+    let regions = tools.iter().find(|t| t["name"] == "read_regions").unwrap();
+    let says = regions["description"].as_str().unwrap();
+    assert!(
+        says.contains("kind (audio, midi, pattern or reference)"),
+        "{says}"
+    );
+}
+
 #[test]
 fn regions_reach_the_app() {
     let d = support_dir();
@@ -4909,4 +4956,50 @@ fn a_cut_list_keeps_the_unlocks() {
     let lines: Vec<&str> = t.lines().filter(|l| l.starts_with("- ")).collect();
     assert_eq!(lines.len(), 41, "{t}");
     assert!(lines[..3].iter().all(|l| l.ends_with(": unlocked")), "{t}");
+}
+
+/// The assistant may use the pattern commands as soon as the app offers
+/// patterns; before that its list has none of them. The looper's are
+/// offered in every song.
+#[test]
+fn the_list_follows_what_the_app_offers() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
+    let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let ids: Vec<&str> = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    let has = |id: &str| ids.contains(&id);
+    for id in [
+        "pattern.get",
+        "pattern.create",
+        "pattern.set_steps",
+        "pattern.set_row",
+        "pattern.add_row",
+        "pattern.remove_row",
+        "pattern.row_up",
+        "pattern.row_down",
+        "pattern.spread",
+        "pattern.turn",
+        "pattern.set_swing",
+        "pattern.to_notes",
+        "pattern.from_notes",
+        "editors.step_editor",
+    ] {
+        assert!(has(id), "{id} is not offered");
+    }
+    for id in core_control::pattern::SELECTED_IDS {
+        assert!(!has(id), "{id} acts on what the assistant cannot see");
+    }
+    for id in ["looper.stop", "looper.to_track", "track.bounce_in_place"] {
+        assert!(has(id), "{id} is not offered");
+    }
+    for id in core_control::track_flags::IDS {
+        assert_eq!(has(id), core_control::track_flags::OFFERED, "{id}");
+    }
 }

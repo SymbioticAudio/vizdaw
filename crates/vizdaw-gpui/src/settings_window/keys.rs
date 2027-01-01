@@ -14,7 +14,7 @@
 //! reaches it before the bindings and menus do.
 
 use core_control::bindings::{Chord, default_chords};
-use core_control::registry::KeyContext;
+use core_control::registry::{InSong, KeyContext};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, InteractiveElement, IntoElement, Keystroke,
@@ -76,7 +76,9 @@ pub const LOAD_KEYS: PanelSpec = PanelSpec {
 struct Row {
     id: &'static str,
     title: &'static str,
-    step_entry: bool,
+    /// Where its keys are live, when not everywhere: the words shown, and
+    /// the value a screen reader hears.
+    place: Option<(&'static str, &'static str)>,
     keys: Vec<String>,
     changed: bool,
     /// A key can run it, so a MIDI control can learn it
@@ -102,17 +104,25 @@ fn learn_help(document: bool, row: &Row) -> String {
     }
 }
 
-/// The rows by menu, the menus in the order they first appear.
-fn groups(keymap: &core_control::bindings::Keymap) -> Vec<(&'static str, Vec<Row>)> {
+/// The rows by menu, the menus in the order they first appear. What
+/// the app does not offer yet shows only beside its kind (`in_song`).
+fn groups(
+    keymap: &core_control::bindings::Keymap,
+    in_song: InSong,
+) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    let shown = |id| !core_control::track_flags::is_hidden(id);
+    let shown = |id| in_song.offers_key(id);
     for c in keymap.table().iter().filter(|c| shown(c.id)) {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();
         let row = Row {
             id: c.id,
             title: c.title,
-            step_entry: c.context == KeyContext::StepEntry,
+            place: match c.context {
+                KeyContext::Global => None,
+                KeyContext::StepEntry => Some(("step entry", "step")),
+                KeyContext::StepEditor => Some(("Step Editor", "step editor")),
+            },
             changed: keys != defaults,
             keys,
             learnable: vizdaw_ffi::surfaces::learnable(c.id),
@@ -372,7 +382,7 @@ impl SettingsWindow {
         let (groups, message, pending, reserve, front) = {
             let s = AppState::global(cx).read(cx);
             (
-                groups(s.keys.keymap()),
+                groups(s.keys.keymap(), s.store.in_song()),
                 s.keys.message().map(str::to_owned),
                 s.keys.pending().is_some(),
                 s.keys.reserve_number_row(&s.prefs),
@@ -472,17 +482,12 @@ impl SettingsWindow {
                     .items_center()
                     .gap(px(6.))
                     .child(text(row.title, &mut list));
-                if row.step_entry {
+                if let Some((words, value)) = row.place {
                     name = name.child(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(t.text_secondary))
-                            .child(tagged(
-                                "step entry",
-                                Some("step"),
-                                t.text_secondary,
-                                &mut list,
-                            )),
+                            .child(tagged(words, Some(value), t.text_secondary, &mut list)),
                     );
                 }
                 let keys = row.keys.join("  ");

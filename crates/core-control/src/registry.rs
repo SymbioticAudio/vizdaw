@@ -6,8 +6,8 @@
 
 use crate::error::{ControlError, ErrorCode};
 use crate::keys::{KeyStroke, Modifiers, named_key};
-use crate::looper;
 use crate::params::{MAX_PATH, MAX_STRING, Params};
+use crate::{looper, pattern};
 use serde_json::{Map, Value, json};
 
 /// A parameter's type.
@@ -98,6 +98,9 @@ pub enum KeyContext {
     Global,
     /// Only while step entry is on; there it wins over a global key.
     StepEntry,
+    /// Only while the Step Editor has the keyboard; there it wins over a
+    /// global key, and step entry's wins over it.
+    StepEditor,
 }
 
 impl KeyContext {
@@ -106,6 +109,7 @@ impl KeyContext {
         match self {
             KeyContext::Global => "global",
             KeyContext::StepEntry => "step_entry",
+            KeyContext::StepEditor => "step_editor",
         }
     }
 }
@@ -293,6 +297,23 @@ const fn step(
         extra_keys: keypad,
         context: KeyContext::StepEntry,
         ..cmd(id, "Step", title, Some(key), true)
+    }
+}
+
+/// `c` on `key`, live only while the Step Editor has the keyboard.
+const fn editor_key(key: &'static str, c: CommandSpec) -> CommandSpec {
+    CommandSpec {
+        shortcut: Some(key),
+        context: KeyContext::StepEditor,
+        ..key_only(c)
+    }
+}
+
+/// "Step N": for a pad, step N of the bar shown.
+const fn pad_step(id: &'static str, title: &'static str) -> CommandSpec {
+    CommandSpec {
+        help: "Turns this step of the bar shown on or off in the selected row. Give a pad each of the sixteen in Settings \u{203A} Keys.",
+        ..key_only(cmd(id, "Pattern", title, None, true))
     }
 }
 
@@ -1170,6 +1191,7 @@ const UI_PANE_PARAMS: &[ParamSpec] = &[
             "list",
             "strip_chart",
             "drum_grid",
+            "step_editor",
             "audio_editor",
             "mixer",
             "controllers",
@@ -2146,7 +2168,7 @@ pub const GRIDS: &[(&str, i64)] = &[
 const GRID_NAMES: &[&str] = &["1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
 
 /// The latest tick a note chore or a marker takes.
-const MAX_TICK: i64 = 1 << 40;
+pub(crate) const MAX_TICK: i64 = 1 << 40;
 
 /// The loop range commands' sequence (slice s88 Task 10).
 const LOOP_SEQ: ParamSpec = opt_id_param("seq", "The sequence (default: the shown one).");
@@ -4616,6 +4638,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         Some("⌘5"),
         true,
     ),
+    CommandSpec {
+        yields: true,
+        ..key_only(cmd(
+            "editors.step_editor",
+            "Editors",
+            "Step Editor",
+            Some("⌘6"),
+            true,
+        ))
+    },
     cmd(
         "editors.piano_roll_window",
         "Editors",
@@ -4644,6 +4676,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         Some("⌥⌘4"),
         true,
     ),
+    CommandSpec {
+        yields: true,
+        ..key_only(cmd(
+            "editors.step_editor_window",
+            "Editors",
+            "Open Step Editor in Window",
+            Some("⌥⌘6"),
+            true,
+        ))
+    },
     cmd(
         "editors.close_detail",
         "Editors",
@@ -6809,7 +6851,394 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Patterns (step sequencer design, "Commands").
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::ONE_REGION,
+        help: "A pattern's name, swing and rows, each with its steps as pattern.set_steps takes them, and after how many beats the rows start together again.",
+        ..key_only(cmd("pattern.get", "Pattern", "Show Pattern", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::CREATE,
+        help: "A region with an empty pattern: the track's drum rows, or kick, snare and hi-hat, with 16 steps each.",
+        ..key_only(cmd(
+            "pattern.create",
+            "Pattern",
+            "Create Pattern",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_STEPS,
+        help: "Gives a row's steps, all at once.",
+        ..key_only(cmd(
+            "pattern.set_steps",
+            "Pattern",
+            "Change Steps",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_ROW,
+        help: "A row's name, note, steps, step size, hit length and mute.",
+        ..key_only(cmd("pattern.set_row", "Pattern", "Change Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ADD_ROW,
+        help: "Adds an empty row of 16 steps at the end of the pattern.",
+        ..key_only(cmd("pattern.add_row", "Pattern", "Add Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: pattern::ONE_ROW,
+        help: "Removes a row and its hits; the last row stays.",
+        ..key_only(cmd(
+            "pattern.remove_row",
+            "Pattern",
+            "Remove Row",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place up.",
+        ..key_only(cmd("pattern.row_up", "Pattern", "Move Row Up", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place down.",
+        ..key_only(cmd(
+            "pattern.row_down",
+            "Pattern",
+            "Move Row Down",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SPREAD,
+        help: "Places a number of hits in a row as evenly as they go.",
+        ..key_only(cmd("pattern.spread", "Pattern", "Spread Hits", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::TURN,
+        help: "Moves a row's steps earlier or later, round the row.",
+        ..key_only(cmd("pattern.turn", "Pattern", "Turn Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_SWING,
+        help: "How late the off-beat sixteenths of the pattern play.",
+        ..key_only(cmd(
+            "pattern.set_swing",
+            "Pattern",
+            "Change Swing",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_REGION,
+        help: "Makes the pattern an ordinary MIDI region with the notes it plays.",
+        ..key_only(cmd(
+            "pattern.to_notes",
+            "Pattern",
+            "Convert to Notes",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::FROM_NOTES,
+        help: "Makes a MIDI region's notes a pattern; the preview says what has to move.",
+        ..key_only(cmd(
+            "pattern.from_notes",
+            "Pattern",
+            "Make Pattern",
+            None,
+            true,
+        ))
+    },
+    // What the Step Editor does with the selected step and row.
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::SELECT,
+        help: "Selects a row and a step in the Step Editor, and opens the pattern there if it is not open.",
+        ..key_only(cmd("pattern.select", "Pattern", "Select Step", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the row below in the Step Editor.",
+        ..editor_key(
+            "↓",
+            cmd("pattern.next_row", "Pattern", "Next Row", None, true),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the row above in the Step Editor.",
+        ..editor_key(
+            "↑",
+            cmd(
+                "pattern.previous_row",
+                "Pattern",
+                "Previous Row",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the next step of the row, from the last one the first.",
+        ..editor_key(
+            "→",
+            cmd("pattern.next_step", "Pattern", "Next Step", None, true),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the step before, from the first one the last.",
+        ..editor_key(
+            "←",
+            cmd(
+                "pattern.previous_step",
+                "Pattern",
+                "Previous Step",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Shows the pattern's next bar in the Step Editor.",
+        ..key_only(cmd("pattern.next_bar", "Pattern", "Next Bar", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Shows the pattern's bar before in the Step Editor.",
+        ..key_only(cmd(
+            "pattern.previous_bar",
+            "Pattern",
+            "Previous Bar",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::SHOW_REPEATS,
+        help: "Shows the selected row's repeats under the steps instead of its velocity.",
+        ..key_only(cmd(
+            "pattern.show_repeats",
+            "Pattern",
+            "Show Repeats",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "Turns the selected step on or off.",
+        ..editor_key(
+            "Return",
+            cmd("pattern.toggle_step", "Pattern", "Toggle Step", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Makes the selected step louder by 5.",
+        ..editor_key(
+            "⇧↑",
+            cmd("pattern.velocity_up", "Pattern", "Velocity Up", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Makes the selected step softer by 5.",
+        ..editor_key(
+            "⇧↓",
+            cmd(
+                "pattern.velocity_down",
+                "Pattern",
+                "Velocity Down",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected step one more repeat, up to 8.",
+        ..editor_key(
+            "⇧→",
+            cmd("pattern.repeats_up", "Pattern", "More Repeats", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected step one repeat less.",
+        ..editor_key(
+            "⇧←",
+            cmd(
+                "pattern.repeats_down",
+                "Pattern",
+                "Fewer Repeats",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected row one step more, up to 64.",
+        ..key_only(cmd("pattern.longer", "Pattern", "Longer Row", None, true))
+    },
+    CommandSpec {
+        help: "Takes the selected row's last step away.",
+        ..key_only(cmd("pattern.shorter", "Pattern", "Shorter Row", None, true))
+    },
+    CommandSpec {
+        help: "Gives the selected row the next step size, from the shortest the longest.",
+        ..key_only(cmd(
+            "pattern.next_size",
+            "Pattern",
+            "Next Step Size",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::RENAME_ROW,
+        dialogs: &[DialogSpec {
+            name: "Rename Row",
+            when: "always",
+            always: true,
+            answered_by: &["name"],
+        }],
+        help: "Names the selected row.",
+        ..key_only(cmd(
+            "pattern.rename_row",
+            "Pattern",
+            "Rename Row",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::CHANGE_NOTE,
+        dialogs: &[DialogSpec {
+            name: "Change Note",
+            when: "always",
+            always: true,
+            answered_by: &["note"],
+        }],
+        help: "Changes the note the selected row plays.",
+        ..key_only(cmd(
+            "pattern.change_note",
+            "Pattern",
+            "Change Note",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::HIT_LENGTH,
+        dialogs: &[DialogSpec {
+            name: "Hit Length",
+            when: "always",
+            always: true,
+            answered_by: &["percent"],
+        }],
+        help: "Changes how long the selected row's hits are.",
+        ..key_only(cmd(
+            "pattern.hit_length",
+            "Pattern",
+            "Hit Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "Mutes the selected row, or lets it play again.",
+        ..key_only(cmd("pattern.mute_row", "Pattern", "Mute Row", None, true))
+    },
+    CommandSpec {
+        help: "One hit less for Spread Hits to place in the selected row.",
+        ..key_only(cmd(
+            "pattern.fewer_hits",
+            "Pattern",
+            "Fewer Hits",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "One hit more for Spread Hits to place in the selected row.",
+        ..key_only(cmd("pattern.more_hits", "Pattern", "More Hits", None, true))
+    },
+    CommandSpec {
+        help: "One percent more swing, up to 75.",
+        ..key_only(cmd("pattern.swing_up", "Pattern", "More Swing", None, true))
+    },
+    CommandSpec {
+        help: "One percent less swing, down to 50.",
+        ..key_only(cmd(
+            "pattern.swing_down",
+            "Pattern",
+            "Less Swing",
+            None,
+            true,
+        ))
+    },
+    pad_step("pattern.step_1", "Step 1"),
+    pad_step("pattern.step_2", "Step 2"),
+    pad_step("pattern.step_3", "Step 3"),
+    pad_step("pattern.step_4", "Step 4"),
+    pad_step("pattern.step_5", "Step 5"),
+    pad_step("pattern.step_6", "Step 6"),
+    pad_step("pattern.step_7", "Step 7"),
+    pad_step("pattern.step_8", "Step 8"),
+    pad_step("pattern.step_9", "Step 9"),
+    pad_step("pattern.step_10", "Step 10"),
+    pad_step("pattern.step_11", "Step 11"),
+    pad_step("pattern.step_12", "Step 12"),
+    pad_step("pattern.step_13", "Step 13"),
+    pad_step("pattern.step_14", "Step 14"),
+    pad_step("pattern.step_15", "Step 15"),
+    pad_step("pattern.step_16", "Step 16"),
 ];
+
+/// What the song holds of the features the app does not offer yet: their
+/// commands and manual pages show beside it only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InSong {
+    /// It has a pattern.
+    pub pattern: bool,
+}
+
+impl InSong {
+    /// Every one of them.
+    pub const ALL: InSong = InSong { pattern: true };
+
+    /// Whether lists leave command `id` out.
+    pub fn hides(self, id: &str) -> bool {
+        crate::track_flags::is_hidden(id) || pattern::is_hidden(id, self.pattern)
+    }
+
+    /// Whether a key or a button may be given command `id`.
+    pub fn offers_key(self, id: &str) -> bool {
+        !self.hides(id) && !pattern::needs_targets(id)
+    }
+}
 
 /// The command with `id`.
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
@@ -6948,7 +7377,8 @@ pub fn validate_args(
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
-    if let Some(m) = looper::problem(spec.id, &out) {
+    let wrong = looper::problem(spec.id, &out).or_else(|| pattern::problem(spec.id, &out));
+    if let Some(m) = wrong {
         return Err(p.error(m));
     }
     for d in spec.dialogs.iter().filter(|d| d.always) {

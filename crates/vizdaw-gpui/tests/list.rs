@@ -1436,3 +1436,18 @@ fn a_cell_whose_track_hides_ends_with_a_word(cx: &mut TestAppContext) {
     assert_eq!(said.as_deref(), Some("Not changed: its track is hidden."));
     assert!(s.transport_keys());
 }
+
+/// A pattern is not among the events: the list says where it is changed.
+#[gpui::test]
+fn the_list_says_a_pattern_is_left_out(cx: &mut TestAppContext) {
+    use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
+    let f = roll_fake();
+    let rows = vec![vizdaw_app::testing::beat_row(5, 0, 1)];
+    f.set_events(3, 31, rows);
+    let mut s = setup(cx, f);
+    let on = |lane| EditorTarget::Lane { seq: 3, lane };
+    s.update_model(|d| d.open_detail(on(31), Some(DetailEditorKind::List)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_some());
+    s.update_model(|d| d.open_detail(on(32), Some(DetailEditorKind::List)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_none());
+}

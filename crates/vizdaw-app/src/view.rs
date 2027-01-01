@@ -256,7 +256,10 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
     let mut kind = None;
     let mut view = None;
     if let Some(sent) = sent {
-        kind = DetailEditorKind::ALL.into_iter().find(|k| k.name() == sent);
+        let in_song = doc.has_pattern();
+        kind = DetailEditorKind::ALL
+            .into_iter()
+            .find(|k| k.name() == sent && k.is_available(in_song));
         view = if kind.is_some() {
             Some(PaneView::Editor)
         } else {
@@ -288,8 +291,8 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
 /// (`ui.pane` and the pane's picker): text edits end, the pane is set,
 /// then an editor kind opens the detail (or is remembered with no
 /// target), and a given `shown` wins over the detail's showing the
-/// bottom pane. A view off the pane's list is refused before anything
-/// changes: the refusal is returned.
+/// bottom pane. A view off the pane's list, or an editor the app does not
+/// offer, is refused before anything changes: the refusal is returned.
 pub fn choose(
     side: PaneSide,
     view: PaneView,
@@ -303,6 +306,9 @@ pub fn choose(
     if !side.views(setup).contains(&view) {
         return Err(off_list(view.name(), side, setup));
     }
+    if let Some(kind) = kind.filter(|k| !k.is_available(doc.has_pattern())) {
+        return Err(off_list(kind.name(), side, setup));
+    }
     doc.end_pane_edits();
     let mut set = Ok(());
     doc.update_layout(|l| set = l.views.set_pane(side, Some(view), shown, size, setup));
@@ -310,15 +316,15 @@ pub fn choose(
     let Some(kind) = kind else {
         return Ok(());
     };
-    let target = doc
-        .layout()
-        .detail
-        .as_ref()
-        .map(|d| d.target)
-        .or_else(|| doc.detail_target());
+    let target = doc.layout().detail.as_ref().map(|d| d.target);
+    let target = match kind {
+        DetailEditorKind::StepEditor => doc.step_editor_target(target),
+        _ => target.or_else(|| doc.detail_target()),
+    };
     match target {
         Some(t) => doc.open_detail_in(t, Some(kind), setup),
-        None => doc.update_layout(|l| l.last_kind = kind),
+        None if kind.is_remembered() => doc.update_layout(|l| l.last_kind = kind),
+        None => {}
     }
     if let Some(on) = shown {
         doc.update_layout(|l| l.views.setup_mut(setup).bottom.shown = on);
@@ -340,6 +346,7 @@ pub fn view_name(p: &PaneState, l: &EditorLayout) -> &'static str {
 /// `midi`, `inspector`, `nothing`, `hidden` or its view's name).
 pub fn layout_row(doc: &DocumentModel, strips: &[StripRow], dests: &[DestRow]) -> LayoutStateRow {
     let l = doc.layout();
+    let in_song = doc.has_pattern();
     let views = MainView::ALL
         .into_iter()
         .map(|main| ViewPanesRow {
@@ -359,6 +366,7 @@ pub fn layout_row(doc: &DocumentModel, strips: &[StripRow], dests: &[DestRow]) -
                             .flat_map(|v| match v {
                                 PaneView::Editor => DetailEditorKind::ALL
                                     .iter()
+                                    .filter(|k| k.is_available(in_song))
                                     .map(|k| k.name().to_owned())
                                     .collect::<Vec<_>>(),
                                 v => vec![v.name().to_owned()],

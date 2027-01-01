@@ -2,11 +2,24 @@
 //! contexts, binding and resetting, and the bindings document.
 
 use core_control::bindings::{
-    BindError, COMMAND, Chord, Keymap, MAX_CHORDS, MAX_JSON, SHIFT, default_chords,
+    BindError, COMMAND, Chord, KeyPlace, Keymap, MAX_CHORDS, MAX_JSON, SHIFT, default_chords,
 };
 use core_control::registry::{COMMANDS, Class, CommandSpec, KeyContext};
 use proptest::prelude::*;
 use serde_json::json;
+
+const ENTERING: KeyPlace = KeyPlace {
+    step_entry: true,
+    step_editor: false,
+};
+const EDITING: KeyPlace = KeyPlace {
+    step_entry: false,
+    step_editor: true,
+};
+const BOTH: KeyPlace = KeyPlace {
+    step_entry: true,
+    step_editor: true,
+};
 
 fn c(text: &str) -> Chord {
     Chord::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -126,45 +139,48 @@ fn the_registrys_defaults_parse_and_never_collide() {
     }
     assert!(no_collisions(&k));
     assert_eq!(
-        k.lookup(c("Space"), false, false),
+        k.lookup(c("Space"), KeyPlace::default(), false),
         Some("transport.play_stop")
     );
-    assert_eq!(k.lookup(c("⌘S"), true, true), Some("file.save"));
+    assert_eq!(k.lookup(c("⌘S"), ENTERING, true), Some("file.save"));
     assert_eq!(
-        k.lookup(c("⌥⌘1"), false, false),
+        k.lookup(c("⌥⌘1"), KeyPlace::default(), false),
         Some("editors.piano_roll_window")
     );
-    assert_eq!(k.lookup(c("X"), false, false), None);
+    assert_eq!(k.lookup(c("X"), KeyPlace::default(), false), None);
 }
 
 #[test]
 fn step_entry_keys_win_while_it_is_on_unless_the_number_row_is_reserved() {
     let k = Keymap::new(TABLE);
     assert!(no_collisions(&k));
-    assert_eq!(k.lookup(c("1"), false, false), Some("locator.go_1"));
-    assert_eq!(k.lookup(c("1"), true, false), Some("step.whole"));
     assert_eq!(
-        k.lookup(c("1"), true, true),
+        k.lookup(c("1"), KeyPlace::default(), false),
+        Some("locator.go_1")
+    );
+    assert_eq!(k.lookup(c("1"), ENTERING, false), Some("step.whole"));
+    assert_eq!(
+        k.lookup(c("1"), ENTERING, true),
         Some("locator.go_1"),
         "the row is the locators'"
     );
     assert_eq!(
-        k.lookup(c("Keypad1"), true, true),
+        k.lookup(c("Keypad1"), ENTERING, true),
         Some("step.whole"),
         "the keypad still enters"
     );
     assert_eq!(
-        k.lookup(c("Keypad1"), false, false),
+        k.lookup(c("Keypad1"), KeyPlace::default(), false),
         None,
         "step keys are off outside step entry"
     );
     assert_eq!(
-        k.lookup(c("."), true, true),
+        k.lookup(c("."), ENTERING, true),
         Some("step.dot"),
         "only the number row is reserved"
     );
     assert_eq!(
-        k.lookup(c("S"), true, false),
+        k.lookup(c("S"), ENTERING, false),
         Some("transport.stop"),
         "global keys still work"
     );
@@ -175,7 +191,11 @@ fn binding_refuses_a_taken_key_unless_it_replaces() {
     let mut k = Keymap::default();
     k.bind("file.save", &[c("⌘J"), c("⌘J")], false).unwrap();
     assert_eq!(k.chords("file.save"), vec![c("⌘J")], "deduplicated");
-    assert_eq!(k.lookup(c("⌘S"), false, false), None, "⌘S is free now");
+    assert_eq!(
+        k.lookup(c("⌘S"), KeyPlace::default(), false),
+        None,
+        "⌘S is free now"
+    );
     let e = k.bind("edit.undo", &[c("⌘J")], false).unwrap_err();
     assert_eq!(
         e,
@@ -187,7 +207,10 @@ fn binding_refuses_a_taken_key_unless_it_replaces() {
     assert_eq!(e.to_string(), "⌘J is the key of “Save”");
     k.bind("edit.undo", &[c("⌘J"), c("⌘Z")], true).unwrap();
     assert_eq!(k.chords("file.save"), Vec::<Chord>::new(), "taken away");
-    assert_eq!(k.lookup(c("⌘J"), false, false), Some("edit.undo"));
+    assert_eq!(
+        k.lookup(c("⌘J"), KeyPlace::default(), false),
+        Some("edit.undo")
+    );
     assert_eq!(
         k.bind("nope.nope", &[], false),
         Err(BindError::UnknownCommand("nope.nope".into()))
@@ -383,6 +406,148 @@ fn a_slot_clashes_with_a_global_or_a_step_entry_key() {
     assert_eq!(k.slot_clash("nope", 0), None, "not a key");
 }
 
+/// The Step Editor's own keys, as Settings › Keys and its manual page list
+/// them.
+const EDITOR_KEYS: [(&str, &str); 9] = [
+    ("←", "pattern.previous_step"),
+    ("→", "pattern.next_step"),
+    ("↑", "pattern.previous_row"),
+    ("↓", "pattern.next_row"),
+    ("Return", "pattern.toggle_step"),
+    ("⇧↑", "pattern.velocity_up"),
+    ("⇧↓", "pattern.velocity_down"),
+    ("⇧→", "pattern.repeats_up"),
+    ("⇧←", "pattern.repeats_down"),
+];
+
+#[test]
+fn the_step_editor_has_its_own_keys() {
+    let k = Keymap::default();
+    for (key, id) in EDITOR_KEYS {
+        assert_eq!(k.lookup(c(key), EDITING, false), Some(id), "{key}");
+        assert_eq!(k.lookup(c(key), BOTH, false), Some(id), "{key}, entering");
+        assert_ne!(
+            k.lookup(c(key), KeyPlace::default(), false),
+            Some(id),
+            "{key} elsewhere"
+        );
+    }
+    let own: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|s| s.context == KeyContext::StepEditor)
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(own.len(), EDITOR_KEYS.len(), "{own:?}");
+    assert_eq!(KeyContext::StepEditor.name(), "step_editor");
+}
+
+#[test]
+fn return_toggles_only_in_the_step_editor() {
+    let k = Keymap::default();
+    let ret = |place| k.lookup(c("Return"), place, false);
+    assert_eq!(ret(EDITING), Some("pattern.toggle_step"));
+    assert_eq!(ret(KeyPlace::default()), Some("transport.return_to_start"));
+    assert_eq!(ret(ENTERING), Some("transport.return_to_start"));
+}
+
+#[test]
+fn space_still_plays() {
+    let k = Keymap::default();
+    for place in [KeyPlace::default(), EDITING, BOTH] {
+        assert_eq!(
+            k.lookup(c("Space"), place, false),
+            Some("transport.play_stop")
+        );
+    }
+}
+
+#[test]
+fn arrows_select_tracks_elsewhere() {
+    let k = Keymap::default();
+    for (key, id) in [("↑", "track.select_previous"), ("↓", "track.select_next")] {
+        assert_eq!(k.lookup(c(key), KeyPlace::default(), false), Some(id));
+    }
+}
+
+#[test]
+fn a_key_can_be_used_once_in_each_place() {
+    let mut k = Keymap::default();
+    // J in all three.
+    for id in ["transport.stop", "step.rest", "pattern.toggle_step"] {
+        k.bind(id, &[c("J")], false).unwrap();
+    }
+    let j = |k: &Keymap, place| k.lookup(c("J"), place, false);
+    assert_eq!(j(&k, KeyPlace::default()), Some("transport.stop"));
+    assert_eq!(j(&k, EDITING), Some("pattern.toggle_step"));
+    assert_eq!(j(&k, ENTERING), Some("step.rest"));
+    assert_eq!(j(&k, BOTH), Some("step.rest"), "step entry's first");
+    // A second one in the same place is refused.
+    assert_eq!(
+        k.bind("pattern.velocity_up", &[c("J")], false),
+        Err(BindError::Taken {
+            chord: c("J"),
+            other: "pattern.toggle_step",
+        })
+    );
+    k.bind("pattern.velocity_up", &[c("J")], true).unwrap();
+    assert_eq!(j(&k, EDITING), Some("pattern.velocity_up"));
+    assert_eq!(j(&k, KeyPlace::default()), Some("transport.stop"));
+    let (again, skipped) = Keymap::from_json(COMMANDS, &k.to_json()).unwrap();
+    assert_eq!((again, skipped), (k, vec![]));
+}
+
+/// The number row kept for locators is kept in the Step Editor too.
+#[test]
+fn a_reserved_number_row_is_not_the_step_editors() {
+    let mut k = Keymap::default();
+    k.bind("pattern.toggle_step", &[c("1")], false).unwrap();
+    assert_eq!(
+        k.lookup(c("1"), EDITING, false),
+        Some("pattern.toggle_step")
+    );
+    assert_eq!(k.lookup(c("1"), EDITING, true), Some("locator.go_1"));
+}
+
+/// A keys file from before the Step Editor had keys: nothing in it
+/// changes, and it is written back as it was.
+#[test]
+fn a_keys_file_from_before_opens_unchanged() {
+    let old = json!({"vizdaw_keys": 1, "bindings": {
+        "file.save": ["Return"],
+        "step.rest": ["→"],
+        "track.select_next": ["⇧↓", "↓"],
+        "transport.return_to_start": ["Home"],
+    }})
+    .to_string();
+    let (k, skipped) = Keymap::from_json(COMMANDS, &old).unwrap();
+    assert_eq!(skipped, Vec::<String>::new());
+    let at = |key, place| k.lookup(c(key), place, false);
+    assert_eq!(at("Return", KeyPlace::default()), Some("file.save"));
+    assert_eq!(at("→", ENTERING), Some("step.rest"));
+    assert_eq!(at("→", BOTH), Some("step.rest"));
+    assert_eq!(at("⇧↓", KeyPlace::default()), Some("track.select_next"));
+    assert_eq!(at("Return", EDITING), Some("pattern.toggle_step"));
+    let written: serde_json::Value = serde_json::from_str(&k.to_json()).unwrap();
+    let read: serde_json::Value = serde_json::from_str(&old).unwrap();
+    assert_eq!(written, read);
+}
+
+/// A slot would never be pressed in the Step Editor: it says so.
+#[test]
+fn a_slot_clashes_with_a_step_editor_key() {
+    let k = Keymap::default();
+    assert_eq!(
+        k.slot_clash("left", 0),
+        Some("pattern.previous_step"),
+        "a key of the Step Editor only"
+    );
+    assert_eq!(
+        k.slot_clash("return", 0),
+        Some("transport.return_to_start"),
+        "global first"
+    );
+}
+
 /// A slot cannot take a key macOS or the app menu keeps (final review
 /// M-4): the clash names that key's title.
 #[test]
@@ -414,7 +579,10 @@ fn a_keys_file_key_wins_over_a_new_default() {
     };
     let (k, skipped) = load(json!({"transport.loop": ["Keypad+"]}));
     assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(k.lookup(c("Keypad+"), false, false), Some("transport.loop"));
+    assert_eq!(
+        k.lookup(c("Keypad+"), KeyPlace::default(), false),
+        Some("transport.loop")
+    );
     assert_eq!(k.chords("transport.loop"), vec![c("Keypad+")]);
     assert_eq!(k.chords("transport.fast_forward"), vec![c("⇧.")]);
     assert_eq!(
@@ -422,7 +590,7 @@ fn a_keys_file_key_wins_over_a_new_default() {
         vec![c("⇧,"), c("Keypad-")],
         "untouched"
     );
-    assert_eq!(k.lookup(c("Keypad+"), true, false), Some("step.tie"));
+    assert_eq!(k.lookup(c("Keypad+"), ENTERING, false), Some("step.tie"));
 
     let (k, skipped) = load(json!({}));
     assert!(skipped.is_empty());
@@ -435,7 +603,7 @@ fn a_keys_file_key_wins_over_a_new_default() {
     let (k, skipped) = load(json!({"transport.fast_forward": ["Keypad+"]}));
     assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(
-        k.lookup(c("Keypad+"), false, false),
+        k.lookup(c("Keypad+"), KeyPlace::default(), false),
         Some("transport.fast_forward")
     );
     // Bound explicitly, it is a user binding like any other.
@@ -445,7 +613,7 @@ fn a_keys_file_key_wins_over_a_new_default() {
     }));
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(
-        k.lookup(c("Keypad+"), false, false),
+        k.lookup(c("Keypad+"), KeyPlace::default(), false),
         Some("transport.fast_forward")
     );
 }
@@ -458,7 +626,10 @@ fn a_keys_file_key_wins_over_the_track_defaults() {
     let file = json!({"vizdaw_keys": 1, "bindings": {"transport.loop": ["⌥⌘A"]}});
     let (k, skipped) = Keymap::from_json(COMMANDS, &file.to_string()).unwrap();
     assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(k.lookup(opt_cmd_a, false, false), Some("transport.loop"));
+    assert_eq!(
+        k.lookup(opt_cmd_a, KeyPlace::default(), false),
+        Some("transport.loop")
+    );
     assert!(k.chords("track.new_audio").is_empty());
     assert_eq!(k.chords("track.new_instrument"), vec![opt_cmd_s]);
     let k = Keymap::new(COMMANDS);
@@ -513,10 +684,16 @@ fn a_users_shift_cmd_slash_wins_over_help_search() {
 #[test]
 fn a_saved_key_wins_over_a_new_default() {
     for (key, new) in [("⌘L", "edit.loop_regions"), ("⌘K", "edit.repeat")] {
-        assert_eq!(Keymap::default().lookup(c(key), false, false), Some(new));
+        assert_eq!(
+            Keymap::default().lookup(c(key), KeyPlace::default(), false),
+            Some(new)
+        );
         let saved = format!(r#"{{"vizdaw_keys":1,"bindings":{{"file.save":["{key}"]}}}}"#);
         let (k, skipped) = Keymap::from_json(core_control::registry::COMMANDS, &saved).unwrap();
-        assert_eq!(k.lookup(c(key), false, false), Some("file.save"));
+        assert_eq!(
+            k.lookup(c(key), KeyPlace::default(), false),
+            Some("file.save")
+        );
         assert_eq!(skipped, Vec::<String>::new());
     }
 }

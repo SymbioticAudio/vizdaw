@@ -500,3 +500,56 @@ fn step_entry_follows_the_drawing_rule() {
     assert!(regions(&s).is_empty());
     assert!(notes(&s, song, lane).is_empty());
 }
+
+/// A chord over the later passes of a loop "until next region" leaves it
+/// playing: its region starts where the loop does, as a recording's (MIDI
+/// regions, owner 2026-12-23). The next one joins that region.
+#[test]
+fn a_chord_over_a_loop_until_the_next_region_does_not_stop_it() {
+    use vizdaw_ffi::EditCommand;
+    use vizdaw_ffi::edit::RegionEdit;
+    let (s, song, lane) = song();
+    let edit = |edit| s.edit(EditCommand::Region { edit }, None).unwrap();
+    edit(RegionEdit::Insert {
+        seq: song,
+        lane,
+        tick: BAR,
+        length: BAR,
+        name: None,
+        events: vec![],
+    });
+    let looped = s.regions(song, Some(lane)).unwrap()[0].event;
+    edit(RegionEdit::SetLoop {
+        regions: vec![looped],
+        loops: 0,
+    });
+    let passes = s.loop_ghosts(song, lane, looped).unwrap();
+    assert!(passes.len() > 2, "{passes:?}");
+    let chord = |pitch| StepInputRow::Notes {
+        notes: vec![note(pitch)],
+    };
+    let mut st = step_state_new(3 * BAR + Q);
+    assert!(step(&s, song, lane, &mut st, chord(60)));
+    let regions = || -> Vec<(i64, u64)> {
+        let all = s.regions(song, Some(lane)).unwrap();
+        let new = all.iter().filter(|r| r.event != looped);
+        new.map(|r| (r.tick, r.length)).collect()
+    };
+    assert_eq!(regions(), [(BAR, 3 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+    let label = s.snapshot().unwrap().undo_label;
+    assert_eq!(label.as_deref(), Some("Step Entry"));
+    st.tick = 2 * BAR;
+    assert!(step(&s, song, lane, &mut st, chord(62)));
+    assert_eq!(regions().len(), 1);
+    // Past its end it grows; each step does not add a region.
+    st.tick = 5 * BAR;
+    assert!(step(&s, song, lane, &mut st, chord(62)));
+    assert_eq!(regions(), [(BAR, 5 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+    // Before the loop the drawing rule is as it was.
+    st.tick = 0;
+    assert!(step(&s, song, lane, &mut st, chord(64)));
+    assert_eq!(regions(), [(0, BAR as u64), (BAR, 5 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+}

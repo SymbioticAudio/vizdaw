@@ -21,7 +21,7 @@ pub use crate::destination_commands::DESTINATION_COMMANDS;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
 use crate::editor::{
-    DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, Tool, TornId,
+    DetailEditorKind, DetailSlot, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, Tool, TornId,
 };
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
 use crate::list::MapChange;
@@ -95,10 +95,12 @@ pub const EDITOR_COMMANDS: &[&str] = &[
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.step_editor",
     "editors.piano_roll_window",
     "editors.list_window",
     "editors.strip_chart_window",
     "editors.drum_grid_window",
+    "editors.step_editor_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -179,22 +181,24 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "destination.set_midi_mix",
 ];
 
-/// The Editors menu's Open … in Window commands (⌥⌘1–⌥⌘4) and the editor
+/// The Editors menu's Open … in Window commands (⌥⌘1–⌥⌘4, ⌥⌘6) and the editor
 /// each opens (`M/ControlCommands.swift:291`, `S/AppCommands.swift:206-212`).
-pub const WINDOW_COMMANDS: [(&str, DetailEditorKind); 4] = [
+pub const WINDOW_COMMANDS: [(&str, DetailEditorKind); 5] = [
     ("editors.piano_roll_window", DetailEditorKind::PianoRoll),
     ("editors.list_window", DetailEditorKind::List),
     ("editors.strip_chart_window", DetailEditorKind::StripChart),
     ("editors.drum_grid_window", DetailEditorKind::DrumGrid),
+    ("editors.step_editor_window", DetailEditorKind::StepEditor),
 ];
 
-/// The Editors menu's ⌘1–⌘4 and the editor each shows
+/// The Editors menu's ⌘1–⌘4 and ⌘6, and the editor each shows
 /// (`M/ControlCommands.swift:287-290`).
-const DETAIL_COMMANDS: [(&str, DetailEditorKind); 4] = [
+const DETAIL_COMMANDS: [(&str, DetailEditorKind); 5] = [
     ("editors.piano_roll", DetailEditorKind::PianoRoll),
     ("editors.list", DetailEditorKind::List),
     ("editors.strip_chart", DetailEditorKind::StripChart),
     ("editors.drum_grid", DetailEditorKind::DrumGrid),
+    ("editors.step_editor", DetailEditorKind::StepEditor),
 ];
 
 const NO_DETAIL: &str = "No detail editor is open.";
@@ -601,6 +605,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
+    if crate::step_editor::is_command(id) {
+        return crate::step_editor::enabled(id, doc);
+    }
     if EDITOR_COMMANDS.contains(&id) {
         return match id {
             "editors.close_detail" => doc.layout().detail.is_some(),
@@ -608,6 +615,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
             _ if NudgeDirection::of_command(id).is_some() => nudge_ready(doc),
             // A drag keeps the tool it began with.
             _ if tool_of(id).is_some() => !doc.gesture_open(),
+            _ if core_control::pattern::EDITOR_IDS.contains(&id) => {
+                DetailEditorKind::StepEditor.is_available(doc.has_pattern())
+            }
             _ => true,
         };
     }
@@ -715,6 +725,16 @@ pub fn perform_from_menu_in(
     }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
+    }
+    // What the app does not offer yet does nothing, and says nothing.
+    if core_control::pattern::is_hidden(id, doc.has_pattern()) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
+    if crate::step_editor::is_command(id) {
+        return crate::step_editor::run_key(id, doc, window).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
     }
     if EDITOR_COMMANDS.contains(&id) {
         return run_editor(id, &[], doc, window).map_err(|e| refused(doc, e));
@@ -870,6 +890,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
+        _ if crate::step_editor::is_command(id) => crate::step_editor::is_on(id, doc),
         _ => crate::view::is_on(id, doc),
     }
 }
@@ -947,6 +968,12 @@ fn run_quietly(
     doc: &mut DocumentModel,
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
+    if crate::step_editor::is_command(id) {
+        if let Some(w) = window {
+            doc.step_editor_used(DetailSlot::Window(w));
+        }
+        return crate::step_editor::run(id, args, doc);
+    }
     // The gap slice's new commands run through the translator table.
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);
@@ -1333,6 +1360,9 @@ fn run_editor(
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
+    if core_control::pattern::is_hidden(id, doc.has_pattern()) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
     if let Some(&(_, kind)) = WINDOW_COMMANDS.iter().find(|(w, _)| *w == id) {
         // `S/AppCommands.swift:209`: from a window, a copy of its detail;
         // a window that is gone tears off nothing.

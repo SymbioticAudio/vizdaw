@@ -471,11 +471,12 @@ fn command_editor(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let in_song = AppState::global(cx).read(cx).store.in_song();
     let (label_input, rows, too_long, stale) = {
         let s = state.read(cx);
         (
             s.label.clone(),
-            s.c.commands(query.read(cx).text()),
+            s.c.commands(query.read(cx).text(), in_song),
             s.too_long(cx),
             s.c.stale(n),
         )

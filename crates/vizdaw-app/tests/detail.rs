@@ -284,9 +284,27 @@ fn the_detail_reads_and_writes_the_swift_shapes() {
             "target": {"block": {"seq": 3, "lane": 31, "start": 0, "end": 10}}})
     );
     let names: Vec<_> = DetailEditorKind::ALL.iter().map(|k| k.name()).collect();
-    assert_eq!(names, ["piano_roll", "list", "strip_chart", "drum_grid"]);
+    assert_eq!(
+        names,
+        [
+            "piano_roll",
+            "list",
+            "strip_chart",
+            "drum_grid",
+            "step_editor"
+        ]
+    );
     let titles: Vec<_> = DetailEditorKind::ALL.iter().map(|k| k.title()).collect();
-    assert_eq!(titles, ["Piano Roll", "List", "Strip Chart", "Drum Grid"]);
+    assert_eq!(
+        titles,
+        [
+            "Piano Roll",
+            "List",
+            "Strip Chart",
+            "Drum Grid",
+            "Step Editor"
+        ]
+    );
     // A list filter is kept with its Swift keys.
     let l = EditorLayout::decode(Some(
         r#"{"detail":{"kind":"list","target":{"lane":{"seq":3,"lane":31}},"listFilter":{"hiddenKinds":["cc"],"shownDests":[2]}}}"#,
@@ -349,10 +367,14 @@ fn a_block_target_at_the_tick_limits_does_not_overflow() {
 }
 
 /// Every editor kind is one this app has (the Drum Grid since slice
-/// 10d).
+/// 10d); the Step Editor beside a pattern.
 #[test]
 fn every_editor_is_available() {
-    assert!(DetailEditorKind::ALL.into_iter().all(|k| k.is_available()));
+    assert!(
+        DetailEditorKind::ALL
+            .into_iter()
+            .all(|k| k.is_available(true))
+    );
 }
 
 /// A song saved with a Strip Chart as the last used editor: a

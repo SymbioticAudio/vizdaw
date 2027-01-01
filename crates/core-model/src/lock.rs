@@ -9,7 +9,7 @@
 use crate::automation::{AutomationTarget, strip_of};
 use crate::command::{
     AudioCmd, BounceCmd, Command, DrumCmd, EventCmd, GroupCmd, LaneCmd, LooperCmd, MediaCmd,
-    MixerCmd, ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
+    MixerCmd, PatternCmd, ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use crate::document::Document;
 use crate::error::{ModelError, Result};
@@ -148,6 +148,19 @@ pub fn rule(cmd: &Command) -> LockRule {
             | RegionCmd::SetName { .. }
             | RegionCmd::SetLoop { .. }
             | RegionCmd::Join { .. } => Checked,
+        },
+        Command::Pattern(c) => match c {
+            PatternCmd::Create { .. }
+            | PatternCmd::SetSteps { .. }
+            | PatternCmd::SetRow { .. }
+            | PatternCmd::AddRow { .. }
+            | PatternCmd::RemoveRow { .. }
+            | PatternCmd::MoveRow { .. }
+            | PatternCmd::Spread { .. }
+            | PatternCmd::Turn { .. }
+            | PatternCmd::SetSwing { .. }
+            | PatternCmd::ToNotes { .. }
+            | PatternCmd::FromNotes { .. } => Checked,
         },
         Command::Routing(c) => match c {
             RoutingCmd::EditDestination { .. }

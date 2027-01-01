@@ -1225,7 +1225,7 @@ fn owner_rules(
     };
     if !heuristic {
         assert_eq!(
-            count(text::CONFLICT_TAKE),
+            count(text::CONFLICT_TAKE) + count(text::THEIRS_TAKE),
             e.takes.len() as u64,
             "one take line per track: {:#?}",
             report.items

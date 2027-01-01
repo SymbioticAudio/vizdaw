@@ -478,7 +478,7 @@ impl DocumentModel {
                 .map(|l| (l.seq, l.lane))
                 .collect(),
             DetailEditorKind::StripChart => self.strip_lane(slot.into()).into_iter().collect(),
-            DetailEditorKind::List | DetailEditorKind::DrumGrid => {
+            DetailEditorKind::List | DetailEditorKind::DrumGrid | DetailEditorKind::StepEditor => {
                 let seq = d.target.seq();
                 d.target.lane().map(|l| (seq, l)).into_iter().collect()
             }

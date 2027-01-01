@@ -228,23 +228,32 @@ impl Element for PopupList {
         cx: &mut App,
     ) {
         laid.list.paint(window, cx);
-        let scroll = &laid.kept.scroll;
-        let more = scroll.max_offset().y;
-        if more <= Pixels::ZERO {
-            return;
+        if let Some(thumb) = thumb(bounds, &laid.kept.scroll) {
+            paint_thumb(thumb, window);
         }
-        // The thumb: where the part in view is in the whole.
-        let track = bounds.size.height - px(4.);
-        let tall = (track * (bounds.size.height / (bounds.size.height + more))).max(px(THUMB.1));
-        let down = (track - tall) * (-scroll.offset().y / more);
-        let thumb = Bounds::new(
-            point(
-                bounds.right() - px(THUMB.0 + 2.),
-                bounds.top() + px(2.) + down,
-            ),
-            size(px(THUMB.0), tall),
-        );
-        let colour = rgb(crate::transport_bar::colors::dim());
-        window.paint_quad(fill(thumb, colour).corner_radii(px(THUMB.0 / 2.)));
     }
+}
+
+/// The thumb at the right of `bounds`, whose content `scroll` moves: where
+/// the part in view is in the whole. None when all of it is in view.
+pub(crate) fn thumb(bounds: Bounds<Pixels>, scroll: &ScrollHandle) -> Option<Bounds<Pixels>> {
+    let more = scroll.max_offset().y;
+    if more <= Pixels::ZERO {
+        return None;
+    }
+    let track = bounds.size.height - px(4.);
+    let tall = (track * (bounds.size.height / (bounds.size.height + more))).max(px(THUMB.1));
+    let down = (track - tall) * (-scroll.offset().y / more);
+    Some(Bounds::new(
+        point(
+            bounds.right() - px(THUMB.0 + 2.),
+            bounds.top() + px(2.) + down,
+        ),
+        size(px(THUMB.0), tall),
+    ))
+}
+
+pub(crate) fn paint_thumb(thumb: Bounds<Pixels>, window: &mut Window) {
+    let colour = rgb(crate::transport_bar::colors::dim());
+    window.paint_quad(fill(thumb, colour).corner_radii(px(THUMB.0 / 2.)));
 }

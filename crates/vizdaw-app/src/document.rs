@@ -3,6 +3,8 @@
 
 mod block_drag;
 mod editing;
+pub(crate) use editing::plain_refusal;
+pub use editing::{PATTERNS_UNCHANGED, sentences};
 mod recovery;
 
 pub use recovery::{
@@ -24,6 +26,7 @@ use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
 
 use crate::alerts::{AlertItem, error_message};
 use crate::editor::{EditorModel, GESTURE_OPEN};
+use crate::pattern_hits::{PatternOffer, PatternsRead};
 use crate::session::DocSession;
 
 /// How many idle problem lines a document keeps (Swift
@@ -257,6 +260,8 @@ pub struct DocumentModel {
     /// A surface's button is running (ruling T9-1): the keys a text field
     /// holds back act regardless.
     pub(crate) surface_acting: bool,
+    /// The pattern the refusal in the status line offers to convert.
+    pub(crate) pattern_offer: Option<PatternOffer>,
     /// MIDI learn: the banner, the maps and their sheet (slice 9d).
     pub learn: crate::learn::LearnModel,
     /// The Select and Modify panel (slice 10b).
@@ -276,6 +281,8 @@ pub struct DocumentModel {
     /// The grid last pressed in, which the Drum menu acts on
     /// (`M/DocumentModel.swift:396`).
     pub(crate) active_drum_grid: Option<crate::editor::DetailSlot>,
+    /// What each Step Editor has selected, and its drag.
+    pub(crate) step_editors: crate::step_editor::StepEditors,
     /// The extend every grid's strokes call (`None`: the core's; a test
     /// seam).
     pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
@@ -330,6 +337,10 @@ struct Reads {
     /// Whether a sequence holds loose events, and the snapshot version
     /// it was read at.
     loose: HashMap<u64, (u64, bool)>,
+    /// Whether the song holds a pattern, likewise.
+    pattern: Option<(u64, bool)>,
+    /// Each track's patterns and their hits.
+    patterns: HashMap<(u64, u64), PatternsRead>,
     /// The tracks whose events read failed (not Busy), by the snapshot
     /// version: their empty rows say nothing about what they hold.
     event_failures: HashMap<(u64, u64), u64>,
@@ -487,6 +498,7 @@ impl DocumentModel {
             watch_steps: false,
             sent_count_in: None,
             surface_acting: false,
+            pattern_offer: None,
             learn,
             select_modify: Default::default(),
             nudge_settings: Default::default(),
@@ -494,6 +506,7 @@ impl DocumentModel {
             arrange_lanes: Default::default(),
             drum_grids: Default::default(),
             active_drum_grid: None,
+            step_editors: Default::default(),
             drum_extend: None,
             clipboard: Default::default(),
             clip_home: crate::clipboard::new_home(),
@@ -526,20 +539,24 @@ impl DocumentModel {
     /// Takes a new snapshot: keeps the shown sequence if it still exists
     /// (else the first top-level one) and refetches lanes if needed.
     pub fn apply(&mut self, s: DocSnapshot) {
-        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref())
-            && self.watch_steps
-        {
-            self.steps_seen.push(e);
+        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref()) {
+            if e == StepEvent::Undo {
+                self.step_edit_undone();
+            }
+            if self.watch_steps {
+                self.steps_seen.push(e);
+            }
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
-            self.say(s.edit_notes.join(" "));
+            self.say(sentences(&s.edit_notes));
         }
         let gone = self
             .selected_seq
             .is_none_or(|id| !s.sequences.iter().any(|q| q.id == id));
         if gone {
             self.selected_seq = first_sequence(&s);
+            self.drop_pattern_offer();
             // The MIDI FX editor closes with the sequence it showed.
             self.input_fx.close();
         }
@@ -568,15 +585,16 @@ impl DocumentModel {
             self.end_text_editing(crate::sequences::SLOT_OWNER);
         }
         let slots = self.slot_states();
-        self.editor.prune(&s);
         {
             let reads = self.reads.get_mut().unwrap_or_else(|e| e.into_inner());
             reads
                 .rows
                 .retain(|seq, _| s.sequences.iter().any(|q| q.id == *seq));
-            reads.events.retain(|(seq, lane), _| {
+            let there = |(seq, lane): &(u64, u64)| {
                 s.lane_revs.iter().any(|r| r.seq == *seq && r.lane == *lane)
-            });
+            };
+            reads.events.retain(|track, _| there(track));
+            reads.patterns.retain(|track, _| there(track));
         }
         if moved {
             self.waves.document_changed();
@@ -585,6 +603,10 @@ impl DocumentModel {
             self.select_modify.snapshot_moved();
         }
         self.snapshot = s;
+        // A pattern can leave its track in the change that deletes it: its
+        // editors go along before those of the track close.
+        self.follow_moved_patterns();
+        self.editor.prune(&self.snapshot);
         // A selected strip can go with no mixer showing (an Undo of Add
         // Bus): no refetch prunes the selection then.
         if moved && !self.selected_strips().is_empty() {
@@ -601,6 +623,7 @@ impl DocumentModel {
         self.check_step_target();
         // An editor on a region that is gone shows its track.
         self.drop_gone_regions();
+        self.step_rows_changed();
         self.after_sync();
         // A pruned pane or window: each editor's slot follows (after the
         // gesture's own check, which says why it ended).
@@ -783,6 +806,7 @@ impl DocumentModel {
             return;
         }
         self.selected_seq = seq;
+        self.drop_pattern_offer();
         self.input_fx.close();
         self.refresh_lanes();
         // Step entry ends the moment another sequence is shown.
@@ -976,6 +1000,30 @@ impl DocumentModel {
                 loose
             }
         }
+    }
+
+    /// Whether any take of the song holds a pattern. Read once per
+    /// snapshot version.
+    pub fn has_pattern(&self) -> bool {
+        let version = self.snapshot.version;
+        let mut reads = lock(&self.reads);
+        match reads.pattern {
+            Some((v, has)) if v == version => has,
+            _ => {
+                let has = self.session.has_pattern();
+                reads.pattern = Some((version, has));
+                has
+            }
+        }
+    }
+
+    /// Track `lane` of `seq`'s patterns as last read, and at which version.
+    pub(crate) fn patterns_held(&self, seq: u64, lane: u64) -> Option<PatternsRead> {
+        lock(&self.reads).patterns.get(&(seq, lane)).cloned()
+    }
+
+    pub(crate) fn hold_patterns(&self, seq: u64, lane: u64, read: PatternsRead) {
+        lock(&self.reads).patterns.insert((seq, lane), read);
     }
 
     /// Track `lane` (of the shown sequence)'s events in time order: see

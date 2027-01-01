@@ -39,7 +39,11 @@ struct Setup {
 }
 
 fn setup(cx: &mut TestAppContext) -> Setup {
-    let fake = Arc::new(demo_fake());
+    setup_with(cx, demo_fake())
+}
+
+fn setup_with(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
+    let fake = Arc::new(fake);
     let shared = fake.clone();
     let store = DocumentStore::new(
         Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
@@ -514,6 +518,7 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor",
             "Mixer"
         ]
@@ -561,6 +566,7 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor"
         ]
     );
@@ -853,4 +859,32 @@ fn a_drag_ends_when_its_pane_changes(cx: &mut TestAppContext) {
     s.move_to(point(at.x + px(90.), at.y));
     s.release(point(at.x + px(90.), at.y));
     assert_eq!(s.pane(PaneSide::Left).size, 300.);
+}
+
+/// The bottom pane's picker has the Step Editor beside a pattern only.
+#[gpui::test]
+fn the_picker_has_the_step_editor_beside_a_pattern(cx: &mut TestAppContext) {
+    let fake = demo_fake();
+    fake.set_events(3, 31, vec![vizdaw_app::testing::beat_row(5, 0, 1)]);
+    let mut s = setup_with(cx, fake);
+    s.click_picker(BOTTOM);
+    assert_eq!(
+        s.menu_items()[..5],
+        [
+            "Piano Roll",
+            "List",
+            "Strip Chart",
+            "Drum Grid",
+            "Step Editor"
+        ]
+    );
+    s.click("menuitem", "Step Editor");
+    assert_eq!(
+        s.model(|d| d.layout().detail.as_ref().map(|d| d.kind)),
+        Some(DetailEditorKind::StepEditor)
+    );
+    assert_eq!(
+        s.picker(BOTTOM).and_then(|e| e.value).as_deref(),
+        Some("Step Editor")
+    );
 }

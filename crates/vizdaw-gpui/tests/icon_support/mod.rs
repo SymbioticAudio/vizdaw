@@ -18,8 +18,8 @@ use vizdaw_app::editor::{DetailEditorKind, EditorTarget, PaneView};
 use vizdaw_app::select_modify::model::{DroppedAxis, ModifyRequest};
 use vizdaw_app::select_modify::{ModifyConfig, PanelTask};
 use vizdaw_app::testing::{
-    FakeCore, FakeSession, JobScript, audio_fake, demo_fake, drum_fake, editor_fake, ext_dest,
-    groups_fake, lane_row, mixer_fake, roll_fake, slot_row, vca_row,
+    FakeCore, FakeSession, JobScript, audio_fake, beat_row, demo_fake, drum_fake, editor_fake,
+    ext_dest, groups_fake, lane_row, mixer_fake, roll_fake, slot_row, vca_row,
 };
 use vizdaw_app::transport_bar::TransportLayout;
 use vizdaw_app::{DocumentModel, DocumentStore, Prefs};
@@ -187,6 +187,7 @@ pub fn empty_detail(cx: &mut TestAppContext) -> Setup {
 /// on Chords and its two notes.
 pub fn editor(cx: &mut TestAppContext, kind: DetailEditorKind) -> Setup {
     let (fake, lane) = match kind {
+        DetailEditorKind::StepEditor => return step_editor(cx),
         DetailEditorKind::DrumGrid => (drum_fake(), 40),
         _ => (roll_fake(), 31),
     };
@@ -194,6 +195,22 @@ pub fn editor(cx: &mut TestAppContext, kind: DetailEditorKind) -> Setup {
     s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 456.));
     s.update_model(|d| d.open_detail(EditorTarget::Lane { seq: 3, lane }, Some(kind)));
     // The first frame measures the canvas; the next centres in it.
+    s.cx.run_until_parked();
+    s
+}
+
+/// The Step Editor in the detail pane, on a bar's pattern of two rows.
+fn step_editor(cx: &mut TestAppContext) -> Setup {
+    let fake = demo_fake();
+    fake.set_events(3, 31, vec![beat_row(5, 0, 1)]);
+    let mut s = document(cx, fake);
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 456.));
+    let target = EditorTarget::Region {
+        seq: 3,
+        lane: 31,
+        region: 5,
+    };
+    s.update_model(|d| d.open_detail(target, None));
     s.cx.run_until_parked();
     s
 }

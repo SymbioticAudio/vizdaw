@@ -43,11 +43,12 @@ pub const CONTROLLERS_NOTE: &str = "Select a track to see its controllers.";
 pub const MIXER: &str = "Mixer";
 /// The editor kinds the bottom pane's picker lists, in Swift's order (the
 /// others come with their editors).
-const KINDS: [DetailEditorKind; 4] = [
+const KINDS: [DetailEditorKind; 5] = [
     DetailEditorKind::PianoRoll,
     DetailEditorKind::List,
     DetailEditorKind::StripChart,
     DetailEditorKind::DrumGrid,
+    DetailEditorKind::StepEditor,
 ];
 
 /// A region's rectangle in the area under the transport bar (top-left
@@ -324,14 +325,16 @@ impl Choice {
     }
 
     /// The pane's choices in `main`: its views; the bottom pane lists the
-    /// editor kinds, then its other views.
-    pub fn all(side: PaneSide, main: MainView) -> Vec<Choice> {
+    /// editor kinds, then its other views. `in_song`: the song has a
+    /// pattern, which the Step Editor needs.
+    pub fn all(side: PaneSide, main: MainView, in_song: bool) -> Vec<Choice> {
         let views = side.views(main).iter().copied();
         if side != PaneSide::Bottom {
             return views.map(Choice::View).collect();
         }
         KINDS
             .into_iter()
+            .filter(|k| k.is_available(in_song))
             .map(Choice::Kind)
             .chain(views.filter(|v| *v != PaneView::Editor).map(Choice::View))
             .collect()
@@ -354,6 +357,8 @@ pub struct HostState {
     pub main: MainView,
     pub setup: PaneSetup,
     pub current: [Choice; 3],
+    /// The song has a pattern.
+    pub in_song: bool,
     /// No track is selected or armed: the strip and controllers views say
     /// so.
     pub nothing_focused: bool,
@@ -455,6 +460,7 @@ impl HostState {
             main: l.views.main,
             setup: *l.views.current(),
             current: PaneSide::ALL.map(|s| Choice::current(s, l)),
+            in_song: d.has_pattern(),
             nothing_focused: d.focus_lanes().is_empty(),
             left_strip,
             mixer_behind: d.mixer().is_some_and(|m| m.needs_refresh(d)),
@@ -479,6 +485,7 @@ impl HostState {
                 Choice::Kind(DetailEditorKind::PianoRoll),
                 Choice::View(v.arrange.right.view),
             ],
+            in_song: false,
             nothing_focused: true,
             left_strip: LeftStrip::Nothing,
             mixer_behind: false,
@@ -804,7 +811,10 @@ fn choice_menu(
     .into_any_element();
     let current = state.choice(side);
     let mut list = crate::arrangement::menu_list("pane-menu", scope);
-    for (row, choice) in Choice::all(side, state.main).into_iter().enumerate() {
+    for (row, choice) in Choice::all(side, state.main, state.in_song)
+        .into_iter()
+        .enumerate()
+    {
         let on = current == choice;
         list = list.row(
             div()

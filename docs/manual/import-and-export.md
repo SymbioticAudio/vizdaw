@@ -35,6 +35,10 @@ Choose the **Type** (0: one track, or 1: one track per track), the **Resolution*
 
 [[cmd:file.export_midi_clip]] writes MIDI Clip Files instead, the MIDI 2.0 file type: one file per track, into a folder when there are several. **Time selection only** exports just the selected range.
 
+## Patterns in exported files
+
+Other programs have no [patterns](step-editor.md) like VizDAW's. MIDI files, MIDI Clip Files, DAWproject, and the MIDI files beside an AAF or in an export for another DAW get the notes the patterns play, and the report says "Patterns became notes". Your song keeps its patterns. Muted rows are left out.
+
 ## Import a folder of stems
 
 [[cmd:file.import_stems]] makes a new song from a folder of audio stems and their MIDI files, such as the parts an online music generator gives you.

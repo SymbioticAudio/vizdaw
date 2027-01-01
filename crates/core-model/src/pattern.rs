@@ -19,9 +19,9 @@ pub const MAX_HITS: u64 = 20_000;
 pub const NEW_HIT: u16 = 100 << 9;
 
 /// The most repeats a step holds.
-const MAX_REPEATS: u8 = 8;
+pub const MAX_REPEATS: u8 = 8;
 /// Straight time, and the most swing.
-const STRAIGHT: u8 = 50;
+pub const STRAIGHT: u8 = 50;
 const MAX_SWING: u8 = 75;
 /// Swing works inside each 1/8 and moves its middle.
 const EIGHTH: i64 = PPQ / 2;
@@ -113,7 +113,9 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepRow {
-    /// Row ID.
+    /// Row ID: unique in its pattern only. Copies of a pattern share their
+    /// rows' IDs, so a row is named by its region and this together: never
+    /// look one up, or key a selection, by this alone.
     pub id: StepRowId,
     /// Display name.
     pub name: String,

@@ -7,9 +7,9 @@ use core_model::command::drum::DrumHit;
 use core_model::command::{
     AudioCmd, AutomationWrite, BounceCmd, BouncedTrack, Command, Context, CrossfadeLength, DrumCmd,
     EventCmd, FadeEdge, GroupCmd, LaneCmd, LaneRecord, LoopChange, LoopCopy, LoopTrack, LooperCmd,
-    MediaCmd, MediaSwap, MixerCmd, NewLoop, NewMedia, PasteEvent, PasteTrack, RecordPass,
-    RecordedContent, ReferenceCmd, RegionCmd, RoutingCmd, SequenceCmd, SettingsCmd, apply,
-    apply_in,
+    MediaCmd, MediaSwap, MixerCmd, NewLoop, NewMedia, PasteEvent, PasteTrack, PatternCmd,
+    RecordPass, RecordedContent, ReferenceCmd, RegionCmd, RoutingCmd, RowChange, SequenceCmd,
+    SettingsCmd, apply, apply_in,
 };
 use core_model::document::{
     ClickSettings, DestKind, Document, DocumentRepr, MediaOrigin, MidiMix, SongInfo,
@@ -58,13 +58,15 @@ const SPARE: SeqId = SeqId(3);
 
 // ---------------------------------------------------------------- the song
 
-/// A MIDI track with two takes, drum rows, two regions, a use of another
-/// sequence and automation.
+/// A MIDI track with two takes, drum rows, two regions, a pattern, a use of
+/// another sequence and automation.
 struct Midi {
     lane: LaneId,
     other_take: TakeId,
     rows: [DrumRowId; 2],
     regions: [EventId; 2],
+    /// Its region, and its rows.
+    pattern: (EventId, Vec<StepRowId>),
     notes: Vec<EventId>,
     cc: EventId,
     points: Vec<EventId>,
@@ -265,6 +267,27 @@ impl Maker {
             lane,
             drum: true,
         }));
+        let made = self.run(Command::Pattern(PatternCmd::Create {
+            seq: MAIN,
+            lane,
+            tick: Tick(32 * Q),
+            length: Tick(4 * Q),
+            name: None,
+        }));
+        let AnyId::Event(pattern) = made[0] else {
+            panic!("no pattern")
+        };
+        let p = self.0.event(pattern).unwrap().0.pattern().unwrap();
+        let step_rows: Vec<StepRowId> = p.rows.iter().map(|r| r.id).collect();
+        let on = Step {
+            velocity: 30_000,
+            repeats: 1,
+        };
+        self.run(Command::Pattern(PatternCmd::SetSteps {
+            region: pattern,
+            row: step_rows[0],
+            steps: vec![(0, on)],
+        }));
         let l = self.0.lane(MAIN, lane).unwrap();
         let rows = &l.drum.as_ref().unwrap().rows;
         let events: Vec<&Event> = l.active().unwrap().events.values().collect();
@@ -276,6 +299,7 @@ impl Maker {
             other_take,
             rows: [rows[0].id, rows[1].id],
             regions: [first, second],
+            pattern: (pattern, step_rows),
             notes: of(|b| matches!(b, EventBody::Note { .. })),
             cc: of(|b| matches!(b, EventBody::Cc { .. }))[0],
             points: points.to_vec(),
@@ -691,6 +715,8 @@ fn midi_cases(s: &Song, t: &Midi) -> Vec<(Command, Selection)> {
     let drum = |c| Command::Drum(c);
     let reference = |c| Command::Reference(c);
     let region = |c| Command::Region(c);
+    let (beat, step_rows) = (t.pattern.0, &t.pattern.1);
+    let pattern = |c| Command::Pattern(c);
     let mut out = track_cases(s, lane, t.other_take);
     out.extend([
         Command::Lane(LaneCmd::TrackSynth {
@@ -936,6 +962,90 @@ fn midi_cases(s: &Song, t: &Midi) -> Vec<(Command, Selection)> {
         region(RegionCmd::Join {
             regions: t.regions.to_vec(),
         }),
+        pattern(PatternCmd::Create {
+            seq,
+            lane,
+            tick: Tick(40 * Q),
+            length: Tick(4 * Q),
+            name: None,
+        }),
+        pattern(PatternCmd::SetSteps {
+            region: beat,
+            row: step_rows[0],
+            steps: vec![(
+                4,
+                Step {
+                    velocity: 30_000,
+                    repeats: 2,
+                },
+            )],
+        }),
+        pattern(PatternCmd::SetRow {
+            region: beat,
+            row: step_rows[0],
+            change: RowChange {
+                mute: Some(true),
+                ..RowChange::default()
+            },
+        }),
+        pattern(PatternCmd::AddRow {
+            region: beat,
+            note: 75,
+            name: "Claves".into(),
+        }),
+        pattern(PatternCmd::RemoveRow {
+            region: beat,
+            row: step_rows[1],
+        }),
+        pattern(PatternCmd::MoveRow {
+            region: beat,
+            row: step_rows[0],
+            to: 1,
+        }),
+        pattern(PatternCmd::Spread {
+            region: beat,
+            row: step_rows[0],
+            hits: 5,
+        }),
+        pattern(PatternCmd::Turn {
+            region: beat,
+            row: step_rows[0],
+            by: 1,
+        }),
+        pattern(PatternCmd::SetSwing {
+            region: beat,
+            swing: 66,
+        }),
+        pattern(PatternCmd::ToNotes {
+            regions: vec![beat],
+        }),
+        pattern(PatternCmd::FromNotes {
+            region: t.regions[1],
+        }),
+        // A pattern is a region: what edits one reaches it too.
+        region(RegionCmd::Move {
+            regions: vec![beat],
+            delta: Tick(Q),
+            to_lane: None,
+        }),
+        region(RegionCmd::Move {
+            regions: vec![beat],
+            delta: Tick(0),
+            to_lane: Some((seq, s.lead)),
+        }),
+        region(RegionCmd::Split {
+            regions: vec![beat],
+            at: Tick(33 * Q),
+        }),
+        region(RegionCmd::SetLoop {
+            regions: vec![beat],
+            loop_count: LoopCount::Count(2),
+        }),
+        event(EventCmd::SetMute {
+            events: vec![beat],
+            mute: true,
+        }),
+        event(EventCmd::Delete { events: vec![beat] }),
         Command::Record(RecordPass {
             lanes: vec![LaneRecord {
                 seq,
@@ -1945,7 +2055,7 @@ fn every_command_variant_has_a_case() {
         .map(|(e, v, _)| format!("{e}::{v}"))
         .collect();
     assert_eq!(cased.difference(&found).collect::<Vec<_>>(), [""; 0]);
-    assert_eq!(payloads.len(), 14, "{payloads:?}");
+    assert_eq!(payloads.len(), 15, "{payloads:?}");
     let missing = undecided(&text, &cased);
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }

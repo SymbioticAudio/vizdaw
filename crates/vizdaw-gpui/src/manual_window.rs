@@ -144,6 +144,13 @@ impl ManualWindow {
                     this.keymap = keys.clone();
                     cx.notify();
                 }
+                let in_song = app.read(cx).store.in_song();
+                if in_song != this.model.in_song {
+                    let page = this.model.page;
+                    this.model.set_in_song(in_song);
+                    this.scroll_pending |= this.model.page != page;
+                    cx.notify();
+                }
             }),
             // The results follow the field.
             cx.observe(&search, |this: &mut Self, field, cx| {
@@ -163,8 +170,10 @@ impl ManualWindow {
             }),
         ];
         let keymap = app.read(cx).keys.keymap().clone();
+        let mut model = ManualModel::new();
+        model.set_in_song(app.read(cx).store.in_song());
         ManualWindow {
-            model: ManualModel::new(),
+            model,
             search,
             registry: SharedRegistry::default(),
             focus,
@@ -340,7 +349,7 @@ impl ManualWindow {
             .flex_col()
             .py_1();
         if self.model.query.trim().is_empty() {
-            for (n, p) in manual::reading_order().into_iter().enumerate() {
+            for (n, p) in self.model.pages().into_iter().enumerate() {
                 list = list.child(self.page_row(n, p, &mut list_scope, cx));
             }
         } else if self.model.results.is_empty() {

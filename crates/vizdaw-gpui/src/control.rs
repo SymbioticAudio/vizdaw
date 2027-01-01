@@ -60,7 +60,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use core_control::bindings::{self, Chord};
+use core_control::bindings::{self, Chord, KeyPlace};
 use core_control::keys::{self, KeyStroke};
 use core_control::params::WindowRef;
 use core_control::registry::ArgValue;
@@ -169,6 +169,8 @@ pub trait CallSource {
     }
     /// The front song's loopers, for the channel's command list.
     fn set_loopers(&self, _loopers: Vec<Value>) {}
+    /// Whether the front song has a pattern, likewise.
+    fn set_has_pattern(&self, _has: bool) {}
 }
 
 /// The channel a call came on (Swift `Deferred.server`).
@@ -741,7 +743,8 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
 fn manual_search(query: &str, limit: u32, cx: &App) -> Value {
     let app = AppState::global(cx).read(cx);
     let keymap = app.keys.keymap();
-    let results: Vec<Value> = core_control::manual::search(query, limit as usize)
+    let in_song = app.store.in_song();
+    let results: Vec<Value> = core_control::manual::search_beside(query, limit as usize, in_song)
         .into_iter()
         .map(|h| {
             let command = h.command.map(|id| {
@@ -838,6 +841,18 @@ fn run_command(
                 .and_then(|d| vizdaw_app::view::media_users(args, d))?;
             let mut out = ran_json(id, doc, entry, None, None);
             out["regions"] = users["regions"].clone();
+            return Ok(out);
+        }
+        // A pattern as text, read from the document likewise.
+        vizdaw_app::pattern_commands::GET => {
+            let pattern = app
+                .read(cx)
+                .store
+                .document(doc)
+                .ok_or_else(closed)
+                .and_then(|d| vizdaw_app::pattern_commands::get(args, d))?;
+            let mut out = ran_json(id, doc, entry, None, None);
+            out["pattern"] = pattern;
             return Ok(out);
         }
         // Close Detail Editor aimed at an editor window closes that window
@@ -2013,8 +2028,9 @@ fn key_strokes(
                 sent += 2;
                 continue;
             }
-            // These scroll the window to the track, as the keyboard's do.
-            if commands::TRACK_STEPS.contains(&id)
+            // These scroll the window to the track, as the keyboard's do;
+            // the Step Editor's keys run in the window that has it.
+            if (commands::TRACK_STEPS.contains(&id) || menus::is_step_editor_key(id))
                 && let Some(h) = entry.document_window()
             {
                 h.update(cx, |v, window, cx| {
@@ -2107,10 +2123,21 @@ fn delivers(code: ErrorCode) -> bool {
 
 /// The command stroke `k` runs in `entry`'s window, by the app's keymap
 /// (the one the key bindings are made from): step entry's chords first
-/// while it is on (the number row skipped while "reserve number row"
-/// keeps it the locators'), then the global ones. A plain key (no ⌘ or
+/// while it is on, then the Step Editor's while it has the keyboard (the
+/// number row skipped while "reserve number row" keeps it the locators'),
+/// then the global ones. A plain key (no ⌘ or
 /// ⌃) while a text field has the keyboard runs none: it is typed.
-fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'static str> {
+fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &mut App) -> Option<&'static str> {
+    let window = entry.document_window();
+    let place = window.and_then(|h| h.update(cx, |v, w, cx| v.key_place(w, cx)).ok());
+    let place = place.unwrap_or_else(|| KeyPlace {
+        step_entry: AppState::global(cx)
+            .read(cx)
+            .store
+            .document(entry.doc)
+            .is_some_and(|d| d.step_entry_on()),
+        step_editor: false,
+    });
     let s = AppState::global(cx).read(cx);
     let typing = s
         .store
@@ -2120,10 +2147,6 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     if typing && !m.command && !m.control {
         return None;
     }
-    let step_entry = s
-        .store
-        .document(entry.doc)
-        .is_some_and(|d| d.step_entry_on());
     let reserve = s.keys.reserve_number_row(&s.prefs);
     let mut mods = 0;
     for (on, bit) in [
@@ -2139,7 +2162,7 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     let chord = Chord::new(k.key_code, mods)?;
     // As the keyboard: off macOS a ⌃ chord a ⌘ chord owns runs the ⌘ one.
     let chord = menus::owner(&chord, s.keys.keymap(), cfg!(target_os = "macos")).unwrap_or(chord);
-    let id = s.keys.keymap().lookup(chord, step_entry, reserve);
+    let id = s.keys.keymap().lookup(chord, place, reserve);
     // A text field takes these before the pane does, so they go in as the
     // keys they are.
     if id.is_some_and(menus::text_key) {
@@ -2158,7 +2181,7 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     }
     // Step entry's keys win over the List's and the Piano Roll's own
     // (Delete is Delete Last Step there too, as Swift's key monitor).
-    if step_entry && id.is_some_and(|id| STEP_COMMANDS.contains(&id)) {
+    if place.step_entry && id.is_some_and(|id| STEP_COMMANDS.contains(&id)) {
         return id;
     }
     // The List's table, with the keyboard, takes Return (it edits the
