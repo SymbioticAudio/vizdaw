@@ -54,6 +54,26 @@ fn a_command_begins_and_finishes() {
     }
 }
 
+/// "Load Preset" would hide what the core says about the edit.
+#[test]
+fn what_the_core_says_about_the_edit_stays() {
+    let f = Arc::new(mixer_fake());
+    let mut d = DocumentModel::new(f.clone()).unwrap();
+    let note = "This preset is large: the oldest undo step was dropped.";
+    let mut load = |notes: Vec<String>| {
+        let mut s = f.snap();
+        s.version += 1;
+        s.edit_notes = notes;
+        f.bump(s);
+        let work = presets::load(&d, 7, "Bass", PresetFrom::Yours, None).unwrap();
+        let ran = presets::finish(LOAD, work.run(), &mut d).unwrap();
+        assert_eq!(ran.status.as_deref(), d.status());
+        ran.status
+    };
+    assert_eq!(load(vec![note.into()]).as_deref(), Some(note));
+    assert_eq!(load(vec![]).as_deref(), Some("Load Preset"));
+}
+
 #[test]
 fn a_row_of_the_menu_goes_by_its_mark() {
     let f = Arc::new(mixer_fake());

@@ -2709,6 +2709,9 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "preset_finish")?;
         s.calls.push(format!("preset_finish slot={}", done.slot()));
+        if let Some(next) = s.next_snapshot.take() {
+            s.snap = next;
+        }
         Ok(s.snap.clone())
     }
     fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {

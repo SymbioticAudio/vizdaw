@@ -45,6 +45,7 @@ use super::looper::{LooperDrag, LooperState};
 use super::panel::{PanelDrag, PanelState, segments};
 use super::{AppState, EditorHost, Model, Subject, close, later, preset_menu, user_resized};
 use crate::cascade_menu::{CascadeEntry, OnOpen, cascade};
+use crate::cut_text::CutText;
 use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT, RunCommand};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
 
@@ -208,6 +209,9 @@ pub struct PluginWindowView {
     menu: Option<Menu>,
     /// The submenu of the Preset menu that is open.
     preset_sub: Option<OwnAct>,
+    /// The editor had the keyboard when the open menu's face was pressed:
+    /// it gets it back as the menu closes.
+    give_back: bool,
     pub(super) panel: PanelState,
     pub(super) looper: LooperState,
     _subscriptions: Vec<Subscription>,
@@ -248,6 +252,7 @@ impl PluginWindowView {
                 if !window.is_window_active() {
                     crate::looper_keys::all_up(cx);
                     v.end_hold(cx);
+                    v.give_back = false;
                     v.escape_menu(cx);
                 }
             }),
@@ -299,6 +304,7 @@ impl PluginWindowView {
             drag: None,
             menu: None,
             preset_sub: None,
+            give_back: false,
             panel: PanelState::default(),
             looper: LooperState::default(),
             _subscriptions: subscriptions,
@@ -394,6 +400,18 @@ impl PluginWindowView {
         self.set_menu((self.menu != Some(menu)).then_some(menu), cx);
     }
 
+    /// A menu's face is pressed, before the window takes the focus for the
+    /// press.
+    fn face_pressed(&mut self, window: &Window, cx: &App) {
+        if self.menu.is_some() {
+            return;
+        }
+        self.give_back = self.place(cx).is_some_and(|(doc, slot)| {
+            let windows = &self.app.read(cx).plugin_windows;
+            windows.editor_focused(doc, slot, window, cx) == Some(true)
+        });
+    }
+
     /// Closes the pop-up menu.
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.set_menu(None, cx);
@@ -440,6 +458,11 @@ impl PluginWindowView {
         cx.notify();
         if opened && let Some((doc, slot)) = self.place(cx) {
             preset_menu::list(doc, slot, cx);
+        }
+        if menu.is_none() && std::mem::take(&mut self.give_back) {
+            let (token, root) = (self.token, self.focus.clone());
+            // Later, so that what closed the menu may take the focus.
+            later(cx, move |cx| super::give_back(token, &root, cx));
         }
     }
 
@@ -514,8 +537,8 @@ struct Header {
     /// The Preset menu is open, and this submenu of it.
     preset_open: bool,
     preset_sub: Option<OwnAct>,
-    /// A preset is still loading into the slot.
-    preset_loading: bool,
+    /// A preset is still loading into the slot, and takes a while.
+    preset_loading: Option<bool>,
     /// The plug-in has a panel: whether it shows (else its list).
     panel: Option<bool>,
 }
@@ -675,7 +698,7 @@ impl Render for PluginWindowView {
                     presets: m.preset_menu().clone(),
                     preset_open: self.menu == Some(Menu::Preset),
                     preset_sub: self.preset_sub,
-                    preset_loading: s.plugin_windows.is_preset_loading(doc, m.slot()),
+                    preset_loading: (s.plugin_windows.preset_load(doc, m.slot())).map(|l| l.slow),
                     panel: m.has_panel().map(|_| m.panel().is_some()),
                 };
                 let body = match m.editor_size() {
@@ -863,8 +886,8 @@ fn header_view(
 }
 
 /// A pop-up's face: its text and a ▾, opening its menu (`menu`) below it,
-/// or grey without one; recorded as a `button` labelled `label` valued with
-/// `value`.
+/// or grey without one; a text that is cut is whole in its help tip.
+/// Recorded as a `button` labelled `label` valued with `value`.
 pub(super) fn popup_face(
     view: &WeakEntity<PluginWindowView>,
     id: gpui::ElementId,
@@ -874,6 +897,7 @@ pub(super) fn popup_face(
     menu: Option<Menu>,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
+    let cut = CutText::default();
     let face = div()
         .id(id)
         .relative()
@@ -887,13 +911,7 @@ pub(super) fn popup_face(
         .round_px(4.)
         .bg(rgb(colors::button()))
         .opacity(if menu.is_some() { 1. } else { 0.45 })
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text.to_owned()),
-        )
+        .child(cut.text(text))
         .child(
             div()
                 .flex_none()
@@ -903,8 +921,12 @@ pub(super) fn popup_face(
     let Some(menu) = menu else {
         return face.child(scope.control_with("button", label, false, Some(value), false));
     };
-    let opening = view.clone();
-    face.cursor_pointer()
+    let (opening, pressed) = (view.clone(), view.clone());
+    cut.with_help(face, text)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            pressed.update(cx, |v, cx| v.face_pressed(window, cx)).ok();
+        })
         .child(scope.control_valued_doing("button", label, true, Some(value), Does::Opens))
         .on_click(move |_, _, cx| {
             opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();

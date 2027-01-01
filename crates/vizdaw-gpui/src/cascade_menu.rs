@@ -2,7 +2,9 @@
 //! the Strip Chart's row menu and the Modify panel's target pickers use):
 //! a backdrop that closes it, and its list under its face (or at the
 //! pointer). A submenu row shows a ▸ and opens its list beside it when
-//! hovered or clicked; submenus nest to any depth. The rows are
+//! hovered or clicked; submenus nest to any depth. A list with no room
+//! beside its row would cover the rows below it: it opens on a click only,
+//! under a heading that says which it is ([`Beside`]). The rows are
 //! `menuitem` in the tree. It looks like the mixer's menus
 //! (`mixer_view.rs`'s `menu_rows`).
 //!
@@ -11,17 +13,23 @@
 //! rows (title, keys, the highlighted one filled), under a
 //! [`CascadeEntry::Heading`] naming the item's path.
 
+use std::cell::{Cell, RefCell};
+use std::panic;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, rgb,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
+    Pixels, Point, StatefulInteractiveElement, Style, Styled, Window, anchored, deferred, div,
+    point, px, rgb, size,
 };
 
 use vizdaw_app::app_icon::AppIcon;
 
-use crate::popup_list::{PopupList, popup_anchor};
+use crate::appearance::ThemedCorners as _;
+use crate::cut_text::CutText;
+use crate::popup_list::{LazyRow, MARGIN, PopupList, popup_anchor};
 use crate::registry::{Does, RegistryScope};
 use crate::transport_bar::colors;
 
@@ -37,7 +45,11 @@ const BACKDROP: f32 = 16_384.;
 /// The most a list with [`CascadeEntry::Listed`] rows is wide.
 const LISTED_WIDTH: f32 = 320.;
 
+/// The height of the heading over a list that covers its menu.
+const TITLE_HEIGHT: f32 = 24.;
+
 /// One line of a cascading menu.
+#[derive(Clone)]
 pub(crate) enum CascadeEntry {
     Item {
         title: String,
@@ -68,7 +80,7 @@ pub(crate) enum CascadeEntry {
         pick: Pick,
     },
     /// A row of a menu of the user's own names: one too long for the list
-    /// ([`LISTED_WIDTH`]) is cut with an ellipsis. In a list where a row
+    /// ([`LISTED_WIDTH`]) is cut with an ellipsis, its help tip whole. In a list where a row
     /// can be checked, the titles of all rows start behind the checks, and
     /// its headings are section headings. Recorded as running `command`.
     Listed {
@@ -81,6 +93,8 @@ pub(crate) enum CascadeEntry {
     },
     /// A line that names the menu and does nothing (recorded as `text`).
     Heading(String),
+    /// A line that tells something and does nothing (recorded as `text`).
+    Note(String),
 }
 
 impl CascadeEntry {
@@ -135,6 +149,7 @@ impl CascadeEntry {
 }
 
 /// The callbacks every row shares.
+#[derive(Clone)]
 struct Handlers {
     on_open: OnOpen,
     on_close: Pick,
@@ -291,6 +306,15 @@ fn rows(
                         .child(scope.control("text", &text, true)),
                 );
             }
+            CascadeEntry::Note(text) => {
+                list = list.child(
+                    row_div(row, false)
+                        .text_color(rgb(colors::dim()))
+                        .when(ticks, |d| d.child(crate::icons::check_slot(None)))
+                        .child(text.clone())
+                        .child(scope.control("text", &text, true)),
+                );
+            }
             CascadeEntry::Listed {
                 title,
                 checked,
@@ -299,34 +323,33 @@ fn rows(
                 pick,
             } => {
                 let on = checked == Some(true);
-                let mut el = row_div(row, enabled)
-                    .when(ticks, |d| {
-                        let mark = on.then(|| "\u{2713}".into_any_element());
-                        d.child(crate::icons::check_slot(mark))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title.clone()),
-                    )
-                    .child(scope.control_doing(
-                        "menuitem",
-                        &title,
-                        enabled,
-                        on,
-                        Some(Does::Command(command)),
-                    ));
-                if enabled {
-                    let close = handlers.on_close.clone();
-                    el = el.on_click(move |_, window, cx| {
-                        pick(window, cx);
-                        close(window, cx);
-                    });
-                }
-                list = list.row(el, on);
+                let does = Does::Command(command);
+                let record = scope.recording("menuitem", title.clone(), enabled, on, does);
+                let text = gpui::SharedString::from(title);
+                let (name, close) = (text.clone(), handlers.on_close.clone());
+                let make = move || {
+                    let cut = CutText::default();
+                    let mut el = row_div(row, enabled)
+                        .when(ticks, |d| {
+                            let mark = on.then(|| "\u{2713}".into_any_element());
+                            d.child(crate::icons::check_slot(mark))
+                        })
+                        .child(cut.text(&name));
+                    el = cut.with_help(el, &name);
+                    if enabled {
+                        el = el.on_click(move |_, window, cx| {
+                            pick(window, cx);
+                            close(window, cx);
+                        });
+                    }
+                    el.into_any_element()
+                };
+                let row = LazyRow {
+                    text,
+                    record: Box::new(record),
+                    make: Box::new(make),
+                };
+                list = list.lazy_row(row, on);
             }
             CascadeEntry::Command {
                 title,
@@ -415,36 +438,221 @@ fn rows(
                 };
                 let mut el =
                     face.child(scope.control_with("menuitem", &title, enabled, value, false));
+                // Always taken, so no row's place in the tree depends on
+                // which submenu is open.
+                let inside = scope.container();
                 if enabled {
                     let (clicked, hovered) = (handlers.on_open.clone(), handlers.on_open.clone());
                     let (a, b) = (path.clone(), path.clone());
+                    let pinned = Pinned::default();
+                    let pin = pinned.clone();
                     el = el
                         // The press is the row's, not the backdrop's.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| clicked(a.clone(), window, cx))
+                        .on_click(move |_, window, cx| {
+                            pin.set();
+                            clicked(a.clone(), window, cx);
+                            window.refresh();
+                        })
                         .on_hover(move |over, window, cx| {
                             if *over {
                                 hovered(b.clone(), window, cx);
                             }
+                        })
+                        .child(Beside {
+                            pinned,
+                            list: is_open.then(|| Nested {
+                                id,
+                                title,
+                                items,
+                                open: open[1..].to_vec(),
+                                path,
+                                handlers: handlers.clone(),
+                                scope: inside,
+                            }),
                         });
                 } else if let Some(help) = help {
                     el = crate::sheet_host::with_help(el, help);
-                }
-                if is_open {
-                    let nested = rows(id, items, &open[1..], &path, handlers, scope);
-                    el = el.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_full()
-                            .child(deferred(popup_anchor().child(nested)).with_priority(3)),
-                    );
                 }
                 list = list.child(el);
             }
         }
     }
     list
+}
+
+/// Whether a submenu was opened with a click, which a row's click sets and
+/// [`Beside`] keeps from frame to frame.
+#[derive(Clone, Default)]
+struct Pinned(Rc<RefCell<Rc<Cell<bool>>>>);
+
+impl Pinned {
+    fn set(&self) {
+        self.0.borrow().set(true);
+    }
+}
+
+/// The list of an open submenu, not laid out yet.
+struct Nested {
+    id: &'static str,
+    title: String,
+    items: Vec<CascadeEntry>,
+    /// The submenus open in it.
+    open: Vec<usize>,
+    path: Vec<usize>,
+    handlers: Handlers,
+    scope: RegistryScope,
+}
+
+impl Nested {
+    fn list(&self, items: Vec<CascadeEntry>) -> PopupList {
+        let mut scope = self.scope.clone();
+        let (open, path) = (&self.open, &self.path);
+        rows(self.id, items, open, path, &self.handlers, &mut scope)
+    }
+
+    /// The list as it hangs beside its row.
+    fn beside(&self) -> AnyElement {
+        let items = self.items.clone();
+        self.list(items).into_any_element()
+    }
+
+    /// The list under its heading, which stays as the list scrolls.
+    fn over(self) -> AnyElement {
+        let heading = crate::appearance::current().heading(&self.title);
+        let mut titles = self.scope.clone().container();
+        let list = self
+            .list(self.items.clone())
+            .key("popup-list-over")
+            .beside(TITLE_HEIGHT + 2.)
+            .border_0()
+            .pt_0()
+            .shadow(vec![]);
+        div()
+            .id("cascade-menu-over")
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(rgb(colors::list()))
+            .border_1()
+            .border_color(colors::border())
+            .round_md()
+            .shadow_md()
+            .text_color(rgb(colors::text()))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(TITLE_HEIGHT))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(colors::dim()))
+                    .child(heading)
+                    .child(titles.control("text", &self.title, true)),
+            )
+            .child(list)
+            .into_any_element()
+    }
+}
+
+/// Hangs the list of an open submenu beside its row, which it fills. Where
+/// the list has no room there it covers the menu, so it shows only once
+/// its row was clicked, and under a heading. It is in every submenu row,
+/// open or not, to know of the click that opens it.
+struct Beside {
+    pinned: Pinned,
+    list: Option<Nested>,
+}
+
+impl Element for Beside {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some("beside".into())
+    }
+
+    fn source_location(&self) -> Option<&'static panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: gpui::Position::Absolute,
+            inset: gpui::Edges::all(px(0.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        row: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let kept = window.with_optional_element_state(id, |kept, _| {
+            let kept: Rc<Cell<bool>> = kept.flatten().unwrap_or_default();
+            (kept.clone(), Some(kept))
+        });
+        *self.pinned.0.borrow_mut() = kept.clone();
+        let Some(nested) = self.list.take() else {
+            kept.set(false);
+            return;
+        };
+        let any = || size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let mut list = nested.beside();
+        let mut wants = list.layout_as_root(any(), window, cx);
+        // Kept inside the window as [`popup_anchor`] keeps a list.
+        let edge = window.client_inset().unwrap_or(Pixels::ZERO) + px(MARGIN);
+        let room = window.viewport_size();
+        let inside = |from: Pixels, long: Pixels, room: Pixels| {
+            let mut at = from;
+            if at + long > room {
+                at = room - edge - long;
+            }
+            if at < Pixels::ZERO {
+                at = edge;
+            }
+            from + (at - from).round()
+        };
+        if row.right() + wants.width > room.width {
+            if !kept.get() {
+                return;
+            }
+            list = nested.over();
+            wants = list.layout_as_root(any(), window, cx);
+        }
+        let at = point(
+            inside(row.right(), wants.width, room.width),
+            inside(row.top(), wants.height, room.height),
+        );
+        window.defer_draw(list, at, 3, None);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
 }
 
 #[cfg(test)]
@@ -460,6 +668,104 @@ mod tests {
 
     use super::{CascadeEntry, cascade};
     use crate::registry::{Element, RegistryScope, SharedRegistry};
+
+    /// "One" and "Two" each open a list of long names.
+    struct SideHost {
+        registry: SharedRegistry,
+        open: Vec<usize>,
+        /// How many names each list has.
+        names: usize,
+    }
+
+    impl Render for SideHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut scope = RegistryScope::root(&self.registry);
+            let list = |of: &str| {
+                let name = |n| CascadeEntry::item(format!("{of}, name {n}"), |_, _| {});
+                CascadeEntry::submenu(of, (0..self.names).map(name).collect())
+            };
+            let entries = vec![
+                CascadeEntry::item("Top", |_, _| {}),
+                list("One"),
+                list("Two"),
+                CascadeEntry::item("End", |_, _| {}),
+            ];
+            let me = cx.entity();
+            let menu = cascade(
+                "side-cascade",
+                entries,
+                &self.open,
+                None,
+                Rc::new(move |path, _, cx| {
+                    me.update(cx, |h, cx| {
+                        h.open = path;
+                        cx.notify();
+                    })
+                }),
+                Rc::new(|_, _| {}),
+                &mut scope,
+            );
+            div()
+                .size_full()
+                .child(div().relative().w(px(80.)).h(px(20.)).children(menu))
+        }
+    }
+
+    /// With room beside the menu a submenu opens under the pointer, with no
+    /// heading. Without, it would cover the menu: it opens on a click only,
+    /// says what it is, and says so also once it is scrolled.
+    #[gpui::test]
+    fn a_submenu_without_room_waits_for_a_click(cx: &mut TestAppContext) {
+        for (width, names) in [(600., 3), (300., 3), (300., 40)] {
+            let registry = SharedRegistry::default();
+            let shared = registry.clone();
+            let (_, cx) = cx.add_window_view(move |_, _| SideHost {
+                registry: shared,
+                open: vec![],
+                names,
+            });
+            cx.simulate_resize(size(px(width), px(240.)));
+            cx.run_until_parked();
+            let room = width > 500.;
+            let count = || items(&registry).len();
+            let headings = || -> Vec<Element> {
+                let all = registry.borrow();
+                let texts = all.elements().iter().filter(|e| e.role == "text");
+                texts.cloned().collect()
+            };
+            for label in ["One", "Two"] {
+                let at = item(&registry, label).bounds.center();
+                cx.simulate_mouse_move(at, None, Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(count(), if room { 4 + names } else { 4 }, "{label} {width}");
+                assert!(headings().is_empty(), "{label} {width}");
+            }
+            let at = item(&registry, "One").bounds.center();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(count(), 4 + names, "{width}");
+            let first = item(&registry, "One, name 0");
+            if room {
+                assert!(headings().is_empty(), "{width}");
+                continue;
+            }
+            let says = || {
+                let all = headings();
+                assert_eq!(all.len(), 1);
+                assert_eq!(all[0].label, "One");
+                all[0].bounds
+            };
+            let title = says();
+            assert!(title.bottom() <= first.bounds.top(), "{title:?} {first:?}");
+            assert!(title.top() >= px(0.) && title.right() <= px(width));
+            let last = format!("One, name {}", names - 1);
+            wheel_to(&registry, first.bounds.center(), &last, cx);
+            assert_eq!(says(), title, "it stays");
+            let last = item(&registry, &last).bounds;
+            assert!(last.bottom() <= px(240.), "{last:?}");
+        }
+    }
 
     /// A window showing one cascading menu open along `open`.
     struct Host {
@@ -726,6 +1032,8 @@ mod tests {
             wheel_to(&registry, row.center(), "Ports", cx);
             let row = item(&registry, "Ports").bounds;
             cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            // In the small window there is no room for it beside the menu.
+            cx.simulate_click(row.center(), Modifiers::none());
             cx.run_until_parked();
             let all = ports();
             let listed: Vec<String> = items(&registry)

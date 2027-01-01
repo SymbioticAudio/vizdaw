@@ -87,6 +87,8 @@ use other as platform;
 use windows as platform;
 
 pub use platform::{EditorHost, Parked};
+#[cfg(feature = "test-support")]
+pub use preset_menu::set_preset_delay;
 pub use preset_menu::{PresetAsk, load as load_preset};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 
@@ -262,9 +264,22 @@ pub struct PluginWindows {
     kept: Vec<Parked>,
     ticking: bool,
     /// The slots a preset is loading into, its file being read.
-    preset_loads: Vec<(DocId, u64)>,
+    preset_loads: Vec<PresetLoad>,
+    /// How long the next loads take at least.
+    #[cfg(feature = "test-support")]
+    preset_delay: Option<Duration>,
     #[cfg(feature = "test-support")]
     preset_asks: Vec<(DocId, u64, PresetAsk)>,
+}
+
+/// A preset on its way into a slot.
+struct PresetLoad {
+    doc: DocId,
+    slot: u64,
+    /// It takes so long that the button says so.
+    slow: bool,
+    /// Sets `slow`; it goes with the load.
+    _timer: gpui::Task<()>,
 }
 
 /// What one tick found for a window.
@@ -354,7 +369,11 @@ impl PluginWindows {
 
     /// Whether a preset is loading into (`doc`, `slot`): one at a time.
     pub fn is_preset_loading(&self, doc: DocId, slot: u64) -> bool {
-        self.preset_loads.contains(&(doc, slot))
+        self.preset_load(doc, slot).is_some()
+    }
+
+    fn preset_load(&self, doc: DocId, slot: u64) -> Option<&PresetLoad> {
+        (self.preset_loads.iter()).find(|l| (l.doc, l.slot) == (doc, slot))
     }
 
     /// What the Preset menus asked for that needs a dialog, in order.
@@ -1102,6 +1121,27 @@ fn focus_editor(token: WindowToken, window: &mut Window, cx: &mut App) {
             })
             .ok();
     });
+}
+
+/// Window `token`'s menu closed, which had taken the keyboard from the
+/// editor: the editor has it again, unless the focus went from `root` to
+/// something else or the user to another window.
+fn give_back(token: WindowToken, root: &gpui::FocusHandle, cx: &mut App) {
+    let handle = AppState::global(cx)
+        .read(cx)
+        .plugin_windows
+        .entry(token)
+        .and_then(|e| e.handle);
+    let Some(handle) = handle else {
+        return;
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            if window.is_window_active() && root.is_focused(window) {
+                focus_editor(token, window, cx);
+            }
+        })
+        .ok();
 }
 
 /// Makes window `token`'s plug-in view first responder while its editor

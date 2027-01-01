@@ -19,6 +19,7 @@ use vizdaw_ffi::surfaces::SurfaceStateRow;
 use vizdaw_ffi::{
     BuiltinSound, CurrentPreset, EditorSize, OwnPresetRow, PluginPresetsRow, PresetFrom,
 };
+use vizdaw_gpui::appearance::composite;
 use vizdaw_gpui::plugin_windows::{self, PluginWindowView, Subject};
 use vizdaw_gpui::registry::Element;
 
@@ -677,6 +678,53 @@ fn a_long_name_is_cut_and_a_long_list_scrolls(cx: &mut TestAppContext) {
     assert!(shown(&mut w, last).is_some());
 }
 
+/// Of a long list only the rows in view are made; every row is in its
+/// place all the same.
+#[gpui::test]
+fn two_thousand_presets_scroll_and_load(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..2000).map(|i| format!("Mine {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let f = fake();
+    presets(&f, &names, Some((PresetFrom::Yours, "Mine 1500")));
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    w.click("button", "Preset");
+    let rows = menu_rows(&mut w);
+    let own = &rows[2..2002];
+    assert!(own.iter().map(|e| e.label.as_str()).eq(names));
+    for two in own.windows(2) {
+        let (a, b) = (two[0].bounds, two[1].bounds);
+        assert!((a.bottom() - b.top()).abs() < px(0.1), "{a:?} {b:?}");
+        assert!((a.size.height - b.size.height).abs() < px(0.1));
+        assert_eq!((a.left(), a.right()), (b.left(), b.right()));
+    }
+    // It opens at the one that is loaded.
+    let now = &own[1500];
+    assert!(now.selected);
+    let h = w.handle.downcast::<PluginWindowView>().unwrap();
+    let shown = |w: &Win, e: &Element| {
+        h.read_with(&w.cx, |v, _| v.registry().borrow().visible_part(e))
+            .unwrap()
+    };
+    assert_eq!(shown(&w, now), Some(now.bounds));
+    let at = now.bounds.center();
+    w.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(9000.))),
+        ..Default::default()
+    });
+    let rows = menu_rows(&mut w);
+    let (i, pick) = (rows.iter().enumerate())
+        .find(|(_, e)| e.bounds.contains(&at))
+        .unwrap();
+    assert!((1000..1400).contains(&i), "{i}");
+    w.cx.simulate_click(at, Modifiers::none());
+    w.cx.run_until_parked();
+    let load = format!("preset_load slot=10 name={} ", pick.label);
+    let calls = preset_calls(&s);
+    assert!(calls.iter().any(|c| c.starts_with(&load)), "{load}");
+}
+
 /// The submenus go by the row's mark, stay open when the list changes, and
 /// close with the menu.
 #[gpui::test]
@@ -772,6 +820,214 @@ fn the_preset_menu_follows_the_theme(cx: &mut TestAppContext) {
         assert!(painted(&mut w, face, t.raised.rgb), "{} face", theme.id);
         assert!(painted(&mut w, face, t.panel.rgb), "{} header", theme.id);
         assert!(painted(&mut w, row, t.inset.rgb), "{} menu", theme.id);
+    }
+}
+
+/// Insert 10 has the user's presets `yours` and an editor of this size.
+fn with_editor(yours: &[&str], width: u32, height: u32) -> FakeSession {
+    let f = fake();
+    let own = yours.iter().enumerate().map(|(i, name)| OwnPresetRow {
+        name: (*name).into(),
+        mark: format!("mark{i}"),
+    });
+    f.set_preset_row(
+        10,
+        PluginPresetsRow {
+            yours: own.collect(),
+            offered: true,
+            ..Default::default()
+        },
+    );
+    f.set_editor(
+        10,
+        Some(EditorSize {
+            width,
+            height,
+            resizable: false,
+        }),
+    );
+    f
+}
+
+/// Where no submenu has room beside the menu, the pointer goes past Rename
+/// to Delete without opening it, and Delete's list says what it does.
+#[gpui::test]
+fn the_way_down_to_delete_opens_nothing(cx: &mut TestAppContext) {
+    use vizdaw_gpui::plugin_windows::PresetAsk;
+    let few: Vec<String> = (0..3).map(|i| format!("Slow glass pad {i}")).collect();
+    let many: Vec<String> = (0..30).map(|i| format!("Slow glass pad {i}")).collect();
+    let long = vec!["Slow glass pad with a long name ".repeat(3), "Low".into()];
+    for (yours, width, height) in [(few, 300, 240), (many, 300, 240), (long, 400, 420)] {
+        let how = format!("{} at {width} x {height}", yours.len());
+        let names: Vec<&str> = yours.iter().map(String::as_str).collect();
+        let mut s = setup(cx, with_editor(&names, width.min(200), 100));
+        let mut w = open(&mut s, Subject::Plugin(10));
+        w.cx.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+        w.click("button", "Preset");
+        let menu = menu_rows(&mut w).len();
+        let x = w.element("menuitem", "Rename").bounds.center().x;
+        for _ in 0..60 {
+            w.cx.simulate_event(gpui::ScrollEvent {
+                position: point(x, px(80.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                ..Default::default()
+            });
+        }
+        let from = w.element("menuitem", "Save Preset\u{2026}").bounds.center();
+        let to = w.element("menuitem", "Delete").bounds.center();
+        let mut y = from.y;
+        while y < to.y {
+            w.cx.simulate_mouse_move(point(x, y), None, Modifiers::none());
+            assert_eq!(menu_rows(&mut w).len(), menu, "{how}: opened at {y}");
+            y += px(4.);
+        }
+        w.cx.simulate_mouse_move(to, None, Modifiers::none());
+        assert_eq!(menu_rows(&mut w).len(), menu, "{how}: over Delete");
+        w.cx.simulate_click(to, Modifiers::none());
+        let rows = menu_rows(&mut w);
+        assert_eq!(rows.len(), menu + yours.len(), "{how}: Delete's list");
+        let title = w.element("text", "Delete").bounds;
+        assert!(title.bottom() <= rows[menu].bounds.top(), "{how}");
+        assert!(w.find("text", "Rename").is_none());
+        let first = rows[menu].bounds.center();
+        w.cx.simulate_click(first, Modifiers::none());
+        w.cx.run_until_parked();
+        let asked = s
+            .app
+            .read_with(&s.cx, |a, _| a.plugin_windows().preset_asks().to_vec());
+        let own = OwnPresetRow {
+            name: yours[0].clone(),
+            mark: "mark0".into(),
+        };
+        assert_eq!(asked, [(s.doc(), 10, PresetAsk::Delete(own))], "{how}");
+    }
+}
+
+/// How many boxes the window paints more once the pointer has rested at
+/// `at`: a help tip's.
+fn tip_at(w: &mut Win, at: gpui::Point<gpui::Pixels>) -> Option<gpui::Size<gpui::Pixels>> {
+    let ground = |w: &mut Win| {
+        w.cx.run_until_parked();
+        w.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let all: Vec<_> = (quads.iter())
+                .map(|q| q.bounds.map(|v| px(v.0 / scale)))
+                .collect();
+            all
+        })
+    };
+    w.cx.simulate_mouse_move(at, None, Modifiers::none());
+    let before = ground(w);
+    w.cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    let after = ground(w);
+    after
+        .into_iter()
+        .find(|q| !before.contains(q))
+        .map(|q| q.size)
+}
+
+#[gpui::test]
+fn a_cut_name_and_a_grey_button_have_a_help_tip(cx: &mut TestAppContext) {
+    let long = "A Long Name ".repeat(9)[..100].to_owned();
+    let f = panel_fake(PanelKind::Limiter);
+    let now = Some((PresetFrom::Yours, long.as_str()));
+    presets(&f, &[&long, "Short"], now);
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let (width, height) = PanelKind::Limiter.content();
+    w.cx.simulate_resize(gpui::size(px(width as f32), px(height as f32)));
+    let button = w.element("button", "Preset").bounds.center();
+    // A line of 100 letters is broken in the tip.
+    let tip = tip_at(&mut w, button).expect("the button's");
+    assert!(tip.height > px(30.), "{tip:?}");
+    w.click("button", "Preset");
+    let row = w.element("menuitem", &long).bounds.center();
+    let tip = tip_at(&mut w, row).expect("the row's");
+    assert!(tip.height > px(30.), "{tip:?}");
+    let row = w.element("menuitem", "Short").bounds.center();
+    assert_eq!(tip_at(&mut w, row), None, "it is not cut");
+
+    let f = fake();
+    presets(&f, &["Short"], Some((PresetFrom::Yours, "Short")));
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let button = w.element("button", "Preset").bounds.center();
+    assert_eq!(tip_at(&mut w, button), None, "it is not cut");
+
+    let f = fake();
+    f.set_preset_row(
+        10,
+        PluginPresetsRow {
+            off_reason: Some("Gain is not running: it was turned off.".into()),
+            offered: true,
+            ..Default::default()
+        },
+    );
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let button = w.element("button", "Preset").bounds.center();
+    assert!(tip_at(&mut w, button).is_some(), "why it is grey");
+}
+
+/// A load that takes a while says so on the button; the open menu loads
+/// and saves nothing until it has ended.
+#[gpui::test]
+fn a_slow_load_says_so(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let f = fake();
+    presets(&f, &["Bass"], Some((PresetFrom::Factory, "Unity")));
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    let wait = Some(Duration::from_secs(2));
+    s.cx.update(|_, cx| plugin_windows::set_preset_delay(wait, cx));
+    let face = |w: &mut Win| w.element("button", "Preset").value.unwrap();
+    w.click("button", "Preset");
+    w.click("menuitem", "Bass");
+    w.cx.executor().advance_clock(Duration::from_millis(400));
+    assert_eq!(face(&mut w), "Unity", "a short wait is not worth a word");
+    w.click("button", "Preset");
+    let off = |w: &mut Win| -> Vec<String> {
+        let mut rows = menu_rows(w);
+        rows.retain(|e| !e.enabled);
+        rows.into_iter().map(|e| e.label).collect()
+    };
+    let waiting = ["Unity", "Minus Six", "Bass", "Save Preset\u{2026}"];
+    assert_eq!(off(&mut w), waiting);
+    w.cx.executor().advance_clock(Duration::from_millis(200));
+    assert_eq!(face(&mut w), "Loading\u{2026}");
+    assert_eq!(off(&mut w), waiting);
+    w.cx.executor().advance_clock(Duration::from_millis(1500));
+    assert_eq!(face(&mut w), "Unity");
+    assert!(off(&mut w).is_empty());
+    assert!(preset_calls(&s).contains(&"preset_finish slot=10".into()));
+}
+
+/// The notes tell something: they are no grey rows, and read in every
+/// theme.
+#[gpui::test]
+fn the_notes_are_text(cx: &mut TestAppContext) {
+    use vizdaw_gpui::appearance::contrast;
+    let f = fake();
+    f.set_preset_row(
+        10,
+        PluginPresetsRow {
+            unreadable: 2,
+            offered: true,
+            ..Default::default()
+        },
+    );
+    let mut s = setup(cx, f);
+    let mut w = open(&mut s, Subject::Plugin(10));
+    w.click("button", "Preset");
+    w.element("text", "2 presets could not be read");
+    assert!(menu_rows(&mut w).iter().all(|e| !e.label.contains("read")));
+    for t in vizdaw_app::theme::themes() {
+        let reads = contrast(t.text.secondary.rgb, t.surface.inset.rgb);
+        assert!(reads >= 4.5, "{}: {reads}", t.id);
     }
 }
 
@@ -1109,15 +1365,156 @@ fn scenes() -> Vec<(&'static str, FakeSession, &'static [&'static str])> {
 
 #[test]
 fn the_preset_menu_is_painted_in_all_six_themes() {
-    paint(std::sync::Arc::new(gpui::NoopTextSystem::new()), |_, _| ());
+    paint(std::sync::Arc::new(Blocks::new()), |shot| {
+        let at = |v: gpui::Pixels| (f32::from(v) * shot.scale) as u32;
+        let pixel = |x: gpui::Pixels, y: gpui::Pixels| {
+            let p = shot.image.get_pixel(at(x), at(y));
+            p.0[..3].iter().fold(0, |n, c| (n << 8) | u32::from(*c))
+        };
+        // Near enough: the blending may round.
+        let near = |a: u32, b: u32| {
+            (0..3).all(|c| {
+                let part = |v: u32| ((v >> (8 * c)) & 0xff) as i32;
+                (part(a) - part(b)).abs() <= 3
+            })
+        };
+        let has = |b: gpui::Bounds<gpui::Pixels>, colour: u32| {
+            (at(b.top())..at(b.bottom()))
+                .flat_map(|y| (at(b.left())..at(b.right())).map(move |x| (x, y)))
+                .any(|(x, y)| {
+                    let p = shot.image.get_pixel(x, y);
+                    let p = p.0[..3].iter().fold(0, |n, c| (n << 8) | u32::from(*c));
+                    near(p, colour)
+                })
+        };
+        let of = |role: &str, label: &str| {
+            let found = (shot.elements.iter()).find(|e| e.role == role && e.label == label);
+            found.unwrap_or_else(|| panic!("no {label}")).bounds
+        };
+        let t = shot.theme;
+        let about = format!("{} {}", shot.scene, t.id);
+        let face = of("button", "Preset");
+        // The button's left edge, half way down.
+        let middle = point(face.left() - px(1.), face.center().y);
+        let edge = gpui::Bounds::new(middle, gpui::size(px(3.), px(2.)));
+        // Its ground, over its words.
+        let ground = pixel(face.center().x, face.top() + px(2.));
+        match shot.scene {
+            "effect" => {
+                let slot = |label| {
+                    let mut b = of("menuitem", label);
+                    b.origin.x += px(12.);
+                    b.size.width = px(12.);
+                    b
+                };
+                let ink = t.text.primary.rgb;
+                assert!(has(slot("Bass, finger style"), ink), "{about}: the tick");
+                assert!(!has(slot("Bass, pick"), ink), "{about}: no tick");
+            }
+            // The menu leaves the button free here.
+            "plugin" => {
+                assert!(has(edge, t.accent.accent.rgb), "{about}: the open ring");
+            }
+            "cut-closed" => {
+                assert!(!has(edge, t.accent.accent.rgb), "{about}: no ring");
+                assert!(near(ground, t.surface.raised.rgb), "{about}");
+            }
+            "grey" => {
+                let faint = composite(t.surface.raised.rgb, 0.45, t.surface.panel.rgb);
+                assert!(near(ground, faint), "{about}: {ground:06x} {faint:06x}");
+            }
+            "notes" => {
+                let note = of("text", "2 presets could not be read");
+                assert!(has(note, t.text.secondary.rgb), "{about}: the note");
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Typefaces whose every letter is a block, to see what is written where.
+struct Blocks(gpui::NoopTextSystem);
+
+impl Blocks {
+    fn new() -> Self {
+        Blocks(gpui::NoopTextSystem::new())
+    }
+}
+
+impl gpui::PlatformTextSystem for Blocks {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+    fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        self.0.font_id(font)
+    }
+    fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+        self.0.font_metrics(font)
+    }
+    fn typographic_bounds(
+        &self,
+        font: gpui::FontId,
+        glyph: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Bounds<f32>> {
+        self.0.typographic_bounds(font, glyph)
+    }
+    fn advance(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> gpui::Result<gpui::Size<f32>> {
+        self.0.advance(font, glyph)
+    }
+    fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        self.0.glyph_for_char(font, ch)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        _: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        let d = gpui::DevicePixels;
+        Ok(gpui::Bounds::new(
+            point(d(0), d(-6)),
+            gpui::size(d(5), d(6)),
+        ))
+    }
+    fn rasterize_glyph(
+        &self,
+        _: &gpui::RenderGlyphParams,
+        bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        let n = bounds.size.width.0 * bounds.size.height.0;
+        Ok((bounds.size, vec![255; n as usize]))
+    }
+    fn layout_line(
+        &self,
+        text: &str,
+        size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        self.0.layout_line(text, size, runs)
+    }
+    fn recommended_rendering_mode(
+        &self,
+        font: gpui::FontId,
+        size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        self.0.recommended_rendering_mode(font, size)
+    }
+}
+
+/// One picture: a scene in a theme, and what is where in it.
+pub struct Shot<'a> {
+    pub scene: &'a str,
+    pub theme: &'a vizdaw_app::theme::Theme,
+    pub image: &'a image::RgbaImage,
+    pub elements: &'a [Element],
+    /// The picture's pixels to a point.
+    pub scale: f32,
 }
 
 /// Draws each scene in each theme with the typefaces of `text`, and gives
-/// each picture with its name to `keep`.
-pub fn paint(
-    text: std::sync::Arc<dyn gpui::PlatformTextSystem>,
-    keep: impl Fn(&str, &image::RgbaImage),
-) {
+/// each picture to `keep`.
+pub fn paint(text: std::sync::Arc<dyn gpui::PlatformTextSystem>, keep: impl Fn(Shot)) {
     use std::sync::Arc;
     use vizdaw_app::DocumentStore;
     for (name, session, clicks) in scenes() {
@@ -1180,7 +1577,7 @@ pub fn paint(
         }
         cx.run_until_parked();
         for theme in vizdaw_app::theme::themes() {
-            let (shot, heading, width) = cx.update(|cx| {
+            let (shot, heading, elements, width) = cx.update(|cx| {
                 app.update(cx, |a, cx| a.set_theme(&theme.id, cx));
                 let shot = handle
                     .update(cx, |_, w, cx| {
@@ -1191,13 +1588,20 @@ pub fn paint(
                     })
                     .unwrap();
                 let heading = clicks.first().map(|_| find(cx, "Yours").bounds);
-                (shot.0, heading, shot.1)
+                let elements = view.read_with(cx, |v, _| v.registry().borrow().elements().to_vec());
+                (shot.0, heading, elements.unwrap(), shot.1)
             });
             let Some(image) = shot else {
                 // No offscreen renderer here.
                 return;
             };
-            keep(&format!("{name}-{}", theme.id), &image);
+            keep(Shot {
+                scene: name,
+                theme,
+                image: &image,
+                elements: &elements,
+                scale: image.width() as f32 / f32::from(width),
+            });
             // The menu's ground, left of a heading's words.
             if let Some(heading) = heading {
                 let scale = image.width() as f32 / f32::from(width);

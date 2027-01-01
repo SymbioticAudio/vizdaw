@@ -699,6 +699,73 @@ fn closing_the_window_with_the_menu_open_detaches_the_editor(cx: &mut TestAppCon
     assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
 }
 
+/// The window goes to a display of another scale while the menu is open:
+/// the editor closes and opens again, and stays hidden until the menu has
+/// closed.
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn an_editor_that_opens_under_the_menu_stays_hidden(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = open_menu(&mut s);
+    let before = opened_slots(&s.fake).len();
+    s.cx.cx.simulate_window_scale_factor_change(h, 1.5);
+    tick(&mut s);
+    assert_eq!(opened_slots(&s.fake).len(), before + 1, "opened again");
+    for _ in 0..3 {
+        tick(&mut s);
+        assert_eq!(container_shown(&mut s), None);
+    }
+    assert!(element(&mut s, h, "Minus Six").is_some(), "still open");
+    click(&mut s, h, "Minus Six");
+    tick(&mut s);
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+}
+
+/// The menu takes the keyboard from the plug-in's own window only while it
+/// is open.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_editor_has_the_keyboard_again_after_the_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = show(&mut s, 10).unwrap();
+    s.cx.update(|_, cx| h.update(cx, |_, w, _| w.activate_window()))
+        .unwrap();
+    tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+    type Close = fn(&mut Setup, AnyWindowHandle);
+    let closes: [(&str, Close); 3] = [
+        ("a pick", |s, h| click(s, h, "Minus Six")),
+        ("a click outside", |s, h| {
+            let mut pcx = VisualTestContext::from_window(h, &s.cx.cx);
+            pcx.simulate_click(point(px(450.), px(400.)), Modifiers::none());
+        }),
+        ("Escape", |s, h| {
+            VisualTestContext::from_window(h, &s.cx.cx).simulate_keystrokes("escape");
+        }),
+    ];
+    for (how, close) in closes {
+        click(&mut s, h, "Preset");
+        assert!(root_focused(&mut s, h), "{how}: Escape is ours");
+        close(&mut s, h);
+        tick(&mut s);
+        assert!(element(&mut s, h, "Minus Six").is_none(), "{how}: closed");
+        assert_eq!(editor_focused(&mut s, h, 10), Some(true), "{how}");
+    }
+    // It was not the plug-in's: it does not get it.
+    let view = h.downcast::<PluginWindowView>().unwrap();
+    s.cx.update(|_, cx| {
+        view.update(cx, |v, window, cx| {
+            let root = v.root_focus().clone();
+            window.focus(&root, cx);
+        })
+    })
+    .unwrap();
+    click(&mut s, h, "Preset");
+    click(&mut s, h, "Minus Six");
+    tick(&mut s);
+    assert!(root_focused(&mut s, h));
+}
+
 /// A waiting learn's Esc: an open menu takes it first, the next one
 /// cancels the learn (as in the document's window).
 #[gpui::test]

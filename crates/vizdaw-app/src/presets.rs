@@ -104,11 +104,14 @@ fn start(
     work().map_err(|e| logged(id, from_viz(&e)))
 }
 
-/// Takes what the work of command `id` came to into the song. The error is
-/// the sentence for the user.
+/// Takes what the work of command `id` came to into the song. The status
+/// is the command's title, or what the core says about the edit. The error
+/// is the sentence for the user.
 pub fn finish(id: &str, done: PresetDone, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
     finish_list(done, doc).map_err(|e| logged(id, from_viz(&e)))?;
-    doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    if doc.snapshot().edit_notes.is_empty() {
+        doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    }
     Ok(ran(doc))
 }
 

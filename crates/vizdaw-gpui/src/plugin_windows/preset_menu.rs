@@ -6,6 +6,7 @@
 //! may have changed it; until it is here, the last one shows.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, WeakEntity, Window, div, px, rgb};
 use vizdaw_app::DocId;
@@ -16,11 +17,16 @@ use vizdaw_app::presets::{
 };
 use vizdaw_ffi::{OwnPresetRow, PresetDone, PresetFrom};
 
-use super::AppState;
 use super::view::{Menu, PluginWindowView, colors, popup_cascade, popup_face};
+use super::{AppState, PresetLoad};
 use crate::appearance::ThemedCorners as _;
 use crate::cascade_menu::{CascadeEntry, OnOpen, Pick};
 use crate::registry::RegistryScope;
+
+/// A load that takes longer says so on the button.
+const SLOW: Duration = Duration::from_millis(500);
+/// What it says then.
+const LOADING: &str = "Loading\u{2026}";
 
 /// What a row of the menu asks the user before anything is done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,22 +100,58 @@ pub fn load(
     let Some(work) = begun.flatten() else {
         return;
     };
-    if !work.has_files() {
+    #[cfg(feature = "test-support")]
+    let delay = app.read(cx).plugin_windows.preset_delay;
+    #[cfg(not(feature = "test-support"))]
+    let delay: Option<Duration> = None;
+    if !work.has_files() && delay.is_none() {
         return loaded(doc, work.run(), cx);
     }
-    app.update(cx, |s, _| s.plugin_windows.preset_loads.push((doc, slot)));
-    let read = cx.background_executor().spawn(async move { work.run() });
+    let load = PresetLoad {
+        doc,
+        slot,
+        slow: false,
+        _timer: cx.spawn(async move |cx| {
+            cx.background_executor().timer(SLOW).await;
+            cx.update(|cx| slow(doc, slot, cx));
+        }),
+    };
+    app.update(cx, |s, _| s.plugin_windows.preset_loads.push(load));
+    let wait = delay.map(|d| cx.background_executor().timer(d));
+    let read = cx.background_executor().spawn(async move {
+        if let Some(wait) = wait {
+            wait.await;
+        }
+        work.run()
+    });
     cx.spawn(async move |cx| {
         let done = read.await;
         cx.update(|cx| {
             AppState::global(cx).update(cx, |s, _| {
                 let loads = &mut s.plugin_windows.preset_loads;
-                loads.retain(|l| *l != (doc, slot));
+                loads.retain(|l| (l.doc, l.slot) != (doc, slot));
             });
             loaded(doc, done, cx);
         });
     })
     .detach();
+}
+
+/// The load into slot `slot` takes a while.
+fn slow(doc: DocId, slot: u64, cx: &mut App) {
+    AppState::global(cx).update(cx, |s, cx| {
+        let loads = &mut s.plugin_windows.preset_loads;
+        for l in loads.iter_mut().filter(|l| (l.doc, l.slot) == (doc, slot)) {
+            l.slow = true;
+        }
+        cx.notify();
+    });
+}
+
+/// Every load takes at least `delay`.
+#[cfg(feature = "test-support")]
+pub fn set_preset_delay(delay: Option<Duration>, cx: &mut App) {
+    AppState::global(cx).update(cx, |s, _| s.plugin_windows.preset_delay = delay);
 }
 
 /// The file is read: the preset goes into the plug-in and the song.
@@ -126,18 +168,23 @@ fn loaded(doc: DocId, done: PresetDone, cx: &mut App) {
 }
 
 /// The button and, when `open`, its menu with submenu `sub` open; none for
-/// a slot without presets. `loading`: a preset is still loading into it.
+/// a slot without presets. `loading`: a preset is still loading into it,
+/// and whether that takes a while.
 pub(super) fn popup(
     view: &WeakEntity<PluginWindowView>,
     menu: &PresetMenu,
     open: bool,
     sub: Option<OwnAct>,
-    loading: bool,
+    loading: Option<bool>,
     scope: &mut RegistryScope,
 ) -> Option<AnyElement> {
     let PresetFace { text, off } = menu.face.as_ref()?;
+    let text = match (off, loading) {
+        (None, Some(true)) => LOADING,
+        _ => text,
+    };
     let id = "plugin-preset".into();
-    let value = off.as_ref().unwrap_or(text);
+    let value = off.as_deref().unwrap_or(text);
     let opens = off.is_none().then_some(Menu::Preset);
     let face = popup_face(view, id, PRESET, text, value, opens, scope)
         // A long name is cut, so the header fits the least window.
@@ -150,7 +197,7 @@ pub(super) fn popup(
         return Some(face.into_any_element());
     }
     let mut menu = menu.clone();
-    if loading {
+    if loading.is_some() {
         menu = menu.while_loading();
     }
     // Each row's own submenu: by what it does and not by its place, which
@@ -207,7 +254,7 @@ fn entry(
     match line {
         PresetLine::Heading(_) => CascadeEntry::Heading(title),
         PresetLine::Separator => CascadeEntry::Separator,
-        PresetLine::Note(_) => plain(title, false, LOAD, Rc::new(|_, _| {})),
+        PresetLine::Note(_) => CascadeEntry::Note(title),
         PresetLine::Preset {
             name,
             from,
