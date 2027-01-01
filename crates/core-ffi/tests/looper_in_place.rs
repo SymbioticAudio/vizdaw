@@ -17,15 +17,24 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_model::automation::AutomationTarget;
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
 use core_model::command::{Command, GroupCmd, MixerCmd, NewMedia};
-use core_model::event::{EventBody, EventSpec};
-use core_model::ids::{LaneId, PluginInstanceId, StripId};
+use core_model::event::{EventBody, EventSpec, LoopCount};
+use core_model::ids::{EventId, LaneId, PluginInstanceId, StepRowId, StripId};
 use core_model::looper::{LoopStopAt, LoopUnit};
 use core_model::mixer::{AuxSend, Output, ParamId, StripKind, Swatch};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::query::seq_length;
 use core_model::time::Tick;
 use in_place::*;
 use std::path::Path;
-use vizdaw_ffi::{BitDepthRow, BounceRequestRow, EditCommand, JobStateRow, LaneEdit};
+use std::sync::Arc;
+use vizdaw_ffi::host::reset_host;
+use vizdaw_ffi::pattern::PatternEdit;
+use vizdaw_ffi::recovery::{recovery_check, set_autosave_interval_ms, set_support_dir};
+use vizdaw_ffi::session::simulate_crash;
+use vizdaw_ffi::{
+    BitDepthRow, BounceRequestRow, EditCommand, JobStateRow, LaneEdit, OpenOptions, PresetFrom,
+    Session,
+};
 
 type Frames = Vec<[f32; 2]>;
 
@@ -605,4 +614,170 @@ fn a_soloed_bus_that_only_a_loop_goes_to() {
         }
         done(d.x);
     }
+}
+
+/// "Beats" plays a pattern through a gain, and the loops of its looper go to
+/// a bus and to the main output.
+struct Beats {
+    d: Disk,
+    lane: LaneId,
+    region: EventId,
+    gain: PluginInstanceId,
+    slot: PluginInstanceId,
+}
+
+fn beats() -> Beats {
+    let mut x = Loops::new();
+    let to = outputs(&mut x);
+    let beats = x.track("Beats");
+    let hit = Step {
+        velocity: 40_000,
+        repeats: 1,
+    };
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 60,
+        dest: None,
+        mute: false,
+        size: StepSize::Sixteenth,
+        hit_len: 50,
+        steps: vec![hit; 3],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(4 * Q),
+        name: Some("Beat".into()),
+        loop_count: LoopCount::Count(2),
+        fill_cap: None,
+        pattern: Some(Arc::new(StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        })),
+    };
+    let region = x.s.b.event(x.s.seq, beats.lane, Q, body).unwrap();
+    let gain = x.s.gain(beats.strip, 0.5);
+    let slot = x.looper(beats.strip, &[to[1], to[2]]);
+    Beats {
+        d: x.saved(),
+        lane: beats.lane,
+        region,
+        gain,
+        slot,
+    }
+}
+
+fn swing(s: &Session, region: EventId, swing: u8) {
+    let region = region.0;
+    let edit = PatternEdit::SetSwing { region, swing };
+    s.edit(EditCommand::Pattern { edit }, None).unwrap();
+}
+
+/// A preset saved or loaded for what plays is no change of a track with
+/// routed loops, and a pattern's swing is one.
+#[test]
+fn a_pattern_and_a_preset_beside_routed_loops() {
+    let _g = serial();
+    let support = tempfile::tempdir().unwrap();
+    set_support_dir(support.path().to_string_lossy().into_owned()).unwrap();
+    for (loads, changes) in [(false, false), (true, false), (false, true), (true, true)] {
+        let what = format!("loads {loads}, changes {changes}");
+        let b = beats();
+        let (d, s) = (&b.d, &b.d.x.s);
+        let save = |name: &str| {
+            let work = s.preset_save(b.gain.0, name.into(), None).unwrap();
+            s.preset_finish(work.run()).unwrap();
+        };
+        let name = format!("{loads} {changes}");
+        save(&name);
+        let (before, lanes) = (d.sound(), d.lane_names().len());
+        s.debug_hold_jobs(true).unwrap();
+        let job = d.start(&[b.lane]).unwrap();
+        if loads {
+            let from = Some(PresetFrom::Yours);
+            let work = s.preset_load(b.gain.0, name, from, None).unwrap();
+            s.preset_finish(work.run()).unwrap();
+        } else {
+            save(&format!("{name} again"));
+        }
+        if changes {
+            swing(s, b.region, 70);
+        }
+        s.debug_hold_jobs(false).unwrap();
+        let row = d.wait(job);
+        if changes {
+            assert_eq!(row.state, JobStateRow::Failed, "{what}: {row:?}");
+            let why = "Beats changed while it was being bounced, so nothing was added.";
+            assert_eq!(row.message.as_deref(), Some(why), "{what}");
+            assert_eq!(d.lane_names().len(), lanes, "{what}");
+        } else {
+            assert_eq!(row.state, JobStateRow::Done, "{what}: {row:?}");
+            assert_eq!(d.lane_names().len(), lanes + 1, "{what}");
+            near(&d.sound(), &before, &what);
+        }
+        done(b.d.x);
+    }
+}
+
+/// One song holds a pattern and loops with outputs of their own, and gets
+/// both back after a crash, as they were last.
+#[test]
+fn a_pattern_and_routed_loops_come_back_after_a_crash() {
+    let _g = serial();
+    let b = beats();
+    let (region, slot, lane) = (b.region, b.slot, b.lane);
+    let seq = b.d.x.seq;
+    // Loop 1's output, and the pattern's swing.
+    let now = |doc: &core_model::document::Document| {
+        let set = doc.plugin_slot(slot).unwrap().looper.clone().unwrap();
+        let take = doc.lane(seq, lane).unwrap().active().unwrap().clone();
+        let e = take.events.values().find(|e| e.id == region).unwrap();
+        (set.loops[0].output, e.pattern().unwrap().swing)
+    };
+    let pj = || std::fs::read_to_string(b.d.pkg.join("project.json")).unwrap();
+    assert!(pj().contains("\"version\": 20"));
+    let saved = core_model::file::from_json(&pj()).unwrap();
+    assert!(matches!(now(&saved), (Some(Output::Bus(_)), 50)));
+    let change = LoopChange::Output(Some(Output::Master));
+    let loop_ = 0;
+    let set = LooperCmd::Set {
+        slot,
+        loop_,
+        change,
+    };
+    b.d.x.s.looper_edit(set).unwrap();
+    swing(&b.d.x.s, region, 70);
+    let (sound, song) = (b.d.sound(), b.d.song());
+    let last = (Some(Output::Master), 70);
+    assert_eq!(now(&song), last);
+    set_autosave_interval_ms(1);
+    b.d.x.until("an autosave with both", || {
+        let all = core_model::file::list_autosaves(&b.d.pkg).unwrap();
+        let newest = all.first();
+        let doc = newest.map(|a| core_model::file::load_autosave(&b.d.pkg, a).unwrap());
+        doc.is_some_and(|d| now(&d) == last)
+    });
+    set_autosave_interval_ms(3_600_000);
+    let Disk { x, pkg, dir } = b.d;
+    simulate_crash(x.s);
+    reset_host();
+    let path = pkg.display().to_string();
+    let autosave = recovery_check(path.clone()).unwrap().autosave;
+    assert!(autosave.is_some());
+    let options = OpenOptions {
+        plugins_off: false,
+        autosave,
+    };
+    let s = Session::open_with(path, options).unwrap();
+    s.debug_set_trash_dir(Some(dir.path().join("Trash").display().to_string()));
+    let d = Disk {
+        x: Open { s, seq },
+        pkg,
+        dir,
+    };
+    d.x.loaded();
+    assert_eq!(now(&d.song()), last);
+    assert_eq!(d.song().sequence(seq), song.sequence(seq));
+    near(&d.sound(), &sound, "after the crash");
+    done(d.x);
 }

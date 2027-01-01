@@ -1339,6 +1339,32 @@ fn a_double_click_on_the_line_picks_nothing(cx: &mut TestAppContext) {
     }
 }
 
+/// A row under the second click of two was not there for the first: it is
+/// not picked, as in the app's other menus.
+#[gpui::test]
+fn the_second_click_of_two_picks_no_output(cx: &mut TestAppContext) {
+    let (r, l) = busy();
+    let mut w = open(cx, r, l);
+    w.click("button", "Loop 1 output");
+    let position = w.element("menuitem", "Master").bounds.center();
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 2);
+    w.cx.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+        first_mouse: false,
+    });
+    w.cx.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+    });
+    w.sent_nothing("the second click of two");
+    assert!(!w.menu().is_empty(), "the menu stays");
+}
+
 /// On Master the menu is gone for good, not until the looper comes back.
 #[gpui::test]
 fn the_menu_closes_when_the_looper_goes_to_master(cx: &mut TestAppContext) {

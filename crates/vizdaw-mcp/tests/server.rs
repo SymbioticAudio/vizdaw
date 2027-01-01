@@ -5062,9 +5062,10 @@ fn the_list_follows_what_the_app_offers() {
     for id in core_control::pattern::SELECTED_IDS {
         assert!(!has(id), "{id} acts on what the assistant cannot see");
     }
-    for id in ["looper.stop", "looper.to_track", "track.bounce_in_place"] {
+    for id in core_control::looper::IDS {
         assert!(has(id), "{id} is not offered");
     }
+    assert!(has("track.bounce_in_place"));
     for id in core_control::track_flags::IDS {
         assert_eq!(has(id), core_control::track_flags::OFFERED, "{id}");
     }
