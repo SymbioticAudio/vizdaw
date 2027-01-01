@@ -166,10 +166,13 @@ enum Side {
     Right,
 }
 
+/// Where a list is, and the side it took.
+type Placed = (Bounds<Pixels>, Side);
+
 /// Where the open lists are in this frame, the menu's own first, and the
 /// side each took. A list is placed before those of its rows.
 #[derive(Clone, Default)]
-struct Lists(Rc<RefCell<Vec<(Bounds<Pixels>, Side)>>>);
+struct Lists(Rc<RefCell<Vec<Placed>>>);
 
 impl Lists {
     /// The list `depth` submenus deep is at `bounds`.
