@@ -484,7 +484,7 @@ fn growth_and_locks() {
             all.map(|e| (e.tick, format!("{:?}", e.body)))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(of(&after).len(), of(&free).len(), "as without the lock");
+        assert_eq!(of(&after), of(&free), "as without the lock");
         assert!(no(&locked, &c).contains("lock"), "{}", no(&locked, &c));
     }
     // And a growth that takes a hidden note away.

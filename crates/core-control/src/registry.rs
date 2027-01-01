@@ -7124,7 +7124,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: pattern::FROM_NOTES,
-        help: "Makes a MIDI region's notes a pattern; the preview says what has to move.",
+        help: "Makes a MIDI region's notes a pattern; the preview says what has to move. Notes hidden by the region's edges are removed.",
         ..key_only(cmd(
             "pattern.from_notes",
             "Pattern",
