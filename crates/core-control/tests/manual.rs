@@ -160,6 +160,7 @@ fn help_leaves_out_hiding_and_locking_until_they_are_offered() {
         ("import-and-export", "Merging into locked tracks"),
         ("mixer", "Channels of hidden tracks"),
         ("co-producer", "Locked and hidden tracks"),
+        ("bounce-in-place", "Locked and hidden tracks"),
     ] {
         let text = manual_text(&format!("{slug}.md"));
         assert!(text.contains(&format!("\n## {heading}\n")), "{heading}");

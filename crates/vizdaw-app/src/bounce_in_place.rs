@@ -7,6 +7,7 @@ use core_control::co_producer::{MAX_IDS, Planned};
 use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
+use vizdaw_ffi::edit::LaneRef;
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::{InPlaceReportRow, InPlaceRequestRow, JobKindRow, JobRow, JobStateRow};
 
@@ -77,11 +78,16 @@ fn selected(id: &str, d: &DocumentModel) -> Result<InPlaceRequestRow, ControlErr
     })
 }
 
-/// The selected tracks that are there, from the top.
+/// The selected tracks that are there, from the top, without hidden ones out
+/// of sight.
 fn selected_tracks(d: &DocumentModel) -> Vec<u64> {
-    let chosen = d.selected_lanes();
+    let Some(seq) = d.selected_seq() else {
+        return vec![];
+    };
+    let chosen = d.acted_selection();
     let all = d.lanes().iter().map(|l| l.id);
-    all.filter(|l| chosen.contains(l)).collect()
+    all.filter(|&lane| chosen.lanes.contains(&LaneRef { seq, lane }))
+        .collect()
 }
 
 /// The region or reference that `b` shows.
@@ -93,13 +99,15 @@ pub fn block_id(b: &BlockRow) -> Option<u64> {
     }
 }
 
-/// The selected regions and references, on any tracks.
+/// The selected regions and references, on any tracks but hidden ones out of
+/// sight.
 fn selected_regions(d: &DocumentModel) -> Vec<u64> {
+    let chosen = d.acted_selection();
     let mut out = Vec::new();
     for l in d.lanes() {
         let ids = d.blocks(l.id);
         let ids = ids.iter().filter_map(block_id);
-        out.extend(ids.filter(|r| d.selection().events.contains(r)));
+        out.extend(ids.filter(|r| chosen.events.contains(r)));
     }
     out
 }
@@ -339,7 +347,7 @@ impl DocumentModel {
         let there = self.lanes().iter().map(|l| l.id);
         let new: Vec<_> = there
             .filter(|l| lanes.contains(l))
-            .map(|lane| vizdaw_ffi::edit::LaneRef { seq, lane })
+            .map(|lane| LaneRef { seq, lane })
             .collect();
         if !new.is_empty() {
             self.set_selection(SelectionRow {

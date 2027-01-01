@@ -54,6 +54,12 @@ impl Inner {
                 message: "Wait for the MIDI import to finish.".into(),
             });
         }
+        // So may this one put audio.
+        if self.jobs.pending(&[JobKindRow::Import]) {
+            return Err(VizError::Busy {
+                message: "Wait for the import to finish.".into(),
+            });
+        }
         self.media_jobs_idle()
     }
 }

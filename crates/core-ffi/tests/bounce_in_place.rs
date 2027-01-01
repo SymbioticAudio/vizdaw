@@ -28,8 +28,8 @@ use vizdaw_ffi::host::set_fake_input;
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::{
     AutomationTargetRow, BitDepthRow, BounceRequestRow, ContainerRow, EditCommand, EventEdit,
-    EventKindRow, EventRow, JobRow, JobStateRow, LaneEdit, ProjectFormatRow, RecordSpecRow,
-    Session, VizError,
+    EventKindRow, EventRow, ImportTargetRow, JobRow, JobStateRow, LaneEdit, ProjectFormatRow,
+    RecordSpecRow, Session, VizError,
 };
 
 #[test]
@@ -1841,4 +1841,143 @@ fn a_plug_in_that_reports_automation() {
         }
         done(d.x);
     }
+}
+
+// Locked and hidden tracks, and an import that is at work.
+
+fn flag(d: &Disk, edit: LaneEdit) {
+    d.x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+}
+
+fn lock(d: &Disk, lane: LaneId) {
+    let (seq, lanes) = (d.x.seq.0, vec![lane.0]);
+    let locked = true;
+    flag(d, LaneEdit::SetLocked { seq, lanes, locked });
+}
+
+fn hide(d: &Disk, lane: LaneId) {
+    let (seq, lanes) = (d.x.seq.0, vec![lane.0]);
+    let hidden = true;
+    flag(d, LaneEdit::SetHidden { seq, lanes, hidden });
+}
+
+#[test]
+fn regions_of_a_locked_track_start_nothing() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let region = s.region(pad, 3, 2);
+    let d = s.saved(&[]);
+    lock(&d, pad);
+    let Err(VizError::Model { message }) = d.ask(&[], &[region], true) else {
+        panic!("it started");
+    };
+    assert_eq!(message, "Pad is locked. Nothing was changed.");
+    done(d.x);
+}
+
+/// A whole track lands, as a mute is free. Regions add nothing, and their
+/// file goes.
+#[test]
+fn a_track_locked_during_the_render() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let region = s.region(pad, 3, 2);
+    let d = s.saved(&[]);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    d.x.s.debug_hold_jobs(true).unwrap();
+    let job = d.ask(&[], &[region], false).unwrap();
+    lock(&d, pad);
+    d.x.s.debug_hold_jobs(false).unwrap();
+    let why = "Pad is locked. Nothing was changed.";
+    nothing_added(&d, &d.wait(job), why, &lanes, &files);
+    assert!(!d.doc().event(region).unwrap().0.mute);
+    d.x.s.undo().unwrap();
+    let before = d.doc();
+    let row = meanwhile(&d, pad, |_| lock(&d, pad));
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    let doc = d.doc();
+    let (_, new) = d.report(row.id);
+    let [old, new] = [pad, new[0]].map(|l| doc.lane(d.x.seq, l).unwrap());
+    assert!(old.mute && old.locked && !new.mute && !new.locked);
+    assert_eq!(old.takes, before.lane(d.x.seq, pad).unwrap().takes);
+    done(d.x);
+}
+
+/// Hiding a track changes nothing that is heard: not a source's, nor a key's.
+#[test]
+fn a_hidden_key_is_still_heard() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let instrument = plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+    let (dest, _) = s.b.plugin_dest("Kick", instrument).unwrap();
+    let key = s.b.lane(seq, "Kick", Some(dest)).unwrap();
+    s.notes(key, vec![note(0, 1)]);
+    let kick = s.b.strip_of(StripKind::Instrument(dest)).unwrap();
+    s.key(strip, kick, plugin("vizdaw.test.ducker", "Test Ducker"));
+    let d = s.saved(&[]);
+    let file = || d.made(d.start(&[pad]).unwrap()).remove(0).left;
+    let shown = file();
+    d.x.s.undo().unwrap();
+    hide(&d, key);
+    hide(&d, pad);
+    assert!(file() == shown, "the same duck");
+    d.x.s.undo().unwrap();
+    let (mute, solo, arm) = (Some(true), None, None);
+    let (seq, lane) = (seq.0, key.0);
+    flag(
+        &d,
+        LaneEdit::SetFlags {
+            seq,
+            lane,
+            mute,
+            solo,
+            arm,
+        },
+    );
+    assert!(file() != shown, "the key is what ducks it");
+    done(d.x);
+}
+
+/// The new track shows, also when its source hides while it is made.
+#[test]
+fn a_track_hidden_during_the_render() {
+    let _g = serial();
+    let (d, pad, _) = two();
+    let row = meanwhile(&d, pad, |_| hide(&d, pad));
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    let (_, new) = d.report(row.id);
+    let hidden = |l| d.doc().lane(d.x.seq, l).unwrap().hidden;
+    assert!(hidden(pad) && !hidden(new[0]));
+    done(d.x);
+}
+
+/// An audio import may put its region on the source.
+#[test]
+fn an_audio_import_is_waited_for() {
+    let _g = serial();
+    let (d, pad, vox) = two();
+    let s = &d.x.s;
+    s.debug_hold_jobs(true).unwrap();
+    let target = ImportTargetRow {
+        seq: d.x.seq.0,
+        lane: Some(vox.0),
+        tick: 8 * Q,
+    };
+    let from = d.pkg.join("Media/vox.caf").display().to_string();
+    let import = s.import_audio(vec![from], Some(target)).unwrap();
+    let why = "Wait for the import to finish.";
+    refusal(d.x.tracks(&[vox]), why);
+    for lane in [vox, pad] {
+        let Err(VizError::Busy { message }) = d.start(&[lane]) else {
+            panic!("it started");
+        };
+        assert_eq!(message, why);
+    }
+    s.debug_hold_jobs(false).unwrap();
+    assert_eq!(d.wait(import).state, JobStateRow::Done);
+    assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
+    done(d.x);
 }

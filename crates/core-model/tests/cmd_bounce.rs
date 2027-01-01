@@ -8,6 +8,7 @@ use core_model::command::{
     MixerCmd, NewLoop, NewMedia, RegionCmd, Report, RoutingCmd, SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MediaOrigin};
+use core_model::error::ModelError;
 use core_model::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use core_model::groups::MAX_MEMBERS;
 use core_model::history::History;
@@ -137,6 +138,14 @@ impl Song {
             mute: Some(mute),
             solo: Some(solo),
             arm: None,
+        }));
+    }
+
+    fn lock(&mut self, lanes: &[LaneId]) {
+        self.run(Command::Lane(LaneCmd::SetLocked {
+            seq: SONG,
+            lanes: lanes.to_vec(),
+            locked: true,
         }));
     }
 
@@ -2022,4 +2031,87 @@ fn controllers_after_the_last_note_are_not_missed() {
     s.insert(lead, vec![note(7, 2)]);
     let words = ["Pad's controllers no longer reach Synth, which Lead also plays."];
     assert_eq!(bounce(&mut s), words);
+}
+
+// Locked and hidden tracks.
+
+/// Its mute is free, and nothing else on it changes.
+#[test]
+fn a_locked_track_bounces_whole() {
+    let mut s = Song::new();
+    let (pad, strip) = s.own("Pad");
+    s.insert(
+        pad,
+        vec![point(0, AutomationTarget::StripFader(strip), 0.5)],
+    );
+    s.flags(pad, false, true);
+    s.lock(&[pad]);
+    let events = s.events(pad);
+    let t = s.whole(pad, strip);
+    let b = s.bounce(vec![t]);
+    let lane = |l| s.doc().lane(SONG, l).unwrap();
+    let (old, new) = (lane(pad), lane(b.lanes[0]));
+    assert!(old.mute && !old.solo && old.locked);
+    assert!(new.solo && !new.mute && !new.locked);
+    assert_eq!(s.events(pad), events);
+    assert_eq!(s.points(b.lanes[0]).len(), 1, "its fader move is copied");
+}
+
+#[test]
+fn regions_of_a_locked_track_are_refused() {
+    let mut s = Song::new();
+    let (pad, pad_strip) = s.own("Pad");
+    let (vox, vox_strip) = s.own("Vox");
+    s.insert(pad, vec![note(8, 1)]);
+    let (on_pad, on_vox) = (s.regions(pad), s.regions(vox));
+    assert_eq!(on_pad.len(), 2);
+    // Its mute would change nothing, and it is refused all the same.
+    s.run(Command::Event(EventCmd::SetMute {
+        events: on_pad[1..].to_vec(),
+        mute: true,
+    }));
+    s.lock(&[pad]);
+    let free = s.piece(vox, Some(&on_vox), vox_strip, 1);
+    let before = s.doc().clone();
+    let locked = ModelError::TrackLocked { name: "Pad".into() };
+    for regions in [&on_pad[..1], &on_pad[1..]] {
+        let t = s.piece(pad, Some(regions), pad_strip, 1);
+        for tracks in [vec![t.clone()], vec![free.clone(), t]] {
+            assert_eq!(s.try_run(in_place(tracks)).unwrap_err(), locked);
+            assert_eq!(*s.doc(), before);
+        }
+    }
+    // The locked track whole, beside regions of another.
+    let whole = s.whole(pad, pad_strip);
+    s.bounce(vec![whole, free]);
+}
+
+/// A lock leaves plug-ins alone, so a sidechain is switched as on any track:
+/// one on a locked track, and one from a locked track.
+#[test]
+fn a_sidechain_on_a_locked_track_follows_the_lock_rule() {
+    for lock in [1, 0] {
+        let (mut s, kick, strip, slot) = ducked();
+        let locked = s.doc().sequence(SONG).unwrap().lanes[lock].id;
+        s.lock(&[locked]);
+        let t = s.whole(kick, strip);
+        let b = s.bounce(vec![t]);
+        assert_eq!(s.listens_to(slot), b.strips[0], "{lock}");
+        assert_eq!(b.warnings, NONE, "{lock}");
+    }
+}
+
+#[test]
+fn the_new_track_of_a_hidden_source_is_shown() {
+    let mut s = Song::new();
+    let (pad, strip) = s.own("Pad");
+    s.run(Command::Lane(LaneCmd::SetHidden {
+        seq: SONG,
+        lanes: vec![pad],
+        hidden: true,
+    }));
+    let t = s.whole(pad, strip);
+    let b = s.bounce(vec![t]);
+    assert!(s.doc().lane(SONG, pad).unwrap().hidden);
+    assert!(!s.doc().lane(SONG, b.lanes[0]).unwrap().hidden);
 }

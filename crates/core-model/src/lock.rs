@@ -445,7 +445,7 @@ fn same_but_settled(old: &Event, new: &Event) -> bool {
 
 /// Refuses a command that names track `lane` when it is locked, for one
 /// that may leave the track as it was and still must not use it.
-pub(crate) fn refuse_locked(doc: &Document, seq: SeqId, lane: LaneId) -> Result<()> {
+pub fn refuse_locked(doc: &Document, seq: SeqId, lane: LaneId) -> Result<()> {
     let l = doc.lane(seq, lane)?;
     if l.locked {
         return Err(locked(&l.name));

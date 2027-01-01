@@ -417,3 +417,31 @@ fn a_cancelled_job_says_nothing() {
     assert_eq!(m.selected_lanes(), [GROOVE]);
     assert_eq!(f.cancelled_jobs().len(), 1);
 }
+
+/// A hidden track that an editor selected is not bounced unseen from the
+/// arrangement; one that is named is.
+#[test]
+fn a_hidden_track_is_not_bounced_unseen() {
+    let f = crossfade_fake();
+    let mut hidden = lane_row(CHORDS, "Chords", false);
+    hidden.hidden = true;
+    f.set_lanes(SEQ, vec![lane_row(GROOVE, "Groove", false), hidden]);
+    let (f, mut m) = model(f);
+    select(&mut m, &[CHORDS], &[12]);
+    assert!(!commands::enabled(TRACK, &m));
+    assert!(!commands::enabled(REGION, &m));
+    select(&mut m, &[GROOVE, CHORDS], &[10, 12]);
+    assert_eq!(bounce::from_track(&m, GROOVE), Some(tracks(&[GROOVE])));
+    assert_eq!(bounce::from_region(&m, 10), Some(regions(&[10])));
+    for id in [TRACK, REGION] {
+        f.script_job(JobScript::done());
+        commands::perform_from_menu(id, &mut m).unwrap();
+        m.poll_jobs();
+    }
+    f.script_job(JobScript::done());
+    commands::run(TRACK, &[int("lane", CHORDS)], &mut m).unwrap();
+    assert_eq!(
+        asked(&f),
+        [tracks(&[GROOVE]), regions(&[10]), tracks(&[CHORDS])]
+    );
+}

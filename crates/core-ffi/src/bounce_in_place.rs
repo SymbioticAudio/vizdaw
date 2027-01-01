@@ -26,6 +26,7 @@ use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::error::ModelError;
 use core_model::event::EventBody;
 use core_model::ids::{DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::lock::refuse_locked;
 use core_model::mixer::{AuxSend, Mixer, PluginSlot, Strip, StripKind};
 use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::query::bounced::{
@@ -750,6 +751,12 @@ fn ready(
     let chosen = chosen(doc, r)?;
     if chosen.is_empty() {
         return Ok(Err("Choose a track or some regions to bounce.".into()));
+    }
+    // The command refuses this too: here it is known before anything renders.
+    for p in chosen.iter().filter(|p| p.regions.is_some()) {
+        if let Err(e) = refuse_locked(doc, seq, p.lane) {
+            return Ok(Err(e.to_string()));
+        }
     }
     let heard = hear(doc, seq, &chosen, tail_cap)?;
     for h in &heard {

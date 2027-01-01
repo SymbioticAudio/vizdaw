@@ -61,9 +61,14 @@ An effect elsewhere in the song may listen to the track you bounce, such as a co
 - **An external instrument** makes its sound outside VizDAW, so it cannot be bounced. Record it with **Track Synth…** in the track header's menu. See [MIDI Devices and Setup](midi-devices.md).
 - **The looper's loops** are left out. Use the looper's **To Track** for them.
 - One bounce runs at a time.
-- While Normalize or the import of a MIDI file is still at work, a bounce does not start, as it would miss the change. VizDAW says so: try again when it is done.
+- While Normalize or the import of a MIDI or audio file is still at work, a bounce does not start, as it would miss the change. VizDAW says so: try again when it is done.
 
 If you write automation on the track while its bounce gets ready, the bounce waits, and its line says so. Stop the song to add it. If the song is stopped already, let go of the control. **Save As…** has to wait until the bounce is added; **Save** does not.
+
+## Locked and hidden tracks
+
+- **A locked track** ([[cmd:track.lock]]) can be bounced whole, as a lock leaves its mute free. Its regions cannot be bounced by themselves, as that would change the track: "Pad is locked. Nothing was changed." If you lock the track while its regions are being bounced, nothing is added. The new track is not locked.
+- **A hidden track** ([[cmd:track.hide]]) is heard as before, so an effect that listens to it still does. The new track of a hidden track is not hidden. If a hidden track you cannot see is still selected, the command leaves it and its regions out.
 
 ## Good to know
 

@@ -503,3 +503,28 @@ fn a_bus_with_the_same_instrument_is_told() {
     );
     done(x);
 }
+
+/// Muting a region changes its track, which a lock stops; muting all of the
+/// track is free.
+#[test]
+fn regions_of_a_locked_track_are_refused() {
+    let _g = serial();
+    let mut s = Song::new();
+    let (seq, pad) = (s.seq, s.pad);
+    let on_pad = s.region(pad, 0, 2);
+    let two = s.b.lane(seq, "Two", Some(s.synth)).unwrap();
+    let on_two = s.region(two, 0, 2);
+    s.run(Command::Lane(LaneCmd::SetLocked {
+        seq,
+        lanes: vec![pad],
+        locked: true,
+    }));
+    let x = s.open();
+    for regions in [&[on_pad][..], &[on_two, on_pad]] {
+        refusal(x.regions(regions), "Pad is locked. Nothing was changed.");
+    }
+    for row in [x.regions(&[on_two]), x.tracks(&[pad, two])] {
+        assert_eq!(row.refusal, None);
+    }
+    done(x);
+}
