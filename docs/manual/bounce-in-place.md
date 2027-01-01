@@ -14,7 +14,7 @@ Use it to fix a sound you are happy with, to edit an instrument's part as audio,
 ## Bounce a track
 
 Select one or more tracks and choose [[cmd:track.bounce_in_place]] in the **Track** menu, or right-click a track header and choose **Bounce in Place**. The header's item bounces that track, or all selected tracks if it is one of them.
-- The **Bouncing … in place…** line shows how far it is, with a **Cancel** button. You can play, edit and save meanwhile. If you change the part that is being bounced, nothing is added, and VizDAW says so.
+- The **Bouncing … in place…** line shows how far it is, with a **Cancel** button. You can play, edit and save meanwhile. If you change the part that is being bounced, nothing is added, and VizDAW says so. Loading another sound or [preset](presets.md) into one of its plug-ins is such a change; saving a preset is not, and does not disturb the bounce.
 - Each track gets a new audio track below it, named after it, such as "Pad (bounced)", and the original is muted.
 - The status line says what was done. The new tracks are selected, unless you have selected something else in the meantime.
 - Undo takes it all back in one step.
