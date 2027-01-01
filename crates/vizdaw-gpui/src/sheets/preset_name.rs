@@ -327,7 +327,7 @@ fn go(asking: &Entity<Asking>, cx: &mut App) {
 }
 
 /// The files are written, or were not: the dialog closes, or says why and
-/// can be tried again. Without its window or its song a failure is an alert.
+/// can be tried again. Without its window or its song an error is an alert.
 fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App) {
     let a = asking.read(cx);
     let (doc, slot, command) = (a.doc, a.slot, a.dialog.command());
@@ -338,6 +338,7 @@ fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App)
         .find(|o| o.asking == *asking)
         .cloned();
     let (asks_again, failure) = (done.asks_again(), done.failure());
+    let written = failure.is_none();
     let (song, failed) = AppState::global(cx).update(cx, |s, cx| {
         let result = s
             .store
@@ -372,7 +373,7 @@ fn landed(asking: &Entity<Asking>, text: String, done: PresetDone, cx: &mut App)
             });
         }
         (None, Some(why)) => {
-            let why = asking.read(cx).dialog.not_done(&text, &why);
+            let why = asking.read(cx).dialog.alert(&text, written, &why);
             AppState::global(cx).update(cx, |s, cx| {
                 let alert = AlertItem::new(PRESET_FAILED, why);
                 s.store.post_document_alert(doc, alert);

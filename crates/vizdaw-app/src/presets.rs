@@ -487,13 +487,20 @@ impl PresetDialog {
         format!("{} {}", self.check(text).button, mark.unwrap_or_default())
     }
 
-    /// The alert when it failed with `text` and is not there to say `why`.
-    pub fn not_done(&self, text: &str, why: &str) -> String {
+    /// The alert when `why` cannot be told in it, with `text` in the field:
+    /// the file work failed, or (`written`) it was done and only the song
+    /// refused the news.
+    pub fn alert(&self, text: &str, written: bool, why: &str) -> String {
         let (name, done) = match self {
             PresetDialog::Save { .. } => (text.trim(), "saved"),
             PresetDialog::Rename { preset, .. } => (preset.name.as_str(), "renamed"),
             PresetDialog::Delete { preset, .. } => (preset.name.as_str(), "deleted"),
         };
+        if written {
+            return format!(
+                "The preset \"{name}\" was {done}, but the plug-in's window may not show it. {why}"
+            );
+        }
         format!("The preset \"{name}\" was not {done}. {why}")
     }
 

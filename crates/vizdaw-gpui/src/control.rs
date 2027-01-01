@@ -1898,7 +1898,8 @@ fn end_broken_drag(doc: Option<DocId>, cx: &mut App) {
 /// A mouse down and up at window point `at` (top-left origin, in points),
 /// through the window's hit-testing as a user's click: the element under
 /// it handles it, as a real press there would. `ui.click {point}` and
-/// `ui.click {element}` both end here.
+/// `ui.click {element}` both end here. A click with a count sends every
+/// click of it, as a hand does; a click that closes the window is the last.
 fn click_at(
     any: AnyWindowHandle,
     at: gpui::Point<gpui::Pixels>,
@@ -1907,40 +1908,47 @@ fn click_at(
     modifiers: keys::Modifiers,
     cx: &mut App,
 ) -> Result<Value, ControlError> {
-    let count = count.max(1) as usize;
     let button = match button {
         Button::Left => MouseButton::Left,
         Button::Right => MouseButton::Right,
     };
     let modifiers = gpui_modifiers(modifiers);
-    // Through the window, not its view: the click's handlers update the
-    // view, which a view update would hold.
     let _channel = ChannelClick::begin();
-    any.update(cx, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-            }),
-            cx,
-        );
-    })
-    .map_err(|_| gone())?;
+    let mut events = 0;
+    for click_count in 1..=count.max(1) as usize {
+        // The next click lands on what the one before it left there.
+        if click_count > 1 && fresh_frame(any, cx).is_err() {
+            break;
+        }
+        // Through the window, not its view: the click's handlers update the
+        // view, which a view update would hold.
+        any.update(cx, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+                cx,
+            );
+        })
+        .map_err(|_| gone())?;
+        events += 2;
+    }
     Ok(json!({
         "window": number(any),
-        "events": 2,
+        "events": events,
         "x": f32::from(at.x),
         "y": f32::from(at.y),
     }))

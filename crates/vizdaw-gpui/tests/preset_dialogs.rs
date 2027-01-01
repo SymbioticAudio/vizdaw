@@ -702,16 +702,17 @@ fn a_slow_save_says_so(cx: &mut TestAppContext) {
     );
 }
 
-/// The window was closed by its close button meanwhile: a failure is an
-/// alert.
+/// The window was closed by its close button meanwhile: an error is an
+/// alert. The file was written and only the song refused the news, so the
+/// alert does not say that the preset was not saved.
 #[gpui::test]
-fn a_failure_after_the_dialog_is_gone_is_an_alert(cx: &mut TestAppContext) {
+fn what_the_song_refuses_after_the_dialog_is_gone_is_an_alert(cx: &mut TestAppContext) {
     let mut s = scripted(cx);
     s.cx.update(|cx| plugin_windows::set_preset_delay(Some(Duration::from_secs(1)), cx));
     s.ask(SAVE, None);
     s.typed("Slow");
     let e = VizError::Io {
-        message: "The disk is full.".into(),
+        message: "The plug-in host is busy.".into(),
     };
     s.session.set_call_error("preset_finish", Some(e));
     s.press("Save");
@@ -723,7 +724,8 @@ fn a_failure_after_the_dialog_is_gone_is_an_alert(cx: &mut TestAppContext) {
     let told = shown.iter().any(|(_, what)| {
         matches!(what, vizdaw_gpui::alerts::Showing::Alert(_, a)
             if a.title == "Preset Failed"
-                && a.message == "The preset \"Slow\" was not saved. The disk is full.")
+                && a.message == "The preset \"Slow\" was saved, but the plug-in's window may \
+                    not show it. The plug-in host is busy.")
     });
     assert!(told, "{shown:?}");
 }
@@ -1286,6 +1288,29 @@ fn under_the_control_channel_no_dialog_opens(cx: &mut TestAppContext) {
     let e = call(&calls, &mut c, "ui.key", key(number("document"))).unwrap_err();
     assert_eq!(e.message, OPEN_FIRST);
     assert!(s.dialogs().is_empty());
+}
+
+/// Both clicks of a double-click arrive, as from a hand: the first picks.
+#[gpui::test]
+fn a_double_click_over_the_channel_picks_in_the_menu(cx: &mut TestAppContext) {
+    let s = scripted(cx);
+    let calls = Calls::default();
+    let mut c = s.cx.clone();
+    let windows = call(&calls, &mut c, "state.get", json!({"target": "windows"})).unwrap();
+    let all = windows["windows"].as_array().unwrap();
+    let window = &all.iter().find(|w| w["kind"] == "plugin").unwrap()["number"];
+    for (label, count, events) in [("Preset", 1, 2), ("Vocal", 2, 4)] {
+        let tree = call(&calls, &mut c, "ui.tree", json!({"window": window})).unwrap();
+        let nodes = tree["nodes"].as_array().unwrap();
+        let node = nodes.iter().rfind(|n| n["label"] == label);
+        let id = &node.unwrap_or_else(|| panic!("no {label}: {nodes:#?}"))["id"];
+        let click = json!({"window": window, "element": id, "count": count});
+        let did = call(&calls, &mut c, "ui.click", click).unwrap();
+        assert_eq!(did["events"], events, "{label}");
+    }
+    let ran = s.session.calls();
+    let loads = ran.iter().filter(|c| c.contains("Vocal")).count();
+    assert_eq!(loads, 1, "{ran:#?}");
 }
 
 /// A name as long as can be and a long reason leave the buttons where they
