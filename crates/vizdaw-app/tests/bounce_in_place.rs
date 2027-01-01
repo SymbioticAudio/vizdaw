@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use core_control::ErrorCode;
+use core_control::co_producer::Planned;
 use core_control::registry::ArgValue;
 use vizdaw_app::DocumentModel;
 use vizdaw_app::bounce_in_place::{self as bounce, REGION, TITLE, TRACK};
 use vizdaw_app::commands;
+use vizdaw_app::normalize::NORMALIZE_RUNNING;
 use vizdaw_app::session::DocSession;
 use vizdaw_app::testing::{
-    FakeSession, JobRequest, JobScript, block_row, crossfade_fake, demo_fake, lane_row,
+    FakeSession, JobRequest, JobScript, audio_fake, block_row, crossfade_fake, demo_fake, lane_row,
 };
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::LaneRef;
@@ -124,6 +126,38 @@ fn it_bounces_the_selected_tracks() {
     assert_eq!(m.jobs()[0].kind, JobKindRow::BounceInPlace);
     assert_eq!(banner(&m), "Bouncing 2 tracks in place…");
     assert_eq!(m.banners()[0].button().as_deref(), Some("Cancel"));
+}
+
+/// It would hear the old gain, and add nothing once the new one is there.
+#[test]
+fn it_waits_for_a_normalize() {
+    let (f, mut m) = model(audio_fake());
+    let plan = |id: &str| {
+        [Planned {
+            id: id.into(),
+            args: vec![],
+        }]
+    };
+    select(&mut m, &[GROOVE], &[]);
+    assert_eq!(bounce::preview_refusal(&m, &plan(TRACK)), None);
+    m.normalize_events(&[71], -1.).unwrap();
+    let refused = |m: &mut DocumentModel| {
+        let e = commands::perform_from_menu(TRACK, m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert_eq!(e.message, NORMALIZE_RUNNING);
+        assert_eq!(m.status(), Some(NORMALIZE_RUNNING));
+        assert_eq!(bounce::preview_refusal(m, &plan(REGION)), Some(e));
+        assert_eq!(bounce::preview_refusal(m, &plan("track.delete")), None);
+        assert!(asked(&f).is_empty());
+    };
+    // While it waits for its thread, and while it runs.
+    refused(&mut m);
+    let normalize = m.take_normalize_read().unwrap();
+    refused(&mut m);
+    m.land_normalize(normalize.run());
+    f.script_job(JobScript::done().steps(&[0.5]));
+    commands::perform_from_menu(TRACK, &mut m).unwrap();
+    assert_eq!(asked(&f), [tracks(&[GROOVE])]);
 }
 
 #[test]

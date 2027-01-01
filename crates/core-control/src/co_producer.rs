@@ -1279,16 +1279,45 @@ pub const BOUNCE_LAST: &str = "Put the bounce last. Delete or change the track i
 pub const ONE_BOUNCE: &str =
     "One bounce at a time: name several tracks in its `lanes`, or several regions in its `events`.";
 
-/// Whether nothing comes after a Bounce in Place in a plan of these commands.
-/// Its tracks come only when its files are made, long after the plan has run;
-/// a later command that changes the source would make it land nothing.
-pub fn bounce_is_last<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), &'static str> {
-    let bounces = |id: &&str| BOUNCES_IN_PLACE.contains(id);
-    let after = ids.into_iter().skip_while(|id| !bounces(id)).nth(1);
-    match after {
-        None => Ok(()),
-        Some(id) if bounces(&id) => Err(ONE_BOUNCE),
-        Some(_) => Err(BOUNCE_LAST),
+/// The commands of a plan that only start their work, which changes the song
+/// after the plan has run.
+const GO_ON: [&str; 6] = [
+    "region.normalize",
+    "media.convert",
+    "media.relink",
+    "file.project_settings",
+    "file.import_midi",
+    "looper.to_track",
+];
+
+/// Whether a plan of these commands may bounce in place. Nothing comes after
+/// the bounce: its tracks come only when its files are made, long after the
+/// plan has run, and a later command that changes the source would make it land
+/// nothing. Before it comes nothing that is still at work when it starts
+/// ([`GO_ON`]): it would refuse, or bounce what was there before.
+pub fn check_bounce<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut goes_on = None;
+    let mut ids = ids.into_iter();
+    let bounces = |id: &str| BOUNCES_IN_PLACE.contains(&id);
+    loop {
+        match ids.next() {
+            None => return Ok(()),
+            Some(id) if bounces(id) => break,
+            Some(id) if GO_ON.contains(&id) => goes_on = Some(id),
+            Some(_) => {}
+        }
+    }
+    match (ids.next(), goes_on) {
+        (Some(id), _) if bounces(id) => Err(ONE_BOUNCE.into()),
+        (Some(_), _) => Err(BOUNCE_LAST.into()),
+        (None, Some(id)) => {
+            let title = registry::find(id).map_or(id, |c| c.title);
+            Err(format!(
+                "{} goes on after its request. Bounce in a new request, once it is done.",
+                title.trim_end_matches('…')
+            ))
+        }
+        (None, None) => Ok(()),
     }
 }
 
@@ -1363,7 +1392,7 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
         Command::CommandRun { id, args, .. } => admit_run(id, args),
         Command::CoProducerPreview { plan, .. } | Command::CoProducerApply { plan, .. } => {
             plan.iter().try_for_each(admit_planned)?;
-            bounce_is_last(plan.iter().map(|p| p.id.as_str())).map_err(ControlError::not_allowed)
+            check_bounce(plan.iter().map(|p| p.id.as_str())).map_err(ControlError::not_allowed)
         }
     }
 }

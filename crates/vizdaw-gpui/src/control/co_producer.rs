@@ -33,6 +33,7 @@ use core_control::{ControlError, ErrorCode};
 use gpui::{App, AsyncApp, Global};
 use serde_json::{Value, json};
 use vizdaw_app::alerts::AlertItem;
+use vizdaw_app::bounce_in_place;
 use vizdaw_app::co_producer::approval::{
     self as approval, ApprovalWait, Approve, NOT_ALLOWED, active_wait, answer_hook, approve,
     check_approvals, refuse_all,
@@ -818,14 +819,14 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
         }
         Command::CoProducerPreview { plan, window } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
-            let plan = plan.iter().cloned().map(planned_row).collect();
+            let model = AppState::global(cx).read(cx).store.document(e.doc);
+            if let Some(e) = model.and_then(|d| bounce_in_place::preview_refusal(d, plan)) {
+                return Err(e);
+            }
             // Gap slice Task 17: the layout branches say positions in the
             // meter the window's transport counts in.
-            let shown = AppState::global(cx)
-                .read(cx)
-                .store
-                .document(e.doc)
-                .and_then(|d| d.selected_seq());
+            let shown = model.and_then(|d| d.selected_seq());
+            let plan = plan.iter().cloned().map(planned_row).collect();
             let preview = s
                 .co_producer_preview_shown(plan, shown)
                 .map_err(|e| failure(&e))?;

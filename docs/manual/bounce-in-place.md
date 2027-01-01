@@ -61,6 +61,7 @@ An effect elsewhere in the song may listen to the track you bounce, such as a co
 - **An external instrument** makes its sound outside VizDAW, so it cannot be bounced. Record it with **Track Synth…** in the track header's menu. See [MIDI Devices and Setup](midi-devices.md).
 - **The looper's loops** are left out. Use the looper's **To Track** for them.
 - One bounce runs at a time.
+- While Normalize or the import of a MIDI file is still at work, a bounce does not start, as it would miss the change. VizDAW says so: try again when it is done.
 
 If you write automation on the track while its bounce gets ready, the bounce waits, and its line says so. Stop the song to add it. If the song is stopped already, let go of the control. **Save As…** has to wait until the bounce is added; **Save** does not.
 
@@ -82,5 +83,5 @@ Undo right after the bounce takes it back. Later on, do it by hand:
 
 ## For Co-Producer and scripts
 
-Co-Producer asks before it bounces, and shows which tracks it will add and what it will mute. The bounce is the last thing in its plan: to delete or change the old track, ask again once the new one is there. The new tracks come when their files are made, and your selection stays as it is. If that is after Co-Producer has finished its request, the bounce is a step of its own: Undo takes back the bounce first, then the rest of the request.
+Co-Producer asks before it bounces, and shows which tracks it will add and what it will mute. The bounce is the last thing in its plan: to delete or change the old track, ask again once the new one is there. Normalize, the import of a MIDI file, a loop sent to a track, and the converting or relinking of media go on after their request, so ask for them first and for the bounce once they are done. The new tracks come when their files are made, and your selection stays as it is. If that is after Co-Producer has finished its request, the bounce is a step of its own: Undo takes back the bounce first, then the rest of the request.
 Both commands take `seq`. [[cmd:track.bounce_in_place]] takes `lane`, or `lanes` for several, and [[cmd:region.bounce_in_place]] takes `events`. Without them, they use the selection. `without_missing` says yes to the question about what is missing.

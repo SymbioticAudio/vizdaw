@@ -5181,9 +5181,46 @@ fn a_bounce_is_last_in_its_plan() {
         assert_eq!(preview(plan.clone()).unwrap_err().message, why, "{plan}");
         assert_eq!(apply(&plan).unwrap_err().message, why, "{plan}");
     }
+    let (_dir, mid, _) = import_files();
+    // Nor may it follow what is still at work when it starts.
+    for (before, title) in [
+        (
+            json!({"id": "region.normalize", "params": {"events": "5", "peak_db": "-1"}}),
+            "Normalize",
+        ),
+        (
+            json!({"id": "media.convert", "params": {"media": 5}}),
+            "Convert Media to Project Format",
+        ),
+        (
+            json!({"id": "media.relink", "params": {"media": 5, "path": mid}}),
+            "Relink Media",
+        ),
+        (
+            json!({"id": "file.project_settings", "params": {"rate": "44100"}}),
+            "Project Settings",
+        ),
+        (
+            json!({"id": "file.import_midi", "params": {"path": mid, "seq": 1, "lane": 2, "tick": 0}}),
+            "Import MIDI File",
+        ),
+        (
+            json!({"id": "looper.to_track", "params": {"slot": 4, "loop": 1}}),
+            "Loop to Track",
+        ),
+    ] {
+        assert_eq!(preview(json!([before])), Ok(()), "{before}");
+        let why =
+            format!("{title} goes on after its request. Bounce in a new request, once it is done.");
+        for plan in [json!([before, track]), json!([before, delete(3), region])] {
+            assert_eq!(preview(plan.clone()).unwrap_err().message, why, "{plan}");
+            assert_eq!(apply(&plan).unwrap_err().message, why, "{plan}");
+        }
+    }
     for id in BOUNCES {
         let help = registry::find(id).unwrap().help;
         assert!(help.contains("last in a plan"), "{help}");
+        assert!(help.contains("in a request before it"), "{help}");
     }
 }
 

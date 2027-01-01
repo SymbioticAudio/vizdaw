@@ -254,7 +254,7 @@ pub fn check_pending(
     now: Now<'_>,
 ) -> Result<(), VizError> {
     // Said whatever was previewed.
-    gate::bounce_is_last(plan.iter().map(|p| p.id.as_str())).map_err(model)?;
+    gate::check_bounce(plan.iter().map(|p| p.id.as_str())).map_err(model)?;
     let Some(p) = pending.filter(|p| p.token == token && p.path.as_deref() == now.path) else {
         return Err(model(USED));
     };

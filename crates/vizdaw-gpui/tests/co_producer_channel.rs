@@ -652,6 +652,36 @@ fn begin_end_and_preview_pass_through(cx: &mut TestAppContext) {
     );
 }
 
+/// A Normalize that still runs has not changed its regions: a bounce is not
+/// previewed until it has.
+#[gpui::test]
+fn a_bounce_is_not_previewed_while_a_normalize_runs(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let plan = json!([{"id": "track.bounce_in_place", "params": {"seq": 3, "lane": 30}}]);
+    let normalize = cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let d = a.store.document_mut(r.doc).unwrap();
+            d.normalize_events(&[71], -1.).unwrap();
+            d.take_normalize_read().unwrap()
+        })
+    });
+    let e = err(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
+    assert_eq!(e.code, ErrorCode::Busy);
+    assert_eq!(e.message, vizdaw_app::normalize::NORMALIZE_RUNNING);
+    ok(r.call(
+        cx,
+        "co_producer.preview",
+        json!({ "commands": rename_then_delete() }),
+    ));
+    let reply = normalize.run();
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            a.store.document_mut(r.doc).unwrap().land_normalize(reply)
+        })
+    });
+    ok(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
+}
+
 /// Plan 8b Task 5: `asked` follows the begin, after the request's stamp.
 #[gpui::test]
 fn begin_passes_asked(cx: &mut TestAppContext) {

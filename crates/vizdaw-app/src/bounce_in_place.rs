@@ -3,9 +3,9 @@
 //! can run and what to ask first; then a job makes the files, and its end is
 //! told in the status line.
 
-use core_control::ControlError;
-use core_control::co_producer::MAX_IDS;
+use core_control::co_producer::{MAX_IDS, Planned};
 use core_control::registry::{self, ArgValue};
+use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::{InPlaceReportRow, InPlaceRequestRow, JobKindRow, JobRow, JobStateRow};
@@ -13,6 +13,7 @@ use vizdaw_ffi::{InPlaceReportRow, InPlaceRequestRow, JobKindRow, JobRow, JobSta
 use crate::commands::{Ran, check_names, failed, from_viz, number, ran, unavailable, wait_refusal};
 use crate::document::DocumentModel;
 use crate::jobs::job_text;
+use crate::normalize::NORMALIZE_RUNNING;
 
 pub const TRACK: &str = "track.bounce_in_place";
 pub const REGION: &str = "region.bounce_in_place";
@@ -194,11 +195,25 @@ pub fn run(
     start(d, r, yes)
 }
 
+/// A Normalize that waits or runs has not changed its regions yet: a bounce
+/// would hear the old gain, and add nothing once the new one is there.
+fn normalize_refusal(d: &DocumentModel) -> Option<ControlError> {
+    d.normalizing()
+        .then(|| ControlError::new(ErrorCode::Busy, NORMALIZE_RUNNING))
+}
+
+/// Why Co-Producer's `plan` cannot be previewed now, for what only the app
+/// knows.
+pub fn preview_refusal(d: &DocumentModel, plan: &[Planned]) -> Option<ControlError> {
+    let bounces = plan.iter().any(|p| is_command(&p.id));
+    bounces.then(|| normalize_refusal(d)).flatten()
+}
+
 /// Bounces what `r` names. A question without a `yes` starts nothing, and is
 /// kept for [`DocumentModel::take_bounce_question`].
 pub fn start(d: &mut DocumentModel, r: InPlaceRequestRow, yes: bool) -> Result<Ran, ControlError> {
     d.in_place.question = None;
-    if let Some(e) = wait_refusal(d) {
+    if let Some(e) = wait_refusal(d).or_else(|| normalize_refusal(d)) {
         return Err(e);
     }
     let check = d.session().bounce_in_place_check(r.clone());

@@ -48,6 +48,12 @@ impl Inner {
                 message: "A bounce is running.".into(),
             });
         }
+        // It may put notes on a source.
+        if self.jobs.pending(&[JobKindRow::ImportMidi]) {
+            return Err(VizError::Busy {
+                message: "Wait for the MIDI import to finish.".into(),
+            });
+        }
         self.media_jobs_idle()
     }
 }

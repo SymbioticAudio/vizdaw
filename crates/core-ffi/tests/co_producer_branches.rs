@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow, PreviewRow};
 use vizdaw_ffi::co_producer_fixture::{self, Fixture, GAIN, flag, int, text};
 use vizdaw_ffi::control::ControlArg;
-use vizdaw_ffi::{BitDepthRow, JobRow, JobStateRow, ProjectFormatRow, Session, VizError};
+use vizdaw_ffi::{
+    BitDepthRow, JobRow, JobStateRow, MidiImportRequestRow, ProjectFormatRow, Session, VizError,
+};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -767,6 +769,13 @@ fn a_bounce_is_the_last_of_its_plan() {
                track is there.";
     let lost = [bounce_track(seq, pad), delete_track(seq, pad)].concat();
     refused(s, lost.clone(), why);
+    // It would hear the gain from before.
+    let normalize = normalize(&[1], "-1");
+    refused(
+        s,
+        [normalize, bounce_track(seq, pad)].concat(),
+        "Normalize goes on after its request. Bounce in a new request, once it is done.",
+    );
     // Nor does it run without a preview, or with one of something else.
     s.co_producer_begin("bounce the pad".into()).unwrap();
     let fine = [delete_track(seq, vox), bounce_track(seq, pad)].concat();
@@ -817,6 +826,29 @@ fn a_bounce_previews_only_when_it_can_start() {
     s.cancel_job(job).unwrap();
     s.debug_hold_jobs(false).unwrap();
     assert_eq!(d.wait(job).state, JobStateRow::Cancelled);
+    // A MIDI import puts notes on a track.
+    s.debug_hold_jobs(true).unwrap();
+    let job = s
+        .import_midi(MidiImportRequestRow {
+            path: abs("one.mid"),
+            new_project: false,
+            seq,
+            lane: Some(pad.0),
+            tick: 0,
+            channel_map: Vec::new(),
+            split_channels: None,
+            mpe: false,
+            use_tempo: false,
+        })
+        .unwrap();
+    let start = d.start(&[pad]).unwrap_err();
+    let e = s.co_producer_preview(bounce_track(seq, pad)).unwrap_err();
+    assert_eq!(e, start);
+    let message = "Wait for the MIDI import to finish.".into();
+    assert_eq!(e, VizError::Busy { message });
+    s.cancel_job(job).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    d.wait(job);
     preview(s, bounce_track(seq, pad));
     in_place::done(d.x);
 }
