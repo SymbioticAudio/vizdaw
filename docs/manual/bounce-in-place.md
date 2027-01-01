@@ -68,11 +68,12 @@ If you write automation on the track while its bounce gets ready, the bounce wai
 ## Locked and hidden tracks
 
 - **A locked track** ([[cmd:track.lock]]) can be bounced whole, as a lock leaves its mute free. Its regions cannot be bounced by themselves, as that would change the track: "Pad is locked. Nothing was changed." If you lock the track while its regions are being bounced, nothing is added. The new track is not locked.
-- **A hidden track** ([[cmd:track.hide]]) is heard as before, so an effect that listens to it still does. The new track of a hidden track is not hidden. If a hidden track you cannot see is still selected, the command leaves it and its regions out.
+- **A hidden track** ([[cmd:track.hide]]) is heard as before, so an effect that listens to it still does. The new track of a hidden track is not hidden. If a hidden track you cannot see is still selected, the command leaves it and its regions out, and the status line says so.
 
 ## Good to know
 
 - **Plug-ins with random behaviour will not bounce identically.** A plug-in that drifts, humanizes or picks samples by chance plays a little differently each time, and the bounce keeps one of those times.
+- **A MIDI effect in Random mode goes on from region to region.** A region bounced by itself gets other random notes than in the song, and once it is muted, so do the regions after it. Bounce the whole track to keep them together.
 - **It does not save processor power by itself.** The original's plug-ins stay loaded while it is muted.
 - When a bounce is added where the song plays at that moment, there can be a short gap.
 - If a track sounds from the very first moment of the song, the first 1.5 milliseconds of its bounce are faded in, as with any audio file placed at bar 1.

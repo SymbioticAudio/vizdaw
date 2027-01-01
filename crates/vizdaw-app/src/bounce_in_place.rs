@@ -13,6 +13,7 @@ use vizdaw_ffi::{InPlaceReportRow, InPlaceRequestRow, JobKindRow, JobRow, JobSta
 
 use crate::commands::{Ran, check_names, failed, from_viz, number, ran, unavailable, wait_refusal};
 use crate::document::DocumentModel;
+use crate::hidden_tracks::left_out_text;
 use crate::jobs::job_text;
 use crate::normalize::NORMALIZE_RUNNING;
 
@@ -47,7 +48,7 @@ struct Started {
     seq: u64,
     /// "Bouncing Pad in place…".
     text: String,
-    /// What the check remarked.
+    /// What the check remarked, and what was left out.
     notes: Vec<String>,
     /// What was selected, and in which sequence shown. None for a bounce of
     /// Co-Producer's, which leaves the user's selection alone.
@@ -69,7 +70,11 @@ fn selected(id: &str, d: &DocumentModel) -> Result<InPlaceRequestRow, ControlErr
         regions = selected_regions(d);
     }
     if lanes.is_empty() && regions.is_empty() {
-        return Err(unavailable(if id == TRACK { NO_TRACK } else { NO_REGION }));
+        return Err(unavailable(&match left_out(d, id == TRACK) {
+            0 if id == TRACK => NO_TRACK.to_owned(),
+            0 => NO_REGION.to_owned(),
+            n => left_out_text(n),
+        }));
     }
     Ok(InPlaceRequestRow {
         seq,
@@ -88,6 +93,35 @@ fn selected_tracks(d: &DocumentModel) -> Vec<u64> {
     let all = d.lanes().iter().map(|l| l.id);
     all.filter(|&lane| chosen.lanes.contains(&LaneRef { seq, lane }))
         .collect()
+}
+
+/// How many hidden tracks out of sight the selection leaves out: selected
+/// ones, or with `tracks` off those with selected regions.
+fn left_out(d: &DocumentModel, tracks: bool) -> usize {
+    let (all, acted) = (d.selection(), d.acted_selection());
+    let hidden = d.lanes().iter().filter(|l| l.hidden);
+    let left = hidden.filter(|l| {
+        if tracks {
+            let here = |r: &LaneRef| r.lane == l.id && Some(r.seq) == d.selected_seq();
+            return all.lanes.iter().any(here) && !acted.lanes.iter().any(here);
+        }
+        let blocks = d.blocks(l.id);
+        let mut ids = blocks.iter().filter_map(block_id);
+        ids.any(|r| all.events.contains(&r) && !acted.events.contains(&r))
+    });
+    left.count()
+}
+
+/// What is told of them when `r` is what the selection gives.
+fn left_out_note(d: &DocumentModel, r: &InPlaceRequestRow) -> Option<String> {
+    let tracks = r.regions.is_empty();
+    let whole = if tracks {
+        r.lanes == selected_tracks(d)
+    } else {
+        r.lanes.is_empty() && r.regions == selected_regions(d)
+    };
+    let n = left_out(d, tracks);
+    (whole && Some(r.seq) == d.selected_seq() && n > 0).then(|| format!("{}.", left_out_text(n)))
 }
 
 /// The region or reference that `b` shows.
@@ -200,7 +234,10 @@ pub fn run(
         }
     };
     let r = asked(id, args, d)?;
-    start(d, r, yes)
+    // What is named is all that was asked for.
+    let named = args.iter().any(|(n, _)| n != YES && n != "seq");
+    let note = (!named).then(|| left_out_note(d, &r)).flatten();
+    start_with(d, r, yes, note)
 }
 
 /// A Normalize that waits or runs has not changed its regions yet: a bounce
@@ -217,9 +254,21 @@ pub fn preview_refusal(d: &DocumentModel, plan: &[Planned]) -> Option<ControlErr
     bounces.then(|| normalize_refusal(d)).flatten()
 }
 
-/// Bounces what `r` names. A question without a `yes` starts nothing, and is
-/// kept for [`DocumentModel::take_bounce_question`].
+/// Bounces what `r` names, for a menu or the dialog. A question without a
+/// `yes` starts nothing, and is kept for
+/// [`DocumentModel::take_bounce_question`].
 pub fn start(d: &mut DocumentModel, r: InPlaceRequestRow, yes: bool) -> Result<Ran, ControlError> {
+    let note = left_out_note(d, &r);
+    start_with(d, r, yes, note)
+}
+
+/// [`start`], with `note` told beside what the check remarks.
+fn start_with(
+    d: &mut DocumentModel,
+    r: InPlaceRequestRow,
+    yes: bool,
+    note: Option<String>,
+) -> Result<Ran, ControlError> {
     d.in_place.question = None;
     if let Some(e) = wait_refusal(d).or_else(|| normalize_refusal(d)) {
         return Err(e);
@@ -239,7 +288,7 @@ pub fn start(d: &mut DocumentModel, r: InPlaceRequestRow, yes: bool) -> Result<R
         job: 0,
         seq: r.seq,
         text: running_text(d, &r),
-        notes: check.notes,
+        notes: check.notes.into_iter().chain(note).collect(),
         selected: (!d.session().co_producer_acting())
             .then(|| (d.selected_seq(), d.selection().clone())),
     };

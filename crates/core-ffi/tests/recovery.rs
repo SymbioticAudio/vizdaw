@@ -516,7 +516,12 @@ fn an_autosave_after_landing_recovers_the_track() {
     };
     assert_eq!(names(&lanes), names(&landed.0));
     assert!(lanes[source].mute && lanes[source + 1].name.ends_with("(bounced)"));
-    assert_eq!(media, landed.1);
+    // A peak is measured in the background, so it may come later.
+    let no_peaks = |mut m: Vec<vizdaw_ffi::MediaRow>| {
+        m.iter_mut().for_each(|m| m.peak = None);
+        m
+    };
+    assert_eq!(no_peaks(media.clone()), no_peaks(landed.1));
     assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
     r.close().unwrap();
 }

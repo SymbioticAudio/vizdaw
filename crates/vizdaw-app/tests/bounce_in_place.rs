@@ -428,8 +428,11 @@ fn a_hidden_track_is_not_bounced_unseen() {
     f.set_lanes(SEQ, vec![lane_row(GROOVE, "Groove", false), hidden]);
     let (f, mut m) = model(f);
     select(&mut m, &[CHORDS], &[12]);
-    assert!(!commands::enabled(TRACK, &m));
-    assert!(!commands::enabled(REGION, &m));
+    for id in [TRACK, REGION] {
+        assert!(!commands::enabled(id, &m));
+        commands::perform_from_menu(id, &mut m).unwrap_err();
+        assert_eq!(m.status(), Some("1 hidden track left out"), "{id}");
+    }
     select(&mut m, &[GROOVE, CHORDS], &[10, 12]);
     assert_eq!(bounce::from_track(&m, GROOVE), Some(tracks(&[GROOVE])));
     assert_eq!(bounce::from_region(&m, 10), Some(regions(&[10])));
@@ -444,4 +447,64 @@ fn a_hidden_track_is_not_bounced_unseen() {
         asked(&f),
         [tracks(&[GROOVE]), regions(&[10]), tracks(&[CHORDS])]
     );
+}
+
+/// A hidden track that was selected too is named as left out, while the
+/// bounce runs and when it has landed; not one that was not selected, nor for
+/// what is named or clicked outside the selection.
+#[test]
+fn a_hidden_track_left_out_is_told() {
+    let f = crossfade_fake();
+    let hide = |id, name| {
+        let mut l = lane_row(id, name, false);
+        l.hidden = true;
+        l
+    };
+    let lanes = vec![
+        lane_row(GROOVE, "Groove", false),
+        hide(CHORDS, "Chords"),
+        hide(77, "Other"),
+    ];
+    f.set_lanes(SEQ, lanes);
+    let (f, mut m) = model(f);
+    let left = "1 hidden track left out.";
+    let ends = |m: &mut DocumentModel, run: &dyn Fn(&mut DocumentModel), said: bool| {
+        f.script_job(JobScript::done().steps(&[0.5]));
+        f.set_in_place_report(InPlaceReportRow {
+            new_lanes: vec![],
+            sentences: vec![SAID.into()],
+        });
+        run(m);
+        assert_eq!(m.status(), said.then_some(left));
+        m.poll_jobs();
+        let all = format!("{SAID} {left}");
+        assert_eq!(m.status(), Some(if said { all.as_str() } else { SAID }));
+    };
+    select(&mut m, &[GROOVE, CHORDS], &[10, 12]);
+    for id in [TRACK, REGION] {
+        let run = |m: &mut DocumentModel| {
+            commands::perform_from_menu(id, m).unwrap();
+        };
+        ends(&mut m, &run, true);
+    }
+    // The header's and the region's own menu.
+    let header = |m: &mut DocumentModel| {
+        let r = bounce::from_track(m, GROOVE).unwrap();
+        bounce::start(m, r, false).unwrap();
+    };
+    ends(&mut m, &header, true);
+    let region = |m: &mut DocumentModel| {
+        let r = bounce::from_region(m, 10).unwrap();
+        bounce::start(m, r, false).unwrap();
+    };
+    ends(&mut m, &region, true);
+    let named = |m: &mut DocumentModel| {
+        commands::run(TRACK, &[int("lane", GROOVE)], m).unwrap();
+    };
+    ends(&mut m, &named, false);
+    select(&mut m, &[CHORDS], &[12]);
+    ends(&mut m, &header, false);
+    ends(&mut m, &region, false);
+    select(&mut m, &[GROOVE], &[10]);
+    ends(&mut m, &header, false);
 }

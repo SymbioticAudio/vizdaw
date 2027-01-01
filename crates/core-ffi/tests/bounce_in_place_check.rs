@@ -17,8 +17,8 @@ use in_place::*;
 use vizdaw_ffi::co_producer::ChangeItemRow;
 use vizdaw_ffi::host::set_fake_input;
 use vizdaw_ffi::{
-    BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow, JobStateRow,
-    RecordSpecRow, Session,
+    BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow, EditCommand,
+    JobStateRow, LaneEdit, RecordSpecRow, Session,
 };
 
 /// What it will do, as a preview shows it.
@@ -55,6 +55,17 @@ fn what_it_will_do() {
     assert_eq!(
         will(&[a, b]),
         [r#"Track Pad: 2 regions bounced to a new track "Pad (bounced)", then muted"#]
+    );
+    // One who is asked about it may not see it.
+    let (seq, lanes, hidden) = (seq.0, vec![pad.0], true);
+    let edit = LaneEdit::SetHidden { seq, lanes, hidden };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    assert_eq!(
+        said(&x.tracks(&[pad, vox]).will),
+        [
+            r#"Track Pad, hidden: bounced to a new track "Pad (bounced)", then muted"#,
+            r#"Track Vox: bounced to a new track "Vox (bounced)", then muted"#,
+        ]
     );
     done(x);
 }

@@ -902,8 +902,11 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
             Some(n) => format!("{n} regions "),
         };
         let name = track_name(doc, seq, h.part.lane);
+        // Who is asked may not see it.
+        let hidden = doc.lane(seq, h.part.lane).is_ok_and(|l| l.hidden);
+        let hidden = if hidden { ", hidden" } else { "" };
         ChangeItemRow {
-            thing: format!("Track {}", shown_name(&name)),
+            thing: format!("Track {}{hidden}", shown_name(&name)),
             change: format!("{what}bounced to {to}, then muted"),
             composers_work: true,
         }
