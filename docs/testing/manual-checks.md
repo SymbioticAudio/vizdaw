@@ -1,24 +1,56 @@
 # Manual checks (owner)
 
-What the owner checks by hand in the 27.1 app (the GPUI build from `next`),
-on macOS, Linux and the Windows lab PC. Only checks that need your ears, your hands on a real
-key or device, a second display or your Linux desktop are here. Claude's
-own screen-control checks are in `controller-checks.md`; bugs go in
-`bugs.md`. The Swift 26.x beta's checks were dropped on 2026-11-25 (the
-Swift app is retired; see git history for the old list).
+What the owner checks by hand in VizDAW 27.2.0, on macOS, Linux and the
+Windows lab PC. Only checks that need your ears, your hands on a real key or
+device, a second display or your Linux desktop are here. Claude's own
+screen-control checks are in `controller-checks.md`; bugs go in `bugs.md`.
 
-Status: **open**, **pass**, **fail** (with the bug's number).
+Status: **open**, **pass**, **fail** (a few words on what you saw are enough;
+Claude gives the bug its number).
+
+**Short on time? Do "Start here" below and nothing else.** The long tables
+after it are for later; no one expects them in one go.
 
 ## Getting the build
 
-- **macOS:** in `~/workspace/vizdaw-next`, run `scripts/make-gpui-app.sh`
-  (or `scripts/make-gpui-app.sh release`), then open
-  `target/VizDAW-GPUI.app`.
-- **Linux:** in `~/vizdaw-next` on the test box, `git pull`, then
-  `cargo run -p vizdaw-gpui --release`.
+- **macOS:** open `~/Applications/VizDAW Test.app`. Claude keeps it up to date.
+- **Linux:** the newest `vizdaw_27.2.0_….deb` in `~/Downloads` on the test box.
+  Quit VizDAW, then run `sudo dpkg -i` with that file.
+
+Claude says in the chat which build is the newest. 27.2.0 holds everything
+since 1 January 2027: the looper, patterns, Bounce in Place, your own presets,
+hide and lock, and tap tempo are in it, not in a later release.
+
+**Work on copies.** A song saved in this build does not open in an older one.
 
 Not in the app yet, so not on this list: user themes. Its check comes with
 its slice.
+
+## Start here: the weekend list
+
+On the Mac or on Linux, whichever you sit at; one of them is enough. The most
+important ones come first, so stop where you like. Each builds on the one
+before, in one song. If something goes wrong, choose Help ▸ Save Log File…
+before you go on, and write a line here.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| T1 | Open a **copy** of a real song of yours and play it. Save it, close it, open it again | It sounds as it did, both times. Nothing is missing | open |
+| T2 | New song, new audio track, pick your input, record a few bars twice. Then an instrument track with a plug-in you use, and record some MIDI | Each new track shows its channel strip at once. Takes land where you played them | open |
+| T3 | Trim the end of the MIDI region so that it cuts a held note, then drag the edge back out | The note stays cut. Undo brings it back | open |
+| T4 | On a drum track choose MIDI ▸ Pattern ▸ Create Pattern and make a beat with the mouse while it plays | It is easy to find your way, there is no gap in the sound, and no note hangs | open |
+| T5 | Put the **Looper** (the Built-in folder of an insert) on your microphone, guitar or instrument. Record Loop 1, overdub, then record Loop 2 at another length | The loops start and end on the beat you played, and stay together. The joins sound clean to you | open |
+| T6 | On Loop 1's card choose **Output** ▸ New Bus and put a delay on that bus | The delay is on Loop 1 only. Loop 2 and your live sound stay dry | open |
+| T7 | Press **To Track** on a loop | It lands on a track, and sounds the same there | open |
+| T8 | Right-click the instrument track's header and choose Bounce in Place. Compare the new track with the old one by muting one and then the other | You hear no difference in level, place or tail | open |
+| T9 | Change a sound in a plug-in you use, pick **Save Preset…** in its window's Preset menu, change the sound again, and load the preset | Your sound is back, also in the plug-in's own window | open |
+| T10 | Lock a track and try to move a region on it. Then hide it. Then look above the track headers | The lock stops you and says why. The hidden track still plays, and "1 hidden" shows how to get it back | open |
+| T11 | Tap the **Tap** button along with a song you know, at least eight times | The tempo is right when you stop | open |
+| T12 | Look through the menus, above all Track ▸ Automation, Audio, MIDI and Modify | Things are where you would look for them. Write down what you had to search for | open |
+
+Liked one and want more of it? Looper: R1–R22. Patterns: M109–M116. Bounce in
+Place: M98–M103. Presets: M104–M108. Hide and lock: M93–M97. MIDI regions:
+M81–M91.
 
 ## macOS
 
@@ -109,9 +141,9 @@ its slice.
 | M84 | Trim a MIDI region's left and right edges, then drag them back out | Trimmed notes go silent and stay so; a note the edge cut is drawn and stays at its cut length, a hidden one is faint and can't be grabbed. Dragging out says once, at the end, how many hidden notes were removed. Undo brings them back. The same when you drag another note's end past the region's end. The cursor shows trim over the 6 px edges. Audio regions trim the same, but their audio comes back, and their fade corners still work. | open |
 | M85 | Split tool: click inside a MIDI region, an audio region, and ⌥-click a 4-bar MIDI region one bar in | Each splits at the line shown (snapped with Snap on). ⌥-click makes 4 one-bar regions. A note crossing the cut is shortened. | open |
 | M86 | Edit ▸ Split at Playhead with nothing selected, then Edit ▸ Join on two selected MIDI regions with two trimmed notes between | It splits everything under the playhead. Join makes one region that plays as the two did: the trimmed notes stay silent, and the status line says "2 notes hidden by the trim were removed." | open |
-| M87 | Region menu: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
+| M87 | Right-click a MIDI region: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
 | M88 | Pencil on empty space of a MIDI track, draw notes, and double-click another region | A one-bar region appears and its piano roll opens. Notes drawn outside any region get a bar region. Double-click opens that region only. | open |
-| M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
+| M89 | Record over an existing region in Merge, then in Replace. Once more in Merge over a muted or looped region | Merge grows that region, but over a muted or looped one it makes a new region. Replace cuts the region at the range and puts a new one in. | open |
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
 | M92 | Tap Tempo: a song at 90 BPM, then one at 170 BPM, with the click on and playing. Tap at least eight times along to the click with the **Tap** button, then with a key given to Tap Tempo in Settings › Keys, then with a MIDI pad learned there. Undo between runs. Then hold the key down | Each run sets a tempo within 1 BPM of the song's, once, about two beats after the last tap. One Undo puts the old one back. A held key is one tap. | open |
