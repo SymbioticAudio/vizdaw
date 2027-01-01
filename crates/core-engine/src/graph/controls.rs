@@ -36,18 +36,9 @@ pub enum FeedKind {
     /// A send.
     Send(SendSpec),
     /// A loop with an output of its own: it leaves the strip at the looper,
-    /// so only mute and solo act on it. Its gain is [`loop_gain`].
+    /// so only mute and solo act on it, where it arrives ([`LoopClock`]).
+    /// Its gain is [`loop_gain`].
     Loop,
-}
-
-impl FeedKind {
-    /// The send it is, if it is one. // RT
-    pub fn send(self) -> Option<SendSpec> {
-        match self {
-            FeedKind::Send(s) => Some(s),
-            FeedKind::Output | FeedKind::Loop => None,
-        }
-    }
 }
 
 /// The gain of a loop's edge into its output, on both sides: that of a
@@ -150,8 +141,38 @@ struct CtlVca {
 struct CtlFeed {
     /// Index into the graph's inputs.
     input: usize,
-    kind: FeedKind,
+    /// The send, or `None` for the main output.
+    send: Option<SendSpec>,
     over_db: Option<f64>,
+}
+
+/// A loop with an output of its own.
+#[derive(Debug, Clone, Copy)]
+struct CtlLoop {
+    /// The place of its strip in [`Controls::strips`].
+    strip: usize,
+    /// Index into the graph's inputs.
+    input: usize,
+}
+
+/// A strip's mute and solo as automation has them at one [`LoopClock`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Switches {
+    mute: Option<bool>,
+    solo: Option<bool>,
+}
+
+/// The loops that arrive at their outputs at the same time. That need not be
+/// when their strip's main output arrives at its own, so they have the
+/// automated mutes and solos of their own moment of the song.
+#[derive(Debug)]
+struct LoopClock {
+    /// Their arrival: the input time of the nodes they feed.
+    at: u64,
+    /// A range of [`Controls::loops`].
+    loops: Range<usize>,
+    /// By strip, as [`Controls::strips`].
+    over: Box<[Switches]>,
 }
 
 /// A graph's controls (empty for graphs built without a mixer).
@@ -160,6 +181,10 @@ pub struct Controls {
     /// Sorted by strip.
     strips: Box<[CtlStrip]>,
     feeds: Box<[CtlFeed]>,
+    /// The routed loops by arrival, then by strip.
+    loops: Box<[CtlLoop]>,
+    /// One per arrival of a routed loop, by arrival; none without one.
+    clocks: Box<[LoopClock]>,
     /// Per strip, bit words of the strips its solo keeps.
     keeps: Box<[u64]>,
     /// Sorted by VCA.
@@ -202,7 +227,7 @@ struct SnapStrip {
 
 #[derive(Debug)]
 struct SnapFeed {
-    kind: FeedKind,
+    send: Option<SendSpec>,
     over_db: AtomicU64,
 }
 
@@ -266,7 +291,7 @@ impl OverrideSnapshot {
                 .feeds
                 .get(s.feeds.clone())?
                 .iter()
-                .find(|f| f.kind.send().is_some_and(|x| x.index == index))
+                .find(|f| f.send.is_some_and(|x| x.index == index))
                 .and_then(|f| unslot(&f.over_db))
                 .map(fader_norm),
             (None, _) => None,
@@ -299,7 +324,7 @@ impl OverrideSnapshot {
             .iter()
             .map(|f| CtlFeed {
                 input: 0,
-                kind: f.kind,
+                send: f.send,
                 over_db: unslot(&f.over_db),
             })
             .collect();
@@ -324,12 +349,13 @@ impl OverrideSnapshot {
 impl Controls {
     /// The controls of `specs` and their VCAs `vcas`; `input(node, k)` is
     /// the graph's index of input `k` of node `node` (`None`: the graph
-    /// dropped that edge). A strip's link to a VCA not in `vcas` is
-    /// dropped. Not RT.
+    /// dropped that edge), and `arrival(node)` its input time. A strip's
+    /// link to a VCA not in `vcas` is dropped. Not RT.
     pub(crate) fn build(
         specs: &[StripControlSpec],
         vcas: &[VcaControlSpec],
         input: impl Fn(usize, usize) -> Option<usize>,
+        arrival: impl Fn(usize) -> u64,
     ) -> Controls {
         let mut vcas: Vec<CtlVca> = vcas
             .iter()
@@ -354,17 +380,28 @@ impl Controls {
         let words = n.div_ceil(64);
         let mut strips = Vec::with_capacity(n);
         let mut feeds = Vec::new();
+        let mut loops: BTreeMap<u64, Vec<CtlLoop>> = BTreeMap::new();
         let mut keeps = vec![0u64; n * words];
         for (i, s) in sorted.iter().enumerate() {
             let first = feeds.len();
             for f in &s.feeds {
-                if let Some(input) = input(f.to, f.input) {
-                    feeds.push(CtlFeed {
-                        input,
-                        kind: f.kind,
-                        over_db: None,
-                    });
-                }
+                let Some(input) = input(f.to, f.input) else {
+                    continue;
+                };
+                let send = match f.kind {
+                    FeedKind::Output => None,
+                    FeedKind::Send(send) => Some(send),
+                    FeedKind::Loop => {
+                        let at = loops.entry(arrival(f.to)).or_default();
+                        at.push(CtlLoop { strip: i, input });
+                        continue;
+                    }
+                };
+                feeds.push(CtlFeed {
+                    input,
+                    send,
+                    over_db: None,
+                });
             }
             for k in &s.solo_keeps {
                 if let Some(j) = index.get(k) {
@@ -414,7 +451,7 @@ impl Controls {
             feeds: feeds
                 .iter()
                 .map(|f: &CtlFeed| SnapFeed {
-                    kind: f.kind,
+                    send: f.send,
                     over_db: AtomicU64::new(NONE),
                 })
                 .collect(),
@@ -427,9 +464,24 @@ impl Controls {
                 })
                 .collect(),
         });
+        let mut first = 0;
+        let clocks = loops
+            .iter()
+            .map(|(at, l)| {
+                let from = first;
+                first += l.len();
+                LoopClock {
+                    at: *at,
+                    loops: from..first,
+                    over: vec![Switches::default(); n].into_boxed_slice(),
+                }
+            })
+            .collect();
         Controls {
             strips: strips.into_boxed_slice(),
             feeds: feeds.into_boxed_slice(),
+            loops: loops.into_values().flatten().collect(),
+            clocks,
             keeps: keeps.into_boxed_slice(),
             vcas: vcas.into_boxed_slice(),
             links: links.into_boxed_slice(),
@@ -500,7 +552,7 @@ impl Controls {
                 .feeds
                 .get(s.feeds.clone())?
                 .iter()
-                .find_map(|f| f.kind.send().filter(|x| x.index == index))
+                .find_map(|f| f.send.filter(|x| x.index == index))
                 .map(|x| fader_norm(x.level_db)),
             AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
         }
@@ -529,14 +581,71 @@ impl Controls {
             AutoDest::Strip(_, StripParam::Mute) => Some(on(o.mute.unwrap_or(b.mute))),
             AutoDest::Strip(_, StripParam::Solo) => Some(on(o.solo.unwrap_or(b.solo))),
             AutoDest::Send(_, index) => self.feeds.get(s.feeds.clone())?.iter().find_map(|f| {
-                let send = f.kind.send().filter(|x| x.index == index)?;
+                let send = f.send.filter(|x| x.index == index)?;
                 Some(fader_norm(f.over_db.unwrap_or(send.level_db)))
             }),
             AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
         }
     }
 
-    /// Automation's value (normalised) for `strip`'s `p`. // RT
+    /// How many arrivals the routed loops have; 0 without one. // RT
+    pub(crate) fn clocks(&self) -> usize {
+        self.clocks.len()
+    }
+
+    /// The arrival of the loops of `clock`, if `strip`'s `p` acts on one of
+    /// them: its own mute, and any strip's solo. // RT
+    pub(crate) fn clock_arrival(&self, clock: usize, strip: StripId, p: StripParam) -> Option<u64> {
+        let c = self.clocks.get(clock)?;
+        let acts = match p {
+            StripParam::Fader | StripParam::Pan => false,
+            StripParam::Mute => {
+                let loops = self.loops.get(c.loops.clone())?;
+                let i = self.find(strip)?;
+                loops.binary_search_by_key(&i, |l| l.strip).is_ok()
+            }
+            StripParam::Solo => true,
+        };
+        acts.then_some(c.at)
+    }
+
+    /// Automation's value (normalised) for `strip`'s mute or solo as the
+    /// loops of `clock` hear it. // RT
+    pub(crate) fn set_switch(&mut self, clock: usize, strip: StripId, p: StripParam, v: f64) {
+        let Some(i) = self.find(strip) else {
+            return;
+        };
+        let over = self.clocks.get_mut(clock).and_then(|c| c.over.get_mut(i));
+        let Some(o) = over else {
+            return;
+        };
+        match p {
+            StripParam::Fader | StripParam::Pan => return,
+            StripParam::Mute => o.mute = Some(switch_on(v)),
+            StripParam::Solo => o.solo = Some(switch_on(v)),
+        }
+        self.any_override = true;
+    }
+
+    /// The song stands still: every routed loop hears the mutes and solos of
+    /// the strips as they are now. True when that changes one. // RT
+    pub(crate) fn join_clocks(&mut self) -> bool {
+        let mut changed = false;
+        for c in self.clocks.iter_mut() {
+            for (o, s) in c.over.iter_mut().zip(self.strips.iter()) {
+                let now = Switches {
+                    mute: s.over.mute,
+                    solo: s.over.solo,
+                };
+                changed |= std::mem::replace(o, now) != now;
+            }
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Automation's value (normalised) for `strip`'s `p`; the routed loops
+    /// have theirs from [`Controls::set_switch`]. // RT
     pub(crate) fn set_strip(&mut self, strip: StripId, p: StripParam, v: f64) {
         let Some(i) = self.find(strip) else {
             return;
@@ -563,7 +672,7 @@ impl Controls {
             return;
         };
         for f in self.feeds.get_mut(range).into_iter().flatten() {
-            if f.kind.send().is_some_and(|s| s.index == index) {
+            if f.send.is_some_and(|s| s.index == index) {
                 f.over_db = Some(fader_db(v));
                 self.any_override = true;
             }
@@ -600,10 +709,20 @@ impl Controls {
                 s.over.solo = None;
             }
             for f in self.feeds.get_mut(s.feeds.clone()).into_iter().flatten() {
-                if let Some(send) = f.kind.send() {
+                if let Some(send) = f.send {
                     if !driven(AutoDest::Send(id, send.index)) {
                         f.over_db = None;
                     }
+                }
+            }
+        }
+        for c in self.clocks.iter_mut() {
+            for (o, s) in c.over.iter_mut().zip(self.strips.iter()) {
+                if !driven(AutoDest::Strip(s.strip, StripParam::Mute)) {
+                    o.mute = None;
+                }
+                if !driven(AutoDest::Strip(s.strip, StripParam::Solo)) {
+                    o.solo = None;
                 }
             }
         }
@@ -621,6 +740,7 @@ impl Controls {
         self.strips.iter().any(|s| s.over != Over::default())
             || self.feeds.iter().any(|f| f.over_db.is_some())
             || self.vcas.iter().any(|v| v.over_db.is_some())
+            || (self.clocks.iter()).any(|c| c.over.iter().any(|o| *o != Switches::default()))
     }
 
     /// What `s`'s VCAs add to it: their summed offset in dB (by the
@@ -662,11 +782,11 @@ impl Controls {
             }
             let olds = old.feeds.get(o.feeds.clone()).unwrap_or(&[]);
             for f in self.feeds.get_mut(s.feeds.clone()).into_iter().flatten() {
-                let Some(send) = f.kind.send() else {
+                let Some(send) = f.send else {
                     continue;
                 };
                 let same = olds.iter().find(|of| {
-                    of.kind.send().is_some_and(|x| {
+                    of.send.is_some_and(|x| {
                         x.index == send.index
                             && x.level_db == send.level_db
                             && x.enabled == send.enabled
@@ -689,8 +809,69 @@ impl Controls {
                 }
             }
         }
+        // Loops that arrive when loops did in `old` go on from there, others
+        // from their strip.
+        for c in self.clocks.iter_mut() {
+            let was = (old.clocks.binary_search_by_key(&c.at, |x| x.at).ok())
+                .and_then(|i| old.clocks.get(i));
+            for (o, s) in c.over.iter_mut().zip(self.strips.iter()) {
+                (o.mute, o.solo) = (s.over.mute, s.over.solo);
+                let Some(j) = old.find(s.strip) else {
+                    continue;
+                };
+                let (Some(w), Some(base)) = (
+                    was.and_then(|c| c.over.get(j)),
+                    old.strips.get(j).map(|o| o.base),
+                ) else {
+                    continue;
+                };
+                if base.mute == s.base.mute {
+                    o.mute = w.mute;
+                }
+                if base.solo == s.base.solo {
+                    o.solo = w.solo;
+                }
+            }
+        }
         self.any_override = self.has_overrides();
         self.any_override
+    }
+
+    /// Notes in `audible` the strips that are heard under the solos of now,
+    /// or of a loop clock: all, when nothing is soloed. // RT
+    fn mark_audible(&mut self, clock: Option<usize>) {
+        // Taken out while the rest is read: an empty box has no memory.
+        let mut audible = std::mem::take(&mut self.audible);
+        let over = clock.and_then(|c| self.clocks.get(c)).map(|c| &*c.over);
+        let soloed = |i: usize, s: &CtlStrip| {
+            let solo = match over {
+                Some(o) => o.get(i).and_then(|o| o.solo),
+                None => s.over.solo,
+            };
+            solo.unwrap_or(s.base.solo) || self.vca_state(s).2
+        };
+        let mut any = false;
+        audible.fill(0);
+        for (i, s) in self.strips.iter().enumerate() {
+            if soloed(i, s) {
+                any = true;
+                let keeps = self.keeps.get(s.keeps.clone()).unwrap_or(&[]);
+                for (a, k) in audible.iter_mut().zip(keeps) {
+                    *a |= *k;
+                }
+            }
+        }
+        if !any {
+            audible.fill(u64::MAX);
+        }
+        self.audible = audible;
+    }
+
+    /// Whether `mark_audible` noted the strip at place `i`. // RT
+    fn is_audible(&self, i: usize) -> bool {
+        self.audible
+            .get(i / 64)
+            .is_some_and(|w| w & (1u64 << (i % 64)) != 0)
     }
 
     /// Writes the effective gains: `strip(node, gain_l, gain_r, audible)`
@@ -700,6 +881,7 @@ impl Controls {
     /// gains are those the mixer translation computes (`graph::mixer`):
     /// a strip plays at `heard_db(own fader, Σ its VCAs)`, is muted by its
     /// own mute or any VCA's, and is soloed by its own solo or any VCA's.
+    /// A routed loop hears the mutes and solos of its [`LoopClock`].
     /// Writes nothing (false) when no override exists and none was
     /// dropped. // RT
     pub(crate) fn commit(
@@ -711,27 +893,9 @@ impl Controls {
             return false;
         }
         self.dirty = false;
-        let soloed =
-            |c: &Controls, s: &CtlStrip| s.over.solo.unwrap_or(s.base.solo) || c.vca_state(s).2;
-        let any_solo = self.strips.iter().any(|s| soloed(self, s));
-        if any_solo {
-            self.audible.fill(0);
-            for s in self.strips.iter() {
-                if soloed(self, s) {
-                    let keeps = self.keeps.get(s.keeps.clone()).unwrap_or(&[]);
-                    for (a, k) in self.audible.iter_mut().zip(keeps) {
-                        *a |= *k;
-                    }
-                }
-            }
-        } else {
-            self.audible.fill(u64::MAX);
-        }
+        self.mark_audible(None);
         for (i, s) in self.strips.iter().enumerate() {
-            let kept = self
-                .audible
-                .get(i / 64)
-                .is_some_and(|w| w & (1u64 << (i % 64)) != 0);
+            let kept = self.is_audible(i);
             let (offset, vca_mute, _) = self.vca_state(s);
             let on = kept && !s.over.mute.unwrap_or(s.base.mute) && !vca_mute;
             let (gl, gr) = strip_gains(
@@ -742,10 +906,9 @@ impl Controls {
             let switched = strip(s.node, gl, gr, on);
             let pass = if on { 1.0 } else { 0.0 };
             for f in self.feeds.get(s.feeds.clone()).unwrap_or(&[]) {
-                let gain = match f.kind {
-                    FeedKind::Output => pass,
-                    FeedKind::Loop => pass * loop_gain(),
-                    FeedKind::Send(send) => {
+                let gain = match f.send {
+                    None => pass,
+                    Some(send) => {
                         let level = if send.enabled {
                             db_to_gain(f.over_db.unwrap_or(send.level_db)) as f32
                         } else {
@@ -755,6 +918,23 @@ impl Controls {
                     }
                 };
                 edge(f.input, gain, switched);
+            }
+        }
+        for clock in 0..self.clocks.len() {
+            self.mark_audible(Some(clock));
+            let Some(c) = self.clocks.get(clock) else {
+                break;
+            };
+            for l in self.loops.get(c.loops.clone()).unwrap_or(&[]) {
+                let Some(s) = self.strips.get(l.strip) else {
+                    continue;
+                };
+                let mute = c.over.get(l.strip).and_then(|o| o.mute);
+                let on = self.is_audible(l.strip)
+                    && !mute.unwrap_or(s.base.mute)
+                    && !self.vca_state(s).1;
+                // It has only the two levels, and steps between them.
+                edge(l.input, if on { loop_gain() } else { 0.0 }, true);
             }
         }
         self.publish();

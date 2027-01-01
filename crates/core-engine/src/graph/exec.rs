@@ -826,7 +826,9 @@ impl Graph {
             .enumerate()
             .map(|(i, k)| (*k, i))
             .collect();
-        self.controls = Controls::build(specs, vcas, |node, k| keys.get(&(node, k)).copied());
+        let t_in = |node: usize| self.t_in.get(node).copied().unwrap_or(0);
+        let input = |node, k| keys.get(&(node, k)).copied();
+        self.controls = Controls::build(specs, vcas, input, t_in);
         let mut feed: Vec<(FeedKey, u64)> = specs
             .iter()
             .flat_map(|c| {
@@ -834,12 +836,11 @@ impl Graph {
                     let send = match f.kind {
                         FeedKind::Output => None,
                         FeedKind::Send(x) => Some(x.index),
-                        // No control of its own: its strip's mute acts where
-                        // it does on the main output.
+                        // No control of its own: its strip's mute acts at
+                        // [`Graph::clock_arrival`].
                         FeedKind::Loop => return None,
                     };
-                    let at = self.t_in.get(f.to).copied().unwrap_or(0);
-                    Some(((c.strip, send), at))
+                    Some(((c.strip, send), t_in(f.to)))
                 })
             })
             .collect();
@@ -907,13 +908,56 @@ impl Graph {
         self.controls.heard_of(dest)
     }
 
-    /// Automation's normalised value for a strip control; it takes effect
-    /// at the next `commit_controls`. // RT
+    /// How many different arrivals the loops with an output of their own
+    /// have (their "clocks", by arrival): none without such a loop. // RT
+    pub(crate) fn clocks(&self) -> usize {
+        self.controls.clocks()
+    }
+
+    /// The frame `strip`'s mute or solo acts at behind the renderer on the
+    /// loops of `clock`: the input time of the nodes they feed. `None` when
+    /// it acts on none of them. // RT
+    pub(crate) fn clock_arrival(&self, clock: usize, strip: StripId, p: StripParam) -> Option<u64> {
+        self.controls.clock_arrival(clock, strip, p)
+    }
+
+    /// Automation's normalised value for `strip`'s mute or solo as the loops
+    /// of `clock` hear it. // RT
+    ///
+    /// Only while no run is in flight, as there.
+    pub(crate) fn automate_switch(&mut self, clock: usize, strip: StripId, p: StripParam, v: f64) {
+        self.controls.set_switch(clock, strip, p, v);
+    }
+
+    /// The song stands still: the routed loops hear every mute and solo as
+    /// it is now. True when that changes one; it takes effect at the next
+    /// `commit_controls`. // RT
+    ///
+    /// Only while no run is in flight, as in [`Graph::automate_strip`].
+    pub(crate) fn join_clocks(&mut self) -> bool {
+        self.controls.join_clocks()
+    }
+
+    /// Automation's normalised value for a strip control, and a mute or solo
+    /// for its routed loops too; it takes effect at the next
+    /// `commit_controls`. // RT
     ///
     /// Only while no run is in flight: after `Exec::try_finish` returned
     /// true (or `Runner::graph_mut`), never while a straggling worker of a
     /// missed run may still hold `&Graph` (module protocol).
     pub fn automate_strip(&mut self, strip: StripId, p: StripParam, v: f64) {
+        self.controls.set_strip(strip, p, v);
+        for clock in 0..self.controls.clocks() {
+            self.controls.set_switch(clock, strip, p, v);
+        }
+    }
+
+    /// The same without the loops that have an output of their own, for a
+    /// lane, which they read at their own arrival
+    /// ([`Graph::automate_switch`]). // RT
+    ///
+    /// Only while no run is in flight, as there.
+    pub(crate) fn automate_own(&mut self, strip: StripId, p: StripParam, v: f64) {
         self.controls.set_strip(strip, p, v);
     }
 

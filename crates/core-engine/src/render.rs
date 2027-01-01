@@ -1617,8 +1617,7 @@ impl Renderer {
         let mut run = u64::from(left);
         let g = self.graph.as_deref();
         let auto = &s.automation;
-        for lane in auto.lanes() {
-            let a = lane_arrival(g, lane);
+        let mut cut = |lane: &crate::schedule::AutoLane, a: u64| {
             let r = lane_frame(regions, pos, a, past);
             let pts = auto.points(lane);
             if a > 0 {
@@ -1632,11 +1631,22 @@ impl Renderer {
                 }
             }
             let Some(r) = r else {
-                continue;
+                return;
             };
             let i = pts.partition_point(|p| p.frame <= r);
             if let Some(p) = pts.get(i) {
                 run = run.min(p.frame.saturating_sub(r).max(u64::from(MIN_RUN)));
+            }
+        };
+        for lane in auto.lanes() {
+            let a = lane_arrival(g, lane);
+            cut(lane, a);
+            // A mute or solo also where routed loops hear it.
+            for clock in 0..g.map_or(0, Graph::clocks) {
+                let own = g.and_then(|g| clock_arrival(g, clock, lane.dest));
+                if let Some(own) = own.filter(|own| *own != a) {
+                    cut(lane, own);
+                }
             }
         }
         if let Some(b) = self.transport.boundary(length) {
@@ -1653,7 +1663,8 @@ impl Renderer {
     /// at the run boundary nearest their point); a plugin parameter gets
     /// its start value and, on a ramp, a value every `max(MIN_RUN, run /
     /// 16)` frames, each only when it changed. Each lane is read at its
-    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5).
+    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5), a mute or solo
+    /// once more at each arrival of loops with an output of their own.
     ///
     /// Live gestures (plan 5e-1 Rulings 6, 10, 11): a live target's value
     /// replaces its lane's in both commits; live targets no lane set
@@ -1683,24 +1694,43 @@ impl Renderer {
             if released {
                 g.release_overrides(|d| auto.is_some_and(|a| a.drives(d)) || live.has(d));
             }
+            // Nothing is read: no loop stays behind its strip's mute.
+            let joined = at.is_none() && g.join_clocks();
             for ramp in [false, true] {
-                let mut any = released;
+                let mut any = released || joined;
                 let into = if ramp { run } else { 0 };
                 if let (Some((pos, past)), Some(auto)) = (at, auto) {
                     for lane in auto.lanes() {
+                        let read = |f0: u64| {
+                            let mid = f0.saturating_add(u64::from(run / 2));
+                            let end = f0.saturating_add(u64::from(run));
+                            match (ramp, lane.dest) {
+                                (false, _) => auto.value(lane, f0, false),
+                                (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
+                                    auto.value(lane, mid, false)
+                                }
+                                (true, _) => auto.value(lane, end, true),
+                            }
+                        };
+                        for clock in 0..g.clocks() {
+                            let (Some(a), AutoDest::Strip(id, p)) =
+                                (clock_arrival(g, clock, lane.dest), lane.dest)
+                            else {
+                                continue;
+                            };
+                            let Some(f0) = lane_frame(regions, pos, a, past) else {
+                                continue;
+                            };
+                            let v = read(f0);
+                            let v = live.value(lane.dest, v, into).unwrap_or(v);
+                            g.automate_switch(clock, id, p, v);
+                            any = true;
+                        }
                         let a = lane_arrival(Some(g), lane);
                         let Some(f0) = lane_frame(regions, pos, a, past) else {
                             continue;
                         };
-                        let mid = f0.saturating_add(u64::from(run / 2));
-                        let end = f0.saturating_add(u64::from(run));
-                        let v = match (ramp, lane.dest) {
-                            (false, _) => auto.value(lane, f0, false),
-                            (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
-                                auto.value(lane, mid, false)
-                            }
-                            (true, _) => auto.value(lane, end, true),
-                        };
+                        let v = read(f0);
                         let under = v;
                         let v = match live.value(lane.dest, v, into) {
                             Some(lv) => {
@@ -1716,7 +1746,7 @@ impl Renderer {
                         };
                         match lane.dest {
                             AutoDest::Strip(id, p) => {
-                                g.automate_strip(id, p, v);
+                                g.automate_own(id, p, v);
                                 any = true;
                             }
                             AutoDest::Send(id, i) => {
@@ -3118,6 +3148,16 @@ fn dest_arrival(graph: Option<&Graph>, dest: AutoDest) -> u64 {
         AutoDest::Send(s, i) => g.feed_arrival(s, Some(i)),
         AutoDest::Plugin(id, _) => g.insert_arrival(id),
         AutoDest::Vca(v) => g.vca_arrival(v),
+    }
+}
+
+/// Where the routed loops of `clock` hear `dest`, if it is a mute or solo
+/// that acts on one of them: each at the input time of the node it feeds, as
+/// a send's level. // RT
+fn clock_arrival(g: &Graph, clock: usize, dest: AutoDest) -> Option<u64> {
+    match dest {
+        AutoDest::Strip(s, p) => g.clock_arrival(clock, s, p),
+        AutoDest::Send(..) | AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
     }
 }
 

@@ -185,26 +185,27 @@ pub fn mixer_spec(
         Output::Master => m.master(),
         Output::Bus(b) => b,
     };
-    for s in m.strips().values() {
-        let Some(from) = node(s.id) else {
-            continue;
+    let mut feed = |from: StripId, to: StripId, kind: FeedKind, tap: Tap, gain: f32| {
+        let (Some(from_node), Some(to)) = (node(from), node(to)) else {
+            return;
         };
+        if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
+            feeds.entry(from).or_default().push(FeedSpec {
+                to,
+                input: t.inputs.len(),
+                kind,
+            });
+            t.inputs.push(InputSpec {
+                from: from_node,
+                tap,
+                gain,
+            });
+        }
+    };
+    for s in m.strips().values() {
         let pass = if muted(s) { 0.0 } else { 1.0 };
         if s.id != m.master() {
-            if let Some(to) = node(target(s.output)) {
-                if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
-                    feeds.entry(s.id).or_default().push(FeedSpec {
-                        to,
-                        input: t.inputs.len(),
-                        kind: FeedKind::Output,
-                    });
-                    t.inputs.push(InputSpec {
-                        from,
-                        tap: Tap::Post,
-                        gain: pass,
-                    });
-                }
-            }
+            feed(s.id, target(s.output), FeedKind::Output, Tap::Post, pass);
         }
         for (i, x) in s.sends.iter().enumerate() {
             let level = if x.enabled {
@@ -212,51 +213,26 @@ pub fn mixer_spec(
             } else {
                 0.0
             };
-            if let Some(to) = node(x.target) {
-                if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
-                    feeds.entry(s.id).or_default().push(FeedSpec {
-                        to,
-                        input: t.inputs.len(),
-                        kind: FeedKind::Send(SendSpec {
-                            index: u16::try_from(i).unwrap_or(u16::MAX),
-                            level_db: x.level_db,
-                            enabled: x.enabled,
-                        }),
-                    });
-                    t.inputs.push(InputSpec {
-                        from,
-                        tap: if x.pre_fader { Tap::Pre } else { Tap::Post },
-                        gain: pass * level,
-                    });
-                }
-            }
+            let send = FeedKind::Send(SendSpec {
+                index: u16::try_from(i).unwrap_or(u16::MAX),
+                level_db: x.level_db,
+                enabled: x.enabled,
+            });
+            let tap = if x.pre_fader { Tap::Pre } else { Tap::Post };
+            feed(s.id, x.target, send, tap, pass * level);
         }
     }
     // The loops with an output of their own, after everything else: without
     // one, the edges and their order are what they are without loopers.
     for s in m.strips().values() {
-        let Some(from) = node(s.id) else {
-            continue;
-        };
         let pass = if muted(s) { 0.0 } else { 1.0 };
         // In the order in which the inserts are added below.
         for (insert, slot) in (0u16..).zip(s.chain()) {
             let loops = slot.looper.iter().flat_map(|set| &set.loops);
             for (port, row) in (0u16..).zip(loops) {
-                let Some(to) = row.output.and_then(|o| node(target(o))) else {
-                    continue;
-                };
-                if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
-                    feeds.entry(s.id).or_default().push(FeedSpec {
-                        to,
-                        input: t.inputs.len(),
-                        kind: FeedKind::Loop,
-                    });
-                    t.inputs.push(InputSpec {
-                        from,
-                        tap: Tap::Insert { insert, port },
-                        gain: pass * loop_gain(),
-                    });
+                if let Some(o) = row.output {
+                    let tap = Tap::Insert { insert, port };
+                    feed(s.id, target(o), FeedKind::Loop, tap, pass * loop_gain());
                 }
             }
         }

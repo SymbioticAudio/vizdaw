@@ -692,3 +692,75 @@ fn a_changed_route_never_allocates() {
     drop(engine);
     rt_check::set_arm_workers(false);
 }
+
+/// Mutes and solos that routed loops hear at two other times than the
+/// channel: reading them, cutting at them, a Stop between two and a new
+/// graph allocate nothing.
+#[test]
+fn a_drawn_mute_of_a_routed_loop_never_allocates() {
+    let _g = serial();
+    rt_check::set_arm_workers(true);
+    let mut b = Builder::new();
+    let (song, lane) = b.sequence("Song", "Keys", None).unwrap();
+    let channel = b.bus("Loops").unwrap();
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    b.insert(channel, TestInserts::plugin("noise=1")).unwrap();
+    let slot = b.insert(channel, plugin).unwrap();
+    b.insert(channel, TestInserts::plugin("latency=300"))
+        .unwrap();
+    let bus = b.bus("Echo").unwrap();
+    b.insert(bus, TestInserts::plugin("latency=500")).unwrap();
+    for (loop_, output) in [(0, Output::Bus(bus)), (1, Output::Master)] {
+        let change = LoopChange::Output(Some(output));
+        b.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_,
+            change,
+        }))
+        .unwrap();
+    }
+    for i in 0..200i64 {
+        let on = (i % 2) as f64;
+        for (at, target) in [
+            (i * 90, AutomationTarget::StripMute(channel)),
+            (i * 130, AutomationTarget::StripSolo(bus)),
+        ] {
+            let body = EventBody::automation(target, on);
+            b.event(song, lane, at, body).unwrap();
+        }
+    }
+    let doc = b.finish();
+    let mut cfg = EngineConfig::new(48_000.0);
+    cfg.workers = 2;
+    let (mut engine, renderer) = Engine::new(cfg, Box::new(OfflineSinks::new(1 << 12))).unwrap();
+    engine.set_insert_factory(Box::new(Loops(TestInserts::new())));
+    engine.load(&doc, song).unwrap();
+    let mut out = OfflineBackend::new(48_000.0, 512);
+    out.start(renderer).unwrap();
+    out.reserve(4096);
+    for _ in 0..10 {
+        armed_block(&mut out, 64);
+    }
+    engine.play().unwrap();
+    let before = rt_check::count();
+    for i in 0..400usize {
+        match i % 100 {
+            40 => drop(engine.load(&doc, song).unwrap()),
+            70 => engine.stop().unwrap(),
+            80 => engine.play().unwrap(),
+            _ => {}
+        }
+        armed_block(&mut out, 256);
+    }
+    assert_eq!(rt_check::count() - before, 0, "allocations at a mute");
+    assert!(engine.faults().is_empty(), "{:?}", engine.faults().names());
+    drop(out.stop().unwrap());
+    drop(engine);
+    rt_check::set_arm_workers(false);
+}
