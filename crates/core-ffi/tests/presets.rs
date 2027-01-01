@@ -694,6 +694,28 @@ fn a_missing_plugin_has_a_reason_and_keeps_its_files() {
     assert_eq!(s.plugin_presets(slot).unwrap().yours[0].name, "Low");
 }
 
+/// The host's reason begins with "failed: ", which says it twice.
+#[test]
+fn a_plugin_that_did_not_load_says_why_once() {
+    let w = world();
+    let x = w.song(VST3);
+    let path = x.path.clone();
+    x.s.close().unwrap();
+    drop(x);
+    probe().set_mode(Vst3Mode::ComponentInitFails);
+    let s = Session::open(path).unwrap();
+    let slot = s.plugin_slots().unwrap()[0].id;
+    idle_until(&s, "it failed", |s| {
+        let slots = s.plugin_slots().unwrap();
+        !matches!(slots[0].status, SlotStatus::Loading)
+    });
+    let why = s.plugin_presets(slot).unwrap().off_reason.unwrap();
+    assert!(
+        why.starts_with("Test Gain is not running: load failed: "),
+        "{why}"
+    );
+}
+
 #[test]
 fn a_slot_whose_settings_were_refused_cannot_be_saved() {
     let w = world();
@@ -1322,6 +1344,38 @@ fn undo_of_another_step_does_not_give_the_old_patch_the_name() {
     x.s.undo().unwrap();
     x.settle();
     assert_eq!((patch(), x.shown()), (0, None), "the old patch");
+    x.s.redo().unwrap();
+    x.settle();
+    assert_eq!((patch(), x.shown()), (77, yours("Bass")));
+}
+
+/// The plug-in plays the preset already, by a patch it only reported, so
+/// the load changes nothing in it. The song has another patch: it gets this
+/// one, without a step, and the name belongs to this one alone.
+#[test]
+fn a_load_of_what_plays_names_the_sound_and_not_the_song_before_it() {
+    let w = world();
+    let x = w.song(VST3);
+    pick(&x, 77);
+    x.save("Bass").unwrap();
+    pick(&x, 5);
+    x.s.save().unwrap();
+    x.settle();
+    x.s.set_bypass(x.slot, true).unwrap();
+    pick(&x, 77);
+    let label = x.undo_label();
+    x.load("Bass").unwrap();
+    assert_eq!(x.undo_label(), label, "no step");
+    let told = x.s.idle().unwrap().snapshot;
+    assert!(told.is_some_and(|s| s.dirty), "the title shows Edited");
+    x.settle();
+    assert_eq!(x.shown(), yours("Bass"));
+    x.s.save().unwrap();
+    x.settle();
+    assert_eq!(x.shown(), yours("Bass"));
+    x.s.undo().unwrap();
+    x.settle();
+    assert_eq!((patch(), x.shown()), (5, None), "patch 5 is not Bass");
     x.s.redo().unwrap();
     x.settle();
     assert_eq!((patch(), x.shown()), (77, yours("Bass")));

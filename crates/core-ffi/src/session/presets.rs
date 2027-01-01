@@ -920,8 +920,26 @@ impl Session {
             let item = preset_load_item(inner.doc(), slot, name.as_str());
             Self::log_instead(inner, Some(item));
         }
-        let named = Named::yours(name, mark);
-        inner.presets.given(inner.history.doc(), slot, named);
+        // It played this sound already, which the song may not have: a patch
+        // picked in the plug-in's window that it only reported. The name is
+        // for the song's settings, so they have to be this sound.
+        let in_song = changed || {
+            let had = Settings::of(inner.doc(), slot);
+            let history = &mut inner.history;
+            let stored = timed(&plugin, "giving its settings", || {
+                plugins::with(self.id, |p| {
+                    p.is_some_and(|p| p.store_sound(history, slot, &riding).is_ok())
+                })
+            })?;
+            // As in a save of a preset.
+            Self::log_instead(inner, None);
+            inner.news.doc_changed |= Settings::of(inner.doc(), slot) != had;
+            stored
+        };
+        if in_song {
+            let named = Named::yours(name, mark);
+            inner.presets.given(inner.history.doc(), slot, named);
+        }
         // The new state has the automated parameters somewhere else.
         self.sync_loaded_plugins(inner, &[slot]);
         Ok(notes)
@@ -965,7 +983,10 @@ impl Session {
         Ok(match state {
             Some(SlotState::Live) => None,
             Some(SlotState::Loading) => Some(format!("{} is still loading.", plugin.name)),
-            Some(SlotState::Failed(why)) => Some(format!("{} is not running: {why}.", plugin.name)),
+            Some(SlotState::Failed(why)) => {
+                let why = why.strip_prefix("failed: ").unwrap_or(&why);
+                Some(format!("{} is not running: {why}.", plugin.name))
+            }
             None => Some(format!("{} is not running.", plugin.name)),
         })
     }
