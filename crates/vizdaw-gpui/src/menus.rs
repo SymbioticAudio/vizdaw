@@ -17,6 +17,7 @@ use vizdaw_app::commands::{
     MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS,
     TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
+use vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER;
 use vizdaw_app::references::SEQUENCE_COMMANDS;
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -642,7 +643,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(MODIFY_COMMANDS)
         .chain(SEQUENCE_COMMANDS.iter())
         .chain(REGION_COMMANDS)
-        .chain(std::iter::once(&"automation.suspend"))
+        .chain(["automation.suspend", SHOW_PRESETS_FOLDER].iter())
         .chain(core_control::looper::IDS)
         .chain(core_control::pattern::IDS)
         .chain(transport)
@@ -1490,8 +1491,12 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             if modified {
                 keys.push(bind(interned(k.clone()), MODIFY_PANEL_CONTEXT));
             }
-            // A looper is played beside its own panel.
-            if vizdaw_app::looper::is_command(id) {
+            // A looper is played beside its own panel, and the preset
+            // commands act on the plug-in window in front.
+            if vizdaw_app::looper::is_command(id)
+                || vizdaw_app::presets::IDS.contains(&id)
+                || id == SHOW_PRESETS_FOLDER
+            {
                 keys.push(bind(interned(k.clone()), PLUGIN_WINDOW_CONTEXT));
             }
             if let Some(alias) = delivered(&k, &chord) {

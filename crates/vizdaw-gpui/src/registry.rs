@@ -303,6 +303,7 @@ fn frame(bounds: Bounds<Pixels>) -> Value {
 /// One container's place in the view tree while it renders. Children take
 /// the next index in render order: [`container`](Self::container) for a
 /// nested container, [`control`](Self::control) for a recorded control.
+#[derive(Clone)]
 pub struct RegistryScope {
     registry: SharedRegistry,
     path: Vec<u32>,
@@ -432,6 +433,24 @@ impl RegistryScope {
         let mut node = Node::new(role, label, enabled);
         node.selected = selected;
         overlay(self.registry.clone(), path, node)
+    }
+
+    /// As [`control_doing`](Self::control_doing) for an element that knows
+    /// its bounds: they are recorded without an overlay.
+    pub(crate) fn recording(
+        &mut self,
+        role: &'static str,
+        label: String,
+        enabled: bool,
+        selected: bool,
+        does: Does,
+    ) -> impl FnOnce(Bounds<Pixels>) + use<> {
+        let (path, registry) = (self.take_index(), self.registry.clone());
+        registry.borrow_mut().does.push((path.clone(), does));
+        move |bounds| {
+            let mut all = registry.borrow_mut();
+            all.record_with(&path, role, &label, bounds, enabled, None, false, selected);
+        }
     }
 
     /// As [`control_with`](Self::control_with), saying what the control

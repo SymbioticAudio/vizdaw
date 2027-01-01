@@ -667,18 +667,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -

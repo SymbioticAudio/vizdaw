@@ -1312,3 +1312,40 @@ fn the_sheet_shows_every_unlock_of_a_long_list() {
         assert!(line.ends_with(": unlocked"), "{lines:?}");
     }
 }
+
+/// Undo cannot bring a preset's file back, and it serves every song: a
+/// standing approval does not answer for a rename or a delete.
+#[test]
+fn a_preset_file_is_asked_about_every_time() {
+    let mut rig = rig();
+    rig.store(known_approval(NOW_SECS));
+    let row = |id: &str| PlannedRow {
+        id: id.into(),
+        args: Vec::new(),
+    };
+    let mut ask = |plan: Vec<PlannedRow>| {
+        let doc = rig.docs.document_mut(rig.id).unwrap();
+        let r = approve(
+            &mut rig.co,
+            doc,
+            rig.id,
+            token(),
+            plan,
+            STAMP.into(),
+            Some("Helper Chat"),
+            mcp().as_ref(),
+        );
+        let asked = rig.sheet().is_some();
+        if asked {
+            rig.answer(ApprovalAnswer::Deny);
+        }
+        (r.unwrap(), asked)
+    };
+    let standing = Approve::Run(CoProducerApproval::Standing);
+    assert_eq!(ask(vec![row("mixer.load_preset")]), (standing, false));
+    for file in ["mixer.rename_preset", "mixer.delete_preset"] {
+        assert_eq!(ask(vec![row(file)]), (Approve::Wait, true), "{file}");
+        let among = vec![row("mixer.set_strip"), row(file)];
+        assert_eq!(ask(among), (Approve::Wait, true), "{file}");
+    }
+}

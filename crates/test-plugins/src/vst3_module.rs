@@ -445,7 +445,8 @@ mod ix {
     pub const CONTROLLER_SET_STATES: usize = 74;
     pub const LAST_CONTROLLER_SET_STATE: usize = 75;
     pub const LAST_MEMO: usize = 76;
-    pub const N: usize = 77;
+    pub const CONTROLLER_GET_STATES: usize = 77;
+    pub const N: usize = 78;
 }
 
 static COUNTERS: [AtomicU64; ix::N] = [const { AtomicU64::new(0) }; ix::N];
@@ -533,6 +534,26 @@ pub extern "C" fn vizdaw_test_vst3_set_memo(memo: u64) {
     NEXT_MEMO.store(memo, Ordering::SeqCst);
 }
 
+/// The memo the latest controller takes when it is next asked for its
+/// state (0: none).
+static PICKED_MEMO: AtomicU64 = AtomicU64::new(0);
+
+/// The gain (normalised, as bits) the latest component takes when it is
+/// next asked for its state ([`u64::MAX`]: none).
+static PICKED_GAIN: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Sets the gain the running component has from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_pick_gain(gain: f64) {
+    PICKED_GAIN.store(gain.to_bits(), Ordering::SeqCst);
+}
+
+/// Sets the memo the running controller has from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_pick_memo(memo: u64) {
+    PICKED_MEMO.store(memo, Ordering::SeqCst);
+}
+
 /// Sets the mode (see [`crate::Vst3Mode`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn vizdaw_test_vst3_set_mode(mode: u32) {
@@ -563,7 +584,20 @@ fn handler() -> Option<ComPtr<IComponentHandler>> {
     HANDLER.lock().ok()?.as_ref().map(|h| h.0.clone())
 }
 
+/// Whether controllers made from now on leave [`HANDLER`] as it is.
+static HANDLER_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Edits keep coming from the controller that is the latest now (`on` not
+/// 0), whatever is made or dropped after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_hold_handler(on: u8) {
+    HANDLER_HELD.store(on != 0, Ordering::SeqCst);
+}
+
 fn set_handler(h: Option<ComPtr<IComponentHandler>>) {
+    if HANDLER_HELD.load(Ordering::SeqCst) {
+        return;
+    }
     if let Ok(mut g) = HANDLER.lock() {
         *g = h.map(Handler);
     }
@@ -930,8 +964,13 @@ impl Ctl {
         let Some(s) = (unsafe { ComRef::from_raw(state) }) else {
             return kInvalidArgument;
         };
+        bump(ix::CONTROLLER_GET_STATES);
         let mut b = [0u8; 12];
         b[..4].copy_from_slice(CONTROLLER_STATE_TAG);
+        let picked = PICKED_MEMO.swap(0, Ordering::SeqCst);
+        if picked != 0 {
+            self.memo.store(picked, Ordering::SeqCst);
+        }
         b[4..].copy_from_slice(&self.memo.load(Ordering::SeqCst).to_le_bytes());
         let mut n: int32 = 0;
         // SAFETY: `b` holds 12 bytes.
@@ -1157,6 +1196,10 @@ impl Proc {
         let Some(s) = (unsafe { ComRef::from_raw(state) }) else {
             return kInvalidArgument;
         };
+        let picked = PICKED_GAIN.swap(u64::MAX, Ordering::SeqCst);
+        if picked != u64::MAX {
+            self.gain.store(picked, Ordering::SeqCst);
+        }
         let mut b = f64::from_bits(self.gain.load(Ordering::SeqCst)).to_le_bytes();
         let mut n: int32 = 0;
         // SAFETY: `b` holds 8 bytes.
@@ -2338,6 +2381,8 @@ pub struct Vst3Counters {
     pub last_controller_set_state: u64,
     /// The memo the latest controller `setState` took.
     pub last_memo: u64,
+    /// Controller `getState` calls.
+    pub controller_get_states: u64,
 }
 
 impl Vst3Counters {
@@ -2484,6 +2529,7 @@ impl Vst3Probe {
             controller_set_states: v[ix::CONTROLLER_SET_STATES],
             last_controller_set_state: v[ix::LAST_CONTROLLER_SET_STATE],
             last_memo: v[ix::LAST_MEMO],
+            controller_get_states: v[ix::CONTROLLER_GET_STATES],
         }
     }
 
@@ -2497,6 +2543,45 @@ impl Vst3Probe {
         }
         .unwrap();
         f(memo);
+    }
+
+    /// The user picks a patch in the plug-in's window: the running
+    /// controller has this memo (not 0), and tells nobody. With several
+    /// running, the first one asked for its state has it.
+    pub fn pick_memo(&self, memo: u64) {
+        // SAFETY: the exported function takes a `u64`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(u64)>(b"vizdaw_test_vst3_pick_memo\0")
+        }
+        .unwrap();
+        f(memo);
+    }
+
+    /// [`Vst3Probe::edit`] goes on coming from the controller that is the
+    /// latest now, though others are made after it: a copy of the plug-in
+    /// that renders. To be let go before that one is dropped.
+    pub fn hold_editor(&self, on: bool) {
+        // SAFETY: the exported function takes a `u8`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(u8)>(b"vizdaw_test_vst3_hold_handler\0")
+        }
+        .unwrap();
+        f(u8::from(on));
+    }
+
+    /// The patch the user picks has this gain (normalised) too, and the
+    /// plug-in tells nobody. As with [`Vst3Probe::pick_memo`], the first
+    /// one asked for its state has it.
+    pub fn pick_gain(&self, gain: f64) {
+        // SAFETY: the exported function takes an `f64`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(f64)>(b"vizdaw_test_vst3_pick_gain\0")
+        }
+        .unwrap();
+        f(gain);
     }
 
     /// Sets the latency and tail (frames; `u32::MAX` is an infinite tail)

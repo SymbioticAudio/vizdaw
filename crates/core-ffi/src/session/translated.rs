@@ -75,6 +75,10 @@ impl Session {
                 )));
             };
             let args = crate::co_producer::validated(&id, &args)?;
+            // A preset of the user's reaches the plug-in before the song.
+            if super::presets::commands::is_command(entry.id) {
+                return self.run_preset(entry.id, &args);
+            }
             // Plug-ins the edit removes are captured, and a parameter
             // reaches the running plug-in first, as the mixer's own path
             // does.

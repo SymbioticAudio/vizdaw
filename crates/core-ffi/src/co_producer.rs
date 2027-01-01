@@ -12,6 +12,7 @@ use crate::error::VizError;
 use core_control::co_producer::{self as gate, MAX_PLAN, Planned};
 use core_control::registry::{self, ArgValue};
 use core_control::request::Command as ControlCommand;
+use core_model::command::{Command, MixerCmd};
 use core_model::diff;
 use core_model::history::{History, RequestInfo};
 use core_model::selection::ViewFilter;
@@ -45,12 +46,22 @@ impl From<RequestInfo> for CoProducerRequestRow {
 /// One line of a preview (Ruling 6).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChangeItemRow {
-    /// What it acts on.
+    /// What it acts on; empty when `change` says all ([`Self::line`]).
     pub thing: String,
     /// What happens to it.
     pub change: String,
     /// It changes or removes the composer's work, so it needs their yes.
     pub composers_work: bool,
+}
+
+impl ChangeItemRow {
+    /// The item as the sheet has it: `thing: change`.
+    pub fn line(&self) -> String {
+        if self.thing.is_empty() {
+            return self.change.clone();
+        }
+        format!("{}: {}", self.thing, self.change)
+    }
 }
 
 /// What a plan would change, and the token to apply it with (Ruling 7).
@@ -367,6 +378,21 @@ pub fn preview_document(
     Ok((p.items, doc))
 }
 
+/// The slot whose state `cmds` set: a load of a preset of the user's.
+fn own_preset_slot(cmds: &[Command]) -> Option<core_model::ids::PluginInstanceId> {
+    match cmds.first() {
+        Some(Command::Mixer(MixerCmd::SetPluginState { slot, .. })) => Some(*slot),
+        _ => None,
+    }
+}
+
+fn arg_text<'a>(args: &'a [(String, ArgValue)], name: &str) -> Option<&'a str> {
+    args.iter().find_map(|(n, v)| match v {
+        ArgValue::Text(t) if n == name => Some(t.as_str()),
+        _ => None,
+    })
+}
+
 /// [`preview_document`] with the shown sequence ([`preview_items_shown`]).
 pub fn preview_document_shown(
     history: &History,
@@ -384,7 +410,11 @@ pub fn preview_document_shown(
     }
     h.set_acting(true)?;
     let (mut first, mut out) = (Vec::new(), Vec::new());
-    let mut always_asks = false;
+    // What is in no song asks every time too.
+    let mut always_asks = plan
+        .iter()
+        .any(|p| core_control::co_producer::always_asks(&p.id));
+    let mut presets = crate::session::presets::commands::Planned::default();
     let filter = ViewFilter::default();
     for p in plan {
         match p.id.as_str() {
@@ -442,6 +472,7 @@ pub fn preview_document_shown(
                     package,
                     shown.map(core_model::ids::SeqId),
                     host,
+                    &mut presets,
                     p,
                 )?);
             }
@@ -456,6 +487,9 @@ pub fn preview_document_shown(
                     // gives them, so the clone is armed first.
                     crate::bundled::arm(&mut h);
                 }
+                if id == "mixer.load_preset" {
+                    presets.check_load(h.doc(), &p.args)?;
+                }
                 let cmds = crate::translate::translate(h.doc(), id, &p.args, host)?;
                 // A translator with nothing to do changes nothing (a fade
                 // already of that shape).
@@ -469,7 +503,13 @@ pub fn preview_document_shown(
                 }
                 let left = crate::translate::pattern::left(&before, id, &p.args);
                 warnings.extend(left.map(str::to_owned));
-                let items = diff::describe_with(&before, h.doc(), &param_lookup(host));
+                let items = match (own_preset_slot(&cmds), arg_text(&p.args, "preset")) {
+                    // Its values are in the plug-in's own bytes.
+                    (Some(slot), Some(name)) if id == "mixer.load_preset" => {
+                        vec![diff::preset_load_item(&before, slot, name)]
+                    }
+                    _ => diff::describe_with(&before, h.doc(), &param_lookup(host)),
+                };
                 let step = ask::Step {
                     before: &before,
                     after: h.doc(),

@@ -14,6 +14,7 @@ use crate::bounce_in_place::{Gone, InPlaceRequestRow};
 use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
+use crate::session::presets::commands as preset_files;
 use crate::translate::args::{
     id_list, model, need_flag, need_id, need_int, need_text, opt_flag, opt_id, opt_text,
 };
@@ -50,14 +51,16 @@ fn row(thing: impl Into<String>, change: impl Into<String>) -> ChangeItemRow {
 /// in its meter, as the transport shows them after the apply. To Track goes
 /// by `host`'s playhead (with none: the start of that sequence, its loop off),
 /// and a bounce by what `host` misses. Every row but To Track's, and what a
-/// bounce only remarks, is the composer's work.
+/// bounce only remarks, is the composer's work. `presets` is what the plan's
+/// earlier steps do to the preset files.
 /// An id with no branch here, a bad argument or an unknown target is
 /// `VizError::Model` naming the parameter.
-pub fn branch_items(
+pub(crate) fn branch_items(
     doc: &Document,
     package: Option<&Path>,
     shown: Option<SeqId>,
     host: &dyn PluginLookup,
+    presets: &mut preset_files::Planned,
     p: &Planned,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
     let id = p.id.as_str();
@@ -157,6 +160,9 @@ pub fn branch_items(
         }
         "looper.to_track" => to_track(doc, id, args, shown, host.playhead())?,
         "track.bounce_in_place" | "region.bounce_in_place" => bounce_in_place(doc, id, args, host)?,
+        "mixer.rename_preset" | "mixer.delete_preset" => {
+            vec![row("", preset_files::preview(presets, doc, id, args)?)]
+        }
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
 }

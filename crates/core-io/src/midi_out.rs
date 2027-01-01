@@ -24,9 +24,9 @@ use core_engine::midi1::{
     Class, Midi1Msg, bend14, note_on_velocity, release_velocity, translate, value7,
 };
 use core_engine::mpe::{MpeEncoder, configuration};
-use core_model::command::{Command, LaneCmd, SequenceCmd, apply};
+use core_model::command::{Command, LaneCmd, RegionCmd, SequenceCmd, apply};
 use core_model::document::{DestKind, Document};
-use core_model::event::{Event, EventBody, PerNoteKind, TextKind};
+use core_model::event::{Event, EventBody, LoopCount, PerNoteKind, TextKind};
 use core_model::ids::{DestId, EventId, LaneId, SeqId};
 use core_model::lane::{Lane, LaneInput};
 use core_model::meter::{KeySig, Meter};
@@ -370,9 +370,9 @@ fn refs_of(l: &Lane) -> Vec<SeqId> {
 /// Counts as "Events outside the sequence" the events inside references
 /// that the sequence's window cuts off: `flatten` of `copy` (mutes and
 /// solos already cleared) with the window opened to the timeline's limits
-/// and loops off, against the real window. Only events of references whose
-/// own start plays are counted (a reference starting outside is counted
-/// once, by the caller's pass).
+/// and the loops of its own tracks and MIDI regions off, against the real
+/// window. Only events of references whose own start plays are counted (a
+/// reference starting outside is counted once, by the caller's pass).
 fn cut_reference_notes(
     copy: &Document,
     s: &Sequence,
@@ -405,6 +405,26 @@ fn cut_reference_notes(
             length: l.length,
             looped: false,
             locked: l.length_locked,
+        }));
+    }
+    // A region that loops until the next one, with none after it, would
+    // play to the end of the open window: millions of bars. No region holds
+    // a reference, so one pass of each leaves the count as it is; the
+    // regions inside the referenced sequences keep their loops.
+    let looped: Vec<EventId> = lanes
+        .iter()
+        .filter_map(|l| l.active())
+        .flat_map(|t| t.events.values())
+        .filter(|e| {
+            matches!(e.body, EventBody::MidiRegion { loop_count, .. }
+                if loop_count != LoopCount::Count(1))
+        })
+        .map(|e| e.id)
+        .collect();
+    if !looped.is_empty() {
+        cmds.push(Command::Region(RegionCmd::SetLoop {
+            regions: looped,
+            loop_count: LoopCount::Count(1),
         }));
     }
     for cmd in &cmds {

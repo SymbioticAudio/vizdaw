@@ -17,14 +17,14 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, SetLastError};
 use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_CHILD, GW_HWNDNEXT, GWL_STYLE,
-    GWLP_HWNDPARENT, GetWindow, GetWindowLongPtrW, HWND_MESSAGE, IsWindow, MB_ICONERROR, MB_OK,
-    MessageBoxW, RegisterClassW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOW_LONG_PTR_INDEX, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
-    WS_THICKFRAME,
+    GWLP_HWNDPARENT, GetParent, GetWindow, GetWindowLongPtrW, HWND_MESSAGE, IsChild, IsWindow,
+    MB_ICONERROR, MB_OK, MessageBoxW, RegisterClassW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WINDOW_LONG_PTR_INDEX, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -189,6 +189,29 @@ pub fn give_keyboard(c: isize) -> io::Result<()> {
     unsafe {
         SetLastError(0);
         SetFocus(first);
+    }
+    // SAFETY: reads this thread's last error.
+    check(unsafe { GetLastError() } == 0)
+}
+
+/// Moves the keyboard to the container's parent (the plug-in window) when
+/// the container, or a window inside it, has it.
+pub fn take_keyboard(c: isize) -> io::Result<()> {
+    // SAFETY: `GetFocus` answers this thread's window with the keyboard or
+    // null; `IsChild` takes any handles.
+    let inside = unsafe {
+        let focus = GetFocus();
+        !focus.is_null() && (focus == hwnd(c) || IsChild(hwnd(c), focus) != 0)
+    };
+    if !inside {
+        return Ok(());
+    }
+    // SAFETY: the container is live, as it or its child has the keyboard,
+    // and it is a child window, so it has a parent. As in
+    // `give_keyboard`, only the last error tells.
+    unsafe {
+        SetLastError(0);
+        SetFocus(GetParent(hwnd(c)));
     }
     // SAFETY: reads this thread's last error.
     check(unsafe { GetLastError() } == 0)

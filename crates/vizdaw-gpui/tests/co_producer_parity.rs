@@ -143,6 +143,13 @@ struct Parity {
 /// Offline, with the test plug-ins in the catalog, so the fixture's
 /// inserts run.
 fn offline() {
+    // No test sees or writes the user's own support folder.
+    static SUPPORT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    SUPPORT.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        vizdaw_ffi::recovery::set_support_dir(dir.path().to_string_lossy().into_owned()).unwrap();
+        dir
+    });
     vizdaw_ffi::host::force_offline();
     // A new MIDI destination may play the fake synth's port
     // (`destination.add_midi`).
@@ -221,6 +228,11 @@ impl Parity {
         let token = self.dev.push(cmd, p);
         cx.update(|cx| control::pump(&self.dev, cx));
         cx.run_until_parked();
+        if self.dev.reply_to(token).is_none() {
+            // A command with files is answered by a later pump.
+            cx.update(|cx| control::pump(&self.dev, cx));
+            cx.run_until_parked();
+        }
         self.dev.reply_to(token).expect("the call was answered")
     }
 
@@ -757,4 +769,67 @@ fn the_lists_show_patterns_beside_one(cx: &mut TestAppContext) {
     let run = json!({ "id": "pattern.to_notes", "params": gone });
     ok(p.dev_call(cx, "command.run", run));
     assert_eq!((found(cx), headed(cx)), (OFFERED, OFFERED));
+}
+
+/// Own presets Task 6: a preset of the composer's previews what its load
+/// applies; a rename and a delete, which are in no song, do what they say;
+/// and the same commands run on the developer socket with the files off the
+/// UI thread.
+#[gpui::test]
+fn own_presets_preview_what_they_apply(cx: &mut TestAppContext) {
+    let p = parity(cx);
+    let trash = tempfile::tempdir().unwrap();
+    p.session
+        .debug_set_trash_dir(Some(trash.path().to_string_lossy().into_owned()));
+    let slot = p.fx.own_builtin;
+    let names = |p: &Parity| p.session.co_producer_params(slot).unwrap().your_presets;
+    let dev = |cx: &mut TestAppContext, id: &str, params: Value| {
+        p.dev_call(cx, "command.run", json!({ "id": id, "params": params }))
+    };
+    let save = json!({ "slot": slot, "name": "Bass" });
+    let r = ok(dev(cx, "mixer.save_preset", save.clone()));
+    assert_eq!(r["status"], "Save Preset");
+    assert_eq!(names(&p), ["Bass"]);
+    let e = dev(cx, "mixer.save_preset", save.clone()).unwrap_err();
+    assert_eq!(
+        e.message,
+        "You already have a Compressor preset named \"Bass\"."
+    );
+    let over = json!({ "slot": slot, "name": "Bass", "replace": true });
+    ok(dev(cx, "mixer.save_preset", over.clone()));
+    assert_eq!(std::fs::read_dir(trash.path()).unwrap().count(), 1);
+    ok(dev(
+        cx,
+        "mixer.set_param",
+        json!({ "slot": slot, "param": 1, "value": "-40" }),
+    ));
+    let load = json!({ "slot": slot, "preset": "Bass", "from": "yours" });
+    same(
+        cx,
+        &p,
+        "mixer.load_preset",
+        json!([{ "id": "mixer.load_preset", "params": load }]),
+    );
+    // Co-Producer saves without a preview, and replaces nothing.
+    let lead = json!({ "slot": slot, "name": "Lead" });
+    let save = |params: Value| json!({ "id": "mixer.save_preset", "params": params });
+    ok(p.call(cx, "command.run", save(lead)));
+    assert_eq!(names(&p), ["Bass", "Lead"]);
+    let e = p.call(cx, "command.run", save(over)).unwrap_err();
+    assert_eq!(e.message, "Co-Producer never replaces a file.");
+    p.preview_and_apply(
+        cx,
+        "mixer.rename_preset",
+        &json!([{ "id": "mixer.rename_preset",
+            "params": { "slot": slot, "preset": "Bass", "name": "Low" } }]),
+    );
+    assert_eq!(names(&p), ["Lead", "Low"]);
+    p.preview_and_apply(
+        cx,
+        "mixer.delete_preset",
+        &json!([{ "id": "mixer.delete_preset", "params": { "slot": slot, "preset": "Low" } }]),
+    );
+    assert_eq!(names(&p), ["Lead"]);
+    // The replaced one, the file with the old name, and the deleted one.
+    assert_eq!(std::fs::read_dir(trash.path()).unwrap().count(), 3);
 }

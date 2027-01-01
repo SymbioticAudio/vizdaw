@@ -44,6 +44,11 @@
 //! play as theirs does; a MIDI region of ours the merge leaves owning
 //! nothing goes, unless theirs has its window.
 //!
+//! **Looped MIDI regions ([`loops`]).** Theirs' file holds a note per pass;
+//! ours stores it once. A change to every pass alike goes into the region;
+//! a change to some writes its passes out as notes, listed under
+//! [`text::LOOPS_WRITTEN`].
+//!
 //! **Shared sequences (Ruling 8, Task 6b; [`shared`]).** With a format-2
 //! snapshot, theirs' changes to what plays through one of ours' reference
 //! uses are gathered per use and go into the used sequence, or a private
@@ -90,16 +95,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod homes;
+mod loops;
 mod shared;
+
+pub(super) use loops::any_fill;
 
 /// The merge's one undo step.
 pub const LABEL: &str = "Merge DAWproject";
 
-/// The Ruling 8 lines only an apply knows; `decide::plan` lists them in the
-/// preview from a dry run of [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 6] = [
+/// The lines only an apply knows (Ruling 8's, looped regions');
+/// `decide::plan` lists them in the preview from a dry run of
+/// [`apply_merge`].
+pub(super) const APPLIED_LINES: [&str; 10] = [
     text::SEND_CURVES_GONE,
     text::BUILTINS_GONE,
+    text::LOOPS_KEPT,
+    text::LOOPS_WRITTEN,
+    text::LOOPS_LONGER,
+    text::LOOPS_SHORTER,
     text::PRIVATE_COPIES,
     text::LOOPS_UNROLLED,
     text::USES_AS_NOTES,
@@ -154,6 +167,7 @@ pub fn apply_merge_until(
     let (raw, ids) =
         projection_with_identity(h.doc(), seq).map_err(|e| ModelError::invalid(e.to_string()))?;
     let normal = normalised(&raw, &plan.base);
+    let fills = loops::Fills::new(h.doc(), seq);
     let mut cx = Cx::new(plan, (&raw, &normal, &ids), seq, cancel);
     let mut out = Out::default();
     let before = h.doc().clone();
@@ -205,7 +219,7 @@ pub fn apply_merge_until(
     tracks(h, &cx, date, &mut out)?;
     // 4. Strips.
     cx.stop()?;
-    let slots = strips(h, &cx)?;
+    let slots = strips(h, &cx, &mut out)?;
     late_curves(h, &cx, &slots, &mut out)?;
     // 5. Markers, maps and song info.
     cx.stop()?;
@@ -216,6 +230,8 @@ pub fn apply_merge_until(
     // 6. Deletions.
     cx.stop()?;
     deletions(h, &cx, &mut out)?;
+    // Loops until the next region whose end all this moved.
+    loops::settle(h, &cx, fills, &mut out)?;
     // `decide` leaves locked tracks alone, and each command above met the
     // lock; this looks at the result as a whole.
     core_model::lock::check_locked(&before, h.doc())?;
@@ -230,6 +246,14 @@ pub fn apply_merge_until(
     report.merge(planned);
     for (what, d) in out.takes {
         report.add(ItemKind::Conflict, what, Some(d));
+    }
+    for (what, d) in out.loops {
+        let kind = if what == text::LOOPS_KEPT {
+            ItemKind::Conflict
+        } else {
+            ItemKind::Changed
+        };
+        report.add(kind, what, Some(d));
     }
     for (what, d) in out.unrolled {
         report.add(ItemKind::Changed, what, Some(d));
@@ -260,6 +284,10 @@ struct Out {
     /// [`text::LOOPS_UNROLLED`] and [`text::USES_AS_NOTES`] lines, with
     /// their details.
     unrolled: Vec<(&'static str, String)>,
+    /// [`text::LOOPS_WRITTEN`], [`text::LOOPS_KEPT`],
+    /// [`text::LOOPS_LONGER`] and [`text::LOOPS_SHORTER`] lines, with their
+    /// details.
+    loops: Vec<(&'static str, String)>,
     /// [`text::PRIVATE_COPIES`] details.
     copies: Vec<String>,
     /// [`text::SHARED_ELSEWHERE`] details.
@@ -471,6 +499,8 @@ struct LaneEdit {
     replace: Vec<(EventId, EventSpec)>,
     /// Changes inside uses, for Ruling 8 ([`shared::resolve`]).
     inside: Vec<shared::Change>,
+    /// Changes to what looped regions play ([`loops`]).
+    loops: Vec<loops::LoopEdit>,
 }
 
 impl LaneEdit {
@@ -839,6 +869,9 @@ fn edit_notes(
             )?,
         })
     };
+    // What a looped region of ours plays, by the pass it plays in.
+    let mut looped = loops::Loops::new(doc, cx.seq, lane, shift);
+    let own = |tick: i64| raw(tick).saturating_sub(shift);
     let mut add = BTreeSet::new();
     for (i, j) in notes(ot, tt) {
         let (a, b) = (
@@ -865,6 +898,7 @@ fn edit_notes(
                         theirs: with,
                     });
                 }
+                None if looped.lose(at, own(tick)) => {}
                 None => edit.delete(at, raw(tick)),
             }
         }
@@ -882,7 +916,8 @@ fn edit_notes(
     }
     edit.theirs_windows
         .extend(homes::theirs_windows(cx, t, shift));
-    edit.place(theirs_notes(cx, t, shift, home, |j| add.contains(&j)));
+    let new = theirs_notes(cx, t, shift, home, |j| add.contains(&j));
+    edit.place(looped.gain(new));
     let (lone_o, lone_t) = midi_unpaired(&ot.midi, &tt.midi);
     for i in lone_o {
         let (Some(at), Some(m)) = (oi.midi.get(i), ot.midi.get(i)) else {
@@ -894,6 +929,7 @@ fn edit_notes(
                 ours: Some(lost(at, m.0)),
                 theirs: None,
             }),
+            None if looped.lose(at, own(m.0)) => {}
             None => edit.delete(at, raw(m.0)),
         }
     }
@@ -926,7 +962,9 @@ fn edit_notes(
             }
         }
     }
-    edit.place(theirs_midi(cx, t, shift, home, |j| top.contains(&j)));
+    let new = theirs_midi(cx, t, shift, home, |j| top.contains(&j));
+    edit.place(looped.gain(new));
+    edit.loops.extend(looped.changed());
 }
 
 /// Ours' media for theirs' scratch media item `m`: ours' item of the same
@@ -1506,6 +1544,17 @@ fn apply_edit(
             }
         }
     }
+    // Whether new MIDI events go into regions of their own ([`loops::beside`]):
+    // asked before a looped region here is written out.
+    let apart = !edit.unroll.is_empty() || h.doc().lane(cx.seq, LaneId(lane)).is_ok_and(loops::any);
+    // The looped regions theirs changed, before anything is deleted from
+    // them ([`loops`]).
+    for x in std::mem::take(&mut edit.loops) {
+        cx.stop()?;
+        let (gone, new) = loops::apply(h, cx, LaneId(lane), x, out)?;
+        edit.delete.extend(gone);
+        edit.homed.extend(new);
+    }
     if !edit.delete.is_empty() {
         // The MIDI regions that own what goes: one left owning nothing
         // goes too ([`homes::emptied`]).
@@ -1557,6 +1606,10 @@ fn apply_edit(
             .filter(|(_, s)| crossfaded(s))
             .map(|(e, s)| (*e, s.clone())),
     );
+    if apart {
+        let new = std::mem::take(&mut edit.insert);
+        edit.insert = loops::beside(h, (cx.seq, LaneId(lane)), new)?;
+    }
     if !edit.insert.is_empty() {
         let r = run(
             h,
@@ -1687,7 +1740,11 @@ fn unrolled(doc: &Document, cx: &Cx<'_>, lane: u64, edit: &LaneEdit, shift: i64)
         };
         for (n, at) in t.notes_played.iter().zip(&ids.notes) {
             if keep(at, n.tick) {
-                out.extend(spec(at, n.tick, Some(n.pitch)));
+                // As long as it plays: its pass, region or use may cut it.
+                out.extend(spec(at, n.tick, Some(n.pitch)).map(|mut s| {
+                    loops::set_length(&mut s.body, Tick(n.duration));
+                    s
+                }));
             }
         }
         for (m, at) in t.midi.iter().zip(&ids.midi) {
@@ -1907,7 +1964,7 @@ fn take_name(doc: &Document, seq: SeqId, lane: u64, date: &str) -> String {
 /// a device by its place in theirs' list: ours' slot for it, after a device
 /// list change the one `devices` left (Task 6 fix round 1, I2). Answers
 /// those.
-fn strips(h: &mut History, cx: &Cx<'_>) -> Result<Slots, ModelError> {
+fn strips(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<Slots, ModelError> {
     let mut slots = Slots::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
@@ -1965,7 +2022,7 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<Slots, ModelError> {
                 },
             },
             Unit::Send(k) => {
-                send(h, cx, strip, ts, *k)?;
+                send(h, cx, (strip, ts), *k, out)?;
                 continue;
             }
             Unit::Devices => {
@@ -2020,9 +2077,9 @@ fn theirs_state(doc: &Document, slot: PluginInstanceId) -> Option<Arc<[u8]>> {
 fn send(
     h: &mut History,
     cx: &Cx<'_>,
-    strip: StripId,
-    ts: &PStrip,
+    (strip, ts): (StripId, &PStrip),
     k: usize,
+    out: &mut Out,
 ) -> Result<(), ModelError> {
     let Some(target) = cx.ours_strip_of_row(k) else {
         return Ok(());
@@ -2053,13 +2110,23 @@ fn send(
             send: aux(s),
         },
         (None, Some(index)) => {
-            send_curves_follow(h, strip, index)?;
+            if send_curves_follow(h, strip, index)? {
+                let m = h.doc().mixer();
+                let line = send_line(&m.strip(strip)?.name, &m.strip(target)?.name);
+                out.report
+                    .add(ItemKind::Changed, text::SEND_CURVES_GONE, Some(line));
+            }
             MixerCmd::RemoveSend { strip, index }
         }
         (None, None) => return Ok(()),
     };
     run(h, Command::Mixer(cmd))?;
     Ok(())
+}
+
+/// A [`text::SEND_CURVES_GONE`] detail.
+fn send_line(strip: &str, to: &str) -> String {
+    format!("Strip '{strip}': send to '{to}'")
 }
 
 /// Before `strip`'s send `index` is removed (Task 7 case B rulings):
@@ -2554,7 +2621,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                     out.report.add(
                         ItemKind::Changed,
                         text::SEND_CURVES_GONE,
-                        Some(format!("Strip '{name}': send to '{bus}'")),
+                        Some(send_line(&name, &bus)),
                     );
                 }
             }

@@ -54,8 +54,9 @@ use vizdaw_ffi::{
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
     DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
     ForDawRequestRow, ImportTargetRow, JobRow, MediaRow, MidiFileInfoRow, MidiImportRequestRow,
-    OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
-    SnapshotRow, SongInfoRow, StemsImportRequestRow, StemsInfoRow,
+    OpenOptions, PresetDone, PresetFrom, PresetWork, ProjectFormatRow, ProjectInfoRow,
+    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow, StemsImportRequestRow,
+    StemsInfoRow,
 };
 use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, NoteInRow, OverviewRows};
@@ -572,9 +573,52 @@ pub trait DocSession: Send + Sync {
     /// Slot `slot`'s parameters with their values (empty while it is not
     /// running).
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError>;
-    /// Slot `slot`'s factory presets and the one it holds now (a running
-    /// built-in; empty for any other).
+    /// The presets for slot `slot` and the one it shows. It reads no files:
+    /// the user's are those listed last.
     fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError>;
+    /// Lists the user's presets for slot `slot` again.
+    ///
+    /// This and the four after it only begin. [`PresetWork::run`] reads or
+    /// writes the files, on the background executor, as it may take
+    /// seconds; [`DocSession::preset_finish`] then takes the result, on the
+    /// main thread.
+    fn preset_list(&self, slot: u64) -> Result<PresetWork, VizError>;
+    /// Loads a preset (see [`Session::preset_load`]).
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<PresetWork, VizError>;
+    /// Saves the slot's sound as the user's preset `name`; `replace` is the
+    /// mark of the one to replace.
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<PresetWork, VizError>;
+    /// Renames one of the user's presets.
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<PresetWork, VizError>;
+    /// Moves one of the user's presets to the Trash.
+    fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError>;
+    /// Begins preset command `id`, which names the preset (see
+    /// [`Session::preset_command`]).
+    fn preset_command(&self, id: &str, args: &[(String, ArgValue)])
+    -> Result<PresetWork, VizError>;
+    /// The folder of the user's presets for the plug-in in slot `slot`;
+    /// made if missing. Call it off the main thread.
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError>;
+    /// Takes the result of preset work into the song. Ask for
+    /// [`DocSession::plugin_presets`] again after it, also after an error.
+    fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError>;
     /// The looper in slot `slot`, as the song has it and as it sounds now;
     /// none for any other plug-in.
     fn looper(&self, _slot: u64) -> Option<(LooperRow, LooperLive)> {
@@ -1484,6 +1528,51 @@ impl DocSession for Session {
     fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError> {
         Session::plugin_presets(self, slot)
     }
+    fn preset_list(&self, slot: u64) -> Result<PresetWork, VizError> {
+        Session::preset_list(self, slot)
+    }
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_load(self, slot, name, from, mark)
+    }
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_save(self, slot, name, replace)
+    }
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_rename(self, slot, name, to, mark)
+    }
+    fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError> {
+        Session::preset_delete(self, slot, name, mark)
+    }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_command(self, id, args)
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        Session::presets_folder(self, slot)
+    }
+    fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError> {
+        Session::preset_finish(self, done)
+    }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         Session::open_editor(self, slot, parent, scale)
     }
@@ -1866,6 +1955,13 @@ pub trait CoreCalls: Send + Sync {
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {
         vizdaw_ffi::bundled::install_multiq(dest, replace)
     }
+    /// The folder of all the user's plug-in presets; made if missing. Call
+    /// it off the UI thread. No fake may reach the user's own folder.
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Err(VizError::Model {
+            message: "There is no presets folder here.".into(),
+        })
+    }
     /// The installed effects the EQ picker offers (the plug-in catalog's
     /// usable, enabled effects, Multi-Q's own CLAP left out). Reads the
     /// catalog: call it off the UI thread when it may be slow.
@@ -1963,6 +2059,9 @@ fn doc(s: Result<Arc<Session>, VizError>) -> Result<Arc<dyn DocSession>, VizErro
 }
 
 impl CoreCalls for LiveCore {
+    fn presets_folder(&self) -> Result<String, VizError> {
+        vizdaw_ffi::all_presets_folder()
+    }
     fn new_empty(&self) -> Result<Arc<dyn DocSession>, VizError> {
         doc(Session::new_empty())
     }

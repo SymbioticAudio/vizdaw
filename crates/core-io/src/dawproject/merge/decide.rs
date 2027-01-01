@@ -215,10 +215,12 @@ pub struct MergePreview {
     /// [`Outcome::Removed`].
     pub removed: u32,
     /// [`Outcome::Conflict`], [`Outcome::KeptEmpty`],
-    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`].
+    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`], and each
+    /// looped region kept ([`text::LOOPS_KEPT`]).
     pub conflicts: u32,
     /// One line per conflict, in decision order: a setting's
-    /// [`text::conflict_setting`] detail, else the decision's `what`.
+    /// [`text::conflict_setting`] detail, else the decision's `what`; then
+    /// the looped regions kept ([`text::LOOPS_KEPT`]).
     pub conflict_lines: Vec<String>,
 }
 
@@ -401,7 +403,17 @@ pub fn plan(
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
     stop(cancel)?;
-    plan.report.merge(lines?);
+    let lines = lines?;
+    // A looped region that cannot take theirs' change is kept as it is
+    // here: a conflict no decision has.
+    for i in lines.items.iter().filter(|i| i.what == text::LOOPS_KEPT) {
+        let n = u32::try_from(i.count).unwrap_or(u32::MAX);
+        plan.preview.conflicts = plan.preview.conflicts.saturating_add(n);
+        plan.preview
+            .conflict_lines
+            .extend(i.details.iter().cloned());
+    }
+    plan.report.merge(lines);
     stop(cancel)?;
     Ok(plan)
 }
@@ -860,15 +872,21 @@ fn held_lines(
 /// apply's count, past the details it keeps (Task 7).
 fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Report, IoError> {
     let mut out = Report::default();
-    // A bus removed may take ours' send curves with it
+    // A send or a bus removed may take ours' send curves with it
     // (`text::SEND_CURVES_GONE`), and a bus or a track its strip's built-in
     // effects (`text::BUILTINS_GONE`).
     let edits = plan.decisions.iter().any(|d| {
         (d.outcome == Outcome::Theirs
-            && matches!(d.unit, Unit::Notes | Unit::Regions | Unit::Automation(_)))
+            && matches!(
+                d.unit,
+                Unit::Notes | Unit::Regions | Unit::Automation(_) | Unit::Send(_)
+            ))
             || (d.outcome == Outcome::Removed && matches!(d.unit, Unit::Bus | Unit::Track))
     });
-    if !edits {
+    // Any change may move the end of a loop until the next region (the
+    // song's length does), and it may be written out.
+    let loops = !plan.decisions.is_empty() && super::apply::any_fill(ours, SeqId(plan.base.seq));
+    if !edits && !loops {
         return Ok(out);
     }
     let mut h = core_model::history::History::new(ours.clone());
@@ -1668,6 +1686,9 @@ impl<'a> Decider<'a> {
             match d.outcome {
                 Outcome::Theirs => {}
                 Outcome::Conflict if take => {}
+                // The points of a send whose bus goes: a locked track keeps
+                // both ([`Decider::keep_locked_sends`]).
+                Outcome::Removed if matches!(d.unit, Unit::Automation(_)) => continue,
                 Outcome::Removed | Outcome::KeptEmpty => {
                     d.what.push_str(": deleted in the other DAW");
                     self.plain.insert(at);
@@ -1684,12 +1705,16 @@ impl<'a> Decider<'a> {
     /// A send theirs removed, alone or with its bus, stays when a locked
     /// track holds points on it or on a later send of its strip: removing it
     /// would delete the first and renumber the others. So does the bus. Each
-    /// becomes a [`text::NOT_APPLIED`] conflict.
+    /// becomes a [`text::NOT_APPLIED`] conflict. With a bus that stays, so do
+    /// the other sends to it whose automation ours changed, and every curve.
     fn keep_locked_sends(&mut self) {
         let mut kept = Vec::new();
+        let mut buses = BTreeSet::new();
         for (at, d) in self.out.iter().enumerate() {
             let on = match (&d.unit, d.outcome) {
-                (Unit::Send(to), Outcome::Theirs) if !self.theirs_sends(d.row, *to) => {
+                (Unit::Send(to), Outcome::Theirs | Outcome::Conflict)
+                    if !self.theirs_sends(d.row, *to) =>
+                {
                     let ends = self.ours_strip(d.row).zip(self.ours_strip(*to));
                     ends.and_then(|(from, to)| self.send_held(from, to))
                 }
@@ -1708,10 +1733,34 @@ impl<'a> Decider<'a> {
             if d.unit == Unit::Bus {
                 d.what.push_str(": deleted in the other DAW");
                 self.plain.insert(at);
+                buses.insert(d.row);
             }
             d.outcome = Outcome::Conflict;
             d.what = format!("{} ({why})", d.what);
             self.not_applied.insert(at);
+        }
+        let mut stay = Vec::new();
+        for (at, d) in self.out.iter().enumerate() {
+            match (&d.unit, d.outcome) {
+                (Unit::Send(to), Outcome::Theirs)
+                    if buses.contains(to)
+                        && !self.theirs_sends(d.row, *to)
+                        && self.send_curves_changed(d.row, *to) =>
+                {
+                    stay.push((at, Outcome::Conflict));
+                }
+                (Unit::Automation(key), Outcome::Removed)
+                    if target::send_of(key).is_some_and(|(_, k)| buses.contains(&k)) =>
+                {
+                    stay.push((at, Outcome::Ours));
+                }
+                _ => {}
+            }
+        }
+        for (at, outcome) in stay {
+            if let Some(d) = self.out.get_mut(at) {
+                d.outcome = outcome;
+            }
         }
     }
 
@@ -1873,6 +1922,20 @@ impl<'a> Decider<'a> {
                 _ => false,
             };
             let what = format!("Track '{name}': {} automation", target_kind(target));
+            // Ours changed the curve of a send to a bus that goes: it is not
+            // kept, it goes with the send ([`text::SEND_CURVES_GONE`]).
+            if v[2].is_some()
+                && !eq(&v[0], &v[2])
+                && target::send_of(target).is_some_and(|(_, k)| self.goes(k))
+            {
+                self.push(
+                    Unit::Automation(target.clone()),
+                    row,
+                    Outcome::Removed,
+                    what,
+                );
+                continue;
+            }
             // Task 7 case B rulings: matched by name or order, a send's or
             // plug-in's curve may be another's; theirs' change is listed and
             // ours' curve stays as it is.
@@ -2405,6 +2468,34 @@ impl<'a> Decider<'a> {
             && devices
     }
 
+    /// Whether strip row `k` is a bus theirs deleted and ours did not
+    /// change: it goes, with every send to it and their curves.
+    fn goes(&self, k: usize) -> bool {
+        self.m.strips.get(k).is_some_and(|r| {
+            let (Some(b), None, Some(o)) = (r.base, r.theirs, r.ours) else {
+                return false;
+            };
+            !self.is_track_strip(r)
+                && !self.is_master(r)
+                && self.strip_eq((Side::Base, b), (Side::Ours, o))
+        })
+    }
+
+    /// Whether ours has automation of strip row `row`'s sends to row `k`
+    /// drawn or changed since the export, on any track.
+    fn send_curves_changed(&self, row: usize, k: usize) -> bool {
+        let of = |s: Side, i: Option<usize>| -> BTreeMap<String, &'a [(i64, f64)]> {
+            let mut c = i.map(|i| self.curves(s, i)).unwrap_or_default();
+            c.retain(|key, _| target::send_of(key) == Some((row, k)));
+            c
+        };
+        self.m.tracks.iter().any(|r| {
+            let (b, o) = (of(Side::Base, r.base), of(Side::Ours, r.ours));
+            o.iter()
+                .any(|(key, q)| b.get(key).is_none_or(|p| !curve_eq(p, q)))
+        })
+    }
+
     fn is_track_strip(&self, r: &Matched) -> bool {
         [r.base, r.theirs, r.ours]
             .into_iter()
@@ -2444,7 +2535,7 @@ impl<'a> Decider<'a> {
         }
         let name = self.strip_label(row).replacen("Strip", "Bus", 1);
         let out = match (r.base, r.theirs, r.ours) {
-            (Some(b), None, Some(o)) => Some(if self.strip_eq((Side::Base, b), (Side::Ours, o)) {
+            (Some(_), None, Some(_)) => Some(if self.goes(row) {
                 Outcome::Removed
             } else {
                 Outcome::DeletedThere
@@ -2606,6 +2697,18 @@ impl<'a> Decider<'a> {
             {
                 self.push(Unit::Send(k), row, Outcome::DeletedHere, what);
             } else {
+                // Theirs removed a send whose automation ours changed: a
+                // change on both sides, so the send stays with its curves
+                // (unless its bus goes).
+                let out = if out == Outcome::Theirs
+                    && theirs.is_none()
+                    && !self.goes(k)
+                    && self.send_curves_changed(row, k)
+                {
+                    Outcome::Conflict
+                } else {
+                    out
+                };
                 let (o, t) = (Some(send_text(ours)), Some(send_text(theirs)));
                 self.push_with(Unit::Send(k), row, out, what, o, t);
             }

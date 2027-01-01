@@ -38,9 +38,9 @@ pub(super) struct Home {
     /// inside a use, and the use's pass. The events of one clip go in one
     /// region.
     key: (u64, u64, i64),
-    start: Tick,
+    pub(super) start: Tick,
     /// Every pass of a looped region.
-    length: Tick,
+    pub(super) length: Tick,
     name: Option<String>,
 }
 

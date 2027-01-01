@@ -2,9 +2,9 @@
 //! ([`crate::bounce_in_place`]), and the job that makes its files.
 //!
 //! **A Save while it renders** may store other bytes for a plug-in's
-//! settings though nobody changed them. The bounce lands all the same: each
-//! time settings are stored, those of a plug-in that nobody had touched are
-//! noted as the same sound.
+//! settings though nobody changed them, and so may saving or loading a preset.
+//! The bounce lands all the same: each time settings are stored, those of a
+//! plug-in that nobody had touched are noted as the same sound.
 
 use super::{
     Inner, Session, VizError, edit_open_busy, ffi_guard, mixer, plugins, recording_busy,
@@ -475,6 +475,13 @@ impl Inner {
         let doc = self.history.doc();
         if let Some(run) = &mut self.in_place {
             run.alike.add(doc, unchanged);
+        }
+    }
+
+    /// The same, in the version right before the last step.
+    pub(super) fn stored_before(&mut self, unchanged: &BTreeSet<PluginInstanceId>) {
+        if let (Some(run), Some(before)) = (&mut self.in_place, self.history.before_last_step()) {
+            run.alike.add(before, unchanged);
         }
     }
 

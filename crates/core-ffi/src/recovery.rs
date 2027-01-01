@@ -236,8 +236,9 @@ pub fn forget_open(project: &Path) {
     lock(&OPEN).remove(&key(project));
 }
 
-/// Called right before a plugin host sync that may start loads (test
-/// hook: lets a test look at the marker on disk at that moment).
+/// Called right before a plugin host sync that may start loads, and before
+/// a plug-in is given a preset (test hook: lets a test look at the marker
+/// on disk at that moment).
 #[cfg(feature = "test-hooks")]
 static BEFORE_SYNC: Mutex<Option<fn()>> = Mutex::new(None);
 

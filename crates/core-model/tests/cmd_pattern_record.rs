@@ -585,11 +585,8 @@ proptest! {
             // Pieces of one loop may stop the other (feature backlog), but
             // not only because it is a pattern.
             prop_assert!(right || !right_as_notes);
-        } else if replaces || !fills || (next.is_none() && over.is_none()) {
+        } else {
             prop_assert!(right && right_as_notes, "{right} {right_as_notes}");
         }
-        // Else an overdub may join the region a loop stops at and pull its
-        // start back, which moves the stop, also for a loop of notes. This
-        // exception goes when that is fixed (`region_for`).
     }
 }

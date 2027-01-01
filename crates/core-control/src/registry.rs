@@ -791,8 +791,8 @@ const MIXER_SET_PARAM_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `mixer.load_preset` (plugin-suite Task 6): a built-in effect's
-/// factory preset by name.
+/// `mixer.load_preset`: a factory preset of a built-in effect, or one of
+/// the user's own of any plug-in, by name.
 const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
     MIXER_SLOT,
     ParamSpec {
@@ -801,7 +801,98 @@ const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
         required: true,
         help: "A preset name, as plugin_params lists it.",
     },
+    ParamSpec {
+        name: "from",
+        kind: ParamKind::Choice(&["factory", "yours"]),
+        required: false,
+        help: "factory or yours: which list the name is in (default: the factory one, if there is one).",
+    },
 ];
+
+/// The commands on the user's own preset files, beside
+/// `mixer.load_preset`. They change no song, so they are none of
+/// [`MIXER_IDS`].
+pub const PRESET_IDS: &[&str] = &[
+    "mixer.save_preset",
+    "mixer.rename_preset",
+    "mixer.delete_preset",
+];
+
+/// One of the user's presets.
+const OWN_PRESET: ParamSpec = ParamSpec {
+    name: "preset",
+    kind: ParamKind::Text,
+    required: true,
+    help: "The name of one of your presets for the slot's plug-in.",
+};
+
+const SAVE_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The new preset's name, at most 100 characters; not a factory preset's.",
+    },
+    ParamSpec {
+        name: "replace",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Replace your preset of this name; the old one goes to the Trash. Without it a taken name is refused.",
+    },
+];
+
+const RENAME_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    OWN_PRESET,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The new name, at most 100 characters; not one that is taken.",
+    },
+];
+
+const DELETE_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        required: false,
+        ..OWN_PRESET
+    },
+];
+
+/// The dialogs of [`PRESET_IDS`], one each in that order.
+pub const PRESET_DIALOGS: [&[DialogSpec]; 3] = [
+    &[DialogSpec {
+        name: "Save Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Rename Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Delete Preset",
+        when: "always",
+        always: true,
+        answered_by: &["preset"],
+    }],
+];
+
+/// `plugins.show_presets_folder`'s parameter.
+const SHOW_PRESETS_FOLDER_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "slot",
+    kind: ParamKind::Int {
+        min: 1,
+        max: MAX_EXACT_ID,
+    },
+    required: false,
+    help: "A plug-in slot of the front song, for its plug-in's folder (default: the folder of all your presets).",
+}];
 
 /// `mixer.remove_bus` (plan 8d Ruling 1).
 const MIXER_REMOVE_BUS_PARAMS: &[ParamSpec] = &[mixer_id("strip", "The bus strip to remove.")];
@@ -6042,6 +6133,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             false,
         ))
     },
+    CommandSpec {
+        class: Class::Read,
+        params: SHOW_PRESETS_FOLDER_PARAMS,
+        help: "Shows the folder with your own plug-in presets in the file manager.",
+        ..key_only(cmd(
+            "plugins.show_presets_folder",
+            "Settings",
+            "Show Presets Folder",
+            None,
+            false,
+        ))
+    },
     #[cfg(feature = "multiq-install")]
     CommandSpec {
         params: INSTALL_MULTIQ_PARAMS,
@@ -6518,7 +6621,41 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: MIXER_LOAD_PRESET_PARAMS,
+        help: "Loads a factory preset or one of your own into a plug-in, as one undo step.",
         ..key_only(cmd("mixer.load_preset", "Mixer", "Load Preset", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: SAVE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[0],
+        help: "Saves a plug-in's sound as a preset of your own. The preset is kept with the app, not in the song: it stays when the song or a request is undone.",
+        ..key_only(cmd("mixer.save_preset", "Mixer", "Save Preset", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RENAME_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[1],
+        help: "Renames one of your own presets. Undo does not bring the old name back.",
+        ..key_only(cmd(
+            "mixer.rename_preset",
+            "Mixer",
+            "Rename Preset",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: DELETE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[2],
+        help: "Moves one of your own presets to the Trash.",
+        ..key_only(cmd(
+            "mixer.delete_preset",
+            "Mixer",
+            "Delete Preset",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         class: Class::Remove,

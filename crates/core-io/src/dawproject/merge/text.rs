@@ -51,6 +51,10 @@ pub const ADDED_BOTH: &str =
 /// [`conflict_setting`].
 pub const NOT_APPLIED: &str =
     "Changes the other DAW made that VizDAW does not apply (kept as they are here)";
+/// Conflicts: looped MIDI regions to write out ([`LOOPS_WRITTEN`]) with too
+/// many repeats for it. Detail: [`region_at`].
+pub const LOOPS_KEPT: &str =
+    "Looped regions with too many repeats to write out as notes (their loop stays as it is here)";
 
 // ---------------------------------------------------------------- Changed
 
@@ -67,6 +71,19 @@ pub const LOOPS_UNROLLED: &str = "Looped uses edited on some passes became notes
 /// Ruling 3), replaced by what they play (Task 6b fix round 1). Detail:
 /// "Track '<track>': use of '<sequence>'".
 pub const USES_AS_NOTES: &str = "Uses of a sequence turned into the notes they play";
+/// Changed: looped MIDI regions that could not go on looping: theirs
+/// changed only some of their repeats, or the merge moved the end of a loop
+/// until the next region. Detail: [`region_at`].
+pub const LOOPS_WRITTEN: &str =
+    "Looped regions whose repeats no longer play alike (the loop was written out as notes)";
+/// Changed: loops until the next region that play more repeats than before,
+/// on tracks whose notes theirs did not change. Detail: [`region_at`].
+pub const LOOPS_LONGER: &str =
+    "Looped regions that now repeat more often than before (they play on to the end of the song)";
+/// Changed: loops until the next region on locked tracks that play fewer
+/// repeats than before: a locked track takes no written-out notes. Detail:
+/// [`region_at`].
+pub const LOOPS_SHORTER: &str = "Looped regions on locked tracks that now repeat less often than before (they stop at the end of the song)";
 /// Changed: the automation of sends ours kept to a bus the other DAW
 /// removed, removed with those sends (Task 7 case B re-review, N2).
 /// Detail: "Strip '<strip>': send to '<bus>'".
@@ -123,7 +140,7 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 20] = [
+pub const LINES: [(&str, ItemKind); 24] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
     (THEIRS_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
@@ -132,9 +149,13 @@ pub const LINES: [(&str, ItemKind); 20] = [
     (DELETED_HERE, ItemKind::Conflict),
     (ADDED_BOTH, ItemKind::Conflict),
     (NOT_APPLIED, ItemKind::Conflict),
+    (LOOPS_KEPT, ItemKind::Conflict),
     (PRIVATE_COPIES, ItemKind::Changed),
     (LOOPS_UNROLLED, ItemKind::Changed),
     (USES_AS_NOTES, ItemKind::Changed),
+    (LOOPS_WRITTEN, ItemKind::Changed),
+    (LOOPS_LONGER, ItemKind::Changed),
+    (LOOPS_SHORTER, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
     (BUILTINS_GONE, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),
@@ -191,6 +212,15 @@ pub fn conflict_take(track: &str, take: &str) -> String {
 /// [`CONFLICT_SETTING`]'s detail: "<what>: here <ours>, there <theirs>".
 pub fn conflict_setting(what: &str, ours: &str, theirs: &str) -> String {
     format!("{what}: here {ours}, there {theirs}")
+}
+
+/// The looped regions' lines' detail: "Track 'Drums': region
+/// 'Beat' at bar 3", or "Track 'Drums': region at bar 3" without a name.
+pub fn region_at(track: &str, name: Option<&str>, bar: i32) -> String {
+    match name {
+        Some(n) => format!("Track '{track}': region '{n}' at bar {bar}"),
+        None => format!("Track '{track}': region at bar {bar}"),
+    }
 }
 
 /// [`NOT_APPLIED`]'s detail for a curve on a track the other DAW added

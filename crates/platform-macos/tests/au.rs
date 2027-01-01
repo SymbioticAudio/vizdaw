@@ -4,12 +4,14 @@
 //! state and UI gestures.
 
 use core_engine::backend::BlockInfo;
+use core_engine::fixtures::{Builder, demo_document};
 use core_engine::graph::ProcessStatus;
 use core_host::{
-    AudioProcessor, MidiEvent, ParamChange, ParamEvent, ParamOut, PluginInstance, PluginKind,
-    PortRole, ProcessCtx,
+    AudioProcessor, MidiEvent, ParamChange, ParamEvent, ParamOut, PluginHost, PluginInstance,
+    PluginKind, PortRole, ProcessCtx, Sound, SoundError,
 };
-use core_model::mixer::ParamId;
+use core_model::history::History;
+use core_model::mixer::{ParamId, StripKind};
 use platform_macos::au::{self, AuInstance};
 use std::time::{Duration, Instant};
 
@@ -195,6 +197,62 @@ fn state_round_trips() {
     b.load_state(&state).unwrap();
     assert!((b.param_value(ParamId(1)).unwrap() - 0.123).abs() < 1e-6);
     assert!(b.load_state(b"junk").is_err());
+}
+
+/// A unit through the host (nothing plays): a sound loads as one undo step,
+/// the class info of another unit is refused and changes nothing, and Undo
+/// brings the old settings back.
+#[test]
+fn a_sound_loads_is_refused_and_undone() {
+    let none = std::collections::BTreeSet::new();
+    let time = ParamId(1);
+    let mut b = Builder::from_doc(demo_document().unwrap());
+    let strip = b.strip_of(StripKind::BuiltinSynth).unwrap();
+    let id = b
+        .insert(strip, au::component(DELAY).unwrap().plugin)
+        .unwrap();
+    let mut hist = History::new(b.finish());
+    let mut host = PluginHost::new(48_000.0, N as u32).unwrap();
+    host.add_format(Box::new(au::AuFormat::new()));
+    host.sync(hist.doc());
+    let r = host.wait_ready(Duration::from_secs(10));
+    assert_eq!(r.loaded, vec![id], "{:?}", r.failed);
+    let value = |host: &mut PluginHost| {
+        let v = host.instance(id).unwrap().param_value(time).unwrap();
+        (v * 1000.0).round() / 1000.0
+    };
+    // Set in the unit only: the song does not have it.
+    let set = [(time, 0.25)];
+    host.instance(id).unwrap().set_params(&set).unwrap();
+    let sound_of = |unit: &str, values: &[(ParamId, f64)]| {
+        let mut u = load(unit);
+        u.set_params(values).unwrap();
+        Sound {
+            state: u.save_state().unwrap().into(),
+            params: Default::default(),
+        }
+    };
+
+    let before = hist.doc().clone();
+    let foreign = sound_of(DYNAMICS, &[]);
+    let r = host.load_sound(&mut hist, id, &foreign, &none, "Load Preset");
+    assert!(matches!(r, Err(SoundError::Refused(_))), "{r:?}");
+    assert_eq!(value(&mut host), 0.25);
+    assert_eq!(hist.doc(), &before);
+    assert_eq!(hist.undo_depth(), 0);
+
+    let preset = sound_of(DELAY, &[(time, 0.75)]);
+    let r = host.load_sound(&mut hist, id, &preset, &none, "Load Preset");
+    assert_eq!(r, Ok(true));
+    host.sync(hist.doc());
+    assert_eq!(value(&mut host), 0.75);
+    assert_eq!(hist.undo_depth(), 1);
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    assert_eq!(value(&mut host), 0.25);
+    hist.redo().unwrap();
+    host.sync(hist.doc());
+    assert_eq!(value(&mut host), 0.75);
 }
 
 #[test]
