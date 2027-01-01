@@ -364,6 +364,8 @@ Commands: 352. Covered: 352. Flagged: 9.
 | `looper.set_length` | Looper | Set Loop Length | [looper.md](looper.md) |  |
 | `looper.set_level` | Looper | Set Loop Level | [looper.md](looper.md) |  |
 | `looper.set_option` | Looper | Set Looper Option | [looper.md](looper.md) |  |
+| `looper.set_output` | Looper | Set Loop Output | [looper.md](looper.md) |  |
+| `looper.next_output` | Looper | Next Loop Output | [looper.md](looper.md) |  |
 
 ## Planned commands (upcoming pages)
 

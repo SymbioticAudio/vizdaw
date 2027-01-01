@@ -17,6 +17,8 @@ pub const IDS: &[&str] = &[
     "looper.set_length",
     "looper.set_level",
     "looper.set_option",
+    "looper.set_output",
+    "looper.next_output",
 ];
 
 const SLOT: ParamSpec = ParamSpec {
@@ -94,6 +96,26 @@ pub(crate) const SET_OPTION: &[ParamSpec] = &[
     },
 ];
 
+pub(crate) const SET_OUTPUT: &[ParamSpec] = &[
+    SLOT,
+    LOOP,
+    ParamSpec {
+        name: "to",
+        kind: ParamKind::Choice(&["channel", "master", "bus"]),
+        required: true,
+        help: "channel: on through the looper's own channel; master; bus: the one `bus` names.",
+    },
+    ParamSpec {
+        name: "bus",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_EXACT_ID,
+        },
+        required: false,
+        help: "The bus's ID, with `to` bus. A bus that feeds the looper's channel is refused.",
+    },
+];
+
 /// What is wrong with the arguments of `id`, beyond each one's kind.
 pub(crate) fn problem(id: &str, args: &[(String, ArgValue)]) -> Option<String> {
     let text = |name: &str| {
@@ -118,6 +140,14 @@ pub(crate) fn problem(id: &str, args: &[(String, ArgValue)]) -> Option<String> {
             };
             (switch == (option == "stop_at"))
                 .then(|| format!("`value` of {option} must be {words}"))
+        }
+        "looper.set_output" => {
+            let bus = args.iter().any(|(n, _)| n == "bus");
+            match (text("to")?, bus) {
+                ("bus", false) => Some("give `bus`, the bus's ID".into()),
+                ("channel" | "master", true) => Some("`bus` goes only with `to` bus".into()),
+                _ => None,
+            }
         }
         _ => None,
     }

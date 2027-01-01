@@ -37,6 +37,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("into_composers_strip", into_composers_strip_rule),
     ("synth_sound", synth_sound_rule),
     ("loop_layers", loop_layers_rule),
+    ("loop_output", loop_output_rule),
 ];
 
 /// `items` (the step's diff) as sheet rows: [`base_rule`], then each of
@@ -241,6 +242,40 @@ pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
             continue;
         };
         if plays_otherwise {
+            let thing = format!("Strip {}", diff::shown_name(&strip.name));
+            for r in rows.iter_mut().filter(|r| r.thing == thing) {
+                r.composers_work = true;
+            }
+        }
+    }
+}
+
+/// A loop's output is what feeds a bus, as a strip's is: one that is set to a
+/// bus of the composer's, or taken away from it, makes the looper's strip's
+/// item ask, whoever's looper it is.
+// Every rule has the one signature, [`Rule`].
+#[allow(clippy::ptr_arg)]
+pub fn loop_output_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    use core_model::mixer::Output;
+    let composers = |o: Option<Output>| match o {
+        Some(Output::Bus(b)) => {
+            let bus = step.before.mixer().strip(b);
+            bus.is_ok_and(|s| !s.co_producer)
+        }
+        _ => false,
+    };
+    for (strip, slot) in step.after.mixer().slots() {
+        let was = step.before.plugin_slot(slot.id);
+        let was = was.and_then(|p| p.looper.as_deref());
+        let loops = slot.looper.iter().flat_map(|set| &set.loops);
+        let into = loops.enumerate().any(|(i, now)| {
+            let was = was.and_then(|w| w.loops.get(i)).and_then(|l| l.output);
+            was != now.output && (composers(was) || composers(now.output))
+        });
+        let Ok(strip) = step.before.mixer().strip(strip) else {
+            continue;
+        };
+        if into {
             let thing = format!("Strip {}", diff::shown_name(&strip.name));
             for r in rows.iter_mut().filter(|r| r.thing == thing) {
                 r.composers_work = true;
