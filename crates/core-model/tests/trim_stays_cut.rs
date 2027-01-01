@@ -1041,7 +1041,7 @@ proptest! {
         let d = run(&d, trim(r, (a * E, (a + la) * E)));
         let specs = y.iter().enumerate()
             .map(|(i, (_, t, len))| note(t * E, 80 + u8::try_from(i).unwrap(), len * E)).collect();
-        let (d, _, more) = with_region(&d, (b * E, (b + lb) * E), specs);
+        let (d, r2, more) = with_region(&d, (b * E, (b + lb) * E), specs);
         let (d, two) = second_track(&d);
         ids.extend(more);
         let picked: Vec<EventId> = picks.iter().filter_map(|i| ids.get(*i)).copied()
@@ -1077,6 +1077,12 @@ proptest! {
             return Ok(());
         };
         prop_assert!(core_model::rules::validate(&after).is_empty());
+        // With play quantize a note may play past the old end, whole; a new
+        // end less than a beat on can fall inside it and cut it.
+        let clips = |r| (1..Q).contains(&(win(&after, r).1 - win(&d, r).1));
+        if quant && (clips(r) || clips(r2)) {
+            return Ok(());
+        }
         let old: BTreeSet<EventId> = d.all_events().map(|(_, e)| e.id).collect();
         let others = |d: &Document| -> Vec<_> {
             heard(d).into_iter()

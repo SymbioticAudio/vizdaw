@@ -1214,6 +1214,18 @@ fn wide_wav(path: &Path) {
 /// Where untitled songs go, for one test.
 struct Untitled(tempfile::TempDir);
 
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
 impl Untitled {
     fn new() -> Untitled {
         let dir = tempfile::tempdir().unwrap();
@@ -1237,7 +1249,13 @@ impl Untitled {
         let place = vizdaw_ffi::media::this_machine();
         let dead = format!("{prefix}{}-1@{place}", c.id());
         std::fs::rename(root.join(owner), root.join(dead)).unwrap();
-        root
+        // The writer lives on in this test with its file open, and Windows
+        // moves no folder with an open file in it. So the song is a copy.
+        let crashed = self.0.path().join("crashed");
+        let copy = crashed.join(root.file_name().unwrap());
+        copy_tree(&root, &copy);
+        vizdaw_ffi::media::set_scratch_dir(Some(crashed));
+        copy
     }
 }
 
@@ -1277,7 +1295,7 @@ fn a_never_saved_song_recovers_its_loops() {
     assert!(!file.info().size_known);
     drop(file);
     let into = place.0.path().join("Recovered");
-    let row = rescue_untitled(place.0.path(), &into).unwrap();
+    let row = rescue_untitled(root.parent().unwrap(), &into).unwrap();
     assert_eq!(row.songs.len(), 1, "{}", row.line);
     let y = open(Path::new(&row.songs[0]), slot);
     assert_eq!(y.layers(One), (1, 1));
@@ -1306,7 +1324,7 @@ fn rescue_moves_media_loops() {
     x.wait_layers(One, 1);
     let root = place.crashed(x);
     let into = place.0.path().join("Recovered");
-    let row = rescue_untitled(place.0.path(), &into).unwrap();
+    let row = rescue_untitled(root.parent().unwrap(), &into).unwrap();
     assert_eq!(row.songs, [""; 0], "it had no autosave");
     let to = PathBuf::from(row.folder.unwrap());
     let moved = CafReader::open(&to.join("Loop 1.caf")).unwrap();
