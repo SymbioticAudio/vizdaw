@@ -21,7 +21,7 @@
 
 use crate::backend::{BlockInfo, StereoBuf};
 use crate::error::EngineError;
-use crate::graph::controls::{Controls, StripControlSpec, VcaControlSpec};
+use crate::graph::controls::{Controls, FeedKind, StripControlSpec, VcaControlSpec};
 use crate::graph::delay::DelayLine;
 use crate::graph::dsp;
 use crate::graph::node::{EffectNode, ProcessStatus};
@@ -271,6 +271,41 @@ impl NodeState {
     }
 }
 
+/// Where a port of an insert goes, but for its own strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Route {
+    pub slot: PluginInstanceId,
+    pub port: u16,
+    /// The strip, not its node: another strip in the graph moves that.
+    pub to: StripId,
+}
+
+/// Every route of `spec`, sorted. An insert or a strip without an ID (in
+/// tests) has none, and a sidechain key is none: a song's keys take whole
+/// strips only. Not RT.
+fn routes_of(spec: &GraphSpec) -> Box<[Route]> {
+    let mut routes = Vec::new();
+    for (i, node) in spec.nodes.iter().enumerate() {
+        let NodeSpec::Strip(s) = node else {
+            continue;
+        };
+        for x in s.inputs.iter().filter(|x| x.from != i) {
+            let (Tap::Insert { insert, port }, Some(NodeSpec::Strip(from)), Some(to)) =
+                (x.tap, spec.nodes.get(x.from), s.strip)
+            else {
+                continue;
+            };
+            let slot = from.inserts.get(usize::from(insert));
+            if let Some(slot) = slot.and_then(|k| k.instance) {
+                routes.push(Route { slot, port, to });
+            }
+        }
+    }
+    routes.sort_unstable();
+    routes.dedup();
+    routes.into_boxed_slice()
+}
+
 /// A strip's fed edge: `(strip, None)` its main output, `(strip,
 /// Some(i))` its send `i`.
 type FeedKey = (StripId, Option<u16>);
@@ -283,6 +318,8 @@ pub struct Graph {
     input_keys: Box<[(usize, usize)]>,
     /// `(instance, insert index)`, sorted by instance.
     insert_ids: Box<[(PluginInstanceId, usize)]>,
+    /// Where the inserts' ports go, sorted.
+    routes: Box<[Route]>,
     controls: Controls,
     /// A commit ramps the gains of the next run; `settle` ends it.
     ramping: bool,
@@ -648,6 +685,7 @@ impl Graph {
             inputs: inputs.into_boxed_slice(),
             input_keys: input_keys.into_boxed_slice(),
             insert_ids: insert_ids.into_boxed_slice(),
+            routes: routes_of(spec),
             controls: Controls::default(),
             vca_arrive: Box::default(),
             ramping: false,
@@ -792,9 +830,16 @@ impl Graph {
         let mut feed: Vec<(FeedKey, u64)> = specs
             .iter()
             .flat_map(|c| {
-                c.feeds.iter().map(|f| {
+                c.feeds.iter().filter_map(|f| {
+                    let send = match f.kind {
+                        FeedKind::Output => None,
+                        FeedKind::Send(x) => Some(x.index),
+                        // No control of its own: its strip's mute acts where
+                        // it does on the main output.
+                        FeedKind::Loop => return None,
+                    };
                     let at = self.t_in.get(f.to).copied().unwrap_or(0);
-                    ((c.strip, f.send.map(|x| x.index)), at)
+                    Some(((c.strip, send), at))
                 })
             })
             .collect();
@@ -994,14 +1039,14 @@ impl Graph {
     /// true (or `Runner::graph_mut`), never while a straggling worker of a
     /// missed run may still hold `&Graph` (module protocol).
     pub fn insert_mut(&mut self, id: PluginInstanceId) -> Option<&mut (dyn EffectNode + 'static)> {
+        self.state_mut(id)?.node.as_deref_mut()
+    }
+
+    /// The state of insert instance `id`, between runs, as `insert_mut`. // RT
+    fn state_mut(&mut self, id: PluginInstanceId) -> Option<&mut InsertState> {
         let i = self.insert_ids.binary_search_by_key(&id, |x| x.0).ok()?;
         let idx = self.insert_ids.get(i)?.1;
-        self.inserts
-            .get_mut(idx)?
-            .get_mut()
-            .as_mut()?
-            .node
-            .as_deref_mut()
+        self.inserts.get_mut(idx)?.get_mut().as_mut()
     }
 
     /// A strip node's gains and audibility at the end of the run
@@ -1042,6 +1087,52 @@ impl Graph {
             .filter(|(k, _)| k.0 == node)
             .map(|(_, x)| x.gain)
             .collect()
+    }
+
+    /// Starts the fade of every port of an insert that both graphs hold and
+    /// that goes elsewhere in `new`, the graph to replace this one. True: at
+    /// least one of them sounds, so the swap should wait until it is silent.
+    /// One of an insert that was bypassed in the last block does not.
+    /// The ports are closed in either case: [`Graph::open_ports`] must follow
+    /// the swap. Runs between runs. // RT
+    pub(crate) fn close_changed(&mut self, new: &Graph) -> bool {
+        let mut sounds = false;
+        let (mut i, mut j) = (0, 0);
+        loop {
+            let old = self.routes.get(i..).unwrap_or_default();
+            let next = new.routes.get(j..).unwrap_or_default();
+            let key = |r: &Route| (r.slot, r.port);
+            let first = [old.first(), next.first()];
+            let Some(at) = first.into_iter().flatten().map(key).min() else {
+                return sounds;
+            };
+            // Both are sorted, and nothing comes before this port.
+            let of_port = |r: &[Route]| r.partition_point(|x| key(x) == at);
+            let (n, m) = (of_port(old), of_port(next));
+            let same = old.get(..n) == next.get(..m);
+            i += n;
+            j += m;
+            let (slot, port) = at;
+            let stays = new.insert_ids.binary_search_by_key(&slot, |x| x.0).is_ok();
+            if !same && stays {
+                // Every one of them, also after one that sounds.
+                sounds |= self.state_mut(slot).is_some_and(|s| {
+                    let closes = s.node.as_mut().is_some_and(|n| n.close_port(port));
+                    closes && !s.in_bypass
+                });
+            }
+        }
+    }
+
+    /// Opens every insert's ports, after a swap before which
+    /// [`Graph::close_changed`] ran. Runs between runs. // RT
+    pub(crate) fn open_ports(&mut self) {
+        for cell in self.inserts.iter_mut() {
+            let state = cell.get_mut().as_mut();
+            if let Some(node) = state.and_then(|s| s.node.as_mut()) {
+                node.open_ports();
+            }
+        }
     }
 
     /// Moves adopted inserts out of `old` (the graph this one replaces) and,

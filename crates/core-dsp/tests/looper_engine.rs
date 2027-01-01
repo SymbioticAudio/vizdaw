@@ -3611,3 +3611,18 @@ fn a_gate_moves_on_while_no_block_comes() {
     rig.run += 480;
     assert!(rig.heard(480).iter().all(|s| *s == 0.0));
 }
+
+/// The looper was bypassed when its loop's way out changed: it was closed in
+/// full sound, and comes back after the change, however soon.
+#[test]
+fn a_gate_closed_while_no_block_comes_opens_from_silence() {
+    for gap in [64, 480, 48_000] {
+        let mut rig = constant(true, 64);
+        rig.run += gap;
+        rig.engine.close_gate(One);
+        rig.engine.open_gates();
+        let up = rig.heard(960);
+        assert!(largest_step(0.0, &up) <= 0.5 / FADE as f32 + 1e-6, "{gap}");
+        assert!(up[FADE..].iter().all(|s| *s == 0.5), "{gap}");
+    }
+}
