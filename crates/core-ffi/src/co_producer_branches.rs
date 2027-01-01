@@ -9,13 +9,16 @@
 //! Undo and Redo keep their branch in [`crate::co_producer`]: they run on
 //! the preview's history clone.
 
+use crate::bounce::{bounce_settings, tail_frames};
+use crate::bounce_in_place::{Gone, InPlaceRequestRow};
 use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
+use crate::mixer_chores::PluginLookup;
 use crate::translate::args::{
     id_list, model, need_flag, need_id, need_int, need_text, opt_flag, opt_id, opt_text,
 };
 use core_control::co_producer::Planned;
-use core_control::registry::ArgValue;
+use core_control::registry::{self, ArgValue};
 use core_dsp::looper::LoopId;
 use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
@@ -45,15 +48,16 @@ fn row(thing: impl Into<String>, change: impl Into<String>) -> ChangeItemRow {
 /// is), described without running it. `shown` is the sequence the
 /// window's transport counts in: the punch range and locators are said
 /// in its meter, as the transport shows them after the apply. To Track goes
-/// by `playhead` (with none: the start of that sequence, its loop off). Every
-/// row but To Track's is the composer's work.
+/// by `host`'s playhead (with none: the start of that sequence, its loop off),
+/// and a bounce by what `host` misses. Every row but To Track's, and what a
+/// bounce only remarks, is the composer's work.
 /// An id with no branch here, a bad argument or an unknown target is
 /// `VizError::Model` naming the parameter.
 pub fn branch_items(
     doc: &Document,
     package: Option<&Path>,
     shown: Option<SeqId>,
-    playhead: Option<Playhead>,
+    host: &dyn PluginLookup,
     p: &Planned,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
     let id = p.id.as_str();
@@ -151,9 +155,67 @@ pub fn branch_items(
         "looper.loop_1" | "looper.loop_2" | "looper.stop" | "looper.clear" | "looper.clear_all" => {
             vec![looper_press(doc, id, args)?]
         }
-        "looper.to_track" => to_track(doc, id, args, shown, playhead)?,
+        "looper.to_track" => to_track(doc, id, args, shown, host.playhead())?,
+        "track.bounce_in_place" | "region.bounce_in_place" => bounce_in_place(doc, id, args, host)?,
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
+}
+
+/// The IDs that `name` lists, as the registry reads them (0 is one).
+fn bounced_ids(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<Vec<u64>, VizError> {
+    registry::id_text_list(
+        need_text(id, args, name)?,
+        core_control::co_producer::MAX_IDS,
+    )
+    .map_err(|m| model(format!("{id}: `{name}`: {m}")))
+}
+
+/// The tracks that Bounce in Place adds, one row for each source; then what is
+/// missing, and what else its check says. A refusal is an error, and so is
+/// what is missing without a yes to it.
+fn bounce_in_place(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    host: &dyn PluginLookup,
+) -> Result<Vec<ChangeItemRow>, VizError> {
+    let mut r = InPlaceRequestRow {
+        seq: need_id(id, args, "seq")?,
+        lanes: vec![],
+        regions: vec![],
+    };
+    if id == "region.bounce_in_place" {
+        r.regions = bounced_ids(id, args, "events")?;
+    } else if let Some(lane) = opt_id(id, args, "lane")? {
+        r.lanes = vec![lane];
+    } else {
+        r.lanes = bounced_ids(id, args, "lanes")?;
+    }
+    let there = host.missing(doc)?;
+    let gone = Gone {
+        slots: &there.slots,
+        media: &there.media,
+    };
+    let rate = doc.settings().format.sample_rate;
+    let tail_cap = tail_frames(bounce_settings().tail_cap_ms, rate);
+    let check = crate::bounce_in_place::check(doc, &r, &gone, tail_cap)?;
+    if let Some(why) = check.refusal {
+        return Err(model(why));
+    }
+    let yes = opt_flag(id, args, "without_missing")?.unwrap_or(false);
+    if let Some(question) = check.question.as_ref().filter(|_| !yes) {
+        return Err(model(format!(
+            "{question} Give `without_missing` to say yes."
+        )));
+    }
+    let mut rows = check.will;
+    rows.extend(check.question.map(|q| row("Bounce in Place", q)));
+    rows.extend(check.notes.into_iter().map(|note| ChangeItemRow {
+        thing: "Bounce in Place".into(),
+        change: note,
+        composers_work: false,
+    }));
+    Ok(rows)
 }
 
 /// Where the song is, for To Track.

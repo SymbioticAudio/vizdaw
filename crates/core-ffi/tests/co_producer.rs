@@ -1176,6 +1176,7 @@ mod control {
             preview: PreviewRow {
                 token: "0f".into(),
                 needs_yes: true,
+                always_asks: false,
                 items: vec![row("Track 2, Vox", "deleted", true)],
             },
         };

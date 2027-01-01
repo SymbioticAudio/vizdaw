@@ -125,6 +125,8 @@ pub fn same_lane(a: &Lane, b: &Lane) -> bool {
         && a.mute == b.mute
         && a.solo == b.solo
         && a.arm == b.arm
+        && a.hidden == b.hidden
+        && a.locked == b.locked
         && a.length == b.length
         && a.looped == b.looped
         && a.length_locked == b.length_locked

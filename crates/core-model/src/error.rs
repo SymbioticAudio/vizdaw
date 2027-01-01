@@ -77,6 +77,15 @@ pub enum ModelError {
     /// The song's loops belong to its last sequence.
     #[error("A song with loops keeps at least one sequence.")]
     LoopsNeedSequence,
+    /// The change reaches a locked track.
+    #[error("{name} is locked. Nothing was changed.")]
+    TrackLocked {
+        /// The track's name.
+        name: String,
+    },
+    /// A refusal in the words the user reads.
+    #[error("{0}")]
+    Refused(String),
     /// A filesystem error, formatted.
     #[error("i/o error: {0}")]
     Io(String),

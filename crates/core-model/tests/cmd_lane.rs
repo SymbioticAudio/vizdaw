@@ -770,3 +770,221 @@ fn take_edits_undo_as_one_step_each() {
         "Take 2"
     );
 }
+
+// Hide and lock, Task 3: the two flags and their commands.
+
+const S0: SeqId = SeqId(0);
+
+/// "Track 1" and "B" (lanes 0 and 1) in one sequence.
+fn two_tracks() -> Document {
+    let add = LaneCmd::Add {
+        seq: S0,
+        name: "B".into(),
+        index: None,
+    };
+    run(&base(), add).unwrap()
+}
+
+fn hide(lanes: &[u64], hidden: bool) -> LaneCmd {
+    LaneCmd::SetHidden {
+        seq: S0,
+        lanes: lanes.iter().copied().map(LaneId).collect(),
+        hidden,
+    }
+}
+
+fn lock(lanes: &[u64], locked: bool) -> LaneCmd {
+    LaneCmd::SetLocked {
+        seq: S0,
+        lanes: lanes.iter().copied().map(LaneId).collect(),
+        locked,
+    }
+}
+
+fn arm(lane: u64, on: bool) -> LaneCmd {
+    LaneCmd::SetFlags {
+        seq: S0,
+        lane: LaneId(lane),
+        mute: None,
+        solo: None,
+        arm: Some(on),
+    }
+}
+
+/// `(hidden, locked, arm)` of a lane of the first sequence.
+fn flags(d: &Document, lane: u64) -> (bool, bool, bool) {
+    let l = d.lane(S0, LaneId(lane)).unwrap();
+    (l.hidden, l.locked, l.arm)
+}
+
+/// `cmd` on an armed track is one step named `label`, leaves the track as
+/// `after`, and one undo brings the arm back.
+fn disarms(cmd: LaneCmd, label: &str, after: (bool, bool, bool)) {
+    use core_model::history::History;
+    use core_model::selection::ViewFilter;
+    let mut h = History::new(run(&base(), arm(0, true)).unwrap());
+    let depth = h.undo_depth();
+    h.execute(&Command::Lane(cmd), &ViewFilter::default())
+        .unwrap();
+    assert_eq!(flags(h.doc(), 0), after);
+    assert_eq!(h.undo_depth(), depth + 1);
+    assert_eq!(h.undo_label(), Some(label));
+    h.undo().unwrap();
+    assert_eq!(flags(h.doc(), 0), (false, false, true));
+}
+
+#[test]
+fn hiding_disarms() {
+    disarms(hide(&[0], true), "Hide Track", (true, false, false));
+}
+
+#[test]
+fn locking_disarms() {
+    disarms(lock(&[0], true), "Lock Track", (false, true, false));
+}
+
+#[test]
+fn showing_and_unlocking_leave_the_arm() {
+    assert_eq!(Command::Lane(hide(&[0], false)).name(), "Show Track");
+    assert_eq!(Command::Lane(lock(&[0], false)).name(), "Unlock Track");
+    let d = run(&base(), arm(0, true)).unwrap();
+    let d = run(&d, hide(&[0], false)).unwrap();
+    let d = run(&d, lock(&[0], false)).unwrap();
+    assert_eq!(flags(&d, 0), (false, false, true));
+    let d = run(&run(&base(), hide(&[0], true)).unwrap(), lock(&[0], true)).unwrap();
+    assert_eq!(flags(&d, 0), (true, true, false));
+    let d = run(&d, hide(&[0], false)).unwrap();
+    assert_eq!(flags(&d, 0), (false, true, false));
+    let d = run(&d, lock(&[0], false)).unwrap();
+    assert_eq!(flags(&d, 0), (false, false, false));
+}
+
+#[test]
+fn arming_a_hidden_track_shows_it() {
+    let hidden = run(&base(), hide(&[0], true)).unwrap();
+    let d = run(&hidden, arm(0, true)).unwrap();
+    assert_eq!(flags(&d, 0), (false, false, true));
+    // Neither disarming nor muting and soloing it does.
+    let d = run(&hidden, arm(0, false)).unwrap();
+    assert!(flags(&d, 0).0);
+    let mute = LaneCmd::SetFlags {
+        seq: S0,
+        lane: LaneId(0),
+        mute: Some(true),
+        solo: Some(true),
+        arm: None,
+    };
+    let d = run(&hidden, mute).unwrap();
+    assert!(flags(&d, 0).0);
+}
+
+#[test]
+fn track_synth_shows_the_tracks_it_arms() {
+    use core_model::command::RoutingCmd;
+    use core_model::lane::InputChannels;
+    let synth = RoutingCmd::AddDestination {
+        name: "Hw".into(),
+        kind: DestKind::MidiEndpoint {
+            endpoint_ref: "hw".into(),
+            group: 0,
+            channel: 0,
+        },
+        default_patch: None,
+    };
+    let d = apply(&base(), &Command::Routing(synth)).unwrap().doc;
+    let dest = d.instruments().values().find(|x| x.kind.is_external());
+    let to_synth = LaneCmd::SetDest {
+        seq: S0,
+        lane: LaneId(0),
+        dest: Some(dest.unwrap().id),
+    };
+    let d = run(&d, to_synth).unwrap();
+    let track = |arm_midi| LaneCmd::TrackSynth {
+        seq: S0,
+        lane: LaneId(0),
+        channels: InputChannels::Stereo(0),
+        arm_midi,
+    };
+    // The first run makes the return track; both are then hidden.
+    let d = run(&d, track(false)).unwrap();
+    let audio = lane_ids(&d)[1].0;
+    let d = run(&d, hide(&[0, audio], true)).unwrap();
+    // Only the return track is armed, so only it comes back.
+    let one = run(&d, track(false)).unwrap();
+    assert_eq!(flags(&one, audio), (false, false, true));
+    assert_eq!(flags(&one, 0), (true, false, false));
+    let both = run(&d, track(true)).unwrap();
+    assert_eq!(flags(&both, audio), (false, false, true));
+    assert_eq!(flags(&both, 0), (false, false, true));
+}
+
+#[test]
+fn several_tracks_are_one_step() {
+    use core_model::history::History;
+    use core_model::selection::ViewFilter;
+    let start = two_tracks();
+    for cmd in [hide(&[0, 1], true), lock(&[0, 1], true)] {
+        let mut h = History::new(start.clone());
+        h.execute(&Command::Lane(cmd.clone()), &ViewFilter::default())
+            .unwrap();
+        let hiding = matches!(cmd, LaneCmd::SetHidden { .. });
+        for lane in [0, 1] {
+            assert_eq!(flags(h.doc(), lane), (hiding, !hiding, false));
+        }
+        assert_eq!(h.undo_depth(), 1);
+        h.undo().unwrap();
+        assert_eq!(*h.doc(), start);
+    }
+}
+
+#[test]
+fn an_unknown_track_changes_none() {
+    let start = two_tracks();
+    let d = start.clone();
+    let unknown = Err(ModelError::UnknownId(AnyId::Lane(LaneId(9))));
+    assert_eq!(run(&d, hide(&[0, 9, 1], true)), unknown);
+    assert_eq!(run(&d, lock(&[0, 9, 1], true)), unknown);
+    assert_eq!(d, start);
+}
+
+#[test]
+fn an_empty_list_is_refused() {
+    let d = base();
+    for cmd in [hide(&[], true), hide(&[], false), lock(&[], true)] {
+        let refused = run(&d, cmd);
+        assert!(matches!(refused, Err(ModelError::Invalid { .. })));
+    }
+}
+
+#[test]
+fn a_duplicated_track_is_unlocked_and_visible() {
+    let d = run(&base(), hide(&[0], true)).unwrap();
+    let d = run(&d, lock(&[0], true)).unwrap();
+    let copy = LaneCmd::Duplicate {
+        seq: S0,
+        lane: LaneId(0),
+    };
+    let d = run(&d, copy).unwrap();
+    let made = lane_ids(&d)[1].0;
+    assert_eq!(flags(&d, made), (false, false, false));
+    assert_eq!(flags(&d, 0), (true, true, false));
+}
+
+#[test]
+fn a_duplicated_sequence_keeps_both_flags() {
+    let d = run(&two_tracks(), hide(&[0], true)).unwrap();
+    let d = run(&d, lock(&[1], true)).unwrap();
+    let copy = Command::Sequence(SequenceCmd::Duplicate { seq: S0 });
+    let d = apply(&d, &copy).unwrap().doc;
+    let copy = d.sequences().values().find(|s| s.id != S0).unwrap();
+    let kept: Vec<_> = copy.lanes.iter().map(|l| (l.hidden, l.locked)).collect();
+    assert_eq!(kept, [(true, false), (false, true)]);
+}
+
+#[test]
+fn a_locked_track_is_named_in_its_refusal() {
+    let e = ModelError::TrackLocked {
+        name: "Bass".into(),
+    };
+    assert_eq!(e.to_string(), "Bass is locked. Nothing was changed.");
+}

@@ -169,8 +169,12 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
     let mut s = setup(cx);
     let all = s.elements();
     // The sections are the menus in order of first appearance.
+    let shown = || {
+        let hidden = |id| core_control::track_flags::is_hidden(id);
+        COMMANDS.iter().filter(move |c| !hidden(c.id))
+    };
     let mut menus: Vec<&str> = vec![];
-    for c in COMMANDS {
+    for c in shown() {
         if !menus.contains(&c.menu) {
             menus.push(c.menu);
         }
@@ -189,7 +193,7 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
         .collect();
     let mut by_menu: Vec<String> = vec![];
     for m in &menus {
-        for c in COMMANDS.iter().filter(|c| c.menu == *m) {
+        for c in shown().filter(|c| c.menu == *m) {
             by_menu.push(format!("Record Key for {}", c.title));
         }
     }

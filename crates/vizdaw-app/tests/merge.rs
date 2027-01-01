@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use support::{FakeSession, mixer_fake};
-use vizdaw_app::merge::{ANOTHER_WAITING, CANCELLED, HELD_HELP};
+use vizdaw_app::merge::{ANOTHER_WAITING, CANCELLED, HELD_HELP, SnapshotsListed};
 use vizdaw_app::store::{MergeFile, Opened, ReturnChoice, ReturnNext};
 use vizdaw_app::testing::{FakeCore, JobRequest, JobScript};
 use vizdaw_app::{BannerAction, DocSession, DocumentModel, DocumentStore, ProjectBanner};
@@ -594,6 +594,38 @@ fn preview_again_after_the_project_changed() {
     assert!(m.merge_running());
     m.poll_jobs();
     assert!(m.merge().can_merge());
+}
+
+/// A refusal the user can put right (a locked track): Preview Again without
+/// choosing the file again. Not when the project's exports could not be
+/// listed, or none is chosen yet.
+#[test]
+fn preview_again_after_a_refused_merge() {
+    let f = fake();
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    f.script_job(JobScript::failed("Unlock it and merge again.").steps(&[0.2]));
+    m.begin_merge(PATH, with_export());
+    assert!(!m.merge().can_preview_again(), "while it runs");
+    m.poll_jobs();
+    assert_eq!(m.merge().error(), Some("Unlock it and merge again."));
+    assert!(m.merge().can_preview_again() && !m.merge().can_merge());
+    script_hold(&f);
+    m.preview_merge_again();
+    assert_eq!(merges(&f), [hold(PATH, None), hold(PATH, None)]);
+    m.poll_jobs();
+    let g = m.merge();
+    assert!(g.can_merge() && g.error().is_none() && !g.can_preview_again());
+
+    let mut m = DocumentModel::new(fake()).unwrap();
+    m.begin_merge(PATH, info(None));
+    let read = m.take_merge_snapshots().unwrap();
+    m.land_merge_snapshots(SnapshotsListed {
+        generation: read.generation,
+        answer: Err(VizError::Model {
+            message: "no list".into(),
+        }),
+    });
+    assert!(m.merge().error().is_some() && !m.merge().can_preview_again());
 }
 
 /// Swift `aHeldMergeBlocksAFormatChangeAndRelink`, and the 7a carry:

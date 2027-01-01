@@ -60,6 +60,11 @@ The record options show how much time is left.
 
 To record the audio of a hardware synth that a MIDI track plays, use **Track Synth…** in the MIDI track's header menu. See [MIDI Devices and Setup](midi-devices.md).
 
+## Recording and locked tracks
+
+A track locked with [[cmd:track.lock]] cannot be armed or recorded onto, and Step Entry does not start on it. A track that is being recorded cannot be locked or hidden until you stop.
+If you lock the Step Entry track, the next step is refused and the position stays where it is. Unlock the track to go on.
+
 ## Recordings saved after a crash
 
 If VizDAW quits while recording, the recordings are not lost. When you open the song again, VizDAW offers them to you.

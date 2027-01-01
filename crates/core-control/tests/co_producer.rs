@@ -10,7 +10,7 @@ use core_control::co_producer::{
 };
 use core_control::protocol::{RawRequest, RequestId};
 use core_control::registry::{self, ArgValue, COMMANDS, Class};
-use core_control::{ControlError, ErrorCode, looper, validate};
+use core_control::{ControlError, ErrorCode, looper, track_flags, validate};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -110,6 +110,8 @@ const OUTWARD: &[&str] = &[
 const CHANGE: &[&str] = &[
     "looper.set_output",
     "looper.next_output",
+    "track.bounce_in_place",
+    "region.bounce_in_place",
     "looper.undo_layer",
     "looper.redo_layer",
     "looper.reverse",
@@ -120,6 +122,9 @@ const CHANGE: &[&str] = &[
     "track.rename",
     "track.select_previous",
     "track.select_next",
+    "track.hide",
+    "track.show_all_hidden",
+    "track.lock",
     "mixer.set_colour",
     "track.choose_take",
     "track.rename_take",
@@ -327,8 +332,10 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        354 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo"
+        356 - usize::from(!cfg!(feature = "multiq-install"))
+            // Hiding and locking tracks.
+            + track_flags::IDS.len(),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo; Bounce in Place adds track.bounce_in_place and region.bounce_in_place"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -1296,6 +1303,7 @@ fn the_filtered_list_has_classes() {
     let want = COMMANDS
         .iter()
         .filter(|c| effective_class(c, &[]) != Class::Refused)
+        .filter(|c| !track_flags::is_hidden(c.id))
         .count();
     assert_eq!(commands.len(), want);
     let mut previewable = Vec::new();
@@ -3325,8 +3333,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        146,
-        "the looper adds its eight changes, and the branches of its three presses, two clears and To Track; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset"
+        148,
+        "Bounce in Place adds its two commands, of a track and of regions; the looper adds its eight changes, and the branches of its three presses, two clears and To Track; 8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds region.join; plugin-suite Task 6 adds mixer.load_preset"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -5113,6 +5121,136 @@ fn co_producer_asks_before_recording_or_clearing() {
     assert!(e.message.contains("loop"), "{}", e.message);
 }
 
+const BOUNCES: [&str; 2] = ["track.bounce_in_place", "region.bounce_in_place"];
+
+/// Never what the composer has selected.
+#[test]
+fn bounce_in_place_needs_its_targets() {
+    let [track, region] = BOUNCES;
+    for (id, params) in [
+        (track, json!({"seq": 1, "lane": 2})),
+        (track, json!({"seq": 1, "lanes": "2,3"})),
+        (track, json!({"seq": 1, "lane": 2, "without_missing": true})),
+        (region, json!({"seq": 1, "events": "5, 6"})),
+    ] {
+        let plan = json!([{"id": id, "params": params}]);
+        assert_eq!(preview(plan), Ok(()), "{id} {params}");
+    }
+    for (id, params, names) in [
+        (track, json!({}), "`lanes`"),
+        (track, json!({"seq": 1}), "`lanes`"),
+        (track, json!({"lane": 2}), "`seq`"),
+        (track, json!({"lanes": "2"}), "`seq`"),
+        (
+            track,
+            json!({"seq": 1, "lane": 2, "lanes": "3"}),
+            "not both",
+        ),
+        (track, json!({"seq": 1, "lanes": "2,2"}), "twice"),
+        (track, json!({"seq": 1, "lanes": ""}), "`lanes`"),
+        (region, json!({}), "`events`"),
+        (region, json!({"seq": 1}), "`events`"),
+        (region, json!({"events": "5"}), "`seq`"),
+        (region, json!({"seq": 1, "events": "x"}), "`events`"),
+    ] {
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id} {params}");
+        assert!(e.message.contains(names), "{id} {params}: {}", e.message);
+    }
+}
+
+/// Its track comes long after the plan has run, so nothing may follow it, in
+/// the preview or in the apply.
+#[test]
+fn a_bounce_is_last_in_its_plan() {
+    let track = json!({"id": BOUNCES[0], "params": {"seq": 1, "lane": 2}});
+    let region = json!({"id": BOUNCES[1], "params": {"seq": 1, "events": "5"}});
+    let delete = |lane: u64| json!({"id": "track.delete", "params": {"seq": 1, "lane": lane}});
+    let apply = |plan: &Value| {
+        let token = "c".repeat(32);
+        gate(
+            "co_producer.apply",
+            json!({"token": token, "commands": plan}),
+        )
+    };
+    for plan in [
+        json!([delete(3), track]),
+        json!([delete(3), delete(4), region]),
+    ] {
+        assert_eq!(preview(plan.clone()), Ok(()), "{plan}");
+        assert_eq!(apply(&plan), Ok(()), "{plan}");
+    }
+    let last = "Put the bounce last. Delete or change the track in a new request, once the new \
+                track is there.";
+    let one = "One bounce at a time: name several tracks in its `lanes`, or several regions in \
+               its `events`.";
+    for (plan, why) in [
+        (json!([track, delete(2)]), last),
+        (json!([track, delete(3)]), last),
+        (json!([region, {"id": "file.save"}]), last),
+        (json!([track, region]), one),
+    ] {
+        assert_eq!(preview(plan.clone()).unwrap_err().message, why, "{plan}");
+        assert_eq!(apply(&plan).unwrap_err().message, why, "{plan}");
+    }
+    let (_dir, mid, _) = import_files();
+    // Nor may it follow what is still at work when it starts.
+    for (before, title) in [
+        (
+            json!({"id": "region.normalize", "params": {"events": "5", "peak_db": "-1"}}),
+            "Normalize",
+        ),
+        (
+            json!({"id": "media.convert", "params": {"media": 5}}),
+            "Convert Media to Project Format",
+        ),
+        (
+            json!({"id": "media.relink", "params": {"media": 5, "path": mid}}),
+            "Relink Media",
+        ),
+        (
+            json!({"id": "file.project_settings", "params": {"rate": "44100"}}),
+            "Project Settings",
+        ),
+        (
+            json!({"id": "file.import_midi", "params": {"path": mid, "seq": 1, "lane": 2, "tick": 0}}),
+            "Import MIDI File",
+        ),
+        (
+            json!({"id": "looper.to_track", "params": {"slot": 4, "loop": 1}}),
+            "Loop to Track",
+        ),
+    ] {
+        assert_eq!(preview(json!([before])), Ok(()), "{before}");
+        let why =
+            format!("{title} goes on after its request. Bounce in a new request, once it is done.");
+        for plan in [json!([before, track]), json!([before, delete(3), region])] {
+            assert_eq!(preview(plan.clone()).unwrap_err().message, why, "{plan}");
+            assert_eq!(apply(&plan).unwrap_err().message, why, "{plan}");
+        }
+    }
+    for id in BOUNCES {
+        let help = registry::find(id).unwrap().help;
+        assert!(help.contains("last in a plan"), "{help}");
+        assert!(help.contains("in a request before it"), "{help}");
+    }
+}
+
+/// It mutes the composer's track, so it runs only with a yes.
+#[test]
+fn it_asks_as_a_change() {
+    for (id, params) in [
+        (BOUNCES[0], json!({"seq": 1, "lane": 2})),
+        (BOUNCES[1], json!({"seq": 1, "events": "5"})),
+    ] {
+        let spec = registry::find(id).unwrap();
+        assert_eq!(effective_class(spec, &[]), Class::Change, "{id}");
+        assert!(co_producer::OWN_BRANCHES.contains(&id), "{id}");
+        let m = assert_code("command.run", run(id, params), ErrorCode::NotAllowed);
+        assert!(m.contains("preview it"), "{id}: {m}");
+    }
+}
+
 #[test]
 fn looper_values_are_checked() {
     let bad = |id: &str, params: Value| {
@@ -5170,4 +5308,52 @@ fn looper_commands_show_and_the_songs_loopers() {
     let press = with["commands"].as_array().unwrap().iter();
     let press = press.clone().find(|c| c["id"] == "looper.loop_1").unwrap();
     assert_eq!(press["class"], "change", "it asks");
+}
+
+/// Hiding and locking tracks: until the app offers them, Co-Producer is not
+/// told of them and cannot ask for them. The switch is `track_flags::OFFERED`.
+#[test]
+fn hiding_and_locking_wait_for_the_switch() {
+    let list = co_producer::list_json();
+    let commands = list["commands"].as_array().unwrap();
+    for id in track_flags::IDS {
+        let listed = commands.iter().any(|c| c["id"] == *id);
+        assert_eq!(listed, track_flags::OFFERED, "{id}");
+        assert_eq!(
+            co_producer::excluded_reason(id),
+            Some("acts on the selected tracks: use track.set_flags"),
+            "{id}"
+        );
+        // The developer's list has them all.
+        let all = registry::list_json();
+        let all = all["commands"].as_array().unwrap();
+        assert!(all.iter().any(|c| c["id"] == *id), "{id}");
+    }
+    let flags = commands.iter().find(|c| c["id"] == "track.set_flags");
+    let params = flags.unwrap()["params"].as_array().unwrap();
+    let names: Vec<_> = params.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    let all = ["seq", "lane", "mute", "solo", "hidden", "locked"];
+    let shown = if track_flags::OFFERED { 6 } else { 4 };
+    assert_eq!(names, all[..shown]);
+    let set = |name: &str| {
+        let mut params = json!({"seq": 1, "lane": 2});
+        params[name] = json!(true);
+        let commands = json!([{"id": "track.set_flags", "params": params}]);
+        let c = validate(&req("co_producer.preview", json!({ "commands": commands })))?;
+        co_producer::admit_from_socket(&c)
+    };
+    assert_eq!(set("mute"), Ok(()));
+    for name in track_flags::PARAMS {
+        let r = set(name);
+        if track_flags::OFFERED {
+            assert_eq!(r, Ok(()));
+        } else {
+            let e = r.unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidParams);
+            assert_eq!(
+                e.message,
+                format!("track.set_flags: `{name}` is not a parameter")
+            );
+        }
+    }
 }

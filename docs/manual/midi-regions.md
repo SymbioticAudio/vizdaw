@@ -43,8 +43,9 @@ A looped region cannot be split or joined. Set its loop to Off first. Join does 
 
 ## The region menu
 
-Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mute, Loop ▸, Split at Playhead, Join, Make Reference, Takes ▸ and Delete.
+Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mute, Bounce in Place, Loop ▸, Split at Playhead, Join, Make Reference, Takes ▸ and Delete.
 - **Mute** silences the region.
+- **Bounce in Place** turns the region into audio on a new track. See [Bounce in Place](bounce-in-place.md).
 - [[cmd:edit.mute_regions]] and [[cmd:edit.rename_region]] in the **Edit** menu act on the selected regions, and you can give them keys.
 - **Loop ▸** repeats it 2 to 16 times, or until the next region. Repeats show as lighter copies after it.
 - [[cmd:edit.loop_regions]] (**Edit ▸ Loop or Unloop Regions**) switches the selected MIDI regions between looping until the next region and playing once. For a set number of repeats, use **Loop ▸**.

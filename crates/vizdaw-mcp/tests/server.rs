@@ -4829,3 +4829,90 @@ fn show_mixer_says_how_loud_the_mix_is() {
     assert_eq!(view["loudness"]["integrated_lufs"], -14.2);
     assert!(view["loudness"]["momentary_lufs"].is_null());
 }
+
+/// Hiding and locking tracks: `show_tracks` says which tracks are, in the
+/// text and the structured answer, and the view tags them. Nothing says so
+/// until the app offers them.
+#[test]
+fn show_tracks_says_what_is_locked_and_hidden() {
+    use core_control::track_flags::OFFERED;
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    m.result(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": ui_caps(MIME)}),
+    );
+    app.script(doc_state(json!([
+        {"id": 1, "name": "Keys", "kind": "midi", "co_producer": false, "hidden": false, "locked": false},
+        {"id": 2, "name": "Bass", "kind": "midi", "co_producer": false, "hidden": false, "locked": true},
+        {"id": 3, "name": "Pad", "kind": "midi", "co_producer": true, "hidden": true, "locked": true},
+    ])));
+    app.script(mixer_state(json!([])));
+    let r = m.call("show_tracks", json!({}));
+    let said = |words: &'static str| if OFFERED { words } else { "" };
+    let t = text(&r);
+    for line in [
+        "- Track 1, Keys: midi, no destination\n".to_string(),
+        format!(
+            "- Track 2, Bass: midi, no destination{}\n",
+            said(", locked")
+        ),
+        format!(
+            "- Track 3, Pad: midi, no destination{} \u{2014} added by Co-Producer\n",
+            said(", hidden, locked")
+        ),
+    ] {
+        assert!(t.contains(&line), "{line:?}: {t}");
+    }
+    let tracks = &r["structuredContent"]["tracks"];
+    for (i, hidden, locked) in [(0, false, false), (1, false, true), (2, true, true)] {
+        for (name, on) in [("hidden", hidden), ("locked", locked)] {
+            let want = (on && OFFERED).then_some(&Value::Bool(true));
+            assert_eq!(tracks[i].get(name), want, "{i} {name}: {r}");
+        }
+    }
+    let view = m.result("resources/read", json!({"uri": "ui://vizdaw/tracks"}));
+    let html = view["contents"][0]["text"].as_str().unwrap();
+    for word in ["Hidden", "Locked"] {
+        assert!(html.contains(&format!("\"{word}\"")), "{word}");
+    }
+}
+
+/// `change` and `apply_change` do not promise an always allowed app that an
+/// unlock goes unasked.
+#[test]
+fn the_change_tools_tell_of_locks_when_offered() {
+    use core_control::track_flags::OFFERED;
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    for name in ["change", "apply_change"] {
+        let t = tool_named(&mut m, name);
+        let about = t["description"].as_str().unwrap();
+        assert!(about.contains(ASKS_TOO), "{name}: {about}");
+        let locks = "It asks every time before a track is unlocked";
+        assert_eq!(about.contains(locks), OFFERED, "{name}: {about}");
+        assert_eq!(about.contains("locked"), OFFERED, "{name}: {about}");
+    }
+}
+
+/// The app puts the unlocks first; a cut list keeps them.
+#[test]
+fn a_cut_list_keeps_the_unlocks() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let row = |i: usize| {
+        let change = if i < 3 { "unlocked" } else { "deleted" };
+        json!({"thing": format!("Track {i}"), "change": change, "composers_work": true})
+    };
+    let items: Vec<Value> = (0..45).map(row).collect();
+    app.script(Answer::Ok(
+        json!({"token": preview_token(1), "needs_yes": true, "items": items}),
+    ));
+    let t = text(&m.call("change", json!({"commands": two_changes()})));
+    let lines: Vec<&str> = t.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(lines.len(), 41, "{t}");
+    assert!(lines[..3].iter().all(|l| l.ends_with(": unlocked")), "{t}");
+}

@@ -382,6 +382,7 @@ impl Rig {
         self.f.set_pending(Ok(PreviewRow {
             token: token('c'),
             needs_yes: true,
+            always_asks: false,
             items: items(),
         }));
     }
@@ -650,6 +651,36 @@ fn begin_end_and_preview_pass_through(cx: &mut TestAppContext) {
         err(r.call(cx, "co_producer.end", json!({}))).message,
         "No request is open."
     );
+}
+
+/// A Normalize that still runs has not changed its regions: a bounce is not
+/// previewed until it has.
+#[gpui::test]
+fn a_bounce_is_not_previewed_while_a_normalize_runs(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let plan = json!([{"id": "track.bounce_in_place", "params": {"seq": 3, "lane": 30}}]);
+    let normalize = cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let d = a.store.document_mut(r.doc).unwrap();
+            d.normalize_events(&[71], -1.).unwrap();
+            d.take_normalize_read().unwrap()
+        })
+    });
+    let e = err(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
+    assert_eq!(e.code, ErrorCode::Busy);
+    assert_eq!(e.message, vizdaw_app::normalize::NORMALIZE_RUNNING);
+    ok(r.call(
+        cx,
+        "co_producer.preview",
+        json!({ "commands": rename_then_delete() }),
+    ));
+    let reply = normalize.run();
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            a.store.document_mut(r.doc).unwrap().land_normalize(reply)
+        })
+    });
+    ok(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
 }
 
 /// Plan 8b Task 5: `asked` follows the begin, after the request's stamp.
@@ -1686,6 +1717,7 @@ fn one_sheet_per_document(cx: &mut TestAppContext) {
     b.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let first = r.send(
@@ -1718,6 +1750,7 @@ fn a_preview_that_needs_no_yes_applies_with_no_sheet(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: false,
+        always_asks: false,
         items: vec![],
     }));
     let v = ok(r.call(cx, "co_producer.apply", apply(&token('c'), rename())));
@@ -1774,6 +1807,7 @@ fn a_refused_wait_is_taken_by_its_own_call(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let second = r.co.push("co_producer.apply", apply(&token('e'), rename()));
@@ -1931,6 +1965,7 @@ fn a_restarted_server_never_hears_the_last_ones_answers(cx: &mut TestAppContext)
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push(
@@ -2039,6 +2074,7 @@ fn an_old_servers_answers_are_dropped_by_epoch(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push("co_producer.apply", apply(&token('e'), rename()));
@@ -2517,5 +2553,16 @@ fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
     let plan = json!([{ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } }]);
     let v = ok(r.apply_allowed(cx, plan));
     let said = "looper.to_track: started; the tracks come when their files are made";
+    assert_eq!(v["results"], json!([said]));
+}
+
+/// Bounce in Place in an applied plan is said to go on.
+#[gpui::test]
+fn a_bounce_in_place_goes_on_after_its_plan(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
+    let plan = json!([{ "id": "track.bounce_in_place", "params": { "seq": 3, "lane": 30 } }]);
+    let v = ok(r.apply_allowed(cx, plan));
+    let said = "track.bounce_in_place: started; the new tracks come when their files are made";
     assert_eq!(v["results"], json!([said]));
 }

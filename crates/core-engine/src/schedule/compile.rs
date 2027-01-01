@@ -352,14 +352,9 @@ pub fn compile(
             .get(&dest)
             .and_then(|pts| scale_velocity(&r.body, pts, r.tick));
         if let Some(b) = r.path.first().and_then(|p| fx.get_mut(&p.lane)) {
-            let dry = r
-                .path
-                .last()
-                .and_then(|p| doc.event(p.event).ok())
-                .is_some_and(|(e, _)| e.dest.is_some() || e.group_channel.is_some());
             // A nested lane may play elsewhere: only this lane's own
             // destination goes through the chain.
-            let dry = dry || dest != b.dest;
+            let dry = r.own_route || dest != b.dest;
             if !dry && !matches!(r.body, EventBody::SysEx { .. }) {
                 let muted = *mutes.entry(dest).or_insert_with(|| {
                     doc.instruments()

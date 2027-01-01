@@ -6913,6 +6913,459 @@ fn deleted_strips_with_builtin_effects_are_named() {
     }
 }
 
+// ---------------------------------------------------------------- locked tracks
+
+/// `doc` with the tracks `lanes` of `seq` locked.
+fn locked(doc: &Document, seq: SeqId, lanes: &[LaneId]) -> Document {
+    changed(doc, |h| {
+        run(
+            h,
+            Command::Lane(LaneCmd::SetLocked {
+                seq,
+                lanes: lanes.to_vec(),
+                locked: true,
+            }),
+        )
+    })
+}
+
+/// The fixture with a region on Bass (at bar 2) and a level curve on Bass
+/// and on Keys, and that region.
+fn lock_fixture() -> (Document, SeqId, EventId) {
+    let (doc, seq) = fixture();
+    let mut at = None;
+    let doc = changed(&doc, |h| {
+        let media = *h.doc().media().keys().next().unwrap();
+        let bass = lane(h.doc(), seq, "Bass").id;
+        let r = h
+            .execute(
+                &Command::Event(EventCmd::Insert {
+                    seq,
+                    lane: bass,
+                    events: vec![region(media, 2 * BAR)],
+                }),
+                &ViewFilter::default(),
+            )
+            .unwrap();
+        at = Some(created(&r, |i| match i {
+            AnyId::Event(e) => Some(*e),
+            _ => None,
+        }));
+        for name in ["Bass", "Keys"] {
+            level_curve(h, seq, name, &[(0, 0.5)]);
+        }
+    });
+    (doc, seq, at.unwrap())
+}
+
+/// Points on track `name` for its instrument's level.
+fn level_curve(h: &mut History, seq: SeqId, name: &str, points: &[(i64, f64)]) {
+    let l = lane(h.doc(), seq, name);
+    let (id, dest) = (l.id, l.midi_dest.unwrap());
+    let strip = h
+        .doc()
+        .mixer()
+        .strips()
+        .values()
+        .find(|s| s.kind == StripKind::Instrument(dest))
+        .unwrap()
+        .id;
+    let events = points
+        .iter()
+        .map(|&(t, v)| {
+            EventSpec::new(
+                Tick(t),
+                EventBody::automation(AutomationTarget::StripFader(strip), v),
+            )
+        })
+        .collect();
+    run(
+        h,
+        Command::Event(EventCmd::Insert {
+            seq,
+            lane: id,
+            events,
+        }),
+    );
+}
+
+/// Theirs' changes to Bass and to Keys: a note, a name, a moved region
+/// and a curve.
+fn bass_and_keys_changed(t: &Trip, bass_region: EventId) -> Document {
+    let [_, second] = keys_regions(&t.base_doc, t.seq);
+    let moved = moved(t, &[bass_region, second], Q / 2);
+    changed(&moved, |h| {
+        for (name, to) in [("Bass", "Low"), ("Keys", "Piano")] {
+            let id = lane(h.doc(), t.seq, name).id;
+            add_note(h, t.seq, id, 6 * BAR, 50);
+            level_curve(h, t.seq, name, &[(BAR, 0.25)]);
+            run(
+                h,
+                Command::Lane(LaneCmd::Rename {
+                    seq: t.seq,
+                    lane: id,
+                    name: to.into(),
+                }),
+            );
+        }
+    })
+}
+
+/// A locked track keeps everything of ours, whether ours changed it too (a
+/// take otherwise) or theirs deleted it; Keys has theirs' changes.
+#[test]
+fn a_locked_track_keeps_ours() {
+    let (doc, seq, bass_region) = lock_fixture();
+    let t = trip(&doc, seq);
+    let bass_before = lane(&t.base_doc, seq, "Bass");
+    let keys_before = lane(&t.base_doc, seq, "Keys");
+    let (bass, keys) = (bass_before.id, keys_before.id);
+    let notes = bass_before.active().unwrap().events.values();
+    let note = notes
+        .filter(|e| matches!(e.body, EventBody::Note { .. }))
+        .map(|e| e.id)
+        .next()
+        .unwrap();
+    let theirs_ = bass_and_keys_changed(&t, bass_region);
+    let edited = changed(&t.base_doc, |h| {
+        set_pitch(h, note, 38);
+        run(
+            h,
+            Command::Event(EventCmd::Move {
+                events: vec![bass_region],
+                delta: Tick(Q),
+                to_lane: None,
+            }),
+        );
+    });
+    let deleted = changed(&theirs_, |h| {
+        run(h, Command::Lane(LaneCmd::Remove { seq, lane: bass }));
+        // Without tags only the name still finds it.
+        run(
+            h,
+            Command::Lane(LaneCmd::Rename {
+                seq,
+                lane: keys,
+                name: "Keys".into(),
+            }),
+        );
+    });
+    for (what, ours, theirs_, name) in [
+        ("only theirs", &t.base_doc, &theirs_, "Piano"),
+        ("both", &edited, &theirs_, "Piano"),
+        ("deleted there", &t.base_doc, &deleted, "Keys"),
+    ] {
+        let ours = locked(ours, seq, &[bass]);
+        let p = plan_doc(&t, theirs_, &ours);
+        let (h, report) = apply_on(&ours, &p);
+        let now = h.doc().lane(seq, bass).unwrap();
+        assert_eq!(now, ours.lane(seq, bass).unwrap(), "{what}");
+        assert!(!has(&report, CONFLICT_TAKE), "{what}: {:#?}", report.items);
+        assert!(!has(&report, text::TAKE_PARTS), "{what}");
+
+        let keys = h.doc().lane(seq, keys).unwrap();
+        // Its audio part's name in the file ("Piano audio") lands last: a
+        // fault, in docs/feature-backlog.md.
+        assert!(keys.name.starts_with(name), "{what}: {}", keys.name);
+        assert!(notes_of(keys).contains(&(6 * BAR, 50)), "{what}");
+        assert_ne!(
+            keys_regions_of(keys),
+            keys_regions_of(keys_before),
+            "{what}"
+        );
+        let points = |l: &Lane| {
+            let e = l.active().unwrap().events.values();
+            e.filter(|e| matches!(e.body, EventBody::Automation { .. }))
+                .count()
+        };
+        assert_eq!(points(keys), 2, "{what}");
+        assert!(rules::validate(h.doc()).is_empty());
+    }
+}
+
+/// The ticks of `l`'s regions.
+fn keys_regions_of(l: &Lane) -> Vec<i64> {
+    let e = l.active().unwrap().events.values();
+    e.filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+        .map(|e| e.tick.0)
+        .collect()
+}
+
+/// Theirs' tempo may shorten or remove a crossfade on a locked track, as
+/// setting the tempo here does: no reason to refuse the merge.
+#[test]
+fn a_tempo_from_the_file_settles_a_locked_crossfade() {
+    let (doc, seq) = fixture();
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let ours = locked(&t.base_doc, seq, &[i.keys]);
+    for bpm in [450.0, 600.0, 20.0] {
+        let path = return_file(&t, strip(), |p, _| {
+            p.tempo.as_mut().expect("a tempo").value = Some(bpm);
+        });
+        let p = plan_of(&t, &path, &ours);
+        let (h, _) = apply_on(&ours, &p);
+        let tempo = h.doc().sequence(seq).unwrap().tempo.clone();
+        assert_ne!(tempo, ours.sequence(seq).unwrap().tempo);
+        let by_hand = changed(&ours, |h| {
+            run(h, Command::Sequence(SequenceCmd::SetTempo { seq, tempo }))
+        });
+        assert_eq!(
+            h.doc().lane(seq, i.keys).unwrap(),
+            by_hand.lane(seq, i.keys).unwrap(),
+            "{bpm}"
+        );
+    }
+}
+
+/// What a merge says when it would change a locked track inside "Riff".
+const RIFF_LOCKED: &str = "The other DAW changed \u{201c}Riff\u{201d}, which has a locked track. \
+     Unlock it and merge again.";
+
+/// An edit theirs made inside a use goes into the used sequence; a track
+/// locked there refuses the whole merge, in the preview too, and the song is
+/// as it was. Whether Riff's length is its own or its notes'.
+#[test]
+fn a_locked_track_inside_a_shared_sequence_refuses_the_merge() {
+    let (doc, seq) = fixture();
+    let open_ended = changed(&doc, |h| {
+        let riff = seq_named(h.doc(), "Riff");
+        run(
+            h,
+            Command::Sequence(SequenceCmd::SetLength {
+                seq: riff,
+                length: SeqLength::Derived,
+            }),
+        );
+    });
+    for doc in [doc, open_ended] {
+        let t = trip(&doc, seq);
+        let riff = seq_named(&t.base_doc, "Riff");
+        let inner = t.base_doc.sequence(riff).unwrap().lanes[0].id;
+        let theirs_ = changed(&t.base_doc, |h| move_riff_note(h, riff, 0, Q / 2));
+        let ours = locked(&t.base_doc, riff, &[inner]);
+        let e = plan(
+            t.snapshot.clone(),
+            theirs_doc(&t, &theirs_),
+            &ours,
+            chosen(),
+            &never(),
+        )
+        .err()
+        .expect("the preview refuses");
+        assert_eq!(e.to_string(), RIFF_LOCKED);
+
+        // Locked after the preview.
+        let p = plan_doc(&t, &theirs_, &t.base_doc);
+        let mut h = History::new(ours.clone());
+        h.begin(LABEL).unwrap();
+        let e = apply_merge(&mut h, &p, DATE, &mut Report::default()).unwrap_err();
+        assert_eq!(e.to_string(), RIFF_LOCKED);
+        h.abort().unwrap();
+        assert_eq!(to_json(h.doc()).unwrap(), to_json(&ours).unwrap());
+        assert_eq!(h.undo_depth(), 0);
+    }
+}
+
+/// Theirs edited one of two uses of a sequence with a locked track: the
+/// private copy made for that use takes the edit and is locked as well, and
+/// the sequence stays as it is.
+#[test]
+fn a_private_copy_of_a_locked_track_takes_the_edit() {
+    let (doc, seq) = fixture();
+    let t = trip(&doc, seq);
+    let riff = seq_named(&t.base_doc, "Riff");
+    let inner = t.base_doc.sequence(riff).unwrap().lanes[0].id;
+    let theirs_ = changed(&t.base_doc, |h| {
+        let (u, _, _) = uses_on(h.doc(), seq, "Bass")[1];
+        run(
+            h,
+            Command::Reference(ReferenceCmd::MakePrivateCopy { event: u }),
+        );
+        let copy = seq_named(h.doc(), "Riff (copy)");
+        move_riff_note(h, copy, 1, Q / 2);
+    });
+    let ours = locked(&t.base_doc, riff, &[inner]);
+    let p = plan_doc(&t, &theirs_, &ours);
+    let (h, report) = apply_on(&ours, &p);
+    preview_lists_them(&p, &report);
+    let copy = uses_on(h.doc(), seq, "Bass")[1].2;
+    assert_ne!(copy, riff);
+    assert_eq!(seq_keys(h.doc(), copy), [(0, 40), (Q + Q / 2, 43)]);
+    assert!(h.doc().sequence(copy).unwrap().lanes[0].locked);
+    assert_eq!(
+        h.doc().sequence(riff).unwrap(),
+        ours.sequence(riff).unwrap()
+    );
+    merges_twice_to_nothing(&t, &theirs_, h);
+}
+
+/// Reading a song unmutes its regions on a copy; a lock on a muted region's
+/// track is no reason to refuse a merge that leaves the track alone.
+#[test]
+fn a_muted_region_on_a_locked_track_does_not_stop_a_merge() {
+    let (doc, seq) = fixture();
+    let doc = changed(&doc, |h| {
+        let [_, second] = keys_regions(h.doc(), seq);
+        run(
+            h,
+            Command::Event(EventCmd::SetMute {
+                events: vec![second],
+                mute: true,
+            }),
+        );
+    });
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let theirs_ = changed(&t.base_doc, |h| add_note(h, seq, i.bass, 6 * BAR, 50));
+    let ours = locked(&t.base_doc, seq, &[i.keys]);
+    let (h, _) = apply_on(&ours, &plan_doc(&t, &theirs_, &ours));
+    let bass = h.doc().lane(seq, i.bass).unwrap();
+    assert!(notes_of(bass).contains(&(6 * BAR, 50)));
+    assert_eq!(
+        h.doc().lane(seq, i.keys).unwrap(),
+        ours.lane(seq, i.keys).unwrap()
+    );
+}
+
+/// Bass's sends by target, in order.
+fn targets_of(doc: &Document, strip: StripId) -> Vec<StripId> {
+    let s = doc.mixer().strip(strip).unwrap();
+    s.sends.iter().map(|s| s.target).collect()
+}
+
+/// Theirs removed a send, or its bus. That would delete the points on it and
+/// renumber those on the strip's later sends; when a locked track holds one,
+/// in any sequence and take, the send and the bus stay and are listed, and
+/// the rest merges. The first send is to Reverb, the second to Room.
+#[test]
+fn a_send_or_bus_a_locked_track_automates_is_kept() {
+    let (doc, seq) = fixture();
+    let doc = changed(&doc, |h| {
+        let mut strips = h.doc().mixer().strips().values();
+        let reverb = strips.find(|s| s.name == "Reverb").unwrap().id;
+        let dest = lane(h.doc(), seq, "Bass").midi_dest.unwrap();
+        let mixer = h.doc().mixer();
+        let bass = mixer.find_kind(StripKind::Instrument(dest)).unwrap();
+        assert_eq!(targets_of(h.doc(), bass), [reverb]);
+        let add = MixerCmd::AddBus {
+            name: "Room".into(),
+            index: None,
+        };
+        let r = h.execute(&Command::Mixer(add), &ViewFilter::default());
+        let room = created(&r.unwrap(), |i| match i {
+            AnyId::Strip(s) => Some(*s),
+            _ => None,
+        });
+        let send = AuxSend::new(room);
+        run(h, Command::Mixer(MixerCmd::AddSend { strip: bass, send }));
+    });
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let strip = i.bass_strip;
+    let riff = seq_named(&t.base_doc, "Riff");
+    let inner = t.base_doc.sequence(riff).unwrap().lanes[0].id;
+    let both = targets_of(&t.base_doc, strip);
+    let (reverb, room) = (both[0], both[1]);
+
+    // Which track holds points on which send, in the active take or not.
+    let holders = [
+        ("Bass", seq, i.bass, 0, true),
+        ("Bass", seq, i.bass, 1, true),
+        ("Bass", seq, i.bass, 0, false),
+        ("Keys", seq, i.keys, 0, true),
+        ("Riff", riff, inner, 0, true),
+    ];
+    for (name, on, held, index, active) in holders {
+        let ours = changed(&t.base_doc, |h| {
+            let take = h.doc().lane(on, held).unwrap().active_take;
+            if !active {
+                let name = "Other".into();
+                let add = LaneCmd::AddTake {
+                    seq: on,
+                    lane: held,
+                    name,
+                };
+                run(h, Command::Lane(add));
+            }
+            send_curve(h, on, held, strip, index);
+            let lane = held;
+            run(
+                h,
+                Command::Lane(LaneCmd::SetActiveTake {
+                    seq: on,
+                    lane,
+                    take,
+                }),
+            );
+        });
+        let ours = locked(&ours, on, &[held]);
+        for bus in [false, true] {
+            let what = format!("{name}, send {index}, active {active}, bus {bus}");
+            let theirs_ = changed(&t.base_doc, |h| {
+                run(
+                    h,
+                    Command::Mixer(if bus {
+                        MixerCmd::RemoveBus { strip: reverb }
+                    } else {
+                        MixerCmd::RemoveSend { strip, index: 0 }
+                    }),
+                );
+                let pan = MixerCmd::SetPan { strip, pan: 0.5 };
+                run(h, Command::Mixer(pan));
+            });
+            let mut want = vec![format!(
+                "Strip 'Bass': send to 'Reverb' ({name} is locked): \
+                 here \u{2212}10.0 dB, there none"
+            )];
+            if bus {
+                want.push(format!(
+                    "Bus 'Reverb': deleted in the other DAW ({name} is locked)"
+                ));
+            }
+            let p = plan_doc(&t, &theirs_, &ours);
+            let mut lines = details(&p.report, ItemKind::Conflict, NOT_APPLIED);
+            lines.sort_by_key(|l| l.starts_with("Bus"));
+            assert_eq!(lines, want, "{what}");
+            assert_eq!(p.preview.removed, 0, "{what}");
+            assert_eq!(p.preview.conflicts as usize, want.len(), "{what}");
+
+            let (h, _) = apply_on(&ours, &p);
+            assert_eq!(targets_of(h.doc(), strip), both, "{what}");
+            assert!(has_bus(h.doc(), "Reverb"), "{what}");
+            assert_eq!(
+                h.doc().lane(on, held).unwrap(),
+                ours.lane(on, held).unwrap(),
+                "{what}"
+            );
+            let pan = h.doc().mixer().strip(strip).unwrap().pan;
+            assert!((pan - 0.5).abs() < 1e-6, "{what}: {pan}");
+            assert!(rules::validate(h.doc()).is_empty(), "{what}");
+
+            // Merging it again changes nothing.
+            let json = to_json(h.doc()).unwrap();
+            let again = plan_doc(&t, &theirs_, h.doc());
+            let (h, _) = apply_history(h, &again, DATE);
+            assert_eq!(to_json(h.doc()).unwrap(), json, "{what}");
+        }
+    }
+
+    // Points on an earlier send are not touched: the later one goes.
+    let ours = changed(&t.base_doc, |h| send_curve(h, seq, i.bass, strip, 0));
+    let ours = locked(&ours, seq, &[i.bass]);
+    let theirs_ = changed(&t.base_doc, |h| {
+        run(h, Command::Mixer(MixerCmd::RemoveBus { strip: room }));
+    });
+    let p = plan_doc(&t, &theirs_, &ours);
+    assert!(!has(&p.report, NOT_APPLIED), "{:#?}", p.report.items);
+    let (h, _) = apply_on(&ours, &p);
+    assert_eq!(targets_of(h.doc(), strip), [reverb]);
+    assert_eq!(
+        h.doc().lane(seq, i.bass).unwrap(),
+        ours.lane(seq, i.bass).unwrap()
+    );
+}
+
 // ---------------------------------------------------------------- stripped variants (Task 7)
 
 thread_local! {
@@ -7058,6 +7511,12 @@ stripped!(
     an_insert_theirs_makes_the_eq_moves_whole,
     a_new_order_of_one_plugins_slots_is_a_change,
     random_lists_of_doubled_plugins_merge_slot_by_slot,
+    a_locked_track_keeps_ours,
+    a_tempo_from_the_file_settles_a_locked_crossfade,
+    a_locked_track_inside_a_shared_sequence_refuses_the_merge,
+    a_private_copy_of_a_locked_track_takes_the_edit,
+    a_muted_region_on_a_locked_track_does_not_stop_a_merge,
+    a_send_or_bus_a_locked_track_automates_is_kept,
 );
 
 /// Task 7 fix round (review Minor): every test of this file runs in the

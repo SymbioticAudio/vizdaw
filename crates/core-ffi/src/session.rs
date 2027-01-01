@@ -54,6 +54,7 @@ mod co_producer_creative;
 pub mod co_producer_mixer;
 mod fixes;
 mod groups;
+mod locked;
 pub mod looper;
 mod looper_commands;
 pub mod looper_row;
@@ -113,6 +114,8 @@ pub(crate) struct Inner {
     closed: bool,
     /// Lane revisions (spec §3.1), refreshed whenever a snapshot is built.
     revs: crate::revs::Revisions,
+    /// Where each track plays, kept while its revision stays.
+    plays: crate::track_plays::TrackPlays,
     /// The label of the edit `begin_edit` opened (`edit_gesture` reopens
     /// it under the same label).
     edit_label: Option<String>,
@@ -147,6 +150,14 @@ pub(crate) struct Inner {
     trash_dir: Option<PathBuf>,
     /// The recording in progress (plan 5c Task 9).
     recording: Option<crate::record::Recording>,
+    /// The tracks being recorded, from Record until the take is in: they
+    /// cannot be hidden or locked.
+    recording_lanes: Vec<(SeqId, LaneId)>,
+    /// The locked tracks whose automation this pass was said to leave out.
+    locked_said: std::collections::BTreeSet<String>,
+    /// The controls this pass wrote on hidden tracks, with the track's
+    /// name: said once when it ends.
+    hidden_written: Vec<(String, String)>,
     /// A recording is being finished (its files are closing without the
     /// lock): no new one may start.
     finishing: bool,
@@ -411,6 +422,7 @@ impl Inner {
         Inner {
             key,
             revs: crate::revs::Revisions::new(&doc),
+            plays: crate::track_plays::TrackPlays::default(),
             edit_label: None,
             editor_layout: None,
             history: crate::bundled::history(doc.clone()),
@@ -443,6 +455,9 @@ impl Inner {
             recording: None,
             finishing: false,
             pending_pass: None,
+            recording_lanes: Vec::new(),
+            locked_said: Default::default(),
+            hidden_written: Vec::new(),
             keep_recordings: Default::default(),
             unsaved_loops: Default::default(),
             cleared_loops: Default::default(),
@@ -1056,6 +1071,7 @@ impl Inner {
             sequences: seq_rows(doc)?,
             warnings: warnings(doc),
             edit_notes: notes,
+            hidden_tracks: crate::track_plays::any_hidden(doc),
         })
     }
 }
@@ -2034,6 +2050,7 @@ impl Session {
         if crate::edit::sets_loop_range_cmd(&cmd) {
             loop_busy(&inner)?;
         }
+        inner.check_recording_lanes(&cmd)?;
         // A region goes only on a track of its kind (slice s88 Task 14a):
         // every edit, gesture step and list step passes here.
         crate::tracks::check_placement(inner.doc(), &cmd)?;
@@ -2060,7 +2077,9 @@ impl Session {
         // An arm or input change that went through lets a failed input
         // open be tried again, in the engine this session holds (plan
         // 5d-1 Ruling 15; Task 7 review m6), before the reload applies it.
-        if crate::edit::retries_input_cmd(&cmd) {
+        // Hiding or locking a track, the one such change a recording lets
+        // through, does not touch its input.
+        if crate::edit::retries_input_cmd(&cmd) && inner.recording_lanes.is_empty() {
             host::clear_input_failure_of(self.id);
         }
         inner.reload_host(self.id);
@@ -2247,6 +2266,13 @@ impl Session {
         }
         let mut inner = self.lock_inner();
         let before = inner.doc().clone();
+        if let Some(next) = if undo {
+            inner.history.peek_undo()
+        } else {
+            inner.history.peek_redo()
+        } {
+            inner.check_step_lanes(next, undo)?;
+        }
         if undo {
             inner.history.undo()?;
         } else {
@@ -2513,13 +2539,20 @@ impl Session {
     /// review M5).
     /// A loop range change waits the same way, with its own message
     /// ([`RECORDING_LOOP`], slice s88 preflight F8), also repeated under
-    /// that lock ([`loop_busy`]).
+    /// that lock ([`loop_busy`]). So does hiding or locking a track that is
+    /// being recorded ([`Inner::check_recording_lanes`]).
     fn check_records(&self, cmds: &[crate::edit::EditCommand]) -> Result<(), VizError> {
         if cmds.iter().any(crate::edit::waits_for_recording) {
             records_busy(&self.lock_inner())?;
         }
         if cmds.iter().any(crate::edit::sets_loop_range) {
             loop_busy(&self.lock_inner())?;
+        }
+        for cmd in cmds {
+            if let crate::edit::EditCommand::Lane { edit } = cmd {
+                let cmd = Command::Lane(crate::edit::lane_cmd(edit));
+                self.lock_inner().check_recording_lanes(&cmd)?;
+            }
         }
         Ok(())
     }
@@ -2866,8 +2899,17 @@ impl Session {
             // A job that just finished applies first, under the old root.
             self.apply_jobs(&mut inner);
             if inner.jobs.busy() {
+                use crate::jobs::JobKindRow as K;
+                let playing = host::transport_playing(self.id);
+                let bounces = inner.jobs.pending(&[K::Bounce, K::BounceInPlace]);
+                let message = match (inner.in_place_wait(playing), playing) {
+                    (None, _) if bounces => "Wait for the bounce to finish, then save.",
+                    (None, _) => "Wait for the import or conversion to finish, then save.",
+                    (_, true) => "A bounce waits to be added. Stop the song, then save.",
+                    _ => "A bounce waits to be added. Let go of the control, then save.",
+                };
                 return Err(VizError::Busy {
-                    message: "Wait for the import or conversion to finish, then save.".into(),
+                    message: message.into(),
                 });
             }
             // A held merge's media is under the current root (plan 6e
@@ -2999,6 +3041,16 @@ impl Session {
         ffi_guard(|| lane_rows(self.lock_inner().doc(), seq))
     }
 
+    /// Where every track of every sequence plays, by sequence ID, then in
+    /// display order.
+    pub fn track_plays(&self) -> Result<Vec<crate::track_plays::TrackPlaysRow>, VizError> {
+        ffi_guard(|| {
+            let inner = &mut *self.lock_inner();
+            inner.revs.update(inner.history.doc());
+            Ok(inner.plays.rows(inner.history.doc(), &inner.revs))
+        })
+    }
+
     /// The drum lanes of sequence `seq` with their rows and each row's
     /// notes in the active take (the drum grid, 4e).
     pub fn drum_lanes(&self, seq: u64) -> Result<Vec<crate::drum::DrumLaneRow>, VizError> {
@@ -3089,14 +3141,18 @@ impl Session {
     }
 
     /// Moves record arm to the next (`forward`) or previous lane of `seq`
-    /// as one undo step "Move Record Arm" (plan 4f Ruling 10). `Model`
-    /// error at the first or last lane.
+    /// as one undo step "Move Record Arm" (plan 4f Ruling 10), passing over
+    /// locked and hidden lanes. `Model` error at the first or last lane.
     pub fn move_record_arm(&self, seq: u64, forward: bool) -> Result<DocSnapshot, VizError> {
         let (lanes, m) = ffi_guard(|| {
             let inner = self.lock_inner();
             let s = inner.doc().sequence(seq_id(inner.doc(), seq)?)?;
-            let armed: Vec<bool> = s.lanes.iter().map(|l| l.arm).collect();
-            let ids: Vec<u64> = s.lanes.iter().map(|l| l.id.0).collect();
+            let (ids, armed): (Vec<u64>, Vec<bool>) = s
+                .lanes
+                .iter()
+                .filter(|l| !l.locked && !l.hidden)
+                .map(|l| (l.id.0, l.arm))
+                .unzip();
             let m = core_editor::transport::arm_move(&armed, forward).ok_or_else(|| {
                 crate::events::bad(if forward {
                     "there is no track after the armed one"
@@ -3381,6 +3437,7 @@ impl Session {
             let mut inner = self.lock_inner();
             self.apply_pending_pass(&mut inner);
             self.apply_pending_automation(&mut inner);
+            inner.say_hidden_written();
             self.apply_mpe_reports(&mut inner);
             Self::send_owed_mix(self.id, &mut inner);
             // A save at Stop the busy registry put off (Task 9 review M4).
@@ -5834,6 +5891,7 @@ impl Session {
         shown: Option<u64>,
     ) -> Result<crate::co_producer::PreviewRow, VizError> {
         use crate::co_producer as cp;
+        use core_control::co_producer as gate;
         ffi_guard(|| {
             let mut inner = self.lock_inner();
             inner.co_producer_preview = None;
@@ -5847,17 +5905,23 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let at = inner.playhead(self.id, 0);
+            let bounces = |p: &gate::Planned| gate::BOUNCES_IN_PLACE.contains(&p.id.as_str());
+            if plan.iter().any(bounces) {
+                inner.refresh_media(self.id, false);
+            }
             let host = co_producer_mixer::PreviewLookup {
                 live: co_producer_mixer::LiveLookup(self.id),
                 playhead: at.map(|at| crate::co_producer_branches::Playhead {
                     at,
                     looped: inner.looped,
                 }),
+                offline: &inner.offline,
+                bounce_waits: inner.in_place_waits(),
             };
             let (items, files) = crate::translate::midi::recording_reads(|| {
                 cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
             });
-            let items = items?;
+            let cp::Previewed { items, always_asks } = items?;
             let token = cp::fresh_token()?;
             let needs_yes = items.iter().any(|i| i.composers_work);
             let pending = cp::PendingPreview {
@@ -5867,6 +5931,7 @@ impl Session {
                 path: inner.path.clone(),
                 canonical: cp::canonical(&plan),
                 needs_yes,
+                always_asks,
                 items,
                 files,
             };
@@ -5893,7 +5958,9 @@ impl Session {
     /// or a standing approval for the asking app). With
     /// [`CoProducerApproval::None`](crate::co_producer::CoProducerApproval)
     /// it is `Model` "VizDAW's own approval is needed for this change.",
-    /// and the token is used up as by any take.
+    /// and the token is used up as by any take. So it is with a standing
+    /// approval for a preview that asks every time
+    /// ([`PreviewRow::always_asks`](crate::co_producer::PreviewRow)).
     pub fn co_producer_take(
         &self,
         token: String,
@@ -5905,6 +5972,7 @@ impl Session {
             let mut inner = self.lock_inner();
             let pending = inner.co_producer_preview.take();
             let yes = pending.as_ref().is_some_and(|p| p.needs_yes);
+            let every_time = pending.as_ref().is_some_and(|p| p.always_asks);
             let files = pending
                 .as_ref()
                 .map(|p| p.files.clone())
@@ -5925,7 +5993,12 @@ impl Session {
                 path: inner.path.as_deref(),
             };
             crate::co_producer::check_take(pending, &token, &plan, now)?;
-            if yes && approval == CoProducerApproval::None {
+            let approved = match approval {
+                CoProducerApproval::None => !yes,
+                CoProducerApproval::Standing => !every_time,
+                CoProducerApproval::Sheet => true,
+            };
+            if !approved {
                 return Err(VizError::Model {
                     message: NEEDS_APPROVAL.into(),
                 });
@@ -6935,7 +7008,7 @@ impl Session {
             // Whether a bounce is still what the song plays is asked of the
             // plug-ins.
             || inner.in_place.is_some() && plugins::is_busy();
-        let wait = inner.in_place_wait();
+        let wait = inner.in_place_wait(host::transport_playing(self.id));
         // What a plug-in said, and a hand did in its window, since the last
         // `idle`: it may be that the bounce is no longer what the song plays.
         if !records && wait.is_none() && inner.in_place_ready() && self.pump(inner) {
@@ -8861,7 +8934,7 @@ fn unheard_tracks(doc: &Document, seq: u64) -> crate::record::Unheard {
     let armed = || {
         let s = seq_id(doc, seq).ok().and_then(|id| doc.sequence(id).ok());
         let lanes = s.into_iter().flat_map(|s| s.lanes.iter());
-        lanes.filter(|l| l.arm)
+        lanes.filter(|l| crate::record::records(l))
     };
     let midi: Vec<(String, Option<String>)> = armed()
         .filter_map(|l| match &l.input {
@@ -9041,7 +9114,7 @@ impl Session {
             Option<DestId>,
         )> = Vec::new();
         let mut midi_lanes = Vec::new();
-        for l in s.lanes.iter().filter(|l| l.arm) {
+        for l in s.lanes.iter().filter(|l| crate::record::records(l)) {
             match &l.input {
                 Some(LaneInput::Audio {
                     channels,
@@ -9249,6 +9322,12 @@ impl Session {
                 message: format!("the recording could not start: {e}"),
             });
         }
+        let recording_lanes = lanes
+            .iter()
+            .map(|l| l.lane)
+            .chain(midi_lanes.iter().copied())
+            .map(|l| (id, l))
+            .collect();
         let plan = Plan {
             owner: self.id,
             seq: id,
@@ -9274,6 +9353,7 @@ impl Session {
         }
         inner.landed_in_group = false;
         inner.recording = Some(recording);
+        inner.recording_lanes = recording_lanes;
         inner.record_faults.clear();
         inner.looped = spec.looped;
         inner.reload_owed = false;
@@ -9378,66 +9458,72 @@ impl Session {
         let Some((pass, files)) = inner.pending_pass.take() else {
             return;
         };
-        // A recording that recorded nothing but whose loop passes landed
-        // automation into its group (Task 12) is "Write Automation".
-        let label = match &pass {
-            Some(p) => p.name(),
-            None if inner.landed_in_group => "Write Automation",
-            None => "Record",
-        };
-        inner.landed_in_group = false;
+        let landed_before = std::mem::take(&mut inner.landed_in_group);
+        let mut name = "Record";
+        let mut recorded = false;
         let mut created: Vec<core_model::ids::AnyId> = Vec::new();
         // The automation that landed, if any (plan 5e-1 Ruling 25).
         let mut landed: Vec<AutomationWrite> = Vec::new();
-        if let Some(p) = pass {
+        if let Some(mut p) = pass {
             // Track Synth's "Mute the MIDI lane after recording" (spec
             // §6.7): inside the group, so the mute is part of "Record"
             // (plan 5c-2 Ruling 6).
-            let mutes = crate::synth::mutes_after(&p, &inner.synth_mutes);
-            let automation = p.automation.clone();
-            // A pass with audio may add the first output path.
-            crate::bundled::arm(&mut inner.history);
-            match inner
-                .history
-                .execute(&Command::Record(p), &ViewFilter::default())
-            {
-                Err(e) => {
-                    inner.news.problems.push(format!(
-                        "The recording could not be added ({e}). Its files are kept."
-                    ));
-                    inner.keep_recordings.extend(files);
-                    // Its automation still lands, inside the group (plan
-                    // 5e-1 Ruling 25).
-                    if let Some(r) = self.land_automation_alone(inner, automation.clone()) {
-                        created = r.created;
-                        landed = automation;
+            let mut mutes = crate::synth::mutes_after(&p, &inner.synth_mutes);
+            // The automation goes in after the takes, by itself: whatever
+            // refuses it (a locked track) never costs a take.
+            let automation = std::mem::take(&mut p.automation);
+            recorded = !p.lanes.is_empty() || !p.media.is_empty();
+            if recorded {
+                name = p.name();
+                // A pass with audio may add the first output path.
+                crate::bundled::arm(&mut inner.history);
+                match inner
+                    .history
+                    .execute(&Command::Record(p), &ViewFilter::default())
+                {
+                    Err(e) => {
+                        inner.news.problems.push(format!(
+                            "The recording could not be added ({e}). Its files are kept."
+                        ));
+                        inner.keep_recordings.extend(files);
+                        mutes.clear();
                     }
+                    Ok(r) => created = r.created,
                 }
-                Ok(r) => {
-                    created = r.created;
-                    landed = automation;
-                    for (key, seq, lane) in mutes {
-                        inner.synth_mutes.remove(&key);
-                        let mute = Command::Lane(LaneCmd::SetFlags {
-                            seq,
-                            lane,
-                            mute: Some(true),
-                            solo: None,
-                            arm: None,
-                        });
-                        if let Err(e) = inner.history.execute(&mute, &ViewFilter::default()) {
-                            inner.news.problems.push(format!(
-                                "The MIDI track could not be muted after recording ({e})."
-                            ));
-                        }
-                    }
+            }
+            if let Some((r, writes)) = self.land_automation_alone(inner, automation) {
+                created.extend(r.created);
+                landed = writes;
+            }
+            // After the automation, which goes into no muted track.
+            for (key, seq, lane) in mutes {
+                inner.synth_mutes.remove(&key);
+                let mute = Command::Lane(LaneCmd::SetFlags {
+                    seq,
+                    lane,
+                    mute: Some(true),
+                    solo: None,
+                    arm: None,
+                });
+                if let Err(e) = inner.history.execute(&mute, &ViewFilter::default()) {
+                    inner.news.problems.push(format!(
+                        "The MIDI track could not be muted after recording ({e})."
+                    ));
                 }
             }
         }
+        // A recording that recorded nothing but landed automation, now or
+        // as its loop passes ended (Task 12), is "Write Automation".
+        let label = if !recorded && (landed_before || !landed.is_empty()) {
+            "Write Automation"
+        } else {
+            name
+        };
         // Write strips become the After Write mode in the same step (plan
         // 5e-1 Ruling 9).
         self.after_write_in_group(inner, !landed.is_empty());
         let _ = inner.history.end_group(label);
+        inner.recording_lanes.clear();
         let silent = crate::automation::silent_new_lanes(inner.doc(), &created, &landed);
         inner.news.problems.extend(silent);
         inner.version += 1;
@@ -10072,9 +10158,6 @@ impl Session {
         t.is_stepped() || crate::automation::param_info(self.id, t).is_some_and(|p| p.stepped)
     }
 
-    /// The write mode a touch of `t` takes now (Rulings 3, 9, 14): when
-    /// this session writes a pass and plays (or is about to roll), the
-    /// target's strip writes, and automation is not suspended.
     /// Whether pass `w` plays now (or its Play is meant before the roll).
     fn pass_plays(&self, w: &Writing) -> bool {
         // The roll first, then the state (the renderer publishes the
@@ -10090,7 +10173,18 @@ impl Session {
         }
     }
 
+    /// The write mode a touch of `t` takes now (Rulings 3, 9, 14): when
+    /// this session writes a pass and plays (or is about to roll), the
+    /// target's strip writes, and automation is not suspended.
+    /// `None` too when a locked track keeps `t` from being written: the
+    /// touch then takes the static path, as when stopped.
     fn write_mode_of(&self, inner: &Inner, t: AutomationTarget) -> Option<WriteMode> {
+        let mode = self.strip_write_mode(inner, t)?;
+        inner.write_blocked(t).is_none().then_some(mode)
+    }
+
+    /// [`Session::write_mode_of`] with no regard to locks.
+    fn strip_write_mode(&self, inner: &Inner, t: AutomationTarget) -> Option<WriteMode> {
         self.may_write(inner, t).then_some(())?;
         let w = inner.writing.as_ref()?;
         if crate::automation::suspended() || !self.pass_plays(w) {
@@ -10326,6 +10420,9 @@ impl Session {
                 valued: value.is_some(),
             },
         );
+        if value.is_some() {
+            self.say_if_blocked(inner, t);
+        }
         let ns = host_time(host_ns);
         // The touch is a sample (Ruling 8).
         inner.sampler.flush(t);
@@ -10383,6 +10480,11 @@ impl Session {
                 }
             }
             return Err(e);
+        }
+        // Also a fader held since before Play: said when it moves.
+        let writes = |x: &Touching| matches!(x.path, TouchPath::Write(..));
+        if !inner.touches.get(&t).is_some_and(writes) {
+            self.say_if_blocked(inner, t);
         }
         let Some(touching) = inner.touches.get_mut(&t) else {
             return Ok(());
@@ -11027,6 +11129,7 @@ impl Session {
         if inner.writing.is_some() {
             return;
         }
+        inner.locked_said.clear();
         let Some(handles) = host::start_gestures(self.id) else {
             inner
                 .news
@@ -11055,6 +11158,8 @@ impl Session {
         // Every Write strip's controls, at their values at the play-start
         // tick (Ruling 9; the punch and record range play no part, Ruling
         // 28). None while suspended (Ruling 3).
+        // None that a locked track keeps from being written: only a hand
+        // that moves one is told.
         let mut holds: Vec<(AutomationTarget, f64)> = Vec::new();
         let existing = crate::automation::ExistingCache::default();
         if !crate::automation::suspended() {
@@ -11064,6 +11169,9 @@ impl Session {
             let all = existing.get(doc, seq);
             for s in &write_strips {
                 for t in held_controls(doc, *s) {
+                    if core_model::lock::blocks_automation(doc, seq, t).is_some() {
+                        continue;
+                    }
                     // A control the hand holds over the pass's start is held
                     // at the hand's value (re-review 2 N4).
                     let v = match inner.touches.get(&t) {
@@ -11492,14 +11600,18 @@ impl Session {
     }
 
     /// Ruling 25: writes whose target or sequence went are dropped, one
-    /// problem line per target.
+    /// problem line per target. So are those a locked track keeps from
+    /// being written, one line per track and pass.
     fn drop_gone(&self, inner: &mut Inner, writes: Vec<AutomationWrite>) -> Vec<AutomationWrite> {
         let mut said: std::collections::BTreeSet<AutomationTarget> = Default::default();
         let mut kept = Vec::with_capacity(writes.len());
         for w in writes {
             let doc = inner.doc();
             if core_model::automation::target_exists(doc, w.target) && doc.sequence(w.seq).is_ok() {
-                kept.push(w);
+                match core_model::lock::blocks_automation(doc, w.seq, w.target) {
+                    Some(name) => inner.say_locked(name),
+                    None => kept.push(w),
+                }
             } else if said.insert(w.target) {
                 inner.news.problems.push(format!(
                     "Automation of {} was not written: it no longer exists.",
@@ -11581,26 +11693,31 @@ impl Session {
         }
     }
 
-    /// A recording's pass the model refused: its automation alone, inside
-    /// the group (Ruling 25). Its report when it landed.
+    /// A recording's automation, as a command of its own inside the group
+    /// (Ruling 25): it lands also when the model refused the takes. Its
+    /// report and what was written, when it landed.
     fn land_automation_alone(
         &self,
         inner: &mut Inner,
         automation: Vec<AutomationWrite>,
-    ) -> Option<core_model::command::Report> {
+    ) -> Option<(core_model::command::Report, Vec<AutomationWrite>)> {
         let automation = self.drop_gone(inner, automation);
         if automation.is_empty() {
             return None;
         }
         let pass = RecordPass {
-            automation,
+            automation: automation.clone(),
             ..Default::default()
         };
+        let before = inner.doc().clone();
         match inner
             .history
             .execute(&Command::Record(pass), &ViewFilter::default())
         {
-            Ok(r) => Some(r),
+            Ok(r) => {
+                self.note_hidden_written(inner, &before, &automation);
+                Some((r, automation))
+            }
             Err(e) => {
                 inner
                     .news
@@ -11631,7 +11748,8 @@ impl Session {
     /// reports wait while a recording runs, finishes or has a pass to
     /// land, and while an edit, transaction or group is open. The step is
     /// the controller's, not an input change: it takes no view filter and
-    /// skips `retries_input_cmd` and the claim handling on purpose.
+    /// skips `retries_input_cmd` and the claim handling on purpose. A
+    /// report for a locked lane is dropped: nobody asked for it.
     fn apply_mpe_reports(&self, inner: &mut Inner) {
         for (lane, cfg) in host::take_mpe_reports(self.id) {
             inner.mpe_owed.insert(lane, cfg);
@@ -11653,7 +11771,7 @@ impl Session {
             let Some(seq) = inner.doc().sequences().iter().find_map(|(id, s)| {
                 s.lanes
                     .iter()
-                    .any(|l| l.id == lane && l.mpe != mpe)
+                    .any(|l| l.id == lane && l.mpe != mpe && !l.locked)
                     .then_some(*id)
             }) else {
                 continue;
@@ -11720,6 +11838,7 @@ impl Session {
             ..Default::default()
         });
         let f = ViewFilter::default();
+        let before = inner.doc().clone();
         let in_group = inner.history.in_group();
         let amended = match step {
             Some(serial) if !in_group => inner.history.amend(&pass, &f, serial),
@@ -11794,6 +11913,7 @@ impl Session {
         if !in_group {
             inner.last_step = Some(inner.history.present_serial());
         }
+        self.note_hidden_written(inner, &before, &writes);
         let silent = crate::automation::silent_new_lanes(inner.doc(), &report.created, &writes);
         inner.news.problems.extend(silent);
         inner.version += 1;

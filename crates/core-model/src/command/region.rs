@@ -391,6 +391,7 @@ fn insert_region(
         name,
         loop_count: LoopCount::Count(1),
         fill_cap: None,
+        pattern: None,
     };
     if let Some(why) = region_refusal(d, seq, lane, &body) {
         return Err(ModelError::invalid(why));
@@ -818,6 +819,7 @@ fn split_midi_at(
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
                 fill_cap: cap_at.map(|c| c - *cut),
+                pattern: None,
             },
         };
         check_event_fields(d, &piece.spec())?;

@@ -1064,6 +1064,69 @@ fn a_track_header_shows_its_kind(cx: &mut TestAppContext) {
     }
 }
 
+/// The lock is drawn before the name in the text colour, and everything the
+/// header column says about locked and hidden tracks reads at 4.5:1 on
+/// what is behind it, in all six themes.
+#[gpui::test]
+fn the_lock_reads_in_every_theme(cx: &mut TestAppContext) {
+    use vizdaw_gpui::appearance::{composite, contrast, legend_on};
+    use vizdaw_gpui::co_producer_mark::wash_alpha;
+    use vizdaw_gpui::hidden_list::count_colours;
+    use vizdaw_gpui::track_headers::{SELECTED_ALPHA, dimmed_arm_ink};
+    let mut s = scenes::arrangement(cx);
+    let mut lanes = s.fake.lanes_of(3);
+    lanes[0].locked = true;
+    s.fake.set_lanes(3, lanes);
+    s.update_model(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+    assert_eq!(themes().len(), 6);
+    for t in themes() {
+        scenes::use_theme(&mut s.cx.cx, &t.id);
+        s.cx.refresh().unwrap();
+        s.cx.run_until_parked();
+        let id = &t.id;
+        let icons = s.icons();
+        let locks = icons.iter().filter(|i| i.icon == AppIcon::Locked);
+        let locks: Vec<_> = locks.collect();
+        assert_eq!(locks.len(), 1, "{id}");
+        assert_eq!(locks[0].color, Hsla::from(rgb(t.text.primary.rgb)), "{id}");
+        let (panel, list) = (t.surface.panel.rgb, t.surface.inset.rgb);
+        let mut pairs = vec![
+            ("a name in the list", t.text.primary.rgb, list),
+            ("its heading", t.text.secondary.rgb, list),
+            ("Show", t.text.primary.rgb, t.surface.raised.rgb),
+        ];
+        for open in [false, true] {
+            let (fill, ink) = count_colours(open);
+            pairs.push(("the count", ink, fill));
+        }
+        for fill in [t.state.solo.rgb, t.state.mute.rgb] {
+            pairs.push(("S or M", legend_on(t, fill), fill));
+        }
+        for (selected, co) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut row = panel;
+            if selected {
+                row = composite(t.surface.selection.rgb, SELECTED_ALPHA, row);
+            }
+            if co {
+                row = composite(t.accent.accent.rgb, wash_alpha(id), row);
+            }
+            pairs.push(("the lock", t.text.primary.rgb, row));
+            let (fill, ink) = dimmed_arm_ink(selected, co);
+            pairs.push(("R", ink, fill));
+            let live = contrast(t.text.secondary.rgb, t.surface.raised.rgb);
+            assert!(contrast(ink, fill) < live, "{id}: R is dimmed");
+        }
+        for (what, ink, fill) in pairs {
+            let c = contrast(ink, fill);
+            assert!(c >= 4.5, "{id}: {what} {ink:06x} on {fill:06x}: {c}");
+        }
+    }
+}
+
 #[gpui::test]
 fn the_borrowed_roles_have_their_own_drawing(cx: &mut TestAppContext) {
     // The three track kinds on a header.

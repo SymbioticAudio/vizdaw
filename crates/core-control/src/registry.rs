@@ -2563,6 +2563,46 @@ const TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("lane", "The track (default: the selection's first track)."),
 ];
 
+/// A yes to Bounce in Place's question.
+const WITHOUT_MISSING: ParamSpec = ParamSpec {
+    name: "without_missing",
+    kind: ParamKind::Flag,
+    required: false,
+    help: "Bounce even when a plug-in or an audio file is missing, without it (answers the dialog).",
+};
+
+const BOUNCE_IN_PLACE_DIALOGS: &[DialogSpec] = &[DialogSpec {
+    name: "Bounce in Place",
+    when: "a plug-in or an audio file that would be heard is missing",
+    always: false,
+    answered_by: &["without_missing"],
+}];
+
+/// `track.bounce_in_place`.
+const TRACK_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    opt_id_param("lane", "The track (default: the selected tracks)."),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Several tracks' IDs in place of `lane`, comma-separated: 1 to 64, each once.",
+    },
+    WITHOUT_MISSING,
+];
+
+/// `region.bounce_in_place`.
+const REGION_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The IDs of regions and references, on any tracks, comma-separated: 1 to 64, each once (default: the selected ones).",
+    },
+    WITHOUT_MISSING,
+];
+
 /// `drum.add_row` (gap slice Task 12): the menu form names nothing; Co-Producer
 /// names the track.
 const DRUM_ADD_ROW_PARAMS: &[ParamSpec] = &[
@@ -3105,13 +3145,25 @@ const TRACK_FLAGS_PARAMS: &[ParamSpec] = &[
         name: "mute",
         kind: ParamKind::Flag,
         required: false,
-        help: "Mute (true) or unmute (false) the track. At least one of mute and solo is required.",
+        help: "Mute (true) or unmute (false) the track. At least one flag is required.",
     },
     ParamSpec {
         name: "solo",
         kind: ParamKind::Flag,
         required: false,
-        help: "Solo (true) or unsolo (false) the track. At least one of mute and solo is required.",
+        help: "Solo (true) or unsolo (false) the track. At least one flag is required.",
+    },
+    ParamSpec {
+        name: "hidden",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Hide (true) or show (false) the track. A hidden track still plays.",
+    },
+    ParamSpec {
+        name: "locked",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Lock (true) or unlock (false) the track: what is on a locked track cannot be changed. Unlocking always asks the user.",
     },
 ];
 
@@ -5329,6 +5381,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: REGION_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the regions sound like on a new track, as audio, and mutes them. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request. Normalize, Import MIDI File, Loop to Track and what converts or relinks media go in a request before it.",
+        ..key_only(cmd(
+            "region.bounce_in_place",
+            "Region",
+            "Bounce in Place",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
         params: REGION_CREATE_PARAMS,
         ..key_only(cmd("region.create", "Region", "Create Region", None, true))
     },
@@ -5844,6 +5909,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: TRACK_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the track sounds like on a new track, as audio, and mutes the old one. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request. Normalize, Import MIDI File, Loop to Track and what converts or relinks media go in a request before it.",
+        ..cmd(
+            "track.bounce_in_place",
+            "Track",
+            "Bounce in Place",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
         ..cmd(
             "track.select_previous",
             "Track",
@@ -5861,6 +5939,25 @@ pub const COMMANDS: &[CommandSpec] = &[
             Some("↓"),
             true,
         )
+    },
+    // Hiding and locking tracks: offered with `track_flags::OFFERED`.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.hide", "Track", "Hide Track", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "track.show_all_hidden",
+            "Track",
+            "Show All Hidden Tracks",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.lock", "Track", "Lock Track", None, true)
     },
     // Plan 8b Ruling 1: the composer's act alone, so refused to Co-Producer.
     CommandSpec {
@@ -6862,6 +6959,17 @@ pub fn validate_args(
             _ => return Err(p.error("give `start` and `end` together, or neither")),
         }
     }
+    if matches!(spec.id, "track.bounce_in_place" | "region.bounce_in_place") {
+        for name in ["lanes", "events"] {
+            if let Some(t) = text_arg(&out, name) {
+                id_text_list(t, crate::co_producer::MAX_IDS)
+                    .map_err(|m| p.error(format!("`{name}`: {m}")))?;
+            }
+        }
+        if int_arg(&out, "lane").is_some() && text_arg(&out, "lanes").is_some() {
+            return Err(p.error("give `lane` or `lanes`, not both"));
+        }
+    }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
     if let Some(m) = looper::problem(spec.id, &out) {
@@ -6891,7 +6999,8 @@ fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), Co
     };
     match id {
         "help.show" | "keys.edit" => {
-            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+            let unknown = |c: &&str| find(c).is_none() || crate::track_flags::is_hidden(c);
+            if let Some(c) = text("command").filter(unknown) {
                 return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
             }
         }

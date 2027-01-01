@@ -157,6 +157,9 @@ fn held(l: &Lane) -> Held {
     h
 }
 
+/// What a track's item says when its lock is taken off.
+pub const UNLOCKED: &str = "unlocked";
+
 fn track(i: usize, name: &str) -> String {
     format!("Track {}, {}", i + 1, shown_name(name))
 }
@@ -937,6 +940,12 @@ fn tracks(
         }
         if old.solo != l.solo {
             parts.push(if l.solo { "soloed" } else { "unsoloed" }.into());
+        }
+        if old.hidden != l.hidden {
+            parts.push(if l.hidden { "hidden" } else { "shown" }.into());
+        }
+        if old.locked != l.locked {
+            parts.push(if l.locked { "locked" } else { UNLOCKED }.into());
         }
         if old.play_quantize != l.play_quantize {
             parts.push(format!(

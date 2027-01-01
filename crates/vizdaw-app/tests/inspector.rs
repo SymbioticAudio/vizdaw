@@ -341,6 +341,29 @@ fn the_inspectors_name_field_commits_once() {
     );
 }
 
+/// The track hid while the name was typed: the region is deselected by the
+/// time the field hands its text over, and still goes by its old name.
+#[test]
+fn a_name_typed_while_the_track_hid_is_said() {
+    let (f, mut m) = named(Some("Take 3"));
+    assert!(m.edit(EditCommand::Lane {
+        edit: vizdaw_ffi::LaneEdit::SetHidden {
+            seq: 3,
+            lanes: vec![30],
+            hidden: true,
+        },
+    }));
+    m.clear_selection();
+    let track = m.hidden_lanes().next().unwrap().name.clone();
+    m.edit_region_name(71, "Lead");
+    m.commit_region_name();
+    assert_eq!(f.edits().last(), Some(&set_name(71, Some("Lead"))));
+    let said = format!(
+        "Region \u{201C}Take 3\u{201D} on the hidden track {track} is now named \u{201C}Lead\u{201D}."
+    );
+    assert_eq!(m.status(), Some(said.as_str()));
+}
+
 #[test]
 fn a_draft_commits_to_its_own_region_when_the_selection_changes() {
     let (f, mut m) = named(Some("Take 3"));

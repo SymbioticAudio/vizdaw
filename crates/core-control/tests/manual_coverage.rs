@@ -34,6 +34,8 @@ fn every_registry_command_has_a_manual_entry() {
         .filter(|c| !documented.contains(c.id))
         // Registered only with the feature, deliberately not in front matter.
         .filter(|c| !(cfg!(feature = "multiq-install") && c.id == "plugins.install_multiq"))
+        // Not offered yet: the manual says nothing of it.
+        .filter(|c| !core_control::track_flags::is_hidden(c.id))
         .map(|c| c.id.to_string())
         .collect();
     check(hits, "commands with no manual entry");

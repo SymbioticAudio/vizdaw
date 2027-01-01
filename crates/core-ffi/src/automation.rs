@@ -1124,6 +1124,71 @@ pub(crate) fn lane_name(doc: &Document, t: AutomationTarget, param_name: Option<
     }
 }
 
+/// What a message calls `t`: "Volume of Audio 1", "Send 2 of Drums", "Time
+/// of Echo Bus", "Volume of VCA Kit". A parameter without a name is
+/// "Parameter <id>".
+fn control_name(doc: &Document, t: AutomationTarget, param_name: Option<&str>) -> String {
+    let strip = strip_of(doc, t).and_then(|s| doc.mixer().strip(s).ok());
+    let strip = strip.map(|s| s.name.clone());
+    let (what, whose) = match t {
+        AutomationTarget::StripFader(_) => ("Volume".to_string(), strip),
+        AutomationTarget::VcaFader(v) => {
+            let vca = doc.mixer().vca(v).ok();
+            let label = vca.map(|x| core_model::groups::vca_label(&x.name));
+            ("Volume".to_string(), label)
+        }
+        AutomationTarget::StripPan(_) => ("Pan".to_string(), strip),
+        AutomationTarget::StripMute(_) => ("Mute".to_string(), strip),
+        AutomationTarget::StripSolo(_) => ("Solo".to_string(), strip),
+        AutomationTarget::SendLevel(_, i) => (format!("Send {}", u32::from(i.0) + 1), strip),
+        AutomationTarget::PluginParam(_, id) => match param_name {
+            Some(n) if !n.trim().is_empty() => (n.to_string(), strip),
+            _ => (format!("Parameter {}", id.0), strip),
+        },
+        AutomationTarget::VelocityScale(d) => {
+            let dest = doc.instruments().get(&d).map(|d| d.name.clone());
+            ("Velocity scale".to_string(), dest)
+        }
+    };
+    match whose {
+        Some(w) => format!("{what} of {w}"),
+        None => what,
+    }
+}
+
+/// The hidden tracks `writes` changed from `before` to `after`, each as the
+/// control (see [`control_name`]) and the track's name. `owner` is the
+/// session whose plug-ins name their parameters.
+pub(crate) fn hidden_written(
+    owner: u64,
+    before: &Document,
+    after: &Document,
+    writes: &[core_model::command::AutomationWrite],
+) -> Vec<(String, String)> {
+    let points = |l: &core_model::lane::Lane, t| -> Vec<core_model::ids::EventId> {
+        let events = l.active().into_iter().flat_map(|k| k.events.values());
+        events
+            .filter(|e| matches!(e.body, EventBody::Automation { target, .. } if target == t))
+            .map(|e| e.id)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for w in writes {
+        let Ok(seq) = after.sequence(w.seq) else {
+            continue;
+        };
+        for l in seq.lanes.iter().filter(|l| l.hidden) {
+            let old = before.lane(w.seq, l.id).ok();
+            if old.map_or_else(Vec::new, |l| points(l, w.target)) != points(l, w.target) {
+                let param = param_info(owner, w.target).map(|p| p.name);
+                let control = control_name(after, w.target, param.as_deref());
+                out.push((control, l.name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// How many times [`existing_all`] flattened a sequence (plan 5e-2
 /// ruling P4: the preview's polls must not flatten per call; test hook).
 #[cfg(feature = "test-hooks")]
@@ -1652,6 +1717,11 @@ mod tests {
                 .unwrap()
                 .id;
             assert_eq!(lane_name(&d, AutomationTarget::VcaFader(v), None), want);
+            let control = want.trim_end_matches(" Fader");
+            assert_eq!(
+                control_name(&d, AutomationTarget::VcaFader(v), None),
+                format!("Volume of {control}")
+            );
         }
     }
 

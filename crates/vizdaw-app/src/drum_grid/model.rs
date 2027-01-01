@@ -34,6 +34,8 @@ pub struct DrumRowKey {
 struct LanesCache {
     seq: u64,
     version: u64,
+    /// The grid's own track, shown even when hidden.
+    own: Option<u64>,
     lanes: Arc<[DrumLaneRow]>,
 }
 
@@ -199,10 +201,12 @@ impl DocumentModel {
             return Arc::from([]);
         };
         let version = self.snapshot().version;
+        let own = self.detail_in(slot).and_then(|d| d.target.lane());
         let mut cache = lock(&g.lanes);
         if let Some(c) = cache.as_ref()
             && c.seq == seq
             && c.version == version
+            && c.own == own
         {
             return c.lanes.clone();
         }
@@ -211,10 +215,15 @@ impl DocumentModel {
         }
         match self.session.drum_lanes(seq) {
             Ok(rows) => {
-                let lanes: Arc<[DrumLaneRow]> = rows.into();
+                let tracks = self.lane_rows(seq);
+                let hidden =
+                    |l: u64| own != Some(l) && tracks.iter().any(|t| t.id == l && t.hidden);
+                let lanes: Arc<[DrumLaneRow]> =
+                    rows.into_iter().filter(|r| !hidden(r.lane)).collect();
                 *cache = Some(LanesCache {
                     seq,
                     version,
+                    own,
                     lanes: lanes.clone(),
                 });
                 lanes
@@ -421,11 +430,20 @@ impl DocumentModel {
 
     /// Opens track `lane` of `slot`'s sequence in that slot's grid: the
     /// pane opens it as its detail; a window retargets itself. It gets a
-    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`).
+    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`);
+    /// a locked track cannot get one, so it does not open and the status
+    /// line says why.
     pub fn drum_open_lane_in(&mut self, slot: DetailSlot, lane: u64) {
         let Some(seq) = self.drum_seq_in(slot) else {
             return;
         };
+        let has_rows = self
+            .lane_rows(seq)
+            .iter()
+            .any(|l| l.id == lane && l.is_drum);
+        if !has_rows && self.refuse_locked(&[(seq, lane)]) {
+            return;
+        }
         let target = EditorTarget::Lane { seq, lane };
         match slot {
             DetailSlot::Pane => self.open_detail(target, Some(DetailEditorKind::DrumGrid)),
@@ -474,7 +492,8 @@ impl DocumentModel {
 
     /// Opening `target` in the Drum Grid: a MIDI or Instrument track with
     /// no drum layout gets one (`M/DrumGridModel.swift:393-399`). Audio
-    /// tracks, tracks with a layout and sequence targets are left alone.
+    /// tracks, tracks with a layout, locked tracks and sequence targets are
+    /// left alone, without a word.
     /// Only this version's tracks decide: a busy core's older rows could
     /// say a track already marked is not, and mark it again.
     pub(crate) fn prepare_drum_grid(&mut self, target: EditorTarget) {
@@ -487,7 +506,7 @@ impl DocumentModel {
         let Some(row) = read.rows.iter().find(|l| l.id == lane) else {
             return;
         };
-        if drum_grid_offers(row) && !row.is_drum {
+        if drum_grid_offers(row) && !row.is_drum && !row.locked {
             self.mark_drum_lane(seq, lane, true);
         }
     }

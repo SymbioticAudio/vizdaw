@@ -14,6 +14,8 @@
 //! only when OK or not yet validated (so not turned off, blocklisted or
 //! missing) and of the kind the command needs.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::bundled;
 use crate::catalog::PluginKindTag;
 use crate::error::VizError;
@@ -31,7 +33,7 @@ use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::{Document, SlotOwner};
 use core_model::groups::{Link, VCA_MODES, group_gains, group_of, linked};
-use core_model::ids::{DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
+use core_model::ids::{DestId, GroupId, LaneId, MediaId, PluginInstanceId, SeqId, StripId, VcaId};
 use core_model::mixer::{
     AuxSend, GAIN_FLOOR_DB, GAIN_MAX_DB, Output, ParamId, PluginFormat, PluginRef, Strip,
     StripKind, Swatch, vst3_class_id,
@@ -394,6 +396,18 @@ pub trait PluginLookup {
     fn playhead(&self) -> Option<crate::co_producer_branches::Playhead> {
         None
     }
+    /// What a bounce of `doc` would have to do without, for a preview; `Err`
+    /// while none may start.
+    fn missing(&self, _doc: &Document) -> Result<NotThere, VizError> {
+        Ok(NotThere::default())
+    }
+}
+
+/// The plug-ins that could not load, and the offline media.
+#[derive(Debug, Clone, Default)]
+pub struct NotThere {
+    pub(crate) slots: BTreeSet<PluginInstanceId>,
+    pub(crate) media: BTreeMap<MediaId, crate::media::OfflineReasonRow>,
 }
 
 /// Whether [`commands_for`] builds `id`: one of [`MIXER_IDS`] but

@@ -6,10 +6,13 @@ use core_engine::schedule::{
     BuiltinRoute, CompileOptions, CompileReport, Entry, MAX_TARGETS, Schedule, TargetIdx,
     TargetKind, TargetTable, WireMsg, compile,
 };
-use core_model::command::{Command, SequenceCmd};
+use core_model::command::{Command, LaneCmd, SequenceCmd};
 use core_model::document::{DestKind, Document, Patch};
-use core_model::event::EventBody;
-use core_model::ids::SeqId;
+use core_model::event::{EventBody, LoopCount};
+use core_model::ids::{DestId, SeqId, StepRowId};
+use core_model::input_fx::{InputFx, InputFxKind};
+use core_model::lane::FxActsOn;
+use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
 use core_model::time::Tick;
 use std::sync::Arc;
 
@@ -535,4 +538,73 @@ fn a_set_range_is_the_schedules_loop() {
     .doc;
     let (s, _, _) = compile_all(&cleared, seq, &opts);
     assert_eq!(s.loop_range, Some((0, 96_000)));
+}
+
+/// One bar with one hit on its first beat, a note on its third, on a track
+/// whose playback goes through a MIDI effect; the row plays `dest`.
+fn a_beat_through_an_effect(dest: impl Fn(DestId, DestId) -> Option<DestId>) -> Schedule {
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let other = b.dest("Other", "builtin:synth", 1).unwrap();
+    let (seq, lane) = b.sequence("Bar", "Beat", Some(synth)).unwrap();
+    let hit = |velocity| Step {
+        velocity,
+        repeats: 1,
+    };
+    let row = StepRow {
+        id: StepRowId(0),
+        name: "Kick".into(),
+        note: 36,
+        dest: dest(synth, other),
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: vec![hit(NEW_HIT), hit(0), hit(0), hit(0)],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(BAR),
+        name: None,
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        })),
+    };
+    b.event(seq, lane, 0, body).unwrap();
+    b.notes(seq, lane, &[(2 * Q, 60, 0x8000, Q)]).unwrap();
+    let chain = vec![InputFx::new(InputFxKind::Transpose { semitones: 2 })];
+    b.run(Command::Lane(LaneCmd::SetInputFx { seq, lane, chain }))
+        .unwrap();
+    let acts_on = FxActsOn::Playback;
+    b.run(Command::Lane(LaneCmd::SetFxActsOn { seq, lane, acts_on }))
+        .unwrap();
+    let (s, r, _) = compile_all(&b.finish(), seq, &CompileOptions::new(48_000.0));
+    assert_eq!(r.events, 2);
+    assert!(r.unroutable.is_empty());
+    s
+}
+
+#[test]
+fn a_rows_own_destination_skips_the_midi_effects() {
+    // The track's own destination too, when the row names it.
+    let picks: [fn(DestId, DestId) -> Option<DestId>; 2] =
+        [|_, other| Some(other), |synth, _| Some(synth)];
+    for pick in picks {
+        let s = a_beat_through_an_effect(pick);
+        // The hit's on and off; the stored note goes through the effect.
+        assert_eq!(s.entries.len(), 2);
+        assert_eq!(s.bytes(&s.entries[0].msg)[1..], [36, 100]);
+        assert_eq!(s.entries[1].frame, 12_000);
+        assert_eq!(s.fx_lanes[0].events.len(), 2);
+    }
+}
+
+#[test]
+fn a_row_without_one_goes_through_them() {
+    let s = a_beat_through_an_effect(|_, _| None);
+    assert_eq!(s.entries.len(), 0);
+    assert_eq!(s.fx_lanes[0].events.len(), 4);
+    assert_eq!(s.fx_lanes[0].events[1].0, 12_000);
 }

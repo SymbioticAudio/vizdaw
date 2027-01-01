@@ -1047,6 +1047,13 @@ pub fn build(f: &Finished, doc: &Document) -> Result<Option<RecordPass>, String>
     })
 }
 
+/// Whether Record records onto `lane`: armed, and neither locked nor
+/// hidden. A file loads such lanes disarmed; a lock must hold whatever a
+/// song says.
+pub fn records(lane: &core_model::lane::Lane) -> bool {
+    lane.arm && !lane.locked && !lane.hidden
+}
+
 /// The pass number a new recording's media get: one more than any
 /// recorded item of `doc` has.
 pub fn next_pass(doc: &Document) -> u32 {
@@ -1312,6 +1319,19 @@ mod tests {
     use core_media::caf::Written;
     use core_media::record::{FailedLane, LaneWritten};
     use core_model::lane::InputChannels;
+
+    #[test]
+    fn only_armed_lanes_neither_locked_nor_hidden_record() {
+        let (id, take) = (core_model::ids::LaneId(1), core_model::ids::TakeId(1));
+        let mut l = core_model::lane::Lane::new(id, take, "Bass");
+        assert!(!records(&l));
+        l.arm = true;
+        assert!(records(&l));
+        l.locked = true;
+        assert!(!records(&l));
+        (l.locked, l.hidden) = (false, true);
+        assert!(!records(&l));
+    }
 
     fn written(frames: u64) -> Written {
         Written {

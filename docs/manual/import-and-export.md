@@ -49,13 +49,19 @@ Choose **Import**. The new song opens at the stems' sample rate, with progress i
 
 ## DAWproject
 
-[[cmd:file.export_dawproject]] writes a `.dawproject` file of the shown sequence. **Region gain** can be applied to the audio or left out.
+[[cmd:file.export_dawproject]] writes a `.dawproject` file of the shown sequence. **Region gain** can be applied to the audio or left out. The file cannot say which tracks are hidden or locked: all are written, and the export report names those that were.
 [[cmd:file.import_dawproject]] (File ▸ Import Project ▸ DAWproject…) opens one as a new song. When the file came from VizDAW, it asks whether to open it as a **New Project** or **Merge With Existing Project…**.
 
 ## Merge a DAWproject back in
 
 Merge brings changes made in another program back into the song the file was exported from.
 VizDAW opens that song (or asks you to find it), reads the file and shows a preview: what will change, and any conflicts. Where both sides changed the same thing, VizDAW's version is kept. Choose **Merge** to apply it as one undo step, or **Cancel**. If the file lost its export mark, VizDAW asks which export it came from. Built-in effects are not in the file; on a strip whose plug-ins the other program changed, they stay with their settings and automation. A plug-in that both sides still have keeps its automation and sidechain too, wherever the other program moved it. If the other program deleted a track or bus whose strip held built-in effects, they go with it, and the report names the strip.
+
+## Merging into locked tracks
+
+A track locked with [[cmd:track.lock]] keeps its name, regions, notes, automation and takes when you merge. What the other program changed on it is not applied: the report lists it, with the name of the locked track. Its mixer settings are merged as usual.
+A sequence that your song uses can have a locked track too. If the other program changed that track in the sequence itself, nothing is merged and the message names the sequence. Unlock the track and merge again. Changes to the sequence's other tracks are merged.
+If the other program changed only one of several uses of the sequence, that use gets its own copy of it with the change, and the track is locked in the copy too. The sequence and its other uses stay as they are.
 
 ## AAF
 
@@ -79,6 +85,8 @@ Choose which strips get a stem, the audio format, and whether to add the stems t
 When a mix is done, the status line gives its loudness (LUFS) and true peak (dBTP), normalized or not.
 
 A bounce plays as you hear it: muted strips are silent. After the end, it renders on until the sound dies away, up to the **Bounce tail limit** in Settings ▸ Audio. External MIDI devices cannot be bounced; the sheet warns when a song uses them.
+
+To turn one track or some regions into audio inside the song, see [Bounce in Place](bounce-in-place.md).
 
 ## The import and export report
 

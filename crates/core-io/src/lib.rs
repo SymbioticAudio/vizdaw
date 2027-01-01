@@ -28,6 +28,7 @@ pub mod smf;
 pub mod stems;
 pub mod text;
 pub mod ump;
+mod unlocked;
 pub mod write;
 pub mod xml;
 pub mod zip;

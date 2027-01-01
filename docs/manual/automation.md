@@ -77,6 +77,11 @@ Select the points to thin. With none selected, it thins the lanes open on the se
 Both ends of a curved or held segment stay. Mute, solo and other switches lose only repeats. The status line says how many points went, and Undo brings them back.
 **Thin Out** in the Select and Modify panel is another thing: it removes every event closer than a spacing you type, peaks too.
 
+## Automation on a locked track
+
+On a track locked with [[cmd:track.lock]], automation plays as it is and cannot be changed: its points cannot be moved, drawn, bent or erased in a lane or in the Strip Chart.
+Its fader, pan and sends still work, and you hear what you do. In Touch, Latch, Write or Trim nothing is written to the locked track, and the status line says so. The tempo line of the Strip Chart is the sequence's, so it can still be drawn.
+
 ## Automation by command
 
 These are for Co-Producer and scripts.

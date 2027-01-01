@@ -2,7 +2,7 @@
 //! flag and a call log. Behind the `test-support` feature so the GPUI
 //! crate's tests drive the same fake as this crate's.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use crate::DocSession;
@@ -53,6 +53,7 @@ use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnMapRow, LearnModeRow, LearnSourceRow, LearnStateRow, SurfaceEventRow,
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, BitDepthRow, BounceCheckRow,
@@ -69,6 +70,7 @@ use vizdaw_ffi::{
 };
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
 use vizdaw_ffi::{CatalogRowFfi, PluginKey, PluginKindTag, PluginStatusRow, ScanProgress};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 
 struct State {
     snap: DocSnapshot,
@@ -135,6 +137,11 @@ struct State {
     /// What `output_paths` answers with.
     output_paths: Vec<OutputPathRow>,
     lanes_reads: usize,
+    plays_reads: usize,
+    /// The destinations a track's content plays besides its own.
+    plays: HashMap<u64, Vec<u64>>,
+    /// Lane revisions stay (as the core's do for a mixer edit).
+    hold_revs: bool,
     event_reads: usize,
     auditions: Vec<(String, u8, u64, u16)>,
     /// What `audition` answers when it is not refused: false is "this
@@ -310,6 +317,10 @@ struct Windows {
     to_track_times: Vec<u64>,
     /// What a done `LoopToTrack` job answers.
     to_track_report: Option<ToTrackReport>,
+    /// What `bounce_in_place_check` answers.
+    in_place_check: InPlaceCheckRow,
+    /// What a done `BounceInPlace` job answers.
+    in_place_report: Option<InPlaceReportRow>,
     /// Every `looper_press`, in order.
     looper_presses: Vec<(u64, Press, u64)>,
     /// The slots with an editor, and the size it opens at.
@@ -441,6 +452,8 @@ pub enum JobEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobScript {
     pub steps: Vec<f32>,
+    /// What it says while it runs.
+    pub says: Option<String>,
     pub end: JobEnd,
 }
 
@@ -449,6 +462,7 @@ impl JobScript {
     pub fn done() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Done {
                 written: vec![],
                 report: None,
@@ -463,6 +477,7 @@ impl JobScript {
     pub fn failed(message: &str) -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Failed {
                 message: message.into(),
                 problems: vec![],
@@ -473,6 +488,7 @@ impl JobScript {
     pub fn cancelled() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Cancelled,
         }
     }
@@ -480,6 +496,12 @@ impl JobScript {
     /// Running at these progresses first, one per poll.
     pub fn steps(mut self, steps: &[f32]) -> Self {
         self.steps = steps.to_vec();
+        self
+    }
+
+    /// Its message while it runs.
+    pub fn says(mut self, message: &str) -> Self {
+        self.says = Some(message.into());
         self
     }
 
@@ -544,6 +566,7 @@ impl JobScript {
 pub enum JobRequest {
     /// To Track; the log has its looper and loop.
     LoopToTrack,
+    BounceInPlace(InPlaceRequestRow),
     Import {
         paths: Vec<String>,
         target: Option<ImportTargetRow>,
@@ -703,6 +726,7 @@ impl FakeSession {
                 warnings: vec![],
                 lane_revs: vec![],
                 edit_notes: vec![],
+                hidden_tracks: false,
             },
             next_snapshot: None,
             transport: stopped(),
@@ -759,6 +783,9 @@ impl FakeSession {
             track_synth_calls: vec![],
             output_paths: vec![],
             lanes_reads: 0,
+            plays_reads: 0,
+            plays: HashMap::new(),
+            hold_revs: false,
             event_reads: 0,
             auditions: vec![],
             audition_sent: true,
@@ -831,6 +858,11 @@ impl FakeSession {
         s.snap.clone()
     }
 
+    /// The document changed by itself, as when a job lands.
+    pub fn changed(&self) {
+        self.st().snap.version += 1;
+    }
+
     /// Makes the next command return `s`.
     pub fn bump(&self, s: DocSnapshot) {
         self.st().next_snapshot = Some(s);
@@ -882,7 +914,29 @@ impl FakeSession {
 
     /// Scripts the lanes `lanes(seq)` returns.
     pub fn set_lanes(&self, seq: u64, rows: Vec<LaneRow>) {
-        self.st().lanes.insert(seq, rows);
+        let mut s = self.st();
+        s.lanes.insert(seq, rows);
+        Self::sync_hidden(&mut s);
+    }
+
+    /// Track `lane`'s content also plays `dests`, besides its own.
+    pub fn set_plays(&self, lane: u64, dests: &[u64]) {
+        self.st().plays.insert(lane, dests.to_vec());
+    }
+
+    /// `track_plays` calls.
+    pub fn plays_reads(&self) -> usize {
+        self.st().plays_reads
+    }
+
+    /// Whether edits leave the lane revisions as they are, as the core's
+    /// do when no track changed.
+    pub fn hold_revs(&self, on: bool) {
+        self.st().hold_revs = on;
+    }
+
+    fn sync_hidden(s: &mut State) {
+        s.snap.hidden_tracks = s.lanes.values().flatten().any(|l| l.hidden);
     }
 
     /// Scripts the regions `regions(seq, _)` returns.
@@ -1388,6 +1442,10 @@ impl FakeSession {
 
     /// Like the core: the snapshot lists a revision for every lane.
     fn sync_revs(s: &mut State) {
+        Self::sync_hidden(s);
+        if s.hold_revs {
+            return;
+        }
         let mut seqs: Vec<&u64> = s.lanes.keys().collect();
         seqs.sort();
         let rev = s.snap.version;
@@ -1417,6 +1475,7 @@ impl FakeSession {
     /// Makes `call` (`begin_edit`, `edit_gesture`, `end_edit`,
     /// `abort_edit`, `edit_all`, `seconds_at`, `ticks_at`, `ui_layout`,
     /// `set_ui_layout`, `destinations`, `lanes`, `lane_events`, `audition`,
+    /// `track_plays`,
     /// `set_destination_mpe`, `track_synth`) answer `e` every time
     /// (`None`: normally again).
     pub fn set_call_error(&self, call: &str, e: Option<VizError>) {
@@ -1807,6 +1866,16 @@ impl FakeSession {
     /// What every To Track that is done says it made.
     pub fn set_to_track_report(&self, report: ToTrackReport) {
         self.st().windows.to_track_report = Some(report);
+    }
+
+    /// What Bounce in Place's check answers (default: nothing to say).
+    pub fn set_in_place_check(&self, row: InPlaceCheckRow) {
+        self.st().windows.in_place_check = row;
+    }
+
+    /// What every Bounce in Place that is done says it added.
+    pub fn set_in_place_report(&self, report: InPlaceReportRow) {
+        self.st().windows.in_place_report = Some(report);
     }
 
     /// The host time of every To Track that was started.
@@ -2231,6 +2300,7 @@ impl FakeSession {
         }
         if let Some(p) = job.script.steps.get(step) {
             row.progress = *p;
+            row.message = job.script.says.clone();
             return Ok(row);
         }
         match &job.script.end {
@@ -2670,6 +2740,30 @@ impl DocSession for FakeSession {
         let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
         Ok(s.windows.to_track_report.clone().filter(|_| done))
     }
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "bounce_in_place_check")?;
+        let _ = r;
+        Ok(s.windows.in_place_check.clone())
+    }
+    fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        self.start_job(
+            "bounce_in_place",
+            format!("bounce_in_place without_missing={without_missing}"),
+            JobKindRow::BounceInPlace,
+            JobRequest::BounceInPlace(r),
+        )
+    }
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        let mut s = self.st();
+        let j = Self::job_mut(&mut s.files, job).ok()?;
+        let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
+        s.windows.in_place_report.clone().filter(|_| done)
+    }
     /// Logged as "id name=value …".
     fn looper_change(
         &self,
@@ -3009,6 +3103,29 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "lanes")?;
         Ok(s.lanes.get(&seq).cloned().unwrap_or_default())
     }
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError> {
+        let mut s = self.st();
+        s.plays_reads += 1;
+        Self::scripted(&mut s, "track_plays")?;
+        let mut seqs: Vec<&u64> = s.lanes.keys().collect();
+        seqs.sort();
+        let row = |seq: u64, l: &LaneRow| {
+            let own = l.midi_dest.filter(|_| l.audio_out.is_none());
+            let content = s.plays.get(&l.id).into_iter().flatten().copied();
+            let dests: BTreeSet<u64> = own.into_iter().chain(content).collect();
+            TrackPlaysRow {
+                seq,
+                lane: l.id,
+                hidden: l.hidden,
+                paths: l.audio_out.into_iter().collect(),
+                dests: dests.into_iter().collect(),
+            }
+        };
+        let rows = seqs
+            .into_iter()
+            .flat_map(|q| s.lanes[q].iter().map(|l| row(*q, l)));
+        Ok(rows.collect())
+    }
     fn new_track(
         &self,
         seq: u64,
@@ -3201,6 +3318,24 @@ impl DocSession for FakeSession {
                         l.mute = mute.unwrap_or(l.mute);
                         l.solo = solo.unwrap_or(l.solo);
                         l.arm = arm.unwrap_or(l.arm);
+                        // Arming a hidden track shows it, as in the core.
+                        l.hidden &= *arm != Some(true);
+                    }
+                }
+                LaneEdit::SetHidden { seq, lanes, hidden } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.hidden = *hidden;
+                            l.arm &= !hidden;
+                        }
+                    }
+                }
+                LaneEdit::SetLocked { seq, lanes, locked } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.locked = *locked;
+                            l.arm &= !locked;
+                        }
                     }
                 }
                 LaneEdit::SetMonitor { seq, lane, monitor } => {
@@ -5521,6 +5656,7 @@ impl FakeSession {
             Ok(PreviewRow {
                 token: "0".repeat(32),
                 needs_yes: false,
+                always_asks: false,
                 items: vec![],
             })
         })
@@ -6420,6 +6556,8 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         takes: vec![],
         active_take_id: 0,
         co_producer: false,
+        hidden: false,
+        locked: false,
     }
 }
 

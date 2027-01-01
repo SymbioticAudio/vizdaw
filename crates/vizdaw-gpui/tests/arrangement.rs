@@ -16,7 +16,9 @@ use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
-use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
+use vizdaw_app::testing::{
+    FakeSession, JobRequest, ScriptedWave, demo_fake, editor_fake, lane_row,
+};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit, SequenceEdit,
@@ -2155,6 +2157,7 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
             MAKE_PRIVATE_COPY,
             FLATTEN,
             RE_POINT_TO,
+            "Bounce in Place",
             "Takes",
             "Delete"
         ]
@@ -2162,6 +2165,21 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
     s.click("menuitem", RE_POINT_TO);
     let items = menu_items(&mut s);
     assert_eq!(&items[items.len() - 2..], ["Beat", "Song"], "not Groove");
+}
+
+#[gpui::test]
+fn a_reference_is_bounced_from_its_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", "Bounce in Place");
+    let jobs = s.fake.jobs_started();
+    let asked: Vec<_> = jobs.iter().map(|j| &j.request).collect();
+    let want = vizdaw_ffi::InPlaceRequestRow {
+        seq: 3,
+        lanes: vec![],
+        regions: vec![7],
+    };
+    assert_eq!(asked, [&JobRequest::BounceInPlace(want)]);
 }
 
 #[gpui::test]
@@ -3960,4 +3978,43 @@ fn a_looped_region_draws_lighter_repeats_after_its_box(cx: &mut TestAppContext) 
         1,
         "{buttons:#?}"
     );
+}
+
+/// Track `lane` hides, by a change from elsewhere.
+fn hide(s: &mut Setup, lane: u64) {
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == lane).unwrap().hidden = true;
+    s.fake.set_lanes(3, rows);
+    s.model_mut(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+}
+
+/// The button goes down on a region and its track hides before it comes
+/// up or moves: the Eraser deletes nothing and no drag opens.
+#[gpui::test]
+fn a_press_on_a_track_that_hides_edits_nothing(cx: &mut TestAppContext) {
+    for (tool, drag) in [(Tool::Eraser, false), (Tool::Arrow, true)] {
+        let mut s = setup(cx, with_blocks());
+        s.model_mut(|d| d.set_tool(tool));
+        let at = s.pt(ON_CHORDS);
+        s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        s.cx.run_until_parked();
+        hide(&mut s, 31);
+        s.fake.clear_calls();
+        if drag {
+            let to = s.pt((ON_CHORDS.0 + 80., ON_CHORDS.1));
+            s.cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            s.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        } else {
+            s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        }
+        s.cx.run_until_parked();
+        assert!(s.fake.edits().is_empty(), "{tool:?}: {:?}", s.fake.edits());
+        assert!(s.drag_calls().is_empty(), "{tool:?}: {:?}", s.drag_calls());
+        let said = s.model(|d| d.status().map(str::to_owned));
+        assert_eq!(said.as_deref(), Some("Not changed: its track is hidden."));
+    }
 }

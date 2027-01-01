@@ -113,23 +113,26 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        track,
-        [
-            Some("track.new_audio"),
-            Some("track.new_instrument"),
-            Some("track.new_midi"),
-            None,
-            Some("track.duplicate"),
-            Some("track.delete"),
-            Some("track.rename"),
-            None,
-            Some("track.select_previous"),
-            Some("track.select_next"),
-            None,
-            Some("track.make_mine"),
-        ]
-    );
+    let mut want = vec![
+        Some("track.new_audio"),
+        Some("track.new_instrument"),
+        Some("track.new_midi"),
+        None,
+        Some("track.duplicate"),
+        Some("track.delete"),
+        Some("track.rename"),
+        Some("track.bounce_in_place"),
+        None,
+        Some("track.select_previous"),
+        Some("track.select_next"),
+        None,
+        Some("track.make_mine"),
+    ];
+    if core_control::track_flags::OFFERED {
+        let ids = core_control::track_flags::IDS.iter().map(|id| Some(*id));
+        want.splice(9..9, ids.chain([None]));
+    }
+    assert_eq!(track, want);
 
     let ids = |i: usize| -> Vec<Option<&str>> {
         m.menus[i]
@@ -382,6 +385,7 @@ fn track_items_take_their_titles_and_keys_from_the_registry() {
         "track.duplicate",
         "track.delete",
         "track.rename",
+        "track.bounce_in_place",
     ] {
         let spec = registry::find(id).unwrap();
         let (got, _, keys, _) = item(&m, "Track", spec.title);
@@ -438,12 +442,18 @@ fn track_items_need_a_selected_track() {
     let mut doc = demo_doc();
     let m = menu_model(Some(&doc), &keymap);
     assert!(item(&m, "Track", "New Audio Track").3);
-    for t in ["Duplicate Track", "Delete Track", "Rename Track"] {
+    let on_a_track = [
+        "Duplicate Track",
+        "Delete Track",
+        "Rename Track",
+        "Bounce in Place",
+    ];
+    for t in on_a_track {
         assert!(!item(&m, "Track", t).3, "{t}");
     }
     doc.select_track(30, false);
     let m = menu_model(Some(&doc), &keymap);
-    for t in ["Duplicate Track", "Delete Track", "Rename Track"] {
+    for t in on_a_track {
         assert!(item(&m, "Track", t).3, "{t}");
     }
     // No document: nothing in Track runs.
@@ -467,23 +477,26 @@ fn the_track_menu_ends_with_make_mine() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        titles,
-        [
-            Some("New Audio Track"),
-            Some("New Instrument Track"),
-            Some("New MIDI Track"),
-            None,
-            Some("Duplicate Track"),
-            Some("Delete Track"),
-            Some("Rename Track"),
-            None,
-            Some("Select Previous Track"),
-            Some("Select Next Track"),
-            None,
-            Some("Make Mine"),
-        ]
-    );
+    let mut want = vec![
+        Some("New Audio Track"),
+        Some("New Instrument Track"),
+        Some("New MIDI Track"),
+        None,
+        Some("Duplicate Track"),
+        Some("Delete Track"),
+        Some("Rename Track"),
+        Some("Bounce in Place"),
+        None,
+        Some("Select Previous Track"),
+        Some("Select Next Track"),
+        None,
+        Some("Make Mine"),
+    ];
+    if core_control::track_flags::OFFERED {
+        let hiding = ["Hide Track", "Show All Hidden Tracks", "Lock Track"];
+        want.splice(9..9, hiding.map(Some).into_iter().chain([None]));
+    }
+    assert_eq!(titles, want);
     doc.select_track(31, false);
     let m = menu_model(Some(&doc), &keymap);
     assert_eq!(item(&m, "Track", "Make Mine").0, "track.make_mine");
@@ -2488,4 +2501,65 @@ fn the_help_items_dispatch_their_actions() {
     assert!(is("help.manual", &menus::OpenManual));
     assert!(is("help.shortcuts", &menus::OpenShortcuts));
     assert!(is("help.save_log", &menus::SaveLogFile));
+}
+
+/// Hiding and locking tracks are in the Track menu once the app offers
+/// them; Lock Track then reads Unlock Track on locked tracks.
+#[test]
+fn the_track_menu_hides_and_locks_when_offered() {
+    use core_control::track_flags::{IDS, OFFERED};
+    let fake = demo_fake();
+    let mut lanes = fake.lanes_of(3);
+    lanes[1].locked = true;
+    fake.set_lanes(3, lanes);
+    let mut doc = DocumentModel::new(Arc::new(fake)).unwrap();
+    for (lane, lock) in [(30, "Lock Track"), (31, "Unlock Track")] {
+        doc.select_track(lane, false);
+        let m = menu_model(Some(&doc), &Keymap::default());
+        let track = menu_of(&m, "Track").iter();
+        let rows: Vec<_> = track
+            .filter_map(|i| match i {
+                ItemSpec::Command {
+                    id, title, enabled, ..
+                } if IDS.contains(id) => Some((title.as_str(), *enabled)),
+                _ => None,
+            })
+            .collect();
+        let want = [
+            ("Hide Track", true),
+            ("Show All Hidden Tracks", false),
+            (lock, true),
+        ];
+        assert_eq!(rows, if OFFERED { &want[..] } else { &[] });
+    }
+}
+
+/// The menus are made in every frame: with hidden tracks and a selection,
+/// a second time without a change goes through no hidden track, and reads
+/// nothing.
+#[test]
+fn menus_made_again_look_through_no_hidden_track() {
+    let fake = Arc::new(demo_fake());
+    let mut lanes = fake.lanes_of(3);
+    lanes[1].hidden = true;
+    let (seen, hidden) = (lanes[0].id, lanes[1].id);
+    fake.set_lanes(3, lanes);
+    for (id, lane) in [(900, seen), (901, hidden)] {
+        let note = vizdaw_ffi::EventKindRow::Note;
+        fake.set_events(3, lane, vec![vizdaw_ffi::EventRow::blank(id, 0, note)]);
+    }
+    let mut doc = doc_of(&fake);
+    let keymap = Keymap::default();
+    doc.set_selection(vizdaw_ffi::SelectionRow {
+        time_range: None,
+        lanes: vec![vizdaw_ffi::LaneRef { seq: 3, lane: seen }],
+        events: vec![900, 901],
+    });
+    let first = menu_model(Some(&doc), &keymap);
+    assert!(item(&first, "Edit", "Copy").3);
+    let (walks, reads) = (doc.hidden_walks(), fake.event_reads());
+    assert!(walks.0 > 0, "the first looks");
+    let again = menu_model(Some(&doc), &keymap);
+    assert_eq!(item(&again, "Edit", "Copy"), item(&first, "Edit", "Copy"));
+    assert_eq!((doc.hidden_walks(), fake.event_reads()), (walks, reads));
 }

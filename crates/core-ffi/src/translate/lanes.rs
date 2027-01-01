@@ -21,8 +21,9 @@ pub const MASTER_NAME: &str = "The master can't be renamed.";
 /// The refusal of a MIDI destination on an audio track.
 pub const AUDIO_DESTINATION: &str = "Only a MIDI or instrument track has a MIDI destination.";
 
-/// `track.set_flags`: the track's mute and solo (at least one), never
-/// its arm.
+/// `track.set_flags`: the track's mute and solo, and whether it is hidden
+/// and locked (at least one of the four), never its arm. It is unlocked
+/// first and locked last.
 pub(crate) fn set_flags(
     doc: &Document,
     id: &str,
@@ -31,18 +32,40 @@ pub(crate) fn set_flags(
 ) -> Result<Vec<Command>, VizError> {
     let (seq, lane) = track(id, doc, args)?;
     let (mute, solo) = (opt_flag(id, args, "mute")?, opt_flag(id, args, "solo")?);
-    if mute.is_none() && solo.is_none() {
-        return Err(model(format!(
-            "{id}: give at least one of `mute` and `solo`"
-        )));
-    }
-    Ok(vec![Command::Lane(LaneCmd::SetFlags {
+    let hidden = opt_flag(id, args, "hidden")?;
+    let locked = opt_flag(id, args, "locked")?;
+    let lock = |on| {
+        locked
+            .filter(|l| *l == on)
+            .map(|locked| LaneCmd::SetLocked {
+                seq,
+                lanes: vec![lane],
+                locked,
+            })
+    };
+    let flags = (mute.is_some() || solo.is_some()).then_some(LaneCmd::SetFlags {
         seq,
         lane,
         mute,
         solo,
         arm: None,
-    })])
+    });
+    let hide = hidden.map(|hidden| LaneCmd::SetHidden {
+        seq,
+        lanes: vec![lane],
+        hidden,
+    });
+    let steps = [lock(false), flags, hide, lock(true)];
+    let cmds: Vec<Command> = steps.into_iter().flatten().map(Command::Lane).collect();
+    if cmds.is_empty() {
+        let flags = if core_control::track_flags::OFFERED {
+            "`mute`, `solo`, `hidden` and `locked`"
+        } else {
+            "`mute` and `solo`"
+        };
+        return Err(model(format!("{id}: give at least one of {flags}")));
+    }
+    Ok(cmds)
 }
 
 /// `mixer.rename_strip`: any strip but the master, to a name the track

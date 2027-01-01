@@ -11,6 +11,7 @@
 //! no longer what the song plays.
 
 use crate::bounce::strip_name;
+use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
 use crate::loops_out::lost;
 use crate::media::OfflineReasonRow;
@@ -20,10 +21,12 @@ use core_model::automation::AutomationTarget;
 use core_model::command::bounce::bounced_names;
 use core_model::command::looper::LooperCmd;
 use core_model::command::{Command, apply};
+use core_model::diff::shown_name;
 use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::error::ModelError;
 use core_model::event::EventBody;
 use core_model::ids::{DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::lock::refuse_locked;
 use core_model::mixer::{AuxSend, Mixer, PluginSlot, Strip, StripKind};
 use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::query::bounced::{
@@ -67,8 +70,9 @@ pub struct InPlaceCheckRow {
     pub refusal: Option<String>,
     /// Set: ask this before starting.
     pub question: Option<String>,
-    /// What it will do, one line for each source track.
-    pub will: Vec<String>,
+    /// What it will do, one line for each source track, as Co-Producer's
+    /// preview says it.
+    pub will: Vec<ChangeItemRow>,
     /// What else to know.
     pub notes: Vec<String>,
 }
@@ -751,6 +755,12 @@ fn ready(
     if chosen.is_empty() {
         return Ok(Err("Choose a track or some regions to bounce.".into()));
     }
+    // The command refuses this too: here it is known before anything renders.
+    for p in chosen.iter().filter(|p| p.regions.is_some()) {
+        if let Err(e) = refuse_locked(doc, seq, p.lane) {
+            return Ok(Err(e.to_string()));
+        }
+    }
     let heard = hear(doc, seq, &chosen, tail_cap)?;
     for h in &heard {
         let name = track_name(doc, seq, h.part.lane);
@@ -875,7 +885,7 @@ fn question(doc: &Document, seq: SeqId, parts: &[Heard], gone: &Gone<'_>) -> Opt
 
 /// A line for each source. How many of an instrument's outputs sound is known
 /// only when they are rendered.
-fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
+fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
     let channels = |h: &Heard| -> Vec<(LaneId, StripId)> {
         let channels = h.taken.channels.iter();
         channels.map(|c| (h.part.lane, c.strip)).collect()
@@ -885,15 +895,23 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<String> {
     let line = |h: &Heard| {
         let count = h.taken.channels.len();
         let new: Vec<String> = names.by_ref().take(count).collect();
-        let new = match new.as_slice() {
-            [one] => one.clone(),
+        let to = match new.as_slice() {
+            [one] => format!("a new track \"{}\"", shown_name(one)),
             _ => format!("a new track for each of its {count} channels that sounds"),
         };
+        let what = match h.regions() {
+            None => String::new(),
+            Some(1) => "1 region ".into(),
+            Some(n) => format!("{n} regions "),
+        };
         let name = track_name(doc, seq, h.part.lane);
-        match h.regions() {
-            None => format!("{name} becomes {new}, and is muted."),
-            Some(1) => format!("{name}: 1 region becomes {new}, and is muted."),
-            Some(n) => format!("{name}: {n} regions become {new}, and are muted."),
+        // Who is asked may not see it.
+        let hidden = doc.lane(seq, h.part.lane).is_ok_and(|l| l.hidden);
+        let hidden = if hidden { ", hidden" } else { "" };
+        ChangeItemRow {
+            thing: format!("Track {}{hidden}", shown_name(&name)),
+            change: format!("{what}bounced to {to}, then muted"),
+            composers_work: true,
         }
     };
     parts.iter().map(line).collect()

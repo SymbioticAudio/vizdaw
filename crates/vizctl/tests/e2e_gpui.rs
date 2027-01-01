@@ -12455,3 +12455,75 @@ fn a_loop_is_recorded_saved_and_sent_to_a_track() {
     assert_eq!(inside.iter().filter(quiet).count(), 0, "the loop is heard");
     app.quit();
 }
+
+/// The tracks of the shown sequence as (name, muted), from the top.
+fn mutes(app: &mut App, w: &Value) -> Vec<(String, bool)> {
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let lanes = d["lanes"].as_array().unwrap().iter();
+    lanes
+        .map(|l| {
+            let name = l["name"].as_str().unwrap().to_owned();
+            (name, l["mute"].as_bool().unwrap())
+        })
+        .collect()
+}
+
+/// Bounce in Place: a track of the demo song bounced, taken back, done again,
+/// saved and opened by a new app. An app that runs offline never makes the
+/// built-in synth, so its tracks make no sound here, and the bounce says so.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn bounce_in_place_and_back() {
+    const ID: &str = "track.bounce_in_place";
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = d["selected_seq"].as_u64().unwrap();
+    let lane = |d: &Value, name: &str| {
+        let mut lanes = d["lanes"].as_array().unwrap().iter();
+        lanes.find(|l| l["name"] == name).unwrap()["id"].clone()
+    };
+    let before = mutes(&mut app, &w);
+    let params = json!({"id": ID, "window": w, "params": {"seq": seq, "lane": lane(&d, "Chords")}});
+    let e = app.call_err("command.run", params);
+    let silent = "Chords made no sound, so nothing was added.";
+    assert!(e.message.contains(silent), "{e}");
+    assert_eq!(mutes(&mut app, &w), before);
+
+    let src = home.path().join("Tone.caf");
+    audio_file(&src, 96_000);
+    let params = json!({"path": src, "seq": seq, "tick": 0});
+    run_in(&mut app, &w, "media.import", params);
+    let before = mutes(&mut app, &w);
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let (name, _) = before.last().unwrap().clone();
+    let id = lane(&d, &name);
+    let r = run_in(&mut app, &w, ID, json!({"seq": seq, "lane": id}));
+    assert_eq!(r["undo"], "Bounce in Place", "{r}");
+    let mut after = before.clone();
+    after.last_mut().unwrap().1 = true;
+    after.push((format!("{name} (bounced)"), false));
+    assert_eq!(
+        mutes(&mut app, &w),
+        after,
+        "below its source, which is muted"
+    );
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    assert_eq!(mutes(&mut app, &w), before);
+    run_in(&mut app, &w, "edit.redo", json!({}));
+    assert_eq!(mutes(&mut app, &w), after);
+    let saved = home.path().join("Bounced.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    assert_eq!(mutes(&mut app, &w), after);
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    let media = m["items"].as_array().unwrap_or_else(|| panic!("{m}"));
+    assert_eq!(media.len(), 2, "{m}");
+    assert!(media.iter().all(|m| m["offline"] == false), "{m}");
+    assert!(media.iter().any(|m| m["origin"] == "bounced"), "{m}");
+    app.quit();
+}

@@ -231,8 +231,9 @@ impl DocumentModel {
         let extra = key.lanes.as_deref();
         let wanted = |row: &LaneRow| match (key.target.lane(), extra) {
             (Some(lane), _) => row.id == lane || extra.is_some_and(|e| e.contains(&row.id)),
+            // Named in the Tracks menu: a hidden track shows on purpose.
             (None, Some(exact)) => exact.contains(&row.id),
-            (None, None) => shown_by_default(row),
+            (None, None) => !row.hidden && shown_by_default(row),
         };
         let rows = self.lane_rows_read(seq);
         let mut fresh = rows.fresh;

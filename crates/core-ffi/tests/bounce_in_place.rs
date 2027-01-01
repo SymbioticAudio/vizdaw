@@ -28,8 +28,8 @@ use vizdaw_ffi::host::set_fake_input;
 use vizdaw_ffi::recovery::set_autosave_interval_ms;
 use vizdaw_ffi::{
     AutomationTargetRow, BitDepthRow, BounceRequestRow, ContainerRow, EditCommand, EventEdit,
-    EventKindRow, EventRow, JobRow, JobStateRow, LaneEdit, ProjectFormatRow, RecordSpecRow,
-    Session, VizError,
+    EventKindRow, EventRow, ImportTargetRow, JobRow, JobStateRow, LaneEdit, ProjectFormatRow,
+    RecordSpecRow, Session, VizError,
 };
 
 #[test]
@@ -557,10 +557,7 @@ fn save_as_during_a_render_is_refused() {
     let Err(VizError::Busy { message }) = d.x.s.save_as(to.display().to_string()) else {
         panic!("it was saved");
     };
-    assert_eq!(
-        message,
-        "Wait for the import or conversion to finish, then save."
-    );
+    assert_eq!(message, "Wait for the bounce to finish, then save.");
     assert!(!to.exists());
     d.x.s.debug_hold_jobs(false).unwrap();
     assert_eq!(d.made(job).len(), 1);
@@ -864,8 +861,8 @@ fn a_keys_fader_that_is_being_written_makes_it_stale() {
     done(d.x);
 }
 
-const WAITS: &str = "The bounce is ready. It waits for the automation that is being \
-                     written on Pad. Stop the song to add it now.";
+const WAITS: &str = "Stop the song to add the bounce. It waits for the automation that is \
+                     being written on Pad.";
 
 /// "Pad" with a fader that its channel's mode writes, in a song that plays on
 /// for a while.
@@ -938,14 +935,23 @@ impl Fading {
 
     #[track_caller]
     fn still_waits(&self, job: u64) {
+        self.still_waits_with(job, WAITS);
+    }
+
+    #[track_caller]
+    fn still_waits_with(&self, job: u64, why: &str) {
         for _ in 0..5 {
             self.d.x.s.idle().unwrap();
         }
         let row = self.d.x.s.job(job).unwrap();
         assert_eq!(row.state, JobStateRow::Running, "{row:?}");
-        assert_eq!(row.message.as_deref(), Some(WAITS));
-        assert_eq!(self.d.lanes().len(), 2);
-        assert_eq!(self.d.on_disk().len(), 2);
+        assert_eq!(row.message.as_deref(), Some(why));
+        // Stop puts the moves so far on a track of their own.
+        let lanes = self.d.lanes();
+        let added = lanes.iter().any(|(name, _)| name.contains("(bounced)"));
+        assert!(!added, "{lanes:?}");
+        let files = self.d.on_disk();
+        assert_eq!(files.len(), 2, "{files:?}");
     }
 
     /// It is done, and the new track's fader goes where the old one's goes.
@@ -1051,6 +1057,52 @@ fn it_does_not_wait_for_a_fader_that_is_not_written() {
     assert_eq!(row.state, JobStateRow::Done, "{row:?}");
     assert!(x.d.x.s.transport().unwrap().playing);
     x.d.x.s.stop().unwrap();
+    done(x.d.x);
+}
+
+/// The song stands, so stopping it is no help.
+#[test]
+fn a_hand_still_on_the_fader_after_stop_is_told_to_let_go() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.play();
+    x.hold();
+    let job = x.waits();
+    x.d.x.s.stop().unwrap();
+    x.d.x
+        .until("the stop", || !x.d.x.s.transport().unwrap().playing);
+    x.still_waits_with(
+        job,
+        "Let go of the control to add the bounce. It waits for the automation that is being \
+         written on Pad.",
+    );
+    let to = x.d.dir.path().join("Q.vizdaw").display().to_string();
+    x.d.save_as_waits(
+        &to,
+        "A bounce waits to be added. Let go of the control, then save.",
+    );
+    x.release();
+    x.landed(job);
+    x.d.x.s.save_as(to).unwrap();
+    done(x.d.x);
+}
+
+/// Waiting does not help: the song plays on.
+#[test]
+fn save_as_while_it_waits_says_to_stop_the_song() {
+    let _g = serial();
+    let x = Fading::new(AutomationModeRow::Touch);
+    x.play();
+    x.hold();
+    let job = x.waits();
+    let to = x.d.dir.path().join("Q.vizdaw").display().to_string();
+    let why = "A bounce waits to be added. Stop the song, then save.";
+    x.d.save_as_waits(&to, why);
+    x.release();
+    x.d.save_as_waits(&to, why);
+    x.d.x.s.stop().unwrap();
+    x.landed(job);
+    x.d.x.s.save_as(to).unwrap();
     done(x.d.x);
 }
 
@@ -1228,6 +1280,16 @@ impl Disk {
         let doc = self.doc();
         let lanes = &doc.sequence(self.x.seq).unwrap().lanes;
         lanes.iter().map(|l| (l.name.clone(), l.mute)).collect()
+    }
+
+    /// Save As to `to` is refused, and nothing is written.
+    #[track_caller]
+    fn save_as_waits(&self, to: &str, why: &str) {
+        let Err(VizError::Busy { message }) = self.x.s.save_as(to.into()) else {
+            panic!("it was saved");
+        };
+        assert_eq!(message, why);
+        assert!(!Path::new(to).exists());
     }
 
     fn undo_label(&self) -> Option<String> {
@@ -1779,4 +1841,143 @@ fn a_plug_in_that_reports_automation() {
         }
         done(d.x);
     }
+}
+
+// Locked and hidden tracks, and an import that is at work.
+
+fn flag(d: &Disk, edit: LaneEdit) {
+    d.x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+}
+
+fn lock(d: &Disk, lane: LaneId) {
+    let (seq, lanes) = (d.x.seq.0, vec![lane.0]);
+    let locked = true;
+    flag(d, LaneEdit::SetLocked { seq, lanes, locked });
+}
+
+fn hide(d: &Disk, lane: LaneId) {
+    let (seq, lanes) = (d.x.seq.0, vec![lane.0]);
+    let hidden = true;
+    flag(d, LaneEdit::SetHidden { seq, lanes, hidden });
+}
+
+#[test]
+fn regions_of_a_locked_track_start_nothing() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let region = s.region(pad, 3, 2);
+    let d = s.saved(&[]);
+    lock(&d, pad);
+    let Err(VizError::Model { message }) = d.ask(&[], &[region], true) else {
+        panic!("it started");
+    };
+    assert_eq!(message, "Pad is locked. Nothing was changed.");
+    done(d.x);
+}
+
+/// A whole track lands, as a mute is free. Regions add nothing, and their
+/// file goes.
+#[test]
+fn a_track_locked_during_the_render() {
+    let _g = serial();
+    let mut s = Song::new();
+    let pad = s.pad;
+    let region = s.region(pad, 3, 2);
+    let d = s.saved(&[]);
+    let (lanes, files) = (d.lanes(), d.on_disk());
+    d.x.s.debug_hold_jobs(true).unwrap();
+    let job = d.ask(&[], &[region], false).unwrap();
+    lock(&d, pad);
+    d.x.s.debug_hold_jobs(false).unwrap();
+    let why = "Pad is locked. Nothing was changed.";
+    nothing_added(&d, &d.wait(job), why, &lanes, &files);
+    assert!(!d.doc().event(region).unwrap().0.mute);
+    d.x.s.undo().unwrap();
+    let before = d.doc();
+    let row = meanwhile(&d, pad, |_| lock(&d, pad));
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    let doc = d.doc();
+    let (_, new) = d.report(row.id);
+    let [old, new] = [pad, new[0]].map(|l| doc.lane(d.x.seq, l).unwrap());
+    assert!(old.mute && old.locked && !new.mute && !new.locked);
+    assert_eq!(old.takes, before.lane(d.x.seq, pad).unwrap().takes);
+    done(d.x);
+}
+
+/// Hiding a track changes nothing that is heard: not a source's, nor a key's.
+#[test]
+fn a_hidden_key_is_still_heard() {
+    let _g = serial();
+    let mut s = Song::played();
+    let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+    let instrument = plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+    let (dest, _) = s.b.plugin_dest("Kick", instrument).unwrap();
+    let key = s.b.lane(seq, "Kick", Some(dest)).unwrap();
+    s.notes(key, vec![note(0, 1)]);
+    let kick = s.b.strip_of(StripKind::Instrument(dest)).unwrap();
+    s.key(strip, kick, plugin("vizdaw.test.ducker", "Test Ducker"));
+    let d = s.saved(&[]);
+    let file = || d.made(d.start(&[pad]).unwrap()).remove(0).left;
+    let shown = file();
+    d.x.s.undo().unwrap();
+    hide(&d, key);
+    hide(&d, pad);
+    assert!(file() == shown, "the same duck");
+    d.x.s.undo().unwrap();
+    let (mute, solo, arm) = (Some(true), None, None);
+    let (seq, lane) = (seq.0, key.0);
+    flag(
+        &d,
+        LaneEdit::SetFlags {
+            seq,
+            lane,
+            mute,
+            solo,
+            arm,
+        },
+    );
+    assert!(file() != shown, "the key is what ducks it");
+    done(d.x);
+}
+
+/// The new track shows, also when its source hides while it is made.
+#[test]
+fn a_track_hidden_during_the_render() {
+    let _g = serial();
+    let (d, pad, _) = two();
+    let row = meanwhile(&d, pad, |_| hide(&d, pad));
+    assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+    let (_, new) = d.report(row.id);
+    let hidden = |l| d.doc().lane(d.x.seq, l).unwrap().hidden;
+    assert!(hidden(pad) && !hidden(new[0]));
+    done(d.x);
+}
+
+/// An audio import may put its region on the source.
+#[test]
+fn an_audio_import_is_waited_for() {
+    let _g = serial();
+    let (d, pad, vox) = two();
+    let s = &d.x.s;
+    s.debug_hold_jobs(true).unwrap();
+    let target = ImportTargetRow {
+        seq: d.x.seq.0,
+        lane: Some(vox.0),
+        tick: 8 * Q,
+    };
+    let from = d.pkg.join("Media/vox.caf").display().to_string();
+    let import = s.import_audio(vec![from], Some(target)).unwrap();
+    let why = "Wait for the import to finish.";
+    refusal(d.x.tracks(&[vox]), why);
+    for lane in [vox, pad] {
+        let Err(VizError::Busy { message }) = d.start(&[lane]) else {
+            panic!("it started");
+        };
+        assert_eq!(message, why);
+    }
+    s.debug_hold_jobs(false).unwrap();
+    assert_eq!(d.wait(import).state, JobStateRow::Done);
+    assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
+    done(d.x);
 }

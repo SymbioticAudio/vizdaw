@@ -14,6 +14,7 @@ use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::groups::{MAX_MEMBERS, group_of, vca_label, vcas_of};
 use crate::ids::{AnyId, DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use crate::lane::Lane;
+use crate::lock::refuse_locked;
 use crate::marks::SUFFIX;
 use crate::mixer::{Strip, StripKind};
 use crate::query::bounced::{
@@ -166,6 +167,11 @@ impl<'a> Before<'a> {
                 None => {}
             }
             doc.lane(seq, t.part.lane)?;
+            if t.part.regions.is_some() {
+                // Also when their mute would change nothing. Muting all of a
+                // locked track is free.
+                refuse_locked(doc, seq, t.part.lane)?;
+            }
             for id in t.part.regions.iter().flatten() {
                 let at = doc.locate(*id)?;
                 if (at.seq, at.lane) != (seq, t.part.lane) {

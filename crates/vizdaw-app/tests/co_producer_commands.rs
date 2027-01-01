@@ -520,6 +520,7 @@ fn the_fake_scripts_what_the_core_answers() {
     let row = PreviewRow {
         token: "abc".into(),
         needs_yes: true,
+        always_asks: false,
         items: vec![ChangeItemRow {
             thing: "Track".into(),
             change: "Deleted".into(),

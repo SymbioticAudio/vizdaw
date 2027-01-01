@@ -42,8 +42,8 @@ fn with_insert(plugin: PluginRef) -> (Document, PluginInstanceId) {
 }
 
 #[test]
-fn this_build_writes_version_18() {
-    assert_eq!(VERSION, 18);
+fn this_build_writes_version_20() {
+    assert_eq!(VERSION, 20);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_v16_song_opens_and_saves_unchanged() {
     let back = from_json(&v.to_string()).unwrap();
     assert_eq!(back, d);
     let saved: Value = serde_json::from_str(&to_json(&back).unwrap()).unwrap();
-    assert_eq!(saved["version"], json!(18));
+    assert_eq!(saved["version"], json!(20));
     assert_eq!(saved["document"], v["document"]);
 }
 
@@ -79,7 +79,7 @@ fn a_builtin_slot_round_trips() {
     let text = to_json(&d).unwrap();
     assert!(text.contains("\"format\": \"builtin\""), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], json!(18));
+    assert_eq!(v["version"], json!(20));
     let back = from_json(&text).unwrap();
     assert_eq!(back, d);
     let master = back.mixer().master();
@@ -98,12 +98,12 @@ fn an_unknown_builtin_id_loads() {
 }
 
 #[test]
-fn a_v19_song_is_refused_as_newer() {
+fn a_v21_song_is_refused_as_newer() {
     let (d, _) = with_insert(builtin("reverb", "Reverb"));
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
-    v["version"] = json!(19);
+    v["version"] = json!(21);
     assert_eq!(
         from_json(&v.to_string()),
-        Err(ModelError::NewerFormat { found: 19 })
+        Err(ModelError::NewerFormat { found: 21 })
     );
 }

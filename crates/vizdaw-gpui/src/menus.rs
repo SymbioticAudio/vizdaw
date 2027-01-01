@@ -765,6 +765,7 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
         ("edit.undo", Some(d)) => d.undo_title(),
         ("edit.redo", Some(d)) => d.redo_title(),
         ("modify.again", Some(d)) => vizdaw_app::select_modify::modify_again_title(d.last_modify()),
+        ("track.lock", Some(d)) => vizdaw_app::track_flags::lock_title(d).to_owned(),
         _ => registry::find(id).map_or(id, |c| c.title).to_owned(),
     };
     let checked = matches!(
@@ -814,6 +815,34 @@ fn close_detail(front: Option<&DocumentModel>, keymap: &Keymap, torn_front: bool
         *enabled |= torn_front && front.is_some();
     }
     item
+}
+
+/// The Track menu. Hiding and locking are in it once the app offers them.
+fn track_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+    let cmd = |id| command(id, front, keymap);
+    let mut items = vec![
+        cmd("track.new_audio"),
+        cmd("track.new_instrument"),
+        cmd("track.new_midi"),
+        ItemSpec::Separator,
+        cmd("track.duplicate"),
+        cmd("track.delete"),
+        cmd("track.rename"),
+        cmd("track.bounce_in_place"),
+        ItemSpec::Separator,
+    ];
+    if core_control::track_flags::OFFERED {
+        items.extend(core_control::track_flags::IDS.iter().map(|id| cmd(id)));
+        items.push(ItemSpec::Separator);
+    }
+    items.extend([
+        cmd("track.select_previous"),
+        cmd("track.select_next"),
+        // `S/AppCommands.swift:273-274`.
+        ItemSpec::Separator,
+        cmd("track.make_mine"),
+    ]);
+    items
 }
 
 /// The Audio menu (owner, 2026-12-21: it was Region): each of
@@ -999,24 +1028,7 @@ pub fn menu_model_in(
                 ],
             ),
             menu("Modify", modify_items(front, keymap)),
-            menu(
-                "Track",
-                vec![
-                    cmd("track.new_audio"),
-                    cmd("track.new_instrument"),
-                    cmd("track.new_midi"),
-                    ItemSpec::Separator,
-                    cmd("track.duplicate"),
-                    cmd("track.delete"),
-                    cmd("track.rename"),
-                    ItemSpec::Separator,
-                    cmd("track.select_previous"),
-                    cmd("track.select_next"),
-                    // `S/AppCommands.swift:273-274`.
-                    ItemSpec::Separator,
-                    cmd("track.make_mine"),
-                ],
-            ),
+            menu("Track", track_items(front, keymap)),
             menu("Audio", audio_items(front, keymap)),
             menu("MIDI", midi_items(front, keymap)),
             menu("Transport", transport_items(front, keymap)),

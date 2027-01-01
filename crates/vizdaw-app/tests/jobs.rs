@@ -399,6 +399,7 @@ fn cancelling_a_job_asks_the_session() {
         id: 1,
         kind: JobKindRow::Import,
         progress: 0.4,
+        text: "Importing audio…".into(),
     };
     assert_eq!(m.banners(), vec![banner.clone()]);
     assert_eq!(banner.button().as_deref(), Some("Cancel"));

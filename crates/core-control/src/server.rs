@@ -10,9 +10,9 @@
 //! A server has a [`Role`]. The developer channel (the default) answers
 //! every command but the `co_producer.*` ones, which it refuses with
 //! `not_allowed`. A Co-Producer server (plan 8a) runs every validated call
-//! through [`crate::co_producer::admit`] before it is queued, so a refused
-//! call never reaches the app; it answers `commands.list` with the
-//! Co-Producer's filtered list, and allows one `ui.screenshot` a second.
+//! through [`crate::co_producer::admit_from_socket`] before it is queued,
+//! so a refused call never reaches the app; it answers `commands.list` with
+//! the Co-Producer's filtered list, and allows one `ui.screenshot` a second.
 //!
 //! Nothing here panics on input: every line becomes a reply.
 
@@ -49,7 +49,7 @@ pub enum Role {
     /// The developer control channel: every command but `co_producer.*`.
     #[default]
     Developer,
-    /// The Co-Producer socket: only what [`co_producer::admit`] allows.
+    /// The Co-Producer socket: only what [`co_producer::admit_from_socket`] allows.
     CoProducer,
 }
 
@@ -936,7 +936,7 @@ fn gate(s: &Shared, cmd: &str, command: &Command) -> Result<Option<Slot>, Contro
         ))),
         Role::Developer => Ok(None),
         Role::CoProducer => {
-            co_producer::admit(command)?;
+            co_producer::admit_from_socket(command)?;
             if matches!(command, Command::UiScreenshot { .. }) {
                 let mut last = lock(&s.last_shot);
                 let now = Instant::now();

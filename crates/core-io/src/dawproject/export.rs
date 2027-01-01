@@ -39,6 +39,7 @@ use crate::IoError;
 use crate::midi_out::{self, file_start, start_bpm, start_meters};
 use crate::names::safe_part;
 use crate::report::{ItemKind, Report};
+use crate::unlocked::unlocked;
 use core_model::automation::{AutomationMode, AutomationTarget, automated_targets, slot_params};
 use core_model::command::{Command, EventCmd, apply};
 use core_model::document::{DestKind, Document, SlotOwner};
@@ -294,6 +295,9 @@ pub const KEYBOARD_SLOTS: &str = "Keyboard slots";
 pub const INPUT_FX: &str = "Input effects";
 /// Left out: track inputs, record arm and monitoring (by track).
 pub const INPUTS: &str = "Track inputs and monitoring";
+/// Left out: that a track is hidden or locked (by track). The track itself
+/// is written.
+pub const HIDDEN_LOCKED: &str = "Which tracks are hidden or locked (the tracks are kept)";
 /// Left out: MPE input decoding (by track).
 pub const MPE_INPUT: &str = "MPE input settings";
 /// Left out: drum rows (by track).
@@ -677,8 +681,8 @@ fn unmute_top_level(
         events: muted.iter().copied().collect(),
         mute: false,
     });
-    let copy = apply(doc, &cmd).map_err(unwritable)?.doc;
-    Ok((copy, muted))
+    let copy = unlocked(doc, s.id).and_then(|d| apply(&d, &cmd));
+    Ok((copy.map_err(unwritable)?.doc, muted))
 }
 
 /// How a track's half reaches the mixer.
@@ -1340,6 +1344,9 @@ fn vizdaw_only(doc: &Document, s: &Sequence, report: &mut Report) {
         }
         if l.input.is_some() || l.arm || l.monitor != MonitorMode::Auto {
             report.add(ItemKind::LeftOut, INPUTS, name());
+        }
+        if l.hidden || l.locked {
+            report.add(ItemKind::LeftOut, HIDDEN_LOCKED, name());
         }
         if l.mpe.is_some() {
             report.add(ItemKind::LeftOut, MPE_INPUT, name());

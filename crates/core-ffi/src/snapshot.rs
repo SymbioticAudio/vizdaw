@@ -41,6 +41,9 @@ pub struct DocSnapshot {
     /// shortened or dropped; plan 6c), empty for every other snapshot.
     #[uniffi(default = [])]
     pub edit_notes: Vec<String>,
+    /// Some track of some sequence is hidden.
+    #[uniffi(default = false)]
+    pub hidden_tracks: bool,
 }
 
 /// A keyboard slot: one key plus a modifier bitmask (1 = shift,
@@ -139,6 +142,12 @@ pub struct LaneRow {
     /// 8b Ruling 1).
     #[uniffi(default)]
     pub co_producer: bool,
+    /// Left out of the arrangement; it plays all the same.
+    #[uniffi(default)]
+    pub hidden: bool,
+    /// Its content is locked against changes.
+    #[uniffi(default)]
+    pub locked: bool,
 }
 
 /// One take of a lane, in order (plan 5c-2 takes Task 1).
@@ -306,6 +315,8 @@ pub fn lane_rows(doc: &Document, seq: u64) -> Result<Vec<LaneRow>, VizError> {
                 takes,
                 active_take_id: l.active_take.0,
                 co_producer: l.co_producer,
+                hidden: l.hidden,
+                locked: l.locked,
             })
         })
         .collect()

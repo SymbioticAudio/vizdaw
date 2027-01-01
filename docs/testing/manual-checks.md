@@ -115,6 +115,17 @@ its slice.
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
 | M92 | Tap Tempo: a song at 90 BPM, then one at 170 BPM, with the click on and playing. Tap at least eight times along to the click with the **Tap** button, then with a key given to Tap Tempo in Settings › Keys, then with a MIDI pad learned there. Undo between runs. Then hold the key down | Each run sets a tempo within 1 BPM of the song's, once, about two beats after the last tap. One Undo puts the old one back. A held key is one tap. | open |
+| M93 | (Hide and lock) Record on a track. While it records, try to lock it and to hide it, then press Undo several times. Stop | Locking and hiding are refused, with a reason. The take lands. | open |
+| M94 | (Hide and lock) Lock a track whose strip is in Write, play, and ride its fader on a motor-fader controller | You hear the fader. No points are written, and there is one message. | open |
+| M95 | (Hide and lock) Press a locked track's arm button on a controller | The track stays off, and so does the button's light. | open |
+| M96 | (Hide and lock) Solo a track, hide it, and then look for why the rest is silent | "1 hidden, 1 soloed" above the track headers is easy to find. | open |
+| M97 | (Hide and lock) Lock and hide tracks, save, quit, reopen, and unlock | Everything is as it was. | open |
+| M98 | (Bounce in Place) Bounce a pad on a plug-in instrument with a send to a shared reverb. Mute and unmute the old and the new track in turn to compare | No jump in level, place or tail. | open |
+| M99 | (Bounce in Place) Start a bounce of a long track, and keep playing and editing another track while it runs. Start it again and press **Cancel** | No dropouts. Cancel answers at once, and nothing is added. | open |
+| M100 | (Bounce in Place) Bounce a kick that a compressor on the bass listens to | The bass ducks as before. | open |
+| M101 | (Bounce in Place) While a track is being bounced, turn a knob in its instrument's own window | Nothing is added, and the status line says why. | open |
+| M102 | (Bounce in Place) Bounce a plug-in with random modulation | It sounds a little different, as the manual says. | open |
+| M103 | (Bounce in Place) M98–M101 with an AU instrument (macOS only) | As there. | open |
 
 ## Linux (your desktop)
 
@@ -195,6 +206,9 @@ its slice.
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
 | L76 | As M92 | Linux (XWayland). As written there; above all, holding the key stays one tap. | open |
+| L77 | As M93–M97 | Linux (XWayland). | open |
+| L78 | As M98–M102 | Linux (XWayland). | open |
+| L79 | (Bounce in Place) M98–M101 with a CLAP and with a VST3 instrument, and the song on a slow disk | As there. | open |
 
 ## Windows (lab PC)
 

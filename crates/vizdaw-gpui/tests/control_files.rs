@@ -307,6 +307,41 @@ fn a_cancelled_job_answers_once(cx: &mut TestAppContext) {
     assert_eq!(e.message, "the job was cancelled");
 }
 
+/// Bounce in Place answers when its tracks are there, with what was done;
+/// what is missing is an error that starts nothing.
+#[gpui::test]
+fn bounce_in_place_answers_when_it_has_landed(cx: &mut TestAppContext) {
+    use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow};
+    let s = setup(cx);
+    s.fake.set_in_place_check(InPlaceCheckRow {
+        question: Some("Reverb X is missing. Bounce Groove without it?".into()),
+        ..Default::default()
+    });
+    let run = |params| json!({ "id": "track.bounce_in_place", "params": params });
+    let token = s.calls.push("command.run", run(json!({ "lane": 30 })));
+    pump(&s, cx);
+    let e = s.calls.replies_to(token)[0].clone().unwrap_err();
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    assert!(e.message.contains("Reverb X is missing."), "{}", e.message);
+    assert!(s.fake.jobs_started().is_empty());
+    let said = "Bounced Groove to “Groove (bounced)”.";
+    s.fake.script_job(JobScript::done().steps(&[0.2, 0.6, 0.8]));
+    s.fake.set_in_place_report(InPlaceReportRow {
+        new_lanes: vec![32],
+        sentences: vec![said.into()],
+    });
+    let yes = json!({ "lane": 30, "without_missing": true });
+    let token = s.calls.push("command.run", run(yes));
+    pump(&s, cx);
+    assert!(s.calls.replies_to(token).is_empty(), "its file is made");
+    for _ in 0..6 {
+        pump(&s, cx);
+    }
+    let replies = s.calls.replies_to(token);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].clone().unwrap()["status"], said);
+}
+
 #[gpui::test]
 fn a_job_still_running_after_ten_minutes_answers_the_expiry(cx: &mut TestAppContext) {
     let s = setup(cx);

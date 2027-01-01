@@ -45,6 +45,7 @@ use vizdaw_ffi::surfaces::{
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
 use vizdaw_ffi::synth::MeasureRow;
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, AudioSettingsRow, BounceCheckRow,
@@ -57,6 +58,7 @@ use vizdaw_ffi::{
 };
 use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, NoteInRow, OverviewRows};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 
 /// What a plugin timer tick brought (the core's `IdleUpdate`, the parts
 /// the app reads).
@@ -107,6 +109,8 @@ pub trait DocSession: Send + Sync {
     /// steps, and whether the slots changed.
     fn idle(&self) -> Result<IdleNews, VizError>;
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError>;
+    /// Where every track plays (the mixer's hidden channels).
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError>;
     fn new_track(
         &self,
         seq: u64,
@@ -581,6 +585,14 @@ pub trait DocSession: Send + Sync {
     ) -> Result<u64, VizError>;
     /// What such a job made, once it is done.
     fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError>;
+    /// What Bounce in Place would do with `r`, and whether it can run now.
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError>;
+    /// Starts it (a `BounceInPlace` job). `without_missing` says yes to the
+    /// check's question.
+    fn bounce_in_place(&self, r: InPlaceRequestRow, without_missing: bool)
+    -> Result<u64, VizError>;
+    /// What such a job added, once it has landed.
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow>;
     /// Runs looper command `id`, a change to the song, with every argument
     /// given: one undo step, or part of the open edit.
     fn looper_change(&self, id: &str, args: &[(String, ArgValue)])
@@ -820,6 +832,19 @@ impl DocSession for Session {
     fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError> {
         Session::looper_to_track_report(self, job)
     }
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError> {
+        Session::bounce_in_place_check(self, r)
+    }
+    fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        Session::bounce_in_place(self, r, without_missing)
+    }
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        Session::bounce_in_place_report(self, job)
+    }
     fn looper_change(
         &self,
         id: &str,
@@ -883,6 +908,9 @@ impl DocSession for Session {
     }
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError> {
         Session::lanes(self, seq)
+    }
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError> {
+        Session::track_plays(self)
     }
     fn new_track(
         &self,

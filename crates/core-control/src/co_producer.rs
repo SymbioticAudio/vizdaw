@@ -231,6 +231,9 @@ pub const OWN_BRANCHES: &[&str] = &[
     "looper.clear_all",
     // Its files are made by a job. It adds tracks, so it needs no yes.
     "looper.to_track",
+    // Made by a job too. What was bounced is muted, so they ask.
+    "track.bounce_in_place",
+    "region.bounce_in_place",
 ];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
@@ -248,6 +251,7 @@ const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
 const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
 const THIN: &str = "thins the selected points: use automation.thin";
 const TRACK_STEP: &str = "changes which track is selected; Co-Producer names tracks";
+const TRACK_FLAGS: &str = "acts on the selected tracks: use track.set_flags";
 const MAKE_MINE: &str = "only the composer takes a track over";
 const NOT_FOR_CO_PRODUCER: &str =
     "a non-goal of the gap slice (spec §3): Co-Producer never runs it";
@@ -321,6 +325,9 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("track.make_mine", MAKE_MINE),
     ("track.select_previous", TRACK_STEP),
     ("track.select_next", TRACK_STEP),
+    ("track.hide", TRACK_FLAGS),
+    ("track.show_all_hidden", TRACK_FLAGS),
+    ("track.lock", TRACK_FLAGS),
     ("mixer.make_mine", MAKE_MINE),
     ("transport.record", NOT_FOR_CO_PRODUCER),
     ("record.keep_pass", NOT_FOR_CO_PRODUCER),
@@ -434,6 +441,9 @@ const LOOP: &[&str] = &["slot", "loop"];
 const LOOP_MESSAGE: &str = "name the looper's `slot` and the `loop`";
 const REFERENCE: &[&str] = &["event"];
 const REFERENCE_MESSAGE: &str = "name the reference's `event`";
+
+const BOUNCE_TRACKS_MESSAGE: &str =
+    "name the track's `seq` and `lane`, or the `seq` and `lanes` of several";
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -795,6 +805,17 @@ pub const TARGETS: &[Target] = &[
         id: "region.normalize",
         params: &["events", "peak_db"],
         message: "name the regions' `events` and the `peak_db`",
+    },
+    // `lane` or `lanes`: [`admit_planned`] looks for one of them.
+    Target {
+        id: "track.bounce_in_place",
+        params: SEQ,
+        message: BOUNCE_TRACKS_MESSAGE,
+    },
+    Target {
+        id: "region.bounce_in_place",
+        params: &["seq", "events"],
+        message: "name the sequence's `seq` and the regions' `events`",
     },
     Target {
         id: "looper.clear",
@@ -1252,12 +1273,83 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     {
         return Err(ControlError::params(id, t.message));
     }
+    if id == "track.bounce_in_place" && !["lane", "lanes"].iter().any(|n| arg(&p.args, n).is_some())
+    {
+        return Err(ControlError::params(id, BOUNCE_TRACKS_MESSAGE));
+    }
     if id == "file.save" && arg(&p.args, "path").is_some() {
         return Err(ControlError::not_allowed(
             "Co-Producer saves only over the song's own file.",
         ));
     }
     Ok(())
+}
+
+/// Bounce in Place's commands.
+pub const BOUNCES_IN_PLACE: [&str; 2] = ["track.bounce_in_place", "region.bounce_in_place"];
+/// A plan with a command after its bounce.
+pub const BOUNCE_LAST: &str = "Put the bounce last. Delete or change the track in a new request, once the new track is there.";
+/// A plan with two bounces.
+pub const ONE_BOUNCE: &str =
+    "One bounce at a time: name several tracks in its `lanes`, or several regions in its `events`.";
+
+/// The commands of a plan that only start their work, which changes the song
+/// after the plan has run.
+const GO_ON: [&str; 6] = [
+    "region.normalize",
+    "media.convert",
+    "media.relink",
+    "file.project_settings",
+    "file.import_midi",
+    "looper.to_track",
+];
+
+/// Whether a plan of these commands may bounce in place. Nothing comes after
+/// the bounce: its tracks come only when its files are made, long after the
+/// plan has run, and a later command that changes the source would make it land
+/// nothing. Before it comes nothing that is still at work when it starts
+/// ([`GO_ON`]): it would refuse, or bounce what was there before.
+pub fn check_bounce<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut goes_on = None;
+    let mut ids = ids.into_iter();
+    let bounces = |id: &str| BOUNCES_IN_PLACE.contains(&id);
+    loop {
+        match ids.next() {
+            None => return Ok(()),
+            Some(id) if bounces(id) => break,
+            Some(id) if GO_ON.contains(&id) => goes_on = Some(id),
+            Some(_) => {}
+        }
+    }
+    match (ids.next(), goes_on) {
+        (Some(id), _) if bounces(id) => Err(ONE_BOUNCE.into()),
+        (Some(_), _) => Err(BOUNCE_LAST.into()),
+        (None, Some(id)) => {
+            let title = registry::find(id).map_or(id, |c| c.title);
+            Err(format!(
+                "{} goes on after its request. Bounce in a new request, once it is done.",
+                title.trim_end_matches('…')
+            ))
+        }
+        (None, None) => Ok(()),
+    }
+}
+
+/// [`admit`] for a request from the socket: a plan may not name what the app
+/// does not offer yet, hiding and locking tracks (`track_flags::OFFERED`).
+pub fn admit_from_socket(c: &Command) -> Result<(), ControlError> {
+    if let Command::CoProducerPreview { plan, .. } | Command::CoProducerApply { plan, .. } = c {
+        for p in plan {
+            let hidden = |n: &str| crate::track_flags::is_hidden_param(&p.id, n);
+            if let Some((name, _)) = p.args.iter().find(|(n, _)| hidden(n)) {
+                return Err(ControlError::params(
+                    &p.id,
+                    format!("`{name}` is not a parameter"),
+                ));
+            }
+        }
+    }
+    admit(c)
 }
 
 /// Whether the Co-Producer socket admits `c`, a validated command
@@ -1330,7 +1422,8 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
         )),
         Command::CommandRun { id, args, .. } => admit_run(id, args),
         Command::CoProducerPreview { plan, .. } | Command::CoProducerApply { plan, .. } => {
-            plan.iter().try_for_each(admit_planned)
+            plan.iter().try_for_each(admit_planned)?;
+            check_bounce(plan.iter().map(|p| p.id.as_str())).map_err(ControlError::not_allowed)
         }
     }
 }
@@ -1347,12 +1440,19 @@ pub fn list_json() -> Value {
 pub fn list_json_with(loopers: &[Value]) -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
+        .filter(|c| !crate::track_flags::is_hidden(c.id))
         .filter(|c| effective_class(c, &[]) != Class::Refused)
         .map(|c| {
             let mut v = registry::command_json(c);
             if let Some(o) = v.as_object_mut() {
                 o.insert("class".into(), json!(effective_class(c, &[]).name()));
                 o.insert("previewable".into(), json!(PREVIEWABLE.contains(&c.id)));
+                if let Some(params) = o.get_mut("params").and_then(Value::as_array_mut) {
+                    params.retain(|p| {
+                        let name = p["name"].as_str().unwrap_or_default();
+                        !crate::track_flags::is_hidden_param(c.id, name)
+                    });
+                }
             }
             v
         })
