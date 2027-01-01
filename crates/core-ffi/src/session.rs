@@ -155,6 +155,9 @@ pub(crate) struct Inner {
     recording_lanes: Vec<(SeqId, LaneId)>,
     /// The locked tracks whose automation this pass was said to leave out.
     locked_said: std::collections::BTreeSet<String>,
+    /// The controls this pass wrote on hidden tracks, with the track's
+    /// name: said once when it ends.
+    hidden_written: Vec<(String, String)>,
     /// A recording is being finished (its files are closing without the
     /// lock): no new one may start.
     finishing: bool,
@@ -454,6 +457,7 @@ impl Inner {
             pending_pass: None,
             recording_lanes: Vec::new(),
             locked_said: Default::default(),
+            hidden_written: Vec::new(),
             keep_recordings: Default::default(),
             unsaved_loops: Default::default(),
             cleared_loops: Default::default(),
@@ -3359,6 +3363,7 @@ impl Session {
             let mut inner = self.lock_inner();
             self.apply_pending_pass(&mut inner);
             self.apply_pending_automation(&mut inner);
+            inner.say_hidden_written();
             self.apply_mpe_reports(&mut inner);
             Self::send_owed_mix(self.id, &mut inner);
             // A save at Stop the busy registry put off (Task 9 review M4).
@@ -11678,11 +11683,15 @@ impl Session {
             automation: automation.clone(),
             ..Default::default()
         };
+        let before = inner.doc().clone();
         match inner
             .history
             .execute(&Command::Record(pass), &ViewFilter::default())
         {
-            Ok(r) => Some((r, automation)),
+            Ok(r) => {
+                self.note_hidden_written(inner, &before, &automation);
+                Some((r, automation))
+            }
             Err(e) => {
                 inner
                     .news
@@ -11803,6 +11812,7 @@ impl Session {
             ..Default::default()
         });
         let f = ViewFilter::default();
+        let before = inner.doc().clone();
         let in_group = inner.history.in_group();
         let amended = match step {
             Some(serial) if !in_group => inner.history.amend(&pass, &f, serial),
@@ -11877,6 +11887,7 @@ impl Session {
         if !in_group {
             inner.last_step = Some(inner.history.present_serial());
         }
+        self.note_hidden_written(inner, &before, &writes);
         let silent = crate::automation::silent_new_lanes(inner.doc(), &report.created, &writes);
         inner.news.problems.extend(silent);
         inner.version += 1;

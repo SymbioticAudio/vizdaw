@@ -59,12 +59,13 @@ Hide Track is also in the track header's menu, for the clicked track, or for the
 Above the track headers, "3 hidden, 1 soloed" says how many tracks are hidden and how many of them are soloed. Click it for the list: each hidden track has S if it is soloed, M if it is muted and a lock if it is locked, by its own buttons or its channel's. **Show** brings one track back, and Show All Hidden Tracks brings back all of them. Esc closes the list.
 - Hiding disarms the track. A track that is being recorded cannot be hidden; stop first.
 - Select All leaves hidden tracks out.
+- Moving a control whose automation is on a hidden track still writes it there, and the status line says so when the pass ends.
 - Which tracks are hidden is saved with the song, for each sequence.
 
 ## Lock a track
 
 [[cmd:track.lock]] keeps what is on the selected tracks from being changed. If any of them is unlocked it locks them all; if all are locked it reads Unlock Track and unlocks them. Each is one undo step, and Undo itself is never stopped by a lock.
-Lock Track or Unlock Track is also in the track header's menu, for the clicked track, or for the whole selection if the track is part of it. A locked track has a lock before its name, and its R is dimmed. So are the menu items a lock stops.
+Lock Track or Unlock Track is also in the track header's menu, for the clicked track, or for the whole selection if the track is part of it. A locked track has a lock before its name, and its R is dimmed. In the Track menu, Delete Track, Rename Track and Make Mine are dimmed, and in the header's menu the items a lock stops. Other commands a lock stops can still be chosen; they change nothing, and the status line says why.
 A lock stops:
 - changing, moving, adding or deleting the track's regions, notes, automation and takes;
 - recording onto it: locking disarms the track, and a track that is being recorded cannot be locked until you stop;

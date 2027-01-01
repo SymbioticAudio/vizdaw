@@ -49,7 +49,7 @@ Choose **Import**. The new song opens at the stems' sample rate, with progress i
 
 ## DAWproject
 
-[[cmd:file.export_dawproject]] writes a `.dawproject` file of the shown sequence. **Region gain** can be applied to the audio or left out.
+[[cmd:file.export_dawproject]] writes a `.dawproject` file of the shown sequence. **Region gain** can be applied to the audio or left out. The file cannot say which tracks are hidden or locked: all are written, and the export report names those that were.
 [[cmd:file.import_dawproject]] (File ▸ Import Project ▸ DAWproject…) opens one as a new song. When the file came from VizDAW, it asks whether to open it as a **New Project** or **Merge With Existing Project…**.
 
 ## Merge a DAWproject back in

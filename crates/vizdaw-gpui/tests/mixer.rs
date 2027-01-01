@@ -2333,11 +2333,17 @@ fn a_strip_does_not_offer_a_hidden_tracks_input(cx: &mut TestAppContext) {
         l.hidden = hidden;
         l
     };
-    let f = many(3);
-    f.set_lanes(1, vec![on(10, "Kick", false)]);
-    f.set_lanes(3, vec![on(30, "Groove", true)]);
-    let mut s = setup(cx, f);
-    assert!(s.find("slider", "Fader of Audio 1").is_some());
+    let kept = |lanes| {
+        let f = many(3);
+        f.set_lanes(1, vec![on(10, "Kick", false)]);
+        f.set_lanes(3, lanes);
+        f
+    };
+    let mut s = setup(cx, kept(vec![]));
+    let bare = s.element("slider", "Fader of Audio 1").bounds;
+    let mut s = setup(cx, kept(vec![on(30, "Groove", true)]));
+    let fader = s.element("slider", "Fader of Audio 1").bounds;
+    assert_eq!(fader, bare, "no empty row either");
     assert!(s.find("menu", "Input of Groove").is_none());
     assert!(!s.element("button", "Input monitor Audio 1").enabled);
     assert!(s.element("button", "Record arm Audio 1").enabled);
@@ -2348,4 +2354,31 @@ fn a_strip_does_not_offer_a_hidden_tracks_input(cx: &mut TestAppContext) {
     assert!(s.find("menu", "Input of Groove").is_none());
     assert!(s.find("menu", "Input of Double").is_some());
     assert!(s.element("button", "Input monitor Audio 1").enabled);
+}
+
+/// Audio 1 stays for a track of another sequence: an input menu left open
+/// when its own track hides is closed, and does not come back with it.
+#[gpui::test]
+fn an_input_menu_closes_when_its_track_hides(cx: &mut TestAppContext) {
+    let on = |id, name: &str| {
+        let mut l = vizdaw_app::testing::lane_row(id, name, false);
+        l.audio_out = Some(1);
+        l
+    };
+    for shared in [false, true] {
+        let f = many(3);
+        f.set_lanes(1, vec![on(10, "Kick")]);
+        let mut rows = vec![on(30, "Groove")];
+        rows.extend(shared.then(|| on(33, "Double")));
+        f.set_lanes(3, rows);
+        let mut s = setup(cx, f);
+        let none = s.titles().len();
+        s.click("menu", "Input of Groove");
+        assert!(s.titles().len() > none, "open");
+        s.hide(30, true);
+        assert_eq!(s.titles().len(), none, "shared: {shared}");
+        s.hide(30, false);
+        assert!(s.find("menu", "Input of Groove").is_some());
+        assert_eq!(s.titles().len(), none, "shared: {shared}");
+    }
 }

@@ -2533,3 +2533,33 @@ fn the_track_menu_hides_and_locks_when_offered() {
         assert_eq!(rows, if OFFERED { &want[..] } else { &[] });
     }
 }
+
+/// The menus are made in every frame: with hidden tracks and a selection,
+/// a second time without a change goes through no hidden track, and reads
+/// nothing.
+#[test]
+fn menus_made_again_look_through_no_hidden_track() {
+    let fake = Arc::new(demo_fake());
+    let mut lanes = fake.lanes_of(3);
+    lanes[1].hidden = true;
+    let (seen, hidden) = (lanes[0].id, lanes[1].id);
+    fake.set_lanes(3, lanes);
+    for (id, lane) in [(900, seen), (901, hidden)] {
+        let note = vizdaw_ffi::EventKindRow::Note;
+        fake.set_events(3, lane, vec![vizdaw_ffi::EventRow::blank(id, 0, note)]);
+    }
+    let mut doc = doc_of(&fake);
+    let keymap = Keymap::default();
+    doc.set_selection(vizdaw_ffi::SelectionRow {
+        time_range: None,
+        lanes: vec![vizdaw_ffi::LaneRef { seq: 3, lane: seen }],
+        events: vec![900, 901],
+    });
+    let first = menu_model(Some(&doc), &keymap);
+    assert!(item(&first, "Edit", "Copy").3);
+    let (walks, reads) = (doc.hidden_walks(), fake.event_reads());
+    assert!(walks.0 > 0, "the first looks");
+    let again = menu_model(Some(&doc), &keymap);
+    assert_eq!(item(&again, "Edit", "Copy"), item(&first, "Edit", "Copy"));
+    assert_eq!((doc.hidden_walks(), fake.event_reads()), (walks, reads));
+}

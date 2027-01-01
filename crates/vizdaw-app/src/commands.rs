@@ -633,7 +633,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
             doc.visible_lanes().next().is_some() && !doc.gesture_open()
         }
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
-        "track.rename" => selected_row(doc).is_some_and(|l| !l.locked),
+        "track.delete" | "track.rename" => selected_row(doc).is_some_and(|l| !l.locked),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
             doc.selected_seq().is_some()

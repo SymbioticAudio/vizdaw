@@ -412,8 +412,9 @@ impl MixerModel {
     /// The track a MIDI strip's R arms in placement `p` (Swift
     /// `midiLane(for:in:)`): in the left pane, the focused track when it
     /// plays `dest`; in every other placement, of the shown sequence's
-    /// MIDI and instrument tracks that play `dest`, the first armed one,
-    /// else the first.
+    /// MIDI and instrument tracks that play `dest`, the one
+    /// [`DocumentModel::armed_or_first`] takes. Arming a hidden one shows
+    /// it.
     pub fn midi_lane<'d>(
         &self,
         doc: &'d DocumentModel,

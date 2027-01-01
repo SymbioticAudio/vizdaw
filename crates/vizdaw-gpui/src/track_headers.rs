@@ -562,8 +562,8 @@ pub fn header_menu(
     if track_flags::offered_in(d) {
         let lanes = track_flags::targets(d, lane.id);
         for (command, title) in [
-            ("track.lock", track_flags::lock_title_on(d, &lanes)),
             ("track.hide", "Hide Track"),
+            ("track.lock", track_flags::lock_title_on(d, &lanes)),
         ] {
             let action = HeaderAction::Flag {
                 command,

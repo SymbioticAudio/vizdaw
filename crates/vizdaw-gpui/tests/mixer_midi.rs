@@ -777,3 +777,43 @@ fn an_effect_dropped_in_the_frame_its_strip_hides_moves_nothing(cx: &mut TestApp
     s.cx.run_until_parked();
     assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
 }
+
+/// Rack stays for a track of another sequence: a MIDI effect menu left
+/// open when Keys hides is closed, and does not come back with it.
+#[gpui::test]
+fn a_midi_effect_menu_closes_when_its_track_hides(cx: &mut TestAppContext) {
+    for slot in [false, true] {
+        let f = rack(vec![transpose(false)]);
+        let mut other = lane_row(10, "Pads", false);
+        other.midi_dest = Some(7);
+        f.set_lanes(1, vec![other]);
+        let mut s = setup(cx, f);
+        if slot {
+            s.right_click("button", "Transpose, +12");
+        } else {
+            s.click("button", "Add a MIDI effect to Keys");
+        }
+        assert!(!s.titles().is_empty(), "open");
+        for hidden in [true, false] {
+            let doc = s.doc();
+            s.app.update(&mut s.cx, |a, cx| {
+                a.store.with_document(doc, |d, _| {
+                    d.edit(EditCommand::Lane {
+                        edit: LaneEdit::SetHidden {
+                            seq: 3,
+                            lanes: vec![31],
+                            hidden,
+                        },
+                    });
+                    d.with_mixer(|m, d| m.refresh_if_needed(d));
+                });
+                cx.notify();
+            });
+            s.cx.run_until_parked();
+            assert!(s.find("slider", "Fader of Rack").is_some());
+            let shown = s.find("button", "Transpose, +12").is_some();
+            assert_eq!(shown, !hidden);
+            assert!(s.titles().is_empty(), "slot {slot}, hidden {hidden}");
+        }
+    }
+}

@@ -282,11 +282,11 @@ fn the_icon_pins_agree() {
     let readme = read("assets/icons/README.md");
     assert!(readme.contains("symbiotic-design 0.2.4 (commit e6855b9)"));
     assert!(readme.contains(
-        "`standard/razor.svg` (the Split tool) is from symbiotic-design 0.2.5 (commit 503bf2f)"
+        "`standard/razor.svg` (the Split tool) and `standard/lock.svg` (a locked track) are from symbiotic-design 0.2.5 (commit 503bf2f)"
     ));
     let notices = read("../../scripts/third-party-notices.sh");
     assert!(notices.contains("symbiotic-design 0.2.4, icons/standard and icons/angular"));
-    assert!(notices.contains("razor.svg from 0.2.5"));
+    assert!(notices.contains("razor.svg and lock.svg from 0.2.5"));
     assert!(notices.contains("ported from symbiotic-design 0.2.3"));
     for (name, text) in [("brand", brand), ("readme", readme), ("notices", notices)] {
         assert!(!text.contains("fe1e8fe"), "{name}");

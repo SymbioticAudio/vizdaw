@@ -6,7 +6,7 @@
 use super::{Inner, Session};
 use crate::error::VizError;
 use core_model::automation::AutomationTarget;
-use core_model::command::Command;
+use core_model::command::{AutomationWrite, Command};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId};
 use core_model::lock::blocks_automation;
@@ -62,6 +62,32 @@ impl Inner {
             self.locked_said.insert(name);
         }
     }
+
+    /// Says which control was written on a hidden track, once the pass is
+    /// over and all of it has landed: one line, however many there were.
+    pub(super) fn say_hidden_written(&mut self) {
+        let over = self.writing.is_none()
+            && self.restart_writing.is_none()
+            && self.recording.is_none()
+            && !self.finishing
+            && self.pending_pass.is_none()
+            && self.pending_automation.is_empty();
+        if !over {
+            return;
+        }
+        let written = std::mem::take(&mut self.hidden_written);
+        let Some((control, track)) = written.first() else {
+            return;
+        };
+        let more = match written.len() - 1 {
+            0 => String::new(),
+            1 => ", and 1 more control on a hidden track".to_string(),
+            n => format!(", and {n} more controls on hidden tracks"),
+        };
+        self.news.problems.push(format!(
+            "{control} was written on the hidden track {track}{more}."
+        ));
+    }
 }
 
 /// The first of `lanes` that is locked in `doc`, by name.
@@ -74,6 +100,21 @@ fn locks_one(doc: &Document, lanes: &[(SeqId, LaneId)]) -> Option<String> {
 }
 
 impl Session {
+    /// Keeps which hidden tracks a landing of `writes` changed since
+    /// `before`, for [`Inner::say_hidden_written`].
+    pub(super) fn note_hidden_written(
+        &self,
+        inner: &mut Inner,
+        before: &Document,
+        writes: &[AutomationWrite],
+    ) {
+        for x in crate::automation::hidden_written(self.id, before, inner.doc(), writes) {
+            if !inner.hidden_written.contains(&x) {
+                inner.hidden_written.push(x);
+            }
+        }
+    }
+
     /// A hand moved `t` on a strip that writes, and a lock keeps it from
     /// being written: said once per pass.
     pub(super) fn say_if_blocked(&self, inner: &mut Inner, t: AutomationTarget) {

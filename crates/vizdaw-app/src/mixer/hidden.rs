@@ -20,9 +20,6 @@ use super::model::{MixerColumn, MixerModel, MixerPlacement};
 use crate::document::DocumentModel;
 use crate::view::StripFocus;
 
-/// What typing a strip's name says when the channel hid meanwhile.
-pub const NAME_NOT_CHANGED: &str = "Not changed: its track is hidden.";
-
 /// "3 hidden channels left out": what an action over every strip says.
 pub fn channels_left_out_text(count: usize) -> String {
     match count {

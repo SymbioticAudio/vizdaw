@@ -237,10 +237,10 @@ const RENAME_2: &str = "Rename \u{201C}Take 2\u{201D}\u{2026}";
 const DELETE_2: &str = "Delete \u{201C}Take 2\u{201D}";
 
 /// The header menu's titles: `middle` after Takes, then Bounce in Place,
-/// Lock Track and Hide Track once they are offered, then `last`.
+/// Hide Track and Lock Track once they are offered, then `last`.
 fn titles_with(middle: &[&str], last: &[&str]) -> Vec<String> {
     let flags: &[&str] = if core_control::track_flags::OFFERED {
-        &["Lock Track", "Hide Track"]
+        &["Hide Track", "Lock Track"]
     } else {
         &[]
     };
@@ -701,8 +701,9 @@ fn the_header_colour_menu_sets_the_strip_colour(cx: &mut TestAppContext) {
     );
 }
 
-/// Lock Track and Hide Track follow Colour. They act on the clicked track,
-/// or on the whole selection when it is part of it.
+/// Hide Track and Lock Track follow Bounce in Place, as in the Track menu.
+/// They act on the clicked track, or on the whole selection when it is part
+/// of it.
 #[gpui::test]
 fn the_header_menu_hides_and_locks(cx: &mut TestAppContext) {
     let mut s = setup(cx, vec![takes_fake()]);
@@ -740,8 +741,8 @@ fn the_header_menu_hides_and_locks(cx: &mut TestAppContext) {
             "Takes",
             "Colour",
             BOUNCE,
-            "Unlock Track",
-            "Hide Track"
+            "Hide Track",
+            "Unlock Track"
         ]
     );
     w.click("menuitem", "Unlock Track");

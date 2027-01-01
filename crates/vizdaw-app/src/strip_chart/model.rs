@@ -971,7 +971,7 @@ impl DocumentModel {
         {
             return false;
         }
-        let sel = self.acted_selection().into_owned();
+        let sel = (*self.acted_selection()).clone();
         let keep = s.mode == StripMode::Modify && !sel.lanes.is_empty();
         let lanes: Vec<(u64, u64)> = if keep {
             sel.lanes.iter().map(|r| (r.seq, r.lane)).collect()

@@ -17,9 +17,6 @@ Status: **open**, **pass**, **fail** (with the bug's number).
 - **Linux:** in `~/vizdaw-next` on the test box, `git pull`, then
   `cargo run -p vizdaw-gpui --release`.
 
-The checks marked "(Hide and lock)" wait until the menus have Hide Track
-and Lock Track.
-
 Not in the app yet, so not on this list: user themes. Its check comes with
 its slice.
 
