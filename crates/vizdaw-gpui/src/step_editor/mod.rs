@@ -217,6 +217,10 @@ impl StepEditorState {
         // Once another sequence plays, the readout is that one's.
         let other = |t: &&TransportModel| t.state().seq.is_none_or(|s| s == seq);
         let tempo = transport.filter(other).and_then(|t| {
+            // While taps go on, their speed, as the readout has it.
+            if let Some(taps) = doc.tap_readout() {
+                return Some(format!("{taps} BPM"));
+            }
             let bpm = t.readout_of(doc).texts.text(ReadoutBox::Tempo).to_owned();
             // One place, as the header has room for.
             let bpm: f64 = bpm.parse().ok()?;

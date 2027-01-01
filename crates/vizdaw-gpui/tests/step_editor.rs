@@ -668,6 +668,26 @@ fn every_control_has_a_name_and_a_state(cx: &mut TestAppContext) {
     }
 }
 
+/// While a run of taps goes on, the header has their speed as the Tempo
+/// readout does, and the song's again after Esc. That Esc is the taps'.
+#[gpui::test]
+fn the_header_shows_the_speed_of_taps(cx: &mut TestAppContext) {
+    let s = &mut verse_setup(cx);
+    s.element("text", "96.0 BPM");
+    let now = vizdaw_ffi::clock::now_ns();
+    for ms in [1_500, 1_000, 500, 0] {
+        s.update_model(|d| d.tap_tempo(Some(now - ms * 1_000_000)));
+    }
+    s.element("text", "\u{2248} 120.0 BPM");
+    s.keys("escape");
+    assert!(!s.model(DocumentModel::tapping));
+    assert!(
+        s.model(|d| d.step_showing_in(PANE)),
+        "the editor stays open"
+    );
+    s.element("text", "96.0 BPM");
+}
+
 #[gpui::test]
 fn a_wider_step_is_drawn_wider(cx: &mut TestAppContext) {
     let s = verse_setup(cx);
