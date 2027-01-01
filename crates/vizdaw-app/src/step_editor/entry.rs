@@ -8,16 +8,22 @@
 
 use core_control::ControlError;
 use core_model::command::event::note_name;
-use core_model::pattern::StepSize;
+use core_model::pattern::{STRAIGHT, StepSize, swung};
+use core_model::time::Tick;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
-use vizdaw_ffi::pattern::{PatternEdit, StepCell, StepValueRow};
+use vizdaw_ffi::pattern::{
+    PatternEdit, PatternRow, StepCell, StepRowRow, StepValueRow, pattern_of,
+};
 use vizdaw_ffi::step::{StepInputRow, StepKindRow, StepNoteRow, StepRecordRow, StepStateRow};
 
 use super::model::OpenPattern;
 use crate::commands::failed;
 use crate::document::{DocumentModel, plain_refusal};
-use crate::editor::{DetailSlot, EditorTarget};
+use crate::editor::{DetailSlot, EditorTarget, PaneView};
 
+/// Delete Last Step on a hit whose pattern left the track, or is no more.
+const MOVED: &str = "The pattern is on another track now, so its hit was not deleted.";
+const GONE: &str = "The pattern is gone, so nothing was deleted.";
 /// Tie in a pattern.
 pub const NO_TIES: &str = "A pattern has no ties. Use Hit Length instead.";
 /// The undo steps, named as the core names its own.
@@ -97,6 +103,47 @@ fn chord(s: &StepStateRow, input: &StepInputRow) -> Option<Vec<StepNoteRow>> {
     (!notes.is_empty()).then_some(notes)
 }
 
+/// The last step left a note of the track that ends at the cursor.
+fn ties(s: &StepStateRow) -> bool {
+    s.history.last().is_some_and(|r| {
+        let notes = match &r.kind {
+            StepKindRow::Notes { events } | StepKindRow::Tie { events, .. } => !events.is_empty(),
+            StepKindRow::Rest | StepKindRow::Reference { .. } => false,
+        };
+        notes && r.tick.saturating_add(r.length) == s.tick
+    })
+}
+
+/// Whether `cell` as step `step` of `row` is heard where the cursor at
+/// `tick` is in it: the region's edge can cut the step, and swing can move
+/// it over the edge.
+fn heard(p: &OpenPattern, row: &StepRowRow, step: u32, cell: StepCell, tick: i64) -> bool {
+    let mut alone = row.clone();
+    for (i, c) in alone.steps.iter_mut().enumerate() {
+        if i == step as usize {
+            *c = cell;
+        } else {
+            c.velocity = 0;
+        }
+    }
+    let size = StepSize::from(row.size);
+    let swing = if size.is_triplet() {
+        STRAIGHT
+    } else {
+        p.rows.swing
+    };
+    // From the row's first step, as the pattern counts.
+    let phase = p.rows.phase;
+    let due = (tick - p.start + phase).div_euclid(size.ticks()) * size.ticks();
+    let (from, to) = (swung(due, swing), swung(due + size.ticks(), swing));
+    let rows = PatternRow {
+        rows: vec![alone],
+        ..p.rows.clone()
+    };
+    let hits = pattern_of(&rows).hits(Tick(p.length));
+    hits.iter().any(|h| (from..to).contains(&(h.at.0 + phase)))
+}
+
 impl DocumentModel {
     /// What `input` does with the cursor (`s.tick`) in a pattern of step
     /// entry's track; `None`: it is the core's.
@@ -114,11 +161,15 @@ impl DocumentModel {
         if notes.is_none() && !matches!(input, StepInputRow::Rest | StepInputRow::Tie) {
             return None;
         }
+        // A note of the track that ends here can go on over the pattern.
+        if matches!(input, StepInputRow::Tie) && ties(s) {
+            return None;
+        }
         // A song without a pattern reads nothing more.
         if !self.has_pattern() {
             return None;
         }
-        let region = self.pattern_at(t.seq, t.lane, s.tick)?;
+        let region = self.pattern_for_step(t, s.tick)?;
         let p = self.open_pattern(t.seq, t.lane, region)?;
         let mut next = s.clone();
         if matches!(input, StepInputRow::NoteOff { .. }) {
@@ -132,7 +183,29 @@ impl DocumentModel {
         })
     }
 
-    /// The chord as hits: all of them, or none when a note has no row.
+    /// The pattern that takes what is played at `tick`: the one a Step
+    /// Editor shows, else one without an ordinary region over it, which
+    /// takes the notes as it does in the other editors.
+    fn pattern_for_step(&self, t: LaneRef, tick: i64) -> Option<u64> {
+        let here = self.lane_patterns(t.seq, t.lane);
+        let here = here.regions().iter();
+        let shown = here
+            .filter(|r| r.start <= tick && tick < r.end)
+            .filter(|r| self.slots_on(r.region).into_iter().any(|s| self.on_view(s)))
+            .max_by_key(|r| r.start);
+        shown
+            .map(|r| r.region)
+            .or_else(|| self.pattern_refusing(t.seq, t.lane, tick))
+    }
+
+    /// `slot` is on screen: the pane can be hidden, or show something else.
+    fn on_view(&self, slot: DetailSlot) -> bool {
+        let bottom = &self.layout().views.current().bottom;
+        slot != DetailSlot::Pane || (bottom.shown && bottom.view == PaneView::Editor)
+    }
+
+    /// The chord as hits: all of them, or none when a note has no row or
+    /// its hit would not be heard at the cursor.
     fn enter_hits(
         &mut self,
         p: &OpenPattern,
@@ -162,6 +235,13 @@ impl DocumentModel {
                 velocity: n.velocity.max(1),
                 repeats: if was.velocity > 0 { was.repeats } else { 1 },
             };
+            if !heard(p, row, step, now, next.tick) {
+                return Err(failed(format!(
+                    "{}'s step here starts outside the pattern's region, so it would not be \
+                     heard. Move the playhead first.",
+                    row.name
+                )));
+            }
             changes.push(Change {
                 row: row.id,
                 step,
@@ -205,19 +285,30 @@ impl DocumentModel {
     }
 
     /// Delete Last Step on hits: each step they changed is as it was,
-    /// unless something else changed it since.
+    /// unless something else changed it since. With the pattern gone from
+    /// the track nothing is, the cursor stays, and the step is forgotten:
+    /// the one before it can still be taken back.
     fn take_back(&mut self, t: LaneRef, s: &StepStateRow, last: &Hits) -> Result<(), ControlError> {
         let mut next = s.clone();
         let record = next.history.pop();
         let to = record.map_or(s.tick, |r| r.tick);
-        if let Some(p) = self.open_pattern(t.seq, t.lane, last.region) {
-            let mut changes = last.changes.clone();
-            changes.retain(|c| {
-                let row = p.row(c.row);
-                row.and_then(|r| r.steps.get(c.step as usize)) == Some(&c.now)
-            });
-            self.change_hits(TAKE_BACK, edits(last.region, &changes, true))?;
-        }
+        let Some(p) = self.open_pattern(t.seq, t.lane, last.region) else {
+            let was = EditorTarget::Region {
+                seq: t.seq,
+                lane: t.lane,
+                region: last.region,
+            };
+            let moved = self.kept_step_target(was).is_some();
+            self.step_entered_mut().0.pop();
+            self.set_step_state(next);
+            return Err(failed(if moved { MOVED } else { GONE }));
+        };
+        let mut changes = last.changes.clone();
+        changes.retain(|c| {
+            let row = p.row(c.row);
+            row.and_then(|r| r.steps.get(c.step as usize)) == Some(&c.now)
+        });
+        self.change_hits(TAKE_BACK, edits(last.region, &changes, true))?;
         self.step_entered_mut().0.pop();
         next.tick = to;
         self.step_note(None);

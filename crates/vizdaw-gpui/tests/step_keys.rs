@@ -901,7 +901,7 @@ mod in_the_step_editor {
         b.up("right");
         assert_eq!(b.at(), (0, 3));
         b.keys("left left left");
-        b.held("enter");
+        // An even number: one that ran each time would leave it off.
         b.held("enter");
         b.held("enter");
         assert_eq!(b.first().0, 100, "once");
@@ -1013,5 +1013,122 @@ mod in_the_step_editor {
         assert_eq!(b.at(), (0, 1), "the arrows are still the editor's");
         b.keys("backspace");
         assert_eq!(b.s.transport().unwrap().tick, 0);
+    }
+
+    impl Beat {
+        fn press(&mut self, at: Point<Pixels>, button: MouseButton) {
+            self.cx.simulate_mouse_move(at, None, Modifiers::none());
+            self.cx.simulate_mouse_down(at, button, Modifiers::none());
+            self.cx.simulate_mouse_up(at, button, Modifiers::none());
+            self.cx.run_until_parked();
+        }
+        fn focused(&mut self) -> gpui::FocusHandle {
+            let f = self.window.update(&mut self.cx, |_, w, cx| w.focused(cx));
+            f.unwrap().expect("something has the keyboard")
+        }
+        fn show_pane(&mut self, side: PaneSide, view: PaneView) {
+            self.update_model(|d| {
+                d.update_layout(|l| {
+                    let p = l.views.current_mut().pane_mut(side);
+                    p.shown = true;
+                    p.view = view;
+                });
+            });
+        }
+        fn items(&self) -> usize {
+            self.window
+                .read_with(&self.cx, |v, _| {
+                    let r = v.registry().borrow();
+                    r.elements().iter().filter(|e| e.role == "menuitem").count()
+                })
+                .unwrap()
+        }
+        /// The menu `open` opens keeps the keys from the pattern, also when
+        /// the Step Editor has the keyboard under it, and gives them back
+        /// when Escape closes it.
+        fn menu_keeps_the_keys(&mut self, name: &str, open: impl FnOnce(&mut Beat)) {
+            let kick = self.center("row", "Kick");
+            self.press(kick, MouseButton::Left);
+            let editor = self.focused();
+            let none = self.items();
+            open(self);
+            self.window
+                .update(&mut self.cx, |_, w, cx| w.focus(&editor, cx))
+                .unwrap();
+            self.cx.run_until_parked();
+            let shown = self.items();
+            assert!(shown > none, "{name} is open");
+            let (json, view) = (self.json(), self.view());
+            self.keys("right shift-up enter");
+            assert_eq!((self.json(), self.view()), (json, view), "{name}");
+            self.keys("escape escape");
+            assert_eq!(self.items(), none, "{name} is closed");
+            self.keys("right");
+            assert_eq!(self.view().step, 1, "{name}: the keys are back");
+        }
+    }
+
+    #[gpui::test]
+    fn the_track_headers_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let seq = b.model(|d| d.selected_seq()).unwrap();
+        let lanes = b.s.lanes(seq).unwrap();
+        let track = &lanes.iter().find(|l| l.id == b.track).unwrap().name;
+        let label = format!("Instrument track, {track}");
+        b.menu_keeps_the_keys("the track header's menu", |b| {
+            let at = b
+                .window
+                .read_with(&b.cx, |v, _| {
+                    let r = v.registry().borrow();
+                    let mut all = r.elements().iter();
+                    let e = all.find(|e| e.label.starts_with(&label));
+                    e.expect("the header").bounds.center()
+                })
+                .unwrap();
+            b.press(at, MouseButton::Right);
+        });
+    }
+
+    #[gpui::test]
+    fn the_sequence_lists_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Left, PaneView::Sequences);
+        let song = b.s.snapshot().unwrap().sequences[0].name.clone();
+        b.menu_keeps_the_keys("the sequence list's menu", |b| {
+            let at = b.center("row", &song);
+            b.press(at, MouseButton::Right);
+        });
+    }
+
+    #[gpui::test]
+    fn the_media_pools_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        b.menu_keeps_the_keys("the media pool's menu", |b| {
+            let at = b.center("button", "Actions");
+            b.press(at, MouseButton::Left);
+        });
+    }
+
+    #[gpui::test]
+    fn the_panes_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.menu_keeps_the_keys("the pane's menu", |b| {
+            let at = b.center("button", "Bottom Pane");
+            b.press(at, MouseButton::Left);
+        });
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.window
+            .update(&mut b.cx, |v, _, cx| v.set_menu_bar_shown(true, cx))
+            .unwrap();
+        b.cx.run_until_parked();
+        b.menu_keeps_the_keys("the menu bar", |b| {
+            let at = b.center("menu", "Track");
+            b.press(at, MouseButton::Left);
+        });
     }
 }

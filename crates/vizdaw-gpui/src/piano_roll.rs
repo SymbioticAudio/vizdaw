@@ -355,6 +355,11 @@ impl PianoRoll {
         }
     }
 
+    /// Whether a menu of it is open: what [`Self::close_menu`] closes.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some() || self.modify.is_some() || self.strip_menu.is_some()
+    }
+
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         let strip = self.strip_menu.take().is_some();

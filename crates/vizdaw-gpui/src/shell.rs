@@ -96,6 +96,137 @@ struct Flash {
     _timer: Task<()>,
 }
 
+/// A menu or popover of the document window.
+struct Popup {
+    open: fn(&DocumentWindow, &App) -> bool,
+    close: fn(&mut DocumentWindow, &mut Window, &mut Context<DocumentWindow>),
+}
+
+/// Every menu and popover of the window, in the one list that Escape closes
+/// and that says whether any is open: a new one goes here.
+const POPUPS: &[Popup] = &[
+    Popup {
+        open: |v, _| v.track_headers.add_menu_open,
+        close: |v, _, _| v.track_headers.add_menu_open = false,
+    },
+    Popup {
+        open: |v, _| v.track_headers.input_picker.is_some(),
+        close: |v, _, _| v.track_headers.input_picker = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.routing_picker.is_some(),
+        close: |v, _, _| v.track_headers.routing_picker = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.menu.is_some(),
+        close: |v, _, _| v.track_headers.menu = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.lane_menu.is_some(),
+        close: |v, _, _| v.track_headers.lane_menu = None,
+    },
+    Popup {
+        open: |v, cx| v.strips_open(cx),
+        close: |v, _, cx| {
+            v.escape_strips(cx);
+        },
+    },
+    Popup {
+        open: |v, _| v.more_open,
+        close: |v, _, _| v.more_open = false,
+    },
+    Popup {
+        open: |v, _| v.click_menu.is_some(),
+        close: |v, _, _| v.click_menu = None,
+    },
+    Popup {
+        open: |v, _| v.transport_fields.popover().is_some(),
+        close: |v, window, cx| {
+            v.close_field_popover(window, cx);
+        },
+    },
+    Popup {
+        open: |v, cx| v.faults_open(cx),
+        close: |v, _, cx| {
+            v.escape_faults(cx);
+        },
+    },
+    Popup {
+        open: |v, cx| v.record_popover_open(cx),
+        close: |v, window, cx| {
+            v.escape_record_popover(window, cx);
+        },
+    },
+    Popup {
+        open: |v, _| v.arrangement.any_menu_open(),
+        close: |v, _, _| {
+            v.arrangement.close_menus();
+        },
+    },
+    Popup {
+        open: |v, _| v.pane_menu.is_some(),
+        close: |v, _, _| v.pane_menu = None,
+    },
+    Popup {
+        open: |v, _| v.sequences.menu_open(),
+        close: |v, _, _| {
+            v.sequences.close_menu();
+        },
+    },
+    Popup {
+        open: |v, cx| v.media_pool.read(cx).menu_open(),
+        close: |v, _, cx| v.media_pool.update(cx, |p, cx| p.close_menu(cx)),
+    },
+    Popup {
+        open: |v, _| v.list_editor.menu_open(),
+        close: |v, _, _| {
+            v.list_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.piano_roll.menu_open(),
+        close: |v, _, _| {
+            v.piano_roll.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.strip_chart.menu_open(),
+        close: |v, _, _| {
+            v.strip_chart.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.controllers_chart.menu_open(),
+        close: |v, _, _| {
+            v.controllers_chart.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.drum_grid.menu_open(),
+        close: |v, _, _| {
+            v.drum_grid.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.step_editor.menu.is_some(),
+        close: |v, _, _| {
+            v.step_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.audio_editor.menu_open(),
+        close: |v, _, _| {
+            v.audio_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.menu_bar_open(),
+        close: |v, _, _| {
+            v.menu_bar.as_mut().map(MenuBar::close);
+        },
+    },
+];
+
 pub struct DocumentWindow {
     app: Entity<AppState>,
     doc: DocId,
@@ -1465,11 +1596,17 @@ impl DocumentWindow {
 
     /// Esc: the Faults popover closes; true when it was open.
     pub(crate) fn escape_faults(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.read_model(cx, DocumentModel::shows_faults) == Some(true);
+        let open = self.faults_open(cx);
         if open {
             self.close_faults(cx);
         }
         open
+    }
+
+    /// Whether the Faults popover is open here: an editor window has no
+    /// bar to show it.
+    fn faults_open(&self, cx: &App) -> bool {
+        self.kind.torn().is_none() && self.read_model(cx, DocumentModel::shows_faults) == Some(true)
     }
 
     /// Runs `f` on the shuttle and the window's document.
@@ -1622,7 +1759,20 @@ impl DocumentWindow {
     /// Escape: each mixer in this window closes one thing: a menu, the
     /// plug-in browser or the MIDI FX popover.
     fn escape_strips(&mut self, cx: &mut Context<Self>) -> bool {
-        let views: Vec<_> = [
+        let mut closed = false;
+        for v in self.strip_views() {
+            closed |= v.update(cx, |v, cx| v.escape(cx));
+        }
+        closed
+    }
+
+    /// A strip view of this window has a menu or popover open.
+    fn strips_open(&self, cx: &App) -> bool {
+        self.strip_views().iter().any(|v| v.read(cx).popup_open(cx))
+    }
+
+    fn strip_views(&self) -> Vec<Entity<crate::mixer_view::MixerView>> {
+        [
             &self.mix_view,
             &self.pane_mixer,
             &self.window_mixer,
@@ -1631,12 +1781,7 @@ impl DocumentWindow {
         .into_iter()
         .flatten()
         .map(|p| p.view.clone())
-        .collect();
-        let mut closed = false;
-        for v in views {
-            closed |= v.update(cx, |v, cx| v.escape(cx));
-        }
-        closed
+        .collect()
     }
 
     /// An input picker opens: the document reads its input again (the
@@ -1994,46 +2139,24 @@ impl DocumentWindow {
         if self.release_roll_key(cx) {
             return true;
         }
-        let headers = std::mem::take(&mut self.track_headers.add_menu_open)
-            | self.track_headers.input_picker.take().is_some()
-            | self.track_headers.routing_picker.take().is_some()
-            | self.track_headers.menu.take().is_some()
-            | self.track_headers.lane_menu.take().is_some()
-            | self.escape_strips(cx);
-        let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
-        let click_menu = self.click_menu.take().is_some();
-        let field_popover = self.close_field_popover(window, cx);
-        let faults = self.escape_faults(cx);
-        let record = self.escape_record_popover(window, cx);
-        let arrangement = self.arrangement.close_menus();
-        let detail = self.pane_menu.take().is_some();
-        let sequences = self.sequences.close_menu();
-        let list = self.list_editor.close_menu();
-        let roll = self.piano_roll.close_menu();
-        let charts = self.strip_chart.close_menu()
-            | self.controllers_chart.close_menu()
-            | self.drum_grid.close_menu()
-            | self.step_editor.close_menu()
-            | self.audio_editor.close_menu();
-        if self.menu_bar.as_mut().is_some_and(MenuBar::close)
-            || headers
-            || more
-            || click_menu
-            || field_popover
-            || faults
-            || record
-            || arrangement
-            || detail
-            || sequences
-            || list
-            || roll
-            || charts
-        {
-            cx.notify();
-            return true;
+        let mut closed = false;
+        for p in POPUPS {
+            if (p.open)(self, cx) {
+                (p.close)(self, window, cx);
+                closed = true;
+            }
         }
-        false
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// A menu or popover is open in this window: what Escape closes first
+    /// ([`POPUPS`]).
+    fn popup_open(&self, cx: &App) -> bool {
+        POPUPS.iter().any(|p| (p.open)(self, cx))
     }
 
     /// The held key is up: one landing if it stepped.
@@ -2631,22 +2754,21 @@ impl Focusable for DocumentWindow {
 impl DocumentWindow {
     /// Which keys beside the global ones are live in this window: step
     /// entry's while it is on, the Step Editor's while it has the keyboard
-    /// and none of its menus, nor the menu bar's, is open. A field, a sheet
-    /// and a prompt take the keyboard from it.
+    /// and no menu or popover of the window is open (most of them leave the
+    /// keyboard where it was). A field, a sheet and a prompt take the
+    /// keyboard from it.
     pub(crate) fn key_place(&self, window: &Window, cx: &App) -> KeyPlace {
         let s = self.app.read(cx);
         let Some(d) = s.store.document(self.doc) else {
             return KeyPlace::default();
         };
-        let menu =
-            self.menu_bar_open() || self.step_editor.menu.is_some() || self.pane_menu.is_some();
         let editor = match self.focused_pane(window) {
             Some(EditPane::Detail(slot)) => d.step_showing_in(slot),
             _ => false,
         };
         KeyPlace {
             step_entry: d.step_entry_on(),
-            step_editor: editor && !menu && self.sheet_label().is_none(),
+            step_editor: editor && !self.popup_open(cx) && self.sheet_label().is_none(),
         }
     }
 

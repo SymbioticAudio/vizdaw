@@ -13,7 +13,8 @@ use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
 use crate::midi_region::{
-    bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window, window as window_of,
+    bar_ceil, bar_floor, new_region_for, ownable, owned, owner_at, rehome, set_window,
+    window as window_of,
 };
 use crate::query::length::{Lengths, fill_stop, next_region_start, region_end};
 use crate::rules::{check_event, check_event_fields, check_ticks};
@@ -370,6 +371,48 @@ fn heard_window(
         .take(take)
         .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e));
     Ok(Some((s, stop.map_or(x, |stop| stop.max(x)))))
+}
+
+/// The window an overdub needs for notes at `[at, end)` on `lane`'s active
+/// take where a region of their own would stop a loop "until the next
+/// region" earlier than now; `None` where it would not, or where an
+/// ordinary region holds `at` and takes them. A [`RecordPass`] with this
+/// window starts their region with the loop; where such a region is there
+/// already the window begins with it, so that it grows and none is added
+/// for each note.
+pub fn window_over_loop(
+    d: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    (at, end): (Tick, Tick),
+) -> Result<Option<(Tick, Tick)>> {
+    let Some(take) = d.lane(seq, lane)?.active() else {
+        return Ok(None);
+    };
+    if owner_at(take, at).is_some() {
+        return Ok(None);
+    }
+    let start = bar_floor(&d.sequence(seq)?.meter, at);
+    let mut from = None;
+    for id in d.regions_on(seq, lane, take.id) {
+        let (e, _) = d.event(id)?;
+        if is_fill(e)
+            && let Some((s, x)) = heard_window(d, seq, lane, take.id, e)?
+            && s < start
+            && start < x
+        {
+            from = Some(from.map_or(s, |f: Tick| f.min(s)));
+        }
+    }
+    let Some(from) = from else {
+        return Ok(None);
+    };
+    let mut joins = false;
+    for id in d.regions_on(seq, lane, take.id) {
+        let (e, _) = d.event(id)?;
+        joins |= e.tick == from && !e.mute && !is_looped(e) && e.pattern().is_none();
+    }
+    Ok(Some((if joins { from } else { at }, end)))
 }
 
 /// A looped MIDI region whose playing span meets the clear range

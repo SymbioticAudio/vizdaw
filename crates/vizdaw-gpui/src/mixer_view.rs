@@ -963,6 +963,20 @@ impl MixerView {
         }
     }
 
+    /// Whether there is something [`Self::escape`] closes.
+    pub(crate) fn popup_open(&self, cx: &App) -> bool {
+        if self.menu.is_some() || self.bar_menu.is_some() || self.browser.is_some() {
+            return true;
+        }
+        let picker = self.fx_picker.as_ref().map(|(slot, _)| *slot);
+        let p = self.mixer.placement;
+        let shown = self.mixer.read(cx, |_, d| {
+            let s = d.input_fx().settings();
+            s.is_some_and(|s| s.placement == p || Some(s) == picker)
+        });
+        shown.unwrap_or(false)
+    }
+
     /// Escape: each press closes one thing of this placement and answers
     /// true. First an open menu (a strip's or the bar's, with its
     /// submenus), then the plug-in browser, then the MIDI FX popover's open

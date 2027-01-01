@@ -6256,7 +6256,7 @@ impl Session {
         use core_model::command::EventCmd;
         use core_model::event::{EventBody, EventSpec};
         ffi_guard(|| {
-            let (seq_id, lane_id, next, effect, live) = {
+            let (seq_id, lane_id, next, effect, live, beside) = {
                 let inner = self.lock_inner();
                 if inner.edit_label.is_some() {
                     return Err(edit_open_busy());
@@ -6307,7 +6307,17 @@ impl Session {
                     } => [live(delete), live(shorten)].concat(),
                     _ => Vec::new(),
                 };
-                (seq_id, lane_id, next, effect, live)
+                // Where the notes' own region would end a loop.
+                let beside = match &effect {
+                    Effect::Insert { tick, length, .. } => core_model::command::window_over_loop(
+                        doc,
+                        seq_id,
+                        lane_id,
+                        (*tick, *tick + *length),
+                    )?,
+                    _ => None,
+                };
+                (seq_id, lane_id, next, effect, live, beside)
             };
             let cmds: Vec<Command> = match &effect {
                 Effect::Nothing | Effect::Rest { .. } => Vec::new(),
@@ -6397,6 +6407,8 @@ impl Session {
                 for (i, c) in cmds.iter().enumerate() {
                     edit_all_hook(label, i);
                     crate::tracks::check_placement(inner.history.doc(), c)?;
+                    let over = beside.and_then(|window| overdub(c, window));
+                    let c = over.as_ref().unwrap_or(c);
                     let r = inner.history.execute(c, &ViewFilter::default())?;
                     // The step's notes, not the MIDI regions they were
                     // drawn into.
@@ -8099,6 +8111,29 @@ fn recording_busy() -> VizError {
     VizError::Busy {
         message: "Stop recording first.".into(),
     }
+}
+
+/// The events of `insert` over `window` as a recorded overdub puts them on
+/// the track: their new region starts with the loop there, which plays on.
+fn overdub(insert: &Command, window: (Tick, Tick)) -> Option<Command> {
+    use core_model::command::{EventCmd, LaneRecord, RecordPass, RecordedContent};
+    let Command::Event(EventCmd::Insert { seq, lane, events }) = insert else {
+        return None;
+    };
+    Some(Command::Record(RecordPass {
+        lanes: vec![LaneRecord {
+            seq: *seq,
+            lane: *lane,
+            clear: Vec::new(),
+            active: RecordedContent {
+                events: events.clone(),
+                window: Some(window),
+                ..RecordedContent::default()
+            },
+            takes: Vec::new(),
+        }],
+        ..RecordPass::default()
+    }))
 }
 
 /// Why an edit waits for the edit a drag or a fader opened (plan 5d-1

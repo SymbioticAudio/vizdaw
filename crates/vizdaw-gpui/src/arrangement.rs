@@ -632,16 +632,21 @@ impl Arrangement {
         !matches!(self.machine.phase(), Phase::Idle)
     }
 
-    /// Closes the block menu and the division menu; false when none was
-    /// open.
-    pub(crate) fn close_menus(&mut self) -> bool {
-        let open = self.block_menu.is_some()
+    /// Whether a menu of it is open: what [`Self::close_menus`] closes.
+    pub(crate) fn any_menu_open(&self) -> bool {
+        self.block_menu.is_some()
             || self.fade_menu.is_some()
             || self.ruler_menu.is_some()
             || self.lane_menu.is_some()
             || self.division_open
             || self.blocks_open
-            || self.light_open;
+            || self.light_open
+    }
+
+    /// Closes the block menu and the division menu; false when none was
+    /// open.
+    pub(crate) fn close_menus(&mut self) -> bool {
+        let open = self.any_menu_open();
         self.block_menu = None;
         self.fade_menu = None;
         self.ruler_menu = None;

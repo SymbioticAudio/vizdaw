@@ -29,7 +29,7 @@ pub use mixer::MixerCmd;
 pub use pattern::{PatternCmd, RowChange};
 pub use record::{
     AutomationWrite, LaneRecord, MAX_WRITE_POINTS, RecordPass, RecordedContent, RecordedMedia,
-    RecordedRegion,
+    RecordedRegion, window_over_loop,
 };
 pub use reference::ReferenceCmd;
 pub use region::RegionCmd;

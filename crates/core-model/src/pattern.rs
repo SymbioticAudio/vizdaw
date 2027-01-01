@@ -21,7 +21,7 @@ pub const NEW_HIT: u16 = 100 << 9;
 /// The most repeats a step holds.
 pub const MAX_REPEATS: u8 = 8;
 /// Straight time, and the most swing.
-const STRAIGHT: u8 = 50;
+pub const STRAIGHT: u8 = 50;
 const MAX_SWING: u8 = 75;
 /// Swing works inside each 1/8 and moves its middle.
 const EIGHTH: i64 = PPQ / 2;
