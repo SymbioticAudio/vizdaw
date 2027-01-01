@@ -250,6 +250,7 @@ fn every_panel_command_reaches_the_core() {
         unit: LoopUnit::Bars,
         count: 4,
     };
+    let output = |to| SetOutput { loop_: two, to };
     for (action, want) in [
         (Loop(one), "looper.loop_1 slot=10"),
         (Stop, "looper.stop slot=10"),
@@ -260,6 +261,18 @@ fn every_panel_command_reaches_the_core() {
         (
             StopAt(LoopStopAt::LoopEnd),
             "looper.set_option slot=10 option=stop_at value=loop_end",
+        ),
+        (
+            output(LoopOutputRow::Channel),
+            "looper.set_output slot=10 loop=2 to=channel",
+        ),
+        (
+            output(LoopOutputRow::Master),
+            "looper.set_output slot=10 loop=2 to=master",
+        ),
+        (
+            output(LoopOutputRow::Bus(5)),
+            "looper.set_output slot=10 loop=2 to=bus bus=5",
         ),
     ] {
         f.clear_calls();
@@ -677,4 +690,53 @@ fn next_output_waits_for_an_open_drag() {
     assert!(looped(&f).iter().all(|c| !c.contains("set_output")));
     let set = "looper.set_output slot=10 loop=1 to=master".to_owned();
     assert!(key(NEXT, &f, &mut m).unwrap().contains(&set));
+}
+
+/// From the panel: one call to the core, with the name that the Send menu
+/// would give it, and a refusal is an alert.
+#[test]
+fn the_panels_new_bus_is_one_call() {
+    let (f, mut m) = song(&[10, 20]);
+    may_go(&f, 10, &[]);
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::Two), &mut m);
+    let mut calls = f.calls();
+    calls.retain(|c| c.contains("bus") || c.starts_with("looper."));
+    assert_eq!(calls, ["new_bus_for_loop(10,1,Bus 2)"]);
+    assert!(m.alert.is_none());
+    // The looper is the one used last.
+    let got = key("looper.stop", &f, &mut m);
+    assert_eq!(got, Ok(vec!["looper.stop slot=10".to_owned()]));
+    let why = "On Master, a loop has no other output.";
+    let refused = VizError::Model {
+        message: why.into(),
+    };
+    f.fail_next("new_bus_for_loop", refused);
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert_eq!(alert.message, why);
+    // Not into another edit's step.
+    looper::run(&level(-1., true), &mut m);
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let calls = f.calls();
+    let ended = calls.iter().position(|c| c == "end_edit");
+    let made = calls.iter().position(|c| c.starts_with("new_bus_for_loop"));
+    assert!(ended.is_some() && ended < made, "{calls:?}");
+}
+
+/// While a drag in an editor holds its edit open, New Bus is refused and the
+/// core is not asked.
+#[test]
+fn the_panels_new_bus_waits_for_an_editors_drag() {
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[]);
+    assert!(m.begin_gesture("Move", vec![]));
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert!(!f.calls().iter().any(|c| c.contains("bus")));
+    assert!(m.gesture_open(), "the drag goes on");
 }

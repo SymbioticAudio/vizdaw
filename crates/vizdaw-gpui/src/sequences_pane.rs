@@ -321,6 +321,7 @@ fn draw_menu(
             "sequences-menu",
             entries,
             &menu.open,
+            None,
             on_open,
             on_close,
             scope,

@@ -14,11 +14,13 @@ use core_control::registry::ArgValue;
 use core_dsp::looper::meet_beats;
 use core_model::looper::{LOOPER_ID, LoopStopAt, LoopUnit};
 use vizdaw_ffi::edit::MonitorModeRow;
-use vizdaw_ffi::looper::{LooperInputRow, LooperLoopRow, LooperRow, LooperView};
+use vizdaw_ffi::looper::{
+    LoopOutputChoice, LoopOutputRow, LooperInputRow, LooperLoopRow, LooperRow, LooperView,
+};
 use vizdaw_ffi::snapshot::{PluginFormatTag, SlotRow};
 
 use crate::app_icon::AppIcon;
-use crate::mixer::{MixerMath, StripEntry};
+use crate::mixer::{MixerMath, SendLabels, StripEntry};
 use crate::plugin_window::HEADER_HEIGHT;
 
 mod commands;
@@ -30,7 +32,7 @@ pub(crate) use commands::{Loopers, run_command};
 pub use core_dsp::looper::{LoopId, LoopState, LoopView, Press};
 
 /// The panel's size in points, under the window's header.
-pub const BODY: (f64, f64) = (760., 440.);
+pub const BODY: (f64, f64) = (760., 474.);
 /// The window's content size, header included.
 pub const CONTENT: (f64, f64) = (BODY.0, BODY.1 + HEADER_HEIGHT);
 /// How long Stop is held to clear both loops.
@@ -132,6 +134,12 @@ pub enum Action {
         loop_: LoopId,
         db: f64,
     },
+    SetOutput {
+        loop_: LoopId,
+        to: LoopOutputRow,
+    },
+    /// A new bus, and the loop goes there.
+    NewBus(LoopId),
     TakeTurns(bool),
     StopAt(LoopStopAt),
     WithSong(bool),
@@ -177,6 +185,28 @@ fn stop_name(at: LoopStopAt) -> &'static str {
     }
 }
 
+/// How commands name an output: its `to`, and its `bus`.
+fn output_name(to: LoopOutputRow) -> (&'static str, Option<u64>) {
+    match to {
+        LoopOutputRow::Channel => ("channel", None),
+        LoopOutputRow::Master => ("master", None),
+        LoopOutputRow::Bus(b) => ("bus", Some(b)),
+    }
+}
+
+/// The arguments of an output.
+fn output_args(to: LoopOutputRow) -> impl Iterator<Item = (String, ArgValue)> {
+    let (to, bus) = output_name(to);
+    let bus = bus.map(|b| ("bus".to_owned(), ArgValue::Int(b as i64)));
+    std::iter::once(("to".to_owned(), ArgValue::Text(to.to_owned()))).chain(bus)
+}
+
+/// [`Action::NewBus`]. Not the registered command of this name, which knows
+/// only `strip` and `name`: with the looper's `slot` and its `loop`, which
+/// only the panel gives it, [`run`] makes the bus and sends the loop there in
+/// one call. No other way in understands that form.
+const NEW_BUS: &str = "mixer.new_bus";
+
 /// The command `action` runs on the looper in slot `slot`, pressed `at`.
 pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
     let int = |name: &str, v: i64| (name.to_owned(), ArgValue::Int(v));
@@ -214,6 +244,12 @@ pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
             args.push(text("db", &format!("{db:.1}")));
             ("looper.set_level", args)
         }
+        Action::SetOutput { loop_, to } => {
+            let mut args = of(loop_);
+            args.extend(output_args(to));
+            ("looper.set_output", args)
+        }
+        Action::NewBus(l) => (NEW_BUS, of(l)),
         Action::TakeTurns(on) => option("take_turns", on_off(on)),
         Action::StopAt(at) => option("stop_at", stop_name(at)),
         Action::WithSong(on) => option("with_song", on_off(on)),
@@ -226,7 +262,7 @@ pub fn command(slot: u64, action: Action, at: Instant) -> LooperCommand {
             ],
         ),
     };
-    if id.starts_with("looper.") {
+    if id.starts_with("looper.") || id == NEW_BUS {
         args.insert(0, int("slot", slot as i64));
     }
     LooperCommand {
@@ -363,6 +399,70 @@ impl Level {
     }
 }
 
+/// Where a loop goes, and its menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopOutput {
+    /// What a screen reader calls it: "Loop 1 output".
+    pub name: String,
+    /// "This channel", "Master", or the bus's name.
+    pub title: String,
+    /// What the card shows: "→ Echo".
+    pub text: String,
+    /// What it can be changed to; empty on Master, where there is nothing
+    /// else.
+    pub menu: Vec<OutputEntry>,
+}
+
+/// A line of an output's menu.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OutputEntry {
+    Choice {
+        title: String,
+        /// The one the loop goes to.
+        on: bool,
+        /// Why it cannot be chosen, if it cannot.
+        why_not: Option<String>,
+        action: Action,
+    },
+    Separator,
+}
+
+impl LoopOutput {
+    fn of(title: &str, loop_: LoopId, now: LoopOutputRow, all: &[LoopOutputChoice]) -> LoopOutput {
+        let choice = |o: &LoopOutputChoice| OutputEntry::Choice {
+            title: o.title.clone(),
+            on: o.to == now,
+            why_not: (!o.allowed).then(|| format!("{} feeds this channel.", o.title)),
+            action: Action::SetOutput { loop_, to: o.to },
+        };
+        let (buses, own): (Vec<_>, Vec<_>) =
+            (all.iter()).partition(|o| matches!(o.to, LoopOutputRow::Bus(_)));
+        let mut menu = vec![];
+        if all.len() > 1 {
+            menu.extend(own.into_iter().map(choice));
+            menu.push(OutputEntry::Separator);
+            if !buses.is_empty() {
+                menu.extend(buses.into_iter().map(choice));
+                menu.push(OutputEntry::Separator);
+            }
+            menu.push(OutputEntry::Choice {
+                title: SendLabels::NEW_BUS.into(),
+                on: false,
+                why_not: None,
+                action: Action::NewBus(loop_),
+            });
+        }
+        let to = all.iter().find(|o| o.to == now);
+        let to = to.map_or("This channel", |o| &o.title);
+        LoopOutput {
+            name: format!("{title} output"),
+            title: to.to_owned(),
+            text: format!("\u{2192} {to}"),
+            menu,
+        }
+    }
+}
+
 /// One loop's card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoopCard {
@@ -401,6 +501,7 @@ pub struct LoopCard {
     /// "Auto", "3 bars", "2.1 sec".
     pub length: String,
     pub level: Level,
+    pub output: LoopOutput,
 }
 
 impl LoopCard {
@@ -869,6 +970,7 @@ impl<'a> Loop<'a> {
                 enabled: ready,
                 ..Level::at(format!("{title} Level"), id, f64::from(self.row.level_db))
             },
+            output: LoopOutput::of(&title, id, self.row.output, &row.outputs),
             title,
         }
     }

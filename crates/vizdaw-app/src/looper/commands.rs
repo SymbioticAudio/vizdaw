@@ -15,11 +15,15 @@ use serde_json::{Value, json};
 use vizdaw_ffi::looper::{LoopOutputRow, LooperRow, ON_MASTER, ToTrackReport};
 use vizdaw_ffi::{JobKindRow, VizError};
 
-use super::{LOOPER_FAILED, Loop, LooperCommand, is_looper, number, stop_name, unit_name};
+use super::{
+    LOOPER_FAILED, Loop, LooperCommand, NEW_BUS, is_looper, number, output_args, output_name,
+    stop_name, unit_name,
+};
 use crate::alerts::AlertItem;
 use crate::commands::{Ran, check_names, from_viz, ran, unavailable};
 use crate::document::{DocumentModel, Versioned, read_at};
 use crate::editor::GESTURE_OPEN;
+use crate::mixer::MixerMath;
 use crate::session::DocSession;
 
 /// The notice when a song has several loopers and none was used yet.
@@ -103,11 +107,15 @@ pub fn is_command(id: &str) -> bool {
 
 /// Runs a panel's `command` on `doc`; a refusal is an alert.
 pub fn run(command: &LooperCommand, doc: &mut DocumentModel) {
-    let result = if is_command(command.id) {
+    // `mixer.new_bus` here is the panel's own form, with `slot` and `loop`; it
+    // must not reach the registered command, which would route no loop.
+    let result = if is_command(command.id) || command.id == NEW_BUS {
         if let Some(slot) = slot_in(&command.args) {
             doc.loopers.active.touch(slot);
         }
-        let result = if command.more {
+        let result = if command.id == NEW_BUS {
+            new_bus(&command.args, doc)
+        } else if command.more {
             drag_to(command, doc)
         } else {
             perform(command.id, &command.args, host_ns(command.at), doc)
@@ -123,6 +131,28 @@ pub fn run(command: &LooperCommand, doc: &mut DocumentModel) {
     if let Err(e) = result {
         doc.alert = Some(AlertItem::new(LOOPER_FAILED, e.message));
     }
+}
+
+/// Makes a bus, named as the Send menu names one, and sends the loop there:
+/// one undo step.
+fn new_bus(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    doc.end_looper_drag();
+    if doc.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let bad = || ControlError::params(NEW_BUS, "give `slot` and `loop`");
+    let slot = slot_in(args).ok_or_else(bad)?;
+    let loop_ = args.iter().find_map(|(name, v)| match v {
+        ArgValue::Int(1) if name == "loop" => Some(0),
+        ArgValue::Int(2) if name == "loop" => Some(1),
+        _ => None,
+    });
+    let loop_ = loop_.ok_or_else(bad)?;
+    let mixer = doc.session().mixer().map_err(|e| from_viz(&e))?;
+    let name = MixerMath::next_bus_name(&mixer.buses);
+    let result = doc.session().new_bus_for_loop(slot.0, loop_, &name);
+    doc.apply_result(result).map_err(|e| from_viz(&e))?;
+    Ok(ran(doc))
 }
 
 /// Runs `id` for a key or a pedal on the active looper, pressed at
@@ -302,15 +332,6 @@ fn perform(
     Ok(ran(doc))
 }
 
-/// How commands name an output: its `to`, and its `bus`.
-fn output_name(to: LoopOutputRow) -> (&'static str, Option<u64>) {
-    match to {
-        LoopOutputRow::Channel => ("channel", None),
-        LoopOutputRow::Master => ("master", None),
-        LoopOutputRow::Bus(b) => ("bus", Some(b)),
-    }
-}
-
 /// Sends the loop to the next output of its menu that it may go to, and
 /// after the last one back to its channel; the status line names it.
 fn next_output(
@@ -327,13 +348,11 @@ fn next_output(
     let next = next
         .filter(|o| o.to != now)
         .ok_or_else(|| unavailable(ON_MASTER))?;
-    let (to, bus) = output_name(next.to);
     let mut args = vec![
         ("slot".to_owned(), ArgValue::Int(slot.0 as i64)),
         ("loop".to_owned(), ArgValue::Int(number(loop_).into())),
-        ("to".to_owned(), ArgValue::Text(to.into())),
     ];
-    args.extend(bus.map(|b| ("bus".to_owned(), ArgValue::Int(b as i64))));
+    args.extend(output_args(next.to));
     change("looper.set_output", &args, doc).map_err(|e| from_viz(&e))?;
     let said = format!("Loop {} → {}", number(loop_), next.title);
     doc.set_status(Some(said));

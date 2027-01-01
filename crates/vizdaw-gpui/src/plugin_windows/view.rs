@@ -43,7 +43,7 @@ use vizdaw_ffi::snapshot::ParamRow;
 use super::looper::{LooperDrag, LooperState};
 use super::panel::{PanelDrag, PanelState, segments};
 use super::{AppState, EditorHost, Model, Subject, close, later, user_resized};
-use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::cascade_menu::{CascadeEntry, Pick, cascade, cascade_above};
 use crate::menus::{CloseWindow, PLUGIN_WINDOW_CONTEXT, RunCommand};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
 
@@ -139,6 +139,8 @@ pub(super) enum Menu {
     Choice(u64),
     /// To Track on a loop's card, by the card's index.
     LoopToTrack(usize),
+    /// The output on a loop's card, by the card's index.
+    LoopOutput(usize),
 }
 
 /// A slider's drag under way: its parameter and its track as drawn.
@@ -810,18 +812,29 @@ pub(super) fn popup_menu(
     entries: Vec<CascadeEntry>,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
-    let closing = view.clone();
-    cascade(
-        id,
-        entries,
-        &[],
-        None,
-        Rc::new(|_, _, _| {}),
-        Rc::new(move |_, cx: &mut App| {
-            closing.update(cx, |v, cx| v.close_menu(cx)).ok();
-        }),
-        scope,
-    )
+    let (stay, close) = (Rc::new(|_, _: &mut Window, _: &mut App| {}), closing(view));
+    cascade(id, entries, &[], None, stay, close, scope)
+}
+
+/// [`popup_menu`] for a face low in the window: the list opens above the
+/// top left corner of what holds it, at most `tall`.
+pub(super) fn popup_menu_above(
+    view: &WeakEntity<PluginWindowView>,
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    tall: Pixels,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    let (stay, close) = (Rc::new(|_, _: &mut Window, _: &mut App| {}), closing(view));
+    cascade_above(id, entries, &[], Some(tall), stay, close, scope)
+}
+
+/// Closes the pop-up menu.
+fn closing(view: &WeakEntity<PluginWindowView>) -> Pick {
+    let view = view.clone();
+    Rc::new(move |_, cx: &mut App| {
+        view.update(cx, |v, cx| v.close_menu(cx)).ok();
+    })
 }
 
 /// The header's Preset pop-up (built-ins): the current preset's name,
