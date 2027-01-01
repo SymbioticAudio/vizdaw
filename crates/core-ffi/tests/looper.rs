@@ -2960,6 +2960,87 @@ fn removing_a_looper_that_was_just_bypassed_keeps_the_take() {
     x.s.close().unwrap();
 }
 
+/// Adds an effect before the looper.
+fn add_effect(x: &Song, format: PluginFormatTag, id: &str) -> u64 {
+    let doc = || core_model::file::from_json(&x.s.debug_document_json()).unwrap();
+    let master = doc().mixer().master();
+    let effect = PluginRefRow {
+        format,
+        id: id.into(),
+        name: id.into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    x.s.add_insert(master.0, Some(0), effect).unwrap();
+    doc().mixer().strip(master).unwrap().inserts[0].id.0
+}
+
+/// A press of loop `id` is refused for the plug-ins that load, without the
+/// wait for a block.
+#[track_caller]
+fn refused_for_plug_ins(x: &Song, id: LoopId) {
+    let start = Instant::now();
+    let e = x.s.looper_press(x.slot, Press::Loop(id), 0).unwrap_err();
+    let took = start.elapsed();
+    assert_eq!(e.to_string(), "The song's plug-ins are still loading.");
+    assert!(took < Duration::from_millis(400), "{took:?}");
+}
+
+#[test]
+fn a_press_while_plug_ins_load_is_refused_at_once() {
+    let _g = serial();
+    let x = song();
+    let held = x.s.debug_hold_loads().unwrap();
+    add_effect(&x, PluginFormatTag::Builtin, "limiter");
+    refused_for_plug_ins(&x, One);
+    x.run(100);
+    refused_for_plug_ins(&x, One);
+    drop(held);
+    // What was refused starts nothing later.
+    x.run(300);
+    assert_eq!(x.state(One), LoopState::Empty);
+    x.record(One, 200);
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_press_counts_again_after_a_plug_in_that_cannot_load() {
+    let _g = serial();
+    let x = song();
+    let held = x.s.debug_hold_loads().unwrap();
+    add_effect(&x, PluginFormatTag::Builtin, "no such effect");
+    refused_for_plug_ins(&x, One);
+    drop(held);
+    x.run(300);
+    x.record(One, 200);
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_press_counts_again_without_the_plug_in_that_hangs() {
+    let _g = serial();
+    let x = song();
+    let held = x.s.debug_hold_loads().unwrap();
+    let hangs = add_effect(&x, PluginFormatTag::Builtin, "limiter");
+    refused_for_plug_ins(&x, One);
+    x.s.remove_insert(hangs).unwrap();
+    x.record(One, 200);
+    drop(held);
+    x.s.close().unwrap();
+}
+
+#[test]
+fn a_looper_that_runs_takes_a_press_while_a_plug_in_loads() {
+    let _g = serial();
+    let x = song();
+    x.record(One, 300);
+    let held = x.s.debug_hold_loads().unwrap();
+    add_effect(&x, PluginFormatTag::Builtin, "limiter");
+    x.record(Two, 200);
+    drop(held);
+    x.s.close().unwrap();
+}
+
 /// Lets the offline device go again, whatever happens.
 struct Stalled;
 

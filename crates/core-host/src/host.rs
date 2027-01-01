@@ -499,6 +499,19 @@ impl PluginHost {
         self.formats.push(f);
     }
 
+    /// Runs `job` on the loader thread, before the loads that start from now
+    /// on, as a plug-in would that is slow there (for tests).
+    pub fn run_on_loader(&self, job: impl FnOnce() + Send + 'static) {
+        let job: crate::instance::PrepareJob = Box::new(move || {
+            job();
+            Ok(Prepared(Box::new(())))
+        });
+        if let Some(jobs) = &self.jobs {
+            // No load has number 0, so its end is nobody's.
+            let _ = jobs.send((PluginInstanceId(0), 0, job));
+        }
+    }
+
     /// Says where plugin `id` of `format` lives (the catalog does this).
     pub fn register_path(&mut self, format: Format, id: &str, path: PathBuf) {
         self.paths.insert((format, id.to_string()), path);

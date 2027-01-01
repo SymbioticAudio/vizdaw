@@ -77,6 +77,13 @@ fn not_ready() -> VizError {
     }
 }
 
+/// The engine gets a song only when its last plug-in has loaded or failed.
+fn plug_ins_load() -> VizError {
+    VizError::Busy {
+        message: "The song's plug-ins are still loading.".into(),
+    }
+}
+
 /// "The loop is still being saved."
 fn still_saving() -> VizError {
     VizError::Busy {
@@ -1418,6 +1425,8 @@ impl Session {
     /// the press would be an overdub on a loop that is gone, and one on a
     /// loop that gets ready does nothing. Nor does one before the first block
     /// after the engine was another song's, or the device was opened again.
+    /// While plug-ins load, that block can be long in coming: the press is
+    /// refused at once.
     fn until_ready<'a>(
         &'a self,
         mut inner: std::sync::MutexGuard<'a, Inner>,
@@ -1446,6 +1455,10 @@ impl Session {
             let behind = slots.get(&slot).is_some_and(behind);
             if !clears && !begins && !behind {
                 return Ok(inner);
+            }
+            let load = plugins::with(self.id, |p| p.is_some_and(|p| p.pending() > 0));
+            if begins && load == Ok(true) {
+                return Err(plug_ins_load());
             }
             if start.elapsed() >= 2 * STILL {
                 return Err(match (clears, begins) {

@@ -490,7 +490,11 @@ fn wait(s: &Session, slot: u64, id: LoopId, want: LoopState) {
 fn press(s: &Session, slot: u64, id: LoopId) {
     let until = std::time::Instant::now() + common::wait_limit();
     while let Err(e) = s.looper_press(slot, Press::Loop(id), 0) {
-        let passes = ["The looper is not ready yet.", "The loop is still loading."];
+        let passes = [
+            "The looper is not ready yet.",
+            "The loop is still loading.",
+            "The song's plug-ins are still loading.",
+        ];
         let busy = matches!(&e, VizError::Busy { message } if passes.contains(&&**message));
         assert!(busy && std::time::Instant::now() < until, "{e:?}");
         eprintln!("{id:?} pressed: {e:?}");

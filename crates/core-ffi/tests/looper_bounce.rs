@@ -395,14 +395,16 @@ fn same(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
 
 impl Open {
     /// Presses as soon as the looper takes it. A press is refused, and does
-    /// nothing, while no block of the device has come yet.
+    /// nothing, while plug-ins load and no block of the device has come yet.
     #[track_caller]
     fn press(&self, slot: PluginInstanceId, press: Press) {
         let until = Instant::now() + common::wait_limit();
         loop {
             match self.s.looper_press(slot.0, press, 0) {
                 Err(VizError::Busy { message })
-                    if message == "The looper is not ready yet." && Instant::now() < until =>
+                    if (message == "The looper is not ready yet."
+                        || message == "The song's plug-ins are still loading.")
+                        && Instant::now() < until =>
                 {
                     self.s.idle().unwrap();
                 }

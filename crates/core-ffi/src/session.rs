@@ -1244,6 +1244,18 @@ impl Session {
         self.lock_inner().capture_busy = on;
     }
 
+    /// Keeps the plug-in loader busy until the sender given back is dropped
+    /// (test hook). Not exported to Swift.
+    pub fn debug_hold_loads(&self) -> Result<std::sync::mpsc::Sender<()>, VizError> {
+        let (held, until) = std::sync::mpsc::channel::<()>();
+        plugins::with(self.id, |p| {
+            if let Some(p) = p {
+                p.run_on_loader(move || until.recv().unwrap_or_default());
+            }
+        })?;
+        Ok(held)
+    }
+
     /// Owes the composer an MPE setting a controller gave `lane`, as a
     /// report the engine took while an edit was open (test hook; plan 8a
     /// Task 4). Not exported to Swift.
