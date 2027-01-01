@@ -20,12 +20,12 @@ Each mixer strip has an automation mode that decides whether it plays, writes or
 - **Write:** writes every control of the strip from the moment playback starts.
 - **Trim:** your moves raise or lower the automation already there, instead of replacing it.
 
-The Automation menu sets the mode of the selected strips: [[cmd:automation.mode.off]], [[cmd:automation.mode.read]], [[cmd:automation.mode.touch]], [[cmd:automation.mode.latch]], [[cmd:automation.mode.write]] and [[cmd:automation.mode.trim]].
+Track ▸ Automation ▸ sets the mode of the selected strips: [[cmd:automation.mode.off]], [[cmd:automation.mode.read]], [[cmd:automation.mode.touch]], [[cmd:automation.mode.latch]], [[cmd:automation.mode.write]] and [[cmd:automation.mode.trim]].
 Each strip also has its own mode menu at the bottom, and a strip name's menu has **Set All Strips to ▸**. [[cmd:automation.set_mode]] sets modes by command.
 
 ## Suspend automation
 
-[[cmd:automation.suspend]] stops every strip from reading or writing automation, without changing their modes.
+[[cmd:automation.suspend]], also in Track ▸ Automation ▸, stops every strip from reading or writing automation, without changing their modes.
 Turn it off again to go back to how they were. This is a setting of the whole app, not of one song.
 
 ## Automation settings
@@ -69,7 +69,7 @@ When a song is exported as DAWproject or AAF, curves are written as many straigh
 ## Thin Automation
 
 Automation written from a moving fader or knob can hold far more points than its shape needs. Thin Automation takes out the ones it can do without; peaks stay, and it sounds the same.
-Select the points to thin. With none selected, it thins the lanes open on the selected track, or the automation rows of the Strip Chart you are in. Then choose Automation ▸ Thin Automation ▸, or the same in the Modify menu:
+Select the points to thin. With none selected, it thins the lanes open on the selected track, or the automation rows of the Strip Chart you are in. Then choose Modify ▸ Thin Automation ▸:
 - [[cmd:automation.thin_low]] stays closest: within 0.04 dB on faders and sends, 0.1% elsewhere.
 - [[cmd:automation.thin_medium]] stays within 0.1 dB, or 0.25%.
 - [[cmd:automation.thin_high]] removes the most: within 0.2 dB, or 0.5%.

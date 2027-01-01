@@ -177,8 +177,7 @@ fn find_item_walks_submenus() {
     assert_eq!(p.titles, ["Window", "Mixer"]);
     assert_eq!(m.menus[p.menu].title, "Window");
     assert_eq!(p.rows.len(), 1);
-    // In a submenu: File › Export › ‹item› (the Modify menu's only
-    // submenu holds templates, which are no command).
+    // In a submenu: File › Export › ‹item›.
     let p = find_item(&m, "file.export_aaf").expect("File › Export › AAF");
     assert_eq!(p.titles.len(), 3, "{p:?}");
     assert_eq!(&p.titles[..2], ["File", "Export"]);
@@ -189,6 +188,11 @@ fn find_item_walks_submenus() {
             .title
     );
     assert_eq!(p.rows.len(), 2);
+    // Track › Automation; thinning is Modify's.
+    let p = find_item(&m, "automation.suspend").expect("Suspend Automation");
+    assert_eq!(p.titles, ["Track", "Automation", "Suspend Automation"]);
+    let p = find_item(&m, "automation.thin_low").expect("Thin Automation");
+    assert_eq!(p.titles, ["Modify", "Thin Automation", "Low"]);
     // Key-only: in no menu.
     assert_eq!(find_item(&m, "help.show"), None);
     assert_eq!(find_item(&m, "media.compact"), None);

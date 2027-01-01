@@ -604,6 +604,85 @@ fn the_in_window_menu_bar_runs_an_item(cx: &mut TestAppContext) {
     assert!(has_element(&mut s, "menu", "Edit"));
 }
 
+/// Puts the app-wide suspend switch back however the test ends.
+struct Unsuspend;
+
+impl Drop for Unsuspend {
+    fn drop(&mut self) {
+        vizdaw_ffi::automation::set_automation_suspended(false);
+    }
+}
+
+/// The menu item `label`'s place, whether it is enabled and its value.
+fn menu_row(s: &mut Setup, label: &str) -> Option<(gpui::Bounds<Pixels>, bool, Option<String>)> {
+    s.cx.update(|w, _| w.refresh());
+    s.cx.run_until_parked();
+    s.window
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            let mut rows = r.elements().iter().filter(|e| e.role == "menuitem");
+            rows.find(|e| e.label == label)
+                .map(|e| (e.bounds, e.enabled, e.value.clone()))
+        })
+        .unwrap()
+}
+
+/// Turns the wheel over the list at `at` until `label` is in view.
+fn wheel_to(s: &mut Setup, at: Point<Pixels>, label: &str, high: Pixels) {
+    for _ in 0..40 {
+        let (row, ..) = menu_row(s, label).unwrap_or_else(|| panic!("no {label}"));
+        if row.top() >= px(0.) && row.bottom() <= high {
+            return;
+        }
+        s.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        s.cx.run_until_parked();
+    }
+    panic!("{label} never came into view");
+}
+
+/// Track › Automation in the in-window menu bar: the heading is off, the
+/// check mark follows the switch, and in a window lower than either list
+/// both scroll to their items. Escape closes it all.
+#[gpui::test]
+fn track_automation_opens_in_the_in_window_menu_bar(cx: &mut TestAppContext) {
+    let _guard = Unsuspend;
+    let mut s = setup_with_menu_bar(cx);
+    for high in [800., 180.] {
+        let suspended = vizdaw_ffi::automation::automation_suspended();
+        s.cx.simulate_resize(gpui::size(px(1000.), px(high)));
+        s.cx.run_until_parked();
+        click(&mut s, "menu", "Track");
+        let first = menu_row(&mut s, "New Audio Track").unwrap().0;
+        wheel_to(&mut s, first.center(), "Automation", px(high));
+        assert!(menu_row(&mut s, "Suspend Automation").is_none());
+        click(&mut s, "menuitem", "Automation");
+        let parent = menu_row(&mut s, "Automation").unwrap().0;
+        let (heading, enabled, _) = menu_row(&mut s, "Selected Strips").unwrap();
+        assert!(!enabled, "the heading does nothing");
+        assert!(heading.left() >= parent.right() - px(2.), "beside its row");
+        wheel_to(&mut s, heading.center(), "Suspend Automation", px(high));
+        let (row, enabled, value) = menu_row(&mut s, "Suspend Automation").unwrap();
+        assert!(enabled && row.right() <= px(1000.));
+        assert_eq!(value.as_deref(), Some(if suspended { "on" } else { "off" }));
+        click(&mut s, "menuitem", "Suspend Automation");
+        assert_ne!(vizdaw_ffi::automation::automation_suspended(), suspended);
+        assert!(menu_row(&mut s, "New Audio Track").is_none(), "closed");
+    }
+    s.cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    s.cx.run_until_parked();
+    click(&mut s, "menu", "Track");
+    click(&mut s, "menuitem", "Automation");
+    assert!(menu_row(&mut s, "Suspend Automation").is_some());
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(menu_row(&mut s, "Suspend Automation").is_none());
+    assert!(menu_row(&mut s, "New Audio Track").is_none());
+}
+
 #[gpui::test]
 fn escape_closes_the_open_menu(cx: &mut TestAppContext) {
     let mut s = setup_with_menu_bar(cx);

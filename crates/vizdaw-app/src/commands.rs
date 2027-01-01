@@ -128,7 +128,7 @@ pub const VIEW_COMMANDS: &[&str] = &[
 
 /// The registry IDs of the mixer's commands `run` handles: the Mixer
 /// window (the UI opens it, see [`Ran::open_mixer_window`]), the channel's
-/// automation commands, the Automation menu's modes, New Bus, the strip
+/// automation commands, Track › Automation's modes, New Bus, the strip
 /// edits, the plug-in edits, Set Track Instrument and New Plug-in
 /// Instrument Track, the strip colour, Make Mine on a Co-Producer strip,
 /// the group and VCA edits (registry `GROUP_IDS`) and a MIDI strip's mix.

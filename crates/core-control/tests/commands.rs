@@ -1803,7 +1803,7 @@ fn automation_commands_check_their_params() {
     );
 }
 
-/// Plan 5e-2 Task 4: the mode commands are Automation menu items with no
+/// Plan 5e-2 Task 4: the mode commands are Track › Automation items with no
 /// parameters; Suspend Automation is a menu item now.
 #[test]
 fn automation_menu_commands_take_no_params() {

@@ -52,7 +52,7 @@ fn demo_doc() -> DocumentModel {
 }
 
 #[test]
-fn the_menu_model_has_its_thirteen_menus_in_order() {
+fn the_menu_model_has_its_twelve_menus_in_order() {
     let keymap = Keymap::default();
     let doc = demo_doc();
     for front in [None, Some(&doc)] {
@@ -70,7 +70,6 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
                 "Audio",
                 "MIDI",
                 "Transport",
-                "Automation",
                 "Window",
                 "Help"
             ]
@@ -110,6 +109,7 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
         .iter()
         .map(|i| match i {
             ItemSpec::Command { id, .. } => Some(*id),
+            ItemSpec::Submenu { title, .. } => Some(title.as_str()),
             _ => None,
         })
         .collect();
@@ -125,6 +125,8 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
         None,
         Some("track.select_previous"),
         Some("track.select_next"),
+        None,
+        Some("Automation"),
         None,
         Some("track.make_mine"),
     ];
@@ -169,7 +171,7 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(11),
+        ids(10),
         [
             Some("window.mixer"),
             Some("window.plugin_manager"),
@@ -477,7 +479,9 @@ fn the_track_menu_ends_with_make_mine() {
         .items
         .iter()
         .map(|i| match i {
-            ItemSpec::Command { title, .. } => Some(title.as_str()),
+            ItemSpec::Command { title, .. } | ItemSpec::Submenu { title, .. } => {
+                Some(title.as_str())
+            }
             _ => None,
         })
         .collect();
@@ -493,6 +497,8 @@ fn the_track_menu_ends_with_make_mine() {
         None,
         Some("Select Previous Track"),
         Some("Select Next Track"),
+        None,
+        Some("Automation"),
         None,
         Some("Make Mine"),
     ];
@@ -932,12 +938,28 @@ fn menu_of<'a>(m: &'a MenuModel, title: &str) -> &'a [ItemSpec] {
         .unwrap_or_else(|| panic!("no menu {title}"))
 }
 
+/// Track › Automation (owner, 2027-01-01: it was a menu of its own).
 #[test]
-fn the_automation_menu_sets_the_selected_strips_and_suspends() {
+fn the_automation_submenu_sets_the_selected_strips_and_suspends() {
     let keymap = Keymap::default();
     let mut doc = demo_doc();
     let m = menu_model(Some(&doc), &keymap);
-    let items = menu_of(&m, "Automation");
+    assert!(titles(&m).iter().all(|t| *t != "Automation"));
+    let submenu = |m: &MenuModel| {
+        menu_of(m, "Track")
+            .iter()
+            .find_map(|i| match i {
+                ItemSpec::Submenu {
+                    title,
+                    enabled,
+                    items,
+                } if title == "Automation" => Some((*enabled, items.clone())),
+                _ => None,
+            })
+            .expect("Track \u{203a} Automation")
+    };
+    let (opens, items) = submenu(&m);
+    assert!(opens, "Suspend needs no selection");
     assert_eq!(items[0], ItemSpec::Heading("Selected Strips".into()));
     let modes: Vec<(&str, &str, bool)> = items[1..7]
         .iter()
@@ -980,9 +1002,8 @@ fn the_automation_menu_sets_the_selected_strips_and_suspends() {
             Some(automation_suspended_now())
         )
     );
-    assert_eq!(items[9], ItemSpec::Separator);
-    assert_eq!(items.len(), 11);
-    // Thin Automation, the same in both menus.
+    assert_eq!(items.len(), 9);
+    // Thin Automation is in the Modify menu alone.
     let thin = menu_of(&m, "Thin Automation");
     let rows: Vec<(&str, &str)> = thin
         .iter()
@@ -999,13 +1020,84 @@ fn the_automation_menu_sets_the_selected_strips_and_suspends() {
             ("automation.thin_high", "High"),
         ]
     );
-    assert!(menu_of(&m, "Modify").contains(&items[10]));
+    let thins = |items: &[ItemSpec]| {
+        let thin = |i: &&ItemSpec| matches!(i, ItemSpec::Submenu { title, .. } if title == "Thin Automation");
+        items.iter().filter(thin).count()
+    };
+    assert_eq!(thins(menu_of(&m, "Modify")), 1);
+    assert_eq!(thins(menu_of(&m, "Track")) + thins(&items), 0);
     doc.set_selected_strips([0].into());
     let m = menu_model(Some(&doc), &keymap);
-    assert!(matches!(
-        menu_of(&m, "Automation")[4],
-        ItemSpec::Command { enabled: true, .. }
-    ));
+    let (_, items) = submenu(&m);
+    assert!(
+        items[1..7]
+            .iter()
+            .all(|i| matches!(i, ItemSpec::Command { enabled: true, .. }))
+    );
+    // With no song nothing in it runs, so it does not open.
+    let (opens, items) = submenu(&menu_model(None, &keymap));
+    assert!(!opens);
+    assert!(
+        items
+            .iter()
+            .all(|i| !matches!(i, ItemSpec::Command { enabled: true, .. }))
+    );
+}
+
+/// As the platform's menu bar gets it: the heading off, the check mark of
+/// Suspend, and with no song the submenu off.
+#[test]
+fn the_automation_submenu_reaches_the_platform_menus() {
+    use gpui::MenuItem;
+    let keymap = Keymap::default();
+    let submenu = |model: &MenuModel| {
+        let track = menus::menus(model)
+            .into_iter()
+            .find(|m| m.name == "Track")
+            .unwrap();
+        track
+            .items
+            .into_iter()
+            .find_map(|i| match i {
+                MenuItem::Submenu(m) if m.name == "Automation" => Some(m),
+                _ => None,
+            })
+            .expect("Track \u{203a} Automation")
+    };
+    let mut model = menu_model(Some(&demo_doc()), &keymap);
+    let track = model.menus.iter_mut().find(|m| m.title == "Track").unwrap();
+    for i in &mut track.items {
+        let ItemSpec::Submenu { items, .. } = i else {
+            continue;
+        };
+        for i in items {
+            if let ItemSpec::Command { checked, .. } = i {
+                *checked = checked.map(|_| true);
+            }
+        }
+    }
+    let shown = submenu(&model);
+    assert!(!shown.disabled);
+    let MenuItem::Action { name, disabled, .. } = &shown.items[0] else {
+        panic!("no heading")
+    };
+    assert_eq!((name.as_ref(), *disabled), ("Selected Strips", true));
+    let Some(MenuItem::Action {
+        name,
+        checked,
+        disabled,
+        action,
+        ..
+    }) = shown.items.last()
+    else {
+        panic!("no Suspend Automation")
+    };
+    assert_eq!(
+        (name.as_ref(), *checked, *disabled),
+        ("Suspend Automation", true, false)
+    );
+    assert!(action.partial_eq(&menus::RunCommand::new("automation.suspend")));
+    assert!(submenu(&menu_model(None, &keymap)).disabled);
 }
 
 fn automation_suspended_now() -> bool {
