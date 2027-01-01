@@ -102,7 +102,7 @@ pub const STRIP_EDITS: &[&str] = &[
 /// strip: one `run_mixer` call, answered with the new track's name.
 pub const NEW_PLUGIN_INSTRUMENT: &str = "track.new_plugin_instrument";
 
-/// The Automation menu's mode commands.
+/// Track › Automation's mode commands.
 pub const MODE_COMMANDS: &[(&str, AutomationModeRow)] = &[
     ("automation.mode.off", AutomationModeRow::Off),
     ("automation.mode.read", AutomationModeRow::Read),

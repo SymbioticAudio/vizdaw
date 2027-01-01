@@ -860,11 +860,34 @@ fn track_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> 
     items.extend([
         cmd("track.select_previous"),
         cmd("track.select_next"),
+        ItemSpec::Separator,
+        automation_menu(front, keymap),
         // `S/AppCommands.swift:273-274`.
         ItemSpec::Separator,
         cmd("track.make_mine"),
     ]);
     items
+}
+
+/// Track › Automation (owner, 2027-01-01: it was a menu of its own): the
+/// selected strips' mode, then the app-wide switch.
+fn automation_menu(front: Option<&DocumentModel>, keymap: &Keymap) -> ItemSpec {
+    let cmd = |id| command(id, front, keymap);
+    ItemSpec::Submenu {
+        title: "Automation".into(),
+        enabled: front.is_some(),
+        items: vec![
+            ItemSpec::Heading("Selected Strips".into()),
+            cmd("automation.mode.off"),
+            cmd("automation.mode.read"),
+            cmd("automation.mode.touch"),
+            cmd("automation.mode.latch"),
+            cmd("automation.mode.write"),
+            cmd("automation.mode.trim"),
+            ItemSpec::Separator,
+            cmd("automation.suspend"),
+        ],
+    }
 }
 
 /// The Audio menu (owner, 2026-12-21: it was Region): each of
@@ -1133,22 +1156,6 @@ pub fn menu_model_in(
             menu("Audio", audio_items(front, keymap)),
             menu("MIDI", midi_items(front, keymap)),
             menu("Transport", transport_items(front, keymap)),
-            menu(
-                "Automation",
-                vec![
-                    ItemSpec::Heading("Selected Strips".into()),
-                    cmd("automation.mode.off"),
-                    cmd("automation.mode.read"),
-                    cmd("automation.mode.touch"),
-                    cmd("automation.mode.latch"),
-                    cmd("automation.mode.write"),
-                    cmd("automation.mode.trim"),
-                    ItemSpec::Separator,
-                    cmd("automation.suspend"),
-                    ItemSpec::Separator,
-                    thin_menu(front, keymap),
-                ],
-            ),
             // The Media Pool and Song Notes follow the Plugin Manager
             // (`S/AppCommands.swift:166-172`); macOS adds the window list.
             // The Plugin Manager needs no document (`:161-162`).
@@ -1212,8 +1219,7 @@ pub(crate) fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Ve
     ]
 }
 
-/// Thin Automation's submenu, in the Automation and Modify menus: Low,
-/// Medium and High.
+/// Thin Automation's submenu, in the Modify menu: Low, Medium and High.
 fn thin_menu(front: Option<&DocumentModel>, keymap: &Keymap) -> ItemSpec {
     let items = vizdaw_app::thin::THIN
         .iter()

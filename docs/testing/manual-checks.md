@@ -139,6 +139,7 @@ its slice.
 | M114 | Change steps, lengths and swing while the pattern plays. | No gap in the sound and no hanging note. | open |
 | M115 | Open the Step Editor in a window on a second screen and go through all six themes. | Steps, repeats, later passes, the playhead and the selected step are easy to tell apart in each. | open |
 | M116 | Turn VoiceOver on and go along one row of the Step Editor | It reads the row's name, and each step with its number, on or off, and its velocity. | open |
+| M117 | Track › Automation in the macOS menu bar, by mouse and with the arrow keys: with a strip selected in the mixer, with none, and with no song open. Choose Suspend Automation and open the menu again | Selected Strips is a dimmed heading; the modes are on only with a strip selected; Suspend Automation has its check mark while it is on; with no song Automation is dimmed and does not open. There is no Automation menu beside Transport. | open |
 
 ## Linux (your desktop)
 
@@ -225,6 +226,7 @@ its slice.
 | L80 | **Needs a build with your own presets: every plug-in window then has a Preset button in its header.** A menu over a plug-in's own window on Linux (XWayland), with plug-ins A and B and the heavy open-source instrument (CLAP and VST3), each playing. **Close it four ways:** click in the plug-in's own window, open the header's Preset menu, then pick Show Presets Folder; again with a click outside; again with Escape; again by clicking the document window. **Repeat:** open and close it ten times quickly. **After it:** use the mouse in the plug-in, type into a text field of its own, press Space, then Ctrl-W. **While it is open:** point at Rename, then Delete, if you have presets of your own (in the small window, click them); close the window with its close button. **Off and on:** with the window open, turn the plug-in off and on in the Plugin Manager. **Small:** a plug-in whose own window is under 300 × 200; also one you can resize | The plug-in's window goes while the menu is open and all of the menu shows, over the window's plain colour. The menu stays open until you close it, and Escape reaches it even when the plug-in had the keyboard. While the plug-in is off the button is grey, reads Preset and opens nothing. The plug-in comes back at once each time, at its place and size, drawn whole and moving (not black, frozen or blank), and the sound never stops. Note any flicker, and whether you must click in the plug-in before it takes keys again. No crash on closing. The small plug-in sits at the top left of a 300 × 240 window, keeps its size, and the header fits | open |
 | L81 | As M106, in CLAP and VST3, once on X11 and once on Wayland (XWayland). One plug-in with a very small window and one that can be resized among them | As M106. The plug-in's own window hides while the Preset menu is open and comes back whole | open |
 | L82 | As M109–M115 | Linux (XWayland). | open |
+| L83 | As M117 (in the window's own menu bar, by mouse; also in a window as low as it gets) | As M117; in the low window the lists scroll and stay inside it. | open |
 
 ## Windows (lab PC)
 
@@ -286,6 +288,7 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W50 | As M89–M91 | Windows. | open |
 | W51 | **Needs a build with your own presets, as L80.** As L80: A menu over a plug-in's own window, with plug-ins A, B and D (CLAP or VST3), at the display's own scale (don't change it) | As L80. Look above all for a plug-in that stays blank or stops moving after the menu closes, and for the keyboard: Escape closes the menu when the plug-in had the keyboard, and the document window never comes to the front by itself | open |
 | W52 | As M106, in CLAP and VST3 | As M106. | open |
+| W53 | As L83 | As L83. | open |
 
 ## Built-in effects (any system)
 
