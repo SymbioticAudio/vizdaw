@@ -21,7 +21,7 @@
 
 use crate::backend::{BlockInfo, StereoBuf};
 use crate::error::EngineError;
-use crate::graph::controls::{Controls, StripControlSpec, VcaControlSpec};
+use crate::graph::controls::{Controls, FeedKind, StripControlSpec, VcaControlSpec};
 use crate::graph::delay::DelayLine;
 use crate::graph::dsp;
 use crate::graph::node::{EffectNode, ProcessStatus};
@@ -791,9 +791,16 @@ impl Graph {
         let mut feed: Vec<(FeedKey, u64)> = specs
             .iter()
             .flat_map(|c| {
-                c.feeds.iter().map(|f| {
+                c.feeds.iter().filter_map(|f| {
+                    let send = match f.kind {
+                        FeedKind::Output => None,
+                        FeedKind::Send(x) => Some(x.index),
+                        // No control of its own: its strip's mute acts where
+                        // it does on the main output.
+                        FeedKind::Loop => return None,
+                    };
                     let at = self.t_in.get(f.to).copied().unwrap_or(0);
-                    ((c.strip, f.send.map(|x| x.index)), at)
+                    Some(((c.strip, send), at))
                 })
             })
             .collect();

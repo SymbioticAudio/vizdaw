@@ -11,7 +11,7 @@ use crate::schedule::automation::{AutoDest, StripParam};
 use core_model::automation::{fader_db, fader_norm, pan_norm, pan_of, switch_on};
 use core_model::groups::{heard_db, vca_sum};
 use core_model::ids::{StripId, VcaId};
-use core_model::mixer::db_to_gain;
+use core_model::mixer::{db_to_gain, pan_gains};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -28,16 +28,44 @@ pub struct SendSpec {
     pub enabled: bool,
 }
 
+/// What an edge is that a strip feeds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FeedKind {
+    /// The strip's main output.
+    Output,
+    /// A send.
+    Send(SendSpec),
+    /// A loop with an output of its own: it leaves the strip at the looper,
+    /// so only mute and solo act on it. Its gain is [`loop_gain`].
+    Loop,
+}
+
+impl FeedKind {
+    /// The send it is, if it is one. // RT
+    pub fn send(self) -> Option<SendSpec> {
+        match self {
+            FeedKind::Send(s) => Some(s),
+            FeedKind::Output | FeedKind::Loop => None,
+        }
+    }
+}
+
+/// The gain of a loop's edge into its output, on both sides: that of a
+/// strip at 0 dB and centred. // RT
+pub fn loop_gain() -> f32 {
+    pan_gains(0.0).0 as f32
+}
+
 /// An edge a strip feeds: input `input` (its position in that node's
-/// `StripSpec::inputs`) of node `to` — the strip's main output, or a send.
+/// `StripSpec::inputs`) of node `to`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedSpec {
     /// Target node.
     pub to: usize,
     /// Input position in the target's spec.
     pub input: usize,
-    /// The send, or `None` for the main output.
-    pub send: Option<SendSpec>,
+    /// What it is.
+    pub kind: FeedKind,
 }
 
 /// One strip's static controls and what it feeds, from the mixer.
@@ -57,7 +85,7 @@ pub struct StripControlSpec {
     pub mute: bool,
     /// Soloed.
     pub solo: bool,
-    /// Its output and sends.
+    /// Its output, its sends and its loops that have an output.
     pub feeds: Vec<FeedSpec>,
     /// Strips audible while it is soloed: itself, everything it reaches and
     /// everything reaching it (sidechains excluded).
@@ -122,7 +150,7 @@ struct CtlVca {
 struct CtlFeed {
     /// Index into the graph's inputs.
     input: usize,
-    send: Option<SendSpec>,
+    kind: FeedKind,
     over_db: Option<f64>,
 }
 
@@ -174,7 +202,7 @@ struct SnapStrip {
 
 #[derive(Debug)]
 struct SnapFeed {
-    send: Option<SendSpec>,
+    kind: FeedKind,
     over_db: AtomicU64,
 }
 
@@ -238,7 +266,7 @@ impl OverrideSnapshot {
                 .feeds
                 .get(s.feeds.clone())?
                 .iter()
-                .find(|f| f.send.is_some_and(|x| x.index == index))
+                .find(|f| f.kind.send().is_some_and(|x| x.index == index))
                 .and_then(|f| unslot(&f.over_db))
                 .map(fader_norm),
             (None, _) => None,
@@ -271,7 +299,7 @@ impl OverrideSnapshot {
             .iter()
             .map(|f| CtlFeed {
                 input: 0,
-                send: f.send,
+                kind: f.kind,
                 over_db: unslot(&f.over_db),
             })
             .collect();
@@ -333,7 +361,7 @@ impl Controls {
                 if let Some(input) = input(f.to, f.input) {
                     feeds.push(CtlFeed {
                         input,
-                        send: f.send,
+                        kind: f.kind,
                         over_db: None,
                     });
                 }
@@ -386,7 +414,7 @@ impl Controls {
             feeds: feeds
                 .iter()
                 .map(|f: &CtlFeed| SnapFeed {
-                    send: f.send,
+                    kind: f.kind,
                     over_db: AtomicU64::new(NONE),
                 })
                 .collect(),
@@ -472,7 +500,7 @@ impl Controls {
                 .feeds
                 .get(s.feeds.clone())?
                 .iter()
-                .find_map(|f| f.send.filter(|x| x.index == index))
+                .find_map(|f| f.kind.send().filter(|x| x.index == index))
                 .map(|x| fader_norm(x.level_db)),
             AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
         }
@@ -501,7 +529,7 @@ impl Controls {
             AutoDest::Strip(_, StripParam::Mute) => Some(on(o.mute.unwrap_or(b.mute))),
             AutoDest::Strip(_, StripParam::Solo) => Some(on(o.solo.unwrap_or(b.solo))),
             AutoDest::Send(_, index) => self.feeds.get(s.feeds.clone())?.iter().find_map(|f| {
-                let send = f.send.filter(|x| x.index == index)?;
+                let send = f.kind.send().filter(|x| x.index == index)?;
                 Some(fader_norm(f.over_db.unwrap_or(send.level_db)))
             }),
             AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
@@ -535,7 +563,7 @@ impl Controls {
             return;
         };
         for f in self.feeds.get_mut(range).into_iter().flatten() {
-            if f.send.is_some_and(|s| s.index == index) {
+            if f.kind.send().is_some_and(|s| s.index == index) {
                 f.over_db = Some(fader_db(v));
                 self.any_override = true;
             }
@@ -572,7 +600,7 @@ impl Controls {
                 s.over.solo = None;
             }
             for f in self.feeds.get_mut(s.feeds.clone()).into_iter().flatten() {
-                if let Some(send) = f.send {
+                if let Some(send) = f.kind.send() {
                     if !driven(AutoDest::Send(id, send.index)) {
                         f.over_db = None;
                     }
@@ -634,11 +662,11 @@ impl Controls {
             }
             let olds = old.feeds.get(o.feeds.clone()).unwrap_or(&[]);
             for f in self.feeds.get_mut(s.feeds.clone()).into_iter().flatten() {
-                let Some(send) = f.send else {
+                let Some(send) = f.kind.send() else {
                     continue;
                 };
                 let same = olds.iter().find(|of| {
-                    of.send.is_some_and(|x| {
+                    of.kind.send().is_some_and(|x| {
                         x.index == send.index
                             && x.level_db == send.level_db
                             && x.enabled == send.enabled
@@ -714,9 +742,10 @@ impl Controls {
             let switched = strip(s.node, gl, gr, on);
             let pass = if on { 1.0 } else { 0.0 };
             for f in self.feeds.get(s.feeds.clone()).unwrap_or(&[]) {
-                let gain = match f.send {
-                    None => pass,
-                    Some(send) => {
+                let gain = match f.kind {
+                    FeedKind::Output => pass,
+                    FeedKind::Loop => pass * loop_gain(),
+                    FeedKind::Send(send) => {
                         let level = if send.enabled {
                             db_to_gain(f.over_db.unwrap_or(send.level_db)) as f32
                         } else {
