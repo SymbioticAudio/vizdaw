@@ -116,7 +116,7 @@ While you record, the new track waits until the recording ends. So does other fi
 
 ## Bounces and other programs
 
-A bounce plays the loops that Play would start: those that are on, with **With Song** on, in their own sequence. Stems have them too: a loop is in the stem of its channel, or of the bus you sent it to. A loop you sent to **Master** is in no channel's stem, but the bounce of the whole song has it. If you make stems and a loop is in none of them, the bounce says so: choose its bus too, or use **To Track** first.
+A bounce plays the loops that Play would start: those that are on, with **With Song** on, in their own sequence. Stems have them too: a loop is in the stem of its channel, or of the bus you sent it to. A loop you sent to **Master** is in no channel's stem, but the bounce of the whole song has it. If you make stems of a channel and a loop of its Looper is in none of them, the bounce says so: choose the loop's bus too, or use **To Track** first. It always names a loop you sent to **Master**. Other loops of channels you did not choose are not named.
 - A Looper with **With Song** off is left out, and the bounce says so.
 - With **Take Turns** and both loops on, the bounce plays Loop 1.
 - Loops are silent in the pickup and start at bar 1. A bounce that starts inside a loop fades it in over 5 ms.

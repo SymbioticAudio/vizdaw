@@ -215,6 +215,15 @@ impl Song {
 
     /// Has a loop play, whether or not it does.
     fn play(&self, id: LoopId) {
+        // The song's Play starts it too, with the first block: until then it
+        // is stopped.
+        for _ in 0..2 {
+            let at = self.s.transport().unwrap();
+            self.until("the song to move", |x| {
+                let now = x.s.transport().unwrap();
+                !now.playing || now.tick != at.tick
+            });
+        }
         self.until("the loop", |x| {
             let view = x.s.looper_now(x.slot).unwrap().view;
             x.heard(id).0 > 0 && !view.loading[at(id)]
@@ -936,7 +945,9 @@ fn save_as_while_a_loop_records_loses_nothing() {
     // It heard the tone from the start: no hole where the folder changed.
     assert_whole(&all[1]);
     let left = &all[1][..all[1].len() / 2 - JOIN];
-    for (i, part) in left.chunks(2_000).enumerate() {
+    // A last piece shorter than a wave of the tone may be where it is near 0.
+    let pieces = left.chunks(2_000).filter(|p| p.len() >= 110);
+    for (i, part) in pieces.enumerate() {
         assert!(part.iter().any(|v| v.abs() > 0.1), "silent at {i}");
     }
     x.s.close().unwrap();

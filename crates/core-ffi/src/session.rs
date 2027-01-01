@@ -1266,7 +1266,7 @@ impl Session {
         let (held, until) = std::sync::mpsc::channel::<()>();
         plugins::with(self.id, |p| {
             if let Some(p) = p {
-                p.run_on_loader(move || until.recv().unwrap_or_default());
+                p.debug_run_on_loader(move || until.recv().unwrap_or_default());
             }
         })?;
         Ok(held)

@@ -931,6 +931,8 @@ fn a_routed_loop_is_in_the_stem_of_its_bus() {
 const VOICE_OUT: &str = "Looper on Voice was left out. Use To Track first.";
 const ONE_OUT: &str = "Looper on Voice: Loop 1 was left out. Use To Track first.";
 const TWO_OUT: &str = "Looper on Voice: Loop 2 was left out. Use To Track first.";
+const ONE_NOT_CHOSEN: &str =
+    "Looper on Voice: Loop 1 was left out. Choose its bus too, or use To Track first.";
 
 impl Open {
     /// What a bounce of these stems says, before and after.
@@ -958,7 +960,7 @@ fn a_loop_in_a_stem_is_not_named() {
     let x = a.open();
     for (strips, want) in [
         (vec![echo], vec![TWO_OUT]),
-        (vec![voice_], vec![ONE_OUT]),
+        (vec![voice_], vec![ONE_NOT_CHOSEN]),
         (vec![voice_, echo], vec![]),
     ] {
         assert_eq!(x.stems_say(&strips), want, "{strips:?}");
@@ -984,6 +986,70 @@ fn a_loop_in_a_stem_is_not_named() {
         assert_eq!(x.stems_say(&strips), [off], "{strips:?}");
         assert_eq!(x.for_daw_says(&strips), [off], "{strips:?}");
     }
+    x.s.close().unwrap();
+}
+
+/// Both loops out, and one bus would have both.
+#[test]
+fn a_bus_that_was_not_chosen_is_offered() {
+    let _g = serial();
+    let (mut a, slot, echo) = voice();
+    a.change(slot, 1, LoopChange::Output(Some(Output::Bus(echo))));
+    let voice_ = a.strip;
+    let x = a.open();
+    let both = "Looper on Voice was left out. Choose its bus too, or use To Track first.";
+    assert_eq!(x.stems_say(&[voice_]), [both]);
+    assert_eq!(x.for_daw_says(&[voice_]), [both]);
+    x.s.close().unwrap();
+    // Two buses are not one.
+    let (mut a, slot, _) = voice();
+    let other = a.b.bus("Other").unwrap();
+    a.change(slot, 1, LoopChange::Output(Some(Output::Bus(other))));
+    let voice_ = a.strip;
+    let x = a.open();
+    assert_eq!(x.stems_say(&[voice_]), [VOICE_OUT]);
+    assert_eq!(x.for_daw_says(&[voice_]), [VOICE_OUT]);
+    x.s.close().unwrap();
+}
+
+/// With Take Turns Play starts Loop 1 alone.
+#[test]
+fn a_loop_whose_turn_it_is_not_is_not_named() {
+    let _g = serial();
+    let (mut a, slot, echo) = voice();
+    a.options(slot, true, true);
+    a.change(slot, 1, LoopChange::Output(Some(Output::Master)));
+    let voice_ = a.strip;
+    let x = a.open();
+    let none = Vec::<String>::new();
+    assert_eq!(x.stems_say(&[voice_, echo]), none);
+    assert_eq!(x.for_daw_says(&[voice_, echo]), none);
+    assert_eq!(x.stems_say(&[voice_]), [ONE_NOT_CHOSEN]);
+    x.s.close().unwrap();
+}
+
+/// No channel is chosen: a bus that only a loop goes to is a stem too.
+#[test]
+fn a_bus_that_a_loop_goes_to_is_in_the_default_stems() {
+    let _g = serial();
+    let all = |a: &Song| core_io::for_daw::default_strips(a.b.doc(), a.seq).unwrap();
+    let (mut a, slot, echo) = voice();
+    let voice_ = a.strip;
+    assert_eq!(all(&a), [voice_, echo]);
+    // Loops the song does not play bring no stem.
+    a.options(slot, false, false);
+    assert_eq!(all(&a), [voice_]);
+    a.options(slot, false, true);
+    a.b.mixer(MixerCmd::SetBypass { slot, bypass: true })
+        .unwrap();
+    assert_eq!(all(&a), [voice_]);
+    a.b.mixer(MixerCmd::SetBypass {
+        slot,
+        bypass: false,
+    })
+    .unwrap();
+    let x = a.open();
+    assert_eq!(x.export_for_daw(None).1, Vec::<String>::new());
     x.s.close().unwrap();
 }
 

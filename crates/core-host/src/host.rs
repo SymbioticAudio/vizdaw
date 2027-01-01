@@ -501,7 +501,8 @@ impl PluginHost {
 
     /// Runs `job` on the loader thread, before the loads that start from now
     /// on, as a plug-in would that is slow there (for tests).
-    pub fn run_on_loader(&self, job: impl FnOnce() + Send + 'static) {
+    #[doc(hidden)]
+    pub fn debug_run_on_loader(&self, job: impl FnOnce() + Send + 'static) {
         let job: crate::instance::PrepareJob = Box::new(move || {
             job();
             Ok(Prepared(Box::new(())))

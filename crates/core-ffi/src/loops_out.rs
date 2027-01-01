@@ -61,17 +61,25 @@ impl<'a> Looper<'a> {
         all.filter(|(_, l)| !l.layers.is_empty())
     }
 
-    /// That `out` of its loops are not in the files.
-    fn use_to_track(&self, doc: &Document, out: &[usize]) -> Option<String> {
-        match out {
-            [] => None,
-            [only] if self.loops().count() > 1 => Some(format!(
-                "Looper on {}: Loop {} was left out. Use To Track first.",
-                strip_name(doc, self.strip),
-                only + 1
-            )),
-            _ => Some(use_to_track(doc, self.strip)),
-        }
+    /// That `out` of its loops are in none of `stems`, and what to do.
+    fn not_in(&self, stems: &Stems, doc: &Document, out: &[usize]) -> Option<String> {
+        let which = match out {
+            [] => return None,
+            [only] if self.loops().count() > 1 => format!(": Loop {}", only + 1),
+            _ => String::new(),
+        };
+        // The stem of a bus would have them.
+        let played = out.iter().filter(|i| self.set.starts(**i));
+        let mut outputs = played.filter_map(|i| Some(self.set.loops.get(*i)?.output));
+        let first = outputs.next().flatten();
+        let one_bus = matches!(first, Some(Output::Bus(_))) && outputs.all(|o| o == first);
+        let end = if one_bus && !self.bypass && stems.heard.contains(&self.strip) {
+            "Choose its bus too, or use To Track first."
+        } else {
+            "Use To Track first."
+        };
+        let on = strip_name(doc, self.strip);
+        Some(format!("Looper on {on}{which} was left out. {end}"))
     }
 }
 
@@ -176,10 +184,10 @@ pub(crate) fn not_in_bounce(
             (None, Some(w)) => {
                 let misses = |l: &LoopRow| {
                     let asked = concerned || l.output == Some(Output::Master);
-                    asked && l.on && w.heard.contains(&x.strip) && !w.have(x.strip, l)
+                    asked && w.heard.contains(&x.strip) && !w.have(x.strip, l)
                 };
-                let out = x.loops().filter(|(_, l)| misses(l)).map(|(i, _)| i);
-                x.use_to_track(doc, &out.collect::<Vec<_>>())
+                let out = x.loops().filter(|(i, l)| x.set.starts(*i) && misses(l));
+                x.not_in(w, doc, &out.map(|(i, _)| i).collect::<Vec<_>>())
             }
         };
         if let Some(line) = line {
@@ -203,15 +211,18 @@ pub(crate) fn not_in_file(doc: &Document, report: &mut Report) {
 }
 
 /// Adds the loops that are in none of the stems of `strips`, which play
-/// `seq`. One that is off is not missed beside one that is there.
+/// `seq`. One that Play does not start is not missed beside one that is there.
 pub(crate) fn not_in_stems(doc: &Document, seq: SeqId, strips: &[StripId], report: &mut Report) {
     let within = Stems::of(doc, strips);
     for x in loopers(doc) {
-        let there = |l: &LoopRow| l.on && !x.bypass && within.have(x.strip, l);
-        let some = x.loops().any(|(_, l)| there(l));
-        let out = x.loops().filter(|(_, l)| !there(l) && (l.on || !some));
+        let there =
+            |(i, l): &(usize, &LoopRow)| x.set.starts(*i) && !x.bypass && within.have(x.strip, l);
+        let some = x.loops().any(|l| there(&l));
+        let out = x
+            .loops()
+            .filter(|l| !there(l) && (x.set.starts(l.0) || !some));
         let out: Vec<_> = out.map(|(i, _)| i).collect();
-        let line = not_played(doc, seq, &x).or_else(|| x.use_to_track(doc, &out));
+        let line = not_played(doc, seq, &x).or_else(|| x.not_in(&within, doc, &out));
         if let Some(line) = line {
             report.add(ItemKind::LeftOut, &line, None);
         }

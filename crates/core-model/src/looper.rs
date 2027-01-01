@@ -207,6 +207,14 @@ impl LoopSet {
         }
     }
 
+    /// Whether the song's Play starts loop `i` (0 is Loop 1) when it starts
+    /// the looper's loops. When they take turns it starts only one.
+    pub fn starts(&self, i: usize) -> bool {
+        let on = |l: &LoopRow| l.on && !l.layers.is_empty();
+        let [one, _] = &self.loops;
+        self.loops.get(i).is_some_and(on) && !(i == 1 && self.take_turns && on(one))
+    }
+
     /// Whether neither loop has a layer.
     pub fn is_empty(&self) -> bool {
         self.loops.iter().all(|l| l.layers.is_empty())
