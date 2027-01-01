@@ -20,7 +20,7 @@ use core_media::loops::read_layer;
 use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, LaneCmd, RoutingCmd};
 use core_model::format::BitDepth;
-use core_model::ids::{AnyId, PluginInstanceId};
+use core_model::ids::{AnyId, LaneId, PluginInstanceId, SeqId};
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
 use core_model::looper::{LoopSet, LoopStopAt, LoopUnit};
 use left::{Left, autosave_ten_times, autosaved, leave};
@@ -28,15 +28,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::control::{ControlArg, ControlValue};
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::media::{MediaOriginRow, OfflineReasonRow};
-use vizdaw_ffi::recovery::{set_autosave_interval_ms, set_autosave_loop_wait_ms};
+use vizdaw_ffi::recovery::{recovery_check, set_autosave_interval_ms, set_autosave_loop_wait_ms};
 use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::session::simulate_crash;
-use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow, SlotStatus};
 use vizdaw_ffi::tracks::TrackKindRow;
-use vizdaw_ffi::{EditCommand, LaneEdit, SequenceEdit, Session, VizError};
+use vizdaw_ffi::{EditCommand, LaneEdit, OpenOptions, SequenceEdit, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -1306,6 +1307,144 @@ fn a_crash_before_the_next_save_leaves_the_loop_to_recovery() {
     assert!(left[0].size_known);
     y.s.save().unwrap();
     assert_eq!(on_disk(&pkg), ["Loop 1.caf"], "a save does not trash it");
+    y.s.close().unwrap();
+}
+
+/// One song with loops, a preset on an insert, and a pattern on a track that
+/// is hidden and locked, all made after the last save: what an autosave had
+/// comes back equal, and the loops are heard again.
+#[test]
+fn a_song_with_everything_in_it_recovers_as_it_was() {
+    let _g = serial();
+    let x = song();
+    let pkg = x.save_as("P");
+    let s = &x.s;
+    let int = |name: &str, v: u64| ControlArg {
+        name: name.into(),
+        value: ControlValue::Int { value: v as i64 },
+    };
+    let text = |name: &str, v: &str| ControlArg {
+        name: name.into(),
+        value: ControlValue::Text { value: v.into() },
+    };
+    let (seq, mic) = track(&x);
+
+    x.record(One, 700);
+    x.wait_layers(One, 1);
+    x.overdub(One, 200);
+    x.wait_layers(One, 2);
+    x.record(Two, 300);
+    x.wait_layers(Two, 1);
+    x.level(Two, -4.5);
+
+    // The preset: its settings are the song's, and not the plug-in's first.
+    let strips = s.mixer().unwrap().strips;
+    let strip = strips.iter().find(|r| r.inserts.is_empty()).unwrap().id;
+    let compressor = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: "compressor".into(),
+        name: "Compressor".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    s.add_insert(strip, None, compressor).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let strip = strips.iter().find(|r| r.id == strip).unwrap();
+    let effect = strip.inserts[0].id;
+    let live = |s: &Session| {
+        let slots = s.plugin_slots().unwrap();
+        slots
+            .iter()
+            .any(|r| r.id == effect && r.status == SlotStatus::Live)
+    };
+    x.until("the effect", |x| live(&x.s));
+    let sound = |s: &Session| -> Vec<(u64, f64)> {
+        let rows = s.params(effect).unwrap();
+        // Not its meter.
+        let set = rows.iter().filter(|r| !r.read_only);
+        set.map(|r| (r.id, r.value)).collect()
+    };
+    let first = sound(s);
+    let work = s.preset_load(effect, "Drum Smash".into(), None, None);
+    s.preset_finish(work.unwrap().run()).unwrap();
+    x.until("the preset", |x| sound(&x.s) != first);
+    let preset = sound(s);
+
+    s.new_track(seq, TrackKindRow::Instrument, None).unwrap();
+    let lanes = s.lanes(seq).unwrap();
+    let beat = lanes.iter().find(|l| l.id != mic).unwrap().id;
+    let four = 4 * core_engine::fixtures::Q as u64;
+    let args = vec![
+        int("track", beat),
+        int("tick", 0),
+        int("length", four),
+        text("name", "Beat"),
+    ];
+    s.run_translated("pattern.create".into(), args).unwrap();
+    let region = s.lane_events(seq, beat).unwrap().events[0].id;
+    let row = s.pattern_read(region).unwrap().rows[0].id;
+    let args = vec![
+        int("region", region),
+        int("row", row),
+        text("steps", "100 . . 64 . . 90 . 100 . . 64 . . 90 ."),
+    ];
+    s.run_translated("pattern.set_steps".into(), args).unwrap();
+    for edit in [
+        LaneEdit::SetHidden {
+            seq,
+            lanes: vec![beat],
+            hidden: true,
+        },
+        LaneEdit::SetLocked {
+            seq,
+            lanes: vec![beat],
+            locked: true,
+        },
+    ] {
+        s.edit(EditCommand::Lane { edit }, None).unwrap();
+    }
+
+    // Autosaved as it is now.
+    let was = || core_model::file::from_json(&x.s.debug_document_json()).unwrap();
+    set_autosave_interval_ms(10);
+    x.until("an autosave of all of it", |_| {
+        last_autosave(&pkg).is_some_and(|p| {
+            core_model::file::from_json(&std::fs::read_to_string(p).unwrap())
+                .is_ok_and(|d| d == was())
+        })
+    });
+    set_autosave_interval_ms(120_000);
+    let was = was();
+    let slot = x.slot;
+    let Song { s, dir, .. } = x;
+    simulate_crash(s);
+    reset_host();
+
+    let path = pkg.display().to_string();
+    let autosave = recovery_check(path.clone()).unwrap().autosave;
+    assert!(autosave.is_some());
+    let options = OpenOptions {
+        plugins_off: false,
+        autosave,
+    };
+    let s = Session::open_with(path, options).unwrap();
+    let y = Song { s, slot, dir };
+    let now = core_model::file::from_json(&y.s.debug_document_json()).unwrap();
+    assert_eq!(now, was);
+    let l = now.lane(SeqId(seq), LaneId(beat)).unwrap();
+    assert!(l.hidden && l.locked);
+    let take = l.active().unwrap();
+    assert!(take.events.values().any(|e| e.pattern().is_some()));
+    assert_eq!((y.layers(One), y.layers(Two)), ((2, 2), (1, 1)));
+    // Playing has the engine take the song.
+    y.s.play(seq).unwrap();
+    y.until("the loops", |y| {
+        y.heard(One) == (2, 2) && y.heard(Two) == (1, 1)
+    });
+    assert_eq!(y.s.looper_now(slot).unwrap().missing, [false; 2]);
+    y.until("the effect", |y| live(&y.s));
+    assert_eq!(sound(&y.s), preset);
+    assert!(y.s.recovered_files().unwrap().is_empty());
     y.s.close().unwrap();
 }
 
