@@ -1123,6 +1123,66 @@ fn undo_of_a_co_producer_request_shows_the_preset_before_it() {
     }
 }
 
+/// A lock leaves the mixer free: presets of a plug-in on a locked track's
+/// channel load, save, get another name and go, also through Co-Producer, which
+/// needs no unlock for them.
+#[test]
+fn a_locked_track_keeps_no_preset_out() {
+    use vizdaw_ffi::co_producer::PlannedRow;
+    use vizdaw_ffi::co_producer_fixture::{int, text};
+    use vizdaw_ffi::{EditCommand, LaneEdit};
+    let w = world();
+    for unit in UNITS {
+        let x = w.song(unit);
+        for q in x.s.snapshot().unwrap().sequences {
+            let lanes: Vec<u64> = x.s.lanes(q.id).unwrap().iter().map(|l| l.id).collect();
+            if lanes.is_empty() {
+                continue;
+            }
+            let edit = LaneEdit::SetLocked {
+                seq: q.id,
+                lanes,
+                locked: true,
+            };
+            x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+        }
+        let name = |n: &str| format!("{n} {:?}", unit.format);
+        let (bass, lead) = (name("Bass"), name("Lead"));
+        x.turn(unit.bass);
+        x.save(&bass).unwrap();
+        x.turn(unit.lead);
+        x.load(&bass).unwrap();
+        x.comes_to_play(unit.bass);
+        x.turn(unit.lead);
+        let plan = vec![PlannedRow {
+            id: "mixer.load_preset".into(),
+            args: vec![
+                int("slot", x.slot),
+                text("preset", &bass),
+                text("from", "yours"),
+            ],
+        }];
+        x.s.co_producer_begin("a bass".into()).unwrap();
+        let p = x.s.co_producer_preview(plan).unwrap();
+        assert!(!p.always_asks, "{unit:?}: {:?}", p.items);
+        assert_eq!(p.items.len(), 1, "{unit:?}: {:?}", p.items);
+        assert!(!p.items[0].change.contains("lock"), "{:?}", p.items);
+        x.s.co_producer_end().unwrap();
+        let mark = x.mark(&bass);
+        finish(
+            &x.s,
+            x.s.preset_rename(x.slot, bass.clone(), lead.clone(), mark),
+        )
+        .unwrap();
+        let mark = x.mark(&lead);
+        finish(&x.s, x.s.preset_delete(x.slot, lead, mark)).unwrap();
+        assert!(x.list().yours.is_empty(), "{unit:?}");
+    }
+    let x = w.song(COMPRESSOR);
+    x.load_from("Vocal", Some(PresetFrom::Factory)).unwrap();
+    assert_eq!(x.shown(), factory("Vocal"));
+}
+
 /// While Co-Producer has a request open, a load is the composer's own step.
 #[test]
 fn a_load_during_a_co_producer_request_is_the_composers() {
