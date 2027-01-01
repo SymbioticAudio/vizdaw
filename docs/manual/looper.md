@@ -80,7 +80,7 @@ A loop that you send elsewhere leaves the channel at the Looper:
 Clearing a loop keeps its output, and both loops stay in step wherever they go. If you delete the bus, its loops go back to **This channel**, and the status line says so. The same happens if you move the Looper to a channel that the bus feeds. Undo brings the output back.
 On Master there is only **This channel**.
 
-A change while the loop plays makes it dip for a moment, about 10 to 30 ms, and it stays in time. If the song has plug-ins that add delay, the whole mix can have a short gap, as with any change of routing. With such a plug-in on the bus, you may also hear your live input on this channel a little later.
+A change while the loop plays makes it dip for a moment, about 10 to 30 ms (longer with a very large audio buffer), and it stays in time. If the song has plug-ins that add delay, the whole mix can have a short gap, as with any change of routing. With such a plug-in on the bus, you may also hear your live input on this channel a little later.
 
 ## With Song
 
