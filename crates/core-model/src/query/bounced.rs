@@ -119,7 +119,8 @@ pub fn with_overlaps(doc: &Document, seq: SeqId, part: &Part, flat: &[ResolvedEv
 /// Whether notes in no region play into the chosen regions or references
 /// of `part` under an effect that hears them as one chord. They cannot be
 /// chosen, so such a part does not sound alone as it does in the song: only
-/// the whole track can be bounced. `part` is one from [`with_overlaps`], and
+/// the whole track can be bounced. A pattern's hit is not one: it leads to
+/// its region. `part` is one from [`with_overlaps`], and
 /// `flat` the flattening it got. Never for a whole track.
 pub fn loose_notes_overlap(
     doc: &Document,
@@ -139,10 +140,11 @@ pub fn loose_notes_overlap(
     let mut spans = midi_spans(doc, seq, lane, flat);
     spans.retain(|(_, _, id)| chosen.contains(id));
     let mut loose = BTreeSet::new();
-    for ev in flat.iter().filter(|ev| through_effects(doc, lane, ev)) {
+    for ev in flat.iter().filter(|ev| through_effects(lane, ev)) {
         if let ([top], EventBody::Note { duration, .. }) = (ev.path.as_slice(), &ev.body)
             && let Ok((e, _)) = doc.event(top.event)
             && e.region.is_none()
+            && e.pattern().is_none()
         {
             loose.insert((e.tick.0, (e.tick + *duration).0));
         }
@@ -178,17 +180,13 @@ fn mixes_notes(f: &InputFx) -> bool {
 
 /// Whether `ev` is a note that goes through `lane`'s playback effects: one
 /// of its own or of a reference on it, played on the track's instrument and
-/// with no routing of its own.
-fn through_effects(doc: &Document, lane: &Lane, ev: &ResolvedEvent) -> bool {
+/// with no routing of its own, as playback asks.
+fn through_effects(lane: &Lane, ev: &ResolvedEvent) -> bool {
     matches!(ev.body, EventBody::Note { .. })
         && ev.path.first().is_some_and(|p| p.lane == lane.id)
         && ev.dest.is_some()
         && ev.dest == lane.midi_dest
-        && ev
-            .path
-            .last()
-            .and_then(|p| doc.event(p.event).ok())
-            .is_some_and(|(e, _)| e.dest.is_none() && e.group_channel.is_none())
+        && !ev.own_route
 }
 
 /// Whether `lane`'s MIDI effects play on where it has no region: a pattern
@@ -203,7 +201,7 @@ pub fn plays_on_between_regions(lane: &Lane) -> bool {
 /// latched effect needs a note of the part that goes through it. `flat` is
 /// the flattening that [`taken`] gets.
 pub fn part_plays_on(doc: &Document, lane: &Lane, part: &Part, flat: &[ResolvedEvent]) -> bool {
-    let holds = |ev: &ResolvedEvent| in_part(doc, part, ev) && through_effects(doc, lane, ev);
+    let holds = |ev: &ResolvedEvent| in_part(doc, part, ev) && through_effects(lane, ev);
     plays_on_between_regions(lane) && (plays_by_itself(lane) || flat.iter().any(holds))
 }
 
@@ -265,7 +263,7 @@ fn midi_spans(doc: &Document, seq: SeqId, lane: &Lane, flat: &[ResolvedEvent]) -
     };
     let heard: BTreeSet<EventId> = flat
         .iter()
-        .filter(|ev| ev.path.len() > 1 && through_effects(doc, lane, ev))
+        .filter(|ev| ev.path.len() > 1 && through_effects(lane, ev))
         .filter_map(|ev| Some(ev.path.first()?.event))
         .collect();
     let mut lengths = Lengths::default();

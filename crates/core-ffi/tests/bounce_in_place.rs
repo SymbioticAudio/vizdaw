@@ -2152,3 +2152,23 @@ fn a_pattern_changed_meanwhile_adds_nothing() {
     );
     done(d.x);
 }
+
+/// A chosen pattern whose hits go through an arpeggiator sounds the same.
+#[test]
+fn a_chosen_pattern_under_an_arpeggiator() {
+    let _g = serial();
+    for loops in [LoopCount::Count(1), LoopCount::Count(2)] {
+        let mut s = Song::new();
+        let pad = s.pad;
+        let one = pattern(&mut s, 1, 3, loops, None);
+        pattern(&mut s, 8, 3, LoopCount::Count(1), None);
+        s.effect(pad, false);
+        let d = s.saved(&[]);
+        let before = d.sound();
+        let (_, new) = d.land(&[], &[one]);
+        assert_eq!(new.len(), 1);
+        assert!(d.doc().event(one).unwrap().0.mute);
+        same_sound(&before, &d.sound());
+        done(d.x);
+    }
+}

@@ -7,12 +7,13 @@ use core_model::command::{
 };
 use core_model::document::{DestKind, Document, DocumentRepr};
 use core_model::event::{EventBody, EventSpec, Fade, FadeShape, LoopCount};
-use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StripId, VcaId};
+use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId, StepRowId, StripId, VcaId};
 use core_model::input_fx::{
     Arp, Euclid, EuclidOrder, EuclidSource, InputFx, InputFxKind, VelocityFx,
 };
 use core_model::lane::FxActsOn;
 use core_model::mixer::{BUILTIN_SYNTH_REF, StripKind, Swatch};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
 use core_model::query::bounced::{
     Part, Taken, audible_copy, in_part, loose_notes_overlap, part_plays_on,
     plays_on_between_regions, strip_of_event, taken, with_overlaps,
@@ -22,6 +23,7 @@ use core_model::selection::ViewFilter;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const Q: i64 = PPQ;
 const SONG: SeqId = SeqId(0);
@@ -1223,4 +1225,86 @@ fn a_part_whose_notes_pass_no_latched_effect_does_not_play_on() {
     assert!(on(&d, &part(past)));
     effects(&mut d, track, vec![], FxActsOn::Playback);
     assert!(!on(&d, &part(through)));
+}
+
+/// A pattern region of four beats at `beat`, with a hit on each, whose row
+/// plays on `to`, or on the track's instrument as the track does.
+fn steps(d: &mut Document, lane: LaneId, beat: i64, to: Option<DestId>) -> EventId {
+    let before = ids(d, lane);
+    let hit = Step {
+        velocity: 40_000,
+        repeats: 1,
+    };
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 36,
+        dest: to,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: vec![hit; 4],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(4 * Q),
+        name: None,
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        })),
+    };
+    insert(d, SONG, lane, vec![EventSpec::new(Tick(beat * Q), body)]);
+    *ids(d, lane).difference(&before).next().unwrap()
+}
+
+/// A hit leads to its region, which is in no region; it is no loose note.
+#[test]
+fn a_patterns_hits_are_not_loose_notes() {
+    let (mut d, track, _) = song();
+    let a = steps(&mut d, track, 0, None);
+    let b = steps(&mut d, track, 8, None);
+    let told = |d: &Document, id| {
+        let part = Part {
+            lane: track,
+            regions: Some(BTreeSet::from([id])),
+        };
+        loose_notes_overlap(d, SONG, &part, &flat(d))
+    };
+    for chain in chord_effects() {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert!(!told(&d, a) && !told(&d, b));
+    }
+    loose(&mut d, track, note(1, 2));
+    for chain in chord_effects() {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        assert!(told(&d, a), "a real one is told");
+        assert!(!told(&d, b));
+    }
+}
+
+/// A row with a route of its own plays past the track's MIDI effects, also
+/// when that is the track's own instrument.
+#[test]
+fn a_row_with_its_own_route_passes_no_effect() {
+    let (mut d, track, keys, _) = effect_song();
+    let past = steps(&mut d, track, 0, Some(keys));
+    let through = steps(&mut d, track, 8, None);
+    for chain in [latched_arp(), latched_pattern()] {
+        effects(&mut d, track, chain, FxActsOn::Playback);
+        for (id, on, span) in [
+            (past, false, (Tick(0), Tick(3 * Q + Q / 2))),
+            (through, true, (Tick(8 * Q), Tick(16 * Q))),
+        ] {
+            let p = Part {
+                lane: track,
+                regions: Some(BTreeSet::from([id])),
+            };
+            let l = d.lane(SONG, track).unwrap();
+            assert_eq!(part_plays_on(&d, l, &p, &flat(&d)), on);
+            assert_eq!(take(&d, &p).span, Some(span));
+        }
+    }
 }
