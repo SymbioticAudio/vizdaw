@@ -673,3 +673,18 @@ fn the_panels_new_bus_is_one_call() {
     let made = calls.iter().position(|c| c.starts_with("new_bus_for_loop"));
     assert!(ended.is_some() && ended < made, "{calls:?}");
 }
+
+/// While a drag in an editor holds its edit open, New Bus is refused and the
+/// core is not asked.
+#[test]
+fn the_panels_new_bus_waits_for_an_editors_drag() {
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[]);
+    assert!(m.begin_gesture("Move", vec![]));
+    f.clear_calls();
+    panel(10, Action::NewBus(LoopId::One), &mut m);
+    let alert = m.alert.take().expect("an alert");
+    assert_eq!(alert.title, LOOPER_FAILED);
+    assert!(!f.calls().iter().any(|c| c.contains("bus")));
+    assert!(m.gesture_open(), "the drag goes on");
+}

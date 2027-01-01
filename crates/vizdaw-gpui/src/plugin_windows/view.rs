@@ -817,15 +817,16 @@ pub(super) fn popup_menu(
 }
 
 /// [`popup_menu`] for a face low in the window: the list opens above the
-/// top left corner of what holds it.
+/// top left corner of what holds it, at most `tall`.
 pub(super) fn popup_menu_above(
     view: &WeakEntity<PluginWindowView>,
     id: &'static str,
     entries: Vec<CascadeEntry>,
+    tall: Pixels,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
     let (stay, close) = (Rc::new(|_, _: &mut Window, _: &mut App| {}), closing(view));
-    cascade_above(id, entries, &[], stay, close, scope)
+    cascade_above(id, entries, &[], Some(tall), stay, close, scope)
 }
 
 /// Closes the pop-up menu.

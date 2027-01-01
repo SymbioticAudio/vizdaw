@@ -107,6 +107,8 @@ pub fn is_command(id: &str) -> bool {
 
 /// Runs a panel's `command` on `doc`; a refusal is an alert.
 pub fn run(command: &LooperCommand, doc: &mut DocumentModel) {
+    // `mixer.new_bus` here is the panel's own form, with `slot` and `loop`; it
+    // must not reach the registered command, which would route no loop.
     let result = if is_command(command.id) || command.id == NEW_BUS {
         if let Some(slot) = slot_in(&command.args) {
             doc.loopers.active.touch(slot);

@@ -201,8 +201,10 @@ fn output_args(to: LoopOutputRow) -> impl Iterator<Item = (String, ArgValue)> {
     std::iter::once(("to".to_owned(), ArgValue::Text(to.to_owned()))).chain(bus)
 }
 
-/// [`Action::NewBus`]: with a looper's `slot` and its `loop`, which only the
-/// panel gives it, [`run`] makes the bus and sends the loop there in one call.
+/// [`Action::NewBus`]. Not the registered command of this name, which knows
+/// only `strip` and `name`: with the looper's `slot` and its `loop`, which
+/// only the panel gives it, [`run`] makes the bus and sends the loop there in
+/// one call. No other way in understands that form.
 const NEW_BUS: &str = "mixer.new_bus";
 
 /// The command `action` runs on the looper in slot `slot`, pressed `at`.

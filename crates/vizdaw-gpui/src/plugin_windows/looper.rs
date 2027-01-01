@@ -44,6 +44,7 @@ use crate::cascade_menu::CascadeEntry;
 use crate::controls::STEP;
 use crate::icons::{SIZE, icon};
 use crate::legend::Typed as _;
+use crate::popup_list::MARGIN;
 use crate::registry::{Does, RegistryScope};
 use crate::sheet_host::with_help;
 
@@ -63,6 +64,8 @@ pub(super) struct LooperState {
     hold: Option<Task<()>>,
     /// Each level's focus.
     focus: [Option<FocusHandle>; 2],
+    /// Where each output was drawn last: its menu has the room above it.
+    outputs: [Rc<Cell<Bounds<Pixels>>>; 2],
 }
 
 /// What the pointer holds on the panel.
@@ -234,6 +237,12 @@ impl PluginWindowView {
         {
             c.level.show(position);
         }
+        // A menu that has nothing to offer any more is closed, not hidden.
+        if let Some(Menu::LoopOutput(i)) = self.menu
+            && panel.cards.get(i).is_none_or(|c| c.output.menu.is_empty())
+        {
+            self.menu = None;
+        }
         let focus = self
             .looper
             .focus
@@ -245,6 +254,7 @@ impl PluginWindowView {
             t: current(),
             menu: self.menu,
             stop_held: self.stop_held(),
+            outputs: self.looper.outputs.clone(),
             scope: &mut inner,
             window,
         };
@@ -342,9 +352,14 @@ const SEEN: Duration = Duration::from_millis(50);
 /// element to learn it.
 fn measured() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
     let place = Rc::new(Cell::new(Bounds::default()));
-    let laid = place.clone();
-    let measure = canvas(move |b, _, _| laid.set(b), |_, _, _, _| {});
-    (place, measure.absolute().top_0().left_0().size_full())
+    let measure = measure(place.clone());
+    (place, measure)
+}
+
+/// What fills an element to keep its place in `place`.
+fn measure(place: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    let measure = canvas(move |b, _, _| place.set(b), |_, _, _, _| {});
+    measure.absolute().top_0().left_0().size_full()
 }
 
 /// A level's slider as the system's screen reader knows it: its way from
@@ -359,6 +374,15 @@ fn said_level(el: Stateful<gpui::Div>, l: &Level) -> Stateful<gpui::Div> {
         .aria_numeric_value_step(STEP)
 }
 
+/// The button that opens an output's menu as the system's screen reader
+/// knows it.
+fn said_output(el: Stateful<gpui::Div>, o: &LoopOutput, open: bool) -> Stateful<gpui::Div> {
+    el.role(Role::Button)
+        .aria_label(o.name.clone())
+        .aria_value(o.title.clone())
+        .aria_expanded(open)
+}
+
 /// The ink on a badge of `fill`.
 fn ink_on(fill: Color, t: &Theme) -> Hsla {
     rgb(legend_on(t, fill.rgb)).into()
@@ -366,6 +390,8 @@ fn ink_on(fill: Color, t: &Theme) -> Hsla {
 
 /// A menu's least width (`menu_list`).
 const MENU_WIDTH: f32 = 160.;
+/// Between an output and its menu.
+const MENU_GAP: f32 = 3.;
 /// The level slider's thumb.
 const THUMB: f32 = 16.;
 
@@ -375,6 +401,7 @@ struct Draw<'a> {
     t: &'static Theme,
     menu: Option<Menu>,
     stop_held: bool,
+    outputs: [Rc<Cell<Bounds<Pixels>>>; 2],
     scope: &'a mut RegistryScope,
     window: &'a mut Window,
 }
@@ -774,8 +801,10 @@ impl Draw<'_> {
         let menu = Menu::LoopOutput(i);
         let open = self.menu == Some(menu);
         let opening = self.view.clone();
+        let place = self.outputs[i].clone();
         let face = face
             .cursor_pointer()
+            .child(measure(place.clone()))
             .child(icon(self.scope, AppIcon::MenuDown, SIZE))
             .child(self.scope.control_valued_doing(
                 "button",
@@ -784,21 +813,22 @@ impl Draw<'_> {
                 Some(&o.title),
                 Does::Opens,
             ))
-            .role(Role::Button)
-            .aria_label(o.name.clone())
-            .aria_value(o.title.clone())
-            .aria_expanded(open)
             .on_click(move |_, _, cx| {
                 opening.update(cx, |v, cx| v.toggle_menu(menu, cx)).ok();
             });
+        let face = said_output(face, o, open);
         let list = open.then(|| {
             let entries = o.menu.iter().map(|e| self.output_entry(e)).collect();
-            let list = popup_menu_above(&self.view, "looper-output", entries, self.scope);
+            // The room from the window's edge to the face: over the face, a
+            // row would take the second click of two.
+            let edge = px(MARGIN) + self.window.client_inset().unwrap_or(Pixels::ZERO);
+            let room = (place.get().top() - px(MENU_GAP) - edge).max(Pixels::ZERO);
+            let list = popup_menu_above(&self.view, "looper-output", entries, room, self.scope);
             // At the face's right end, a little above it, and not in it: its
             // rows have the letters of a menu, not of a display.
             div()
                 .absolute()
-                .top(px(-3.))
+                .top(px(-MENU_GAP))
                 .right_0()
                 .w(px(MENU_WIDTH))
                 .children(list)
@@ -816,7 +846,13 @@ impl Draw<'_> {
                 action,
             } => {
                 let (view, action) = (self.view.clone(), *action);
+                // A bus by its ID: the buses can change while the menu is open.
+                let id = match action {
+                    Action::SetOutput { to, .. } => format!("loop-output:{to:?}"),
+                    _ => "loop-output:new".to_owned(),
+                };
                 CascadeEntry::Choice {
+                    id: ElementId::Name(id.into()),
                     title: title.clone(),
                     checked: *on,
                     why_not: why_not.clone(),
@@ -1213,6 +1249,25 @@ mod tests {
         assert_eq!(node.min_numeric_value(), Some(0.));
         assert_eq!(node.max_numeric_value(), Some(1.));
         assert_eq!(node.numeric_value_step(), Some(STEP));
+    }
+
+    #[test]
+    fn an_output_has_its_name_value_and_state() {
+        let o = LoopOutput {
+            name: "Loop 1 output".into(),
+            title: "Echo".into(),
+            text: "\u{2192} Echo".into(),
+            menu: vec![],
+        };
+        for open in [false, true] {
+            let el = said_output(div().id("output"), &o, open);
+            assert_eq!(el.a11y_role(), Some(Role::Button));
+            let mut node = accesskit::Node::new(Role::Button);
+            el.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Loop 1 output"));
+            assert_eq!(node.value(), Some("Echo"));
+            assert_eq!(node.is_expanded(), Some(open));
+        }
     }
 
     /// The system's screen reader is told to say the text when it changes.
