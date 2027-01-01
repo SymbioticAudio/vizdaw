@@ -57,6 +57,7 @@
 //!   `test-support`, the host there is a stand-in: a `NativeView` with no
 //!   container, so the editor's focus is tested.
 //!
+//! The header's Preset menu and the work it starts are `preset_menu.rs`'s.
 //! The windows' drawing (the header, the parameter list, the Built-in
 //! Synth window's sounds) is `view.rs`'s.
 
@@ -68,6 +69,7 @@ mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod other;
 mod panel;
+mod preset_menu;
 mod trace;
 mod view;
 #[cfg(windows)]
@@ -85,6 +87,9 @@ use other as platform;
 use windows as platform;
 
 pub use platform::{EditorHost, Parked};
+#[cfg(feature = "test-support")]
+pub use preset_menu::set_preset_delay;
+pub use preset_menu::{PresetAsk, load as load_preset};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 
 use std::time::{Duration, Instant};
@@ -258,6 +263,23 @@ pub struct PluginWindows {
     /// session went: kept until the process ends.
     kept: Vec<Parked>,
     ticking: bool,
+    /// The slots a preset is loading into, its file being read.
+    preset_loads: Vec<PresetLoad>,
+    /// How long the next loads take at least.
+    #[cfg(feature = "test-support")]
+    preset_delay: Option<Duration>,
+    #[cfg(feature = "test-support")]
+    preset_asks: Vec<(DocId, u64, PresetAsk)>,
+}
+
+/// A preset on its way into a slot.
+struct PresetLoad {
+    doc: DocId,
+    slot: u64,
+    /// It takes so long that the button says so.
+    slow: bool,
+    /// Sets `slow`; it goes with the load.
+    _timer: gpui::Task<()>,
 }
 
 /// What one tick found for a window.
@@ -343,6 +365,34 @@ impl PluginWindows {
         self.find(doc, Subject::Plugin(slot))
             .map(|e| e.container_calls.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether a preset is loading into (`doc`, `slot`): one at a time.
+    pub fn is_preset_loading(&self, doc: DocId, slot: u64) -> bool {
+        self.preset_load(doc, slot).is_some()
+    }
+
+    fn preset_load(&self, doc: DocId, slot: u64) -> Option<&PresetLoad> {
+        (self.preset_loads.iter()).find(|l| (l.doc, l.slot) == (doc, slot))
+    }
+
+    /// What the Preset menus asked for that needs a dialog, in order.
+    #[cfg(feature = "test-support")]
+    pub fn preset_asks(&self) -> &[(DocId, u64, PresetAsk)] {
+        &self.preset_asks
+    }
+
+    /// Preset work on `doc` ended: its windows show it now. The rest of
+    /// what it changed they read on their tick.
+    fn read_presets(&mut self, doc: DocId, store: &DocumentStore) {
+        let Some(d) = store.document(doc) else {
+            return;
+        };
+        for e in self.entries.iter_mut().filter(|e| e.doc == doc) {
+            if let Model::Plugin(m) = &mut e.model {
+                m.read_presets(d);
+            }
+        }
     }
 
     /// Whether (`doc`, `slot`)'s editor has GPUI's focus in `window` (its
@@ -1071,6 +1121,27 @@ fn focus_editor(token: WindowToken, window: &mut Window, cx: &mut App) {
             })
             .ok();
     });
+}
+
+/// Window `token`'s menu closed, which had taken the keyboard from the
+/// editor: the editor has it again, unless the focus went from `root` to
+/// something else or the user to another window.
+fn give_back(token: WindowToken, root: &gpui::FocusHandle, cx: &mut App) {
+    let handle = AppState::global(cx)
+        .read(cx)
+        .plugin_windows
+        .entry(token)
+        .and_then(|e| e.handle);
+    let Some(handle) = handle else {
+        return;
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            if window.is_window_active() && root.is_focused(window) {
+                focus_editor(token, window, cx);
+            }
+        })
+        .ok();
 }
 
 /// Makes window `token`'s plug-in view first responder while its editor

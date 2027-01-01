@@ -302,7 +302,7 @@ struct Surfaces {
 struct Windows {
     /// Each slot's parameters (none: an empty list, not running).
     params: HashMap<u64, Vec<ParamRow>>,
-    /// Each built-in slot's factory presets (plugin-suite Task 6).
+    /// What `plugin_presets` answers for each slot.
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
     /// The loopers.
     loopers: HashMap<u64, (LooperRow, LooperLive)>,
@@ -2709,6 +2709,9 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "preset_finish")?;
         s.calls.push(format!("preset_finish slot={}", done.slot()));
+        if let Some(next) = s.next_snapshot.take() {
+            s.snap = next;
+        }
         Ok(s.snap.clone())
     }
     fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {

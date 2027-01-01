@@ -44,7 +44,7 @@ Every change is one undo step. [[cmd:mixer.set_param]] sets a parameter by comma
 
 ## Presets
 
-The **Preset** pop-up in the window's header lists the effect's factory presets. Picking one sets every parameter at once, as one undo step named "Load Preset"; a parameter the preset does not mention goes back to its default. The pop-up shows the preset's name while every value still matches it.
+The **Preset** menu in the window's header lists the effect's factory presets, and your own below them. Picking a factory preset sets every parameter at once, as one undo step named "Load Preset"; a parameter the preset does not mention goes back to its default. The button shows the preset's name while every value still matches it.
 The command [[cmd:mixer.load_preset]] loads a preset by name. A controller's preset buttons step through the same list.
 You can save presets of your own too, for these effects and for any other plug-in: see [Presets](presets.md).
 

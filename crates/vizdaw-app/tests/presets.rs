@@ -7,9 +7,11 @@ use std::sync::Arc;
 use core_control::ErrorCode;
 use core_control::registry::ArgValue;
 use support::mixer_fake;
-use vizdaw_app::presets::{self, DELETE, IDS, LOAD, RENAME, SAVE};
+use vizdaw_app::presets::{
+    self, DELETE, IDS, LOAD, OwnAct, PresetFace, PresetLine, PresetMenu, RENAME, SAVE,
+};
 use vizdaw_app::{DocumentModel, commands};
-use vizdaw_ffi::{PresetFrom, VizError};
+use vizdaw_ffi::{CurrentPreset, OwnPresetRow, PluginPresetsRow, PresetFrom, VizError};
 
 fn no(message: &str) -> VizError {
     VizError::Model {
@@ -52,6 +54,26 @@ fn a_command_begins_and_finishes() {
     }
 }
 
+/// "Load Preset" would hide what the core says about the edit.
+#[test]
+fn what_the_core_says_about_the_edit_stays() {
+    let f = Arc::new(mixer_fake());
+    let mut d = DocumentModel::new(f.clone()).unwrap();
+    let note = "This preset is large: the oldest undo step was dropped.";
+    let mut load = |notes: Vec<String>| {
+        let mut s = f.snap();
+        s.version += 1;
+        s.edit_notes = notes;
+        f.bump(s);
+        let work = presets::load(&d, 7, "Bass", PresetFrom::Yours, None).unwrap();
+        let ran = presets::finish(LOAD, work.run(), &mut d).unwrap();
+        assert_eq!(ran.status.as_deref(), d.status());
+        ran.status
+    };
+    assert_eq!(load(vec![note.into()]).as_deref(), Some(note));
+    assert_eq!(load(vec![]).as_deref(), Some("Load Preset"));
+}
+
 #[test]
 fn a_row_of_the_menu_goes_by_its_mark() {
     let f = Arc::new(mixer_fake());
@@ -90,4 +112,207 @@ fn a_refusal_is_the_cores_sentence() {
     assert_eq!(e.code, ErrorCode::Unavailable);
     assert!(!f.calls()[calls..].iter().any(|c| c.starts_with(SAVE)));
     assert!(commands::MIXER_COMMANDS.contains(&SAVE));
+}
+
+fn own(name: &str, mark: &str) -> OwnPresetRow {
+    OwnPresetRow {
+        name: name.into(),
+        mark: mark.into(),
+    }
+}
+
+/// A compressor with factory presets Vocal and Bass, and Bass and Lead of
+/// the user's.
+fn row() -> PluginPresetsRow {
+    PluginPresetsRow {
+        factory: vec!["Vocal".into(), "Bass".into()],
+        yours: vec![own("Bass", "b1"), own("Lead", "1e")],
+        offered: true,
+        ..Default::default()
+    }
+}
+
+fn holding(from: PresetFrom, name: &str) -> PluginPresetsRow {
+    PluginPresetsRow {
+        current: Some(CurrentPreset {
+            from,
+            name: name.into(),
+        }),
+        ..row()
+    }
+}
+
+fn titles(m: &PresetMenu) -> Vec<&str> {
+    m.lines.iter().map(PresetLine::title).collect()
+}
+
+/// The places of the ticked rows.
+fn ticks(m: &PresetMenu) -> Vec<usize> {
+    let ticked = |l: &PresetLine| matches!(l, PresetLine::Preset { ticked: true, .. });
+    let lines = m.lines.iter().enumerate();
+    lines.filter(|(_, l)| ticked(l)).map(|(i, _)| i).collect()
+}
+
+fn own_enabled(m: &PresetMenu) -> Vec<(OwnAct, bool, usize)> {
+    let own = m.lines.iter().filter_map(|l| match l {
+        PresetLine::Own {
+            act,
+            enabled,
+            presets,
+        } => Some((*act, *enabled, presets.len())),
+        _ => None,
+    });
+    own.collect()
+}
+
+#[test]
+fn the_menus_rows_are_in_order() {
+    let m = PresetMenu::of(&row());
+    assert_eq!(
+        titles(&m),
+        [
+            "Factory",
+            "Vocal",
+            "Bass",
+            "Yours",
+            "Bass",
+            "Lead",
+            "",
+            "Save Preset\u{2026}",
+            "Rename",
+            "Delete",
+            "Show Presets Folder",
+        ]
+    );
+    assert_eq!(m.lines[0], PresetLine::Heading("Factory"));
+    assert_eq!(m.lines[6], PresetLine::Separator);
+    let preset = |name: &str, from, mark: Option<&str>| PresetLine::Preset {
+        name: name.into(),
+        from,
+        mark: mark.map(str::to_owned),
+        ticked: false,
+        enabled: true,
+    };
+    assert_eq!(m.lines[2], preset("Bass", PresetFrom::Factory, None));
+    assert_eq!(m.lines[4], preset("Bass", PresetFrom::Yours, Some("b1")));
+    assert_eq!(m.lines[7], PresetLine::Save { enabled: true });
+    assert_eq!(
+        own_enabled(&m),
+        [(OwnAct::Rename, true, 2), (OwnAct::Delete, true, 2)]
+    );
+}
+
+#[test]
+fn a_heading_without_rows_is_left_out() {
+    let none = PluginPresetsRow {
+        yours: vec![],
+        ..row()
+    };
+    let m = PresetMenu::of(&none);
+    assert!(!titles(&m).contains(&"Yours"));
+    // Nothing to rename or delete.
+    assert_eq!(
+        own_enabled(&m),
+        [(OwnAct::Rename, false, 0), (OwnAct::Delete, false, 0)]
+    );
+    let m = PresetMenu::of(&PluginPresetsRow {
+        factory: vec![],
+        ..row()
+    });
+    assert_eq!(titles(&m)[..3], ["Yours", "Bass", "Lead"]);
+    // None at all: no line above the first row either.
+    let m = PresetMenu::of(&PluginPresetsRow {
+        factory: vec![],
+        ..none
+    });
+    assert_eq!(
+        titles(&m),
+        [
+            "Save Preset\u{2026}",
+            "Rename",
+            "Delete",
+            "Show Presets Folder"
+        ]
+    );
+}
+
+#[test]
+fn only_the_loaded_preset_is_ticked() {
+    assert!(ticks(&PresetMenu::of(&row())).is_empty());
+    let m = PresetMenu::of(&holding(PresetFrom::Factory, "Bass"));
+    assert_eq!(ticks(&m), [2]);
+    let m = PresetMenu::of(&holding(PresetFrom::Yours, "Bass"));
+    assert_eq!(ticks(&m), [4]);
+    // Two files of the user's with the name: which one is not known.
+    let mut two = holding(PresetFrom::Yours, "Bass");
+    two.yours.push(own("Bass", "b2"));
+    assert!(ticks(&PresetMenu::of(&two)).is_empty());
+}
+
+#[test]
+fn what_the_list_leaves_out_is_a_grey_row() {
+    let m = PresetMenu::of(&PluginPresetsRow {
+        unreadable: 2,
+        more: true,
+        ..row()
+    });
+    assert_eq!(
+        m.lines[6..8],
+        [
+            PresetLine::Note("2 presets could not be read".into()),
+            PresetLine::Note("Only the first 2,000 are shown".into()),
+        ]
+    );
+    assert_eq!(m.lines[8], PresetLine::Separator);
+    let m = PresetMenu::of(&PluginPresetsRow {
+        yours: vec![],
+        unreadable: 1,
+        ..row()
+    });
+    assert_eq!(titles(&m)[3..5], ["Yours", "1 preset could not be read"]);
+}
+
+#[test]
+fn the_face_reads_the_preset_or_custom() {
+    let on = |text: &str| PresetFace {
+        text: text.into(),
+        off: None,
+    };
+    let m = PresetMenu::of(&holding(PresetFrom::Yours, "Lead"));
+    assert_eq!(m.face, Some(on("Lead")));
+    let m = PresetMenu::of(&row());
+    assert_eq!(m.face, Some(on("Custom")));
+    assert!(m.opens());
+    // Missing, or loading: grey, whatever was loaded.
+    for why in [
+        "Keys is not running: not installed.",
+        "Keys is still loading.",
+    ] {
+        let m = PresetMenu::of(&PluginPresetsRow {
+            off_reason: Some(why.into()),
+            ..holding(PresetFrom::Yours, "Lead")
+        });
+        let face = PresetFace {
+            text: "Preset".into(),
+            off: Some(why.into()),
+        };
+        assert_eq!(m.face, Some(face));
+        assert!(!m.opens());
+    }
+    // The looper: no menu at all.
+    let m = PresetMenu::of(&PluginPresetsRow::default());
+    assert_eq!(m, PresetMenu::default());
+    assert!(!m.opens());
+}
+
+#[test]
+fn nothing_else_loads_or_saves_while_a_preset_loads() {
+    let m = PresetMenu::of(&row()).while_loading();
+    let sound = m.lines.iter().filter_map(|l| match l {
+        PresetLine::Preset { enabled, .. } | PresetLine::Save { enabled } => Some(*enabled),
+        _ => None,
+    });
+    assert_eq!(sound.collect::<Vec<_>>(), [false; 5]);
+    // These are files only.
+    assert!(own_enabled(&m).iter().all(|(_, enabled, _)| *enabled));
 }

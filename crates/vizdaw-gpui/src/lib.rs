@@ -14,6 +14,7 @@ pub mod co_producer_badge;
 pub mod co_producer_mark;
 pub mod control;
 pub mod controls;
+mod cut_text;
 pub mod detail_pane;
 pub mod drum_grid;
 mod edit_focus;

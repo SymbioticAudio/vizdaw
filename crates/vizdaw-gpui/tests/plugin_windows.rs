@@ -18,7 +18,7 @@ use vizdaw_app::plugin_window::{HEADER_HEIGHT, MIN_CONTENT};
 use vizdaw_app::testing::{FakeSession, dest_row, mixer_fake, slot_row};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::snapshot::{PluginFormatTag, SlotStatus};
-use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize, VizError};
+use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize, PluginPresetsRow, VizError};
 use vizdaw_gpui::plugin_windows::{self, ContainerCall, PluginWindowView, Subject, capped};
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, WindowKind, control};
@@ -699,6 +699,73 @@ fn closing_the_window_with_the_menu_open_detaches_the_editor(cx: &mut TestAppCon
     assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
 }
 
+/// The window goes to a display of another scale while the menu is open:
+/// the editor closes and opens again, and stays hidden until the menu has
+/// closed.
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn an_editor_that_opens_under_the_menu_stays_hidden(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = open_menu(&mut s);
+    let before = opened_slots(&s.fake).len();
+    s.cx.cx.simulate_window_scale_factor_change(h, 1.5);
+    tick(&mut s);
+    assert_eq!(opened_slots(&s.fake).len(), before + 1, "opened again");
+    for _ in 0..3 {
+        tick(&mut s);
+        assert_eq!(container_shown(&mut s), None);
+    }
+    assert!(element(&mut s, h, "Minus Six").is_some(), "still open");
+    click(&mut s, h, "Minus Six");
+    tick(&mut s);
+    assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
+}
+
+/// The menu takes the keyboard from the plug-in's own window only while it
+/// is open.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_editor_has_the_keyboard_again_after_the_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, menu_fake());
+    let h = show(&mut s, 10).unwrap();
+    s.cx.update(|_, cx| h.update(cx, |_, w, _| w.activate_window()))
+        .unwrap();
+    tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+    type Close = fn(&mut Setup, AnyWindowHandle);
+    let closes: [(&str, Close); 3] = [
+        ("a pick", |s, h| click(s, h, "Minus Six")),
+        ("a click outside", |s, h| {
+            let mut pcx = VisualTestContext::from_window(h, &s.cx.cx);
+            pcx.simulate_click(point(px(450.), px(400.)), Modifiers::none());
+        }),
+        ("Escape", |s, h| {
+            VisualTestContext::from_window(h, &s.cx.cx).simulate_keystrokes("escape");
+        }),
+    ];
+    for (how, close) in closes {
+        click(&mut s, h, "Preset");
+        assert!(root_focused(&mut s, h), "{how}: Escape is ours");
+        close(&mut s, h);
+        tick(&mut s);
+        assert!(element(&mut s, h, "Minus Six").is_none(), "{how}: closed");
+        assert_eq!(editor_focused(&mut s, h, 10), Some(true), "{how}");
+    }
+    // It was not the plug-in's: it does not get it.
+    let view = h.downcast::<PluginWindowView>().unwrap();
+    s.cx.update(|_, cx| {
+        view.update(cx, |v, window, cx| {
+            let root = v.root_focus().clone();
+            window.focus(&root, cx);
+        })
+    })
+    .unwrap();
+    click(&mut s, h, "Preset");
+    click(&mut s, h, "Minus Six");
+    tick(&mut s);
+    assert!(root_focused(&mut s, h));
+}
+
 /// A waiting learn's Esc: an open menu takes it first, the next one
 /// cancels the learn (as in the document's window).
 #[gpui::test]
@@ -764,8 +831,18 @@ fn the_header_fits_in_the_least_width(cx: &mut TestAppContext) {
     assert!(bounds[2].size.width > px(60.), "{bounds:?}");
 }
 
-/// Slot 10's plug-in is turned off, or on again; the windows follow.
+/// Slot 10's plug-in is turned off, or on again; the windows follow. Its
+/// presets are off with it.
 fn turn(s: &mut Setup, on: bool) {
+    s.fake.set_preset_row(
+        10,
+        PluginPresetsRow {
+            factory: vec!["Unity".into(), "Minus Six".into()],
+            off_reason: (!on).then(|| "Gain is not running: Off.".into()),
+            offered: true,
+            ..Default::default()
+        },
+    );
     s.fake.edit_mixer(|m| {
         m.strips[0].inserts[0].status = if on {
             SlotStatus::Live
@@ -797,7 +874,7 @@ fn learn(s: &mut Setup) {
 fn a_menu_that_is_no_longer_drawn_gives_the_editor_back(cx: &mut TestAppContext) {
     let mut s = setup(cx, menu_fake());
     let h = open_menu(&mut s);
-    s.fake.set_presets(10, &[], None);
+    s.fake.set_preset_row(10, PluginPresetsRow::default());
     s.fake.set_idle_slots_changed();
     idle_tick(&mut s);
     tick(&mut s);
@@ -851,22 +928,27 @@ fn a_choice_menu_goes_with_the_parameter_list(cx: &mut TestAppContext) {
     assert!(!s.model(|d| d.learn.is_learning()), "one Escape is enough");
 }
 
-/// The plug-in goes and comes back with the menu open: its new editor
-/// stays hidden until the menu closes, then shows once.
+/// The plug-in goes with the menu open: its face turns grey and the menu
+/// closes for good. The next instance's editor shows, once.
 #[gpui::test]
-fn a_plugin_turned_off_and_on_shows_after_the_menu(cx: &mut TestAppContext) {
-    let covers = cfg!(any(target_os = "linux", windows));
+fn a_plugin_turned_off_and_on_closes_the_menu(cx: &mut TestAppContext) {
     let mut s = setup(cx, menu_fake());
     let h = open_menu(&mut s);
     turn(&mut s, false);
+    tick(&mut s);
     assert_eq!(container_shown(&mut s), None);
+    let face = element(&mut s, h, "Preset").expect("the grey face");
+    assert!(!face.enabled);
+    assert_eq!(face.value.as_deref(), Some("Gain is not running: Off."));
+    assert!(element(&mut s, h, "Minus Six").is_none(), "closed");
+    click(&mut s, h, "Preset");
+    assert!(element(&mut s, h, "Minus Six").is_none(), "and stays so");
     let before = container(&mut s).len();
     turn(&mut s, true);
-    assert_eq!(opened_slots(&s.fake).len(), 2, "a new editor");
-    assert!(element(&mut s, h, "Minus Six").is_some(), "still open");
-    assert_eq!(container_shown(&mut s).is_none(), covers);
-    click(&mut s, h, "Minus Six");
     tick(&mut s);
+    assert_eq!(opened_slots(&s.fake).len(), 2, "a new editor");
+    assert!(element(&mut s, h, "Preset").unwrap().enabled);
+    assert!(element(&mut s, h, "Minus Six").is_none(), "still closed");
     assert_eq!(container_shown(&mut s), Some((500.0, 400.0)));
     let shows: Vec<ContainerCall> = container(&mut s)[before..]
         .iter()

@@ -595,18 +595,23 @@ struct HelpTip(SharedString);
 
 impl Render for HelpTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(280.))
-            .px_2()
-            .py_1()
-            .round_md()
-            .border_1()
-            .border_color(colors::border())
-            .bg(rgb(card_colours().background))
-            .text_color(rgb(colors::text()))
-            .text_xs()
-            .child(self.0.clone())
+        help_tip(self.0.clone())
     }
+}
+
+/// What a tooltip that says `help` looks like.
+pub(crate) fn help_tip(help: SharedString) -> Div {
+    div()
+        .max_w(px(280.))
+        .px_2()
+        .py_1()
+        .round_md()
+        .border_1()
+        .border_color(colors::border())
+        .bg(rgb(card_colours().background))
+        .text_color(rgb(colors::text()))
+        .text_xs()
+        .child(help)
 }
 
 // ---------------------------------------------------------------------

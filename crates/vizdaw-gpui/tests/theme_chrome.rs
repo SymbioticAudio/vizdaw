@@ -93,6 +93,22 @@ fn the_settings_window_takes_the_theme(cx: &mut TestAppContext) {
     assert_ne!(light.surface.window.rgb, dark.surface.window.rgb);
 }
 
+/// The words of the Preset menu and the ring of its button, in every theme.
+#[gpui::test]
+fn the_preset_menu_takes_the_theme(cx: &mut TestAppContext) {
+    use vizdaw_gpui::plugin_windows::window_colours;
+    app(cx);
+    for t in vizdaw_app::theme::themes() {
+        use_theme(cx, &t.id);
+        let c = window_colours();
+        assert_eq!(c.open, t.accent.accent.rgb, "{}", t.id);
+        // The rows and the tick; a grey row; the list.
+        assert_eq!(colors::text(), t.text.primary.rgb, "{}", t.id);
+        assert_eq!(colors::disabled(), t.text.disabled.rgb, "{}", t.id);
+        assert_eq!(colors::list(), t.surface.inset.rgb, "{}", t.id);
+    }
+}
+
 /// A hex colour, `rgb(0x…)`, `rgba(0x…)`, `hsla(…)`, `black()` or
 /// `white()` in a chrome file would stay the same in every theme.
 #[test]

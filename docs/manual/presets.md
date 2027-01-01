@@ -8,6 +8,17 @@ commands: [mixer.load_preset, mixer.save_preset, mixer.rename_preset, mixer.dele
 
 A preset is the sound of one plug-in, kept under a name. VizDAW's built-in effects come with **factory** presets. You can save your own for any effect or instrument plug-in, and use them in every song.
 
+## The Preset menu
+
+Every plug-in window has a **Preset** button in its header. It shows the preset the plug-in has now, or **Custom**. Its menu lists the plug-in's factory presets, then yours; a tick marks the one that is loaded. Pick a preset to load it.
+- The list is read again each time you open the menu, so a preset you saved in another copy of VizDAW is there too.
+- **Show Presets Folder** shows the folder of this plug-in's presets.
+- A line in the menu says when some of your presets could not be read.
+- A name that is too long is cut. Hover it to see all of it.
+- In a narrow window, click **Rename** or **Delete** to open its list. In a wider one it opens when you point at it.
+- When a preset takes a while to load, the button says "Loading…".
+- When the plug-in is not running, the button is dimmed and opens nothing. Hover it to see why.
+
 ## Save a preset
 
 [[cmd:mixer.save_preset]] saves the sound a plug-in has now under a name you give.
