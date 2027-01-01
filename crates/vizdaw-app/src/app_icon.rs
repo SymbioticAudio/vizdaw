@@ -121,7 +121,7 @@ pub enum AppIcon {
     MonitorAuto,
     MonitorInput,
     MonitorOff,
-    /// A locked track. Its file is a placeholder.
+    /// A locked track.
     Locked,
 }
 
