@@ -6,10 +6,12 @@
 //! keeps working and may select its events again; an edit made anywhere
 //! else leaves those alone ([`DocumentModel::acted_selection`]).
 
-use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 
 use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::events::EventRow;
 use vizdaw_ffi::mixer::StripRow;
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::snapshot::LaneRow;
@@ -73,6 +75,55 @@ impl HiddenTrack {
             out.push_str(word);
         }
         out
+    }
+}
+
+/// What [`DocumentModel::acted_selection`] answers: the selection itself,
+/// or what is left of it without the hidden tracks.
+pub enum Acted<'a> {
+    Held(&'a SelectionRow),
+    Kept(Arc<SelectionRow>),
+}
+
+impl Deref for Acted<'_> {
+    type Target = SelectionRow;
+
+    fn deref(&self) -> &SelectionRow {
+        match self {
+            Acted::Held(s) => s,
+            Acted::Kept(s) => s,
+        }
+    }
+}
+
+/// The last answer of [`DocumentModel::acted_selection`], with the hidden
+/// tracks' events it looked through.
+#[derive(Default)]
+pub(crate) struct ActedSelection(Mutex<ActedCache>);
+
+#[derive(Default)]
+struct ActedCache {
+    answer: Option<ActedAnswer>,
+    /// By track: its revision and its events then.
+    rows: HashMap<LaneRef, (u64, Arc<[EventRow]>)>,
+    walks: u64,
+    reads: u64,
+}
+
+struct ActedAnswer {
+    /// The snapshot's version and the selection's serial.
+    at: (u64, u64),
+    away: Vec<LaneRef>,
+    /// `None`: nothing of the selection is out of sight.
+    kept: Option<Arc<SelectionRow>>,
+}
+
+impl ActedAnswer {
+    fn acted<'a>(&self, held: &'a SelectionRow) -> Acted<'a> {
+        match &self.kept {
+            Some(s) => Acted::Kept(s.clone()),
+            None => Acted::Held(held),
+        }
     }
 }
 
@@ -197,32 +248,97 @@ impl DocumentModel {
     }
 
     /// The selection an edit acts on: without the hidden tracks, and their
-    /// events, that the pane with the keys does not show.
-    pub fn acted_selection(&self) -> Cow<'_, SelectionRow> {
+    /// events, that the pane with the keys does not show. Every menu item's
+    /// state asks for it in every frame, so the answer is kept until the
+    /// song, the selection or the tracks out of sight change.
+    pub fn acted_selection(&self) -> Acted<'_> {
         let s = self.selection();
         if s.lanes.is_empty() && s.events.is_empty() {
-            return Cow::Borrowed(s);
+            return Acted::Held(s);
         }
         let away = self.out_of_sight();
-        let mut unseen: HashSet<u64> = HashSet::new();
-        if !s.events.is_empty() {
-            for l in &away {
-                let events = self.lane_events(l.seq, l.lane);
-                unseen.extend(
-                    events
-                        .iter()
-                        .map(|e| e.id)
-                        .filter(|id| self.is_event_selected(*id)),
-                );
+        if away.is_empty() {
+            return Acted::Held(s);
+        }
+        let mut cache = self.acted.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = (self.snapshot().version, self.selection_serial);
+        if let Some(a) = cache.answer.as_ref()
+            && a.at == at
+            && a.away == away
+        {
+            return a.acted(s);
+        }
+        let (unseen, whole) = match s.events.is_empty() {
+            true => (HashSet::new(), true),
+            false => self.unseen_events(&away, &mut cache),
+        };
+        let gone: HashSet<LaneRef> = away.iter().copied().collect();
+        let kept = (!unseen.is_empty() || s.lanes.iter().any(|l| gone.contains(l))).then(|| {
+            let mut s = s.clone();
+            s.lanes.retain(|l| !gone.contains(l));
+            s.events.retain(|id| !unseen.contains(id));
+            Arc::new(s)
+        });
+        let answer = ActedAnswer { at, away, kept };
+        let acted = answer.acted(s);
+        // A busy core's older rows are asked for again next time.
+        cache.answer = whole.then_some(answer);
+        acted
+    }
+
+    /// The selected events on the tracks `away`, and whether every track's
+    /// events were read at this version. A track the song did not change
+    /// since the last look is not read again.
+    fn unseen_events(&self, away: &[LaneRef], cache: &mut ActedCache) -> (HashSet<u64>, bool) {
+        cache.walks += 1;
+        let listed = self.snapshot().lane_revs.iter();
+        let revs: HashMap<LaneRef, u64> = listed
+            .map(|r| {
+                let on = LaneRef {
+                    seq: r.seq,
+                    lane: r.lane,
+                };
+                (on, r.rev)
+            })
+            .collect();
+        let mut before = std::mem::take(&mut cache.rows);
+        let mut unseen = HashSet::new();
+        let mut whole = true;
+        for l in away {
+            let rev = revs.get(l).copied();
+            let rows = match before.remove(l) {
+                Some((at, rows)) if Some(at) == rev => rows,
+                _ => {
+                    cache.reads += 1;
+                    let read = self.lane_events_read(l.seq, l.lane);
+                    whole &= read.fresh;
+                    // A failed read's empty rows hold for this version only.
+                    if !read.fresh || self.events_failed(l.seq, l.lane) {
+                        unseen.extend(self.selected_of(&read.rows));
+                        continue;
+                    }
+                    read.rows
+                }
+            };
+            unseen.extend(self.selected_of(&rows));
+            if let Some(rev) = rev {
+                cache.rows.insert(*l, (rev, rows));
             }
         }
-        if unseen.is_empty() && !s.lanes.iter().any(|l| away.contains(l)) {
-            return Cow::Borrowed(s);
-        }
-        let mut s = s.clone();
-        s.lanes.retain(|l| !away.contains(l));
-        s.events.retain(|id| !unseen.contains(id));
-        Cow::Owned(s)
+        (unseen, whole)
+    }
+
+    fn selected_of<'a>(&'a self, rows: &'a [EventRow]) -> impl Iterator<Item = u64> + 'a {
+        let ids = rows.iter().map(|e| e.id);
+        ids.filter(|id| self.is_event_selected(*id))
+    }
+
+    /// How often [`Self::acted_selection`] went through the hidden tracks'
+    /// events, and how many tracks it asked for them.
+    #[doc(hidden)]
+    pub fn hidden_walks(&self) -> (u64, u64) {
+        let cache = self.acted.0.lock().unwrap_or_else(|e| e.into_inner());
+        (cache.walks, cache.reads)
     }
 
     /// Sequence `seq`'s tracks a copy or a paste counts: all but the

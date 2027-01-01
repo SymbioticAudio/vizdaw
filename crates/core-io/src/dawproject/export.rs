@@ -295,6 +295,9 @@ pub const KEYBOARD_SLOTS: &str = "Keyboard slots";
 pub const INPUT_FX: &str = "Input effects";
 /// Left out: track inputs, record arm and monitoring (by track).
 pub const INPUTS: &str = "Track inputs and monitoring";
+/// Left out: that a track is hidden or locked (by track). The track itself
+/// is written.
+pub const HIDDEN_LOCKED: &str = "Which tracks are hidden or locked (the tracks are kept)";
 /// Left out: MPE input decoding (by track).
 pub const MPE_INPUT: &str = "MPE input settings";
 /// Left out: drum rows (by track).
@@ -1341,6 +1344,9 @@ fn vizdaw_only(doc: &Document, s: &Sequence, report: &mut Report) {
         }
         if l.input.is_some() || l.arm || l.monitor != MonitorMode::Auto {
             report.add(ItemKind::LeftOut, INPUTS, name());
+        }
+        if l.hidden || l.locked {
+            report.add(ItemKind::LeftOut, HIDDEN_LOCKED, name());
         }
         if l.mpe.is_some() {
             report.add(ItemKind::LeftOut, MPE_INPUT, name());

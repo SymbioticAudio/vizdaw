@@ -201,6 +201,10 @@ pub struct DocumentModel {
     pub(crate) step: crate::step_entry::StepEntryModel,
     /// The hidden tracks the selection was made beside (`hidden_tracks.rs`).
     pub(crate) hidden_seen: std::collections::BTreeSet<(u64, u64)>,
+    /// Moves each time the selection held changes.
+    pub(crate) selection_serial: u64,
+    /// The selection without the hidden tracks, as last worked out.
+    pub(crate) acted: crate::hidden_tracks::ActedSelection,
     /// The Relink sheet's offer.
     pub(crate) relink: crate::relink::RelinkOffer,
     /// The Bounce sheet's state (slice 7b Task 6).
@@ -454,6 +458,8 @@ impl DocumentModel {
             inputs: crate::lane_inputs::LaneInputs::default(),
             step: crate::step_entry::StepEntryModel::default(),
             hidden_seen: Default::default(),
+            selection_serial: 0,
+            acted: Default::default(),
             relink: crate::relink::RelinkOffer::default(),
             bounce: crate::bounce::Bounce::default(),
             for_daw: crate::for_daw::ForDaw::default(),
@@ -1014,6 +1020,12 @@ impl DocumentModel {
         read
     }
 
+    /// Whether this version's read of track `lane`'s events failed (not
+    /// Busy): its empty rows say nothing about what it holds.
+    pub(crate) fn events_failed(&self, seq: u64, lane: u64) -> bool {
+        lock(&self.reads).event_failures.get(&(seq, lane)) == Some(&self.snapshot.version)
+    }
+
     /// The window of region `region` of track `lane` (slice midi-regions
     /// Task 14): found, gone (a good read lacks it), or unknown while a
     /// read fails (with the window last read, if any).
@@ -1063,6 +1075,7 @@ impl DocumentModel {
         }
         self.selected_events = s.events.iter().copied().collect();
         self.selection = s;
+        self.selection_serial += 1;
         self.note_hidden();
     }
 

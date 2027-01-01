@@ -752,6 +752,58 @@ fn exports_keep_hidden_tracks() {
 
 // ---- Regions, the Media Pool and inputs ----
 
+/// What is left of the selection is worked out once for the song, the
+/// selection and the tracks out of sight, and a hidden track's events are
+/// read again only when that track changed.
+#[test]
+fn hidden_tracks_are_looked_through_once() {
+    let mut s = song();
+    s.hide(&[1, 2], true);
+    let (seen, unseen) = (s.notes(0), s.notes(1));
+    let (walks, reads) = s.d.hidden_walks();
+    s.select(&[0], seen.clone());
+    for _ in 0..3 {
+        assert_eq!(s.d.acted_selection().events, seen);
+    }
+    assert_eq!(s.d.hidden_walks(), (walks + 1, reads + 2));
+    // An edit of a track in sight.
+    let rename = |lane, name: &str| EditCommand::Lane {
+        edit: LaneEdit::Rename {
+            seq: s.seq,
+            lane,
+            name: name.into(),
+        },
+    };
+    let (first, second) = (rename(s.lanes[0], "A"), rename(s.lanes[1], "B"));
+    assert!(s.d.edit(first));
+    assert_eq!(s.d.acted_selection().events, seen);
+    assert_eq!(s.d.hidden_walks(), (walks + 2, reads + 2));
+    // Of a hidden one: that track alone is read again.
+    assert!(s.d.edit(second));
+    assert_eq!(s.d.acted_selection().events, seen);
+    assert_eq!(s.d.hidden_walks(), (walks + 3, reads + 3));
+    // Another selection, with a hidden track's events: they are left out,
+    // and come back with the editor that shows them, and go with it.
+    let both = [seen.clone(), unseen.clone()].concat();
+    s.select(&[0, 1], both.clone());
+    for _ in 0..3 {
+        let acted = s.d.acted_selection();
+        assert_eq!(acted.events, seen);
+        assert_eq!(acted.lanes, [s.lane(0)]);
+    }
+    assert_eq!(s.d.hidden_walks(), (walks + 4, reads + 3));
+    s.roll(1);
+    s.select(&[0, 1], both.clone());
+    assert_eq!(s.d.acted_selection().events, both);
+    s.d.set_edit_pane(EditPane::Arrange);
+    assert_eq!(s.d.acted_selection().events, seen);
+    // Shown again, they count; an Undo hides the track and drops them.
+    s.hide(&[1], false);
+    assert_eq!(s.d.acted_selection().events, both);
+    s.d.undo();
+    assert_eq!(s.d.acted_selection().events, seen);
+}
+
 /// The Region menu acts on the selection too.
 #[test]
 fn the_region_commands_leave_hidden_tracks_alone() {
@@ -1471,8 +1523,42 @@ fn a_typed_name_goes_to_the_track_that_hid() {
     s.d.edit_region_name(region, "Verse");
     s.hide(&[1], true);
     s.d.commit_region_name();
-    let name = s.d.blocks(s.lanes[1])[0].name.clone();
-    assert_eq!(name.as_deref(), Some("Verse"));
+    let name = |s: &Song| s.d.blocks(s.lanes[1])[0].name.clone();
+    assert_eq!(name(&s).as_deref(), Some("Verse"));
+    // The status line says what was renamed, by its old name and its track.
+    let track = s.d.lanes()[1].name.clone();
+    let said = |s: &Song| s.d.status().map(str::to_owned);
+    assert_eq!(
+        said(&s),
+        Some(format!(
+            "A region without a name on the hidden track {track} is now named \u{201C}Verse\u{201D}."
+        ))
+    );
+    s.d.edit_region_name(region, "Chorus");
+    s.d.commit_region_name();
+    assert_eq!(name(&s).as_deref(), Some("Chorus"));
+    assert_eq!(
+        said(&s),
+        Some(format!(
+            "Region \u{201C}Verse\u{201D} on the hidden track {track} is now named \u{201C}Chorus\u{201D}."
+        ))
+    );
+    s.d.edit_region_name(region, " ");
+    s.d.commit_region_name();
+    assert_eq!(name(&s), None);
+    assert_eq!(
+        said(&s),
+        Some(format!(
+            "Region \u{201C}Chorus\u{201D} on the hidden track {track} has no name of its own now."
+        ))
+    );
+    // In sight again, the name shows by itself.
+    s.hide(&[1], false);
+    s.d.set_status(None);
+    s.d.edit_region_name(region, "Bridge");
+    s.d.commit_region_name();
+    assert_eq!(name(&s).as_deref(), Some("Bridge"));
+    assert_eq!(said(&s), None);
 
     // A drum row's.
     assert!(s.d.mark_drum_lane(s.seq, s.lanes[2], true));
@@ -1696,6 +1782,19 @@ fn make_mine_is_off_on_a_locked_track() {
         let on = vizdaw_app::commands::enabled("track.make_mine", &m);
         assert_eq!(on, !locked);
     }
+}
+
+/// Deleting the track is refused, so a lock dims Delete Track too.
+#[test]
+fn delete_track_is_off_on_a_locked_track() {
+    let mut s = song();
+    s.pick(&[1]);
+    let on = |s: &Song| vizdaw_app::commands::enabled("track.delete", &s.d);
+    assert!(on(&s));
+    vizdaw_app::commands::run("track.lock", &[], &mut s.d).unwrap();
+    assert!(!on(&s));
+    vizdaw_app::commands::run("track.lock", &[], &mut s.d).unwrap();
+    assert!(on(&s));
 }
 
 /// Vox (30) hidden on path 77's channel (strip 500), on a fake whose

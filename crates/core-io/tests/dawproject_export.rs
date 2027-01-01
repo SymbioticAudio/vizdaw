@@ -8,7 +8,7 @@ use core_engine::fixtures::{BAR, Builder, Q};
 use core_io::IoError;
 use core_io::dawproject::export::{
     BUILTIN_LEFT_OUT, CANCEL_EVERY, ClipRule, DpExport, EARLY_MARKERS, ExportEnv, ExportOptions,
-    RegionGain, SEQUENCE_COMMENTS, UNPLAYED_STRIPS, check, debug_cancel_after,
+    HIDDEN_LOCKED, RegionGain, SEQUENCE_COMMENTS, UNPLAYED_STRIPS, check, debug_cancel_after,
     debug_items_after_cancel, export, file_name,
 };
 use core_io::dawproject::plugins::{NoPlist, PlistCodec, state_entry};
@@ -553,7 +553,11 @@ fn a_muted_region_on_a_locked_track_exports() {
         locked: true,
     }))
     .unwrap();
-    let (open, locked) = (run(&open, seq), run(b.doc(), seq));
+    let (open, mut locked) = (run(&open, seq), run(b.doc(), seq));
+    // The report differs in the line about the lock alone.
+    let about_lock = |i: &core_io::report::Item| i.what == HIDDEN_LOCKED;
+    assert!(locked.report.items.iter().any(about_lock));
+    locked.report.items.retain(|i| !about_lock(i));
     assert!(open.project_xml.contains("enable=\"false\""));
     assert_eq!(locked.project_xml, open.project_xml);
     assert_eq!(locked.report, open.report);
@@ -1633,6 +1637,34 @@ fn builtin_slots_are_left_out_of_dawproject_with_a_line() {
         .collect();
     assert!(!devices.contains(&"Compressor"), "{devices:?}");
     assert!(devices.contains(&"Delay"), "{devices:?}");
+}
+
+/// The file cannot say that a track is hidden or locked: the report does,
+/// with the track's name, and the dry run as well.
+#[test]
+fn hidden_and_locked_tracks_are_listed() {
+    const WHAT: &str = "Which tracks are hidden or locked (the tracks are kept)";
+    let (doc, seq, lane) = mixed_fixture();
+    assert_eq!(count(&run(&doc, seq).report, ItemKind::LeftOut, WHAT), 0);
+    for (hidden, locked) in [(true, false), (false, true), (true, true)] {
+        let mut b = Builder::from_doc(doc.clone());
+        b.lane(seq, "Plain", None).unwrap();
+        let lanes = vec![lane];
+        if hidden {
+            let lanes = lanes.clone();
+            b.run(Command::Lane(LaneCmd::SetHidden { seq, lanes, hidden }))
+                .unwrap();
+        }
+        if locked {
+            b.run(Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }))
+                .unwrap();
+        }
+        let report = run(b.doc(), seq).report;
+        let line = item(&report, ItemKind::LeftOut, WHAT);
+        assert_eq!((line.count, &line.details), (1, &vec!["Keys".to_string()]));
+        let dry = check(b.doc(), &opts(seq), &FakePlist, &AtomicBool::new(false)).unwrap();
+        assert_eq!(dry.report.items, report.items);
+    }
 }
 
 /// Hiding a track changes nothing in the project: it still plays.
