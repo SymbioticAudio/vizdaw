@@ -424,7 +424,7 @@ fn the_editors_menu_offers_the_windows(cx: &mut TestAppContext) {
     let items: Vec<Option<(&str, &str, Option<&str>)>> = editors
         .items
         .iter()
-        .take(11)
+        .take(13)
         .map(|i| match i {
             ItemSpec::Command {
                 id, title, keys, ..
@@ -458,17 +458,19 @@ fn the_editors_menu_offers_the_windows(cx: &mut TestAppContext) {
             Some("List"),
             Some("Strip Chart"),
             Some("Drum Grid"),
+            Some("Step Editor"),
             Some("Audio Editor"),
             None,
             Some("Open Piano Roll in Window"),
             Some("Open List in Window"),
             Some("Open Strip Chart in Window"),
             Some("Open Drum Grid in Window"),
+            Some("Open Step Editor in Window"),
             None,
         ]
     );
     for (i, k) in keys.iter().enumerate() {
-        assert_eq!(items[6 + i].unwrap().2, k.as_deref());
+        assert_eq!(items[7 + i].unwrap().2, k.as_deref());
     }
 }
 

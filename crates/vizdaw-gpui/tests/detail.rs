@@ -261,6 +261,7 @@ fn editors_list_opens_the_list_on_the_shown_sequence(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor",
             "Mixer"
         ]

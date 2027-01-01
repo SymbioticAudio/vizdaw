@@ -46,7 +46,7 @@ If an ordinary region lies over the pattern there, the pattern gets the hit only
 - If the pattern's edge cuts the step under the playhead so that the hit would not be heard there, nothing changes and VizDAW says so. Move the playhead to the next step.
 - [[cmd:step.rest]] moves on by one step of the selected row.
 - [[cmd:step.delete_last]] takes back the last hit: the step is as it was before. If you moved the pattern to another track or deleted it, nothing is deleted and VizDAW says so.
-- [[cmd:step.tie]] does not lengthen a hit. How long hits are is the row's Hit Length. A note on the track that ends where the pattern starts can still be tied.
+- [[cmd:step.tie]] does not lengthen a hit. How long hits are is the row's Hit Length. A note on the track that ends where the pattern starts can still be tied, but it is heard only up to the pattern.
 
 After the end of the pattern, step entry writes notes on the track again. Over the repeats of a region that loops until the next one, the notes get a region that starts where the loop starts, so the loop keeps playing.
 A pad that you gave a command with Learn MIDI enters nothing.

@@ -11133,8 +11133,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    // Song format v18: the looper adds loops to a plug-in slot.
-    assert_eq!(project["version"], 18);
+    // Song format v19: a MIDI region can hold a step pattern.
+    assert_eq!(project["version"], 19);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");
@@ -12339,5 +12339,109 @@ fn gpui_manual_search_over_the_channel() {
         assert!(hit["page"].as_str().is_some_and(|p| !p.is_empty()), "{hit}");
         assert!(hit["excerpt"].is_string(), "{hit}");
     }
+    app.quit();
+}
+
+/// A beat from nothing over the channel: a pattern with 6 steps against 4,
+/// split, saved, opened again, bounced and exported, then made notes and
+/// back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_beat_is_made_split_exported_and_reopened() {
+    const BAR: i64 = 4 * 15_360;
+    let tmp = temp_home();
+    let mut app = App::start(tmp.path(), false);
+    let home = app.launched.home.clone();
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    run_in(&mut app, &w, "track.new_instrument", json!({}));
+    // The Step Editor offers a pattern of four bars on the selected track.
+    run_in(&mut app, &w, "editors.step_editor", json!({}));
+    let create = wait_in_tree(&mut app, &w, "Create Pattern", |n| {
+        find_role(n, "button", "Create Pattern")
+    });
+    let click = json!({"window": w, "element": create["id"]});
+    app.call("ui.click", click);
+    wait_in_tree(&mut app, &w, "the pattern", |n| {
+        labelled_like(n, "Rows meet")
+    });
+    let patterns = |app: &mut App, w: &Value| -> Vec<Value> {
+        let doc = app.call("state.get", json!({"target": "document", "window": w}));
+        let seq = doc["selected_seq"].clone();
+        let params = json!({"target": "regions", "seq": seq, "window": w});
+        let r = app.call("state.get", params);
+        let all = r["regions"].as_array().unwrap_or_else(|| panic!("{r}"));
+        let mut all: Vec<Value> = all
+            .iter()
+            .filter(|r| r["kind"] == "pattern")
+            .cloned()
+            .collect();
+        all.sort_by_key(|r| r["tick"].as_i64());
+        all
+    };
+    let region = patterns(&mut app, &w)[0]["event"].clone();
+    let get = |app: &mut App, w: &Value, region: &Value| {
+        run_in(app, w, "pattern.get", json!({"region": region}))["pattern"].clone()
+    };
+
+    // 6 against 4, in quarters.
+    let rows = get(&mut app, &w, &region)["rows"].clone();
+    for (i, steps) in [(0, "110 . 90 ."), (1, "100 . . 100x2 . .")] {
+        let row = rows[i]["row"].clone();
+        let n = steps.split(' ').count();
+        let size = json!({"region": region, "row": row, "steps": n, "size": "1/4"});
+        run_in(&mut app, &w, "pattern.set_row", size);
+        let set = json!({"region": region, "row": row, "steps": steps});
+        run_in(&mut app, &w, "pattern.set_steps", set);
+    }
+    let beat = get(&mut app, &w, &region);
+    assert_eq!(beat["rows_meet_every"], 12.0, "three bars: {beat}");
+    wait_for_node(&mut app, &w, "Rows meet every 3 bars");
+
+    // Split inside the six's second pass: the second piece goes on there.
+    let split = json!({"event": region, "tick": 2 * BAR});
+    run_in(&mut app, &w, "region.split", split);
+    let pieces = patterns(&mut app, &w);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+
+    let saved = home.join("beat.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    let before: Vec<Value> = pieces
+        .iter()
+        .map(|p| get(&mut app, &w, &p["event"]))
+        .collect();
+    app.quit();
+
+    let mut app = App::start(tmp.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    let pieces = patterns(&mut app, &w);
+    let after: Vec<Value> = pieces
+        .iter()
+        .map(|p| get(&mut app, &w, &p["event"]))
+        .collect();
+    assert_eq!(after, before);
+
+    let wav = home.join("beat.wav");
+    let bounce = json!({"path": wav, "bits": "16", "rate": 48_000});
+    run_in(&mut app, &w, "file.bounce", bounce);
+    let (rate, _, _, frames, samples) = read_wav16(&wav);
+    assert!(rate == 48_000 && frames >= 4 * 96_000, "{frames} frames");
+    for bar in 0..4 {
+        let from = bar * 2 * 96_000;
+        let heard = samples[from..from + 96_000].iter().any(|s| *s != 0);
+        assert!(heard, "bar {} is silent", bar + 1);
+    }
+
+    let smf = home.join("beat.mid");
+    let r = run_in(&mut app, &w, "file.export_midi", json!({"path": smf}));
+    assert!(r.to_string().contains("Patterns became notes"), "{r}");
+    assert_eq!(&std::fs::read(&smf).unwrap()[..4], b"MThd");
+
+    let first = pieces[0]["event"].clone();
+    run_in(&mut app, &w, "pattern.to_notes", json!({"region": first}));
+    assert_eq!(patterns(&mut app, &w).len(), 1);
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    assert_eq!(patterns(&mut app, &w).len(), 2);
+    assert_eq!(get(&mut app, &w, &first), before[0]);
     app.quit();
 }

@@ -11,7 +11,7 @@ commands: [region.rename, region.move, region.trim, region.split, region.delete,
 A MIDI region is a box on a MIDI or instrument track that holds notes and other MIDI events, as an audio region holds audio.
 Every note, controller, pitch bend, pressure, program change and text event on a track belongs to a region. You grab, move, copy, trim, split, join, rename, mute, loop and delete the region, and its events go with it.
 
-A region can also be a **pattern**, which plays rows of steps instead of notes. Its box has a small mark of steps before its name and draws the hits it plays, and each repeat of its loop draws them again. Move, copy, trim, split, loop and mute it as any other region.
+A region can also be a **pattern**, which plays rows of steps instead of notes. Its box has a small mark of steps before its name and draws the hits it plays, and each repeat of its loop draws them again. Move, copy, trim, split, loop and mute it as any other region; it cannot be joined until you convert it to notes. See [The Step Editor](step-editor.md).
 
 ## Songs made before MIDI regions
 
@@ -57,8 +57,9 @@ Right-click a region for Open in Piano Roll, List or Drum Editor, Rename…, Mut
 Anything that makes MIDI makes regions: recording, step entry, drawing, MIDI file and DAWproject import, the stems import and Co-Producer.
 - A note drawn inside a region joins it. A note drawn in empty space gets a new region spanning the bars it covers.
 - The arrangement's Pencil on empty space makes an empty one-bar region.
+- A note drawn, inserted or dragged into a pattern is refused. A note pasted, nudged, repeated or quantized to a pattern gets an ordinary region over it. Step entry turns on the pattern's step instead.
 - A note moved out of its region joins the region it lands in, or its region grows to cover it.
-- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, but a muted or looped region is left as it is and the overdub gets a region of its own. Over a region that loops until the next one, or over its repeats, that new region starts where the loop starts, so the loop keeps playing. Step entry does the same over the repeats. Replace does the same when its region would otherwise stop such a loop early. If you Replace over the start of the region a loop runs up to, the loop keeps its length but no longer follows the next region. To make it follow again, delete any short piece at its end and choose **Loop ▸ Until next region**.
+- Each recorded pass makes a region, rounded out to bar lines. An overdub joins the region it overlaps, but a pattern and a muted or looped region are left as they are and the overdub gets a region of its own. Over a region that loops until the next one, or over its repeats, that new region starts where the loop starts, so the loop keeps playing. Step entry does the same over the repeats. Replace does the same when its region would otherwise stop such a loop early. If you Replace over the start of the region a loop runs up to, the loop keeps its length but no longer follows the next region. To make it follow again, delete any short piece at its end and choose **Loop ▸ Until next region**.
 
 ## For Co-Producer and scripts
 

@@ -518,6 +518,7 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor",
             "Mixer"
         ]
@@ -565,6 +566,7 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor"
         ]
     );

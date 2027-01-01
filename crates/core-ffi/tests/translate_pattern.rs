@@ -261,7 +261,11 @@ fn each_pattern_edit_is_previewed() {
         int("length", BAR),
     ];
     let edits: Vec<(&str, Vec<ControlArg>, &str)> = vec![
-        ("pattern.create", new, "0 regions → 1 region"),
+        (
+            "pattern.create",
+            new,
+            "pattern \"MIDI 2 (Co-Producer)\" added at 1.1.0",
+        ),
         (
             "pattern.set_steps",
             with(own(&fx, 0), vec![text("steps", steps)]),
@@ -819,4 +823,50 @@ fn an_answer_without_patterns_does_not_name_them() {
     };
     assert!(json(fx.own_midi).get("patterns").is_none());
     assert_eq!(json(fx.own_pattern_track)["patterns"][0]["hits"], 8);
+}
+
+/// The preview says what the yes allows: the pattern, its place, and the
+/// loop "until next region" it ends.
+#[test]
+fn a_new_pattern_over_a_loop_says_that_it_ends_it() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (beat, _) = composers(&s, fx.composers_midi, 20);
+    let (_, _) = composers(&s, fx.composers_midi, 40);
+    run(
+        &s,
+        "region.loop",
+        vec![int("event", beat), text("loop", "until_next")],
+    );
+    let args = || {
+        vec![
+            int("track", fx.composers_midi),
+            int("tick", 30 * BAR),
+            int("length", BAR),
+            text("name", "Fill"),
+        ]
+    };
+    for (id, what) in [("pattern.create", "pattern"), ("region.create", "region")] {
+        let args = if id == "pattern.create" {
+            args()
+        } else {
+            vec![
+                int("seq", fx.seq),
+                int("lane", fx.composers_midi),
+                int("bar", 31),
+                text("name", "Fill"),
+            ]
+        };
+        let p = preview(&s, id, args);
+        assert!(p.needs_yes, "{id}: {p:?}");
+        let change = &p.items[0].change;
+        assert!(
+            change.contains(&format!("{what} \"Fill\" added at 31.1.0")),
+            "{id}: {change}"
+        );
+        assert!(
+            change.contains("now loops only until 31.1.0"),
+            "{id}: {change}"
+        );
+    }
 }

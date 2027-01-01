@@ -52,7 +52,8 @@ A note sounds when you press it. Click the keyboard at the left to hear a pitch.
 
 A pattern plays steps, not notes. The Piano Roll and the Drum Grid show what it plays dimmed, with a dashed outline, and you cannot select or change it there. A looped pattern shows its first pass only.
 Drawing, inserting or dragging a note into a pattern is refused. The status line then offers **Convert to Notes**, which makes the pattern an ordinary region, as one undo step.
-The List and the Strip Chart do not show what a pattern plays, and say so. Change a pattern in the Step Editor.
+Paste, Nudge, Repeat and Quantize can put a note over a pattern. It gets an ordinary region there, and both play.
+The List and the Strip Chart do not show what a pattern plays, and say so. Change a pattern in the [Step Editor](step-editor.md).
 
 ## Copy, paste, duplicate and repeat
 

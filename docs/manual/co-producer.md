@@ -76,6 +76,8 @@ These commands write MIDI with exact values. Co-Producer uses them, through a pr
 - [[cmd:midi.set_notes]] sets the length, velocity, mute or channel of notes.
 - [[cmd:midi.write_controller]] writes controller, pitch bend, pressure or program change points.
 
+For a beat it can make a pattern of steps instead. See [The Step Editor](step-editor.md#patterns-and-coproducer).
+
 ## Testing hook
 
 [[cmd:settings.co_producer_answer]] answers the approval sheet for automated tests. It works only in test builds with test hooks on, never from Co-Producer itself.

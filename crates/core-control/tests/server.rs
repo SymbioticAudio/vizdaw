@@ -393,8 +393,10 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
     let commands = list["commands"].as_array().unwrap();
     assert!(commands.iter().any(|c| c["id"] == "looper.loop_1"));
     assert_eq!(list["loopers"], json!([looper]));
-    // Then a pattern.
-    assert!(commands.iter().all(|c| c["id"] != "pattern.get"));
+    // The pattern commands show from the start where the app offers
+    // patterns, else once a song has one.
+    let listed = commands.iter().any(|c| c["id"] == "pattern.get");
+    assert_eq!(listed, core_control::pattern::OFFERED);
     server.lock().unwrap().set_has_pattern(true);
     let list = c.call("commands.list", json!({}), LONG).unwrap();
     let commands = list["commands"].as_array().unwrap();

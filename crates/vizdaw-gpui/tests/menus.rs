@@ -192,9 +192,11 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("editors.list"),
             Some("editors.strip_chart"),
             Some("editors.drum_grid"),
+            Some("editors.step_editor"),
             None,
             Some("Sequence"),
             Some("Drum"),
+            Some("Pattern"),
             Some("Step Entry"),
         ]
     );
@@ -224,12 +226,14 @@ fn the_menu_model_has_its_thirteen_menus_in_order() {
             Some("editors.list"),
             Some("editors.strip_chart"),
             Some("editors.drum_grid"),
+            Some("editors.step_editor"),
             Some("editors.audio_editor"),
             None,
             Some("editors.piano_roll_window"),
             Some("editors.list_window"),
             Some("editors.strip_chart_window"),
             Some("editors.drum_grid_window"),
+            Some("editors.step_editor_window"),
             None,
             Some("editors.close_detail"),
             Some("editors.insert_event"),
@@ -2494,7 +2498,7 @@ fn the_help_items_dispatch_their_actions() {
 
 /// Beside a pattern the MIDI menu has the Step Editor under the Drum Grid
 /// and a Pattern submenu after Drum, and the Editors menu both of the Step
-/// Editor's commands; without one nothing says that patterns exist.
+/// Editor's commands; without one only where patterns are offered.
 #[test]
 fn the_midi_menu_has_the_step_editor_under_the_drum_grid() {
     use vizdaw_app::testing::{beat_row, demo_fake};
@@ -2557,10 +2561,11 @@ fn the_midi_menu_has_the_step_editor_under_the_drum_grid() {
     let without = model(false);
     for title in ["MIDI", "Editors"] {
         let shown = names(&menu(&without, title));
-        assert!(
-            !shown
+        assert_eq!(
+            shown
                 .iter()
                 .any(|x| x.contains("step_editor") || x == "Pattern"),
+            core_control::pattern::OFFERED,
             "{title}: {shown:?}"
         );
     }

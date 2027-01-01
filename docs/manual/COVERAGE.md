@@ -8,8 +8,6 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-The pattern commands and their page show only beside a song that has a pattern, until patterns are offered.
-
 Commands: 406. Covered: 393. Flagged: 9.
 
 The 13 looper commands have no page yet; it comes with the looper.

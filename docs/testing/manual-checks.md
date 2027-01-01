@@ -114,6 +114,14 @@ its slice.
 | M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
+| M92 | Select a track with a drum sound and make a four-bar beat from nothing in the Step Editor with the mouse only. Delete it and make it again with the keys only. | Both work without a detour to another window or a menu you have to search for. | open |
+| M93 | Make 6 against 4 both ways: a row of 4 steps of 1/4 beside one of 6 steps of 1/4, then 6 steps of 1/4T. Listen to each for a minute. | The first drifts and meets every 3 bars, as the editor says. The second fits every bar. Neither runs out of time. | open |
+| M94 | Set Swing to 50, 58, 66 and 75 with a row of 1/8T steps beside the hi-hat. | The sixteenths get later each time; the triplet row stays where it is. | open |
+| M95 | Settings ▸ Keys: give 16 pads Step 1 to Step 16 with Learn MIDI and tap them. Then clear them, turn on step entry and hit two or three pads together. | The pads turn steps on and off and make no note. In step entry, pads hit together land on the same step. | open |
+| M96 | Loop a pattern until the next region and record over one pass of it with Replace while it plays. Then Undo. | Only the recorded range changes; the loop goes on after it. Undo brings the pattern back as it was. | open |
+| M97 | Change steps, lengths and swing while the pattern plays. | No gap in the sound and no hanging note. | open |
+| M98 | Open the Step Editor in a window on a second screen and go through all six themes. | Steps, repeats, later passes, the playhead and the selected step are easy to tell apart in each. | open |
+| M99 | Turn VoiceOver on and go along one row of the Step Editor | It reads the row's name, and each step with its number, on or off, and its velocity. | open |
 
 ## Linux (your desktop)
 
@@ -193,6 +201,7 @@ its slice.
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
+| L76 | As M92–M98 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 

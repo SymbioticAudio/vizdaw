@@ -731,7 +731,8 @@ fn co_producer_reads_and_edits_a_pattern(cx: &mut TestAppContext) {
     assert!(!p.co.has_pattern.get());
 }
 
-/// The commands and Help show patterns only while an open song has one.
+/// The commands and Help show patterns beside one, and everywhere once
+/// they are offered.
 #[gpui::test]
 fn the_lists_show_patterns_beside_one(cx: &mut TestAppContext) {
     use core_control::pattern::OFFERED;

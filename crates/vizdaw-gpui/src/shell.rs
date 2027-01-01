@@ -102,8 +102,9 @@ struct Popup {
     close: fn(&mut DocumentWindow, &mut Window, &mut Context<DocumentWindow>),
 }
 
-/// Every menu and popover of the window, in the one list that Escape closes
-/// and that says whether any is open: a new one goes here.
+/// Every menu and popover of the window, in the one list that Escape closes,
+/// that closes when the view or a pane changes, and that says whether any is
+/// open: a new one goes here.
 const POPUPS: &[Popup] = &[
     Popup {
         open: |v, _| v.track_headers.add_menu_open,
@@ -1986,8 +1987,10 @@ impl DocumentWindow {
     /// The main view or a pane changed (a menu item, a key, the channel,
     /// the transport bar, a picker): the track header's rename is
     /// committed (Swift ends the text edits of what the panes and the
-    /// centre show first), an open picker closes, and an arrangement the
-    /// Mix view now hides keeps no press, menu or keyboard.
+    /// centre show first), every open menu and popover closes (one in a
+    /// pane now hidden could be neither seen nor closed, and would keep
+    /// the Step Editor's keys), and an arrangement the Mix view now hides
+    /// keeps no press or keyboard.
     fn follow_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.read_model(cx, seen_views);
         if now == self.views_seen {
@@ -1999,8 +2002,15 @@ impl DocumentWindow {
         };
         self.end_rename(true, window, cx);
         self.end_sequence_rename(true, window, cx);
-        self.sequences.close_menu();
-        self.pane_menu = None;
+        for p in POPUPS {
+            // A strip's menus close one at a time.
+            for _ in 0..4 {
+                if !(p.open)(self, cx) {
+                    break;
+                }
+                (p.close)(self, window, cx);
+            }
+        }
         // The dragged pane changed under the drag (the main view went, or
         // its key, the channel or a picker set it): the drag was seeded
         // from what is no longer there, so it ends, setting nothing.
@@ -2016,19 +2026,13 @@ impl DocumentWindow {
         cx.notify();
     }
 
-    /// The Mix view hides the arrangement: its drags end, its menus and the
-    /// track headers' close, and its keyboard returns to the window.
+    /// The Mix view hides the arrangement: its drags end, and its keyboard
+    /// returns to the window.
     fn arrangement_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_ruler_drag(cx);
         if self.arrangement.pressing() {
             self.cancel_block_drag(cx);
         }
-        self.arrangement.close_menus();
-        self.track_headers.add_menu_open = false;
-        self.track_headers.input_picker = None;
-        self.track_headers.routing_picker = None;
-        self.track_headers.menu = None;
-        self.track_headers.lane_menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }

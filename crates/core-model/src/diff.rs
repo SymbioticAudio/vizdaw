@@ -14,10 +14,12 @@ use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, Quantiz
 use crate::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::pattern::{Step, StepPattern, StepRow};
+use crate::query::length::{Lengths, fill_stop};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
 use crate::time::{PPQ, Tick};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One thing a change does.
@@ -704,27 +706,52 @@ fn changed_midi_region(
 }
 
 /// What happened to a row's steps, each compared with the one in its
-/// place: "2 steps on, 1 off, 1 quieter". The composer's yes rests on it.
+/// place: "2 steps on, 1 off, 1 quieter". Each step counts once, also one
+/// that changed twice ("1 quieter with more repeats"). The composer's yes
+/// rests on it.
 fn changed_steps(old: &[Step], new: &[Step]) -> Option<String> {
-    type Is = fn(&Step, &Step) -> bool;
-    let kinds: [(&str, Is); 6] = [
-        ("on", |a, b| a.velocity == 0 && b.velocity > 0),
-        ("off", |a, b| a.velocity > 0 && b.velocity == 0),
-        ("louder", |a, b| a.velocity > 0 && b.velocity > a.velocity),
-        ("quieter", |a, b| b.velocity > 0 && b.velocity < a.velocity),
-        ("with more repeats", |a, b| {
-            a.velocity > 0 && b.velocity > 0 && b.repeats > a.repeats
-        }),
-        ("with fewer repeats", |a, b| {
-            a.velocity > 0 && b.velocity > 0 && b.repeats < a.repeats
-        }),
+    const KINDS: [&str; 10] = [
+        "on",
+        "off",
+        "louder",
+        "quieter",
+        "louder with more repeats",
+        "louder with fewer repeats",
+        "quieter with more repeats",
+        "quieter with fewer repeats",
+        "with more repeats",
+        "with fewer repeats",
     ];
+    let kind = |a: &Step, b: &Step| match (a.velocity, b.velocity) {
+        (0, 0) => None,
+        (0, _) => Some("on"),
+        (_, 0) => Some("off"),
+        (v, w) => match (w.cmp(&v), b.repeats.cmp(&a.repeats)) {
+            (Ordering::Equal, Ordering::Equal) => None,
+            (Ordering::Greater, Ordering::Equal) => Some("louder"),
+            (Ordering::Less, Ordering::Equal) => Some("quieter"),
+            (Ordering::Greater, Ordering::Greater) => Some("louder with more repeats"),
+            (Ordering::Greater, Ordering::Less) => Some("louder with fewer repeats"),
+            (Ordering::Less, Ordering::Greater) => Some("quieter with more repeats"),
+            (Ordering::Less, Ordering::Less) => Some("quieter with fewer repeats"),
+            (Ordering::Equal, Ordering::Greater) => Some("with more repeats"),
+            (Ordering::Equal, Ordering::Less) => Some("with fewer repeats"),
+        },
+    };
+    let changed: Vec<&str> = old
+        .iter()
+        .zip(new)
+        .filter_map(|(a, b)| kind(a, b))
+        .collect();
     let mut parts = Vec::new();
-    for (word, is) in kinds {
-        let n = old.iter().zip(new).filter(|(a, b)| is(a, b)).count();
-        if n > 0 && parts.is_empty() {
+    for word in KINDS {
+        let n = changed.iter().filter(|w| **w == word).count();
+        if n == 0 {
+            continue;
+        }
+        if parts.is_empty() {
             parts.push(format!("{} {word}", count(n, "step", "steps")));
-        } else if n > 0 {
+        } else {
             parts.push(format!("{n} {word}"));
         }
     }
@@ -738,23 +765,47 @@ fn changed_steps(old: &[Step], new: &[Step]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+/// How the list names row `r` of `p`, as a subject ("Row Kick") and in a
+/// sentence ("Kick"). Where another row has its name, both say its place
+/// too: "Row 2, Kick", "row 2, Kick".
+fn row_names(p: &StepPattern, r: &StepRow) -> (String, String) {
+    let name = shown_name(&r.name);
+    let mut same = p.rows.iter().filter(|x| shown_name(&x.name) == name);
+    if same.nth(1).is_none() {
+        return (format!("Row {name}"), name);
+    }
+    let at = p.rows.iter().position(|x| x.id == r.id).unwrap_or(0) + 1;
+    (format!("Row {at}, {name}"), format!("row {at}, {name}"))
+}
+
 /// What changed between two versions of a pattern (step sequencer Task 6):
-/// its rows, each by its name, their order, and the swing.
+/// its rows, each by its name, their order, and the swing. A row that was
+/// there is told from one of the same name by the place it had.
 fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
     let mut parts = Vec::new();
     let kept = |r: &StepRow, p: &StepPattern| p.rows.iter().any(|x| x.id == r.id);
     for r in &new.rows {
-        let name = shown_name(&r.name);
         let Some(o) = old.rows.iter().find(|o| o.id == r.id) else {
-            parts.push(format!("Row {name} added"));
+            parts.push(format!("{} added", row_names(new, r).0));
             continue;
         };
+        let was = row_names(old, o).0;
+        let (row, name) = if o.name == r.name {
+            row_names(old, o)
+        } else {
+            row_names(new, r)
+        };
+        let subject = if name == shown_name(&r.name) {
+            &name
+        } else {
+            &row
+        };
         if o.name != r.name {
-            parts.push(format!("Row {} {}", shown_name(&o.name), renamed(&r.name)));
+            parts.push(format!("{was} {}", renamed(&r.name)));
         }
         if o.note != r.note {
             parts.push(format!(
-                "{name} plays {}, not {}",
+                "{subject} plays {}, not {}",
                 crate::command::event::note_name(r.note),
                 crate::command::event::note_name(o.note)
             ));
@@ -766,7 +817,7 @@ fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
                 n => format!(", losing {n} that were on"),
             };
             parts.push(format!(
-                "{name} is now {} of {}{lost}",
+                "{subject} is now {} of {}{lost}",
                 count(r.steps.len(), "step", "steps"),
                 r.size.label()
             ));
@@ -775,15 +826,15 @@ fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
             parts.push(format!("{steps} in {name}"));
         }
         if o.hit_len != r.hit_len {
-            parts.push(format!("{name} hits are now {} % long", r.hit_len));
+            parts.push(format!("{subject} hits are now {} % long", r.hit_len));
         }
         if o.mute != r.mute {
             let mute = if r.mute { "muted" } else { "unmuted" };
-            parts.push(format!("Row {name} {mute}"));
+            parts.push(format!("{row} {mute}"));
         }
     }
     for o in old.rows.iter().filter(|o| !kept(o, new)) {
-        parts.push(format!("Row {} removed", shown_name(&o.name)));
+        parts.push(format!("{} removed", row_names(old, o).0));
     }
     let was = old.rows.iter().filter(|o| kept(o, new)).map(|o| o.id);
     let now = new.rows.iter().filter(|r| kept(r, old)).map(|r| r.id);
@@ -794,6 +845,88 @@ fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
         parts.push(format!("Swing is now {}", new.swing));
     }
     parts
+}
+
+/// The MIDI regions new in `new`, which a move or a split did not make
+/// (they have words of their own): one is named, with its place; for more
+/// the count says it. Then each loop "until next region" that stops
+/// elsewhere for a new one.
+fn new_regions(
+    docs: (&Document, &Document),
+    seq: &Sequence,
+    old: &Lane,
+    new: &Lane,
+) -> Vec<String> {
+    let (was, now) = (regions_of(old), regions_of(new));
+    // Where each region kept in its place ends now, and where it ended: a
+    // split's second piece goes from the one to the other.
+    let cut: BTreeSet<(Tick, Tick)> = was
+        .iter()
+        .filter_map(|(id, o)| {
+            let ((s0, l0), (s1, l1)) = midi_window(o).zip(midi_window(now.get(id)?))?;
+            (s0 == s1 && l0 != l1).then_some((s1 + l1, s0 + l0))
+        })
+        .collect();
+    let split = |y: &Event| midi_window(y).is_some_and(|(s, l)| cut.contains(&(s, s + l)));
+    let made: Vec<&&Event> = now
+        .values()
+        .filter(|e| {
+            midi_window(e).is_some()
+                && !was.contains_key(&e.id)
+                && docs.0.locate(e.id).is_err()
+                && !split(e)
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if let [e] = made.as_slice() {
+        let what = if e.pattern().is_some() {
+            "pattern"
+        } else {
+            "region"
+        };
+        parts.push(format!(
+            "{what} \"{}\" added at {}",
+            region_name(docs.1, e),
+            position(seq, e.tick)
+        ));
+    }
+    if made.is_empty() {
+        return parts;
+    }
+    for (id, e) in &now {
+        let Some(o) = was.get(id) else { continue };
+        let (Some(a), Some(b)) = (fill_end_of(docs.0, o), fill_end_of(docs.1, e)) else {
+            continue;
+        };
+        if a != b && midi_window(o) == midi_window(e) {
+            let only = if b < a { " only" } else { "" };
+            parts.push(format!(
+                "{} now loops{only} until {}",
+                region_label(docs.0, o),
+                position(seq, b)
+            ));
+        }
+    }
+    parts
+}
+
+/// Where region `e` of `doc` stops playing, if it loops "until next
+/// region"; `None` for any other.
+fn fill_end_of(doc: &Document, e: &Event) -> Option<Tick> {
+    let EventBody::MidiRegion {
+        length,
+        loop_count: LoopCount::Fill,
+        ..
+    } = e.body
+    else {
+        return None;
+    };
+    let loc = doc.locate(e.id).ok()?;
+    let lane = doc.lane(loc.seq, loc.lane).ok()?;
+    let place = (lane, lane.take(loc.take)?);
+    let one = e.tick + length;
+    let stop = fill_stop(&mut Lengths::default(), doc, loc.seq, place, e);
+    Some(stop.map_or(one, |s| s.max(one)))
 }
 
 /// Whether MIDI region `o` (in lane `old`, now `e` in `new`, the same
@@ -1051,6 +1184,7 @@ fn tracks(
         parts.extend(changed_controllers(old, l));
         // A region's gain, name, place, trim, split and fade lengths,
         // each named by the region (gap slice Task 7).
+        parts.extend(new_regions(docs, after, old, l));
         parts.extend(changed_regions(docs, after, old, l));
         // Neither a fade shape, an output, an instrument nor a mute takes
         // work away.

@@ -1131,4 +1131,32 @@ mod in_the_step_editor {
             b.press(at, MouseButton::Left);
         });
     }
+
+    /// A menu whose pane is hidden is gone, and nothing keeps the keys
+    /// from the pattern for it.
+    #[gpui::test]
+    fn a_menu_goes_with_its_pane(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        let none = b.items();
+        let at = b.center("button", "Actions");
+        b.press(at, MouseButton::Left);
+        assert!(b.items() > none, "the media pool's menu is open");
+        b.update_model(|d| {
+            d.update_layout(|l| l.views.current_mut().pane_mut(PaneSide::Right).shown = false);
+        });
+        let kick = b.center("row", "Kick");
+        b.press(kick, MouseButton::Left);
+        b.update_model(|d| d.move_to(BAR).unwrap());
+        b.keys("right enter");
+        assert_eq!(b.at(), (0, 1), "the arrow is the editor's");
+        assert_eq!(
+            b.s.transport().unwrap().tick,
+            BAR,
+            "Return turned the step on and left the playhead"
+        );
+        // Shown again, the pane has no menu.
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        assert_eq!(b.items(), none);
+    }
 }

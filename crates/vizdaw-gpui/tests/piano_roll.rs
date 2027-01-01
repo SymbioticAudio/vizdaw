@@ -359,9 +359,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
     assert_eq!(s.model(|d| d.tool()), Tool::Pencil);
     assert!(s.roll_control("button", "Pencil").selected);
 
-    // The pane's picker lists the Piano Roll, the List, the Strip Chart
-    // and the Drum Grid, then the pane's other views (slices 6a, 10c,
-    // 10d).
+    // The pane's picker lists the editors, then the pane's other views.
     s.click_picker();
     let items: Vec<String> = s.menu_items().into_iter().map(|e| e.label).collect();
     assert_eq!(
@@ -371,6 +369,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
             "List",
             "Strip Chart",
             "Drum Grid",
+            "Step Editor",
             "Audio Editor",
             "Mixer"
         ]

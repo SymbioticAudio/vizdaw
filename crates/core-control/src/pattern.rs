@@ -5,7 +5,7 @@ use crate::registry::{ArgValue, MAX_EXACT_ID, MAX_TICK, ParamKind, ParamSpec};
 
 /// Whether the app offers patterns. While it does not, their commands show
 /// only where the song has one.
-pub const OFFERED: bool = false;
+pub const OFFERED: bool = true;
 
 /// Every pattern command, in registry order.
 pub const IDS: &[&str] = &[

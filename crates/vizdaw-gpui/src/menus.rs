@@ -862,7 +862,7 @@ fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
         enabled: front.is_some(),
         items,
     };
-    // Nothing of patterns shows in a song without one.
+    // Until patterns are offered, a song without one shows nothing of them.
     let steps = |id| has_steps(front).then(|| cmd(id));
     let mut items = vec![
         cmd("editors.piano_roll"),

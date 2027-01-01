@@ -12,6 +12,22 @@ A pattern is a MIDI region that plays rows of steps instead of notes.
 Each row plays one note, such as a kick or a snare. Its steps are on or off, and each step that is on has a velocity. The rows can have different numbers of steps, so they drift apart and meet again.
 A pattern plays for as long as its region does. Move, trim, split, loop, mute, rename and copy it as any other [MIDI region](midi-regions.md).
 
+## Step Editor or Drum Grid
+
+- Use the **Step Editor** to build a beat from steps: rows of different lengths, hits spread evenly, swing for the whole beat, and a beat that goes on by itself for as long as the region is.
+- Use the [Drum Grid](drum-grid.md) for hits that are notes: what you recorded, hits off the grid, or a part where each bar is different.
+
+A pattern can become notes at any time, and notes can become a pattern, so you can start in either.
+
+## Your first beat
+
+1. Add an instrument track with a drum sound, select it, and put the playhead where the beat starts.
+2. Choose **MIDI ▸ Pattern ▸ Create Pattern**. The Step Editor opens with four bars of kick, snare and hi-hat.
+3. Click steps to turn them on: the kick on 1, 5, 9 and 13, the snare on 5 and 13, and drag across the hi-hat's row.
+4. Press Space to hear it. You can change steps while it plays.
+
+With a time range selected on the track, the pattern is as long as the range.
+
 ## Make a pattern
 
 [[cmd:pattern.create]] puts an empty pattern on the selected MIDI or instrument track. In a Step Editor that offers a pattern, it uses that editor's track. Its rows are the track's drum rows, or kick, snare and hi-hat, with 16 steps each.
@@ -63,6 +79,25 @@ Cut, Copy and Duplicate do nothing while the Step Editor has the keyboard. To co
 - [[cmd:pattern.rename_row]], [[cmd:pattern.change_note]] and [[cmd:pattern.hit_length]] ask for its name, its note, and how long its hits are in percent of a step.
 - [[cmd:pattern.mute_row]] mutes it, or lets it play again.
 
+## 6 against 4
+
+There are two ways, and they sound different. Use − and + beside a row's steps, or drag the row's end, and set its step size from the list. In 4/4:
+
+- **The row drifts:** give one row 4 steps of 1/4 and another 6 steps of 1/4. Both step at the same speed, but the second needs six beats to come round, so it starts at another place in each bar. The editor says "Rows meet every 3 bars".
+- **The row fits the bar:** give one row 4 steps of 1/4 and another 6 steps of 1/4T. Six even hits play in the time of four, and both rows start together at every bar.
+
+## Swing
+
+Swing delays every second sixteenth of the whole pattern. 50 is straight, 67 a triplet feel, 75 the most. It counts sixteenths in time, not a row's steps, so rows of different lengths swing together. Rows with triplet steps do not swing.
+[[cmd:pattern.swing_up]] and [[cmd:pattern.swing_down]] change it by one, and [[cmd:pattern.set_swing]] sets it. The track's play quantize leaves patterns alone.
+
+## Longer: stretch or loop
+
+- **Stretch** the region by dragging its right edge in the arrangement. The rows go round on and on, so rows of different lengths keep drifting.
+- **Loop** the region with **Loop ▸** in its menu. Every pass starts all rows again from the beginning.
+
+A new region on the track ends a loop that runs until the next region.
+
 ## Play steps from pads
 
 Sixteen commands turn the steps of the bar shown on and off in the selected row, so pads can work as step buttons:
@@ -105,8 +140,6 @@ So `100 . . . 80x2 . . .` is a row of eight steps with a strong hit on the first
 - [[cmd:pattern.row_up]] and [[cmd:pattern.row_down]] move a row.
 - [[cmd:pattern.remove_row]] removes a row and its hits. The last row stays.
 
-[[cmd:pattern.set_swing]] sets how late the off-beat sixteenths of the whole pattern play: 50 is straight, 67 a triplet feel, 75 the most. [[cmd:pattern.swing_up]] and [[cmd:pattern.swing_down]] change it by one.
-
 ## Read a pattern
 
 [[cmd:pattern.get]] shows a pattern's rows and steps, and after how many beats all rows start together again.
@@ -116,7 +149,27 @@ So `100 . . . 80x2 . . .` is a row of eight steps with a strong hit on the first
 [[cmd:pattern.to_notes]] makes the pattern an ordinary region with the notes it plays, so you can edit each one. If the track has a play quantize, which leaves patterns alone, VizDAW says that it now moves these notes.
 Commands that change notes, such as transpose and velocity, leave patterns as they are, and VizDAW says so.
 
+[[cmd:pattern.from_notes]] goes the other way.
+Files for other programs get notes too: see [Import and Export](import-and-export.md#patterns-in-exported-files).
+
+## Notes over a pattern
+
+A pattern holds no notes of its own, so a note that comes to the same place is not put into it.
+- Drawing, painting, inserting or dragging a note into a pattern is refused, and the status line offers **Convert to Notes**.
+- Paste, Nudge, Repeat and Quantize can put a note there. It gets an ordinary region over the pattern, and both play.
+- Recording over a pattern gives the new notes a region of their own; Replace takes the pattern out of the recorded range.
+- [Step entry](step-entry.md#enter-hits-in-a-pattern) turns steps on in the pattern.
+
 ## Patterns and Co-Producer
 
 [Co-Producer](co-producer.md) reads and edits patterns with these commands. It shows you every change to your patterns first, with what a conversion has to move, and it asks before it puts a new pattern on a track of yours: a new region ends a loop that runs until the next region.
 Asked to change notes where there is only a pattern, it is told to use the pattern commands. Where there are notes too, the notes change, and it is told that the pattern did not.
+
+## What is not there yet
+
+- Rows with a pitch for each step, for bass lines and melodies.
+- A length for each step. Hit Length is for the whole row.
+- Chance: steps that play only some of the time.
+- Tapping hits into a pattern while it plays. Use step entry, or record notes and make a pattern of them.
+- Pads that light up with the steps.
+- Copying steps from one row to another.

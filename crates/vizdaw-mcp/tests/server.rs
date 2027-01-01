@@ -4824,3 +4824,45 @@ fn show_mixer_says_how_loud_the_mix_is() {
     assert_eq!(view["loudness"]["integrated_lufs"], -14.2);
     assert!(view["loudness"]["momentary_lufs"].is_null());
 }
+
+/// The assistant may use the pattern commands as soon as the app offers
+/// patterns, and the looper's as soon as it offers loopers; before that
+/// its list has none of them.
+#[test]
+fn the_list_follows_what_the_app_offers() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
+    let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let ids: Vec<&str> = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    let has = |id: &str| ids.contains(&id);
+    for id in [
+        "pattern.get",
+        "pattern.create",
+        "pattern.set_steps",
+        "pattern.set_row",
+        "pattern.add_row",
+        "pattern.remove_row",
+        "pattern.row_up",
+        "pattern.row_down",
+        "pattern.spread",
+        "pattern.turn",
+        "pattern.set_swing",
+        "pattern.to_notes",
+        "pattern.from_notes",
+        "editors.step_editor",
+    ] {
+        assert!(has(id), "{id} is not offered");
+    }
+    for id in core_control::pattern::SELECTED_IDS {
+        assert!(!has(id), "{id} acts on what the assistant cannot see");
+    }
+    let loopers = ids.iter().filter(|id| id.starts_with("looper.")).count();
+    assert_eq!(loopers > 0, core_control::looper::OFFERED);
+}

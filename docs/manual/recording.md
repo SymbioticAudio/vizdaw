@@ -19,6 +19,7 @@ An audio take is drawn on the track as it records. Stop ends the pass and keeps 
 
 Recording either replaces what is on the track in the record range, or adds to it.
 [[cmd:transport.overdub]] switches between the two. The Replace/Overdub item on the transport bar shows which is on. [[cmd:transport.set_overdub]] sets it by command. Overdub adds new MIDI to the old; for audio, the new take plays over the old.
+Over a [pattern](step-editor.md), Overdub gives the new notes a region of their own, and Replace takes the pattern out of the range you recorded.
 
 ## Punch in and out
 

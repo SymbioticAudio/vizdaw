@@ -171,8 +171,9 @@ fn keys_tab_lists_commands_by_menu_in_registry_order(cx: &mut TestAppContext) {
     // The sections are the menus in order of first appearance; the
     // looper's shows only beside a looper.
     let shown = || {
-        let hidden = |id| core_control::registry::InSong::default().hides(id);
-        COMMANDS.iter().filter(move |c| !hidden(c.id))
+        // A command that needs values has none.
+        let keyed = |id| core_control::registry::InSong::default().offers_key(id);
+        COMMANDS.iter().filter(move |c| keyed(c.id))
     };
     let mut menus: Vec<&str> = vec![];
     for c in shown() {

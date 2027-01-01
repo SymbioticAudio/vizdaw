@@ -3593,7 +3593,7 @@ fn reference_edits_and_removed_fades_are_track_parts() {
         items[0],
         item(
             KICK,
-            "0 regions → 1 region, 0 notes → 1 note, reference to \"Verse\" flattened"
+            "0 regions → 1 region, 0 notes → 1 note, region \"Verse\" added at 1.1.0, reference to \"Verse\" flattened"
         ),
         "{items:?}"
     );
@@ -4304,6 +4304,15 @@ fn the_diff_says_what_happens_to_a_rows_steps() {
             ],
             "1 step on, 1 off, 1 louder, 1 quieter, 1 with more repeats in Kick",
         ),
+        // A step changed twice is one step.
+        (
+            vec![(0, soft, 4), (4, hit, 4)],
+            "1 step quieter with more repeats, 1 with more repeats in Kick",
+        ),
+        (
+            vec![(0, loud, 2)],
+            "1 step louder with more repeats in Kick",
+        ),
     ] {
         assert_eq!(words(&d, &edit(&d, &steps)), want);
     }
@@ -4311,6 +4320,10 @@ fn the_diff_says_what_happens_to_a_rows_steps() {
     assert_eq!(
         words(&rolled, &edit(&rolled, &[(0, hit, 3)])),
         "1 step with fewer repeats in Kick"
+    );
+    assert_eq!(
+        words(&rolled, &edit(&rolled, &[(0, soft, 1)])),
+        "1 step quieter with fewer repeats in Kick"
     );
     let row = kick;
     let turned = run(
@@ -4439,7 +4452,7 @@ fn counts_include_a_patterns_hits() {
     let (d, region) = pattern_song(&base, vox);
     assert_eq!(
         describe(&base, &d)[0].change,
-        "0 regions → 1 region, 0 notes → 6 notes"
+        "0 regions → 1 region, 0 notes → 6 notes, pattern \"Beat\" added at 1.1.0"
     );
     let remove = LaneCmd::Remove {
         seq: SeqId(0),
@@ -4455,7 +4468,7 @@ fn counts_include_a_patterns_hits() {
     let edited = set_steps(&more, region, 0, &[1], true);
     assert_eq!(
         describe(&d, &edited)[0].change,
-        "1 region → 2 regions, 6 notes → 8 notes, region \"Beat\": 1 step on in Kick"
+        "1 region → 2 regions, 6 notes → 8 notes, region \"Lead Vox\" added at 1.1.0, region \"Beat\": 1 step on in Kick"
     );
     // Half as long, it plays half.
     let trim = core_model::command::RegionCmd::Trim {
@@ -4486,5 +4499,136 @@ fn counts_include_a_patterns_hits() {
     assert!(
         said.contains("deleted, with 1 region and 6 notes"),
         "{said}"
+    );
+}
+
+/// Two rows with one name are told apart by their place: as the composer
+/// sees them now, or for a new row where it comes.
+#[test]
+fn rows_with_one_name_are_told_apart() {
+    use core_model::command::{PatternCmd, RowChange};
+    let base = song();
+    let (d, region) = pattern_song(&base, lane_id(&base, "Lead Vox"));
+    let named = |d: &Document, row, name: &str| {
+        let name = Some(name.into());
+        let change = RowChange {
+            name,
+            ..RowChange::default()
+        };
+        set_row(d, region, row, change)
+    };
+    let words = |before: &Document, after: &Document| -> String {
+        let items = describe(before, after);
+        assert_eq!(items.len(), 1, "{items:?}");
+        items[0].change.replace("region \"Beat\": ", "")
+    };
+    let two = named(&d, 1, "Kick");
+    assert_eq!(
+        words(&two, &set_steps(&two, region, 1, &[0], true)),
+        "1 step on in row 2, Kick"
+    );
+    assert_eq!(
+        words(&two, &set_steps(&two, region, 2, &[0], true)),
+        "1 step on in Closed Hi-Hat"
+    );
+    assert_eq!(
+        words(&two, &named(&two, 0, "Boom")),
+        "Row 1, Kick renamed to \"Boom\""
+    );
+    let mute = RowChange {
+        mute: Some(true),
+        steps: Some(8),
+        ..RowChange::default()
+    };
+    assert_eq!(
+        words(&two, &set_row(&two, region, 0, mute)),
+        "Row 1, Kick is now 8 steps of 1/16, losing 2 that were on, Row 1, Kick muted"
+    );
+    let row = step_row(&two, region, 0);
+    let gone = run(
+        &two,
+        Command::Pattern(PatternCmd::RemoveRow { region, row }),
+    );
+    assert_eq!(words(&two, &gone), "Row 1, Kick removed");
+    let add = PatternCmd::AddRow {
+        region,
+        note: 35,
+        name: "Kick".into(),
+    };
+    assert_eq!(
+        words(&d, &run(&d, Command::Pattern(add))),
+        "Row 4, Kick added"
+    );
+}
+
+/// A new region says what it is and where, and that a loop "until next
+/// region" ends with it: the count alone told the composer neither.
+#[test]
+fn a_new_region_says_where_and_what_loop_it_ends() {
+    use core_model::command::{PatternCmd, RegionCmd};
+    let base = song();
+    let vox = lane_id(&base, "Lead Vox");
+    let bar = 4 * PPQ;
+    let insert = |d: &Document, at: i64, name: Option<&str>| {
+        run(
+            d,
+            Command::Region(RegionCmd::Insert {
+                seq: SeqId(0),
+                lane: vox,
+                tick: Tick(at * bar),
+                length: Tick(bar),
+                name: name.map(str::to_owned),
+                events: vec![],
+            }),
+        )
+    };
+    let words = |before: &Document, after: &Document| describe(before, after)[0].change.clone();
+    let (d, beat) = pattern_song(&base, vox);
+    assert_eq!(
+        words(&d, &insert(&d, 4, None)),
+        "1 region → 2 regions, region \"Lead Vox\" added at 5.1.0"
+    );
+    let fill = |d: &Document, region| {
+        run(
+            d,
+            Command::Region(RegionCmd::SetLoop {
+                regions: vec![region],
+                loop_count: core_model::event::LoopCount::Fill,
+            }),
+        )
+    };
+    let looped = fill(&insert(&d, 8, Some("End")), beat);
+    assert_eq!(
+        words(&looped, &insert(&looped, 4, Some("Fill"))),
+        "2 regions → 3 regions, region \"Fill\" added at 5.1.0, region \"Beat\" now loops only until 5.1.0"
+    );
+    let create = PatternCmd::Create {
+        seq: SeqId(0),
+        lane: vox,
+        tick: Tick(4 * bar),
+        length: Tick(bar),
+        name: None,
+    };
+    assert_eq!(
+        words(&looped, &run(&looped, Command::Pattern(create))),
+        "2 regions → 3 regions, pattern \"Lead Vox\" added at 5.1.0, region \"Beat\" now loops only until 5.1.0"
+    );
+    // After the loop's end, nothing ends.
+    assert_eq!(
+        words(&looped, &insert(&looped, 12, Some("Late"))),
+        "2 regions → 3 regions, region \"Late\" added at 13.1.0"
+    );
+    // With nothing after the loop, a later region gives it longer.
+    let last = fill(&d, beat);
+    let longer = words(&last, &insert(&last, 400, Some("Far")));
+    assert!(
+        longer.ends_with("region \"Beat\" now loops until 401.1.0"),
+        "{longer}"
+    );
+    // For more new regions the count says it; the loop still does.
+    let both = insert(&insert(&looped, 4, Some("A")), 6, Some("B"));
+    assert_eq!(
+        words(&looped, &both),
+        "2 regions → 4 regions, region \"Beat\" now loops only until 5.1.0"
     );
 }

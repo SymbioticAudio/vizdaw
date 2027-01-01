@@ -2519,6 +2519,7 @@ fn views_and_panes_over_the_channel(cx: &mut TestAppContext) {
             "list",
             "strip_chart",
             "drum_grid",
+            "step_editor",
             "audio_editor",
             "mixer"
         ])

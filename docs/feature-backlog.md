@@ -24,7 +24,7 @@ Versions are year-based (`26.0.0`, `27.x`). Rows below are named by their Featur
 | Feature | Notes |
 |---|---|
 | Fugue sequencing (future release) | Generate or assist imitative counterpoint (subject, answers, entries at intervals/delays). Owner, 2026-11-03: include a fugue-style multi-playhead sequencer, where several playheads run one MIDI phrase at their own speed, direction, transposition and start offset. |
-| Euclidean sequencing | Distribute k hits over n steps (with rotation) per lane/track. |
+| ~~Euclidean sequencing~~ | **Done for the rows of a pattern (step sequencer, 2027-01-01):** Spread places a number of hits as evenly as they go, and Turn moves the row. Distribute k hits over n steps (with rotation) per lane/track. |
 | Aleatoric sequencing | Chance-driven sequencing: probabilities, random choice among events, constrained randomness. |
 | Audio (generative / sequencing for audio) | Clarify scope: apply the sequencing modes above to audio regions/slices? |
 | Live looping (future release) | Owner, 2026-11-03: a hardware-style looper for audio or MIDI, after the classic phrase samplers and multitrack loopers. Record, overdub, reverse, once, stack, undo layer, multiply and divide, several synchronised loop tracks, MIDI loops as editable events. Sync to tempo or run free; control from a surface or pedal. |
@@ -594,3 +594,9 @@ Versions are year-based (`26.0.0`, `27.x`). Rows below are named by their Featur
 | Copying steps in the Step Editor | Step sequencer, review of the Step Editor (2026-12-31). With the keyboard in the Step Editor, Cut, Copy and Duplicate say that nothing is selected, and Delete does nothing. Later: copy and paste the steps of a row, or of part of one, between rows and patterns. |
 | The Step Editor's ruler can lie over the lane in a low pane | Step sequencer, review of the drawing (2026-12-31). In a pane too low for them, the lane and the bar scroll with the rows, but the ruler stays at the top. Scrolled until the lane or the bar is there, the ruler hides its upper 22 points and takes the presses; in a narrow editor its beats do not line up with the lane either. Scrolling back shows it again. Let the end of the rows push the ruler out. |
 | The Step Editor gives the keyboard away after a dialog | Step sequencer, Step Editor keys (2026-12-31). In the document window, Rename Row, Change Note and Hit Length leave the keyboard with the arrangement when they close, as every dialog does. The arrows then select tracks until the Step Editor is clicked again. Give the keyboard back to the pane that had it. |
+| Step sequencer: melodic rows | Owner, in the step sequencer's design: the release after the first. Rows with a pitch for each step, for bass lines and melodies, and controller rows. |
+| Step sequencer: chance | Left out of the first release. Steps that play only some of the time. It needs fixed dice, so that a bounce matches what was heard, a way to roll again, and rules for loops and exports. Goes with melodic rows and aleatoric sequencing. |
+| Step sequencer: tapping in live | Hits played on pads land in a pattern while it plays. Until then: step entry, or record notes and make a pattern of them. |
+| Step sequencer: lit pads | Pads and step buttons of a controller show which steps are on, and where the pattern is. |
+| Step sequencer: length per step | Today hits have one length per row. Comes with melodic rows, where it matters, and with ties. |
+| Delete Last Step after a split takes back half a hit | Step sequencer, review of step entry (2027-01-01). A pattern is split after a hit was entered into it: Delete Last Step takes the hit from the first piece only, and says nothing. The second piece keeps its copy of the step. Take it from both, or say so. |
