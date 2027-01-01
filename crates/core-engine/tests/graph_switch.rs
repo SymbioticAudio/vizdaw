@@ -152,6 +152,8 @@ struct Song {
     channel: StripId,
     slot: PluginInstanceId,
     buses: [StripId; 2],
+    /// A bus of no use that comes before them all in the graph.
+    first: StripId,
 }
 
 fn plugin(id: &str) -> PluginRef {
@@ -170,6 +172,7 @@ impl Song {
         let (seq, lane) = b.sequence("Song", "Keys", None).unwrap();
         // Something to play for.
         b.notes(seq, lane, &[(0, 60, 30_000, TICKS)]).unwrap();
+        let first = b.bus("First").unwrap();
         let channel = b.bus("Loops").unwrap();
         let source = PluginRef {
             format: PluginFormat::Clap,
@@ -184,6 +187,7 @@ impl Song {
             channel,
             slot,
             buses,
+            first,
         }
     }
 
@@ -360,6 +364,35 @@ fn every_changed_port_is_closed() {
     assert!(largest_step(&rig.heard[1..]) < STEP);
 }
 
+/// Two loopers, each with a loop that goes elsewhere: both fade, in one wait.
+#[test]
+fn two_loopers_change_in_one_load() {
+    let mut song = Song::new();
+    let other = song.b.bus("More loops").unwrap();
+    let source = PluginRef {
+        format: PluginFormat::Clap,
+        ..plugin("source")
+    };
+    song.b.insert(other, source).unwrap();
+    let second = song.b.insert(other, plugin(LOOPER_ID)).unwrap();
+    let to = song.edited([song.bus(0), None], |b| {
+        b.run(Command::Looper(LooperCmd::Set {
+            slot: second,
+            loop_: 1,
+            change: LoopChange::Output(song.bus(1)),
+        }))
+        .unwrap();
+    });
+    let mut rig = Rig::new(&song, &song.routed([None; 2]));
+    rig.load(&to);
+    assert_eq!(rig.until_taken(64), 4);
+    let closed = [Call::Close(0, true), Call::Close(1, true)];
+    assert_eq!(rig.calls(), [closed, [Call::Open; 2]].concat());
+    rig.block(1024);
+    assert!(largest_step(&rig.heard[1..]) < STEP);
+    assert!((rig.level() - level_of(&song, &to)).abs() < 1e-6);
+}
+
 #[test]
 fn other_swaps_do_not_wait() {
     let song = Song::new();
@@ -373,14 +406,13 @@ fn other_swaps_do_not_wait() {
         b.insert(song.channel, TestInserts::plugin("gain=0.5"))
             .unwrap();
     });
-    // A track's sound comes before every strip in the graph.
+    // Every strip after it has another place in the graph then.
     let places = song.edited(to, |b| {
+        let strip = song.first;
+        b.mixer(MixerCmd::RemoveBus { strip }).unwrap();
+    });
+    let bus = song.edited(to, |b| {
         b.bus("C").unwrap();
-        let lane = b.lane(song.seq, "Track", None).unwrap();
-        let m = b.media("Media/a.caf", 48_000, 2).unwrap();
-        let none = core_model::event::Fade::default();
-        b.region(song.seq, lane, 0, m, 0, 48_000, 0.0, none, none)
-            .unwrap();
     });
     let moved = song.edited(to, |b| {
         let (slot, strip) = (song.slot, song.channel);
@@ -396,6 +428,8 @@ fn other_swaps_do_not_wait() {
         ("a fader", &fader),
         ("an insert", &insert),
         ("another place", &places),
+        ("the first place again", &song.routed(to)),
+        ("another bus", &bus),
         ("the looper's place", &moved),
         ("no looper", &removed),
         ("a new looper", &song.routed(to)),
@@ -486,7 +520,8 @@ fn a_late_or_bypassed_looper_cannot_hold_the_queue() {
     let mut rig = Rig::new(&song, &song.edited(plain, bypass));
     set(&rig.knobs.stubborn, true);
     rig.load(&song.edited(to, bypass));
-    assert_eq!(rig.until_taken(64), 4, "bypassed");
+    assert_eq!(rig.until_taken(64), 0, "bypassed");
+    assert_eq!(rig.calls(), [Call::Close(0, true), Call::Open]);
 
     // It is bypassed, or goes, while the change waits.
     let removed = song.edited(plain, |b| {
@@ -507,6 +542,12 @@ fn a_late_or_bypassed_looper_cannot_hold_the_queue() {
     rig.load(&song.routed(to));
     assert_eq!(rig.until_taken(8), 30, "broken");
     assert_eq!(rig.engine.plugin_faults(), [song.slot]);
+    // Later changes find it broken already.
+    set(&rig.knobs.stubborn, true);
+    rig.calls();
+    rig.load(&song.routed(plain));
+    assert_eq!(rig.until_taken(64), 0, "broken already");
+    assert_eq!(rig.calls(), [Call::Close(0, true), Call::Open]);
 }
 
 /// Blocks that are lost to a looper that hangs count as well.

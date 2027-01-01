@@ -129,6 +129,8 @@ pub(super) struct Tape {
     pub level: Level,
     /// Shut while the loop's way out is changed: 1 or 0, or on the way.
     pub gate: Level,
+    /// It opens with the next block.
+    pub opens: bool,
     pub tail: Tail,
     pub capture: Capture,
     /// The frames in one bar or beat of the first layer, which may be cut to
@@ -178,6 +180,7 @@ impl Tape {
             later: None,
             level: Level::ONE,
             gate: Level::ONE,
+            opens: false,
             tail: Tail::new(size),
             capture: Capture::new(size, usize::try_from(long).unwrap_or(1)),
             unit: 0.0,

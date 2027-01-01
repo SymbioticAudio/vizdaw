@@ -281,15 +281,15 @@ pub(crate) struct Route {
 }
 
 /// Every route of `spec`, sorted. An insert or a strip without an ID (in
-/// tests) has none. Not RT.
+/// tests) has none, and a sidechain key is none: a song's keys take whole
+/// strips only. Not RT.
 fn routes_of(spec: &GraphSpec) -> Box<[Route]> {
     let mut routes = Vec::new();
     for (i, node) in spec.nodes.iter().enumerate() {
         let NodeSpec::Strip(s) = node else {
             continue;
         };
-        let keys = s.inserts.iter().filter_map(|k| k.sidechain.as_ref());
-        for x in s.inputs.iter().chain(keys).filter(|x| x.from != i) {
+        for x in s.inputs.iter().filter(|x| x.from != i) {
             let (Tap::Insert { insert, port }, Some(NodeSpec::Strip(from)), Some(to)) =
                 (x.tap, spec.nodes.get(x.from), s.strip)
             else {
@@ -1039,14 +1039,14 @@ impl Graph {
     /// true (or `Runner::graph_mut`), never while a straggling worker of a
     /// missed run may still hold `&Graph` (module protocol).
     pub fn insert_mut(&mut self, id: PluginInstanceId) -> Option<&mut (dyn EffectNode + 'static)> {
+        self.state_mut(id)?.node.as_deref_mut()
+    }
+
+    /// The state of insert instance `id`, between runs, as `insert_mut`. // RT
+    fn state_mut(&mut self, id: PluginInstanceId) -> Option<&mut InsertState> {
         let i = self.insert_ids.binary_search_by_key(&id, |x| x.0).ok()?;
         let idx = self.insert_ids.get(i)?.1;
-        self.inserts
-            .get_mut(idx)?
-            .get_mut()
-            .as_mut()?
-            .node
-            .as_deref_mut()
+        self.inserts.get_mut(idx)?.get_mut().as_mut()
     }
 
     /// A strip node's gains and audibility at the end of the run
@@ -1092,6 +1092,7 @@ impl Graph {
     /// Starts the fade of every port of an insert that both graphs hold and
     /// that goes elsewhere in `new`, the graph to replace this one. True: at
     /// least one of them sounds, so the swap should wait until it is silent.
+    /// One of an insert that was bypassed in the last block does not.
     /// The ports are closed in either case: [`Graph::open_ports`] must follow
     /// the swap. Runs between runs. // RT
     pub(crate) fn close_changed(&mut self, new: &Graph) -> bool {
@@ -1115,7 +1116,10 @@ impl Graph {
             let stays = new.insert_ids.binary_search_by_key(&slot, |x| x.0).is_ok();
             if !same && stays {
                 // Every one of them, also after one that sounds.
-                sounds |= self.insert_mut(slot).is_some_and(|n| n.close_port(port));
+                sounds |= self.state_mut(slot).is_some_and(|s| {
+                    let closes = s.node.as_mut().is_some_and(|n| n.close_port(port));
+                    closes && !s.in_bypass
+                });
             }
         }
     }

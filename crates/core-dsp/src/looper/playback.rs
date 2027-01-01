@@ -195,6 +195,11 @@ impl Level {
         self.left = 0;
     }
 
+    /// Whether it is 0 or on the way there. // RT
+    pub fn is_closing(&self) -> bool {
+        self.target == 0.0
+    }
+
     /// Whether it is 0 and stays there. // RT
     pub fn is_shut(&self) -> bool {
         self.left == 0 && self.now == 0.0

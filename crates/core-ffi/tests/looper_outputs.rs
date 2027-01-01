@@ -1237,6 +1237,60 @@ fn a_loop_that_starts_while_another_fades_does_not_click() {
     }
 }
 
+/// The output changes while the looper is bypassed, which nothing waits for,
+/// and the bypass goes off in the same load, in the next one, or a block
+/// later. The loop comes in through the new output without a step.
+#[test]
+fn a_change_while_bypassed_does_not_click_when_the_looper_comes_back() {
+    let _g = serial();
+    let (song, ways) = tone_song(NONE);
+    let slot = loop_sets(&song.doc).next().unwrap().0;
+    let bypassed = |doc: &Document| {
+        let mut b = Builder::from_doc(doc.clone());
+        b.mixer(MixerCmd::SetBypass { slot, bypass: true }).unwrap();
+        b.finish()
+    };
+    for (from, to) in [(0, 1), (1, 0), (1, 3)] {
+        let [from, to] = [from, to].map(|k| sent(&song.doc, 0, ways[k]));
+        let want = with_doc(&song, to.clone()).play_for(&[64], 3 * BEAT);
+        let first = with_doc(&song, from.clone());
+        let (from_off, to_off) = (bypassed(&from), bypassed(&to));
+        // Bypassed for one block only, and for many.
+        for blocks in [1, 100] {
+            for (what, loads) in [
+                ("one load", vec![vec![&to]]),
+                ("two loads", vec![vec![&to_off, &to]]),
+                ("a block later", vec![vec![&to_off], vec![&to]]),
+            ] {
+                let mut stage = first.stage(64);
+                let mut sizes = [64].iter().cycle();
+                let back = 2 * BEAT - 2 * BEAT % 64;
+                stage.play(&mut sizes, back - 64 * blocks);
+                stage.engine.load(&from_off, song.seq).unwrap();
+                stage.play(&mut sizes, back);
+                assert_eq!(loudest(&stage.heard[back - 64..]), 0.0, "{what}");
+                let graphs = stage.engine.graphs_applied();
+                let count: usize = loads.iter().map(Vec::len).sum();
+                for (k, docs) in loads.iter().enumerate() {
+                    for doc in docs {
+                        stage.engine.load(doc, song.seq).unwrap();
+                    }
+                    stage.play(&mut sizes, back + 64 * (k + 1));
+                }
+                let taken = stage.engine.graphs_applied() - graphs;
+                assert_eq!(taken, count as u64, "{what}: nothing waits");
+                stage.play(&mut sizes, 3 * BEAT);
+                let most = largest_step(&stage.heard[back - 64..]);
+                assert!(most <= SMOOTH, "{what}, {blocks}: a step of {most}");
+                // Loads between whole ticks may move it by a frame.
+                let at = back + 64 * loads.len() + FADE;
+                let (got, want) = (loudest(&stage.heard[at..]), loudest(&want[at..]));
+                assert!((got - want).abs() < 1e-3, "{what}: {got}, not {want}");
+            }
+        }
+    }
+}
+
 /// What the old bus still has to say is heard after the change.
 #[test]
 fn an_echo_on_the_old_bus_rings_out() {
