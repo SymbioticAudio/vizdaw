@@ -11,7 +11,9 @@ mod common;
 
 use common::dawproject::*;
 use core_engine::fixtures::Q;
-use core_io::dawproject::merge::text::{BY_NAME, CONFLICT_SETTING, SEQUENCE_GONE, SNAPSHOT_CHOSEN};
+use core_io::dawproject::merge::text::{
+    BY_NAME, CONFLICT_SETTING, LOOPS_WRITTEN, SEQUENCE_GONE, SNAPSHOT_CHOSEN,
+};
 use core_io::dawproject::record::SNAPSHOT_DAMAGED;
 use core_io::dawproject::{
     DpClip, DpMarker, DpMetaData, DpNamed, DpProject, DpStructureItem, DpTimeline, DpTrack,
@@ -21,9 +23,10 @@ use core_io::limits::PackageLimits;
 use core_io::report::Report;
 use core_io::xml::Tree;
 use core_io::zip::{EntryMethod, ZipReader, ZipWriter};
-use core_model::command::{Command, LaneCmd};
+use core_model::command::{Command, LaneCmd, RegionCmd};
 use core_model::document::Document;
-use core_model::event::{EventBody, EventSpec};
+use core_model::event::{EventBody, EventSpec, LoopCount};
+use core_model::ids::AnyId;
 use core_model::lane::LaneInput;
 use core_model::mixer::StripKind;
 use core_model::time::Tick;
@@ -519,6 +522,105 @@ fn hold_then_confirm() {
         p.s.confirm_merge(j.id),
         Err(VizError::Model { .. })
     ));
+}
+
+/// A looped region the file has one pass of changed: Preview, Hold and
+/// Apply name it with the same line, none of its notes goes, and one undo
+/// brings the loop back.
+#[test]
+fn a_loop_written_out_is_named_at_every_step() {
+    let _g = serial();
+    let p = project_with(|b, seq, _, _| {
+        let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+        let keys = b.lane(seq, "Keys", Some(synth)).unwrap();
+        let r = b
+            .run(Command::Region(RegionCmd::Insert {
+                seq,
+                lane: keys,
+                tick: Tick(0),
+                length: Tick(Q),
+                name: Some("Beat".into()),
+                events: vec![EventSpec::new(
+                    Tick(0),
+                    EventBody::note(60, 0x8000, Tick(Q / 2)),
+                )],
+            }))
+            .unwrap();
+        let Some(AnyId::Event(region)) = r.created.first().copied() else {
+            panic!("no region")
+        };
+        b.run(Command::Region(RegionCmd::SetLoop {
+            regions: vec![region],
+            loop_count: LoopCount::Count(8),
+        }))
+        .unwrap();
+    });
+    let file = returned(&exported(&p), Strip::Nothing, &[], |p, _| {
+        let keys = track_id(p, "Keys");
+        let clip = clips(p, &keys).first_mut().unwrap();
+        // One looped clip: this program writes its passes out and changes
+        // the first.
+        let content = clip.content.as_deref_mut().unwrap();
+        let DpTimeline::Notes(n) = content else {
+            panic!("Keys' clip holds notes")
+        };
+        let one = n.notes[0].clone();
+        n.notes = (0..8)
+            .map(|k| {
+                let mut x = one.clone();
+                x.time = f64::from(k);
+                x.key = if k == 0 { 62 } else { 60 };
+                x
+            })
+            .collect();
+        clip.loop_start = None;
+        clip.loop_end = None;
+        clip.play_start = None;
+        clip.play_stop = None;
+    });
+    let before = p.s.debug_document_json();
+    let line = |r: Option<ReportRow>| -> Vec<String> {
+        r.expect("a report")
+            .items
+            .iter()
+            .filter(|i| i.kind == ReportKindRow::Changed && i.what == LOOPS_WRITTEN)
+            .flat_map(|i| i.details.clone())
+            .collect()
+    };
+    let want = ["Track 'Keys': region 'Beat' at bar 1"];
+    let j = merge(&p.s, mreq(&file, MergeStepRow::Preview));
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    assert_eq!(line(j.report), want);
+    let counts = j.merge;
+    let keys = |d: &Document| {
+        let seq = core_model::ids::SeqId(p.seq);
+        let l = d.lane(seq, keys_lane(d, p.seq)).unwrap();
+        let events = l.active().unwrap().events.values();
+        let mut n: Vec<(i64, u8)> = events
+            .filter_map(|e| match e.body {
+                EventBody::Note { pitch, .. } => Some((e.tick.0, pitch)),
+                _ => None,
+            })
+            .collect();
+        n.sort();
+        n
+    };
+    let eight: Vec<(i64, u8)> = (0..8)
+        .map(|k| (k * Q, if k == 0 { 62 } else { 60 }))
+        .collect();
+    let j = merge(&p.s, mreq(&file, MergeStepRow::Hold));
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    // A hold has the counts; its report comes with the confirm.
+    assert_eq!(j.merge, counts);
+    assert_eq!(p.s.debug_document_json(), before);
+    assert_eq!(line(Some(p.s.confirm_merge(j.id).unwrap())), want);
+    assert_eq!(keys(&doc_of(&p.s)), eight);
+    p.s.undo().unwrap();
+    assert_eq!(p.s.debug_document_json(), before);
+    let j = merge(&p.s, mreq(&file, MergeStepRow::Apply));
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    assert_eq!(line(j.report), want);
+    assert_eq!(keys(&doc_of(&p.s)), eight);
 }
 
 /// Review Focus 3: the held media goes on Cancel.

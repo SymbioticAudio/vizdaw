@@ -1215,10 +1215,14 @@ fn report_lines_are_listed() {
         (DELETED_HERE, ItemKind::Conflict),
         (ADDED_BOTH, ItemKind::Conflict),
         (NOT_APPLIED, ItemKind::Conflict),
+        (text::LOOPS_KEPT, ItemKind::Conflict),
+        (text::LOOPS_WRITTEN, ItemKind::Changed),
+        (text::LOOPS_LONGER, ItemKind::Changed),
         (PRIVATE_COPIES, ItemKind::Changed),
         (LOOPS_UNROLLED, ItemKind::Changed),
         (USES_AS_NOTES, ItemKind::Changed),
         (SEND_CURVES_GONE, ItemKind::Changed),
+        (text::BUILTINS_GONE, ItemKind::Changed),
         (VST_KEPT, ItemKind::LeftOut),
         (MERGED, ItemKind::Note),
         (BY_NAME, ItemKind::Note),
@@ -1229,7 +1233,7 @@ fn report_lines_are_listed() {
     ] {
         assert_eq!(kind_of(what), kind, "{what}");
     }
-    assert_eq!(LINES.len(), 18);
+    assert_eq!(LINES.len(), 22);
 
     let mut reports: Vec<Report> = Vec::new();
     let (doc, seq) = fixture();

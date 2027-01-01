@@ -19,16 +19,20 @@
 //! command; one it can is placed by the apply, after the strip step when
 //! its send or device is made there.
 //!
-//! **A device's identity.** Ours' slot for theirs' device is the slot of
-//! that plug-in ([`find`]); when theirs' slot came from one of ours (Task
-//! 2's [`Origins::slots`], with the file's tags), it must be that very
-//! slot ([`pick`]): a slot ours removed, or swapped for another plug-in,
-//! is not there. Only when theirs' device list lands (the strip step's
-//! device change) is the slot the one the step makes for theirs' device.
+//! **A device's identity.** When theirs' slot came from one of ours (Task
+//! 2's [`Origins::slots`], with the file's tags), a curve needs that very
+//! slot ([`very_slot`]): one ours removed, or swapped for another plug-in,
+//! is not there. [`Paired`] says which of ours' slots each of base's and
+//! theirs' devices is ([`pair`]): its curve has that slot's key on every
+//! side, whatever comes before it in the lists. Any other device of theirs
+//! is there only when theirs' device list lands (the strip step's device
+//! change), as the slot the step makes for it.
 
 use crate::dawproject::import::Origins;
-use crate::dawproject::record::{PStrip, StripIds};
+use crate::dawproject::record::{Identity, PStrip};
 use core_model::ids::PluginInstanceId;
+use core_model::mixer::{PluginFormat, PluginSlot, Strip};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A projection's device: format, plug-in ID, bypass, state hash.
 pub(crate) type Device = (String, String, bool, Option<u64>);
@@ -87,50 +91,295 @@ impl PluginAt {
     }
 }
 
-/// The slot of `at` among a strip's `devices` (with their slot IDs `ids`,
-/// in the same order): the `n`-th slot of that plug-in.
-pub(crate) fn find(devices: &[Device], ids: &[u64], at: &PluginAt) -> Option<u64> {
-    devices
-        .iter()
-        .zip(ids)
-        .filter(|(x, _)| x.0 == at.format && x.1 == at.id)
-        .nth(at.n)
-        .map(|(_, id)| *id)
-}
-
-/// [`find`], held to `origin` (ours' slot theirs' came from, when known):
-/// the slot found must be that one.
-pub(crate) fn pick(
-    devices: &[Device],
-    ids: &[u64],
-    at: &PluginAt,
-    origin: Option<u64>,
-) -> Option<u64> {
-    let found = find(devices, ids, at)?;
-    origin.is_none_or(|x| x == found).then_some(found)
-}
-
-/// Ours' slot theirs' device `at` came from (Task 2's origins), when the
-/// file's tags name one.
-pub(crate) fn origin_of(
-    strip: &PStrip,
-    ids: &StripIds,
+/// Whether ours' slot for device `k` of theirs' strip `t` is the very slot
+/// it came from, when the file's tags name one: a curve on a slot ours
+/// removed does not go to one ours added in its place.
+pub(crate) fn very_slot(
+    k: usize,
+    paired: &Paired,
+    t: usize,
+    theirs: &Identity,
     origins: &Origins,
-    at: &PluginAt,
-) -> Option<u64> {
-    let slot = find(&strip.devices, &ids.devices, at)?;
-    origins.slots.get(&PluginInstanceId(slot)).copied()
+) -> bool {
+    let slot = theirs.strips.get(t).and_then(|s| s.devices.get(k));
+    let origin = slot.and_then(|s| origins.slots.get(&PluginInstanceId(*s)));
+    origin.is_none_or(|o| paired.ours.get(k) == Some(&Some(*o)))
 }
 
-/// A strip's devices once theirs' device list lands on it: ours' first
-/// `keep` (its instrument, which the merge never changes), then theirs'
-/// after its first `skip`.
-pub(crate) fn landed(ours: &[Device], keep: usize, theirs: &[Device], skip: usize) -> Vec<Device> {
-    ours.iter()
-        .take(keep)
-        .chain(theirs.iter().skip(skip))
-        .cloned()
-        .collect()
+/// One of a strip's own devices, for [`pair`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Own<'a> {
+    /// Its plug-in: format and ID.
+    pub(crate) plugin: (&'a str, &'a str),
+    /// Its slot in the exported project, when known: a slot base has. One
+    /// made since, a device with no tag and one whose tag names no slot of
+    /// base's have none.
+    pub(crate) slot: Option<u64>,
+    /// It holds a file's `Equalizer` mapped onto the bundled EQ: all its
+    /// values are the file's and it has no settings of its own, so once a
+    /// list changed it is a new device, never a slot of ours.
+    pub(crate) mapped: bool,
+}
+
+/// For each of `to`, its place in `from` when it is that very device, each
+/// place at most once. Always between slots of one plug-in, never between
+/// two that are known to be different slots, the surest first:
+///
+/// 1. the slot the file's tag or ID names;
+/// 2. in two lists of the same plug-ins, the one at its place (nothing in
+///    them changed); else the devices both lists start with; or, when more
+///    of them agree that way, with the first of either list, or of both,
+///    left out (the EQ);
+/// 3. the first slot of that plug-in not yet taken.
+pub(crate) fn pair(from: &[Own<'_>], to: &[Own<'_>]) -> Vec<Option<usize>> {
+    let plugin = |i: usize, j: usize| match (from.get(i), to.get(j)) {
+        (Some(a), Some(b)) => a.plugin == b.plugin,
+        _ => false,
+    };
+    let slots = |i: usize, j: usize| Some((from.get(i)?.slot?, to.get(j)?.slot?));
+    let same = |i: usize, j: usize| plugin(i, j) && slots(i, j).is_none_or(|(a, b)| a == b);
+    let alike = from.len() == to.len() && (0..to.len()).all(|k| plugin(k, k));
+    let mut out: Vec<Option<usize>> = vec![None; to.len()];
+    let take = |out: &mut Vec<Option<usize>>, i: usize, j: usize| {
+        if same(i, j)
+            && (alike || to.get(j).is_some_and(|b| !b.mapped))
+            && !out.contains(&Some(i))
+            && let Some(x) = out.get_mut(j)
+            && x.is_none()
+        {
+            *x = Some(i);
+        }
+    };
+    for j in 0..to.len() {
+        let named = |i: &usize| slots(*i, j).is_some_and(|(a, b)| a == b);
+        if let Some(i) = (0..from.len()).find(named) {
+            take(&mut out, i, j);
+        }
+    }
+    if alike {
+        for k in 0..to.len() {
+            take(&mut out, k, k);
+        }
+    } else {
+        let run = |(i, j): (usize, usize)| (0..).take_while(|k| same(i + k, j + k)).count();
+        let mut start = ((0, 0), run((0, 0)));
+        for at in [(1, 1), (0, 1), (1, 0)] {
+            if run(at) > start.1 {
+                start = (at, run(at));
+            }
+        }
+        let ((i, j), n) = start;
+        for k in 0..n {
+            take(&mut out, i + k, j + k);
+        }
+    }
+    for (j, b) in to.iter().enumerate() {
+        if b.mapped || out.get(j).is_some_and(Option::is_some) {
+            continue;
+        }
+        if let Some(i) = (0..from.len()).find(|&i| same(i, j) && !out.contains(&Some(i))) {
+            take(&mut out, i, j);
+        }
+    }
+    out
+}
+
+/// Whether [`pair`]'s answer for a list of `n` devices says nothing
+/// changed: the same devices in the same order.
+fn unchanged(n: usize, pairs: &[Option<usize>]) -> bool {
+    pairs.len() == n && pairs.iter().enumerate().all(|(k, p)| *p == Some(k))
+}
+
+/// One side of a [`Paired`]: a strip, with its projection's devices and
+/// their slots.
+#[derive(Clone, Copy)]
+pub(crate) struct Side<'a> {
+    pub(crate) strip: &'a Strip,
+    pub(crate) devices: &'a [Device],
+    pub(crate) ids: &'a [u64],
+}
+
+impl Side<'_> {
+    /// How many devices come before the strip's own: its track's
+    /// instrument.
+    fn instruments(&self) -> usize {
+        self.devices
+            .len()
+            .saturating_sub(own_slots(self.strip).count())
+    }
+}
+
+/// Base's strip, as the snapshot keeps it.
+#[derive(Clone, Copy)]
+pub(crate) struct BaseSide<'a> {
+    pub(crate) devices: &'a [Device],
+    /// Their slots; none in a format-1 snapshot.
+    pub(crate) ids: &'a [u64],
+    /// How many of them are the track's instrument.
+    pub(crate) instruments: usize,
+}
+
+/// A strip's devices on the three sides, matched ([`pair`]). Places are in
+/// each side's list, the track's instrument first.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Paired {
+    /// Per device of theirs, ours' slot that it is.
+    pub(crate) ours: Vec<Option<u64>>,
+    /// Per device of theirs, its name in a curve's key: ours' slot that it
+    /// is, else base's device that it is, else one past every one of those.
+    pub(crate) at: Vec<PluginAt>,
+    /// How many of theirs are the track's instrument, which the merge never
+    /// changes.
+    pub(crate) instruments: usize,
+    /// Per device of base, its name in a curve's key.
+    pub(crate) base_at: Vec<PluginAt>,
+    /// Per device of base, its places in theirs' list and in ours', when
+    /// both still have it.
+    pub(crate) places: Vec<Option<(usize, usize)>>,
+    /// Whether the strips' own lists hold the same devices in the same
+    /// order: base's and theirs', base's and ours', theirs' and ours'.
+    pub(crate) same: [bool; 3],
+    /// Whether theirs' own list lands on ours' (decided so).
+    pub(crate) lands: bool,
+}
+
+impl Paired {
+    /// `base`: none for a strip new on both sides. `known`: every slot of
+    /// base's, the only ones a tag can name.
+    pub(crate) fn new(
+        base: Option<BaseSide<'_>>,
+        ours: Side<'_>,
+        theirs: Side<'_>,
+        origins: &Origins,
+        known: &BTreeSet<u64>,
+    ) -> Paired {
+        fn own<'a>(devices: &'a [Device], skip: usize) -> Vec<Own<'a>> {
+            let rest = devices.iter().skip(skip);
+            rest.map(|d| Own {
+                plugin: (&d.0, &d.1),
+                slot: None,
+                mapped: false,
+            })
+            .collect()
+        }
+        let base = base.unwrap_or(BaseSide {
+            devices: &[],
+            ids: &[],
+            instruments: 0,
+        });
+        let (ib, io, it) = (base.instruments, ours.instruments(), theirs.instruments());
+        let mut own_base = own(base.devices, ib);
+        let mut own_ours = own(ours.devices, io);
+        let mut own_theirs = own(theirs.devices, it);
+        for (o, slot) in own_theirs.iter_mut().zip(own_slots(theirs.strip)) {
+            let tag = origins.slots.get(&slot.id).copied();
+            o.slot = tag.filter(|x| known.contains(x));
+            o.mapped = slot.state.is_none() && !slot.params.is_empty();
+        }
+        // Without a tag on theirs' strip, base's devices are matched with
+        // ours' as theirs' are, by the plug-ins alone: known slots on one
+        // side only would match one device of theirs with two.
+        if own_theirs.iter().any(|o| o.slot.is_some()) {
+            for (list, ids, skip) in [(&mut own_base, base.ids, ib), (&mut own_ours, ours.ids, io)]
+            {
+                for (o, id) in list.iter_mut().zip(ids.iter().skip(skip)) {
+                    o.slot = Some(*id).filter(|x| known.contains(x));
+                }
+            }
+        }
+        let theirs_ours = pair(&own_ours, &own_theirs);
+        let base_ours = pair(&own_ours, &own_base);
+        let theirs_base = pair(&own_base, &own_theirs);
+        let same = [
+            unchanged(own_base.len(), &theirs_base),
+            unchanged(own_ours.len(), &base_ours),
+            unchanged(own_ours.len(), &theirs_ours),
+        ];
+        // With the instruments, which are one when they hold one plug-in.
+        let whole = |a: (&[Device], usize), b: (&[Device], usize), pairs: Vec<Option<usize>>| {
+            let instrument = |k: usize| {
+                let (x, y) = (a.0.get(k)?, b.0.get(k)?);
+                (k < a.1 && x.0 == y.0 && x.1 == y.1).then_some(k)
+            };
+            let own = pairs.into_iter().map(|p| p.map(|i| a.1.saturating_add(i)));
+            (0..b.1).map(instrument).chain(own).collect::<Vec<_>>()
+        };
+        let (b, o, t) = ((base.devices, ib), (ours.devices, io), (theirs.devices, it));
+        let theirs_ours = whole(o, t, theirs_ours);
+        let base_ours = whole(o, b, base_ours);
+        let theirs_base = whole(b, t, theirs_base);
+
+        // A name past every one taken of its plug-in.
+        let mut taken: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for d in ours.devices {
+            *taken.entry((d.0.clone(), d.1.clone())).or_default() += 1;
+        }
+        let mut fresh = |d: &Device| {
+            let n = taken.entry((d.0.clone(), d.1.clone())).or_default();
+            let at = PluginAt {
+                format: d.0.clone(),
+                id: d.1.clone(),
+                n: *n,
+            };
+            *n = n.saturating_add(1);
+            at
+        };
+        let in_ours = |p: &Option<usize>| p.and_then(|i| PluginAt::of(ours.devices, i));
+        let mut base_at = Vec::with_capacity(base.devices.len());
+        for (d, p) in base.devices.iter().zip(&base_ours) {
+            base_at.push(in_ours(p).unwrap_or_else(|| fresh(d)));
+        }
+        let mut at = Vec::with_capacity(theirs.devices.len());
+        for ((d, p), k) in theirs.devices.iter().zip(&theirs_ours).zip(&theirs_base) {
+            // Base's device ours no longer has.
+            let gone = k
+                .filter(|k| base_ours.get(*k).is_some_and(Option::is_none))
+                .and_then(|k| base_at.get(k).cloned());
+            at.push(in_ours(p).or(gone).unwrap_or_else(|| fresh(d)));
+        }
+        let places = base_ours
+            .iter()
+            .map(|o| {
+                let o = (*o)?;
+                let t = theirs_ours.iter().position(|x| *x == Some(o))?;
+                Some((t, o))
+            })
+            .collect();
+        Paired {
+            ours: theirs_ours
+                .iter()
+                .map(|p| p.and_then(|i| ours.ids.get(i).copied()))
+                .collect(),
+            at,
+            instruments: it,
+            base_at,
+            places,
+            same,
+            lands: false,
+        }
+    }
+
+    /// The place in theirs' list of the device a curve's key names; `None`
+    /// when ours, as the merge leaves it, does not hold it.
+    pub(crate) fn place(&self, at: &PluginAt) -> Option<usize> {
+        let k = self.at.iter().position(|x| x == at)?;
+        let lands = self.lands && k >= self.instruments;
+        (lands || self.ours.get(k).is_some_and(Option::is_some)).then_some(k)
+    }
+}
+
+/// A strip's own slots that a projection lists: the EQ slot, then the
+/// inserts, without VizDAW's built-in effects, which no file holds
+/// (`Chan::slots`).
+pub(crate) fn own_slots(s: &Strip) -> impl Iterator<Item = &PluginSlot> {
+    s.eq.iter()
+        .chain(s.inserts.iter())
+        .filter(|x| !is_builtin(x))
+}
+
+/// Whether `slot` holds one of VizDAW's built-in effects.
+pub(crate) fn is_builtin(slot: &PluginSlot) -> bool {
+    slot.plugin.format == PluginFormat::Builtin
 }
 
 /// [`key`]'s mark for a strip on theirs' side only (`decide`'s
@@ -143,12 +392,14 @@ pub(crate) const OURS: usize = 2;
 /// merge compares it: the strip as its row (`row`), a send by its target's
 /// row (through `strips`, that side's). A strip or send target with no row
 /// is on that side only: it keeps its place, marked `@tag`, so no other
-/// side's curve has its key.
-pub(crate) fn key(
+/// side's curve has its key. `named` gives the names of a strip's devices
+/// where it is matched ([`Paired`]).
+pub(crate) fn key<'l>(
     name: &str,
     tag: usize,
     row: impl Fn(usize) -> Option<usize>,
     strips: &[PStrip],
+    named: impl Fn(usize) -> Option<&'l [PluginAt]>,
 ) -> String {
     let mut words: Vec<String> = name.split(' ').map(str::to_owned).collect();
     let c = words.get(1).and_then(|c| c.parse::<usize>().ok());
@@ -177,7 +428,10 @@ pub(crate) fn key(
     if words.first().is_some_and(|w| w == "param") {
         let at = c
             .zip(words.get(2).and_then(|d| d.parse::<usize>().ok()))
-            .and_then(|(c, d)| PluginAt::of(&strips.get(c)?.devices, d));
+            .and_then(|(c, d)| match named(c) {
+                Some(at) => at.get(d).cloned(),
+                None => PluginAt::of(&strips.get(c)?.devices, d),
+            });
         if let Some(w) = words.get_mut(2) {
             match at {
                 Some(at) => *w = at.word(),
@@ -189,6 +443,26 @@ pub(crate) fn key(
         mark(w, c.and_then(&row));
     }
     words.join(" ")
+}
+
+/// The strip's row and the send's target row that a send curve's key names.
+pub(crate) fn send_of(key: &str) -> Option<(usize, usize)> {
+    let mut words = key.split(' ');
+    if words.next() != Some("send") {
+        return None;
+    }
+    let strip = words.next()?.parse().ok()?;
+    Some((strip, send_word(words.next()?)?.0))
+}
+
+/// The strip's row and the plug-in that a plug-in curve's key names.
+pub(crate) fn plugin_of(key: &str) -> Option<(usize, PluginAt)> {
+    let mut words = key.split(' ');
+    if words.next() != Some("param") {
+        return None;
+    }
+    let row = words.next()?.parse().ok()?;
+    Some((row, PluginAt::parse(words.next()?)?))
 }
 
 /// What ours holds, as [`resolve`] asks it. Strips are rows of
