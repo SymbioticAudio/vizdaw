@@ -500,3 +500,58 @@ fn step_entry_follows_the_drawing_rule() {
     assert!(regions(&s).is_empty());
     assert!(notes(&s, song, lane).is_empty());
 }
+
+/// Delete Last Step after a trim: a tie whose note is hidden since is
+/// taken back with nothing to change, and the steps before it follow.
+#[test]
+fn delete_last_step_goes_past_a_tie_a_trim_hid() {
+    use vizdaw_ffi::edit::{EditCommand, RegionEdit};
+    // Trimmed before the tied note, and through its tied half.
+    for (length, left) in [
+        (2 * Q, vec![(0, 60, Q), (Q, 62, Q)]),
+        (3 * Q + Q / 2, vec![(0, 60, Q), (Q, 62, Q), (2 * Q, 64, Q)]),
+    ] {
+        let (s, song, lane) = song();
+        let mut st = step_state_new(0);
+        for p in [60, 62, 64] {
+            let notes = vec![note(p)];
+            assert!(step(&s, song, lane, &mut st, StepInputRow::Notes { notes }));
+        }
+        assert!(step(&s, song, lane, &mut st, StepInputRow::Tie));
+        let region = s
+            .lane_events(song, lane)
+            .unwrap()
+            .events
+            .iter()
+            .find(|e| e.kind == EventKindRow::MidiRegion)
+            .unwrap()
+            .id;
+        let edit = RegionEdit::Trim {
+            region,
+            start: 0,
+            length,
+        };
+        s.edit(EditCommand::Region { edit }, None).unwrap();
+        let back = |st: &mut StepStateRow| {
+            let r = s
+                .step_entry(song, lane, st.clone(), StepInputRow::DeleteLast)
+                .unwrap();
+            *st = r.state;
+            st.tick
+        };
+        assert_eq!(back(&mut st), 3 * Q);
+        let heard: Vec<_> = s
+            .lane_events(song, lane)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Note && !e.hidden)
+            .map(|e| (e.tick, e.pitch, e.duration))
+            .collect();
+        assert_eq!(heard, left);
+        assert_eq!(back(&mut st), 2 * Q);
+        assert_eq!(notes(&s, song, lane), [(0, 60, Q), (Q, 62, Q)]);
+        assert_eq!(back(&mut st), Q);
+        assert_eq!(notes(&s, song, lane), [(0, 60, Q)]);
+    }
+}
