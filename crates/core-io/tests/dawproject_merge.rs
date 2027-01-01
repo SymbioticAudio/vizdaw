@@ -7489,6 +7489,53 @@ fn a_send_or_bus_a_locked_track_automates_is_kept() {
     );
 }
 
+/// A locked track keeps a bus theirs removed. The automation that was drawn
+/// here on sends to it stays too, on any track, as it does when only a send was
+/// removed: none of it is listed as gone, and each send says what it is.
+#[test]
+fn points_on_an_unlocked_track_stay_with_a_bus_a_locked_track_keeps() {
+    let (doc, seq) = fixture();
+    let doc = changed(&doc, |h| {
+        let mut strips = h.doc().mixer().strips().values();
+        let reverb = strips.find(|s| s.name == "Reverb").unwrap().id;
+        let strip = keys_strip(h.doc(), seq);
+        let send = AuxSend::new(reverb);
+        run(h, Command::Mixer(MixerCmd::AddSend { strip, send }));
+    });
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let keys = keys_strip(&t.base_doc, seq);
+    let there = edited(&t, &t.base_doc, |h, i| send_removed(h, i, true));
+    let o = ours(&t, |h, i| {
+        send_curve(h, seq, i.bass, i.bass_strip, 0);
+        send_curve(h, seq, i.keys, keys, 0);
+    });
+    let o = locked(&o, seq, &[i.bass]);
+    let p = plan_doc(&t, &there, &o);
+    assert_eq!(p.preview.removed, 0, "{:#?}", p.decisions);
+    assert_eq!(curves_kept(&p), 2, "{:#?}", p.decisions);
+    let (h, report) = apply_on(&o, &p);
+    for r in [&p.report, &report] {
+        let mut lines = details(r, ItemKind::Conflict, NOT_APPLIED);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "Bus 'Reverb': deleted in the other DAW (Bass is locked)",
+                "Strip 'Bass': send to 'Reverb' (Bass is locked): \
+                 here \u{2212}10.0 dB, there none",
+            ]
+        );
+        assert_eq!(details(r, ItemKind::Conflict, CONFLICT_SETTING).len(), 1);
+        assert!(!has(r, text::SEND_CURVES_GONE));
+    }
+    for strip in [i.bass_strip, keys] {
+        let points = send_points(&o, seq, strip, i.reverb);
+        assert_eq!(points.len(), 2);
+        assert_eq!(send_points(h.doc(), seq, strip, i.reverb), points);
+    }
+}
+
 // ---------------------------------------------------------------- stripped variants (Task 7)
 
 thread_local! {
@@ -7643,6 +7690,7 @@ stripped!(
     points_drawn_here_on_a_send_theirs_removed_keep_it,
     points_drawn_here_on_a_send_to_a_bus_theirs_removed_are_listed,
     points_on_another_take_on_a_send_theirs_removed_are_listed,
+    points_on_an_unlocked_track_stay_with_a_bus_a_locked_track_keeps,
 );
 
 /// Task 7 fix round (review Minor): every test of this file runs in the

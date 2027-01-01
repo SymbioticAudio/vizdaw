@@ -235,6 +235,7 @@ fn merge(doc: &Document, seq: SeqId, there: &Document, ours: &Document) -> (Docu
             WRITTEN,
             text::LOOPS_KEPT,
             text::LOOPS_LONGER,
+            text::LOOPS_SHORTER,
             text::LOOPS_UNROLLED,
             text::USES_AS_NOTES,
         ]
@@ -637,6 +638,36 @@ fn a_song_theirs_made_shorter_or_longer() {
     assert_eq!(details(&report, WRITTEN), Vec::<String>::new());
     assert_eq!(regions(h.doc(), seq, "Loop"), vec![(ids[0], 0, BAR, FILL)]);
     assert_eq!(plays(h.doc(), seq, "Loop").len(), 6);
+}
+
+/// A locked track keeps its loop, whatever theirs did to the song's length:
+/// the merge goes on, and says that the loop now repeats less often.
+#[test]
+fn a_loop_on_a_locked_track_is_not_written_out() {
+    let x = r("Loop", 0, BAR, &[(0, 72, E)], FILL);
+    let y = r("Keys", 0, BAR, &[(0, 40, Q)], ONCE);
+    let z = r("Keys", 3 * BAR, BAR, &[(3 * BAR, 41, Q)], ONCE);
+    let (doc, seq, ids) = song(&[x.clone(), y, z], 0);
+    let shorter = changed(&doc, |h| {
+        flat(h, seq, &x, ids[0], 4 * BAR, |_| {});
+        let events = vec![ids[2]];
+        run(h, Command::Event(EventCmd::Delete { events }));
+    });
+    let lanes = vec![lane_id(&doc, seq, "Loop")];
+    let ours = changed(&doc, |h| {
+        let (lanes, locked) = (lanes.clone(), true);
+        run(h, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }));
+    });
+    let (after, report) = merge(&doc, seq, &shorter, &ours);
+    assert_eq!(
+        after.lane(seq, lanes[0]).unwrap(),
+        ours.lane(seq, lanes[0]).unwrap()
+    );
+    assert_eq!(plays(&after, seq, "Keys"), plays(&shorter, seq, "Keys"));
+    assert_eq!(plays(&after, seq, "Loop").len(), 1);
+    let line = ["Track 'Loop': region 'Beat' at bar 1"];
+    assert_eq!(details(&report, text::LOOPS_SHORTER), line);
+    assert_eq!(details(&report, WRITTEN), Vec::<String>::new());
 }
 
 /// A loop inside a used sequence: a change to one of its passes turns the

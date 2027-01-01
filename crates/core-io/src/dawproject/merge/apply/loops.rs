@@ -16,6 +16,8 @@
 //!   changed also when it would run on. A loop on another track runs on
 //!   with a song theirs made longer: that is what it is for. It is listed
 //!   under [`text::LOOPS_LONGER`] when more of it is heard.
+//! - **On a locked track** a loop is never written out. One that now stops
+//!   earlier is listed under [`text::LOOPS_SHORTER`].
 //!
 //! Each region written out is listed under [`text::LOOPS_WRITTEN`]. One with
 //! more repeats than [`MAX_GHOSTS`] (as many as the export and the editors
@@ -556,8 +558,9 @@ fn more_heard(l: &Lane, s: &Span, now: i64) -> bool {
 }
 
 /// Last of all: writes out each of `before`'s loops whose end the merge
-/// moved, as far as it played before (the module's third rule). Writing one
-/// out may stop another, so until none moves. Then lists those that play on.
+/// moved, as far as it played before (the module's third rule), but for one on
+/// a locked track. Writing one out may stop another, so until none moves. Then
+/// lists those that play on, and a locked track's that stop earlier.
 pub(super) fn settle(
     h: &mut History,
     cx: &Cx<'_>,
@@ -587,7 +590,8 @@ pub(super) fn settle(
             let Some(now) = now else { continue };
             let moved = now.end < was.end || (now.end > was.end && edited.contains(&lane.0));
             let l = h.doc().lane(cx.seq, lane)?;
-            if !moved || !events(l).any(|e| e.region == Some(was.region)) {
+            // A locked track takes no notes; it is listed below.
+            if !moved || l.locked || !events(l).any(|e| e.region == Some(was.region)) {
                 next.push((lane, was));
                 continue;
             }
@@ -609,15 +613,18 @@ pub(super) fn settle(
     for (lane, was) in left {
         let doc = h.doc();
         let now = doc.event(was.region).ok().and_then(|(e, _)| span(doc, e));
-        if now.is_some_and(|n| {
-            n.fill
-                && doc
-                    .lane(cx.seq, lane)
-                    .is_ok_and(|l| more_heard(l, &was, n.end))
-        }) {
-            let line = detail(doc, cx.seq, lane, &was);
-            out.loops.push((text::LOOPS_LONGER, line));
-        }
+        let Some(now) = now.filter(|n| n.fill) else {
+            continue;
+        };
+        let l = doc.lane(cx.seq, lane)?;
+        let what = if more_heard(l, &was, now.end) {
+            text::LOOPS_LONGER
+        } else if l.locked && more_heard(l, &now, was.end) {
+            text::LOOPS_SHORTER
+        } else {
+            continue;
+        };
+        out.loops.push((what, detail(doc, cx.seq, lane, &was)));
     }
     Ok(())
 }

@@ -1221,6 +1221,7 @@ fn report_lines_are_listed() {
         (text::LOOPS_KEPT, ItemKind::Conflict),
         (text::LOOPS_WRITTEN, ItemKind::Changed),
         (text::LOOPS_LONGER, ItemKind::Changed),
+        (text::LOOPS_SHORTER, ItemKind::Changed),
         (PRIVATE_COPIES, ItemKind::Changed),
         (LOOPS_UNROLLED, ItemKind::Changed),
         (USES_AS_NOTES, ItemKind::Changed),
@@ -1236,7 +1237,7 @@ fn report_lines_are_listed() {
     ] {
         assert_eq!(kind_of(what), kind, "{what}");
     }
-    assert_eq!(LINES.len(), 22);
+    assert_eq!(LINES.len(), 23);
 
     let mut reports: Vec<Report> = Vec::new();
     let (doc, seq) = fixture();

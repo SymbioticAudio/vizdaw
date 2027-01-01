@@ -15,7 +15,7 @@ use core_io::dawproject::plugins::NoPlist;
 use core_io::midi_out::{SmfOptions, to_smf};
 use core_io::report::{ItemKind, Report};
 use core_io::smf::SmfEvent;
-use core_model::command::{Command, RegionCmd, SequenceCmd};
+use core_model::command::{Command, LaneCmd, RegionCmd, SequenceCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::format::BitDepth;
@@ -249,6 +249,17 @@ fn aaf_export_of_an_endless_loop_beside_a_reference() {
         left_out: LeftOutAudio::new(),
     };
     core_io::aaf::export::check(s.b.doc(), &opts).unwrap();
+}
+
+/// The count works on a copy of the song, where no lock holds.
+#[test]
+fn a_locked_track_with_an_endless_loop_counts_the_same() {
+    let mut s = endless();
+    let (seq, lanes) = (s.song, vec![s.song_loop]);
+    let locked = true;
+    s.b.run(Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }))
+        .unwrap();
+    assert_eq!(s.exported(), (4, 2, 2));
 }
 
 #[test]

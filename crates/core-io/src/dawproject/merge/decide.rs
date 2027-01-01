@@ -1675,6 +1675,9 @@ impl<'a> Decider<'a> {
             match d.outcome {
                 Outcome::Theirs => {}
                 Outcome::Conflict if take => {}
+                // The points of a send whose bus goes: a locked track keeps
+                // both ([`Decider::keep_locked_sends`]).
+                Outcome::Removed if matches!(d.unit, Unit::Automation(_)) => continue,
                 Outcome::Removed | Outcome::KeptEmpty => {
                     d.what.push_str(": deleted in the other DAW");
                     self.plain.insert(at);
@@ -1691,12 +1694,16 @@ impl<'a> Decider<'a> {
     /// A send theirs removed, alone or with its bus, stays when a locked
     /// track holds points on it or on a later send of its strip: removing it
     /// would delete the first and renumber the others. So does the bus. Each
-    /// becomes a [`text::NOT_APPLIED`] conflict.
+    /// becomes a [`text::NOT_APPLIED`] conflict. With a bus that stays, so do
+    /// the other sends to it whose automation ours changed, and every curve.
     fn keep_locked_sends(&mut self) {
         let mut kept = Vec::new();
+        let mut buses = BTreeSet::new();
         for (at, d) in self.out.iter().enumerate() {
             let on = match (&d.unit, d.outcome) {
-                (Unit::Send(to), Outcome::Theirs) if !self.theirs_sends(d.row, *to) => {
+                (Unit::Send(to), Outcome::Theirs | Outcome::Conflict)
+                    if !self.theirs_sends(d.row, *to) =>
+                {
                     let ends = self.ours_strip(d.row).zip(self.ours_strip(*to));
                     ends.and_then(|(from, to)| self.send_held(from, to))
                 }
@@ -1715,10 +1722,34 @@ impl<'a> Decider<'a> {
             if d.unit == Unit::Bus {
                 d.what.push_str(": deleted in the other DAW");
                 self.plain.insert(at);
+                buses.insert(d.row);
             }
             d.outcome = Outcome::Conflict;
             d.what = format!("{} ({why})", d.what);
             self.not_applied.insert(at);
+        }
+        let mut stay = Vec::new();
+        for (at, d) in self.out.iter().enumerate() {
+            match (&d.unit, d.outcome) {
+                (Unit::Send(to), Outcome::Theirs)
+                    if buses.contains(to)
+                        && !self.theirs_sends(d.row, *to)
+                        && self.send_curves_changed(d.row, *to) =>
+                {
+                    stay.push((at, Outcome::Conflict));
+                }
+                (Unit::Automation(key), Outcome::Removed)
+                    if target::send_of(key).is_some_and(|(_, k)| buses.contains(&k)) =>
+                {
+                    stay.push((at, Outcome::Ours));
+                }
+                _ => {}
+            }
+        }
+        for (at, outcome) in stay {
+            if let Some(d) = self.out.get_mut(at) {
+                d.outcome = outcome;
+            }
         }
     }
 

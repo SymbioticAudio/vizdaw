@@ -104,12 +104,13 @@ pub const LABEL: &str = "Merge DAWproject";
 /// The lines only an apply knows (Ruling 8's, looped regions');
 /// `decide::plan` lists them in the preview from a dry run of
 /// [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 9] = [
+pub(super) const APPLIED_LINES: [&str; 10] = [
     text::SEND_CURVES_GONE,
     text::BUILTINS_GONE,
     text::LOOPS_KEPT,
     text::LOOPS_WRITTEN,
     text::LOOPS_LONGER,
+    text::LOOPS_SHORTER,
     text::PRIVATE_COPIES,
     text::LOOPS_UNROLLED,
     text::USES_AS_NOTES,
@@ -280,8 +281,9 @@ struct Out {
     /// [`text::LOOPS_UNROLLED`] and [`text::USES_AS_NOTES`] lines, with
     /// their details.
     unrolled: Vec<(&'static str, String)>,
-    /// [`text::LOOPS_WRITTEN`], [`text::LOOPS_KEPT`] and
-    /// [`text::LOOPS_LONGER`] lines, with their details.
+    /// [`text::LOOPS_WRITTEN`], [`text::LOOPS_KEPT`],
+    /// [`text::LOOPS_LONGER`] and [`text::LOOPS_SHORTER`] lines, with their
+    /// details.
     loops: Vec<(&'static str, String)>,
     /// [`text::PRIVATE_COPIES`] details.
     copies: Vec<String>,
