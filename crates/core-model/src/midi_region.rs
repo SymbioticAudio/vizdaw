@@ -467,7 +467,7 @@ pub fn is_hidden(d: &Document, id: EventId) -> bool {
 
 /// The length note `id` is heard with when its region's end cuts it;
 /// `None` for a note heard whole, a hidden one and any other event.
-pub(crate) fn cut_length(d: &Document, id: EventId) -> Option<Tick> {
+pub fn cut_length(d: &Document, id: EventId) -> Option<Tick> {
     let (e, loc) = d.event(id).ok()?;
     let EventBody::Note { duration, .. } = e.body else {
         return None;
@@ -507,6 +507,7 @@ pub(crate) fn keep_cut(
         return Ok(());
     }
     let mut gone = Vec::new();
+    let mut notes = 0;
     let mut cut = Vec::new();
     {
         let lane = d.lane(loc.seq, loc.lane)?;
@@ -521,6 +522,7 @@ pub(crate) fn keep_cut(
             }
             if e.tick < s || e.tick >= x {
                 gone.push(e.id);
+                notes += usize::from(matches!(e.body, EventBody::Note { .. }));
             } else if after && let EventBody::Note { duration, .. } = e.body {
                 let heard = heard_length(lane.play_quantize.as_ref(), e.tick, duration, x);
                 if heard < duration {
@@ -529,12 +531,29 @@ pub(crate) fn keep_cut(
             }
         }
     }
+    r.hidden_removed += notes;
     for id in gone {
         d.remove_event(id)?;
         r.removed.push(AnyId::Event(id));
     }
     for (id, heard) in cut {
         set_length(d, id, heard)?;
+    }
+    Ok(())
+}
+
+/// Gives each note of `ids` its region's end cuts the length it is heard
+/// with: what an edit moves or measures from is the note as heard. A note
+/// whose region is in `ids` moves with it and stays as it is.
+pub(crate) fn hear(d: &mut Document, ids: &[EventId]) -> Result<()> {
+    let all: BTreeSet<EventId> = ids.iter().copied().collect();
+    for id in &all {
+        if d.event(*id)?.0.region.is_some_and(|o| all.contains(&o)) {
+            continue;
+        }
+        if let Some(heard) = cut_length(d, *id) {
+            set_length(d, *id, heard)?;
+        }
     }
     Ok(())
 }
@@ -574,8 +593,9 @@ fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
 /// region and are skipped (R2): every event in `ids` moved by the same
 /// delta.
 ///
-/// A region that grows here brings back nothing it hid or cut but the
-/// events of `ids` ([`keep_cut`]).
+/// A region grows only for a note its end would cut as it is heard, and
+/// brings back nothing it hid or cut but the events re-homed here
+/// ([`keep_cut`]).
 pub(crate) fn rehome(d: &mut Document, ids: &[EventId], r: &mut Report) -> Result<()> {
     rehome_moved(d, ids, None, r)
 }
@@ -603,13 +623,14 @@ pub(crate) fn rehome_moved(
         order.push((e.tick, *id));
     }
     order.sort();
+    let edited: BTreeSet<EventId> = order.iter().map(|(_, id)| *id).collect();
     let mut takes: BTreeMap<(SeqId, LaneId, TakeId), Windows> = BTreeMap::new();
     for (_, id) in order {
         let loc = d.locate(id)?;
         let windows = takes
             .entry((loc.seq, loc.lane, loc.take))
             .or_insert_with(|| Windows::of(d, &loc));
-        rehome_one(d, id, windows, &carried, r)?;
+        rehome_one(d, id, windows, &edited, r)?;
     }
     Ok(())
 }
@@ -657,7 +678,10 @@ fn rehome_one(
     if let Some(h) = home {
         if let Some((s, x)) = windows.get(h) {
             let grown = bar_ceil(&meter, end);
-            if end > x && !windows.overlaps_other(h, x, grown) {
+            // Written past the end it may still be heard whole.
+            let quantize = d.lane(loc.seq, loc.lane)?.play_quantize.as_ref();
+            let cut = heard_length(quantize, tick, end - tick, x) < end - tick;
+            if end > x && cut && !windows.overlaps_other(h, x, grown) {
                 grow(d, h, (s, grown), windows, edited, r)?;
             }
         }

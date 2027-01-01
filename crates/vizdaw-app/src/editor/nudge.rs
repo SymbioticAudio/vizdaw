@@ -46,7 +46,7 @@ impl DocumentModel {
             .flat_map(|l| {
                 self.lane_events(l.seq, l.lane)
                     .iter()
-                    .filter(|e| self.is_event_selected(e.id))
+                    .filter(|e| !e.hidden && self.is_event_selected(e.id))
                     .map(|e| e.tick)
                     .collect::<Vec<_>>()
             })

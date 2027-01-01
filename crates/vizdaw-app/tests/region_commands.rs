@@ -1325,10 +1325,10 @@ mod join {
         assert_eq!(m.status(), Some("Join works on MIDI regions"));
     }
 
-    /// Through a real session: Join leaves a trimmed note silent, so the
-    /// status line has nothing to say.
+    /// Through a real session: Join brings no trimmed note back, and the
+    /// status line says it is gone.
     #[test]
-    fn join_with_a_hidden_note_says_nothing_through_a_real_session() {
+    fn join_with_a_hidden_note_says_it_is_removed_through_a_real_session() {
         use vizdaw_app::session::DocSession;
         use vizdaw_ffi::tracks::TrackKindRow;
         let session = vizdaw_ffi::Session::new_empty().unwrap();
@@ -1382,7 +1382,7 @@ mod join {
         pick(&mut m, lane, a, false);
         pick(&mut m, lane, b, true);
         assert!(m.join_selected_regions(), "{:?}", m.status());
-        assert_eq!(m.status(), None);
+        assert_eq!(m.status(), Some("1 note hidden by the trim was removed."));
     }
 }
 

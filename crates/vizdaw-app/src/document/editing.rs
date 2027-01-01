@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use core_model::command::NOTES_HIDDEN;
 use core_model::command::region::NOTHING_TO_SPLIT;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
@@ -57,7 +58,12 @@ impl DocumentModel {
 
     /// A failure of a user action, in the status line.
     pub(crate) fn report(&mut self, e: &VizError) {
-        self.say(error_message(e));
+        let text = error_message(e);
+        // Any edit of a note can meet this one: the status shows its words.
+        match text.strip_prefix(INVALID) {
+            Some(NOTES_HIDDEN) => self.say(NOTES_HIDDEN.to_owned()),
+            _ => self.say(text),
+        }
     }
 
     /// Sends one editor command (one undo step): its snapshot is applied

@@ -4,7 +4,10 @@
 //! were heard with. The events being edited, and the region, grow. A trim
 //! alone removes nothing.
 
-use core_model::command::{Command, DrumCmd, EventCmd, LaneCmd, RegionCmd, SequenceCmd, apply};
+use core_model::command::{
+    Command, DrumCmd, EventCmd, LaneCmd, NOTES_HIDDEN, PasteEvent, PasteTrack, RegionCmd,
+    SequenceCmd, apply,
+};
 use core_model::document::{Document, DocumentRepr};
 use core_model::event::{Event, EventBody, EventSpec, LoopCount, PerNoteCtl, PerNoteKind};
 use core_model::history::History;
@@ -17,6 +20,7 @@ use core_model::rule::{Rule, SelectMode};
 use core_model::selection::{Selection, ViewFilter};
 use core_model::time::{PPQ, Tick};
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 const Q: i64 = PPQ;
 const BAR: i64 = 4 * Q;
@@ -345,14 +349,15 @@ fn a_note_moved_into_another_region_grows_it_without_its_hidden_notes() {
             to_lane: None,
         }),
     );
+    // Its own region cut it to a bar, and so it moves.
     assert_eq!(ev(&after, ids[0]).region, Some(a));
     assert_eq!(
         (win(&after, a), win(&after, b)),
-        ((0, 3 * BAR), (4 * BAR, 5 * BAR))
+        ((0, 2 * BAR), (4 * BAR, 5 * BAR))
     );
     assert_eq!(
         notes(&after),
-        [(Q, 62, Q), (2 * Q, 60, 2 * Q), (3 * Q, 72, 6 * Q)]
+        [(Q, 62, Q), (2 * Q, 60, 2 * Q), (3 * Q, 72, 4 * Q)]
     );
 }
 
@@ -556,6 +561,368 @@ fn moving_a_drum_row_brings_nothing_back() {
     assert!(core_model::rules::validate(&after).is_empty());
 }
 
+// MARK: what is heard is the note (fix round 1)
+
+fn mv(events: &[EventId], delta: i64) -> Command {
+    Command::Event(EventCmd::Move {
+        events: events.to_vec(),
+        delta: Tick(delta),
+        to_lane: None,
+    })
+}
+
+fn nudge(events: &[EventId], ticks: i64, semitones: i8) -> Command {
+    Command::Event(EventCmd::Nudge {
+        events: events.to_vec(),
+        ticks: Tick(ticks),
+        semitones,
+    })
+}
+
+fn replace(event: EventId, spec: EventSpec) -> Command {
+    Command::Event(EventCmd::Replace { event, spec })
+}
+
+fn modify(d: &Document, events: &[EventId], m: Modify) -> core_model::error::Result<Document> {
+    let mut h = History::new(d.clone());
+    let mut selection = Selection::default();
+    selection.lanes.insert((S, L0));
+    selection.events.extend(events.iter().copied());
+    h.set_selection(selection);
+    h.execute(
+        &Command::SelectAndModify {
+            rule: None,
+            mode: SelectMode::Select,
+            modify: Some(m),
+            to_copy: false,
+        },
+        &ViewFilter::default(),
+    )?;
+    Ok(h.doc().clone())
+}
+
+fn quantized(d: &Document, strength: u8) -> Document {
+    run(
+        d,
+        Command::Lane(LaneCmd::SetPlayQuantize {
+            seq: S,
+            lane: L0,
+            quantize: Some(QuantizeSpec::grid(Tick(Q), strength)),
+        }),
+    )
+}
+
+fn warnings(d: &Document, c: Command) -> Vec<String> {
+    apply(d, &c).unwrap().report.warnings
+}
+
+/// `d` with a second track.
+fn second_track(d: &Document) -> (Document, LaneId) {
+    let d = run(
+        d,
+        Command::Lane(LaneCmd::Add {
+            seq: S,
+            name: "Two".into(),
+            index: None,
+        }),
+    );
+    let lane = d.sequence(S).unwrap().lanes[1].id;
+    (d, lane)
+}
+
+#[test]
+fn a_cut_note_moved_keeps_its_heard_length() {
+    let (d, r, [held, _, hidden]) = trimmed();
+    let early = 2 * Q - E;
+    for c in [
+        mv(&[held], -E),
+        nudge(&[held], -E, 0),
+        // The start typed in the List, with the length as stored or as shown.
+        replace(held, note(early, 60, 4 * Q)),
+        replace(held, note(early, 60, 2 * Q)),
+    ] {
+        let after = run(&d, c.clone());
+        assert_eq!(notes(&after), [(Q, 62, Q), (early, 60, 2 * Q)], "{c:?}");
+        assert_eq!(win(&after, r), (0, BAR), "{c:?}");
+        assert_eq!(ev(&after, hidden), ev(&d, hidden), "{c:?}");
+    }
+    // Later, the heard note passes the end: the region grows for it.
+    let after = run(&d, mv(&[held], Q));
+    assert_eq!(notes(&after), [(Q, 62, Q), (3 * Q, 60, 2 * Q)]);
+    assert_eq!(win(&after, r), (0, 2 * BAR));
+    assert!(after.event(hidden).is_err());
+}
+
+#[test]
+fn a_cut_note_moved_to_another_track_keeps_its_heard_length() {
+    let (d, r, [held, _, hidden]) = trimmed();
+    let (d, two) = second_track(&d);
+    for delta in [0, BAR] {
+        let after = run(
+            &d,
+            Command::Event(EventCmd::Move {
+                events: vec![held, hidden],
+                delta: Tick(delta),
+                to_lane: Some((S, two)),
+            }),
+        );
+        assert_eq!(notes(&after), [(Q, 62, Q), (2 * Q + delta, 60, 2 * Q)]);
+        assert_eq!(after.locate(hidden).unwrap().lane, L0);
+        assert_eq!(
+            (win(&after, r), ev(&after, hidden)),
+            ((0, BAR), ev(&d, hidden))
+        );
+    }
+}
+
+#[test]
+fn a_region_moved_carries_its_notes_as_they_are() {
+    let (d, r, ids) = trimmed();
+    let after = run(&d, mv(&[r], BAR));
+    for id in ids {
+        assert_eq!(ev(&after, id).body, ev(&d, id).body);
+        assert_eq!(ev(&after, id).tick, ev(&d, id).tick + Tick(BAR));
+    }
+}
+
+#[test]
+fn a_resize_starts_from_the_heard_length() {
+    let (d, r, [held, short, hidden]) = trimmed();
+    let after = run(&d, resize(&[held], -Q));
+    assert_eq!(notes(&after), [(Q, 62, Q), (2 * Q, 60, Q)]);
+    assert_eq!(
+        (win(&after, r), ev(&after, hidden)),
+        ((0, BAR), ev(&d, hidden))
+    );
+    let after = run(&d, resize(&[held], Q));
+    assert_eq!(notes(&after), [(Q, 62, Q), (2 * Q, 60, 3 * Q)]);
+    // The region chosen, for its notes.
+    let after = run(&d, resize(&[r], -E));
+    assert_eq!(notes(&after), [(Q, 62, Q - E), (2 * Q, 60, 2 * Q - E)]);
+    assert_eq!(ev(&after, hidden), ev(&d, hidden));
+    // One of several.
+    let after = run(&d, resize(&[held, short], Q));
+    assert_eq!(notes(&after), [(Q, 62, 2 * Q), (2 * Q, 60, 3 * Q)]);
+    assert_eq!(win(&after, r), (0, 2 * BAR));
+}
+
+#[test]
+fn hidden_notes_among_the_edited_ones_are_left_alone() {
+    let (d, r, ids) = trimmed();
+    let [_, _, hidden] = ids;
+    let after = run(&d, mv(&ids, -E));
+    assert_eq!(notes(&after), [(Q - E, 62, Q), (2 * Q - E, 60, 2 * Q)]);
+    assert_eq!(
+        (win(&after, r), ev(&after, hidden)),
+        ((0, BAR), ev(&d, hidden))
+    );
+    // The region grows for the note heard: the hidden one is not exempt.
+    let after = run(&d, resize(&ids, E));
+    assert_eq!(notes(&after), [(Q, 62, Q + E), (2 * Q, 60, 2 * Q + E)]);
+    assert_eq!(win(&after, r), (0, 2 * BAR));
+    assert!(after.event(hidden).is_err());
+    // Picked by hand for a Modify.
+    let after = modify(&d, &ids, Modify::Move { delta: Tick(-E) }).unwrap();
+    assert_eq!(notes(&after), [(Q - E, 62, Q), (2 * Q - E, 60, 2 * Q)]);
+    assert_eq!(ev(&after, hidden), ev(&d, hidden));
+}
+
+#[test]
+fn only_hidden_notes_are_refused_and_change_nothing() {
+    let (d, _, [_, _, hidden]) = trimmed();
+    let (d, two) = second_track(&d);
+    let events = vec![hidden];
+    for c in [
+        mv(&[hidden], -BAR),
+        Command::Event(EventCmd::Move {
+            events: events.clone(),
+            delta: Tick(0),
+            to_lane: Some((S, two)),
+        }),
+        nudge(&[hidden], 0, 1),
+        resize(&[hidden], Q),
+        replace(hidden, note(0, 64, Q)),
+        Command::Event(EventCmd::Duplicate {
+            events: events.clone(),
+            ticks: Tick(Q),
+            semitones: 0,
+        }),
+        Command::Event(EventCmd::SetPitch {
+            events: events.clone(),
+            pitch: 1,
+        }),
+        Command::Event(EventCmd::SetDuration {
+            events: events.clone(),
+            duration: Tick(Q),
+        }),
+        Command::Event(EventCmd::SetMute { events, mute: true }),
+    ] {
+        let mut h = History::new(d.clone());
+        let e = h.execute(&c, &ViewFilter::default()).unwrap_err();
+        assert_eq!(e.to_string(), format!("invalid: {NOTES_HIDDEN}"), "{c:?}");
+        assert_eq!((h.doc(), h.undo_depth()), (&d, 0), "{c:?}");
+    }
+    assert_eq!(NOTES_HIDDEN, "These notes are hidden by the region's edge.");
+    let e = modify(&d, &[hidden], quantize()).unwrap_err();
+    assert_eq!(e.to_string(), format!("invalid: {NOTES_HIDDEN}"));
+    // Delete still takes them.
+    let after = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![hidden],
+        }),
+    );
+    assert!(after.event(hidden).is_err());
+    assert!(
+        modify(&d, &[hidden], Modify::Delete)
+            .unwrap()
+            .event(hidden)
+            .is_err()
+    );
+}
+
+/// A Modify that changes lengths works from what is heard.
+#[test]
+fn a_modify_of_a_cut_note_works_from_its_heard_length() {
+    let (d, r, [held, _, hidden]) = trimmed();
+    let half = Modify::ScaleTime {
+        num: 1,
+        den: 2,
+        anchor: Tick(2 * Q),
+    };
+    let after = modify(&d, &[held], half).unwrap();
+    assert_eq!(notes(&after), [(Q, 62, Q), (2 * Q, 60, Q)]);
+    assert_eq!(
+        (win(&after, r), ev(&after, hidden)),
+        ((0, BAR), ev(&d, hidden))
+    );
+}
+
+/// Only the events edited are exempt from the cut, not what moves with its
+/// own region.
+#[test]
+fn a_region_edited_beside_a_note_keeps_its_own_cuts() {
+    let (d, r, _) = with_region(
+        &song(),
+        (2 * Q, BAR),
+        vec![note(3 * Q, 60, 4 * Q), note(BAR + 2 * Q, 64, Q)],
+    );
+    let (d, _, other) = with_region(&d, (0, 2 * BAR), vec![note(3 * Q, 72, 4 * Q)]);
+    // Two bars on, the note lands in the region that moved and grows it.
+    let after = run(&d, mv(&[r, other[0]], 2 * BAR));
+    assert_eq!(ev(&after, other[0]).region, Some(r));
+    assert_eq!(win(&after, r), (2 * BAR + 2 * Q, 4 * BAR));
+    let at = 2 * BAR + 3 * Q;
+    assert_eq!(notes(&after), [(at, 60, Q), (at, 72, 4 * Q)]);
+}
+
+/// As above, pasted.
+#[test]
+fn a_region_pasted_with_a_loose_note_keeps_its_own_cuts() {
+    let paste = |key, owner, spec| PasteEvent { key, owner, spec };
+    let after = run(
+        &song(),
+        Command::Event(EventCmd::Paste {
+            seq: S,
+            tracks: vec![PasteTrack {
+                lane: L0,
+                events: vec![
+                    paste(
+                        1,
+                        None,
+                        EventSpec::new(Tick(0), EventBody::midi_region(Tick(BAR))),
+                    ),
+                    paste(2, Some(1), note(2 * Q, 60, 4 * Q)),
+                    paste(3, Some(1), note(BAR + 2 * Q, 64, Q)),
+                    paste(4, None, note(3 * Q, 72, 3 * Q)),
+                ],
+            }],
+        }),
+    );
+    assert_eq!(notes(&after), [(2 * Q, 60, 2 * Q), (3 * Q, 72, 3 * Q)]);
+}
+
+/// With play quantize a move that changes nothing heard grows nothing.
+#[test]
+fn a_move_nobody_hears_neither_grows_nor_removes() {
+    let (d, r, ids) = with_region(
+        &quantized(&song(), 100),
+        (0, BAR),
+        vec![note(2 * Q + 200, 60, 4 * Q), note(BAR + 2 * Q, 64, Q)],
+    );
+    assert_eq!(notes(&d), [(2 * Q, 60, 2 * Q)]);
+    let half = Modify::Quantize(Quantize::Grid {
+        grid: Tick(Q),
+        strength: 50,
+    });
+    for after in [
+        modify(&d, &ids[..1], half).unwrap(),
+        run(&d, mv(&ids[..1], -100)),
+        run(&d, mv(&ids[..1], 100)),
+    ] {
+        assert_eq!(notes(&after), notes(&d));
+        assert_eq!(win(&after, r), (0, BAR));
+        assert_eq!(ev(&after, ids[1]), ev(&d, ids[1]));
+    }
+}
+
+/// The points past the cut stay out of a copy of the note.
+#[test]
+fn a_duplicate_of_a_cut_note_has_no_points_past_the_cut() {
+    let mut spec = note(2 * Q, 60, 4 * Q);
+    if let EventBody::Note { per_note, .. } = &mut spec.body {
+        *per_note = [Q, 3 * Q]
+            .iter()
+            .map(|o| PerNoteCtl {
+                kind: PerNoteKind::PitchBend,
+                offset: Tick(*o),
+                value: 0x9000_0000,
+            })
+            .collect();
+    }
+    let (d, _, ids) = with_region(&song(), (0, BAR), vec![spec]);
+    let a = apply(
+        &d,
+        &Command::Event(EventCmd::Duplicate {
+            events: ids,
+            ticks: Tick(4 * BAR),
+            semitones: 0,
+        }),
+    )
+    .unwrap();
+    let copy = a
+        .doc
+        .all_events()
+        .find(|(_, e)| e.tick == Tick(4 * BAR + 2 * Q))
+        .unwrap()
+        .1
+        .clone();
+    let EventBody::Note { per_note, .. } = copy.body else {
+        panic!()
+    };
+    assert_eq!(per_note.iter().map(|p| p.offset.0).collect::<Vec<_>>(), [Q]);
+}
+
+#[test]
+fn a_growth_says_once_how_many_hidden_notes_it_removed() {
+    let (d, r, [held, short, _]) = trimmed();
+    let one = ["1 note hidden by the trim was removed."];
+    assert_eq!(warnings(&d, trim(r, (0, 2 * BAR))), one);
+    assert_eq!(warnings(&d, resize(&[short, held], 4 * Q)), one);
+    assert_eq!(warnings(&d, trim(r, (0, 2 * Q))), [""; 0]);
+    assert_eq!(warnings(&d, resize(&[held], -Q)), [""; 0]);
+    // Both edges, and a controller, which is no note.
+    let (d, r, _) = with_region(
+        &song(),
+        (BAR, 2 * BAR),
+        vec![note(0, 50, Q), cc(Q, 1), note(2 * BAR, 51, Q)],
+    );
+    assert_eq!(
+        warnings(&d, trim(r, (0, 3 * BAR))),
+        ["2 notes hidden by the trim were removed."]
+    );
+}
+
 /// Regions up to 16 beats with notes, pedal and wheel moves anywhere
 /// around them.
 fn events() -> impl Strategy<Value = Vec<(u8, i64, i64)>> {
@@ -659,6 +1026,79 @@ proptest! {
             heard(d).into_iter().filter(|e| !picked.contains(&e.2)).collect()
         };
         prop_assert_eq!(others(&after), others(&cut));
+    }
+
+    /// After any one edit of picked notes, cut and hidden ones among them,
+    /// the notes not picked are heard as before, a hidden one stays out of
+    /// it, and a move keeps the lengths heard.
+    #[test]
+    fn an_edit_never_changes_the_notes_it_does_not_name(
+        x in events(), y in events(), a in 0i64..60, la in 1i64..20, b in 0i64..60, lb in 1i64..20,
+        kind in 0u8..9, by in -40i64..40, quant: bool,
+        picks in proptest::collection::vec(0usize..28, 1..5),
+    ) {
+        let (d, r, mut ids) = build(&x, 1, quant);
+        let d = run(&d, trim(r, (a * E, (a + la) * E)));
+        let specs = y.iter().enumerate()
+            .map(|(i, (_, t, len))| note(t * E, 80 + u8::try_from(i).unwrap(), len * E)).collect();
+        let (d, _, more) = with_region(&d, (b * E, (b + lb) * E), specs);
+        let (d, two) = second_track(&d);
+        ids.extend(more);
+        let picked: Vec<EventId> = picks.iter().filter_map(|i| ids.get(*i)).copied()
+            .filter(|id| matches!(ev(&d, *id).body, EventBody::Note { .. }))
+            .collect();
+        prop_assume!(!picked.is_empty());
+        let by = by * E;
+        let events = picked.clone();
+        let after = match kind {
+            0 => apply(&d, &mv(&picked, by)).map(|a| a.doc),
+            1 => apply(&d, &nudge(&picked, by, 1)).map(|a| a.doc),
+            2 => apply(&d, &resize(&picked, by)).map(|a| a.doc),
+            3 => apply(&d, &Command::Event(EventCmd::Move {
+                events, delta: Tick(by), to_lane: Some((S, two)),
+            })).map(|a| a.doc),
+            4 => apply(&d, &Command::Event(EventCmd::Duplicate {
+                events, ticks: Tick(by), semitones: 0,
+            })).map(|a| a.doc),
+            5 => {
+                let mut e = ev(&d, picked[0]).spec();
+                e.tick = e.tick + Tick(by);
+                apply(&d, &replace(picked[0], e)).map(|a| a.doc)
+            }
+            6 => modify(&d, &picked, quantize()),
+            7 => modify(&d, &picked, Modify::Move { delta: Tick(by) }),
+            _ => modify(&d, &picked, Modify::ScaleTime { num: 3, den: 2, anchor: Tick(0) }),
+        };
+        let plays: BTreeSet<EventId> = heard(&d).iter().map(|e| e.2).collect();
+        let Ok(after) = after else {
+            // Nothing but hidden ones (the first alone is replaced).
+            let named = if kind == 5 { &picked[..1] } else { &picked[..] };
+            prop_assert!(named.iter().all(|id| !plays.contains(id)));
+            return Ok(());
+        };
+        prop_assert!(core_model::rules::validate(&after).is_empty());
+        let old: BTreeSet<EventId> = d.all_events().map(|(_, e)| e.id).collect();
+        let others = |d: &Document| -> Vec<_> {
+            heard(d).into_iter()
+                .filter(|e| old.contains(&e.2) && !(picked.contains(&e.2) && plays.contains(&e.2)))
+                .collect()
+        };
+        prop_assert_eq!(others(&after), others(&d));
+        if !quant && matches!(kind, 0 | 1 | 3 | 5 | 7) {
+            let len = |d: &Document, id: EventId| -> Vec<i64> {
+                flatten(d, S, None, &ViewFilter::default()).unwrap()
+                    .filter(|n| n.path.last().unwrap().event == id)
+                    .filter_map(|n| match n.body {
+                        EventBody::Note { duration, .. } => Some(duration.0),
+                        _ => None,
+                    }).collect()
+            };
+            for id in &picked {
+                // An end that can't grow (a region is there) may cut it.
+                let (was, now) = (len(&d, *id), len(&after, *id));
+                prop_assert!(now.iter().sum::<i64>() <= was.iter().sum::<i64>(), "{was:?} {now:?}");
+            }
+        }
     }
 
     /// Joining two regions changes nothing that plays.

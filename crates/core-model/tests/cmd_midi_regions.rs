@@ -1904,7 +1904,7 @@ fn join_spans_and_takes_all_events() {
 }
 
 #[test]
-fn join_leaves_hidden_notes_silent_and_says_nothing() {
+fn join_removes_hidden_notes_and_says_so() {
     let (d, a, b, [.., hidden]) = two_regions();
     // A hides a note past its end (inside the joined span) and B one
     // before its start: they go. B's note past the span stays hidden.
@@ -1914,7 +1914,10 @@ fn join_leaves_hidden_notes_silent_and_says_nothing() {
     let report = h
         .execute(&join(vec![a, b]), &ViewFilter::default())
         .unwrap();
-    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        report.warnings,
+        ["2 notes hidden by the trim were removed."]
+    );
     for id in [h1, h2, b] {
         assert!(report.removed.contains(&AnyId::Event(id)), "{id:?}");
     }

@@ -516,6 +516,7 @@ fn arb_hits() -> impl Strategy<Value = Vec<DrumHitRow>> {
                 duration,
                 velocity,
                 mute,
+                hidden: false,
             }),
         0..8,
     )

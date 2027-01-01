@@ -6,13 +6,13 @@ use crate::document::Document;
 use crate::error::Result;
 use crate::event::EventBody;
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
-use crate::midi_region::{cut_length, expand_regions, is_hidden, rehome, set_length, window};
+use crate::midi_region::{expand_regions, hear, is_hidden, rehome, window};
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
 use crate::time::Tick;
 use im::OrdSet;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Runs a select-and-modify and returns the new selection.
 pub(crate) fn apply(
@@ -77,14 +77,15 @@ pub(crate) fn apply(
         // all with it, hidden ones too; every other modify changes its
         // audible ones and leaves the region itself alone.
         let delete = matches!(m, Modify::Delete);
-        // Nor does it change a hidden event a rule found (the composer did
-        // not pick it): moved, it would come back.
+        // An event its region hides is not there for them.
         targets = expand_regions(d, &targets, !delete);
         if !delete {
-            targets.retain(|id| {
-                !regions.contains(id)
-                    && (rule.is_none() || base.events.contains(id) || !is_hidden(d, *id))
-            });
+            targets.retain(|id| !regions.contains(id));
+            let picked = !targets.is_empty() && rule.is_none();
+            targets.retain(|id| !is_hidden(d, *id));
+            if picked && targets.is_empty() && !matches!(m, Modify::Line(_)) {
+                return Err(crate::error::ModelError::invalid(super::NOTES_HIDDEN));
+            }
         }
         if to_copy {
             let mut copies = Vec::with_capacity(targets.len());
@@ -102,12 +103,21 @@ pub(crate) fn apply(
             }
             targets = copies;
         }
+        // A change of starts or lengths works from the notes as heard.
+        if matches!(
+            m,
+            Modify::Quantize(_)
+                | Modify::Duration(_)
+                | Modify::Legato
+                | Modify::ScaleTime { .. }
+                | Modify::Move { .. }
+                | Modify::TrimStart { .. }
+                | Modify::Change { .. }
+                | Modify::Humanize { .. }
+        ) {
+            hear(d, &targets)?;
+        }
         let before = spans(d, &targets)?;
-        // The notes their region's end cuts, with the length they are heard.
-        let cut: Vec<(EventId, Tick)> = targets
-            .iter()
-            .filter_map(|id| Some((*id, cut_length(d, *id)?)))
-            .collect();
         let made = r.created.len();
         targets = match m {
             // A tempo line changes no event: the selection stays what it
@@ -120,18 +130,6 @@ pub(crate) fn apply(
             Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, &targets, c, r)?,
             _ => apply_modify(d, &targets, m, r)?,
         };
-        // A cut note the modify moved, its length left alone, keeps the cut.
-        let was: BTreeMap<EventId, (Tick, Option<Tick>)> =
-            before.iter().map(|(id, t, n)| (*id, (*t, *n))).collect();
-        for (id, heard) in cut {
-            let now = spans(d, &[id]).ok().and_then(|s| s.first().copied());
-            if let (Some((_, tick, length)), Some((from, stored))) = (now, was.get(&id))
-                && tick != *from
-                && length == *stored
-            {
-                set_length(d, id, heard)?;
-            }
-        }
         // The ownership rule: moved or lengthened events, and events the
         // modify made, find their region.
         rehome_changed(d, &before, r)?;

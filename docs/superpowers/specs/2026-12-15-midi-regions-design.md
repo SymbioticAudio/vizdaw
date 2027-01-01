@@ -68,7 +68,8 @@ Target: part of 27.2.0. The owner wants a usable 27.2 build by the weekend of 20
 ### Playback (`flatten`)
 
 - **Window.** A region plays its owned events whose raw tick (before play quantize and play shift) is in `[start, start + length)`.
-- **Hidden events.** Events outside the window stay owned but are silent. That's how trimming hides events without deleting them. When an edge moves out again (a trim, an edited note that grows the region, Join), the events it hid are removed and the notes it cut keep the length they were heard with, so nothing comes back (owner, 2026-12-30). The events being edited grow with the region. One undo restores everything.
+- **Hidden events.** Events outside the window stay owned but are silent. That's how trimming hides events without deleting them. When an edge moves out again (a trim, an edited note that grows the region, Join), the events it hid are removed and the notes it cut keep the length they were heard with, so nothing comes back (owner, 2026-12-30). The events being edited grow with the region. One undo restores everything. The status line says once how many hidden notes a growth removed.
+- **What you hear is the note.** Every edit takes a cut note at the length it is heard with, and the rows the editors read hold that length. Hidden notes are flagged there, drawn faint and not grabbed; an edit that names them leaves them alone, and one that names nothing else is refused with "These notes are hidden by the region's edge." Delete still deletes them. Events carried along with their region keep their stored lengths.
 - **Cut notes.** A note still sounding at the region's end is cut there.
 - **Muted regions** play nothing.
 - **Looped regions.** A `loop_count` of n > 1, or infinite, repeats the window n times. Infinite repeats run until the next region on the track starts, or until the lane or sequence end. Each pass is offset by `length`.
@@ -129,7 +130,7 @@ All of these are new `RegionCmd` variants, unless they extend `AudioCmd`. Each i
 #### Rulings on ownership, selection and join (controller's calls after the builder check)
 - **One ownership rule for every tick change.** A shared core-model helper re-homes moved events, using the "moving notes" rule above. Every command that changes an event's tick calls it: `EventCmd::Move`/`Duplicate`/`Insert`, Modify (quantize, humanize, legato, etc.), Co-Producer MIDI edits and the editors. A note moved earlier than its region's start grows the region's start (to the bar line), as with the end. Nothing goes silent by being nudged.
 - **Selection.** Clicking a region selects the region event. Modify, transpose and velocity act on its owned, audible events. Delete removes the region and all its owned events, hidden ones too. ⌘A in the arrangement selects every region. In an editor, ⌘A selects every event in the scope.
-- **Join and hidden events.** Joining changes nothing that is heard: events a trim hid inside the joined span are removed, and cut notes keep the cut (owner, 2026-12-30). One undo restores them.
+- **Join and hidden events.** Joining changes nothing that is heard: events a trim hid inside the joined span are removed, and cut notes keep the cut (owner, 2026-12-30). The status line says how many notes were removed. One undo restores them.
 
 ### Recording
 

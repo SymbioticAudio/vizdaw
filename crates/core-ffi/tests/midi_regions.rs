@@ -1037,7 +1037,6 @@ fn an_edge_drag_out_and_in_loses_nothing_and_one_out_brings_nothing_back() {
     };
     s.edit(trim(BAR), None).unwrap();
     let before = rows(&s);
-    let all = vec![(2 * Q, 4 * Q), (BAR + 2 * Q, Q)];
     let drag = |steps: &[i64]| {
         s.begin_edit("Trim Region".into()).unwrap();
         for length in steps {
@@ -1046,7 +1045,9 @@ fn an_edge_drag_out_and_in_loses_nothing_and_one_out_brings_nothing_back() {
         s.end_edit().unwrap();
     };
     drag(&[3 * BAR, 2 * BAR, 3 * Q]);
-    assert_eq!(notes(&s), all, "out and back in");
+    // The cut note is as long as it is heard, the hidden one still there.
+    let kept = vec![(2 * Q, Q), (BAR + 2 * Q, Q)];
+    assert_eq!(notes(&s), kept, "out and back in");
     s.undo().unwrap();
     drag(&[2 * Q, 4 * BAR, 2 * BAR]);
     assert_eq!(notes(&s), vec![(2 * Q, 2 * Q)], "in and out");

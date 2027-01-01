@@ -322,7 +322,8 @@ pub struct EventRow {
     pub velocity: u16,
     /// 16-bit release velocity.
     pub release_velocity: u16,
-    /// Length in ticks (note length, reference span, region length).
+    /// Length in ticks (note length, reference span, region length). A note
+    /// its MIDI region's end cuts has the length it is heard with.
     pub duration: i64,
     /// Kind-specific value.
     pub value: i64,
@@ -383,6 +384,10 @@ pub struct EventRow {
     /// a loose event and for kinds a region never owns. Inserts ignore it.
     #[uniffi(default = None)]
     pub region: Option<u64>,
+    /// Its MIDI region's window does not hold it: it is silent, and only
+    /// Delete and edits of the region touch it. Inserts ignore it.
+    #[uniffi(default = false)]
+    pub hidden: bool,
 }
 
 const NO_FADE: FadeRow = FadeRow {
@@ -429,6 +434,7 @@ impl EventRow {
             overlap_with: None,
             overlap_frames: 0,
             region: None,
+            hidden: false,
         }
     }
 }
@@ -667,6 +673,7 @@ pub fn row(
     let mut r = EventRow::blank(ev.id.0, ev.tick.0, kind_row(&ev.body));
     r.mute = ev.mute;
     r.region = ev.region.map(|o| o.0);
+    r.hidden = core_model::midi_region::is_hidden(doc, ev.id);
     r.dest = ev.dest.map(|d| d.0);
     r.group_channel = ev
         .group_channel
@@ -683,12 +690,17 @@ pub fn row(
             r.pitch = *pitch;
             r.velocity = *velocity;
             r.release_velocity = *release_velocity;
-            r.duration = duration.0;
+            let heard = core_model::midi_region::cut_length(doc, ev.id).unwrap_or(*duration);
+            r.duration = heard.0;
             r.attribute = attribute.map(|a| NoteAttributeRow {
                 kind: a.kind,
                 data: a.data,
             });
-            r.per_note = per_note.iter().map(per_note_row).collect();
+            r.per_note = per_note
+                .iter()
+                .filter(|p| heard == *duration || p.offset < heard)
+                .map(per_note_row)
+                .collect();
         }
         EventBody::Cc { index, value } => {
             r.value = i64::from(*value);

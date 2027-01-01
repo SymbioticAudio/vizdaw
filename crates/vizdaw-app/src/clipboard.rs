@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use core_control::ControlError;
 use core_control::registry::ArgValue;
+use core_model::command::NOTES_HIDDEN;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, PasteTrackRow};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow};
 use vizdaw_ffi::selection::SelectionRow;
@@ -164,12 +165,11 @@ impl DocumentModel {
     }
 
     /// The selected events as a clip: a selected region brings the events
-    /// it owns. `None` with none selected.
-    fn selected_clip(&self) -> Option<Clip> {
+    /// it owns, hidden ones too; a hidden one selected by itself stays out.
+    /// Why there is none, otherwise.
+    fn selected_clip(&self) -> Result<Clip, &'static str> {
         let selection = self.selection();
-        if selection.events.is_empty() {
-            return None;
-        }
+        let mut hidden = false;
         let chosen: HashSet<u64> = selection.events.iter().copied().collect();
         // The events are on one sequence: a selected track's, or the shown
         // one.
@@ -184,7 +184,12 @@ impl DocumentModel {
                     .lane_events(seq, lane.id)
                     .iter()
                     .filter(|r| {
-                        chosen.contains(&r.id) || r.region.is_some_and(|o| chosen.contains(&o))
+                        if r.region.is_some_and(|o| chosen.contains(&o)) {
+                            return true;
+                        }
+                        let picked = chosen.contains(&r.id);
+                        hidden |= picked && r.hidden;
+                        picked && !r.hidden
                     })
                     .cloned()
                     .collect();
@@ -199,10 +204,14 @@ impl DocumentModel {
                 });
             }
             if !tracks.is_empty() {
-                return Some(self.clip_of(tracks));
+                return Ok(self.clip_of(tracks));
             }
         }
-        None
+        Err(if hidden {
+            NOTES_HIDDEN
+        } else {
+            NOTHING_SELECTED
+        })
     }
 
     fn clip_of(&self, tracks: Vec<ClipTrack>) -> Clip {
@@ -263,18 +272,19 @@ impl DocumentModel {
     /// Edit > Copy: the selected events. Whether there were any.
     pub fn copy_selection(&mut self) -> bool {
         match self.selected_clip() {
-            Some(clip) => {
+            Ok(clip) => {
                 self.clipboard.set(clip);
                 true
             }
-            None => self.no_clip(NOTHING_SELECTED),
+            Err(why) => self.no_clip(why),
         }
     }
 
     /// Edit > Cut: Copy, then the events go, as one undo step.
     pub fn cut_selection(&mut self) -> bool {
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_clip(why),
         };
         let events = clip.rows().map(|r| r.id).collect();
         let cut = EditCommand::Event {
@@ -291,8 +301,9 @@ impl DocumentModel {
     /// Edit > Duplicate: a copy of the selected events right after them,
     /// on their own tracks. The clipboard stays as it is.
     pub fn duplicate_selection(&mut self) -> bool {
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_clip(why),
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         self.put(&clip, &lanes, &[clip.span], "Duplicate")
@@ -306,8 +317,9 @@ impl DocumentModel {
         if !(1..=MAX_REPEATS).contains(&count) {
             return self.no_clip(BAD_COUNT);
         }
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_clip(why),
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         let deltas: Vec<i64> = (1..=count).map(|n| clip.span.saturating_mul(n)).collect();
@@ -509,6 +521,7 @@ impl DocumentModel {
                     let ids: Vec<String> = self
                         .list_rows_in(slot)
                         .iter()
+                        .filter(|r| !r.hidden())
                         .map(|r| r.id().to_owned())
                         .collect();
                     self.list_select_in(slot, &ids);
@@ -520,7 +533,7 @@ impl DocumentModel {
         found || self.no_clip(NOTHING_HERE)
     }
 
-    /// Every event the rows of `slot`'s chart show.
+    /// Every event the rows of `slot`'s chart show that no region hides.
     fn strip_select_all(&mut self, slot: ChartSlot) -> bool {
         let Some(lane) = self.chart_lane(slot) else {
             return false;
@@ -531,6 +544,9 @@ impl DocumentModel {
         }
         events.sort_unstable();
         events.dedup();
+        let rows = self.lane_events(lane.seq, lane.lane);
+        let hidden: HashSet<u64> = rows.iter().filter(|r| r.hidden).map(|r| r.id).collect();
+        events.retain(|id| !hidden.contains(id));
         if events.is_empty() {
             return false;
         }

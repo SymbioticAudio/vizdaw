@@ -1197,7 +1197,11 @@ impl Scene {
                         colors::NOTE_ACTIVE_ALPHA
                     } else {
                         colors::NOTE_ALPHA
-                    } * if n.mute { colors::MUTED_ALPHA } else { 1. };
+                    } * if n.mute || n.hidden {
+                        colors::MUTED_ALPHA
+                    } else {
+                        1.
+                    };
                     drawn.push(NoteDraw {
                         rect: Rect {
                             y: r.y + RULER_HEIGHT,

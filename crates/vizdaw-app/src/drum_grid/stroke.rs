@@ -123,7 +123,7 @@ impl DocumentModel {
         let Ok(stroke) = drum_stroke_begin(
             lane as u32,
             row as u32,
-            r.hits.clone(),
+            super::model::heard_hits(r),
             at,
             snapped,
             grab,
@@ -139,7 +139,7 @@ impl DocumentModel {
                 seq,
                 lane: l.lane,
                 row: r.id,
-                hits: r.hits.clone(),
+                hits: super::model::heard_hits(r),
                 serial: None,
             });
         }

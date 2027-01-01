@@ -20,7 +20,8 @@ The song plays exactly as before. The Blocks menu then only affects events that 
 
 - Drag a region with the Arrow to move it, with all its events. Drop it on another track to move it there.
 - Hold Option (Alt on Linux and Windows) while dragging to copy it.
-- Drag a region's left or right edge to trim it. The pointer changes over the edge. Events outside the region are silent, and a note that crosses the end stops there. What you trimmed away does not come back when the region gets longer again, by its edge or because you made a note longer: a cut note keeps its cut length. Undo brings it back. Audio regions get edge trimming too, and there trimming out brings the audio back.
+- Drag a region's left or right edge to trim it. The pointer changes over the edge. Events outside the region are silent, and a note that crosses the end stops there. What you trimmed away does not come back when the region gets longer again, by its edge or because you made a note longer: a cut note keeps its cut length, and hidden notes are removed; the status line says how many. Undo brings it all back. Audio regions get edge trimming too, and there trimming out brings the audio back.
+- What you hear is the note. The editors draw a cut note as long as it sounds, and moving, resizing, copying or typing a new start works from that length. A hidden note is drawn faint, like a muted one: you can't grab it, Select All and Copy leave it out, and an edit passes it by. Only deleting and trimming reach it. Moving or copying the region takes all its notes along.
 
 Moving a region moves only its own events. Automation on the track stays where it is.
 
@@ -37,7 +38,7 @@ When a MIDI region splits, events before the cut stay in the left region and eve
 ## Split at Playhead and Join
 
 [[cmd:edit.split_at_playhead]] (**Edit ▸ Split at Playhead**) splits the selected regions at the playhead, or every region under the playhead on the shown tracks when none is selected.
-[[cmd:edit.join]] (**Edit ▸ Join**) joins two or more selected MIDI regions on one track into one. It spans the earliest start to the latest end and takes the first region's name. It plays as the regions did: notes a trim had hidden or cut inside the joined span stay so.
+[[cmd:edit.join]] (**Edit ▸ Join**) joins two or more selected MIDI regions on one track into one. It spans the earliest start to the latest end and takes the first region's name. It plays as the regions did: notes a trim had hidden or cut inside the joined span stay so. Hidden notes there are removed, and the status line says how many.
 
 A looped region cannot be split or joined. Set its loop to Off first. Join does not work on audio regions yet.
 
