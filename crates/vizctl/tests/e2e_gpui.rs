@@ -11215,7 +11215,7 @@ fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
 
 /// Slice s88 Task 10: a loop range set over the channel is one undo step,
 /// Loop plays it (the real core, offline audio), a save keeps it in
-/// the current format (14), and Undo clears it.
+/// the current format, and Undo clears it.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_loops_a_set_range_over_the_channel() {
@@ -11284,8 +11284,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    // Song format v18: the looper adds loops to a plug-in slot.
-    assert_eq!(project["version"], 18);
+    // Song format v20: tracks may be hidden and locked.
+    assert_eq!(project["version"], 20);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");
