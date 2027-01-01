@@ -9354,6 +9354,9 @@ impl Session {
             inner.save_after_pass = false;
             return;
         };
+        // Work that waited for the take lands first, as its own step: a close
+        // after this save would drop it.
+        self.apply_jobs_after_edit(inner);
         match self.save_to(inner, &path) {
             Err(VizError::Busy { .. }) if plugins::is_busy() => {}
             Err(e) => {
