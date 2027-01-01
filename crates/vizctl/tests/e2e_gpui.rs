@@ -11133,8 +11133,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    // Song format v19: a MIDI region can hold a step pattern.
-    assert_eq!(project["version"], 19);
+    // Song format v20: a track can be hidden and locked.
+    assert_eq!(project["version"], 20);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");
