@@ -352,16 +352,18 @@ pub fn solo_notes(doc: &Document, seq: SeqId, new: &[(StripId, String)]) -> Vec<
             continue;
         }
         let drawn = drawn.get_or_insert_with(|| drawn_solos(doc, seq));
+        // Moves replace the channel's own solo, and a VCA's counts beside it.
         let by_hand = |s: &StripId| {
-            !drawn.contains_key(s) && (m.strip(*s).is_ok_and(|x| x.solo) || vca_soloed(m, *s))
+            let own = !drawn.contains_key(s) && m.strip(*s).is_ok_and(|x| x.solo);
+            own || vca_soloed(m, *s)
         };
         // Then the new track sounds all the same.
         if by_hand(from) || without.iter().any(by_hand) {
             continue;
         }
         for bus in only {
-            let moves = drawn.get(&bus) == Some(&true);
-            if !moves && !by_hand(&bus) {
+            let held = by_hand(&bus);
+            if !held && drawn.get(&bus) != Some(&true) {
                 continue;
             }
             let loops = edges.iter().filter_map(|(a, b, kind)| match kind {
@@ -376,10 +378,10 @@ pub fn solo_notes(doc: &Document, seq: SeqId, new: &[(StripId, String)]) -> Vec<
             let go = if loops.len() == 1 { "goes" } else { "go" };
             let loops = listed(&loops.into_iter().collect::<Vec<_>>());
             let (bus, of) = (strip_name(doc, bus), strip_name(doc, *from));
-            let silent = if moves {
-                format!("Automation solos {bus}. {name} is silent while it does")
-            } else {
+            let silent = if held {
                 format!("{bus} is soloed. {name} is silent until the solo is off")
+            } else {
+                format!("Automation solos {bus}. {name} is silent while it does")
             };
             out.push(format!("{silent}, as only {loops} of {of} {go} there."));
         }
@@ -1030,7 +1032,7 @@ pub(super) fn keep_song_end(
     }
     let ends = if named.len() == 1 { "ends" } else { "end" };
     r.warnings.push(format!(
-        "{} {ends} where the song ended, so that other tracks play as before.",
+        "{} {ends} where the song ended, so that the rest of the song plays as before.",
         listed(&named)
     ));
     Ok(())

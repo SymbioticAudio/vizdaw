@@ -16,11 +16,11 @@ use core_host::builtin::looper::looper_ref;
 use core_media::caf::{CafWriter, WriteMode};
 use core_model::automation::AutomationTarget;
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
-use core_model::command::{Command, MixerCmd, NewMedia};
+use core_model::command::{Command, GroupCmd, MixerCmd, NewMedia};
 use core_model::event::{EventBody, EventSpec};
 use core_model::ids::{LaneId, PluginInstanceId, StripId};
 use core_model::looper::{LoopStopAt, LoopUnit};
-use core_model::mixer::{AuxSend, Output, ParamId, StripKind};
+use core_model::mixer::{AuxSend, Output, ParamId, StripKind, Swatch};
 use core_model::query::seq_length;
 use core_model::time::Tick;
 use in_place::*;
@@ -486,7 +486,7 @@ fn a_tail_does_not_make_the_loops_play_longer() {
         let (was, before) = (end(&d), d.sound());
         let (_, said) = d.in_place(&[pad]);
         assert_eq!(end(&d), was, "{case}");
-        let cut = "Pad (bounced) ends where the song ended, so that other tracks play as before.";
+        let cut = "Pad (bounced) ends where the song ended, so that the rest of the song plays as before.";
         assert!(said.iter().any(|s| s == cut), "{case}: {said:?}");
         // The cut region has a ramp at its end, as every region.
         let (after, song) = (d.sound(), SONG - EDGE as usize);
@@ -512,11 +512,22 @@ fn a_soloed_bus_that_only_a_loop_goes_to() {
         let body = EventBody::automation(AutomationTarget::StripSolo(strip), value);
         x.s.notes(pad, vec![EventSpec::new(Tick(4 * Q), body)]);
     }
+    /// Solos `strip` by a VCA of its own.
+    fn vca(x: &mut Loops, strip: StripId) {
+        let new = GroupCmd::NewVca {
+            name: "Solos".into(),
+            colour: Swatch::Purple,
+            members: vec![strip],
+        };
+        x.s.run(Command::Groups(new));
+        let vca = *x.s.b.doc().mixer().vcas().keys().next_back().unwrap();
+        x.s.run(Command::Groups(GroupCmd::SetVcaSolo { vca, solo: true }));
+    }
     let by_hand = "Echo is soloed. Pad (bounced) is silent until the solo is off, \
                    as only Loop 1 of Synth goes there.";
     let drawn = "Automation solos Echo. Pad (bounced) is silent while it does, \
                  as only Loop 1 of Synth goes there.";
-    let cases: [(&str, Edit, Option<&str>); 6] = [
+    let cases: [(&str, Edit, Option<&str>); 9] = [
         ("by hand", solo, Some(by_hand)),
         ("drawn", |x, echo| draw(x, echo, 1.0), Some(drawn)),
         ("drawn and never on", |x, echo| draw(x, echo, 0.0), None),
@@ -535,6 +546,33 @@ fn a_soloed_bus_that_only_a_loop_goes_to() {
             |x, echo| {
                 let strip = x.s.strip;
                 solo(x, strip);
+                solo(x, echo);
+            },
+            None,
+        ),
+        // A VCA's solo counts beside the channel's own, drawn or not.
+        (
+            "by a VCA, and drawn but never on",
+            |x, echo| {
+                draw(x, echo, 0.0);
+                vca(x, echo);
+            },
+            Some(by_hand),
+        ),
+        (
+            "by a VCA, and drawn",
+            |x, echo| {
+                draw(x, echo, 1.0);
+                vca(x, echo);
+            },
+            Some(by_hand),
+        ),
+        (
+            "the track's channel is soloed by a VCA, and drawn but never on",
+            |x, echo| {
+                let strip = x.s.strip;
+                draw(x, strip, 0.0);
+                vca(x, strip);
                 solo(x, echo);
             },
             None,

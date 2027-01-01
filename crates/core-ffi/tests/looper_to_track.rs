@@ -588,7 +588,8 @@ fn near_the_songs_end_it_ends_there() {
         let beats = if followed { 1 } else { 3 };
         assert_eq!((copies.len(), copies[0].tick), (1, 31 * Q));
         assert_eq!(copies[0].length, beats * BEAT as u64, "{followed}");
-        let says = "Loop 1 ends where the song ended, so that other tracks play as before.";
+        let says =
+            "Loop 1 ends where the song ended, so that the rest of the song plays as before.";
         let want: &[&str] = if followed { &[says] } else { &[] };
         assert_eq!(made.warnings, want);
         x.s.close().unwrap();

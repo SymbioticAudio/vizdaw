@@ -1394,7 +1394,8 @@ fn to_track_keeps_the_end_that_loops_play_to() {
         let (lengths, now, said) = s.put(&[end.0 - PPQ / 100]);
         let is = now == end;
         assert_eq!(is, lengths[0] < 1_000, "{what}");
-        let says = "One and Two end where the song ended, so that other tracks play as before.";
+        let says =
+            "One and Two end where the song ended, so that the rest of the song plays as before.";
         let want: &[&str] = if is { &[says] } else { &[] };
         assert_eq!(said, want, "{what}");
         is
@@ -1462,7 +1463,8 @@ fn to_track_keeps_the_end_that_another_sequence_follows() {
     assert_eq!(put(&mut s, &[near]), whole(2), "nothing follows the end");
 
     insert(&mut s, SeqId(1), EventBody::reference(seq));
-    let says = "One and Two end where the song ended, so that other tracks play as before.";
+    let says =
+        "One and Two end where the song ended, so that the rest of the song plays as before.";
     let cut = |lengths: &[u64]| (lengths.to_vec(), false, vec![says.to_string()]);
     let (lengths, longer, said) = put(&mut s, &[near]);
     assert!((239..=241).contains(&lengths[0]), "{lengths:?}");
