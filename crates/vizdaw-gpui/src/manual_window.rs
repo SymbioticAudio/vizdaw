@@ -29,7 +29,7 @@ use gpui::{
 use vizdaw_app::manual_view::ManualModel;
 
 use crate::app_state::AppState;
-use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::cascade_menu::{CascadeEntry, cascade, cascade_shown};
 use crate::help_show::CopyAnchor;
 use crate::menus::{self, CloseWindow, ItemPath, ItemSpec, MenuModel};
 use crate::registry::{Does, RegistryScope, SharedRegistry};
@@ -97,6 +97,8 @@ struct MenuCopy {
     anchor: Option<CopyAnchor>,
     /// The open submenus, as [`cascade`] takes them (in the copy's rows).
     open: Vec<usize>,
+    /// The pointer opened them; till then they are the way to the item.
+    pointed: bool,
 }
 
 /// The rows over the menu's own in the copy: its path, a separator.
@@ -273,7 +275,8 @@ impl ManualWindow {
         entries.extend(copy_entries(&c.items, Some(&c.path.rows)));
         let (opening, closing): (WeakEntity<Self>, WeakEntity<Self>) =
             (cx.weak_entity(), cx.weak_entity());
-        cascade(
+        let draw = if c.pointed { cascade } else { cascade_shown };
+        draw(
             "help-menu-copy",
             entries,
             &c.open,
@@ -285,6 +288,7 @@ impl ManualWindow {
                     .update(cx, |v, cx| {
                         if let Some(c) = &mut v.copy {
                             c.open = path;
+                            c.pointed = true;
                             cx.notify();
                         }
                     })
@@ -986,6 +990,7 @@ pub(crate) fn show_menu_copy(
         items: spec.items.clone(),
         anchor,
         open,
+        pointed: false,
     };
     h.update(cx, |v, _, cx| {
         v.copy = Some(copy);
@@ -1075,4 +1080,140 @@ pub fn open_search(query: Option<&str>, cx: &mut App) {
     let Some(h) = front(cx) else { return };
     h.update(cx, |v, window, cx| v.focus_search(query, window, cx))
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use core_control::bindings::Keymap;
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use vizdaw_app::testing::{FakeSession, demo_fake};
+    use vizdaw_app::{DocumentModel, DocumentStore};
+
+    use super::{MIN_WIDTH, OPEN_WIDTH, open_manual, open_window, show_menu_copy};
+    use crate::help_show::CopyAnchor;
+    use crate::menus::{ItemPath, ItemSpec, MenuModel, find_item, menu_model};
+    use crate::registry::Element;
+
+    /// The app with the Manual open at `page`, and the menus of a song (the
+    /// copy has them on macOS, which draws it with a song open too).
+    fn setup(page: &str, cx: &mut TestAppContext) -> MenuModel {
+        let store = DocumentStore::new(
+            Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+            Box::new(|| Ok(Arc::new(demo_fake()))),
+            Box::new(|_| Ok(Arc::new(demo_fake()))),
+        );
+        cx.update(|cx| {
+            crate::install(store, cx);
+            open_manual(Some(page), cx);
+        });
+        let song = DocumentModel::new(Arc::new(demo_fake())).expect("a song");
+        menu_model(Some(&song), &Keymap::default())
+    }
+
+    /// The commands in a submenu that opens.
+    fn nested(model: &MenuModel) -> Vec<(&'static str, ItemPath)> {
+        let opens = |path: &ItemPath| {
+            let row = &model.menus[path.menu].items[path.rows[0]];
+            path.rows.len() > 1 && matches!(row, ItemSpec::Submenu { enabled: true, .. })
+        };
+        (core_control::registry::COMMANDS.iter())
+            .filter_map(|c| Some((c.title, find_item(model, c.id)?)))
+            .filter(|(_, path)| opens(path))
+            .collect()
+    }
+
+    fn resize(wide: f32, high: f32, cx: &mut TestAppContext) {
+        let h = cx.update(|cx| open_window(cx)).unwrap();
+        VisualTestContext::from_window(h.into(), cx).simulate_resize(size(px(wide), px(high)));
+    }
+
+    /// The elements the Manual draws with the copy of `path`'s menu.
+    fn copy(
+        model: &MenuModel,
+        path: &ItemPath,
+        anchor: Option<CopyAnchor>,
+        cx: &mut TestAppContext,
+    ) -> Vec<Element> {
+        cx.update(|cx| show_menu_copy(model, path, anchor, cx));
+        elements(cx)
+    }
+
+    fn elements(cx: &mut TestAppContext) -> Vec<Element> {
+        let h = cx.update(|cx| open_window(cx)).unwrap();
+        let mut vcx = VisualTestContext::from_window(h.into(), cx);
+        vcx.update(|w, _| w.refresh());
+        vcx.run_until_parked();
+        h.read_with(cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+    }
+
+    /// Checks that the item at `path` shows highlighted, whole in a window
+    /// `wide` wide, in a list beside its menu or under a heading that says
+    /// which it is. Whether it has the heading.
+    fn check(els: &[Element], path: &ItemPath, wide: f32) -> bool {
+        let titles = &path.titles;
+        let (title, of) = (&titles[titles.len() - 1], &titles[titles.len() - 2]);
+        // (An item can have its submenu's name.)
+        let row = |label: &str, lit: bool| {
+            let mut rows = els.iter().filter(|e| e.role == "menuitem");
+            rows.find(|e| e.label == label && e.selected == lit)
+                .unwrap_or_else(|| panic!("{wide}: no {label} of {titles:?}, lit {lit}"))
+        };
+        let (item, parent) = (row(title, true), row(of, false));
+        let (at, from) = (item.bounds, parent.bounds);
+        let inside = at.left() >= px(0.) && at.right() <= px(wide);
+        assert!(inside, "{wide}: {titles:?} at {at:?}");
+        let beside = at.left() >= from.right() - px(2.) || at.right() <= from.left() + px(2.);
+        let heading = els.iter().any(|e| e.role == "text" && &e.label == of);
+        assert!(beside != heading, "{wide}: {titles:?} {at:?} {from:?}");
+        heading
+    }
+
+    /// The copy shows an item in a submenu also where its list has no room
+    /// at the menu's right, or (narrower than the window gets with this
+    /// typeface) on neither side.
+    #[gpui::test]
+    fn a_copy_shows_an_item_in_a_submenu_at_any_width(cx: &mut TestAppContext) {
+        let model = setup("help", cx);
+        let nested = nested(&model);
+        assert!(nested.len() > 15, "{}", nested.len());
+        for wide in [420., MIN_WIDTH, OPEN_WIDTH] {
+            resize(wide, 680., cx);
+            let mut headings = 0;
+            for (_, path) in &nested {
+                headings += usize::from(check(&copy(&model, path, None, cx), path, wide));
+            }
+            assert_eq!(headings > 0, wide < MIN_WIDTH, "{wide}: {headings}");
+        }
+    }
+
+    /// The same for a copy that hangs from a link far right in the page.
+    #[gpui::test]
+    fn a_copy_at_a_link_far_right_shows_its_item(cx: &mut TestAppContext) {
+        let model = setup("import-and-export", cx);
+        let nested = nested(&model);
+        for wide in [MIN_WIDTH, OPEN_WIDTH] {
+            resize(wide, 6000., cx);
+            let els = elements(cx);
+            let links: Vec<&Element> = els.iter().filter(|e| e.role == "link").collect();
+            let mut far = 0;
+            for (n, link) in links.iter().enumerate() {
+                let Some((_, path)) = nested.iter().find(|(title, _)| *title == link.label) else {
+                    continue;
+                };
+                far += usize::from(link.bounds.left() > px(wide * 0.6));
+                // (Links count from 1.)
+                let els = copy(&model, path, Some(CopyAnchor::Link(n + 1)), cx);
+                check(&els, path, wide);
+                // It hangs from that link.
+                let text = path.text();
+                let top = els.iter().find(|e| e.label == text).unwrap().bounds.top();
+                let below = top - link.bounds.bottom();
+                assert!(below >= px(0.) && below < px(20.), "{below:?}");
+            }
+            assert!(far > 0 || wide < OPEN_WIDTH, "{wide}: a link far right");
+        }
+    }
 }
