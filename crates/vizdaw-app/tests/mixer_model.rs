@@ -1443,6 +1443,9 @@ fn worked_on(d: &DocumentModel) -> [Option<u64>; 3] {
 fn a_shared_channels_controls_work_on_the_visible_track() {
     let (f, mut d) = make_with(shared_fake());
     assert_eq!(worked_on(&d), [Some(33), Some(34), Some(35)]);
+    let m = d.mixer().unwrap();
+    let fx = m.midi_strip_fx_target(&d, 9, MixerPlacement::View);
+    assert_eq!(fx.map(|l| l.id), Ok(35));
     let from = f.edits().len();
     mx(&mut d, |m, d| {
         m.toggle_arm(d, 5);
@@ -1472,8 +1475,22 @@ fn a_channel_kept_from_elsewhere_does_not_change_a_hidden_track() {
     f.set_lanes(3, rows[..3].to_vec());
     let (f, mut d) = make_with(f);
     assert_eq!(columns(&d), ALL, "every strip stays");
-    let [input, fx, _] = worked_on(&d);
-    assert_eq!((input, fx), (None, None));
+    let [input, fx, arms] = worked_on(&d);
+    assert_eq!((input, fx, arms), (None, None, Some(32)));
+    // The external strip's effects are left alone too, and both empty
+    // sections say why; the left pane is not asked whether it is in sight.
+    const P: MixerPlacement = MixerPlacement::View;
+    let m = d.mixer().unwrap();
+    let id = |l: Result<&vizdaw_ffi::snapshot::LaneRow, &'static str>| l.map(|l| l.id);
+    let hidden = Err("Its track in this sequence is hidden.");
+    assert_eq!(id(m.midi_strip_fx_target(&d, 9, P)), hidden);
+    assert_eq!(id(m.midi_fx_target(&d, m.strip(6).unwrap(), P)), hidden);
+    d.select_track(32, false);
+    let m = d.mixer().unwrap();
+    let pane = MixerPlacement::Strip;
+    assert_eq!(id(m.midi_strip_fx_target(&d, 9, pane)), Ok(32));
+    let other = m.midi_fx_target(&d, m.strip(6).unwrap(), pane);
+    assert_eq!(id(other), Err(vizdaw_app::mixer::NO_TRACK_THROUGH_STRIP));
     let from = f.edits().len();
     mx(&mut d, |m, d| m.cycle_monitor(d, 5));
     assert!(edited(&f, from).is_empty());

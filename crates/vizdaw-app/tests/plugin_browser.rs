@@ -905,3 +905,45 @@ fn a_pick_does_not_land_on_a_hidden_strip_unseen() {
     d.select_track(30, false);
     assert_eq!(pane_insert_target(&mut d), Ok(10));
 }
+
+/// The mixer cannot be read after track 30 hid: what was hidden before is
+/// no answer, so nothing is added, and a later pick asks again.
+#[test]
+fn a_pick_waits_for_a_mixer_that_can_be_read() {
+    use vizdaw_app::view::PANE_NO_MIXER;
+    use vizdaw_ffi::VizError;
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let message = String::from("No.");
+    let errors = [
+        VizError::Model {
+            message: message.clone(),
+        },
+        VizError::Busy { message },
+    ];
+    for e in errors {
+        let (f, mut d) = pane_doc();
+        assert!(d.ensure_mixer());
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetHidden {
+                seq: 3,
+                lanes: vec![30],
+                hidden: true,
+            },
+        });
+        d.select_track(30, false);
+        f.set_call_error("mixer", Some(e.clone()));
+        // The second finds the refusal already met at this version.
+        for _ in 0..2 {
+            assert_eq!(pane_insert_target(&mut d), Err(PANE_NO_MIXER), "{e:?}");
+        }
+        assert_eq!(
+            pane_insert_plugin(&mut d, &pref("x.Gain", "Gain", "V")),
+            None
+        );
+        assert_eq!(d.status(), Some(PANE_NO_MIXER));
+        assert!(f.add_inserts().is_empty(), "{e:?}");
+        f.set_call_error("mixer", None);
+        d.with_mixer(|m, _| m.appeared(MixerPlacement::Strip));
+        assert_eq!(pane_insert_target(&mut d), Ok(10), "{e:?}");
+    }
+}

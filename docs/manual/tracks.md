@@ -57,6 +57,7 @@ Hide Track is also in the track header's menu, for the clicked track, or for the
 Above the track headers, "3 hidden, 1 soloed" says how many tracks are hidden and how many of them are soloed. Click it for the list: each hidden track has S if it is soloed, M if it is muted and a lock if it is locked, by its own buttons or its channel's. **Show** brings one track back, and Show All Hidden Tracks brings back all of them. Esc closes the list.
 - Hiding disarms the track. A track that is being recorded cannot be hidden; stop first.
 - Select All leaves hidden tracks out.
+- Moving a control whose automation is on a hidden track still writes it there, and the status line says so when the pass ends.
 - Which tracks are hidden is saved with the song, for each sequence.
 
 ## Lock a track

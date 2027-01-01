@@ -80,9 +80,8 @@ use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
     AutomationModes, BrowserTarget, GroupLabels, InstrumentChoice, InstrumentMenu,
     InstrumentMenuItem, InstrumentRow, LOUDNESS_HELP, Loudness, MeterLevel, MidiControl,
-    MidiStripLabels, MidiStripMath, MixerColumn, MixerModel, MixerPlacement,
-    NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels, SlotMenuItem, SlotPlace, SlotState,
-    StripPalette, VcaStripLabels, midi_fx_key,
+    MidiStripLabels, MidiStripMath, MixerColumn, MixerModel, MixerPlacement, SendLabels,
+    SlotLabels, SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
@@ -441,6 +440,8 @@ pub struct MixerView {
     pub(crate) menu: Option<(u64, StripMenu)>,
     /// The open destination menu's rows, read as it opened.
     pub(crate) dest_rows: Option<DestMenu>,
+    /// The track the open input or MIDI effect menu acts on.
+    pub(crate) menu_lane: Option<u64>,
     /// The open submenus of the open menu: each depth's row.
     submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
@@ -560,6 +561,7 @@ impl MixerView {
             boxes: HashMap::new(),
             menu: None,
             dest_rows: None,
+            menu_lane: None,
             submenu: vec![],
             insert_drag: None,
             fx_drag: None,
@@ -910,6 +912,18 @@ impl MixerView {
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
+    }
+
+    /// Opens a MIDI effect menu of track `lane`'s.
+    pub(crate) fn open_fx_menu(
+        &mut self,
+        key: u64,
+        which: StripMenu,
+        lane: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(key, which, cx);
+        self.menu_lane = Some(lane);
     }
 
     /// A key's Assign to VCA (`remove` false) or Remove from VCA: the VCA
@@ -1749,9 +1763,7 @@ fn gather(
             ),
             Column::Mixer(MixerColumn::Vca(_)) => vca_rows(),
             Column::Mixer(MixerColumn::Midi(x)) => {
-                let lane = m
-                    .midi_lane(d, x.id, p)
-                    .filter(|l| p == MixerPlacement::Strip || m.shows_lane(d, l));
+                let lane = m.midi_strip_fx_target(d, x.id, p);
                 midi_rows(lane.map_or(0, |l| l.input_fx.len()))
             }
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
@@ -1972,11 +1984,10 @@ fn audio_parts(
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
             lane: m
-                .midi_fx_lane(d, s, mixer.placement)
+                .midi_fx_target(d, s, mixer.placement)
                 .map(|l| FxLane::of(d, l)),
             key: s.id,
             name: s.name.clone(),
-            empty_help: NO_TRACK_THROUGH_STRIP,
         }),
     })
 }
@@ -2171,12 +2182,13 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane
-                .filter(|l| mixer.placement == MixerPlacement::Strip || m.shows_lane(d, l))
-                .map(|l| FxLane::of(d, l)),
+            lane: match dest.filter(|_| mixer.placement != MixerPlacement::Strip) {
+                Some(dest) => m.midi_strip_fx_target(d, dest, mixer.placement),
+                None => lane.ok_or(MidiStripLabels::NO_TRACK_HELP),
+            }
+            .map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
-            empty_help: MidiStripLabels::NO_TRACK_HELP,
         },
         dest_menu: lane
             .filter(|_| mixer.placement == MixerPlacement::Strip)
@@ -2520,6 +2532,28 @@ fn strips_in(
             v.menu = None;
             v.submenu.clear();
         }
+        // An input or MIDI effect menu belongs to the track it opened on:
+        // one left open when that hid (the strip stays for another track's
+        // sake) would come back with it.
+        // (A strip scrolled out of view is not among these.)
+        let owner = v.menu.and_then(|(key, which)| {
+            let fx = matches!(which, StripMenu::MidiFx | StripMenu::MidiFxSlot(_));
+            g.strips.iter().find_map(|c| match c {
+                ColumnParts::Audio(s) if which == StripMenu::Input && s.id == key => {
+                    Some(s.input.as_ref().map(|i| i.lane.id))
+                }
+                ColumnParts::Audio(s) if fx => {
+                    let section = s.midi_fx.as_ref().filter(|f| f.key == key);
+                    section.map(|f| f.lane_id())
+                }
+                ColumnParts::Midi(x) if fx && x.midi_fx.key == key => Some(x.midi_fx.lane_id()),
+                _ => None,
+            })
+        });
+        if owner.is_some_and(|lane| lane != v.menu_lane) {
+            v.menu = None;
+            v.submenu.clear();
+        }
         // The destination menu belongs to the track it opened on: once the
         // strip shows another track (or sequence), it closes.
         if let Some((key, StripMenu::MidiDest)) = v.menu {
@@ -2582,7 +2616,7 @@ fn strips_in(
                 ColumnParts::Audio(s) => s.midi_fx.as_ref().filter(|f| f.key == d.key),
                 _ => None,
             });
-            shown.is_some_and(|f| f.lane.as_ref().map(|l| l.id) != Some(d.lane))
+            shown.is_some_and(|f| f.lane_id() != Some(d.lane))
         };
         if v.fx_drag.as_ref().is_some_and(|d| {
             !g.keys.contains(&StripMenu::MidiFx.column(d.key))
@@ -4213,6 +4247,7 @@ fn input_row(
         let opening = w
             .update(cx, |v, cx| {
                 v.toggle_menu(strip, StripMenu::Input, cx);
+                v.menu_lane = Some(lane);
                 v.menu.is_some()
             })
             .unwrap_or(false);

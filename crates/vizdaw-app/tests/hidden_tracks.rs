@@ -1817,3 +1817,36 @@ fn a_soloed_extra_output_counts_for_its_track() {
     assert_eq!(count(&[500, 501, 502]), "2 hidden, 1 soloed");
     assert_eq!(count(&[503]), "2 hidden");
 }
+
+/// The list after a read that failed with `e` and what `then` does: read
+/// again, as it is owed.
+fn read_again_after(e: vizdaw_ffi::VizError, then: fn(&support::FakeSession, &mut DocumentModel)) {
+    let (f, mut d) = channel_doc();
+    d.read_hidden_channels();
+    f.edit_mixer(|m| m.strips.last_mut().unwrap().solo = true);
+    d.rename_track(31, "Low");
+    f.set_call_error("mixer", Some(e));
+    d.read_hidden_channels();
+    then(&f, &mut d);
+    assert!(d.hidden_channels_stale(), "owed");
+    f.set_call_error("mixer", None);
+    d.read_hidden_channels();
+    assert_eq!(d.hidden_count_text().as_deref(), Some("1 hidden, 1 soloed"));
+}
+
+#[test]
+fn a_busy_background_read_is_no_refusal() {
+    let message = "No.".into();
+    read_again_after(vizdaw_ffi::VizError::Busy { message }, |_, _| {});
+}
+
+/// A plug-in that finishes loading may be what it waited for.
+#[test]
+fn a_refused_background_read_is_tried_when_the_plugins_change() {
+    let message = "No.".into();
+    read_again_after(vizdaw_ffi::VizError::Model { message }, |f, d| {
+        assert!(!d.hidden_channels_stale());
+        f.set_idle_slots_changed();
+        d.idle();
+    });
+}

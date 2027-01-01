@@ -20,13 +20,14 @@ use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
 use super::browser::BrowserTarget;
 use super::gesture::{ControlGesture, MIN_DRAG_DISTANCE};
-use super::hidden::{HiddenChannels, NAME_NOT_CHANGED, channels_left_out_text};
+use super::hidden::{HiddenChannels, channels_left_out_text};
 use super::loudness::Loudness;
 use super::math::{AutomationModes, MixerMath, StripEntry};
 use super::meters::{Meters, POLL_INTERVAL};
 use super::midi::MidiDrags;
 use crate::alerts::AlertItem;
 use crate::document::DocumentModel;
+use crate::hidden_tracks::NOT_CHANGED;
 use crate::session::DocSession;
 
 type Target = AutomationTargetRow;
@@ -103,6 +104,9 @@ pub struct MixerModel {
     pub(super) midi: MidiDrags,
     /// A refetch hit Busy and is still owed.
     refetch_owed: bool,
+    /// The last refetch was refused (not Busy): what is held is from
+    /// before it, though `seen` says the version was asked about.
+    refused: bool,
     fetches: u64,
     meters: Meters,
     /// Master's loudness as last read.
@@ -172,6 +176,7 @@ impl MixerModel {
         let hidden = HiddenChannels::read(doc, &destinations, &snapshot.strips);
         Ok(MixerModel {
             refetch_owed: hidden.is_none(),
+            refused: false,
             hidden: hidden.unwrap_or_default(),
             snapshot,
             destinations,
@@ -516,6 +521,15 @@ impl MixerModel {
         if self.needs_refresh(doc) {
             self.refetch(doc);
         }
+    }
+
+    /// Reads the mixer again when what is held is not the document's,
+    /// also where a refetch was refused already; whether it is now.
+    pub fn catch_up(&mut self, doc: &mut DocumentModel) -> bool {
+        if self.refused || self.needs_refresh(doc) {
+            self.refetch(doc);
+        }
+        !self.refused && !self.needs_refresh(doc)
     }
 
     /// Reads meters, load and faults. A refusal keeps the last.
@@ -1216,6 +1230,7 @@ impl MixerModel {
                     doc.alert = Some(AlertItem::from_error(&e, MIXER_UNAVAILABLE));
                 }
                 self.refetch_owed = false;
+                self.refused = true;
                 self.seen = doc.snapshot().version;
                 self.seen_slots = doc.slots_version();
             }
@@ -1233,6 +1248,7 @@ impl MixerModel {
         self.held = held.into_iter().collect();
         let hidden = HiddenChannels::read(doc, &self.destinations, &self.snapshot.strips);
         self.refetch_owed = hidden.is_none();
+        self.refused = false;
         self.prune_midi_drafts(doc);
         self.fetches += 1;
         self.forget_gone(doc);
@@ -1291,7 +1307,7 @@ impl MixerModel {
         if let Some((id, _)) = self.renaming.filter(|(id, _)| hid(*id)) {
             let name = self.rename_draft.trim();
             if !name.is_empty() && name != self.strip_name(id) {
-                doc.say(NAME_NOT_CHANGED.to_owned());
+                doc.say(NOT_CHANGED.to_owned());
             }
             self.renaming = None;
         }

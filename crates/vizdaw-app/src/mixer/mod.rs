@@ -31,14 +31,14 @@ pub use browser::{
     InstrumentMaker, InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
 };
 pub use groups::{GROUP_FAILED, GroupLabels, UNGROUP_FAILED, strips_text};
-pub use hidden::{NAME_NOT_CHANGED, channels_left_out_text};
+pub use hidden::channels_left_out_text;
 pub use loudness::{LOUDNESS_HELP, Loudness};
 pub use math::{AutomationModes, MixerMath, StripEntry};
 pub use meters::{MeterLevel, Meters};
 pub use midi::{
     MIDI_PREVIEW_INTERVAL, MidiControl, MidiStripLabels, MidiStripMath, SET_MIDI_MIX_FAILED,
 };
-pub use midi_fx::{NO_TRACK_THROUGH_STRIP, midi_fx_key};
+pub use midi_fx::{ITS_TRACK_IS_HIDDEN, NO_TRACK_THROUGH_STRIP, midi_fx_key};
 pub use model::{
     MAX_HEARD_TARGETS, MIXER_UNAVAILABLE, MixerColumn, MixerModel, MixerPlacement, RELEASE_WINDOW,
     failure_title, monitor_help, next_monitor, norm_of, reset_value, send_index,

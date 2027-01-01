@@ -519,15 +519,19 @@ pub const PANE_NO_MIXER: &str = "The mixer of this document could not be read.";
 /// `PaneContent.insertPlugin`, `M/PaneContent.swift:237-253`): in the Mix
 /// view the one selected strip (not master), else the left pane's strip;
 /// in the Arrange view the left pane's strip first. The refusal is the
-/// status line's text: no mixer ([`PANE_NO_MIXER`]; the mixer is made
-/// first if need be), no strip ([`PANE_NO_STRIP`]), or the strip of a
-/// hidden track that nothing shows ([`NOT_CHANGED`]).
+/// status line's text: no mixer, or none as the song is now
+/// ([`PANE_NO_MIXER`]; it is made or read again first if need be), no
+/// strip ([`PANE_NO_STRIP`]), or the strip of a hidden track that nothing
+/// shows ([`NOT_CHANGED`]).
 pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> {
     if !doc.ensure_mixer() {
         return Err(PANE_NO_MIXER);
     }
-    // What is hidden now, also with no mixer in view.
-    doc.with_mixer(|m, d| m.refresh_if_needed(d));
+    // What is hidden now, also with no mixer in view. What was hidden at
+    // the last read is no answer.
+    if !doc.with_mixer(|m, d| m.catch_up(d)).unwrap_or(false) {
+        return Err(PANE_NO_MIXER);
+    }
     let m = doc.mixer().ok_or(PANE_NO_MIXER)?;
     let master = m.master().map(|s| s.id);
     let picked = m.acted_strips(doc);

@@ -88,13 +88,18 @@ impl FxLane {
     }
 }
 
-/// What a strip's section is: its track (none: disabled), where its
-/// settings popover keys, its name and the disabled "+"'s help.
+/// What a strip's section is: its track (none: disabled, with the "+"'s
+/// help), where its settings popover keys and its name.
 pub(crate) struct Fx {
-    pub(crate) lane: Option<FxLane>,
+    pub(crate) lane: Result<FxLane, &'static str>,
     pub(crate) key: u64,
     pub(crate) name: String,
-    pub(crate) empty_help: &'static str,
+}
+
+impl Fx {
+    pub(crate) fn lane_id(&self) -> Option<u64> {
+        self.lane.as_ref().ok().map(|l| l.id)
+    }
 }
 
 /// Makes `lane` the open track unless it already is (a second click on the
@@ -119,7 +124,7 @@ pub(crate) fn section(
         "MIDI FX of {}",
         x.lane.as_ref().map_or(&x.name, |l| &l.name)
     );
-    let lit = x.lane.as_ref().is_some_and(|l| l.lit);
+    let lit = x.lane.as_ref().is_ok_and(|l| l.lit);
     let gap = RowHeights::PART_GAP;
     let top = |i: usize| RowHeights::HEADING + gap + i as f64 * (RowHeights::SLOT + gap);
     let acts_on = x.lane.as_ref().map_or(FxActsOnRow::Input, |l| l.acts_on);
@@ -145,22 +150,16 @@ pub(crate) fn section(
             false,
         ));
     let inner = StripLayout::inner();
-    if let Some(lane) = &x.lane {
-        out = out.child(mode_toggle(view, x.key, lane, scope, cx));
-    }
-    let Some(lane) = &x.lane else {
-        let face = plus_face(
-            x.key,
-            "Add a MIDI effect",
-            None,
-            x.empty_help,
-            scope,
-            |_, _| {},
-        );
-        return out
-            .child(at(0., top(0), inner, RowHeights::ADD).child(face))
-            .into_any_element();
+    let lane = match &x.lane {
+        Ok(lane) => lane,
+        Err(help) => {
+            let face = plus_face(x.key, "Add a MIDI effect", None, help, scope, |_, _| {});
+            return out
+                .child(at(0., top(0), inner, RowHeights::ADD).child(face))
+                .into_any_element();
+        }
     };
+    out = out.child(mode_toggle(view, x.key, lane, scope, cx));
     // A slot of this section dragged: lifted, and the place it would
     // land at marked.
     let drag = view
@@ -191,7 +190,7 @@ pub(crate) fn section(
                     .with(cx, |_, d| d.midi_fx_click_empty(id, on))
                     .unwrap_or(false);
                 if opens {
-                    weak.update(cx, |v, cx| v.open_menu(key, StripMenu::MidiFx, cx))
+                    weak.update(cx, |v, cx| v.open_fx_menu(key, StripMenu::MidiFx, id, cx))
                         .ok();
                 }
             },
@@ -470,7 +469,7 @@ fn slot(
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             menu_view
                 .update(cx, |v, cx| {
-                    v.open_menu(key, StripMenu::MidiFxSlot(i), cx);
+                    v.open_fx_menu(key, StripMenu::MidiFxSlot(i), id, cx);
                 })
                 .ok();
             cx.stop_propagation();
