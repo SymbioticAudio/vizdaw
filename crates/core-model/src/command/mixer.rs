@@ -122,6 +122,20 @@ pub enum MixerCmd {
         /// Destination position.
         index: usize,
     },
+    /// Move an insert into its strip's EQ slot (refused when that is
+    /// filled); it keeps its ID and all it has.
+    InsertToEq {
+        /// The instance.
+        slot: PluginInstanceId,
+    },
+    /// Move a strip's EQ to its inserts at `index` (clamped); it keeps its
+    /// ID and all it has (refused when the EQ slot is empty).
+    EqToInsert {
+        /// The strip.
+        strip: StripId,
+        /// Destination position.
+        index: usize,
+    },
     /// Bypass or activate a plugin.
     SetBypass {
         /// The instance.
@@ -211,7 +225,9 @@ impl MixerCmd {
             MixerCmd::RemoveSend { .. } => "Remove Send",
             MixerCmd::AddInsert { .. } => "Add Plugin",
             MixerCmd::RemoveInsert { .. } => "Remove Plugin",
-            MixerCmd::MoveInsert { .. } => "Move Plugin",
+            MixerCmd::MoveInsert { .. }
+            | MixerCmd::InsertToEq { .. }
+            | MixerCmd::EqToInsert { .. } => "Move Plugin",
             MixerCmd::SetBypass { .. } => "Bypass Plugin",
             MixerCmd::SetSidechain { .. } => "Set Sidechain",
             MixerCmd::SetPluginParams { .. } => "Change Plugin Parameter",
@@ -340,6 +356,21 @@ pub(crate) fn apply(d: &mut Document, cmd: &MixerCmd, r: &mut Report) -> Result<
             let t = d.mixer_mut().strip_mut(*strip)?;
             let at = (*index).min(t.inserts.len());
             t.inserts.insert(at, p);
+        }
+        MixerCmd::InsertToEq { slot } => {
+            let (strip, i) = insert_owner(d, *slot)?;
+            let s = d.mixer_mut().strip_mut(strip)?;
+            if s.eq.is_some() {
+                return Err(ModelError::invalid("the EQ slot is filled"));
+            }
+            s.eq = Some(s.inserts.remove(i));
+        }
+        MixerCmd::EqToInsert { strip, index } => {
+            d.mixer().strip(*strip)?;
+            let s = d.mixer_mut().strip_mut(*strip)?;
+            let eq = s.eq.take();
+            let eq = eq.ok_or_else(|| ModelError::invalid("the EQ slot is empty"))?;
+            s.inserts.insert((*index).min(s.inserts.len()), eq);
         }
         MixerCmd::SetBypass { slot, bypass } => d.slot_mut(*slot)?.bypass = *bypass,
         MixerCmd::SetSidechain { slot, source } => {
