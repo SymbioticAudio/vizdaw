@@ -230,6 +230,10 @@ pub fn made_text(made: &ToTrackReport) -> String {
     if made.effects_not_copied {
         said.push_str(" Effects after the looper were not copied.");
     }
+    for warning in &made.warnings {
+        said.push(' ');
+        said.push_str(warning);
+    }
     said
 }
 

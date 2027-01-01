@@ -2,14 +2,14 @@
 //! song, which can be edited while it renders.
 
 use super::stale::Stale;
-use super::{Gone, Heard, Missing, hear};
+use super::{Gone, Heard, Missing, hear, loop_reaches};
 use core_model::automation::{AutomationMode, AutomationTarget};
 use core_model::document::{DestKind, Destination, Document, SlotOwner};
 use core_model::event::EventBody;
 use core_model::ids::{LaneId, MediaId, SeqId, StripId, VcaId};
 use core_model::input_fx::InputFx;
 use core_model::meter::MeterMap;
-use core_model::mixer::{AuxSend, PluginSlot, Strip};
+use core_model::mixer::{AuxSend, Output, PluginSlot, Strip};
 use core_model::query::ResolvedEvent;
 use core_model::query::bounced::{Part, in_part, strip_of_event};
 use core_model::query::routing::strip_for;
@@ -56,6 +56,7 @@ pub(super) struct PartSound {
     pub(super) end: Tick,
     /// Each channel taken, with whether its automation is off.
     pub(super) own: Vec<(StripId, bool, Vec<PluginSlot>)>,
+    /// Also the channels that bring them only a loop, without the rest.
     pub(super) keys: Vec<Strip>,
     pub(super) vcas: Vec<KeyVca>,
     pub(super) instruments: Vec<(Whose, Destination)>,
@@ -212,11 +213,14 @@ impl Heard {
             });
             (s.id, off(s.automation), slots.collect())
         });
+        let loopers = self.loopers.iter().filter_map(|s| m.strip(*s).ok());
+        let loopers = loopers.map(|s| self.looper_strip(s));
         let keys: Vec<Strip> = self
             .keys
             .iter()
             .filter_map(|s| m.strip(*s).ok())
             .map(|s| self.key_strip(s))
+            .chain(loopers)
             .collect();
         let sides = self.sides();
         let whose = |ev: &ResolvedEvent| match ev.body {
@@ -235,7 +239,8 @@ impl Heard {
         };
         let vcas = m.vcas().values().filter_map(|v| {
             let mut members: Vec<StripId> = v.members.iter().copied().collect();
-            members.retain(|s| self.keys.contains(s));
+            // Of a channel that brings only a loop it is the mute that counts.
+            members.retain(|s| self.keys.contains(s) || (v.mute && self.loopers.contains(s)));
             members.sort_unstable();
             // At 0 dB it changes nothing.
             let acts = v.gain_db != 0.0 || v.mute || moved(v.id);
@@ -288,6 +293,14 @@ impl Heard {
         key.name.clear();
         key.colour = None;
         key.co_producer = false;
+        // The loops that go elsewhere are not heard.
+        let plain = |p: &PluginSlot| {
+            let heard = loop_reaches(s.id, p, &self.keys);
+            PluginSlot {
+                looper: p.looper.clone().filter(|_| heard),
+                ..plain(p)
+            }
+        };
         key.eq = s.eq.as_ref().map(plain);
         key.inserts = s.inserts.iter().map(plain).collect();
         let sends = s.sends.iter().filter(|x| self.hears_send(x));
@@ -301,6 +314,17 @@ impl Heard {
             key.automation = AutomationMode::Read;
         }
         key
+    }
+
+    /// Channel `s` with only its loops that go to a key, and what silences
+    /// them.
+    fn looper_strip(&self, s: &Strip) -> Strip {
+        let mut with = self.key_strip(s);
+        (with.gain_db, with.pan, with.output) = (0.0, 0.0, Output::Master);
+        with.sends = Default::default();
+        with.eq = with.eq.filter(|p| p.looper.is_some());
+        with.inserts.retain(|p| p.looper.is_some());
+        with
     }
 
     /// The tracks' MIDI effects that play into it.

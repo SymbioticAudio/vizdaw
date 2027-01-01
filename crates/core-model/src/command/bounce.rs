@@ -15,6 +15,7 @@ use crate::groups::{MAX_MEMBERS, group_of, vca_label, vcas_of};
 use crate::ids::{AnyId, DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use crate::lane::Lane;
 use crate::lock::refuse_locked;
+use crate::looper::LoopRow;
 use crate::marks::SUFFIX;
 use crate::mixer::{Strip, StripKind};
 use crate::query::bounced::{
@@ -120,8 +121,8 @@ fn listed(names: &[String]) -> String {
     }
 }
 
-/// The song before the bounce, as the command looks at it.
-struct Before<'a> {
+/// The song before the command, as it looks at it.
+pub(super) struct Before<'a> {
     doc: &'a Document,
     seq: SeqId,
     /// One for each source, in the order of the tracks.
@@ -157,7 +158,11 @@ fn all_events(heard: &Document, seq: SeqId) -> Result<Vec<ResolvedEvent>> {
 }
 
 impl<'a> Before<'a> {
-    fn new(doc: &'a Document, seq: SeqId, tracks: &[BouncedTrack]) -> Result<Before<'a>> {
+    pub(super) fn new(
+        doc: &'a Document,
+        seq: SeqId,
+        tracks: &[BouncedTrack],
+    ) -> Result<Before<'a>> {
         let mut parts: Vec<Part> = Vec::new();
         for t in tracks {
             doc.mixer().strip(t.from)?;
@@ -265,19 +270,23 @@ impl<'a> Before<'a> {
     }
 }
 
-/// Whether a looper on `strip` holds loops.
-fn has_loops(doc: &Document, strip: StripId) -> bool {
-    doc.mixer().strip(strip).is_ok_and(|s| {
-        s.chain()
-            .any(|p| p.looper.as_deref().is_some_and(|l| !l.is_empty()))
-    })
+/// The loops on `strip`, with or without an output of their own.
+fn loops(doc: &Document, strip: StripId) -> impl Iterator<Item = &LoopRow> {
+    let slots = doc.mixer().strip(strip).into_iter().flat_map(Strip::chain);
+    let sets = slots.filter_map(|p| p.looper.as_deref());
+    sets.flat_map(|l| &l.loops).filter(|l| !l.layers.is_empty())
 }
 
-/// A new track.
-struct Made {
-    lane: LaneId,
-    strip: StripId,
-    region: EventId,
+/// Whether a looper on `strip` holds loops.
+fn has_loops(doc: &Document, strip: StripId) -> bool {
+    loops(doc, strip).next().is_some()
+}
+
+/// A new track, or one of its regions.
+pub(super) struct Made {
+    pub(super) lane: LaneId,
+    pub(super) strip: StripId,
+    pub(super) region: EventId,
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &BounceCmd, r: &mut Report) -> Result<()> {
@@ -301,7 +310,7 @@ fn in_place(d: &mut Document, seq: SeqId, tracks: &[BouncedTrack], r: &mut Repor
     name_swapped_moves(d, &b, tracks, &made, r)?;
     switch_sidechains(d, &b, tracks, &made, r)?;
     name_lost_controllers(&b, r);
-    keep_song_end(d, &b, tracks, &made, &names, r)?;
+    keep_song_end(d, &b, &made, &names, r)?;
     name_other_uses(d, &b, tracks, &made, &names, r)
 }
 
@@ -723,7 +732,8 @@ fn switch_sidechains(
         let all_of_it = t.part.regions.is_none()
             && tracks.iter().filter(|x| x.from == t.from).count() == 1
             && users.is_none_or(|u| u.heard.is_empty())
-            && !has_loops(b.doc, t.from)
+            // One with an output of its own is not heard there.
+            && loops(b.doc, t.from).all(|l| l.output.is_some())
             && !plays_elsewhere(b.doc, b.seq, t.from);
         let old = strip_name(b.doc, t.from);
         for (on, slot, plugin) in keyed {
@@ -864,10 +874,9 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
 
 /// Ends the new regions at the old end of the song, if a longer song would
 /// change what other tracks play.
-fn keep_song_end(
+pub(super) fn keep_song_end(
     d: &mut Document,
     b: &Before<'_>,
-    tracks: &[BouncedTrack],
     made: &[Made],
     names: &[String],
     r: &mut Report,
@@ -875,16 +884,19 @@ fn keep_song_end(
     let end = seq_length(b.doc, b.seq)?;
     let mut cut: Vec<(EventId, u64)> = Vec::new();
     let mut named = Vec::new();
-    for ((t, m), name) in tracks.iter().zip(made).zip(names) {
+    for (m, name) in made.iter().zip(names) {
         let e = d.event(m.region)?.0;
         let EventBody::AudioRegion { media, length, .. } = e.body else {
             continue;
         };
         if audio_end(d, d.sequence(b.seq)?, e.tick, media, length) > end {
             let tempo = &d.sequence(b.seq)?.tempo;
-            let room = frames_between(tempo, e.tick, end, t.media.sample_rate);
+            let rate = d.media().get(&media).map_or(0, |m| m.sample_rate);
+            let room = frames_between(tempo, e.tick, end, rate);
             cut.push((m.region, room.clamp(1, length)));
-            named.push(name.clone());
+            if named.last() != Some(name) {
+                named.push(name.clone());
+            }
         }
     }
     if cut.is_empty() {

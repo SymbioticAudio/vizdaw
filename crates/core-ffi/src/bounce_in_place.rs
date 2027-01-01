@@ -27,7 +27,8 @@ use core_model::error::ModelError;
 use core_model::event::EventBody;
 use core_model::ids::{DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::lock::refuse_locked;
-use core_model::mixer::{AuxSend, Mixer, PluginSlot, Strip, StripKind};
+use core_model::looper::{LoopRow, LoopSet};
+use core_model::mixer::{AuxSend, Mixer, Output, PluginSlot, Strip, StripKind};
 use core_model::mixer_rules::{EdgeKind, routing_edges};
 use core_model::query::bounced::{
     Part, Taken, audible_copy, in_part, loose_notes_overlap, part_plays_on,
@@ -110,7 +111,8 @@ pub(crate) struct Pass {
     /// [`InPlacePlan::parts`]. An instrument's channels are always together.
     pub strips: Vec<(usize, StripId)>,
     /// The song as this pass plays it: without the mutes and solos a bounce
-    /// ignores, and without the loops on `strips`. Not for another pass.
+    /// ignores, and without the loops that play through `strips`. Not for
+    /// another pass.
     pub doc: Document,
 }
 
@@ -168,6 +170,28 @@ struct Heard {
     own: BTreeSet<StripId>,
     /// The channels that key those, and all that reaches them.
     keys: BTreeSet<StripId>,
+    /// The others with a loop that goes to one of `keys` by itself. Nothing
+    /// else of them is heard there, but their mute silences it.
+    loopers: BTreeSet<StripId>,
+}
+
+/// Where loop `l` of a looper on `strip` is heard; `None` is the main output.
+fn goes_to(strip: StripId, l: &LoopRow) -> Option<StripId> {
+    match l.output {
+        None => Some(strip),
+        Some(Output::Bus(bus)) => Some(bus),
+        Some(_) => None,
+    }
+}
+
+/// Whether a loop of `p`, on `strip`, is heard through one of `on`.
+fn loop_reaches(strip: StripId, p: &PluginSlot, on: &BTreeSet<StripId>) -> bool {
+    let goes =
+        |l: &LoopRow| !l.layers.is_empty() && goes_to(strip, l).is_some_and(|to| on.contains(&to));
+    !p.bypass
+        && p.looper
+            .as_deref()
+            .is_some_and(|x| x.loops.iter().any(goes))
 }
 
 /// The strips `from`, and every strip whose sound or key reaches one of them.
@@ -183,8 +207,8 @@ fn upstream(m: &Mixer, from: impl IntoIterator<Item = StripId>) -> BTreeSet<Stri
             EdgeKind::Sidechain(id) => m
                 .strip(b)
                 .is_ok_and(|s| s.chain().any(|p| p.id == id && !p.bypass)),
-            // Task 8 of the loop outputs plan: live when the looper is not
-            // bypassed and the loop has layers.
+            // It brings that loop and nothing else of its channel: see
+            // [`Heard::loopers`].
             EdgeKind::Loop(..) => false,
         };
         if live {
@@ -296,13 +320,17 @@ fn hear(
         };
         // The track may be gone when it lands.
         let lane = d.lane(seq, part.lane);
+        let keys = upstream(m, sidechains(m, &own).map(|(.., from)| from));
+        let brings = |s: &&Strip| s.chain().any(|p| loop_reaches(s.id, p, &keys));
+        let others = m.strips().values().filter(|s| !keys.contains(&s.id));
         out.push(Heard {
+            loopers: others.filter(brings).map(|s| s.id).collect(),
             sounding: sounding(d, &part, flat),
             plays_on: lane.is_ok_and(|l| part_plays_on(d, l, &part, flat)),
             end,
             added: count(&part).saturating_sub(count(chosen)),
             loose: loose_notes_overlap(d, seq, &part, flat),
-            keys: upstream(m, sidechains(m, &own).map(|(.., from)| from)),
+            keys,
             part,
             taken,
             own,
@@ -374,7 +402,8 @@ impl Heard {
         };
         match target {
             // A key is heard after its fader.
-            T::StripFader(s) | T::StripPan(s) | T::StripMute(s) => self.keys.contains(&s),
+            T::StripFader(s) | T::StripPan(s) => self.keys.contains(&s),
+            T::StripMute(s) => self.keys.contains(&s) || self.loopers.contains(&s),
             T::SendLevel(s, i) => {
                 let sends = doc.mixer().strip(s).map(|x| &x.sends);
                 let send = sends.ok().and_then(|x| x.get(usize::from(i.0)));
@@ -443,18 +472,20 @@ impl Heard {
                 files.insert(media);
             }
         }
-        // The loops that a key plays with the song.
+        // The loops that the keys play with the song.
         let lost = lost(gone.media);
-        for s in self.strips().filter(|s| self.keys.contains(&s.id)) {
-            let sets = s.chain().filter(|p| !p.bypass);
-            let sets = sets.filter_map(|p| p.looper.as_deref());
-            for l in sets
-                .filter(|x| x.with_song && x.seq == seq)
-                .flat_map(|x| &x.loops)
-                .filter(|l| l.on)
-            {
-                let heard = l.layers.iter().take(usize::from(l.shown));
-                files.extend(heard.map(|l| l.media).filter(|m| lost.contains(m)));
+        let m = self.doc().mixer();
+        for s in self.keys.union(&self.loopers) {
+            let slots = m.strip(*s).into_iter().flat_map(Strip::chain);
+            let sets = slots
+                .filter(|p| !p.bypass)
+                .filter_map(|p| p.looper.as_deref());
+            for x in sets.filter(|x| x.with_song && x.seq == seq) {
+                let heard = x.loops.iter().enumerate().filter(|(i, l)| {
+                    x.starts(*i) && goes_to(*s, l).is_some_and(|to| self.keys.contains(&to))
+                });
+                let layers = heard.flat_map(|(_, l)| l.layers.iter().take(usize::from(l.shown)));
+                files.extend(layers.map(|l| l.media).filter(|m| lost.contains(m)));
             }
         }
         Missing { slots, files }
@@ -531,8 +562,11 @@ struct Unit {
     others: BTreeSet<LaneId>,
     /// In a pass that takes it, some of what the song plays here is not heard.
     partial: bool,
-    /// Those of `strips` with loops, which such a pass does not play.
+    /// Those of `strips` that loops play through, which such a pass does not
+    /// play. One with an output of its own plays on.
     loops: BTreeSet<StripId>,
+    /// Those with any loops: none is in the new file.
+    loopers: BTreeSet<StripId>,
     /// All that keys `strips`.
     keys: BTreeSet<StripId>,
 }
@@ -591,14 +625,19 @@ fn units(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<Unit> {
                     others: c.others.clone(),
                     partial: !c.others.is_empty() || rest.contains(&through),
                     loops: BTreeSet::new(),
+                    loopers: BTreeSet::new(),
                     keys: BTreeSet::new(),
                 });
             }
             if let Some(u) = out.last_mut() {
                 u.strips.insert(c.strip);
                 // A bypassed looper is silent in the song too.
-                if loopers(m, c.strip).any(|p| !p.bypass) {
+                let own = BTreeSet::from([c.strip]);
+                if loopers(m, c.strip).any(|p| loop_reaches(c.strip, p, &own)) {
                     u.loops.insert(c.strip);
+                }
+                if loopers(m, c.strip).any(|p| !p.bypass) {
+                    u.loopers.insert(c.strip);
                 }
             }
         }
@@ -609,18 +648,23 @@ fn units(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<Unit> {
     out
 }
 
-/// `doc` with no loops on `strips`.
+/// `doc` without the loops that play through `strips`. One with an output of
+/// its own stays, as a key may hear it, if the song plays it.
 fn without_loops(
     mut doc: Document,
     strips: impl IntoIterator<Item = StripId>,
 ) -> Result<Document, ModelError> {
     for strip in strips {
-        let slots: Vec<_> = loopers(doc.mixer(), strip).map(|p| p.id).collect();
-        for slot in slots {
-            let clear = LooperCmd::Clear {
-                slot,
-                loops: [true, true],
-            };
+        // Without Loop 1 it would be the turn of Loop 2.
+        let goes = |x: &LoopSet| {
+            let goes = |i: usize, l: &LoopRow| l.output.is_none() || !x.starts(i);
+            let [one, two] = &x.loops;
+            [goes(0, one), goes(1, two)]
+        };
+        let slots = loopers(doc.mixer(), strip);
+        let slots = slots.filter_map(|p| Some((p.id, goes(p.looper.as_deref()?))));
+        for (slot, loops) in slots.collect::<Vec<_>>() {
+            let clear = LooperCmd::Clear { slot, loops };
             doc = apply(&doc, &Command::Looper(clear))?.doc;
         }
     }
@@ -928,7 +972,7 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
         )),
     }
     let units = units(doc, seq, &ready.parts);
-    let own = units.iter().flat_map(|u| &u.loops);
+    let own = units.iter().flat_map(|u| &u.loopers);
     out.extend(own.map(|s| {
         format!(
             "The loops on {} are left out. Use To Track in the looper.",

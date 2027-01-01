@@ -6,6 +6,7 @@ use super::stale::Stale;
 use super::*;
 use core_engine::fixtures::{Builder, Q};
 use core_model::automation::{SendIndex, fader_norm};
+use core_model::command::looper::LoopChange;
 use core_model::command::{GroupCmd, LaneCmd, MixerCmd, NewLoop, NewMedia, RegionCmd, SequenceCmd};
 use core_model::event::{EventSpec, Fade};
 use core_model::ids::{AnyId, DestId, VcaId};
@@ -165,18 +166,34 @@ impl Song {
     fn looper(&mut self, strip: StripId) -> PluginInstanceId {
         let looper = core_host::builtin::looper::looper_ref();
         let slot = self.b.insert(strip, looper).unwrap();
+        self.layer(slot, 0);
+        slot
+    }
+
+    /// Where a loop goes.
+    fn route(&mut self, slot: PluginInstanceId, loop_: u8, output: Option<Output>) {
+        let change = LoopChange::Output(output);
+        self.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_,
+            change,
+        }));
+    }
+
+    fn layer(&mut self, slot: PluginInstanceId, loop_: u8) {
         let seq = self.seq;
+        let n = self.doc().media().len();
         self.run(Command::Looper(LooperCmd::AddLayer {
             slot,
             seq,
-            loop_: 0,
+            loop_,
             media: NewMedia {
-                path: format!("Media/Loops/{}.caf", slot.0),
+                path: format!("Media/Loops/{n}.caf"),
                 sample_rate: 48_000,
                 channels: 2,
                 length_frames: 48_000,
                 content_hash: "00".into(),
-                name: "Loop 1".into(),
+                name: format!("Loop {}", loop_ + 1),
             },
             row: NewLoop {
                 unit: LoopUnit::Beats,
@@ -192,7 +209,6 @@ impl Song {
                 reversed: false,
             },
         }));
-        slot
     }
 
     fn ask(&self, lanes: &[LaneId], regions: &[EventId]) -> InPlaceRequestRow {
@@ -950,4 +966,163 @@ fn a_track_that_is_gone_changes_only_its_own_part() {
     assert_eq!(now.parts.len(), 2);
     assert!(before.parts[0] == now.parts[0]);
     assert!(before.parts[1] != now.parts[1]);
+}
+
+/// Bass, ducked by the bus Key, which gets Loop 1 of the looper on Other.
+fn ducked_by_a_loop() -> (Ducked, PluginInstanceId, Output) {
+    let mut x = ducked();
+    let key = Output::Bus(x.s.doc().plugin_slot(x.slot).unwrap().sidechain.unwrap());
+    let looper = x.s.looper(x.other.strip);
+    x.s.layer(looper, 1);
+    x.s.route(looper, 0, Some(key));
+    (x, looper, key)
+}
+
+#[test]
+fn a_loop_that_goes_to_a_key_is_heard() {
+    type Edit = fn(&mut Ducked, PluginInstanceId);
+    let same = |edit: Edit| {
+        let (mut x, looper, _) = ducked_by_a_loop();
+        let before = x.depends();
+        edit(&mut x, looper);
+        before == x.depends()
+    };
+    let changes: [(&str, Edit); 8] = [
+        ("its output", |x, l| x.s.route(l, 0, None)),
+        ("the other loop comes too", |x, l| {
+            let key = x.s.doc().plugin_slot(x.slot).unwrap().sidechain;
+            x.s.route(l, 1, key.map(Output::Bus));
+        }),
+        ("its level", |x, slot| {
+            let (loop_, change) = (0, LoopChange::Level(-6.0));
+            let cmd = LooperCmd::Set {
+                slot,
+                loop_,
+                change,
+            };
+            x.s.run(Command::Looper(cmd));
+        }),
+        ("a clear", |x, slot| {
+            let loops = [true, false];
+            x.s.run(Command::Looper(LooperCmd::Clear { slot, loops }));
+        }),
+        ("a bypass", |x, slot| {
+            x.s.mixer(MixerCmd::SetBypass { slot, bypass: true });
+        }),
+        ("its channel's mute", |x, _| {
+            let (strip, mute) = (x.other.strip, true);
+            x.s.mixer(MixerCmd::SetMute { strip, mute });
+        }),
+        ("a mute that is drawn there", |x, _| {
+            let mute = move_at(AutomationTarget::StripMute(x.other.strip));
+            x.s.notes(x.kick.lane, mute);
+        }),
+        ("a VCA's mute", |x, _| {
+            let (vca, mute) = (x.s.vca(x.other.strip), true);
+            x.s.run(Command::Groups(GroupCmd::SetVcaMute { vca, mute }));
+        }),
+    ];
+    for (what, edit) in changes {
+        assert!(!same(edit), "{what}");
+    }
+    // Nothing else of its channel reaches the bass.
+    let others: [(&str, Edit); 5] = [
+        ("nothing", |_, _| {}),
+        ("its channel's fader", |x, _| {
+            x.s.mixer(gain(x.other.strip));
+        }),
+        ("a note there", |x, _| {
+            x.s.notes(x.other.lane, vec![note(2, 1)]);
+        }),
+        ("a plug-in there", |x, _| {
+            x.s.b.insert(x.other.strip, plugin("Echo")).unwrap();
+        }),
+        ("a VCA's fader", |x, _| {
+            let (vca, gain_db) = (x.s.vca(x.other.strip), -6.0);
+            x.s.run(Command::Groups(GroupCmd::SetVcaLevel { vca, gain_db }));
+        }),
+    ];
+    for (what, edit) in others {
+        assert!(same(edit), "{what}");
+    }
+    // The user is told whose loop it is.
+    let (x, looper, _) = ducked_by_a_loop();
+    assert_eq!(
+        told(x, |x| x.s.route(looper, 0, None)),
+        "Other, which Bass listens to, changed while Bass was being bounced, \
+         so nothing was added."
+    );
+}
+
+/// A key's loop with an output of its own is not in what the bass hears.
+#[test]
+fn a_keys_loop_that_goes_elsewhere_is_not_heard() {
+    let mut x = ducked();
+    let looper = x.s.looper(x.kick.strip);
+    let here = x.depends();
+    x.s.route(looper, 0, Some(Output::Master));
+    let away = x.depends();
+    assert!(here != away);
+    x.s.run(Command::Looper(LooperCmd::Set {
+        slot: looper,
+        loop_: 0,
+        change: LoopChange::Level(-6.0),
+    }));
+    assert!(away == x.depends());
+}
+
+#[test]
+fn a_loop_that_goes_to_a_key_and_is_missing_is_asked_about() {
+    let (mut x, looper, key) = ducked_by_a_loop();
+    let set = x.s.doc().plugin_slot(looper).unwrap().looper.clone();
+    let [one, two] = [0, 1].map(|i| set.as_ref().unwrap().loops[i].layers[0].media);
+    let asked = |x: &Ducked, media: MediaId| {
+        let gone = Gone {
+            slots: &BTreeSet::new(),
+            media: &[(media, OfflineReasonRow::Missing)].into(),
+        };
+        let ask = x.s.ask(&[x.bass.lane], &[]);
+        check(x.s.doc(), &ask, &gone, TAIL).unwrap().question
+    };
+    let question = |name| Some(format!("{name} is missing. Bounce Bass without it?"));
+    assert_eq!(asked(&x, one), question("Loop 1"));
+    assert_eq!(asked(&x, two), None, "it stays on its channel");
+    x.s.route(looper, 0, None);
+    x.s.route(looper, 1, Some(key));
+    assert_eq!(asked(&x, one), None);
+    assert_eq!(asked(&x, two), question("Loop 2"));
+}
+
+/// The kick's own file is without its loops, but the bass hears the one that
+/// goes to its key, in the same pass.
+#[test]
+fn a_loop_that_goes_to_a_key_stays_in_the_pass() {
+    let (mut s, _, _) = Song::new();
+    let kick = s.track("Kick");
+    let bass = s.track("Bass");
+    let bus = s.b.bus("Key").unwrap();
+    s.key(bass.strip, bus);
+    let looper = s.looper(kick.strip);
+    s.layer(looper, 1);
+    s.route(looper, 0, Some(Output::Bus(bus)));
+    let both = [kick.lane, bass.lane];
+    let stay = |s: &Song| {
+        let p = s.plan(&both);
+        assert_eq!(taken_by(&p), [[kick.strip, bass.strip]]);
+        let set = p.passes[0].doc.plugin_slot(looper).unwrap().looper.clone();
+        set.unwrap().loops.each_ref().map(|l| !l.layers.is_empty())
+    };
+    assert_eq!(stay(&s), [true, false]);
+    // When they take turns, Loop 2 is silent while Loop 1 is on. It must not
+    // start for want of it.
+    s.route(looper, 0, None);
+    s.route(looper, 1, Some(Output::Bus(bus)));
+    assert_eq!(stay(&s), [false, true]);
+    s.run(Command::Looper(LooperCmd::SetOptions {
+        slot: looper,
+        take_turns: true,
+        stop_at: core_model::looper::LoopStopAt::LoopEnd,
+        with_song: true,
+    }));
+    assert_eq!(stay(&s), [false, false]);
 }

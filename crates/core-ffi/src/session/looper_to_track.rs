@@ -250,6 +250,7 @@ impl Session {
             in_range: plan.in_range,
             // The output may have changed since the plan.
             effects_not_copied: effects_not_copied(inner.doc(), slot, id),
+            warnings: made.warnings,
         })
     }
 }

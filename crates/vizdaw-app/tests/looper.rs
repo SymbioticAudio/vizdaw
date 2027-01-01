@@ -294,6 +294,11 @@ fn to_track_is_a_job_that_says_what_it_made() {
         copies,
         in_range: copies > 1,
         effects_not_copied,
+        warnings: Vec::new(),
+    };
+    let cut = ToTrackReport {
+        warnings: vec!["Loop 2 ends where the song ended.".into()],
+        ..made(false, 1, 1, false)
     };
     let two = LoopId::Two;
     for (split, report, says) in [
@@ -312,6 +317,11 @@ fn to_track_is_a_job_that_says_what_it_made() {
             true,
             made(true, 4, 3, false),
             "Loop 2 is on 3 new tracks, one for each layer, 4 copies on each.",
+        ),
+        (
+            false,
+            cut,
+            "Loop 2 is on a new track. Loop 2 ends where the song ended.",
         ),
     ] {
         f.clear_calls();

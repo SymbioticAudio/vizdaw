@@ -526,6 +526,75 @@ fn one_pass_at_the_nearest_beat_to_the_playhead() {
     x.s.close().unwrap();
 }
 
+/// Another track loops to the song's end, so the song gets no longer and
+/// the report says why the region is short. Also on a track that is locked and
+/// hidden.
+#[test]
+fn near_the_songs_end_it_ends_there() {
+    use core_model::command::{LaneCmd, RegionCmd};
+    use core_model::event::{EventSpec, LoopCount};
+    let _g = serial();
+    for (followed, flags) in [(true, false), (false, false), (true, true)] {
+        let mut a = Song::new();
+        let (strip, song) = (a.strip, a.seq);
+        let slot = a.looper(strip);
+        a.plain(slot, SLOT_ONE, Long::Beats(3));
+        if followed {
+            let lanes = &a.b.doc().sequence(song).unwrap().lanes;
+            let (seq, lane) = (song, lanes.last().unwrap().id);
+            let note = EventBody::note(60, 100, Tick(Q));
+            let insert = RegionCmd::Insert {
+                seq,
+                lane,
+                tick: Tick(0),
+                length: Tick(Q),
+                name: None,
+                events: vec![EventSpec::new(Tick(0), note)],
+            };
+            a.b.run(Command::Region(insert)).unwrap();
+            let take = a.b.doc().lane(seq, lane).unwrap().active().unwrap();
+            let is_region =
+                |e: &&core_model::event::Event| matches!(e.body, EventBody::MidiRegion { .. });
+            let regions = take.events.values().filter(is_region);
+            let fill = RegionCmd::SetLoop {
+                regions: regions.map(|e| e.id).collect(),
+                loop_count: LoopCount::Fill,
+            };
+            a.b.run(Command::Region(fill)).unwrap();
+        }
+        if flags {
+            let keys = a.b.doc().sequence(song).unwrap().lanes[0].id;
+            let (seq, lanes) = (song, vec![keys]);
+            for cmd in [
+                LaneCmd::SetHidden {
+                    seq,
+                    lanes: lanes.clone(),
+                    hidden: true,
+                },
+                LaneCmd::SetLocked {
+                    seq,
+                    lanes,
+                    locked: true,
+                },
+            ] {
+                a.b.run(Command::Lane(cmd)).unwrap();
+            }
+        }
+        let x = a.open();
+        // The song is 32 beats long.
+        x.s.locate(31 * Q).unwrap();
+        let made = x.put(slot, SLOT_ONE, false);
+        let copies = x.copies(made.tracks[0]);
+        let beats = if followed { 1 } else { 3 };
+        assert_eq!((copies.len(), copies[0].tick), (1, 31 * Q));
+        assert_eq!(copies[0].length, beats * BEAT as u64, "{followed}");
+        let says = "Loop 1 ends where the song ended, so that other tracks play as before.";
+        let want: &[&str] = if followed { &[says] } else { &[] };
+        assert_eq!(made.warnings, want);
+        x.s.close().unwrap();
+    }
+}
+
 /// The beat is the meter's, and a pickup has beats too.
 #[test]
 fn the_nearest_beat_follows_the_meter_and_never_comes_before_the_song() {

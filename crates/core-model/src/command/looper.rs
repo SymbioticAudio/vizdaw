@@ -4,6 +4,7 @@
 
 use super::Report;
 use super::audio::{self, AudioCmd};
+use super::bounce::{Before, Made, keep_song_end};
 use super::media::{NewMedia, add_file};
 use super::new_audio_track::{add_audio_track, index_below};
 use crate::document::{Document, MediaOrigin, SlotOwner};
@@ -15,6 +16,7 @@ use crate::looper::{
 };
 use crate::mixer::{Output, StripKind};
 use crate::mixer_rules::check_routing;
+use crate::query::seq_length;
 use crate::time::Tick;
 use std::sync::Arc;
 
@@ -148,6 +150,9 @@ pub enum LooperCmd {
     /// at the end. Each has a channel of its own with the output, fader and
     /// pan of the looper's, or for a loop with an output of its own with that,
     /// at 0 dB and centred. The loop stays as it is.
+    ///
+    /// A copy that would make the song longer, and change what other tracks
+    /// play by that, ends where the song ended, with a warning.
     ToTrack {
         /// The looper.
         slot: PluginInstanceId,
@@ -293,6 +298,7 @@ pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<u
 
 /// Makes one track of audio that `strip` played, at `index`; its media is of
 /// `origin`. `routed` is where it went if not through the rest of `strip`.
+/// Returns its regions.
 fn add_track(
     d: &mut Document,
     seq: SeqId,
@@ -301,7 +307,7 @@ fn add_track(
     t: &LoopTrack,
     origin: MediaOrigin,
     r: &mut Report,
-) -> Result<()> {
+) -> Result<Vec<Made>> {
     let media = add_file(d, &t.media, origin, r)?;
     let own = d.mixer().strip(strip)?;
     let set = match routed {
@@ -312,9 +318,10 @@ fn add_track(
     };
     let (lane, new) = add_audio_track(d, seq, index, &t.name, r)?;
     if let Some((output, gain_db, pan)) = set {
-        let new = d.mixer_mut().strip_mut(new)?;
-        (new.output, new.gain_db, new.pan) = (output, gain_db, pan);
+        let s = d.mixer_mut().strip_mut(new)?;
+        (s.output, s.gain_db, s.pan) = (output, gain_db, pan);
     }
+    let mut made = Vec::with_capacity(t.copies.len());
     for copy in &t.copies {
         let region = AudioCmd::Insert {
             seq,
@@ -328,8 +335,15 @@ fn add_track(
             fade_out: Fade::default(),
         };
         audio::apply(d, &region, r)?;
+        if let Some(AnyId::Event(region)) = r.created.last() {
+            made.push(Made {
+                lane,
+                strip: new,
+                region: *region,
+            });
+        }
     }
-    Ok(())
+    Ok(made)
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result<()> {
@@ -418,8 +432,10 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             let row = set.and_then(|s| s.loops.get(usize::from(*loop_)));
             let routed = row.and_then(|l| l.output);
             let first = index_below(d, *seq, strip)?;
+            let before = d.clone();
+            let (mut made, mut names) = (Vec::new(), Vec::new());
             for (i, t) in tracks.iter().enumerate() {
-                add_track(
+                let new = add_track(
                     d,
                     *seq,
                     first + i,
@@ -428,6 +444,14 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
                     MediaOrigin::Looped,
                     r,
                 )?;
+                names.extend(new.iter().map(|_| t.name.clone()));
+                made.extend(new);
+            }
+            // One that starts there is meant to make the song longer.
+            let end = seq_length(&before, *seq)?;
+            if tracks.iter().flat_map(|t| &t.copies).all(|c| c.tick < end) {
+                let before = Before::new(&before, *seq, &[])?;
+                keep_song_end(d, &before, &made, &names, r)?;
             }
             Ok(())
         }

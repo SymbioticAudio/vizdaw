@@ -2533,6 +2533,7 @@ fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
         copies: 4,
         in_range: true,
         effects_not_copied: true,
+        warnings: Vec::new(),
     });
     r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
     let p = json!({ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } });

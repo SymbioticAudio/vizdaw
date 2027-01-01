@@ -104,7 +104,7 @@ In Settings ▸ Keys, find the command, choose **Learn MIDI** and press the peda
 
 ## To Track
 
-**To Track** puts the loop on a new audio track, at the playhead on the nearest beat. A Free loop goes exactly at the playhead. [[cmd:looper.to_track]] does the same by command.
+**To Track** puts the loop on a new audio track, at the playhead on the nearest beat. A Free loop goes exactly at the playhead. Near the end of the song the new region ends where the song ended, if a longer song would change what other tracks play; the status line says so. [[cmd:looper.to_track]] does the same by command.
 - With the song's loop on, it fills the loop range with copies and cuts the last one to fit.
 - With more than one layer, choose **Mixed** or **One Track per Layer**.
 - The loop's level, Half and Reverse are in the new audio.

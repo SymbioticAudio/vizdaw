@@ -1,0 +1,440 @@
+//! Bounce in Place with loops that have an output of their own: the song
+//! sounds the same after it, or it says what differs.
+//!
+//! The song is bounced to a file before and after, which plays its loops as
+//! Play does (`looper_routes.rs`).
+//!
+//! One test at a time: the engine host is process-wide.
+
+mod common;
+#[path = "common/in_place.rs"]
+mod in_place;
+
+use core_engine::fixtures::Q;
+use core_host::builtin::builtin_ref;
+use core_host::builtin::looper::looper_ref;
+use core_media::caf::{CafWriter, WriteMode};
+use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
+use core_model::command::{Command, MixerCmd, NewMedia};
+use core_model::event::{EventBody, EventSpec};
+use core_model::ids::{LaneId, PluginInstanceId, StripId};
+use core_model::looper::{LoopStopAt, LoopUnit};
+use core_model::mixer::{Output, ParamId, StripKind};
+use core_model::time::Tick;
+use in_place::*;
+use std::path::Path;
+use vizdaw_ffi::{BitDepthRow, BounceRequestRow, EditCommand, JobStateRow, LaneEdit};
+
+type Frames = Vec<[f32; 2]>;
+
+/// Four bars.
+const SONG: usize = 16 * BEAT as usize;
+
+/// The song, and the files of its loops.
+struct Loops {
+    s: Song,
+    files: Vec<(String, Vec<f32>)>,
+}
+
+/// A track with an instrument of its own.
+#[derive(Clone, Copy)]
+struct Track {
+    lane: LaneId,
+    strip: StripId,
+}
+
+/// Never the same twice, at −14 dB.
+fn noise(seed: u64) -> impl Fn(usize) -> f32 {
+    move |i| {
+        let mut x = (i as u64 ^ (seed << 40)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x = (x ^ (x >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        ((x >> 40) as f32 / (1u64 << 23) as f32 - 1.0) * 0.2
+    }
+}
+
+impl Loops {
+    /// "Pad" plays from beat 1 to 13, and "End" keeps the song going for four
+    /// bars.
+    fn new() -> Loops {
+        let mut s = Song::new();
+        let pad = s.pad;
+        let tune = |i: i64| {
+            let pitch = 50 + [0, 7, 3, 10][(i % 4) as usize];
+            EventSpec::new(Tick((1 + i) * Q), EventBody::note(pitch, 60_000, Tick(Q)))
+        };
+        s.notes(pad, (0..12).map(tune).collect());
+        let files = Vec::new();
+        let mut x = Loops { s, files };
+        let end = x.track("End");
+        x.s.notes(end.lane, vec![note(15, 1)]);
+        x
+    }
+
+    fn mix(&mut self, c: MixerCmd) {
+        self.s.run(Command::Mixer(c));
+    }
+
+    fn track(&mut self, name: &str) -> Track {
+        let instrument = plugin("vizdaw.test.synth4", "Test Synth 4-Out");
+        let (synth, _) = self.s.b.plugin_dest(name, instrument).unwrap();
+        let strip = self.s.b.strip_of(StripKind::Instrument(synth)).unwrap();
+        let lane = self.s.b.lane(self.s.seq, name, Some(synth)).unwrap();
+        Track { lane, strip }
+    }
+
+    /// A looper on `strip` whose loops go to `outputs`: Loop 1 is three beats
+    /// long and Loop 2 is two.
+    fn looper(&mut self, strip: StripId, outputs: &[Option<Output>]) -> PluginInstanceId {
+        let slot = self.s.b.insert(strip, looper_ref()).unwrap();
+        for (loop_, (output, beats)) in (0u8..).zip(outputs.iter().zip([3, 2])) {
+            let n = self.files.len() + 1;
+            let frames = beats as usize * BEAT as usize;
+            let sound: Vec<f32> = (0..frames).map(noise(n as u64)).collect();
+            let name = format!("Loop {n}");
+            self.s.run(Command::Looper(LooperCmd::AddLayer {
+                slot,
+                seq: self.s.seq,
+                loop_,
+                media: NewMedia {
+                    path: format!("Media/{name}.caf"),
+                    sample_rate: RATE,
+                    channels: 2,
+                    length_frames: frames as u64,
+                    content_hash: self.hash(&sound),
+                    name: name.clone(),
+                },
+                row: NewLoop {
+                    unit: LoopUnit::Beats,
+                    count: 0,
+                    beats: Some(beats),
+                    frames_exact: frames as f64,
+                    rate: f64::from(RATE),
+                    bpm: 120.0,
+                    beats_per_bar: 4,
+                    offset_beats: 0.0,
+                    on: true,
+                    speed: 1.0,
+                    reversed: false,
+                },
+            }));
+            self.files.push((name, sound));
+            let change = LoopChange::Output(*output);
+            self.s.run(Command::Looper(LooperCmd::Set {
+                slot,
+                loop_,
+                change,
+            }));
+        }
+        slot
+    }
+
+    /// The hash of the file that `saved` writes.
+    fn hash(&self, sound: &[f32]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let depth = self.s.b.doc().settings().format.depth;
+        let (path, mode) = (dir.path().join("x.caf"), WriteMode::Normal);
+        let mut w = CafWriter::create(&path, RATE, 2, depth, mode).unwrap();
+        let both: Vec<f32> = sound.iter().flat_map(|x| [*x; 2]).collect();
+        w.write(&both).unwrap();
+        w.finish().unwrap().content_hash
+    }
+
+    /// A compressor on `on` that `from` presses down.
+    fn duck(&mut self, on: StripId, from: StripId) -> PluginInstanceId {
+        let slot = self.s.key(on, from, builtin_ref("compressor").unwrap());
+        let params = [(1, -30.0), (2, 8.0), (4, 1.0), (5, 150.0)];
+        let params = params.map(|(id, v)| (ParamId(id), v)).to_vec();
+        self.mix(MixerCmd::SetPluginParams { slot, params });
+        slot
+    }
+
+    fn saved(self) -> Disk {
+        let files = self.files.iter();
+        let files: Vec<_> = files.map(|(n, x)| (n.as_str(), x.as_slice())).collect();
+        self.s.saved(&files)
+    }
+}
+
+impl Disk {
+    /// What the song sounds like.
+    #[track_caller]
+    fn sound(&self) -> Frames {
+        let path = self.dir.path().join("mix.wav");
+        let job = self.x.s.bounce(BounceRequestRow {
+            depth: BitDepthRow::Float32,
+            replace: true,
+            ..mix(self.x.seq, self.dir.path())
+        });
+        let row = self.wait(job.unwrap());
+        assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+        assert_eq!(row.problems, Vec::<String>::new());
+        read_wav(&path)
+    }
+
+    /// Bounces `lanes` in place, and returns the new tracks with what the job
+    /// says.
+    #[track_caller]
+    fn in_place(&self, lanes: &[LaneId]) -> (Vec<u64>, Vec<String>) {
+        let row = self.wait(self.start(lanes).unwrap());
+        assert_eq!(row.state, JobStateRow::Done, "{row:?}");
+        assert_eq!(row.problems, Vec::<String>::new());
+        let report = self.x.s.bounce_in_place_report(row.id).unwrap();
+        (report.new_lanes, report.sentences)
+    }
+
+    /// The song sounds the same after a bounce of `lanes`, which are muted.
+    #[track_caller]
+    fn same_after(&self, lanes: &[LaneId], what: &str) -> Vec<String> {
+        let before = self.sound();
+        let (new, said) = self.in_place(lanes);
+        assert_eq!(new.len(), lanes.len(), "{what}");
+        let doc = self.song();
+        let muted = |l: &LaneId| doc.lane(self.x.seq, *l).unwrap().mute;
+        assert!(lanes.iter().all(muted), "{what}");
+        near(&self.sound(), &before, what);
+        said
+    }
+
+    fn song(&self) -> core_model::document::Document {
+        core_model::file::from_json(&self.x.s.debug_document_json()).unwrap()
+    }
+
+    fn lane_names(&self) -> Vec<String> {
+        let doc = self.song();
+        let lanes = &doc.sequence(self.x.seq).unwrap().lanes;
+        lanes.iter().map(|l| l.name.clone()).collect()
+    }
+}
+
+/// The frames of a float WAV.
+fn read_wav(p: &Path) -> Frames {
+    let b = std::fs::read(p).unwrap();
+    let mut at = 12;
+    while at + 8 <= b.len() {
+        let n = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+        if &b[at..at + 4] == b"data" {
+            let f = |c: &[u8]| f32::from_le_bytes(c.try_into().unwrap());
+            let frames = b[at + 8..at + 8 + n].chunks_exact(8);
+            return frames.map(|c| [f(&c[..4]), f(&c[4..])]).collect();
+        }
+        at += 8 + n + (n & 1);
+    }
+    panic!("no data in {}", p.display());
+}
+
+fn loudest(x: &[[f32; 2]]) -> f32 {
+    x.as_flattened().iter().fold(0.0, |m, s| m.max(s.abs()))
+}
+
+/// How far the two are apart at most, over the song.
+fn apart(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
+    let (a, b) = (a[..SONG].as_flattened(), b[..SONG].as_flattened());
+    a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
+}
+
+/// The same to within 1e-6: the channels are added in another order.
+#[track_caller]
+fn near(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
+    // Beat 14, where only loops play.
+    let rest = &want[14 * BEAT as usize..15 * BEAT as usize];
+    assert!(loudest(rest) > 0.05, "{what}: no loop is heard");
+    let off = apart(got, want);
+    assert!(off <= 1e-6, "{what}: {off:e} off");
+}
+
+const LEFT_OUT: &str = "The loops on Synth are left out. Use To Track in the looper.";
+
+/// The looper's own channel, a bus and the main output.
+fn outputs(x: &mut Loops) -> [Option<Output>; 3] {
+    let bus = Output::Bus(x.s.b.bus("Echo").unwrap());
+    [None, Some(bus), Some(Output::Master)]
+}
+
+#[test]
+fn a_routed_loop_is_left_out() {
+    let _g = serial();
+    let made = |i: usize| {
+        let mut x = Loops::new();
+        let (pad, strip) = (x.s.pad, x.s.strip);
+        let to = outputs(&mut x)[i];
+        x.looper(strip, &[to, None]);
+        let d = x.saved();
+        assert_eq!(d.x.tracks(&[pad]).notes, [LEFT_OUT]);
+        let file = d.made(d.start(&[pad]).unwrap()).remove(0);
+        done(d.x);
+        (file.tick, file.left)
+    };
+    let own = made(0);
+    assert!(made(1) == own, "to a bus");
+    assert!(made(2) == own, "to Master");
+}
+
+/// The loops play on from the old channel, each to where it went.
+#[test]
+fn the_song_sounds_the_same_with_loops_routed_away() {
+    let _g = serial();
+    for (one, two) in [(0, 0), (1, 0), (0, 2), (1, 2), (2, 2), (1, 1)] {
+        let mut x = Loops::new();
+        let (pad, strip) = (x.s.pad, x.s.strip);
+        let to = outputs(&mut x);
+        x.looper(strip, &[to[one], to[two]]);
+        // What the loops with an output of their own do not go through.
+        let gain_db = -7.0;
+        x.mix(MixerCmd::SetGain { strip, gain_db });
+        x.s.gain(strip, 0.5);
+        let d = x.saved();
+        d.same_after(&[pad], &format!("Loop 1 to {one}, Loop 2 to {two}"));
+        done(d.x);
+    }
+}
+
+/// A mute is free on a locked track, and a hidden one sounds.
+#[test]
+fn the_song_sounds_the_same_with_a_hidden_and_locked_track() {
+    let _g = serial();
+    let mut x = Loops::new();
+    let (pad, strip) = (x.s.pad, x.s.strip);
+    let to = outputs(&mut x);
+    x.looper(strip, &[to[1], to[2]]);
+    let d = x.saved();
+    let (seq, lanes) = (d.x.seq.0, vec![pad.0]);
+    let locked = LaneEdit::SetLocked {
+        seq,
+        lanes: lanes.clone(),
+        locked: true,
+    };
+    let hidden = LaneEdit::SetHidden {
+        seq,
+        lanes,
+        hidden: true,
+    };
+    for edit in [locked, hidden] {
+        d.x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    }
+    d.same_after(&[pad], "hidden and locked");
+    done(d.x);
+}
+
+/// Nothing of it is in the new file, and the bus plays it as before.
+#[test]
+fn a_loop_of_another_track_in_the_tracks_bus() {
+    let _g = serial();
+    let mut x = Loops::new();
+    let (pad, strip) = (x.s.pad, x.s.strip);
+    let bus = x.s.b.bus("Group").unwrap();
+    let output = Output::Bus(bus);
+    x.mix(MixerCmd::SetOutput { strip, output });
+    let other = x.track("Other");
+    x.looper(other.strip, &[Some(output), None]);
+    // What the two do to each other there.
+    x.duck(bus, other.strip);
+    let d = x.saved();
+    assert_eq!(d.x.tracks(&[pad]).notes, Vec::<String>::new());
+    d.same_after(&[pad], "a loop in the track's bus");
+    done(d.x);
+}
+
+/// "Pad", ducked by the bus "Key", and a looper on "Kick" whose loops go to
+/// `outputs`, where 1 is that bus.
+fn keyed(outputs: [usize; 2], take_turns: bool) -> (Disk, [LaneId; 2], PluginInstanceId) {
+    let mut x = Loops::new();
+    let (pad, strip) = (x.s.pad, x.s.strip);
+    let kick = x.track("Kick");
+    x.s.notes(kick.lane, vec![note(2, 1)]);
+    let key = x.s.b.bus("Key").unwrap();
+    let to = [None, Some(Output::Bus(key)), Some(Output::Master)];
+    let slot = x.looper(kick.strip, &outputs.map(|i| to[i]));
+    x.s.run(Command::Looper(LooperCmd::SetOptions {
+        slot,
+        take_turns,
+        stop_at: LoopStopAt::LoopEnd,
+        with_song: true,
+    }));
+    x.duck(strip, key);
+    (x.saved(), [pad, kick.lane], slot)
+}
+
+/// Loop 1 of another channel goes to the bus that keys the compressor of the
+/// bounced one.
+#[test]
+fn a_key_bus_hears_a_routed_loop() {
+    let _g = serial();
+    let file = |outputs| {
+        let (d, [pad, _], _) = keyed(outputs, false);
+        let left = d.made(d.start(&[pad]).unwrap()).remove(0).left;
+        done(d.x);
+        left
+    };
+    let (with, without) = (file([1, 0]), file([0, 0]));
+    let off = with.iter().zip(&without);
+    let off = off.fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(off > 0.05, "the loop does not duck the pad: {off}");
+    for (outputs, take_turns) in [
+        ([1, 0], false),
+        ([1, 2], false),
+        // Loop 2 is silent, also in a pass without Loop 1.
+        ([0, 1], true),
+        ([0, 1], false),
+    ] {
+        let (d, [pad, kick], _) = keyed(outputs, take_turns);
+        // The kick alone, the pad alone, and both in one pass.
+        for lanes in [vec![pad], vec![kick], vec![pad, kick]] {
+            let what = format!("{outputs:?}, turns {take_turns}, {lanes:?}");
+            d.same_after(&lanes, &what);
+            d.x.s.undo().unwrap();
+        }
+        done(d.x);
+    }
+}
+
+/// As with a send that changes: the file is not what the song plays now.
+#[test]
+fn an_output_changed_during_the_render() {
+    let _g = serial();
+    let (d, [pad, _], slot) = keyed([1, 0], false);
+    let lanes = d.lane_names();
+    d.x.s.debug_hold_jobs(true).unwrap();
+    let job = d.start(&[pad]).unwrap();
+    let change = LoopChange::Output(Some(Output::Master));
+    let away = LooperCmd::Set {
+        slot,
+        loop_: 0,
+        change,
+    };
+    d.x.s.looper_edit(away).unwrap();
+    d.x.s.debug_hold_jobs(false).unwrap();
+    let row = d.wait(job);
+    assert_eq!(row.state, JobStateRow::Failed, "{row:?}");
+    let why = "Kick, which Pad listens to, changed while Pad was being bounced, \
+               so nothing was added.";
+    assert_eq!(row.message.as_deref(), Some(why));
+    assert_eq!(d.lane_names(), lanes);
+    done(d.x);
+}
+
+/// A plug-in that listens to the channel never hears the loops that go
+/// elsewhere, so it can listen to the new one. With a loop that stays it is
+/// named.
+#[test]
+fn a_plug_in_that_listens_to_the_bounced_channel() {
+    let _g = serial();
+    let listens = |one: usize, two: usize| {
+        let mut x = Loops::new();
+        let (pad, strip) = (x.s.pad, x.s.strip);
+        let to = outputs(&mut x);
+        x.looper(strip, &[to[one], to[two]]);
+        let bass = x.track("Bass");
+        x.s.notes(bass.lane, vec![note(1, 12)]);
+        x.duck(bass.strip, strip);
+        (x.saved(), pad)
+    };
+    let (d, pad) = listens(1, 2);
+    let said = d.same_after(&[pad], "all loops away");
+    assert!(!said.iter().any(|s| s.contains("listens")), "{said:?}");
+    done(d.x);
+    let (d, pad) = listens(1, 0);
+    let (_, said) = d.in_place(&[pad]);
+    let named = "Bass: Compressor still listens to Synth. Check its sidechain.";
+    assert!(said.iter().any(|s| s == named), "{said:?}");
+    done(d.x);
+}

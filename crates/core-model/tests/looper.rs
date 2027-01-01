@@ -3,18 +3,19 @@
 //! commands with undo.
 
 use core_model::command::{
-    AudioCmd, Command, LaneCmd, LoopChange, LoopCopy, LoopTrack, LooperCmd, MediaCmd, MixerCmd,
-    NewLoop, NewMedia, RoutingCmd, SequenceCmd,
+    AudioCmd, Command, EventCmd, LaneCmd, LoopChange, LoopCopy, LoopTrack, LooperCmd, MediaCmd,
+    MixerCmd, NewLoop, NewMedia, RoutingCmd, SequenceCmd,
 };
 use core_model::document::{DestKind, Document, MediaOrigin};
-use core_model::event::{Fade, LoopCount};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::history::History;
 use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId, StripId};
 use core_model::looper::{LoopPlace, LoopRow, LoopSet, LoopStopAt, LoopUnit, MAX_LAYERS};
 use core_model::mixer::{Output, PluginFormat, PluginRef, PluginSlot};
+use core_model::query::seq_length;
 use core_model::rules::validate;
 use core_model::selection::ViewFilter;
-use core_model::time::Tick;
+use core_model::time::{PPQ, Tick};
 use core_model::{ModelError, Result};
 use std::sync::Arc;
 
@@ -1338,4 +1339,67 @@ fn an_output_may_be_set_on_an_empty_loop_and_while_it_has_layers() {
     s.set(0, LoopChange::Output(Some(Output::Master)));
     assert_eq!(s.row(0).output, Some(Output::Master));
     assert_eq!(s.layers(0).len(), 2);
+}
+
+/// A copy near the song's end does not make a longer song of it when that
+/// would change what plays to its end.
+#[test]
+fn to_track_keeps_the_end_that_another_sequence_follows() {
+    let mut s = Song::new();
+    let (slot, seq) = (s.slot, SeqId(0));
+    s.add(0, 0);
+    let first = |s: &Song, seq| s.h.doc().sequence(seq).unwrap().lanes[0].id;
+    let insert = |s: &mut Song, seq, body| {
+        let (lane, events) = (first(s, seq), vec![EventSpec::new(Tick(0), body)]);
+        s.run(Command::Event(EventCmd::Insert { seq, lane, events }));
+    };
+    insert(&mut s, seq, EventBody::note(60, 100, Tick(4 * PPQ)));
+    let end = seq_length(s.h.doc(), seq).unwrap();
+    // What is made of a file of 1,000 frames at these places: the lengths, the
+    // song's end and what is said.
+    let put = |s: &mut Song, ticks: &[i64]| {
+        let copies: Vec<_> = ticks.iter().map(|t| (*t, 0, 1_000)).collect();
+        let tracks = vec![track("One", &copies), track("Two", &copies)];
+        let loop_ = 0;
+        let r = s.run(Command::Looper(LooperCmd::ToTrack {
+            slot,
+            loop_,
+            seq,
+            tracks,
+        }));
+        let doc = s.h.doc();
+        let lengths: Vec<u64> = (r.created.iter())
+            .filter_map(|id| match id {
+                AnyId::Event(e) => match doc.event(*e).unwrap().0.body {
+                    EventBody::AudioRegion { length, .. } => Some(length),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let now = seq_length(doc, seq).unwrap();
+        s.h.undo().unwrap();
+        (lengths, now > end, r.warnings)
+    };
+    // A beat is 24,000 frames.
+    let near = end.0 - PPQ / 100;
+    let whole = |n| (vec![1_000; n], true, Vec::<String>::new());
+    assert_eq!(put(&mut s, &[near]), whole(2), "nothing follows the end");
+
+    insert(&mut s, SeqId(1), EventBody::reference(seq));
+    let says = "One and Two end where the song ended, so that other tracks play as before.";
+    let cut = |lengths: &[u64]| (lengths.to_vec(), false, vec![says.to_string()]);
+    let (lengths, longer, said) = put(&mut s, &[near]);
+    assert!((239..=241).contains(&lengths[0]), "{lengths:?}");
+    assert_eq!((lengths.clone(), longer, said), cut(&[lengths[0]; 2]));
+    // Only the last one reaches it.
+    let two = [1_000, lengths[0], 1_000, lengths[0]];
+    assert_eq!(put(&mut s, &[0, near]), cut(&two));
+    // Before it nothing changes, and who puts one after it wants it there.
+    let inside = (vec![1_000; 2], false, Vec::new());
+    assert_eq!(put(&mut s, &[0]), inside);
+    for at in [end.0, end.0 + 4 * PPQ] {
+        assert_eq!(put(&mut s, &[at]), whole(2), "{at}");
+    }
+    assert_eq!(put(&mut s, &[near, end.0]), whole(4));
 }

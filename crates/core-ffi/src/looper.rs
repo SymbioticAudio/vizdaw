@@ -122,6 +122,8 @@ pub struct ToTrackReport {
     pub in_range: bool,
     /// Effects after the looper on its strip are not on the tracks.
     pub effects_not_copied: bool,
+    /// What else to tell the user, as sentences.
+    pub warnings: Vec<String>,
 }
 
 /// The track a looper listens to.
