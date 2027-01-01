@@ -2,14 +2,18 @@
 //! the song by their registry names, and what Co-Producer's sheet says.
 //! Offline, on the fixture song, whose looper has a loop of three layers.
 
+mod common;
+
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer::PlannedRow;
 use vizdaw_ffi::co_producer_fixture::{self, Fixture, flag, int, text};
 use vizdaw_ffi::control::ControlArg;
-use vizdaw_ffi::looper::LooperRow;
+use vizdaw_ffi::looper::{LoopOutputRow, LooperRow};
+use vizdaw_ffi::mixer::StripKindRow;
 use vizdaw_ffi::{Session, VizError};
 
 use core_control::registry::ArgValue;
+use core_dsp::looper::{LoopId, LoopState, Press};
 use core_model::looper::{LoopStopAt, LoopUnit};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -418,4 +422,281 @@ fn a_dragged_level_is_one_undo_step() {
     s.end_edit().unwrap();
     s.undo().unwrap();
     assert_eq!(row(&s, slot).loops[0].level_db, 0.0);
+}
+
+// ---- A loop's output ----
+
+/// The strip named `name`.
+fn strip(s: &Session, name: &str) -> u64 {
+    let strips = s.mixer().unwrap().strips;
+    let found = strips.iter().find(|x| x.name == name);
+    found.unwrap_or_else(|| panic!("no strip {name}")).id
+}
+
+fn master(s: &Session) -> u64 {
+    let strips = s.mixer().unwrap().strips;
+    let found = strips.iter().find(|x| x.kind == StripKindRow::Master);
+    found.unwrap().id
+}
+
+fn bus(s: &Session, name: &str) -> u64 {
+    s.add_bus(name.into()).unwrap();
+    strip(s, name)
+}
+
+/// A looper added at the end of `strip`; its slot.
+fn looper_on(s: &Session, strip: u64) -> u64 {
+    let looper = core_host::builtin::looper::looper_ref();
+    s.add_insert(strip, None, (&looper).into()).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let on = strips.iter().find(|x| x.id == strip).unwrap();
+    on.inserts.last().unwrap().id
+}
+
+fn to_args(slot: u64, loop_: i64, to: &str, bus: Option<u64>) -> Args {
+    let mut more = vec![("loop", ArgValue::Int(loop_)), ("to", words(to))];
+    more.extend(bus.map(|b| ("bus", ArgValue::Int(b as i64))));
+    args(slot, &more)
+}
+
+fn outputs(s: &Session, slot: u64) -> [LoopOutputRow; 2] {
+    row(s, slot).loops.map(|l| l.output)
+}
+
+fn undo_label(s: &Session) -> Option<String> {
+    s.snapshot().unwrap().undo_label
+}
+
+/// Idles until loop `id` is in state `want`.
+fn wait(s: &Session, slot: u64, id: LoopId, want: LoopState) {
+    let until = std::time::Instant::now() + common::wait_limit();
+    let i = usize::from(id == LoopId::Two);
+    loop {
+        s.idle().unwrap();
+        let view = s.looper_now(slot).unwrap().view;
+        if view.loops[i].state == want && !view.loading[i] {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "{want:?}: {:?}",
+            view.loops[i]
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Presses loop `id`'s button, again while the looper or the loop loads.
+fn press(s: &Session, slot: u64, id: LoopId) {
+    let until = std::time::Instant::now() + common::wait_limit();
+    while let Err(e) = s.looper_press(slot, Press::Loop(id), 0) {
+        let passes = ["The looper is not ready yet.", "The loop is still loading."];
+        let busy = matches!(&e, VizError::Busy { message } if passes.contains(&&**message));
+        assert!(busy && std::time::Instant::now() < until, "{e:?}");
+        eprintln!("{id:?} pressed: {e:?}");
+        s.idle().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_output_is_one_step() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let echo = bus(&s, "Echo");
+    let set = |loop_, to: &str, bus| {
+        let all = to_args(slot, loop_, to, bus);
+        s.looper_change("looper.set_output", &all).unwrap()
+    };
+    let (channel, on_echo) = (LoopOutputRow::Channel, LoopOutputRow::Bus(echo));
+    assert_eq!(outputs(&s, slot), [channel; 2]);
+    // As it is already: no step.
+    let before = s.snapshot().unwrap().version;
+    assert_eq!(set(1, "channel", None).version, before);
+    assert_eq!(undo_label(&s).as_deref(), Some("Add Bus"));
+    let snap = set(1, "bus", Some(echo));
+    assert_eq!(snap.undo_label.as_deref(), Some("Change Looper"));
+    assert_eq!(outputs(&s, slot), [on_echo, channel]);
+    assert_eq!(set(1, "bus", Some(echo)).version, snap.version);
+    set(2, "master", None);
+    assert_eq!(outputs(&s, slot), [on_echo, LoopOutputRow::Master]);
+    s.undo().unwrap();
+    assert_eq!(outputs(&s, slot), [on_echo, channel]);
+    s.undo().unwrap();
+    assert_eq!(outputs(&s, slot), [channel; 2]);
+    assert_eq!(undo_label(&s).as_deref(), Some("Add Bus"));
+
+    // While one loop plays, and the other records.
+    let press = |id| press(&s, slot, id);
+    wait(&s, slot, LoopId::One, LoopState::Stopped);
+    press(LoopId::One);
+    wait(&s, slot, LoopId::One, LoopState::Playing);
+    set(1, "bus", Some(echo));
+    s.idle().unwrap();
+    let state = |i: usize| s.looper_now(slot).unwrap().view.loops[i].state;
+    assert_eq!(state(0), LoopState::Playing, "it plays on");
+    s.undo().unwrap();
+    assert_eq!(outputs(&s, slot), [channel; 2], "one step");
+    press(LoopId::Two);
+    wait(&s, slot, LoopId::Two, LoopState::Recording);
+    let snap = set(2, "bus", Some(echo));
+    assert_eq!(snap.undo_label.as_deref(), Some("Change Looper"));
+    assert_eq!(outputs(&s, slot), [channel, on_echo]);
+    s.idle().unwrap();
+    assert_eq!(state(1), LoopState::Recording, "it records on");
+    s.close().unwrap();
+}
+
+#[test]
+fn an_output_that_feeds_back_says_why() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    let loops = strip(&s, "Fixture Loops (Co-Producer)");
+    let drums = bus(&s, "Drums");
+    s.set_output(drums, Some(loops)).unwrap();
+    let on_master = looper_on(&s, master(&s));
+    let before = s.debug_document_json();
+    let says = |slot, to: &str, bus| {
+        let all = to_args(slot, 1, to, bus);
+        message(s.looper_change("looper.set_output", &all).unwrap_err())
+    };
+    assert_eq!(
+        says(slot, "bus", Some(drums)),
+        "Drums feeds this channel, so a loop here cannot go to it."
+    );
+    let none = "On Master, a loop has no other output.";
+    assert_eq!(says(on_master, "master", None), none);
+    assert_eq!(says(on_master, "bus", Some(drums)), none);
+    assert_eq!(
+        says(slot, "bus", Some(loops)),
+        "A loop cannot go to the channel it is on."
+    );
+    // A strip that is no bus, and none at all.
+    for id in [fx.composers_strip, u64::MAX / 2] {
+        assert!(says(slot, "bus", Some(id)).contains("`bus` names no bus"));
+    }
+    assert!(says(slot, "bus", None).contains("`bus`"));
+    assert!(says(slot, "master", Some(drums)).contains("`bus`"));
+    assert!(says(slot, "speakers", None).contains("`to`"));
+    assert_eq!(s.debug_document_json(), before, "nothing changed");
+    // Staying on the channel is no error on Master.
+    let stay = to_args(on_master, 1, "channel", None);
+    s.looper_change("looper.set_output", &stay).unwrap();
+    assert_eq!(s.debug_document_json(), before);
+    s.close().unwrap();
+}
+
+#[test]
+fn new_bus_for_a_loop_is_one_step() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let slot = fx.own_looper;
+    // The setting as it is now counts, not as it was at the last edit.
+    vizdaw_ffi::set_new_channel_eq(false);
+    bus(&s, "Plain");
+    vizdaw_ffi::set_new_channel_eq(true);
+    let label = undo_label(&s);
+    let snap = s.new_bus_for_loop(slot, 1, " Echo ".into()).unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("New Bus"));
+    let echo = strip(&s, "Echo");
+    let strips = s.mixer().unwrap().strips;
+    let made = strips.iter().find(|x| x.id == echo).unwrap();
+    assert_eq!(made.kind, StripKindRow::Bus);
+    let eq = made.eq.as_ref().map(|e| e.plugin.name.as_str());
+    assert_eq!(eq, Some("Channel EQ"));
+    let channel = LoopOutputRow::Channel;
+    assert_eq!(outputs(&s, slot), [channel, LoopOutputRow::Bus(echo)]);
+    s.undo().unwrap();
+    assert_eq!(outputs(&s, slot), [channel; 2]);
+    assert!(!s.mixer().unwrap().strips.iter().any(|x| x.id == echo));
+    assert_eq!(undo_label(&s), label);
+
+    let on_master = looper_on(&s, master(&s));
+    let before = (s.debug_document_json(), undo_label(&s));
+    let refused = |slot, loop_, name: &str| {
+        message(s.new_bus_for_loop(slot, loop_, name.into()).unwrap_err())
+    };
+    assert_eq!(refused(slot, 0, "  "), "A bus needs a name.");
+    assert_eq!(
+        refused(on_master, 0, "Echo"),
+        "On Master, a loop has no other output."
+    );
+    assert!(refused(slot, 2, "Echo").contains("1 or 2"));
+    assert!(refused(fx.own_builtin, 0, "Echo").contains("no looper"));
+    s.begin_edit("Drag".into()).unwrap();
+    let e = s.new_bus_for_loop(slot, 0, "Echo".into()).unwrap_err();
+    assert!(matches!(e, VizError::Busy { .. }), "{e:?}");
+    s.end_edit().unwrap();
+    assert_eq!((s.debug_document_json(), undo_label(&s)), before);
+    s.close().unwrap();
+}
+
+/// Runs `make` as Co-Producer.
+fn as_co_producer(s: &Session, make: impl FnOnce()) {
+    s.co_producer_begin("loop outputs".into()).unwrap();
+    s.co_producer_enter("2026-12-31 12-00".into()).unwrap();
+    make();
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+}
+
+#[test]
+fn co_producer_asks_for_a_loops_output() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let own = fx.own_looper;
+    as_co_producer(&s, || {
+        s.add_bus("Echo".into()).unwrap();
+    });
+    let strips = s.mixer().unwrap().strips;
+    let echo = strips.iter().find(|x| x.name.starts_with("Echo")).unwrap();
+    let (echo, echo_name) = (echo.id, echo.name.clone());
+    let hall = bus(&s, "Hall");
+    let yours = looper_on(&s, fx.composers_strip);
+    let preview = |slot, to: &str, bus: Option<u64>| {
+        let mut args = vec![int("slot", slot), int("loop", 1), text("to", to)];
+        args.extend(bus.map(|b| int("bus", b)));
+        let plan = vec![PlannedRow {
+            id: "looper.set_output".into(),
+            args,
+        }];
+        let p = s.co_producer_preview(plan).unwrap();
+        s.co_producer_forget(p.token);
+        assert_eq!(p.items.len(), 1, "{:?}", p.items);
+        assert_eq!(p.needs_yes, p.items[0].composers_work);
+        (p.items[0].change.clone(), p.needs_yes)
+    };
+    let said = |to: &str| format!("insert Looper Loop 1 output This channel → {to}");
+    assert_eq!(preview(own, "bus", Some(echo)), (said(&echo_name), false));
+    assert!(!preview(own, "master", None).1);
+    // Your looper, wherever its loop goes.
+    assert_eq!(preview(yours, "bus", Some(echo)), (said(&echo_name), true));
+    assert!(preview(yours, "master", None).1);
+    // Its looper, into your bus, and out of it again.
+    assert_eq!(preview(own, "bus", Some(hall)), (said("Hall"), true));
+    s.looper_change("looper.set_output", &to_args(own, 1, "bus", Some(hall)))
+        .unwrap();
+    assert!(preview(own, "channel", None).1);
+    // Nor does the looper leave with it unasked.
+    for (id, more) in [
+        ("mixer.remove_insert", vec![]),
+        (
+            "mixer.replace_insert",
+            vec![text("plugin", "builtin:channel-eq")],
+        ),
+    ] {
+        let mut args = vec![int("slot", own)];
+        args.extend(more);
+        let plan = vec![PlannedRow {
+            id: id.into(),
+            args,
+        }];
+        let p = s.co_producer_preview(plan).unwrap();
+        let on_strip = p.items.iter().find(|i| i.thing.starts_with("Strip "));
+        assert!(on_strip.unwrap().composers_work, "{id}: {:?}", p.items);
+        s.co_producer_forget(p.token);
+    }
+    s.close().unwrap();
 }

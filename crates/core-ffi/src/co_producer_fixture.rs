@@ -1460,6 +1460,10 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 text("value", "fade"),
             ],
         ),
+        one(
+            "looper.set_output",
+            looper(1, vec![text("to", "bus"), int("bus", fx.own_effects_bus)]),
+        ),
     ]
 }
 

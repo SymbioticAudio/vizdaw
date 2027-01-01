@@ -2481,6 +2481,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             )?;
         }
     }
+    let mut loops = Vec::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         if d.unit == Unit::Bus
@@ -2512,27 +2513,32 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                 }
             }
             let held = builtin_strips(h.doc());
-            let loops = loops_to(h.doc(), strip);
+            loops.extend(loops_to(h.doc(), strip));
             run(h, Command::Mixer(MixerCmd::RemoveBus { strip }))?;
             builtins_gone(h.doc(), held, None, out);
-            for l in loops {
-                let detail = Some(format!("{l} to '{bus}'"));
-                out.report.add(ItemKind::Changed, text::LOOPS_BACK, detail);
-            }
+        }
+    }
+    // One whose own bus went too is not back on it.
+    for ((from, _), detail) in loops {
+        if h.doc().mixer().strip(from).is_ok() {
+            let detail = Some(detail);
+            out.report.add(ItemKind::Changed, text::LOOPS_BACK, detail);
         }
     }
     Ok(())
 }
 
-/// The loops that go to `bus`, each once: "Strip '<strip>': Loop 1".
-fn loops_to(doc: &Document, bus: StripId) -> BTreeSet<String> {
+/// The loops that go to `bus`, by their strip and loop, and how the report
+/// says it of each.
+fn loops_to(doc: &Document, bus: StripId) -> BTreeMap<(StripId, u8), String> {
     let m = doc.mixer();
     let edges = routing_edges(m).into_iter();
     edges
         .filter_map(|(from, to, kind)| match kind {
             EdgeKind::Loop(_, i) if to == bus => {
-                let name = &m.strip(from).ok()?.name;
-                Some(format!("Strip '{name}': Loop {}", i + 1))
+                let (on, to) = (&m.strip(from).ok()?.name, &m.strip(bus).ok()?.name);
+                let detail = format!("Strip '{on}': Loop {} to '{to}'", i + 1);
+                Some(((from, i), detail))
             }
             _ => None,
         })

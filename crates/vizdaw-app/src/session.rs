@@ -585,6 +585,9 @@ pub trait DocSession: Send + Sync {
     /// given: one undo step, or part of the open edit.
     fn looper_change(&self, id: &str, args: &[(String, ArgValue)])
     -> Result<DocSnapshot, VizError>;
+    /// A bus named `name` with loop `loop_` (0 is Loop 1) of looper `slot`
+    /// sent to it, one undo step "New Bus".
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError>;
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`
@@ -823,6 +826,9 @@ impl DocSession for Session {
         args: &[(String, ArgValue)],
     ) -> Result<DocSnapshot, VizError> {
         Session::looper_change(self, id, args)
+    }
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError> {
+        Session::new_bus_for_loop(self, slot, loop_, name.to_owned())
     }
     fn path(&self) -> Result<Option<String>, VizError> {
         Session::path(self)

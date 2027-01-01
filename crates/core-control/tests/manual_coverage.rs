@@ -213,3 +213,29 @@ fn section_text_has_no_raw_markup() {
     }
     check(hits, "section text with raw markup");
 }
+
+/// The coverage page counts what its table lists, which is every command.
+#[test]
+fn the_coverage_page_counts_every_command() {
+    let text = include_str!("../../../docs/manual/COVERAGE.md");
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .filter(|cells: &Vec<&str>| cells.len() == 7)
+        .collect();
+    let listed: BTreeSet<&str> = rows.iter().map(|r| r[1].trim_matches('`')).collect();
+    let hits = COMMANDS
+        .iter()
+        .filter(|c| !listed.contains(c.id))
+        .map(|c| c.id.to_string())
+        .collect();
+    check(hits, "commands the coverage page leaves out");
+    let covered = rows.iter().filter(|r| !r[4].is_empty()).count();
+    let flagged = rows.iter().filter(|r| !r[5].is_empty()).count();
+    let counts = format!(
+        "Commands: {}. Covered: {covered}. Flagged: {flagged}.",
+        rows.len()
+    );
+    assert!(text.lines().any(|l| l == counts), "not there: {counts}");
+}

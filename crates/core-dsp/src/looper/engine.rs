@@ -314,6 +314,7 @@ impl LoopEngine {
     /// heard: [`LoopEngine::open_gates`] must follow in either case. // RT
     pub fn close_gate(&mut self, id: LoopId) -> bool {
         let (tape, _) = self.parts(id);
+        tape.opens = false;
         if !tape.sounds() || tape.gate.is_shut() {
             tape.gate.go_to(0.0, 0);
             return false;
@@ -322,12 +323,11 @@ impl LoopEngine {
         true
     }
 
-    /// Fades in again what [`LoopEngine::close_gate`] faded out. // RT
+    /// Fades in again what [`LoopEngine::close_gate`] faded out, from the
+    /// next block's first frame on, however late that comes. // RT
     pub fn open_gates(&mut self) {
-        for tape in [&mut self.one, &mut self.two] {
-            let fade = if tape.sounds() { tape.fade } else { 0 };
-            tape.gate.go_to(1.0, fade);
-        }
+        self.one.opens = true;
+        self.two.opens = true;
     }
 
     /// Puts a loop from the song in the place of this one, which comes
@@ -529,12 +529,23 @@ impl LoopEngine {
             }
             for tape in [&mut self.one, &mut self.two] {
                 tape.tail.skip(gap);
-                tape.gate.skip(gap);
+                if tape.gate.is_closing() {
+                    // Nothing was heard of it: there is no more to fade out.
+                    tape.gate.land();
+                } else {
+                    tape.gate.skip(gap);
+                }
             }
             self.now = run;
             // What plays next may be what the gap left unwritten.
             for id in BOTH {
                 self.record(id, run, port);
+            }
+        }
+        for tape in [&mut self.one, &mut self.two] {
+            if std::mem::take(&mut tape.opens) {
+                let fade = if tape.sounds() { tape.fade } else { 0 };
+                tape.gate.go_to(1.0, fade);
             }
         }
         self.shifts = facts.shift;

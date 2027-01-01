@@ -5,8 +5,45 @@
 use crate::edit::MonitorModeRow;
 use core_model::ids::LaneId;
 use core_model::looper::{LoopStopAt, LoopUnit};
+use core_model::mixer::Output;
 
 pub use core_host::builtin::looper::LooperView;
+
+/// Why a loop of a looper on Master stays there.
+pub const ON_MASTER: &str = "On Master, a loop has no other output.";
+
+/// Where a loop goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LoopOutputRow {
+    /// On through the channel its looper is on.
+    #[default]
+    Channel,
+    /// To Master, past the rest of its channel.
+    Master,
+    /// To the bus with this ID, likewise.
+    Bus(u64),
+}
+
+impl From<Option<Output>> for LoopOutputRow {
+    fn from(o: Option<Output>) -> LoopOutputRow {
+        match o {
+            None => LoopOutputRow::Channel,
+            Some(Output::Master) => LoopOutputRow::Master,
+            Some(Output::Bus(b)) => LoopOutputRow::Bus(b.0),
+        }
+    }
+}
+
+/// An output in a loop's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopOutputChoice {
+    /// The output.
+    pub to: LoopOutputRow,
+    /// What the menu calls it.
+    pub title: String,
+    /// False: it feeds the looper's channel.
+    pub allowed: bool,
+}
 
 /// One looper of the song.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +69,9 @@ pub struct LooperRow {
     /// The strip mixes live and played-back sound, so the looper would be
     /// better on the input's own strip.
     pub own_strip: bool,
+    /// Where its loops may go, in menu order, this channel first. On Master
+    /// there is nothing else.
+    pub outputs: Vec<LoopOutputChoice>,
 }
 
 /// One loop of a looper.
@@ -49,6 +89,8 @@ pub struct LooperLoopRow {
     pub beats: Option<u32>,
     /// Level in dB.
     pub level_db: f32,
+    /// Where it goes.
+    pub output: LoopOutputRow,
     /// Plays backward.
     pub reverse: bool,
     /// Plays at half speed, an octave down.

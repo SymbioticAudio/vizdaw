@@ -2202,6 +2202,135 @@ fn a_strip_with_live_and_played_sound_says_so() {
     x.s.close().unwrap();
 }
 
+/// A looper added to `strip`, its loops free.
+fn add_looper(x: &Song, strip: u64) -> Song {
+    let looper = looper_ref();
+    x.s.add_insert(strip, None, (&looper).into()).unwrap();
+    let strips = x.s.mixer().unwrap().strips;
+    let on = strips.iter().find(|s| s.id == strip).unwrap();
+    let slot = on.inserts.last().unwrap().id;
+    for loop_ in 0..2 {
+        x.edit(free(slot, loop_));
+    }
+    second(x, slot)
+}
+
+fn named(x: &Song, name: &str) -> u64 {
+    let strips = x.s.mixer().unwrap().strips;
+    strips.iter().find(|s| s.name == name).unwrap().id
+}
+
+#[test]
+fn the_row_lists_the_outputs() {
+    use vizdaw_ffi::looper::LoopOutputRow::{self, Bus, Channel, Master};
+    let _g = serial();
+    let x = song();
+    let voice = named(&x, "Out");
+    let [a, b, c] = ["A", "B", "C"].map(|name| {
+        x.s.add_bus(name.into()).unwrap();
+        named(&x, name)
+    });
+    let on_a = add_looper(&x, a);
+    x.s.set_output(b, Some(a)).unwrap();
+    let list = |x: &Song| -> Vec<(LoopOutputRow, String, bool)> {
+        let row = x.s.looper(x.slot).unwrap().0;
+        let all = row.outputs.into_iter();
+        all.map(|o| (o.to, o.title, o.allowed)).collect()
+    };
+    let channel = (Channel, "This channel".to_owned(), true);
+    let master = (Master, "Master".to_owned(), true);
+    let only = std::slice::from_ref(&channel);
+    assert_eq!(list(&x), only, "on Master there is no other");
+    assert_eq!(
+        list(&on_a),
+        [
+            channel.clone(),
+            master.clone(),
+            (Bus(b), "B".into(), false),
+            (Bus(c), "C".into(), true),
+        ]
+    );
+    // Nothing feeds the voice's channel.
+    let on_voice = add_looper(&x, voice);
+    let all = [(a, "A"), (b, "B"), (c, "C")].map(|(id, n)| (Bus(id), n.to_owned(), true));
+    let want: Vec<_> = [channel, master].into_iter().chain(all).collect();
+    assert_eq!(list(&on_voice), want);
+    x.s.close().unwrap();
+}
+
+/// A loop that is sent into a bus is played-back sound there.
+#[test]
+fn a_routed_loop_into_a_live_bus_says_own_strip() {
+    use core_dsp::looper::LoopSource;
+    use core_model::ids::StripId;
+    use core_model::mixer::Output;
+    let _g = serial();
+    let x = song();
+    let voice = named(&x, "Out");
+    x.s.add_bus("B".into()).unwrap();
+    let b = named(&x, "B");
+    x.s.set_output(voice, Some(b)).unwrap();
+    let (on_voice, on_b) = (add_looper(&x, voice), add_looper(&x, b));
+    let seq = x.s.snapshot().unwrap().sequences[0].id;
+    let lane = x.s.lanes(seq).unwrap()[0].id;
+    let monitor = |monitor| {
+        let edit = LaneEdit::SetMonitor { seq, lane, monitor };
+        x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    };
+    let own = |x: &Song| x.s.looper(x.slot).unwrap().0.own_strip;
+    let route = |to| {
+        on_voice.edit(LooperCmd::Set {
+            slot: PluginInstanceId(on_voice.slot),
+            loop_: 0,
+            change: LoopChange::Output(to),
+        });
+    };
+    let to_b = Some(Output::Bus(StripId(b)));
+    x.run(50);
+    route(to_b);
+    assert!(!own(&on_b), "an empty loop is no sound");
+    route(None);
+    on_voice.record(One, 300);
+    on_voice.wait_layers(One, 1);
+    assert!(!own(&on_b), "not routed");
+    route(Some(Output::Master));
+    assert!(!own(&on_b), "past B");
+    route(to_b);
+    assert!(own(&on_b));
+    assert!(!own(&on_voice), "it does not come through its own channel");
+    // On its own the loop is played-back sound: nothing live is heard.
+    assert_eq!(x.s.debug_loop_source(on_b.slot), LoopSource::LiveAudio);
+    monitor(MonitorModeRow::Off);
+    assert!(!own(&on_b));
+    assert_eq!(x.s.debug_loop_source(on_b.slot), LoopSource::Playback);
+    let r = x.s.looper(on_b.slot).unwrap().0;
+    assert_eq!((r.input, r.not_hearing), (None, false));
+    monitor(MonitorModeRow::Input);
+    assert!(own(&on_b));
+    x.s.set_bypass(on_voice.slot, true).unwrap();
+    assert!(!own(&on_b), "a bypassed looper is silent");
+    x.s.set_bypass(on_voice.slot, false).unwrap();
+    assert!(own(&on_b));
+    // Another live track plays into B: the voice's mute silences the loop.
+    let before: BTreeSet<u64> = x.s.mixer().unwrap().strips.iter().map(|s| s.id).collect();
+    x.s.new_track(seq, TrackKindRow::Audio, None).unwrap();
+    let strips = x.s.mixer().unwrap().strips;
+    let guitar = strips.iter().find(|s| !before.contains(&s.id)).unwrap().id;
+    let lanes = x.s.lanes(seq).unwrap();
+    let edit = LaneEdit::SetMonitor {
+        seq,
+        lane: lanes.iter().find(|l| l.id != lane).unwrap().id,
+        monitor: MonitorModeRow::Input,
+    };
+    x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+    x.s.set_output(guitar, Some(b)).unwrap();
+    assert!(own(&on_b));
+    x.s.set_strip_mute(voice, true).unwrap();
+    assert_eq!(x.s.debug_loop_source(on_b.slot), LoopSource::LiveAudio);
+    assert!(!own(&on_b), "a muted channel's loops are silent");
+    x.s.close().unwrap();
+}
+
 #[test]
 fn the_row_says_whether_the_input_is_heard() {
     let _g = serial();

@@ -52,6 +52,7 @@ fn row() -> LooperRow {
         }),
         not_hearing: false,
         own_strip: false,
+        outputs: vec![],
     }
 }
 
