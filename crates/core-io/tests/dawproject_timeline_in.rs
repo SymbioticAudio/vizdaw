@@ -1689,6 +1689,7 @@ fn midi_regions_of(l: &Lane) -> Vec<(MidiRegionRow, RegionNotes)> {
                 name,
                 loop_count,
                 fill_cap,
+                pattern: None,
             } => {
                 assert_eq!(*fill_cap, None, "an import never sets a fill cap");
                 let notes = take

@@ -215,7 +215,9 @@ fn help_shortcuts_opens_one_window(cx: &mut TestAppContext) {
         .map(|(e, _)| e)
         .filter(|e| e.role == "row")
         .collect();
-    assert_eq!(rows.len(), core_control::registry::COMMANDS.len());
+    let shown = core_control::registry::COMMANDS.iter();
+    let hidden = |id| core_control::track_flags::is_hidden(id);
+    assert_eq!(rows.len(), shown.filter(|c| !hidden(c.id)).count());
     assert!(
         els.iter()
             .any(|(e, _)| e.role == "heading" && e.label == "Window")

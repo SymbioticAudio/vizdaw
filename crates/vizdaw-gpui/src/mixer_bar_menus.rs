@@ -74,7 +74,8 @@ pub(crate) fn bar(
     let open = v.bar_menu();
     let (has_sequence, dests) = mixer
         .read(cx, |m, d| {
-            (d.selected_seq().is_some(), m.destinations().to_vec())
+            let offered: Vec<DestRow> = m.offered_destinations().cloned().collect();
+            (d.selected_seq().is_some(), offered)
         })
         .unwrap_or_default();
     let adding = mixer.clone();

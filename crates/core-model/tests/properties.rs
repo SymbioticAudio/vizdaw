@@ -123,6 +123,11 @@ enum Op {
         fade_in: u64,
         fade_out: u64,
     },
+    Lock {
+        seq: usize,
+        lane: usize,
+        locked: bool,
+    },
 }
 
 fn arb_shape() -> impl Strategy<Value = FadeShape> {
@@ -165,6 +170,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
         1 => (i(), 1i64..(2 * Q)).prop_map(|(ev, ticks)| Op::Split { ev, ticks }),
         1 => (i(), 0u64..30_000, 0u64..5_000)
             .prop_map(|(ev, fade_in, fade_out)| Op::SetFades { ev, fade_in, fade_out }),
+        2 => (i(), i(), any::<bool>())
+            .prop_map(|(seq, lane, locked)| Op::Lock { seq, lane, locked }),
     ]
 }
 
@@ -334,6 +341,14 @@ fn concrete(d: &Document, op: &Op) -> Option<Command> {
                 dest: dest.then_some(DestId(0)),
             })
         }
+        Op::Lock { seq, lane, locked } => {
+            let seq = pick(&s, seq)?;
+            Command::Lane(LaneCmd::SetLocked {
+                seq,
+                lanes: vec![lane_of(d, seq, lane)?],
+                locked,
+            })
+        }
         Op::Transpose { ev, semis } => Command::Event(EventCmd::Nudge {
             events: vec![pick(&events(d, false), ev)?],
             ticks: Tick(0),
@@ -453,6 +468,30 @@ fn build(ops: &[Op]) -> (History, usize) {
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(arb_op(), 1..40)
+}
+
+/// Every locked track, less what a lock leaves free.
+fn locked_tracks(d: &Document) -> Vec<(SeqId, Lane)> {
+    let mut out = vec![];
+    for s in d.sequences().values() {
+        for l in s.lanes.iter().filter(|l| l.locked) {
+            out.push((s.id, content(l)));
+        }
+    }
+    out
+}
+
+/// `l` less what a lock leaves free.
+fn content(l: &Lane) -> Lane {
+    Lane {
+        mute: false,
+        solo: false,
+        arm: false,
+        hidden: false,
+        locked: false,
+        co_producer: false,
+        ..l.clone()
+    }
 }
 
 /// Counts reference events per target by walking the serialized JSON.
@@ -677,7 +716,14 @@ proptest! {
     fn private_copy_and_flatten_keep_playback(ops in ops(), pick_ev in 0usize..8) {
         let (h, _) = build(&ops);
         let d = h.doc();
-        let refs = events(d, true);
+        // A locked track keeps its uses as they are.
+        let refs: Vec<EventId> = events(d, true)
+            .into_iter()
+            .filter(|e| {
+                let loc = d.locate(*e).unwrap();
+                !d.lane(loc.seq, loc.lane).unwrap().locked
+            })
+            .collect();
         prop_assume!(!refs.is_empty());
         let ev = refs[pick_ev % refs.len()];
         let owner = d.locate(ev).unwrap().seq;
@@ -717,6 +763,20 @@ proptest! {
                     let v = validate(h.doc());
                     prop_assert!(v.is_empty(), "after {:?}: {:?}", cmd, v);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_track_never_changes(ops in ops()) {
+        let mut h = History::new(seed());
+        for op in &ops {
+            let Some(cmd) = concrete(h.doc(), op) else { continue };
+            let locked = locked_tracks(h.doc());
+            let _ = h.execute(&cmd, &ViewFilter::default());
+            for (seq, was) in locked {
+                let now = h.doc().lane(seq, was.id).map(content);
+                prop_assert_eq!(now, Ok(was), "after {:?}", cmd);
             }
         }
     }

@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 354. Covered: 354. Flagged: 9.
+Commands: 357. Covered: 357. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -272,6 +272,9 @@ Commands: 354. Covered: 354. Flagged: 9.
 | `track.bounce_in_place` | Track | Bounce in Place | [bounce-in-place.md](bounce-in-place.md) |  |
 | `track.select_previous` | Track | Select Previous Track | [tracks.md](tracks.md) |  |
 | `track.select_next` | Track | Select Next Track | [tracks.md](tracks.md) |  |
+| `track.hide` | Track | Hide Track | [tracks.md](tracks.md) |  |
+| `track.show_all_hidden` | Track | Show All Hidden Tracks | [tracks.md](tracks.md) |  |
+| `track.lock` | Track | Lock Track | [tracks.md](tracks.md) |  |
 | `track.make_mine` | Track | Make Mine | [tracks.md](tracks.md) |  |
 | `track.choose_take` | Track | Choose Take | [tracks.md](tracks.md) |  |
 | `track.rename_take` | Track | Rename Take | [tracks.md](tracks.md) |  |

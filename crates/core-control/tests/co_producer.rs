@@ -10,7 +10,7 @@ use core_control::co_producer::{
 };
 use core_control::protocol::{RawRequest, RequestId};
 use core_control::registry::{self, ArgValue, COMMANDS, Class};
-use core_control::{ControlError, ErrorCode, looper, validate};
+use core_control::{ControlError, ErrorCode, looper, track_flags, validate};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -120,6 +120,9 @@ const CHANGE: &[&str] = &[
     "track.rename",
     "track.select_previous",
     "track.select_next",
+    "track.hide",
+    "track.show_all_hidden",
+    "track.lock",
     "mixer.set_colour",
     "track.choose_take",
     "track.rename_take",
@@ -327,7 +330,9 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        354 - usize::from(!cfg!(feature = "multiq-install")),
+        354 - usize::from(!cfg!(feature = "multiq-install"))
+            // Hiding and locking tracks.
+            + track_flags::IDS.len(),
         "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo; Bounce in Place adds track.bounce_in_place and region.bounce_in_place"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
@@ -1296,6 +1301,7 @@ fn the_filtered_list_has_classes() {
     let want = COMMANDS
         .iter()
         .filter(|c| effective_class(c, &[]) != Class::Refused)
+        .filter(|c| !track_flags::is_hidden(c.id))
         .count();
     assert_eq!(commands.len(), want);
     let mut previewable = Vec::new();
@@ -5296,4 +5302,52 @@ fn looper_commands_show_and_the_songs_loopers() {
     let press = with["commands"].as_array().unwrap().iter();
     let press = press.clone().find(|c| c["id"] == "looper.loop_1").unwrap();
     assert_eq!(press["class"], "change", "it asks");
+}
+
+/// Hiding and locking tracks: until the app offers them, Co-Producer is not
+/// told of them and cannot ask for them. The switch is `track_flags::OFFERED`.
+#[test]
+fn hiding_and_locking_wait_for_the_switch() {
+    let list = co_producer::list_json();
+    let commands = list["commands"].as_array().unwrap();
+    for id in track_flags::IDS {
+        let listed = commands.iter().any(|c| c["id"] == *id);
+        assert_eq!(listed, track_flags::OFFERED, "{id}");
+        assert_eq!(
+            co_producer::excluded_reason(id),
+            Some("acts on the selected tracks: use track.set_flags"),
+            "{id}"
+        );
+        // The developer's list has them all.
+        let all = registry::list_json();
+        let all = all["commands"].as_array().unwrap();
+        assert!(all.iter().any(|c| c["id"] == *id), "{id}");
+    }
+    let flags = commands.iter().find(|c| c["id"] == "track.set_flags");
+    let params = flags.unwrap()["params"].as_array().unwrap();
+    let names: Vec<_> = params.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    let all = ["seq", "lane", "mute", "solo", "hidden", "locked"];
+    let shown = if track_flags::OFFERED { 6 } else { 4 };
+    assert_eq!(names, all[..shown]);
+    let set = |name: &str| {
+        let mut params = json!({"seq": 1, "lane": 2});
+        params[name] = json!(true);
+        let commands = json!([{"id": "track.set_flags", "params": params}]);
+        let c = validate(&req("co_producer.preview", json!({ "commands": commands })))?;
+        co_producer::admit_from_socket(&c)
+    };
+    assert_eq!(set("mute"), Ok(()));
+    for name in track_flags::PARAMS {
+        let r = set(name);
+        if track_flags::OFFERED {
+            assert_eq!(r, Ok(()));
+        } else {
+            let e = r.unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidParams);
+            assert_eq!(
+                e.message,
+                format!("track.set_flags: `{name}` is not a parameter")
+            );
+        }
+    }
 }

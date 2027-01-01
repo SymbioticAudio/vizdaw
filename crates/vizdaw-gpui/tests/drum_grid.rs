@@ -1119,6 +1119,42 @@ fn leaving_the_pane_ends_the_rename_without_renaming(cx: &mut TestAppContext) {
     assert!(s.edits().is_empty(), "{:?}", s.edits());
 }
 
+/// A locked track's row is selected by a press on its header, and a drag
+/// ends at its first move: no drop line, one message, no edit.
+#[gpui::test]
+fn a_locked_tracks_row_header_does_not_drag(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    s.update_model(|d| {
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![40],
+                locked: true,
+            },
+        });
+    });
+    let (edits, sets) = (s.edits().len(), s.model(|d| d.status_sets()));
+    let from = s.header_at(20., 30.);
+    s.down(from);
+    assert_eq!(
+        s.model(|d| d.drum_selected_row()),
+        Some(DrumRowKey { lane: 40, row: 1 })
+    );
+    assert_eq!(s.model(|d| d.status_sets()), sets);
+    for y in [60., 80., 95.] {
+        let to = s.header_at(20., y);
+        s.move_to(to);
+        assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+        let dragging = s.window.read_with(&s.cx, |v, _| v.drum_row_dragging());
+        assert!(!dragging.unwrap());
+    }
+    let to = s.header_at(20., 95.);
+    s.up(to);
+    assert_eq!(s.edits().len(), edits, "{:?}", s.edits());
+    let said = s.model(|d| d.status().map(str::to_owned)).unwrap();
+    assert!(said.ends_with(" is locked. Nothing was changed."), "{said}");
+}
+
 /// Review Focus 1.
 #[gpui::test]
 fn escape_during_a_row_header_drag_drops_nothing(cx: &mut TestAppContext) {
@@ -1506,4 +1542,41 @@ fn the_drum_grids_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
     s.up(from);
     assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
     assert_eq!(loop_edits(&s.fake).len(), 2);
+}
+
+/// Track `lane` hides, by a change from elsewhere.
+fn hide(s: &mut Setup, lane: u64) {
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == lane).unwrap().hidden = true;
+    s.fake.set_lanes(3, rows);
+    s.update_model(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+}
+
+/// A row's name typed when its track hides is kept.
+#[gpui::test]
+fn a_typed_row_name_is_kept_when_its_track_hides(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    let snare = s.header_at(20., 50.);
+    s.click_at(snare, 2);
+    assert_eq!(s.drum_renaming(), Some(DrumRowKey { lane: 40, row: 2 }));
+    s.cx.simulate_input("Rim");
+    hide(&mut s, 40);
+    assert_eq!(s.drum_renaming(), None);
+    let named = drum(DrumEdit::RenameRow {
+        seq: 3,
+        lane: 40,
+        row: 2,
+        name: "Rim".into(),
+    });
+    assert_eq!(s.edits().last(), Some(&named));
 }

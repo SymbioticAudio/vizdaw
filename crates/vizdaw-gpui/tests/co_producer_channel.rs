@@ -382,6 +382,7 @@ impl Rig {
         self.f.set_pending(Ok(PreviewRow {
             token: token('c'),
             needs_yes: true,
+            always_asks: false,
             items: items(),
         }));
     }
@@ -1716,6 +1717,7 @@ fn one_sheet_per_document(cx: &mut TestAppContext) {
     b.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let first = r.send(
@@ -1748,6 +1750,7 @@ fn a_preview_that_needs_no_yes_applies_with_no_sheet(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: false,
+        always_asks: false,
         items: vec![],
     }));
     let v = ok(r.call(cx, "co_producer.apply", apply(&token('c'), rename())));
@@ -1804,6 +1807,7 @@ fn a_refused_wait_is_taken_by_its_own_call(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let second = r.co.push("co_producer.apply", apply(&token('e'), rename()));
@@ -1961,6 +1965,7 @@ fn a_restarted_server_never_hears_the_last_ones_answers(cx: &mut TestAppContext)
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push(
@@ -2069,6 +2074,7 @@ fn an_old_servers_answers_are_dropped_by_epoch(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push("co_producer.apply", apply(&token('e'), rename()));

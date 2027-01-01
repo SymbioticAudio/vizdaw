@@ -70,6 +70,14 @@ pub struct Lane {
     /// 8b Ruling 1); absent in files when not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub co_producer: bool,
+    /// Left out of the arrangement; it plays all the same. Never armed by
+    /// a command: arming it shows it. Absent in files when not (format 20).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Its content is locked against changes. Absent in files when not
+    /// (format 20).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl Lane {
@@ -97,7 +105,16 @@ impl Lane {
             acts_on: FxActsOn::Input,
             mpe: None,
             co_producer: false,
+            hidden: false,
+            locked: false,
         }
+    }
+
+    /// Arms or disarms the lane. A lane that records is seen, so arming a
+    /// hidden one shows it.
+    pub(crate) fn set_arm(&mut self, arm: bool) {
+        self.arm = arm;
+        self.hidden &= !arm;
     }
 
     /// The take that plays, if it exists.

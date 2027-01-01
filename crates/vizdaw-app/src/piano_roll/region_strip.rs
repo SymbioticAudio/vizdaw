@@ -548,7 +548,13 @@ impl DocumentModel {
                 MachineEvent::Begin { hit, from, .. } => {
                     if let RegionHit::Region(item) = hit {
                         let lane = vec![(item.lane.seq, item.lane.lane)];
-                        if self.begin_gesture_from(MOVE_REGION, lane, GestureOrigin::RegionStrip) {
+                        if !self.refuse_locked(&lane)
+                            && self.begin_gesture_from(
+                                MOVE_REGION,
+                                lane,
+                                GestureOrigin::RegionStrip,
+                            )
+                        {
                             p.moving = Some(StripMove {
                                 item: item.clone(),
                                 start_tick: f.axis.tick_at(from.x - SIDE),

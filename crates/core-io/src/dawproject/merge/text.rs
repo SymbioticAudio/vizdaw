@@ -38,8 +38,9 @@ pub const ADDED_BOTH: &str =
 /// file (detail [`doubled_curve`], as it is), a curve whose strip, send
 /// or plug-in this project does not hold (the reason in the detail's
 /// part, [`missing_target`]), a send's or plug-in's curve in a file
-/// matched without VizDAW's tags ([`CURVES_UNMATCHED`], as it is). Notes and regions
-/// on such a track go under [`CONFLICT_TAKE`] instead. Detail
+/// matched without VizDAW's tags ([`CURVES_UNMATCHED`], as it is), a change
+/// to a locked track ([`track_locked`]). Notes and regions on a track that
+/// plays its own loop go under [`CONFLICT_TAKE`] instead. Detail
 /// [`conflict_setting`].
 pub const NOT_APPLIED: &str =
     "Changes the other DAW made that VizDAW does not apply (kept as they are here)";
@@ -186,6 +187,21 @@ pub const CURVES_UNMATCHED: &str =
 /// automation (its send to 'Bus' is not in this project)".
 pub fn missing_target(part: &str) -> String {
     format!("its {part} is not in this project")
+}
+
+/// The reason in a [`NOT_APPLIED`] change's `what` when ours' track is
+/// locked: "Track 'Bass': notes (Bass is locked)".
+pub fn track_locked(name: &str) -> String {
+    format!("{name} is locked")
+}
+
+/// Why a merge is refused: the other DAW's edit goes into sequence `name`,
+/// where it would change a locked track.
+pub fn sequence_locked(name: &str) -> String {
+    format!(
+        "The other DAW changed \u{201c}{name}\u{201d}, which has a locked track. \
+         Unlock it and merge again."
+    )
 }
 
 /// `secs` since 1970 as a UTC date, `yyyy-mm-dd` (days to the civil

@@ -7,6 +7,7 @@ mod browser;
 pub mod commands;
 pub mod gesture;
 mod groups;
+mod hidden;
 pub mod layout;
 mod loudness;
 pub mod math;
@@ -30,6 +31,7 @@ pub use browser::{
     InstrumentMaker, InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
 };
 pub use groups::{GROUP_FAILED, GroupLabels, UNGROUP_FAILED, strips_text};
+pub use hidden::{NAME_NOT_CHANGED, channels_left_out_text};
 pub use loudness::{LOUDNESS_HELP, Loudness};
 pub use math::{AutomationModes, MixerMath, StripEntry};
 pub use meters::{MeterLevel, Meters};
@@ -52,6 +54,7 @@ pub use vca::{DELETE_VCA_FAILED, NEW_VCA_FAILED, VCA_FAILED, VcaStripLabels};
 
 use crate::alerts::AlertItem;
 use crate::document::DocumentModel;
+use hidden::HiddenChannels;
 
 /// The document's mixer state (held by [`DocumentModel`]).
 #[derive(Default)]
@@ -62,10 +65,18 @@ pub(crate) struct DocMixer {
     /// The document version a refused first read was at: not asked again
     /// until the document moves.
     failed_at: Option<u64>,
+    /// The document and slots versions the hidden tracks' own read was
+    /// refused at: that read is not tried again there, a mixer's is.
+    quiet_failed_at: Option<(u64, u64)>,
     /// "Mixer Unavailable" was shown for a first read.
     alerted: bool,
     /// The mixer's selected strips; the core hears every change.
     pub(crate) selected: BTreeSet<u64>,
+    /// Those of them that were hidden when they were selected (from a
+    /// controller, or in a hidden track's editor).
+    picked_hidden: BTreeSet<u64>,
+    /// What each track plays, as last read.
+    plays: hidden::Plays,
     /// What each placement shows first: its first audio strip and that
     /// strip's place among the audio strips.
     shown: BTreeMap<MixerPlacement, (Option<u64>, usize)>,
@@ -135,10 +146,54 @@ impl DocumentModel {
         Some(r)
     }
 
+    /// Undo and Redo wait: a drag holds an open edit, or an external
+    /// strip is being dragged. That one is not in the song yet, and an
+    /// Undo would leave its synth on a value the song never had.
+    pub fn steps_wait(&self) -> bool {
+        self.gesture_open() || self.mixer().is_some_and(MixerModel::any_midi_dragging)
+    }
+
     /// The mixer could not be read at this document version (a refusal
     /// other than Busy): it is not asked again until the document moves.
     pub fn mixer_refused(&self) -> bool {
         self.mixer.model.is_none() && self.mixer.failed_at == Some(self.snapshot().version)
+    }
+
+    /// Reads the mixer (made if need be) for something that is not a mixer
+    /// in view. A refusal says nothing and is no try of the mixer's own;
+    /// [`Self::quiet_read_refused`] tells of it.
+    pub(crate) fn read_mixer_quietly(&mut self) {
+        if self.mixer.lent {
+            return;
+        }
+        let read = match self.mixer.model.take() {
+            Some(mut m) => {
+                self.mixer.lent = true;
+                let read = m.read_again(self);
+                self.mixer.lent = false;
+                self.mixer.model = Some(m);
+                read
+            }
+            None => MixerModel::new(self).map(|m| {
+                self.mixer.model = Some(Box::new(m));
+                self.mixer.failed_at = None;
+            }),
+        };
+        if let Err(e) = read
+            && !matches!(e, VizError::Busy { .. })
+        {
+            self.mixer.quiet_failed_at = Some(self.mixer_versions());
+        }
+    }
+
+    /// [`Self::read_mixer_quietly`] was refused at these versions (not
+    /// Busy).
+    pub(crate) fn quiet_read_refused(&self) -> bool {
+        self.mixer.quiet_failed_at == Some(self.mixer_versions())
+    }
+
+    fn mixer_versions(&self) -> (u64, u64) {
+        (self.snapshot().version, self.slots_version())
     }
 
     /// Moves each time a plugin tick says the slots changed (loaded,
@@ -155,6 +210,27 @@ impl DocumentModel {
     /// Sets the mixer's selected strips; a change reaches the core (the
     /// surfaces show it).
     pub fn set_selected_strips(&mut self, strips: BTreeSet<u64>) {
+        self.mixer.picked_hidden = match self.hidden_channels() {
+            Some(h) => strips.intersection(&h.strips).copied().collect(),
+            None => BTreeSet::new(),
+        };
+        self.hold_strips(strips);
+    }
+
+    /// The selection loses the strips the mixer no longer has (`exists`)
+    /// and those that hid since they were selected.
+    fn prune_strips(&mut self, exists: impl Fn(u64) -> bool, hidden: Option<&HiddenChannels>) {
+        let mut kept = self.mixer.selected.clone();
+        kept.retain(|s| exists(*s));
+        if let Some(hidden) = hidden {
+            let picked = &mut self.mixer.picked_hidden;
+            picked.retain(|s| hidden.strips.contains(s));
+            kept.retain(|s| !hidden.strips.contains(s) || picked.contains(s));
+        }
+        self.hold_strips(kept);
+    }
+
+    fn hold_strips(&mut self, strips: BTreeSet<u64>) {
         if strips == self.mixer.selected {
             return;
         }
@@ -225,20 +301,14 @@ impl DocumentModel {
     }
 
     /// The selected strips the mixer still has, in ID order; the others
-    /// leave the selection (a strip can go while no mixer shows, an Undo of
-    /// Add Bus, and no refetch prunes it then).
+    /// leave the selection, as do those that hid (a strip can go while no
+    /// mixer shows, an Undo of Add Bus, and no refetch prunes it then).
     pub fn selected_strips_that_exist(&mut self) -> Result<Vec<u64>, VizError> {
-        let ids: BTreeSet<u64> = self
-            .session()
-            .mixer()?
-            .strips
-            .iter()
-            .map(|s| s.id)
-            .collect();
-        let kept: BTreeSet<u64> = self.mixer.selected.intersection(&ids).copied().collect();
-        let out = kept.iter().copied().collect();
-        self.set_selected_strips(kept);
-        Ok(out)
+        let strips = self.session().mixer()?.strips;
+        let ids: BTreeSet<u64> = strips.iter().map(|s| s.id).collect();
+        let hidden = self.hidden_among(&strips);
+        self.prune_strips(|s| ids.contains(&s), hidden.as_ref());
+        Ok(self.mixer.selected.iter().copied().collect())
     }
 
     /// A mixer release waits on Busy.

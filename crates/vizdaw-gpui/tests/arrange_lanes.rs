@@ -17,7 +17,7 @@ use vizdaw_app::strip_chart::v32;
 use vizdaw_app::testing::{FakeSession, demo_fake, roll_fake, strip_row};
 use vizdaw_app::theme::themes;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow as T, EventKindRow, EventRow, SegmentShapeRow as S,
 };
@@ -819,4 +819,36 @@ fn dragging_a_track_or_tempo_headers_edge_sets_its_height(cx: &mut TestAppContex
     assert_eq!(s.model(|d| d.arrange_top_band()), 64.);
     assert!(s.model(|d| d.selection().lanes.is_empty()));
     assert!(s.fake.edits().is_empty(), "no edit, no undo step");
+}
+
+/// A lane's menu, open in the header of a track that hides, goes for good:
+/// it is not back when the track shows again.
+#[gpui::test]
+fn a_lanes_menu_does_not_come_back(cx: &mut TestAppContext) {
+    const LANE: &str = "Value of Chords lane 1";
+    let mut s = setup(cx, lanes_fake());
+    s.click("button", AUTOMATION);
+    s.click("menu", LANE);
+    let items = |s: &mut Setup| {
+        let all = s.elements();
+        all.iter().filter(|e| e.role == "menuitem").count()
+    };
+    assert!(items(&mut s) > 0);
+    let hide = |s: &mut Setup, hidden: bool| {
+        s.update_model(|d| {
+            d.edit(EditCommand::Lane {
+                edit: LaneEdit::SetHidden {
+                    seq: 3,
+                    lanes: vec![31],
+                    hidden,
+                },
+            });
+        })
+    };
+    hide(&mut s, true);
+    assert!(s.find("menu", LANE).is_none(), "hidden");
+    assert_eq!(items(&mut s), 0);
+    hide(&mut s, false);
+    assert!(s.find("menu", LANE).is_some(), "shown again");
+    assert_eq!(items(&mut s), 0, "it stays closed");
 }

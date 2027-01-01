@@ -60,7 +60,10 @@ pub struct PreviewRow {
     pub token: String,
     /// Some item is the composer's work.
     pub needs_yes: bool,
-    /// What changes, in order.
+    /// It unlocks a track, or changes a locked one: the composer is asked
+    /// every time, and a standing approval does not answer.
+    pub always_asks: bool,
+    /// What changes, in order; what `always_asks` is about comes first.
     pub items: Vec<ChangeItemRow>,
 }
 
@@ -181,6 +184,8 @@ pub struct PendingPreview {
     /// Some item is the composer's work (plan 8b Ruling 11: a take then
     /// needs VizDAW's own approval).
     pub needs_yes: bool,
+    /// The composer is asked every time ([`PreviewRow::always_asks`]).
+    pub always_asks: bool,
     /// What it lists, for `co_producer_pending`.
     pub items: Vec<ChangeItemRow>,
     /// The MIDI files it read onto tracks, with their digests (final
@@ -194,6 +199,7 @@ impl PendingPreview {
         PreviewRow {
             token: self.token.clone(),
             needs_yes: self.needs_yes,
+            always_asks: self.always_asks,
             items: self.items.clone(),
         }
     }
@@ -306,7 +312,7 @@ pub fn preview_items(
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
-    preview_items_shown(history, package, None, plan, host)
+    preview_items_shown(history, package, None, plan, host).map(|p| p.items)
 }
 
 /// [`preview_items`] with `shown`, the sequence the window's transport
@@ -318,8 +324,18 @@ pub fn preview_items_shown(
     shown: Option<u64>,
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
-) -> Result<Vec<ChangeItemRow>, VizError> {
-    preview_document_shown(history, package, shown, plan, host).map(|(items, _)| items)
+) -> Result<Previewed, VizError> {
+    preview_document_shown(history, package, shown, plan, host).map(|(p, _)| p)
+}
+
+/// What a plan would change ([`preview_items_shown`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Previewed {
+    /// Its lines, those about locked tracks first, so that no list that is
+    /// cut leaves them out.
+    pub items: Vec<ChangeItemRow>,
+    /// [`PreviewRow::always_asks`].
+    pub always_asks: bool,
 }
 
 /// [`preview_items`], with the clone's document after the plan: what the
@@ -330,7 +346,8 @@ pub fn preview_document(
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
 ) -> Result<(Vec<ChangeItemRow>, core_model::document::Document), VizError> {
-    preview_document_shown(history, package, None, plan, host)
+    let (p, doc) = preview_document_shown(history, package, None, plan, host)?;
+    Ok((p.items, doc))
 }
 
 /// [`preview_document`] with the shown sequence ([`preview_items_shown`]).
@@ -340,7 +357,8 @@ pub fn preview_document_shown(
     shown: Option<u64>,
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
-) -> Result<(Vec<ChangeItemRow>, core_model::document::Document), VizError> {
+) -> Result<(Previewed, core_model::document::Document), VizError> {
+    use crate::co_producer_ask as ask;
     let mut h = history.clone();
     if let Some(why) = h.acting_refusal() {
         return Err(VizError::Busy {
@@ -348,7 +366,8 @@ pub fn preview_document_shown(
         });
     }
     h.set_acting(true)?;
-    let mut out = Vec::new();
+    let (mut first, mut out) = (Vec::new(), Vec::new());
+    let mut always_asks = false;
     let filter = ViewFilter::default();
     for p in plan {
         match p.id.as_str() {
@@ -381,11 +400,22 @@ pub fn preview_document_shown(
                     change: format!("\"{}\"", diff::shown_name(&label)),
                     composers_work: !ours,
                 });
-                out.extend(items.into_iter().map(|i| ChangeItemRow {
-                    thing: i.thing,
-                    change: i.change,
-                    composers_work: !ours,
-                }));
+                let mut rows: Vec<ChangeItemRow> = items
+                    .into_iter()
+                    .map(|i| ChangeItemRow {
+                        thing: i.thing,
+                        change: i.change,
+                        composers_work: !ours,
+                    })
+                    .collect();
+                // What is on a locked track, and its lock, ask whoever's
+                // step it is.
+                let lines = ask::unlocked_or_changed(&before, h.doc());
+                ask::say_lock_lines(&lines, &mut rows);
+                always_asks |= !lines.is_empty();
+                let (locks, rest) = ask::lock_lines_first(&lines, rows);
+                first.extend(locks);
+                out.extend(rest);
             }
             // Save, then spec §12 C1's commands and the layout's marks
             // (gap slice Task 17): described in words, never run.
@@ -420,16 +450,26 @@ pub fn preview_document_shown(
                     run(&mut h, cmd, &filter)?;
                 }
                 let items = diff::describe_with(&before, h.doc(), &param_lookup(host));
-                let step = crate::co_producer_ask::Step {
+                let step = ask::Step {
                     before: &before,
                     after: h.doc(),
                     cmds: &cmds,
                 };
-                out.extend(crate::co_producer_ask::decide(&step, items, host));
+                let rows = ask::decide(&step, items, host);
+                let lines = ask::unlocked(&before, h.doc());
+                always_asks |= !lines.is_empty();
+                let (locks, rest) = ask::lock_lines_first(&lines, rows);
+                first.extend(locks);
+                out.extend(rest);
             }
         }
     }
-    Ok((out, h.doc().clone()))
+    first.extend(out);
+    let previewed = Previewed {
+        items: first,
+        always_asks,
+    };
+    Ok((previewed, h.doc().clone()))
 }
 
 #[cfg(test)]

@@ -199,6 +199,8 @@ pub struct DocumentModel {
     pub(crate) waves: crate::region_waves::DocWaves,
     /// Step entry: its state and target (off: none).
     pub(crate) step: crate::step_entry::StepEntryModel,
+    /// The hidden tracks the selection was made beside (`hidden_tracks.rs`).
+    pub(crate) hidden_seen: std::collections::BTreeSet<(u64, u64)>,
     /// The Relink sheet's offer.
     pub(crate) relink: crate::relink::RelinkOffer,
     /// The Bounce sheet's state (slice 7b Task 6).
@@ -454,6 +456,7 @@ impl DocumentModel {
             record: crate::record::RecordModel::default(),
             inputs: crate::lane_inputs::LaneInputs::default(),
             step: crate::step_entry::StepEntryModel::default(),
+            hidden_seen: Default::default(),
             relink: crate::relink::RelinkOffer::default(),
             bounce: crate::bounce::Bounce::default(),
             in_place: Default::default(),
@@ -506,6 +509,7 @@ impl DocumentModel {
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        model.note_hidden();
         // A saved region that is gone opens on its track.
         model.drop_gone_regions();
         // The windows saved with the project get their editors' models.
@@ -582,6 +586,9 @@ impl DocumentModel {
         }
         self.reset_infos();
         self.refresh_lanes();
+        if moved {
+            self.drop_newly_hidden();
+        }
         // A slider's draft ends the moment its effect changed.
         self.midi_fx_document_changed();
         // Step entry ends the moment its track is gone.
@@ -787,11 +794,10 @@ impl DocumentModel {
 
     /// The track that path `path`'s strip records from and monitors: of
     /// the shown sequence's tracks playing through it, the first armed
-    /// one, else the first (one rule for the mixer and the surfaces).
+    /// one, else the first; a hidden one only when all are (one rule for
+    /// the mixer and the surfaces).
     pub fn input_lane(&self, path: u64) -> Option<&LaneRow> {
-        let mut through = self.lanes.iter().filter(|l| l.audio_out == Some(path));
-        let first = through.clone().next();
-        through.find(|l| l.arm).or(first)
+        self.armed_or_first(|l| l.audio_out == Some(path))
     }
 
     #[doc(hidden)]
@@ -812,10 +818,11 @@ impl DocumentModel {
             .collect()
     }
 
-    /// The first selected lane of the shown sequence that still exists.
+    /// The first selected lane of the shown sequence, while it exists and
+    /// is not hidden: the track commands act on it.
     pub fn selected_lane(&self) -> Option<u64> {
         let first = *self.selected_lanes().first()?;
-        self.lanes.iter().any(|l| l.id == first).then_some(first)
+        self.visible_lanes().any(|l| l.id == first).then_some(first)
     }
 
     /// Selects a track; `extend` toggles it in the selection. The time
@@ -848,20 +855,20 @@ impl DocumentModel {
 
     /// Selects the track below (`down`) or above the selected ones: the
     /// first or the last track with none selected, and the same track at
-    /// either end.
+    /// either end. Hidden tracks are skipped.
     pub fn step_track(&mut self, down: bool) {
-        let Some(last) = self.lanes().len().checked_sub(1) else {
+        let shown: Vec<u64> = self.visible_lanes().map(|l| l.id).collect();
+        let Some(last) = shown.len().checked_sub(1) else {
             return;
         };
-        let picked: Vec<usize> = self
-            .lanes()
+        let picked: Vec<usize> = shown
             .iter()
             .enumerate()
             .filter(|(_, l)| {
                 self.selection
                     .lanes
                     .iter()
-                    .any(|r| r.lane == l.id && Some(r.seq) == self.selected_seq)
+                    .any(|r| r.lane == **l && Some(r.seq) == self.selected_seq)
             })
             .map(|(i, _)| i)
             .collect();
@@ -872,8 +879,7 @@ impl DocumentModel {
             (None, _, false) => last,
         };
         if picked != [to] {
-            let lane = self.lanes()[to].id;
-            self.select_track(lane, false);
+            self.select_track(shown[to], false);
         }
     }
 
@@ -888,14 +894,13 @@ impl DocumentModel {
     }
 
     /// A ruler drag: the time range over every track of the shown
-    /// sequence, no events (Swift `EditorModel.selectRange`).
+    /// sequence that is not hidden, no events (Swift `EditorModel.selectRange`).
     pub fn select_range(&mut self, range: TickRange) {
         let Some(seq) = self.selected_seq else { return };
         self.set_selection(SelectionRow {
             time_range: Some(range),
             lanes: self
-                .lanes
-                .iter()
+                .visible_lanes()
                 .map(|l| LaneRef { seq, lane: l.id })
                 .collect(),
             events: vec![],
@@ -1063,6 +1068,7 @@ impl DocumentModel {
         }
         self.selected_events = s.events.iter().copied().collect();
         self.selection = s;
+        self.note_hidden();
     }
 
     /// Applies the result of an edit call: the snapshot is taken and the
@@ -1348,6 +1354,13 @@ impl DocumentModel {
         if name.is_empty() || unchanged {
             return;
         }
+        // Locked while the name was typed: say which name went.
+        if let Some(l) = self.lanes.iter().find(|l| l.id == lane && l.locked) {
+            let track = &l.name;
+            let said =
+                format!("{track} is locked. The new name \u{201C}{name}\u{201D} was not kept.");
+            return self.say(said);
+        }
         let edit = LaneEdit::Rename {
             seq,
             lane,
@@ -1487,8 +1500,8 @@ impl DocumentModel {
     }
 
     /// Undo and Redo do nothing, silently, while the plugin host is busy;
-    /// while a drag or a Normalize is open they are refused in the status
-    /// line.
+    /// while a drag ([`DocumentModel::steps_wait`]) or a Normalize is open
+    /// they are refused in the status line.
     pub fn undo(&mut self) {
         self.step("Undo Failed", |s| s.undo());
     }
@@ -1502,7 +1515,7 @@ impl DocumentModel {
         title: &str,
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
-        if self.gesture_open() {
+        if self.steps_wait() {
             self.say(GESTURE_OPEN.into());
             return;
         }

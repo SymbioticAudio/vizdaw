@@ -34,7 +34,7 @@ impl MixerModel {
     /// no section or no track plays through it. The left pane: the focused
     /// track when it plays through `s`; every other placement: of the shown
     /// sequence's tracks that play through `s`, the first armed one, else
-    /// the first.
+    /// the first in sight; a hidden one only while something shows it.
     pub fn midi_fx_lane<'d>(
         &self,
         doc: &'d DocumentModel,
@@ -49,5 +49,6 @@ impl MixerModel {
         self.playing_lane(doc, p, |l| {
             shows_section(l) && StripFocus::strip_of(l, dests, strips) == Some(s.id)
         })
+        .filter(|l| p == MixerPlacement::Strip || self.shows_lane(doc, l))
     }
 }

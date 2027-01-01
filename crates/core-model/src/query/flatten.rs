@@ -11,9 +11,9 @@ use super::routing::resolve;
 use crate::command::event::shift_pitch;
 use crate::document::Document;
 use crate::error::Result;
-use crate::event::{Event, EventBody, LoopCount};
+use crate::event::{Event, EventBody, EventKind, EventSpec, LoopCount};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, SeqId};
-use crate::lane::{Lane, Take};
+use crate::lane::{Lane, QuantizeSpec, Take};
 use crate::selection::ViewFilter;
 use crate::sequence::Sequence;
 use crate::tempo::TempoMap;
@@ -48,9 +48,13 @@ pub struct ResolvedEvent {
     pub group_channel: Option<(u8, u8)>,
     /// Audio output path for audio regions.
     pub audio_out: Option<OutputPathId>,
+    /// The note names its own destination or channel, as an event or as a
+    /// pattern's row.
+    pub own_route: bool,
     /// The body after transpose and duration clipping.
     pub body: EventBody,
-    /// Path from the flattened sequence down to the source event.
+    /// Path from the flattened sequence down to the source event; a
+    /// pattern's hit ends at its region.
     pub path: Vec<PathStep>,
 }
 
@@ -64,6 +68,8 @@ struct LanePass<'l> {
     /// The pass's playing window (shifted).
     lw: (Tick, Tick),
     transpose: i32,
+    /// The lane's play quantize; none while a pattern plays.
+    quantize: Option<&'l QuantizeSpec>,
 }
 
 /// A MIDI region as playback sees it.
@@ -74,6 +80,45 @@ struct RegionPlay {
     loop_count: LoopCount,
     /// Where a fill loop stops (ruling R15); unused for a count.
     fill_end: Tick,
+    /// The notes one pass of its pattern plays, in time order.
+    hits: Vec<Event>,
+}
+
+impl RegionPlay {
+    /// The span `[start, end)` of pass `j` before the lane's loop and
+    /// shift; None when the loop is over.
+    fn pass(&self, j: i64) -> Option<(Tick, Tick)> {
+        let start = self.start + self.length.times(j);
+        let end = start + self.length;
+        if j == 0 {
+            return Some((start, end));
+        }
+        if j >= MAX_PASSES {
+            return None;
+        }
+        match self.loop_count {
+            LoopCount::Count(n) => (j < i64::from(n.max(1))).then_some((start, end)),
+            LoopCount::Fill => (start < self.fill_end).then(|| (start, end.min(self.fill_end))),
+        }
+    }
+}
+
+/// The notes one pass of region `e`'s pattern plays, placed at the region,
+/// muted rows left out. They carry the region's ID, as they have none.
+fn pattern_notes(e: &Event, length: Tick) -> Vec<Event> {
+    let Some(p) = e.pattern() else {
+        return Vec::new();
+    };
+    p.hits(length)
+        .iter()
+        .filter_map(|h| {
+            let row = p.rows.get(h.row).filter(|r| !r.mute)?;
+            let body = EventBody::note(row.note, h.velocity, h.length);
+            let mut note = EventSpec::new(e.tick + h.at, body).with_id(e.id);
+            note.dest = row.dest;
+            Some(note)
+        })
+        .collect()
 }
 
 pub(crate) struct Walk<'a> {
@@ -176,15 +221,23 @@ impl<'a> Walk<'a> {
                 base,
                 lw,
                 transpose,
+                quantize: lane.play_quantize.as_ref(),
             };
             // Events at or after the loop limit never play, so skip them
             // without scanning.
             for (_, e) in take.events.range(..(limit, EventId(0))) {
-                // A MIDI region is a window on the take, never an event.
-                if e.mute
-                    || matches!(e.body, EventBody::MidiRegion { .. })
-                    || !self.filter.allows(lane.id, e.body.kind())
-                {
+                if e.mute {
+                    continue;
+                }
+                // A MIDI region is a window on the take, never an event;
+                // its pattern plays there.
+                if matches!(e.body, EventBody::MidiRegion { .. }) {
+                    if let Some(r) = regions.get(&e.id) {
+                        self.pattern(&pass, r, limit, path);
+                    }
+                    continue;
+                }
+                if !self.filter.allows(lane.id, e.body.kind()) {
                     continue;
                 }
                 // An owner that is not on this take (checked when commands
@@ -199,28 +252,14 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 let mut j = 0i64;
-                loop {
-                    let p_start = r.start + r.length.times(j);
+                while let Some((p_start, p_end)) = r.pass(j) {
                     let t = e.tick + r.length.times(j);
-                    let mut p_end = p_start + r.length;
-                    if j > 0 {
-                        let more = match r.loop_count {
-                            LoopCount::Count(n) => j < i64::from(n.max(1)),
-                            LoopCount::Fill => p_start < r.fill_end,
-                        };
-                        if !more
-                            || j >= MAX_PASSES
-                            || t >= limit
-                            || p_start + base + lane.play_shift >= lw.1
-                        {
-                            break;
-                        }
-                        if r.loop_count == LoopCount::Fill {
-                            if t >= r.fill_end {
-                                break;
-                            }
-                            p_end = p_end.min(r.fill_end);
-                        }
+                    // Before p_end in a whole pass; the last pass of a
+                    // loop until the next region may be cut short.
+                    if j > 0
+                        && (t >= p_end || t >= limit || p_start + base + lane.play_shift >= lw.1)
+                    {
+                        break;
                     }
                     self.play(&pass, e, t, Some(p_end), path);
                     j += 1;
@@ -230,6 +269,39 @@ impl<'a> Walk<'a> {
                 break;
             }
             k += 1;
+        }
+    }
+
+    /// Plays every pass of region `r`'s pattern within `limit`, the lane's
+    /// length. The rows start again on each.
+    fn pattern(
+        &mut self,
+        pass: &LanePass<'_>,
+        r: &RegionPlay,
+        limit: Tick,
+        path: &mut Vec<PathStep>,
+    ) {
+        if r.hits.is_empty() {
+            return;
+        }
+        // Play quantize would pull triplets and repeats onto its grid.
+        let pass = LanePass {
+            quantize: None,
+            ..*pass
+        };
+        let mut j = 0i64;
+        while let Some((start, end)) = r.pass(j) {
+            if start >= limit || start + pass.base + pass.lane.play_shift >= pass.lw.1 {
+                break;
+            }
+            for note in &r.hits {
+                let t = note.tick + r.length.times(j);
+                if t >= end {
+                    break;
+                }
+                self.play(&pass, note, t, Some(end), path);
+            }
+            j += 1;
         }
     }
 
@@ -248,6 +320,7 @@ impl<'a> Walk<'a> {
                     .unwrap_or(e.tick + length),
                 LoopCount::Count(_) => Tick::MAX,
             };
+            let plays = !e.mute && self.filter.allows(lane.id, EventKind::Note);
             out.insert(
                 e.id,
                 RegionPlay {
@@ -256,6 +329,11 @@ impl<'a> Walk<'a> {
                     mute: e.mute,
                     loop_count,
                     fill_end,
+                    hits: if plays {
+                        pattern_notes(e, length)
+                    } else {
+                        Vec::new()
+                    },
                 },
             );
         }
@@ -277,7 +355,7 @@ impl<'a> Walk<'a> {
         let lane = pass.lane;
         let lw = pass.lw;
         let mut lt = t + pass.base;
-        if let (Some(q), EventBody::Note { .. }) = (&lane.play_quantize, &e.body) {
+        if let (Some(q), EventBody::Note { .. }) = (pass.quantize, &e.body) {
             lt = q.apply(lt);
         }
         lt = lt + lane.play_shift;
@@ -460,6 +538,7 @@ impl<'a> Walk<'a> {
             dest,
             group_channel,
             audio_out,
+            own_route: e.dest.is_some() || e.group_channel.is_some(),
             body,
             path: path.to_vec(),
         });

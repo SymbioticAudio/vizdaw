@@ -224,9 +224,16 @@ impl Merge {
         !self.snapshots.is_empty() && self.chosen.is_none() && self.job.is_none() && !self.waiting()
     }
 
-    /// The core let the hold go after the preview: Preview Again.
+    /// The core let the hold go after the preview, or refused the merge of
+    /// a known export (a locked track to unlock): Preview Again.
     pub fn can_preview_again(&self) -> bool {
-        self.shown && self.job.is_none() && !self.waiting() && !self.held && self.preview.is_some()
+        let named = self.info.as_ref().is_some_and(|i| i.export_id.is_some());
+        let refused = self.error.is_some() && (named || self.chosen.is_some());
+        self.shown
+            && self.job.is_none()
+            && !self.waiting()
+            && !self.held
+            && (self.preview.is_some() || refused)
     }
 }
 

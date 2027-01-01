@@ -105,7 +105,8 @@ fn learn_help(document: bool, row: &Row) -> String {
 /// The rows by menu, the menus in the order they first appear.
 fn groups(keymap: &core_control::bindings::Keymap) -> Vec<(&'static str, Vec<Row>)> {
     let mut out: Vec<(&'static str, Vec<Row>)> = vec![];
-    for c in keymap.table() {
+    let shown = |id| !core_control::track_flags::is_hidden(id);
+    for c in keymap.table().iter().filter(|c| shown(c.id)) {
         let keys: Vec<String> = keymap.chords(c.id).iter().map(Chord::text).collect();
         let defaults: Vec<String> = default_chords(c).iter().map(Chord::text).collect();
         let row = Row {

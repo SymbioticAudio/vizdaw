@@ -853,3 +853,55 @@ fn the_builtin_folder_comes_first_with_maker_vizdaw() {
     assert_eq!(hit[0].format, PluginFormatTag::Builtin);
     assert_eq!(names(&hit[0].makers), ["Compressor"]);
 }
+
+/// A hidden track selected in its own editor: a pick goes on its strip
+/// only while the left pane shows that strip, or the mixer has it.
+#[test]
+fn a_pick_does_not_land_on_a_hidden_strip_unseen() {
+    use vizdaw_app::hidden_tracks::NOT_CHANGED;
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let hide = |d: &mut DocumentModel, hidden| {
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetHidden {
+                seq: 3,
+                lanes: vec![30],
+                hidden,
+            },
+        });
+    };
+    let p = pref("x.Gain", "Gain", "V");
+    for main in ["ui.view_arrange", "ui.view_mix"] {
+        let (f, mut d) = pane_doc();
+        assert!(d.ensure_mixer());
+        perform_from_menu(main, &mut d).unwrap();
+        // The mixer is not read again before the pick: none is in view.
+        hide(&mut d, true);
+        d.select_track(30, false);
+        assert_eq!(pane_insert_target(&mut d), Err(NOT_CHANGED), "{main}");
+        assert_eq!(pane_insert_plugin(&mut d, &p), None);
+        assert_eq!(d.status(), Some(NOT_CHANGED));
+        assert!(f.add_inserts().is_empty(), "{main}");
+        // The left pane shows it.
+        d.with_mixer(|m, _| m.appeared(MixerPlacement::Strip));
+        assert_eq!(pane_insert_target(&mut d), Ok(10), "{main}");
+        d.with_mixer(|m, d| m.disappeared(d, MixerPlacement::Strip, std::time::Instant::now()));
+        assert_eq!(pane_insert_target(&mut d), Err(NOT_CHANGED), "{main}");
+        // A strip selected in sight is not the hidden one.
+        d.set_selected_strips([2].into());
+        let mix = main == "ui.view_mix";
+        let want = if mix { Ok(2) } else { Err(NOT_CHANGED) };
+        assert_eq!(pane_insert_target(&mut d), want, "{main}");
+        d.set_selected_strips(Default::default());
+        hide(&mut d, false);
+        d.select_track(30, false);
+        assert_eq!(pane_insert_target(&mut d), Ok(10), "{main}");
+    }
+    // Shared with a track in sight, the strip is in the mixer.
+    let (f, mut d) = pane_doc();
+    let mut rows = f.lanes_of(3);
+    rows[1].audio_out = Some(7);
+    f.set_lanes(3, rows);
+    hide(&mut d, true);
+    d.select_track(30, false);
+    assert_eq!(pane_insert_target(&mut d), Ok(10));
+}

@@ -269,6 +269,7 @@ impl Customizer {
         let q = query.trim().to_lowercase();
         registry::COMMANDS
             .iter()
+            .filter(|c| !core_control::track_flags::is_hidden(c.id))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)

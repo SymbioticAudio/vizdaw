@@ -154,6 +154,7 @@ pub fn apply_merge_until(
     let normal = normalised(&raw, &plan.base);
     let mut cx = Cx::new(plan, (&raw, &normal, &ids), seq, cancel);
     let mut out = Out::default();
+    let before = h.doc().clone();
 
     // 1. The buses theirs added.
     cx.stop()?;
@@ -213,6 +214,9 @@ pub fn apply_merge_until(
     // 6. Deletions.
     cx.stop()?;
     deletions(h, &cx, &mut out)?;
+    // `decide` leaves locked tracks alone, and each command above met the
+    // lock; this looks at the result as a whole.
+    core_model::lock::check_locked(&before, h.doc())?;
 
     let counts = report.summary;
     // The plan's report holds the preview's dry run of these lines
@@ -532,6 +536,10 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
             continue;
         };
         if take {
+            // A locked track gets no take: `decide` lists the change.
+            if h.doc().lane(cx.seq, LaneId(lane))?.locked {
+                continue;
+            }
             match takes.iter_mut().find(|(l, _)| *l == lane) {
                 Some((_, parts)) => parts.push((o, d.unit.clone())),
                 None => takes.push((lane, vec![(o, d.unit.clone())])),

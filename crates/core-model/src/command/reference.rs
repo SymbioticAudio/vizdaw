@@ -233,6 +233,7 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
                 name: region_name_for(&target),
                 loop_count: LoopCount::Count(1),
                 fill_cap: None,
+                pattern: None,
             };
             let spec = EventSpec::new(start, body);
             check_event_fields(d, &spec)?;

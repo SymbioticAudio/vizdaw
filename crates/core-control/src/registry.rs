@@ -3145,13 +3145,25 @@ const TRACK_FLAGS_PARAMS: &[ParamSpec] = &[
         name: "mute",
         kind: ParamKind::Flag,
         required: false,
-        help: "Mute (true) or unmute (false) the track. At least one of mute and solo is required.",
+        help: "Mute (true) or unmute (false) the track. At least one flag is required.",
     },
     ParamSpec {
         name: "solo",
         kind: ParamKind::Flag,
         required: false,
-        help: "Solo (true) or unsolo (false) the track. At least one of mute and solo is required.",
+        help: "Solo (true) or unsolo (false) the track. At least one flag is required.",
+    },
+    ParamSpec {
+        name: "hidden",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Hide (true) or show (false) the track. A hidden track still plays.",
+    },
+    ParamSpec {
+        name: "locked",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Lock (true) or unlock (false) the track: what is on a locked track cannot be changed. Unlocking always asks the user.",
     },
 ];
 
@@ -5928,6 +5940,25 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         )
     },
+    // Hiding and locking tracks: offered with `track_flags::OFFERED`.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.hide", "Track", "Hide Track", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "track.show_all_hidden",
+            "Track",
+            "Show All Hidden Tracks",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.lock", "Track", "Lock Track", None, true)
+    },
     // Plan 8b Ruling 1: the composer's act alone, so refused to Co-Producer.
     CommandSpec {
         params: TRACK_PARAMS,
@@ -6944,7 +6975,8 @@ fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), Co
     };
     match id {
         "help.show" | "keys.edit" => {
-            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+            let unknown = |c: &&str| find(c).is_none() || crate::track_flags::is_hidden(c);
+            if let Some(c) = text("command").filter(unknown) {
                 return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
             }
         }

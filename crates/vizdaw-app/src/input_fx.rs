@@ -712,6 +712,11 @@ impl DocumentModel {
         }
     }
 
+    /// The draft goes, unsent.
+    pub fn midi_fx_drop_draft(&mut self) {
+        self.input_fx.draft = None;
+    }
+
     /// Released: one edit when the draft differs from its row, and only
     /// while that row still holds the effect the draft began from
     /// (Ruling 5). The draft is gone either way.

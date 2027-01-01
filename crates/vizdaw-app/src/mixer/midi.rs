@@ -424,8 +424,7 @@ impl MixerModel {
     }
 
     /// The left pane: the focused track when it `plays`. Every other
-    /// placement: of the shown sequence's tracks that play, the first
-    /// armed one, else the first.
+    /// placement: [`DocumentModel::armed_or_first`] of those that play.
     pub(super) fn playing_lane<'d>(
         &self,
         doc: &'d DocumentModel,
@@ -435,9 +434,7 @@ impl MixerModel {
         if p == MixerPlacement::Strip {
             return doc.focus_lanes().first().copied().filter(|l| plays(l));
         }
-        let mut through = doc.lanes().iter().filter(|l| plays(l));
-        let first = through.clone().next();
-        through.find(|l| l.arm).or(first)
+        doc.armed_or_first(plays)
     }
 
     /// Whether `dest`'s strip shows as selected in the mixer (Swift
@@ -506,12 +503,17 @@ impl MixerModel {
             .is_some_and(ControlGesture::is_dragging)
     }
 
+    /// A MIDI drag is under way in some placement.
+    pub(super) fn any_midi_dragging(&self) -> bool {
+        self.midi.presses.keys().any(|p| self.is_midi_dragging(*p))
+    }
+
     /// The mouse moved by (`dx`, `dy`) points from the press (down
     /// positive); `fine` is ⌥ now. From the first move of at least
     /// [`MIN_DRAG_DISTANCE`] every move previews.
     pub fn midi_drag(
         &mut self,
-        doc: &DocumentModel,
+        doc: &mut DocumentModel,
         p: MixerPlacement,
         dx: f64,
         dy: f64,
@@ -521,6 +523,11 @@ impl MixerModel {
         let Some(press) = self.midi.presses.get(&p).copied() else {
             return;
         };
+        if self.hides_dest(press.dest, p) {
+            // Its channel hid: the drag ends where it was.
+            self.midi_lift(doc, p, now);
+            return;
+        }
         let start = self.midi_position(press.dest, press.control);
         let Some(g) = self.midi.gestures.get_mut(&(p, press.dest, press.control)) else {
             return;

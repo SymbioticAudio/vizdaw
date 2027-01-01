@@ -17,6 +17,9 @@ Status: **open**, **pass**, **fail** (with the bug's number).
 - **Linux:** in `~/vizdaw-next` on the test box, `git pull`, then
   `cargo run -p vizdaw-gpui --release`.
 
+The checks marked "(Hide and lock)" wait until the menus have Hide Track
+and Lock Track.
+
 Not in the app yet, so not on this list: user themes. Its check comes with
 its slice.
 
@@ -115,6 +118,11 @@ its slice.
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
 | M92 | Tap Tempo: a song at 90 BPM, then one at 170 BPM, with the click on and playing. Tap at least eight times along to the click with the **Tap** button, then with a key given to Tap Tempo in Settings › Keys, then with a MIDI pad learned there. Undo between runs. Then hold the key down | Each run sets a tempo within 1 BPM of the song's, once, about two beats after the last tap. One Undo puts the old one back. A held key is one tap. | open |
+| M93 | (Hide and lock) Record on a track. While it records, try to lock it and to hide it, then press Undo several times. Stop | Locking and hiding are refused, with a reason. The take lands. | open |
+| M94 | (Hide and lock) Lock a track whose strip is in Write, play, and ride its fader on a motor-fader controller | You hear the fader. No points are written, and there is one message. | open |
+| M95 | (Hide and lock) Press a locked track's arm button on a controller | The track stays off, and so does the button's light. | open |
+| M96 | (Hide and lock) Solo a track, hide it, and then look for why the rest is silent | "1 hidden, 1 soloed" above the track headers is easy to find. | open |
+| M97 | (Hide and lock) Lock and hide tracks, save, quit, reopen, and unlock | Everything is as it was. | open |
 
 ## Linux (your desktop)
 
@@ -195,6 +203,7 @@ its slice.
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
 | L76 | As M92 | Linux (XWayland). As written there; above all, holding the key stays one tap. | open |
+| L77 | As M93–M97 | Linux (XWayland). | open |
 
 ## Windows (lab PC)
 

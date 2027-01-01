@@ -1391,6 +1391,49 @@ fn reference_notes_cut_by_the_sequence_are_reported() {
     assert_eq!(has(&r, ItemKind::LeftOut, "Events outside the sequence"), 1);
 }
 
+/// The same count for a track whose loop is longer than the sequence, and
+/// when the track is locked.
+#[test]
+fn reference_notes_cut_on_a_locked_looped_track_are_reported() {
+    let mut d = Doc::new("Song");
+    let (riff, riff_lane) = d.sequence("Riff");
+    d.put_in(
+        riff,
+        riff_lane,
+        vec![note(0, 60, up7(100), Q), note(BAR + Q, 62, up7(100), Q)],
+    );
+    let seq = d.seq;
+    d.exec(Command::Sequence(SequenceCmd::SetLength {
+        seq,
+        length: SeqLength::Locked(Tick(BAR)),
+    }));
+    let dest = d.builtin(0);
+    d.exec(Command::Lane(LaneCmd::SetDest {
+        seq: riff,
+        lane: riff_lane,
+        dest: Some(dest),
+    }));
+    let lane = d.track("Refs", Some(dest));
+    d.put(lane, vec![ev(0, EventBody::reference(riff))]);
+    d.exec(Command::Lane(LaneCmd::SetLength {
+        seq,
+        lane,
+        length: Some(Tick(2 * BAR)),
+        looped: true,
+        locked: true,
+    }));
+    for locked in [false, true] {
+        d.exec(Command::Lane(LaneCmd::SetLocked {
+            seq,
+            lanes: vec![lane],
+            locked,
+        }));
+        let (_, r) = d.smf(960);
+        let n = has(&r, ItemKind::LeftOut, "Events outside the sequence");
+        assert_eq!(n, 1, "locked {locked}");
+    }
+}
+
 #[test]
 fn a_clip_range_notes_the_state_before_it() {
     let (mut d, bass) = small_doc();
@@ -1551,6 +1594,7 @@ fn smf_export_plays_what_the_regions_play() {
                 name: None,
                 loop_count: LoopCount::Count(2),
                 fill_cap: None,
+                pattern: None,
             },
         )],
     );
@@ -1593,4 +1637,36 @@ fn smf_export_plays_what_the_regions_play() {
             (bar + 3 * q, 65, 100, q),
         ]
     );
+}
+
+/// Hiding a track changes nothing in the file: it still plays.
+#[test]
+fn a_hidden_track_is_written_like_any_other() {
+    let (d, keys, _) = golden_doc();
+    let write = |doc: &Document| {
+        to_smf(
+            doc,
+            &SmfOptions {
+                seq: d.seq,
+                lanes: vec![],
+                type0: false,
+                ppq: 960,
+                mpe: false,
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let hidden = run(
+        &d.doc,
+        &Command::Lane(LaneCmd::SetHidden {
+            seq: d.seq,
+            lanes: vec![keys],
+            hidden: true,
+        }),
+    )
+    .unwrap()
+    .doc;
+    assert!(!smf_notes(&write(&d.doc), 1).is_empty());
+    assert_eq!(write(&hidden).tracks, write(&d.doc).tracks);
 }

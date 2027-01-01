@@ -13,18 +13,18 @@
 <script>
 "use strict";
 // The track list (plan 8c Ruling 7): the tracks and the mixer strips, with
-// a tag on what Co-Producer added.
+// tags on what Co-Producer added and on hidden and locked tracks.
 (function () {
   const el = Bridge.el;
   const str = Bridge.str;
 
-  function row(text, added) {
+  function row(text, tags) {
     const li = el("li");
     const name = el("span", null, "name");
     name.textContent = text;
     li.appendChild(name);
-    if (added) {
-      li.appendChild(el("span", "Co-Producer", "tag"));
+    for (const tag of tags) {
+      li.appendChild(el("span", tag, "tag"));
     }
     return li;
   }
@@ -34,7 +34,17 @@
     const ul = el("ul");
     for (const item of items) {
       const i = item && typeof item === "object" ? item : {};
-      ul.appendChild(row(line(i), i.co_producer === true));
+      const tags = [];
+      if (i.hidden === true) {
+        tags.push("Hidden");
+      }
+      if (i.locked === true) {
+        tags.push("Locked");
+      }
+      if (i.co_producer === true) {
+        tags.push("Co-Producer");
+      }
+      ul.appendChild(row(line(i), tags));
     }
     if (items.length === 0) {
       ul.appendChild(el("li", "None.", "muted"));

@@ -524,7 +524,7 @@ pub struct Page {
 }
 
 fn build(slug: &'static str, text: &'static str) -> Result<Page, String> {
-    let (meta, body) = front_matter(text).map_err(|e| format!("{slug}: {e}"))?;
+    let (mut meta, body) = front_matter(text).map_err(|e| format!("{slug}: {e}"))?;
     let mut sections = Vec::new();
     let mut current = (meta.title.clone(), String::new(), Vec::new());
     for block in blocks(body) {
@@ -540,6 +540,11 @@ fn build(slug: &'static str, text: &'static str) -> Result<Page, String> {
         current.2.push(block);
     }
     sections.push(make_section(current.0, current.1, current.2));
+    // Hiding and locking tracks: a section that names one of the commands is
+    // left out until the app offers them (`track_flags::OFFERED`).
+    let hidden = |id: &String| crate::track_flags::is_hidden(id);
+    sections.retain(|s| !s.commands.iter().any(hidden));
+    meta.commands.retain(|id| !hidden(id));
     Ok(Page {
         slug,
         meta,

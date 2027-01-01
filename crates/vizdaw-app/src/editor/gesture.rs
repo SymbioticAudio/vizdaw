@@ -82,7 +82,7 @@ impl DocumentModel {
 
     /// [`begin_gesture`](Self::begin_gesture) for a drag from `origin`:
     /// in Exact Mode, note and block drags open the panel instead of
-    /// applying.
+    /// applying. A track that hid since the press takes no drag.
     pub fn begin_gesture_from(
         &mut self,
         label: &str,
@@ -94,6 +94,12 @@ impl DocumentModel {
         }
         // A running Normalize holds drags off before `begin_edit`.
         if self.refuse_while_normalizing() {
+            return false;
+        }
+        if lanes
+            .iter()
+            .any(|&(seq, lane)| self.refuse_hidden(seq, lane))
+        {
             return false;
         }
         match self.session.begin_edit(label) {

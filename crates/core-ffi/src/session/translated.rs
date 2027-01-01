@@ -30,7 +30,8 @@ fn bad(message: impl Into<String>) -> VizError {
 /// for the commands that wait for Stop: a tempo or meter insert (slice
 /// s88 final review I1), a loop range (slice s88), and an arm, input,
 /// take or output change (Ruling 18), as `Session::edit` and
-/// `Session::run_chore` refuse them.
+/// `Session::run_chore` refuse them; and for hiding or locking a track
+/// that is being recorded.
 fn recording_refusal(id: &str, cmds: &[Command], inner: &super::Inner) -> Result<(), VizError> {
     if matches!(id, "transport.insert_tempo" | "transport.insert_meter") {
         busy_while_recording(inner, RECORDING_TEMPO)?;
@@ -40,6 +41,9 @@ fn recording_refusal(id: &str, cmds: &[Command], inner: &super::Inner) -> Result
     }
     if cmds.iter().any(crate::edit::waits_for_recording_cmd) {
         records_busy(inner)?;
+    }
+    for cmd in cmds {
+        inner.check_recording_lanes(cmd)?;
     }
     Ok(())
 }
@@ -148,7 +152,7 @@ impl Session {
             }
             h.commit()?;
             inner.version += 1;
-            if cmds.iter().any(crate::edit::retries_input_cmd) {
+            if cmds.iter().any(crate::edit::retries_input_cmd) && inner.recording_lanes.is_empty() {
                 host::clear_input_failure_of(self.id);
             }
             // The user's own MPE setting wins over a controller's MCM
@@ -168,15 +172,21 @@ impl Session {
             self.send_mix_changes(&mut inner, &before);
             let snapshot = inner.snapshot_with(notes)?;
             drop(inner);
-            // A track's input, monitor or arm claims the engine, as
-            // `Session::edit` has it ([`crate::edit::claims_engine`]; plan
-            // 5d-1 Ruling 16).
+            // A track's input, monitor or arm (hiding or locking disarms)
+            // claims the engine, as `Session::edit` has it
+            // ([`crate::edit::claims_engine`]; plan 5d-1 Ruling 16).
             for seq in cmds.iter().filter_map(|c| match c {
                 Command::Lane(
                     LaneCmd::SetInput { seq, .. }
                     | LaneCmd::SetMonitor { seq, .. }
                     | LaneCmd::SetFlags {
                         seq, arm: Some(_), ..
+                    }
+                    | LaneCmd::SetHidden {
+                        seq, hidden: true, ..
+                    }
+                    | LaneCmd::SetLocked {
+                        seq, locked: true, ..
                     },
                 ) => Some(*seq),
                 _ => None,
