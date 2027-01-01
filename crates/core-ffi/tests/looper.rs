@@ -163,8 +163,20 @@ impl Song {
         self.until("time to pass", |_| Instant::now() >= over);
     }
 
+    /// Presses. While the song's plug-ins load a press is refused, and does
+    /// nothing: then it idles, and presses again.
     fn press(&self, p: Press) {
-        self.s.looper_press(self.slot, p, 0).unwrap();
+        let until = Instant::now() + common::wait_limit();
+        loop {
+            match self.s.looper_press(self.slot, p, 0) {
+                Err(VizError::Busy { message })
+                    if message == "The song's plug-ins are still loading."
+                        && Instant::now() < until => {}
+                other => return other.unwrap(),
+            }
+            self.s.idle().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn state(&self, id: LoopId) -> LoopState {
