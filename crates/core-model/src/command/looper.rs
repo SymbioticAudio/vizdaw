@@ -146,10 +146,13 @@ pub enum LooperCmd {
     },
     /// Put a loop on new audio tracks, below the looper's own track or else
     /// at the end. Each has a channel of its own with the output, fader and
-    /// pan of the looper's. The loop stays as it is.
+    /// pan of the looper's, or for a loop with an output of its own with that,
+    /// at 0 dB and centred. The loop stays as it is.
     ToTrack {
         /// The looper.
         slot: PluginInstanceId,
+        /// Which loop.
+        loop_: u8,
         /// The sequence the tracks are in.
         seq: SeqId,
         /// The tracks, from the top.
@@ -289,20 +292,24 @@ pub fn track_index(d: &Document, seq: SeqId, slot: PluginInstanceId) -> Result<u
 }
 
 /// Makes one track of audio that `strip` played, at `index`; its media is of
-/// `origin`.
+/// `origin`. `routed` is where it went if not through the rest of `strip`.
 fn add_track(
     d: &mut Document,
     seq: SeqId,
     index: usize,
-    strip: StripId,
+    (strip, routed): (StripId, Option<Output>),
     t: &LoopTrack,
     origin: MediaOrigin,
     r: &mut Report,
 ) -> Result<()> {
     let media = add_file(d, &t.media, origin, r)?;
     let own = d.mixer().strip(strip)?;
-    // The master's fader works on the new track too.
-    let set = (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan));
+    let set = match routed {
+        // As it enters there.
+        Some(output) => Some((output, 0.0, 0.0)),
+        // The master's fader works on the new track too.
+        None => (own.kind != StripKind::Master).then_some((own.output, own.gain_db, own.pan)),
+    };
     let (lane, new) = add_audio_track(d, seq, index, &t.name, r)?;
     if let Some((output, gain_db, pan)) = set {
         let new = d.mixer_mut().strip_mut(new)?;
@@ -400,11 +407,27 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             set.with_song = *with_song;
             Ok(())
         }),
-        LooperCmd::ToTrack { slot, seq, tracks } => {
+        LooperCmd::ToTrack {
+            slot,
+            loop_,
+            seq,
+            tracks,
+        } => {
             let strip = strip_of(d, *slot)?;
+            let set = d.plugin_slot(*slot).and_then(|p| p.looper.as_deref());
+            let row = set.and_then(|s| s.loops.get(usize::from(*loop_)));
+            let routed = row.and_then(|l| l.output);
             let first = index_below(d, *seq, strip)?;
             for (i, t) in tracks.iter().enumerate() {
-                add_track(d, *seq, first + i, strip, t, MediaOrigin::Looped, r)?;
+                add_track(
+                    d,
+                    *seq,
+                    first + i,
+                    (strip, routed),
+                    t,
+                    MediaOrigin::Looped,
+                    r,
+                )?;
             }
             Ok(())
         }

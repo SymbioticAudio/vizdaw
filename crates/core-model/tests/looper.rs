@@ -1133,6 +1133,7 @@ fn to_track_is_one_step() {
     // No track plays through the bus: the new ones go to the end.
     let both = Command::Looper(LooperCmd::ToTrack {
         slot: s.slot,
+        loop_: 0,
         seq,
         tracks: vec![
             track("Loop 1 layer 1", &[(0, 0, 1_000), (700, 3, 500)]),
@@ -1196,15 +1197,70 @@ fn to_track_is_one_step() {
     let before = s.h.doc().clone();
     for slot in [PluginInstanceId(999), other] {
         let tracks = vec![track("Loop 2", &[(0, 0, 10)])];
-        let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+        let cmd = Command::Looper(LooperCmd::ToTrack {
+            slot,
+            loop_: 1,
+            seq,
+            tracks,
+        });
         assert!(s.try_run(cmd).is_err());
     }
     // A copy past the file's end is none.
     let tracks = vec![track("Loop 2", &[(0, 600, 500)])];
     let slot = s.slot;
-    let cmd = Command::Looper(LooperCmd::ToTrack { slot, seq, tracks });
+    let cmd = Command::Looper(LooperCmd::ToTrack {
+        slot,
+        loop_: 1,
+        seq,
+        tracks,
+    });
     assert!(s.try_run(cmd).is_err());
     assert_eq!(*s.h.doc(), before);
+}
+
+/// The track of a loop with an output of its own goes there, at 0 dB and
+/// centred, as the loop did. The other loop's is set as the channel.
+#[test]
+fn to_track_of_a_routed_loop_takes_its_output() {
+    let mut s = Song::new();
+    let (strip, slot, seq) = (s.strip, s.slot, SeqId(0));
+    let [drums, echo] = ["Drums", "Echo"].map(|name| Output::Bus(s.bus(name)));
+    s.run(Command::Mixer(MixerCmd::SetOutput {
+        strip,
+        output: drums,
+    }));
+    let gain_db = -6.0;
+    s.run(Command::Mixer(MixerCmd::SetGain { strip, gain_db }));
+    s.run(Command::Mixer(MixerCmd::SetPan { strip, pan: -0.5 }));
+    s.add(0, 0);
+    s.add(1, 0);
+    let mut put = |loop_: u8, output: Option<Output>| {
+        s.set(0, LoopChange::Output(output));
+        let tracks = vec![track("One", &[(0, 0, 10)]), track("Two", &[(0, 0, 10)])];
+        let r = s.run(Command::Looper(LooperCmd::ToTrack {
+            slot,
+            loop_,
+            seq,
+            tracks,
+        }));
+        let doc = s.h.doc();
+        let made: Vec<_> = (r.created.iter())
+            .filter_map(|id| match id {
+                AnyId::Lane(l) => core_model::marks::lane_strip(doc, *l),
+                _ => None,
+            })
+            .map(|id| doc.mixer().strip(id).unwrap())
+            .map(|s| (s.output, s.gain_db, s.pan))
+            .collect();
+        s.h.undo().unwrap();
+        made
+    };
+    let as_channel = [(drums, -6.0, -0.5); 2];
+    assert_eq!(put(0, Some(echo)), [(echo, 0.0, 0.0); 2]);
+    assert_eq!(put(1, Some(echo)), as_channel);
+    let master = Output::Master;
+    assert_eq!(put(0, Some(master)), [(master, 0.0, 0.0); 2]);
+    assert_eq!(put(0, None), as_channel);
 }
 
 #[test]

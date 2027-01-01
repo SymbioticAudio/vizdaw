@@ -10,12 +10,13 @@ mod common;
 mod loops;
 
 use core_engine::bounce::{BounceSpec, StemPoint, song_start};
-use core_engine::fixtures::Q;
+use core_engine::fixtures::{Builder, Q};
 use core_engine::graph::TestInserts;
 use core_model::automation::AutomationTarget;
-use core_model::command::MixerCmd;
+use core_model::command::{Command, MixerCmd, SequenceCmd};
 use core_model::event::EventBody;
-use core_model::mixer::{GAIN_FLOOR_DB, Output, StripKind};
+use core_model::mixer::{GAIN_FLOOR_DB, Output, PluginRef, StripKind};
+use core_model::sequence::LoopRange;
 use core_model::time::Tick;
 use loops::*;
 use std::sync::atomic::AtomicBool;
@@ -317,10 +318,14 @@ enum Drawn {
 
 /// A song of which only a routed loop is heard, which is never at 0.
 fn drawn(far: Far, drawn: Drawn) -> Song {
+    drawn_with(far, drawn, TestInserts::plugin("latency=4800"))
+}
+
+/// The same with `late` as the plug-in that delays.
+fn drawn_with(far: Far, drawn: Drawn, late: PluginRef) -> Song {
     let none = TestInserts::plugin("gain=1");
     let mut c = Channel::with(NONE, &none, &silence());
     let (slot, bus) = (c.slot, c.bus);
-    let late = TestInserts::plugin("latency=4800");
     let mut output = Output::Bus(bus);
     match far {
         Far::AfterTheLooper => drop(c.b.insert(c.strip, late).unwrap()),
@@ -423,4 +428,63 @@ fn a_drawn_mute_reaches_a_routed_loop_on_time() {
 #[test]
 fn a_drawn_solo_reaches_a_routed_loop_on_time() {
     lands(Drawn::OtherSolo);
+}
+
+/// The song goes round, and the seam lies inside the mute: the loop is silent
+/// at the song's own places, to the frame, before the seam and after it.
+#[test]
+fn a_drawn_mute_holds_over_the_seam_of_a_cycle() {
+    let _g = serial();
+    // Beats 2 to 3 are mute. Once the song jumps back out of that, and once
+    // into it.
+    for (from, to) in [(1.0, 2.5), (2.5, 3.5)] {
+        for far in FAR {
+            let mut song = drawn(far, Drawn::Mute);
+            let tick = |beat: f64| Tick((beat * Q as f64) as i64);
+            let mut b = Builder::from_doc(song.doc.clone());
+            b.run(Command::Sequence(SequenceCmd::SetLoopRange {
+                seq: song.seq,
+                range: Some(LoopRange {
+                    start: tick(from),
+                    end: tick(to),
+                }),
+            }))
+            .unwrap();
+            song.doc = b.finish();
+            let [from, to] = [from, to].map(|beat| (beat * BEAT as f64) as usize);
+            for sizes in [&[64][..], &[480], &[1024]] {
+                let mut stage = song.ready(sizes[0]);
+                stage.engine.set_loop(true).unwrap();
+                stage.engine.play().unwrap();
+                let late = stage.engine.latency_frames() as usize;
+                let frames = to + 2 * (to - from);
+                stage.play(&mut sizes.iter().cycle(), late + frames);
+                let heard = &stage.heard[late..late + frames];
+                let wrong = (0..frames).find(|&i| {
+                    let at = if i < to {
+                        i
+                    } else {
+                        from + (i - to) % (to - from)
+                    };
+                    let mute = (2 * BEAT..3 * BEAT).contains(&at);
+                    (heard[i] == [0.0; 2]) != mute
+                });
+                assert_eq!(wrong, None, "{far:?}, {from} to {to}, {sizes:?}");
+            }
+        }
+    }
+}
+
+/// The same mute in a bounce of a session, whose plug-in that delays is the
+/// app's limiter: to the frame, and as Play has it.
+#[test]
+fn a_sessions_bounce_has_a_drawn_mute_on_time() {
+    let _g = serial();
+    for far in FAR {
+        let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+        let song = drawn_with(far, Drawn::Mute, limiter);
+        let got = bounce(&song, 4 * BEAT);
+        silent_for_a_beat(&got, &format!("{far:?}"));
+        assert!(got == song.play_for(&[480], 4 * BEAT), "{far:?}: as Play");
+    }
 }
