@@ -42,6 +42,11 @@ Double-click a pattern to open it in the Step Editor.
 The editor shows one bar of the pattern at a time, and the whole region small above it. It says when all rows start together again, such as "Rows meet every 3 bars". When a row starts over inside the region, its steps come again. They are the same steps, so a change to one changes it in every pass.
 What you select and the bar you look at are not part of the song, and undo leaves them alone. When the pattern moves to another track, the editor stays with it. When the pattern is deleted, the editor closes.
 
+## Locked and hidden tracks
+
+On a track locked with [[cmd:track.lock]] the editor opens and you can select in it, but no step, row or swing changes, from pads and step entry too. The status line says "Beat is locked. Nothing was changed.", with the track's name.
+If you hide the track with [[cmd:track.hide]], an editor that shows its pattern stays open and still edits it.
+
 ## Select a step
 
 The pattern commands act on the row and step selected in the Step Editor you used last.

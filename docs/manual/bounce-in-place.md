@@ -31,7 +31,7 @@ A controller, pitch bend or program change in a region can still act on the regi
 
 ## What is in the audio, and what stays live
 
-- **In the audio:** the notes or audio, the track's MIDI effects, the instrument, and every effect on the track's channel, with their automation.
+- **In the audio:** the notes, [patterns](step-editor.md) or audio, the track's MIDI effects, the instrument, and every effect on the track's channel, with their automation.
 - **Still live:** the fader, pan, sends, output, group and VCAs. The new track gets the same ones, with their automation.
 
 At the same audio buffer size, the new track's channel sounds the same as the old one's. Three things can make a small difference:
