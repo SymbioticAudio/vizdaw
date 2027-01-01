@@ -6,7 +6,7 @@
 /// commands, `track.set_flags`' two parameters and the manual's sections
 /// about them out: nobody hides a track the app cannot show again. This is
 /// the one switch.
-pub const OFFERED: bool = false;
+pub const OFFERED: bool = true;
 
 /// The commands on the selected tracks, in registry order.
 pub const IDS: &[&str] = &["track.hide", "track.show_all_hidden", "track.lock"];
