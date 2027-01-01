@@ -8,7 +8,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, DestId, DrumRowId, EventId, LaneId, SeqId};
 use crate::lane::{DrumLayout, DrumRow, Lane, Take};
-use crate::midi_region::{cut_length, is_hidden, rehome, set_length};
+use crate::midi_region::{Hearing, hear, rehome};
 use crate::rules::{check_positive, check_ticks};
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,12 +257,9 @@ fn move_row(
     mark_drum(d, seq, to_lane, r)?;
     let mut ids = row_events(&src, &moved, true);
     if !mirror {
-        ids.retain(|id| !is_hidden(d, *id));
-        for id in &ids {
-            if let Some(heard) = cut_length(d, *id) {
-                set_length(d, *id, heard)?;
-            }
-        }
+        let mut hearing = Hearing::new(d);
+        ids.retain(|id| !hearing.of(*id).hidden);
+        hear(d, &ids)?;
     }
     // Keep the sound: pin the source lane's destination when it differs.
     let pin = if moved.dest.is_none() && src.midi_dest != dst.midi_dest {

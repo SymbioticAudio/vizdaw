@@ -6,7 +6,7 @@ use crate::document::Document;
 use crate::error::Result;
 use crate::event::EventBody;
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
-use crate::midi_region::{expand_regions, hear, is_hidden, rehome, window};
+use crate::midi_region::{Hearing, expand_regions, hear, rehome, window};
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
@@ -82,7 +82,8 @@ pub(crate) fn apply(
         if !delete {
             targets.retain(|id| !regions.contains(id));
             let picked = !targets.is_empty() && rule.is_none();
-            targets.retain(|id| !is_hidden(d, *id));
+            let mut hearing = Hearing::new(d);
+            targets.retain(|id| !hearing.of(*id).hidden);
             if picked && targets.is_empty() && !matches!(m, Modify::Line(_)) {
                 return Err(crate::error::ModelError::invalid(super::NOTES_HIDDEN));
             }
@@ -174,6 +175,7 @@ pub(crate) fn notes_of(
     range: Option<(Tick, Tick)>,
 ) -> Result<Selection> {
     let mut sel = Selection::default();
+    let mut hearing = Hearing::new(d);
     for lane in lanes {
         let notes: Vec<EventId> = d
             .sequence(seq)
@@ -185,7 +187,7 @@ pub(crate) fn notes_of(
                     .values()
                     .filter(|e| matches!(e.body, EventBody::Note { .. }))
                     .filter(|e| range.is_none_or(|(a, b)| e.tick >= a && e.tick < b))
-                    .filter(|e| !is_hidden(d, e.id))
+                    .filter(|e| !hearing.heard(e, (seq, *lane, t.id)).hidden)
                     .map(|e| e.id)
                     .collect()
             })

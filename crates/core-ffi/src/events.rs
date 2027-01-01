@@ -22,6 +22,7 @@ use core_model::event::{
 };
 use core_model::ids::{DestId, LaneId, MediaId, SeqId};
 use core_model::ids::{PluginInstanceId, StripId, VcaId};
+use core_model::midi_region::{Heard, Hearing};
 use core_model::mixer::ParamId;
 use core_model::query::length::{reference_span, seq_length};
 use core_model::sequence::SeqKind;
@@ -663,17 +664,19 @@ fn region_ticks(doc: &Document, tempo: &TempoMap, tick: Tick, media: MediaId, fr
     (end - tick).0.max(0)
 }
 
-/// One event as a row. `spans` memoises referenced sequences' lengths.
+/// One event as a row. `spans` memoises referenced sequences' lengths;
+/// `heard` is what its region's window does to it.
 pub fn row(
     doc: &Document,
     tempo: &TempoMap,
     spans: &mut BTreeMap<SeqId, Tick>,
     ev: &Event,
+    heard: Heard,
 ) -> EventRow {
     let mut r = EventRow::blank(ev.id.0, ev.tick.0, kind_row(&ev.body));
     r.mute = ev.mute;
     r.region = ev.region.map(|o| o.0);
-    r.hidden = core_model::midi_region::is_hidden(doc, ev.id);
+    r.hidden = heard.hidden;
     r.dest = ev.dest.map(|d| d.0);
     r.group_channel = ev
         .group_channel
@@ -690,7 +693,7 @@ pub fn row(
             r.pitch = *pitch;
             r.velocity = *velocity;
             r.release_velocity = *release_velocity;
-            let heard = core_model::midi_region::cut_length(doc, ev.id).unwrap_or(*duration);
+            let heard = heard.cut.unwrap_or(*duration);
             r.duration = heard.0;
             r.attribute = attribute.map(|a| NoteAttributeRow {
                 kind: a.kind,
@@ -906,10 +909,12 @@ pub fn lane_events(
             } else {
                 BTreeMap::new()
             };
+            let mut hearing = Hearing::new(doc);
             t.events
                 .values()
                 .map(|e| {
-                    let mut r = row(doc, &s.tempo, &mut spans, e);
+                    let heard = hearing.heard(e, (seq, lane, t.id));
+                    let mut r = row(doc, &s.tempo, &mut spans, e, heard);
                     if let Some(o) = overlaps.get(&e.id) {
                         r.overlap_with = Some(o.with.0);
                         r.overlap_frames = o.frames;

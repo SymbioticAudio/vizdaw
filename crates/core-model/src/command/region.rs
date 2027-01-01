@@ -15,7 +15,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
 use crate::midi_region::{
-    copy_events, expand_regions, keep_cut, ownable, owned, set_window, uncap, window,
+    Owners, copy_events, expand_regions, keep_cut, ownable, owned, set_window, uncap, window,
 };
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields, check_region_name};
@@ -296,8 +296,9 @@ fn join_regions(d: &mut Document, regions: &[EventId], r: &mut Report) -> Result
         (start, end) = (start.min(s), end.max(x));
     }
     // Each grows to the whole span, then all are one.
+    let mut owners = Owners::default();
     for id in &regions {
-        keep_cut(d, *id, (start, end), &BTreeSet::new(), r)?;
+        keep_cut(d, *id, (start, end), &mut owners, r)?;
     }
     for id in regions.iter().filter(|id| **id != first) {
         let take = d
@@ -635,7 +636,13 @@ fn trim_region(
     e.tick = start;
     uncap(&mut e.body);
     check_event_fields(d, &e.spec())?;
-    keep_cut(d, region, (start, start + length), &BTreeSet::new(), r)?;
+    keep_cut(
+        d,
+        region,
+        (start, start + length),
+        &mut Owners::default(),
+        r,
+    )?;
     d.replace_event(e)?;
     Ok(())
 }

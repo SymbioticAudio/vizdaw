@@ -8,7 +8,7 @@ use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
 use crate::midi_region::{
-    copy_events, cut_length, expand_regions, hear, is_hidden, keep_cut, rehome, uncap,
+    Hearing, Owners, copy_events, cut_length, expand_regions, hear, keep_cut, rehome, uncap,
     uncap_if_placed, window,
 };
 use crate::modify::scale_step;
@@ -398,10 +398,11 @@ fn targets(d: &Document, cmd: &EventCmd) -> Result<Option<Vec<EventId>>> {
     };
     let named: BTreeSet<EventId> = all.iter().copied().collect();
     let owner = |id: EventId| d.event(id).ok().and_then(|(e, _)| e.region);
+    let mut hearing = Hearing::new(d);
     let kept: Vec<EventId> = all
         .into_iter()
         .filter(|id| {
-            !is_hidden(d, *id) || (carry && owner(*id).is_some_and(|o| named.contains(&o)))
+            !hearing.of(*id).hidden || (carry && owner(*id).is_some_and(|o| named.contains(&o)))
         })
         .collect();
     if kept.is_empty() && !given.is_empty() {
@@ -625,7 +626,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             }
             // A region given a longer window grows as its edges do.
             if let Some(to) = window(&ev) {
-                keep_cut(d, *event, to, &BTreeSet::new(), r)?;
+                keep_cut(d, *event, to, &mut Owners::default(), r)?;
             }
             d.replace_event(ev)?;
             ensure_drum_row(d, *event, r)?;

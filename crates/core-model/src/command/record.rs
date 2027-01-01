@@ -12,7 +12,7 @@ use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
 use crate::midi_region::{
-    bar_ceil, bar_floor, cut_length, new_region_for, ownable, owned, rehome, set_window,
+    Hearing, bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window,
     window as window_of,
 };
 use crate::query::length::{Lengths, fill_stop, loop_ghosts, region_end};
@@ -379,9 +379,10 @@ fn growing_is_heard(
         .lane(seq, lane)?
         .take(take)
         .ok_or(ModelError::UnknownId(AnyId::Take(take)))?;
-    let uncovers = |e: &Event| {
+    let mut hearing = Hearing::new(d);
+    let mut uncovers = |e: &Event| {
         if s <= e.tick && e.tick < x {
-            end > x && cut_length(d, e.id).is_some()
+            end > x && hearing.heard(e, (seq, lane, take)).cut.is_some()
         } else {
             start <= e.tick && e.tick < end
         }

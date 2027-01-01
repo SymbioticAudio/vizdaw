@@ -392,7 +392,8 @@ pub(crate) fn move_notes(
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
     let (_, _, mut events) = targets(doc, id, args)?;
-    events.retain(|e| !core_model::midi_region::is_hidden(doc, *e));
+    let mut hearing = core_model::midi_region::Hearing::new(doc);
+    events.retain(|e| !hearing.of(*e).hidden);
     let ticks = need_int(id, args, "ticks")?;
     let semitones = opt_int(id, args, "semitones")?.unwrap_or(0);
     let semitones = i8::try_from(semitones)
