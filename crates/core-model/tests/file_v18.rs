@@ -317,7 +317,9 @@ fn routed_song(outputs: [Option<Output>; 2]) -> Document {
 fn a_loop_on_its_channel_writes_no_output() {
     // As saved before a loop could have an output.
     let old = include_str!("fixtures/v18/looper.json");
-    assert_eq!(to_json(&looper_song()).unwrap(), old.trim_end());
+    let now = to_json(&looper_song()).unwrap();
+    let now = now.replace("\"version\": 20", "\"version\": 18");
+    assert_eq!(now, old.trim_end());
     assert_eq!(from_json(old).unwrap(), looper_song());
     // Both loops recorded.
     let mut v = json_of(&looper_song());
@@ -340,7 +342,7 @@ fn a_loops_output_round_trips() {
     assert_eq!(back, d);
     assert_eq!(to_json(&back).unwrap(), text);
     let v = json_of(&d);
-    assert_eq!(v["version"], 18);
+    assert_eq!(v["version"], VERSION);
     let loops = &v["document"]["mixer"]["strips"][1]["inserts"][0]["looper"]["loops"];
     assert_eq!(loops[0]["output"], json!("master"));
     assert_eq!(loops[1]["output"], json!({ "bus": 3 }));
