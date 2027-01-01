@@ -2,11 +2,11 @@
 //! the Strip Chart's row menu and the Modify panel's target pickers use):
 //! a backdrop that closes it, and its list under its face (or at the
 //! pointer). A submenu row shows a ▸ and opens its list beside it when
-//! hovered or clicked; submenus nest to any depth. A list with no room
-//! beside its row would cover the rows below it: it opens on a click only,
-//! under a heading that says which it is ([`Beside`]). The rows are
-//! `menuitem` in the tree. It looks like the mixer's menus
-//! (`mixer_view.rs`'s `menu_rows`).
+//! hovered or clicked, at its right or else at its left; submenus nest to
+//! any depth. A list with room on neither side would cover the rows below
+//! its own: it opens on a click only, under a heading that says which it is
+//! ([`Beside`]). The rows are `menuitem` in the tree. It looks like the
+//! mixer's menus (`mixer_view.rs`'s `menu_rows`).
 //!
 //! Show › (Help slice Task 9) draws a copy of an app menu with it: its
 //! rows are [`CascadeEntry::Command`], drawn as the menu bar draws its
@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
     Pixels, Point, StatefulInteractiveElement, Style, Styled, Window, anchored, deferred, div,
     point, px, rgb, size,
@@ -153,6 +153,24 @@ impl CascadeEntry {
 struct Handlers {
     on_open: OnOpen,
     on_close: Pick,
+    /// The open path counts as clicked ([`cascade_shown`]).
+    shown: bool,
+}
+
+/// What a click on a row that acts does: its `pick`, then `on_close`. Only
+/// the first click of a multiple click: the later ones are meant for what
+/// stood under the pointer before the list opened there.
+fn picking(
+    pick: Pick,
+    handlers: &Handlers,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let close = handlers.on_close.clone();
+    move |click, window, cx| {
+        if click.click_count() <= 1 {
+            pick(window, cx);
+            close(window, cx);
+        }
+    }
 }
 
 /// The menu `entries` with the submenus along `open` (each depth's open
@@ -169,7 +187,32 @@ pub(crate) fn cascade(
     on_close: Pick,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
-    placed(id, entries, open, at, false, on_open, on_close, scope)
+    let handlers = Handlers {
+        on_open,
+        on_close,
+        shown: false,
+    };
+    placed(id, entries, open, at, false, handlers, scope)
+}
+
+/// [`cascade`] with `open` a path that the app opened itself, to show what
+/// stands in it: each submenu along it counts as clicked, so it shows also
+/// where it has room on neither side.
+pub(crate) fn cascade_shown(
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    open: &[usize],
+    at: Option<Point<Pixels>>,
+    on_open: OnOpen,
+    on_close: Pick,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    let handlers = Handlers {
+        on_open,
+        on_close,
+        shown: true,
+    };
+    placed(id, entries, open, at, false, handlers, scope)
 }
 
 /// [`cascade`] for a face at the foot of a pane: the list opens above its
@@ -182,21 +225,24 @@ pub(crate) fn cascade_above(
     on_close: Pick,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
-    placed(id, entries, open, None, true, on_open, on_close, scope)
+    let handlers = Handlers {
+        on_open,
+        on_close,
+        shown: false,
+    };
+    placed(id, entries, open, None, true, handlers, scope)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn placed(
     id: &'static str,
     entries: Vec<CascadeEntry>,
     open: &[usize],
     at: Option<Point<Pixels>>,
     above: bool,
-    on_open: OnOpen,
-    on_close: Pick,
+    handlers: Handlers,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
-    let closing = on_close.clone();
+    let closing = handlers.on_close.clone();
     let backdrop = deferred(
         anchored().position(point(px(0.), px(0.))).child(
             div()
@@ -209,7 +255,6 @@ fn placed(
     )
     .with_priority(1)
     .into_any_element();
-    let handlers = Handlers { on_open, on_close };
     let list = rows(id, entries, open, &[], &handlers, scope);
     let list = match at {
         Some(at) => deferred(popup_anchor().position(at).child(list))
@@ -326,7 +371,7 @@ fn rows(
                 let does = Does::Command(command);
                 let record = scope.recording("menuitem", title.clone(), enabled, on, does);
                 let text = gpui::SharedString::from(title);
-                let (name, close) = (text.clone(), handlers.on_close.clone());
+                let (name, picked) = (text.clone(), picking(pick, handlers));
                 let make = move || {
                     let cut = CutText::default();
                     let mut el = row_div(row, enabled)
@@ -337,10 +382,7 @@ fn rows(
                         .child(cut.text(&name));
                     el = cut.with_help(el, &name);
                     if enabled {
-                        el = el.on_click(move |_, window, cx| {
-                            pick(window, cx);
-                            close(window, cx);
-                        });
+                        el = el.on_click(picked);
                     }
                     el.into_any_element()
                 };
@@ -376,11 +418,7 @@ fn rows(
                     Some(Does::Command(command)),
                 ));
                 if enabled {
-                    let close = handlers.on_close.clone();
-                    el = el.on_click(move |_, window, cx| {
-                        pick(window, cx);
-                        close(window, cx);
-                    });
+                    el = el.on_click(picking(pick, handlers));
                 }
                 list = list.row(el, lit);
             }
@@ -403,11 +441,7 @@ fn rows(
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));
                 if enabled {
-                    let close = handlers.on_close.clone();
-                    el = el.on_click(move |_, window, cx| {
-                        pick(window, cx);
-                        close(window, cx);
-                    });
+                    el = el.on_click(picking(pick, handlers));
                 }
                 list = list.row(el, checked);
             }
@@ -449,7 +483,11 @@ fn rows(
                     el = el
                         // The press is the row's, not the backdrop's.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |click, window, cx| {
+                            // As in [`picking`].
+                            if click.click_count() > 1 {
+                                return;
+                            }
                             pin.set();
                             clicked(a.clone(), window, cx);
                             window.refresh();
@@ -558,10 +596,11 @@ impl Nested {
     }
 }
 
-/// Hangs the list of an open submenu beside its row, which it fills. Where
-/// the list has no room there it covers the menu, so it shows only once
-/// its row was clicked, and under a heading. It is in every submenu row,
-/// open or not, to know of the click that opens it.
+/// Hangs the list of an open submenu beside its row, which it fills: at the
+/// right, or at the left where only that has room. With room on neither side
+/// it covers the menu, so it shows only once its row was clicked, and under
+/// a heading. It is in every submenu row, open or not, to know of the click
+/// that opens it.
 struct Beside {
     pinned: Pinned,
     list: Option<Nested>,
@@ -612,6 +651,9 @@ impl Element for Beside {
             kept.set(false);
             return;
         };
+        if nested.handlers.shown {
+            kept.set(true);
+        }
         let any = || size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let mut list = nested.beside();
         let mut wants = list.layout_as_root(any(), window, cx);
@@ -628,15 +670,20 @@ impl Element for Beside {
             }
             from + (at - from).round()
         };
-        if row.right() + wants.width > room.width {
-            if !kept.get() {
+        let mut left = row.right();
+        if left + wants.width > room.width {
+            let other = row.left() - wants.width.ceil();
+            if other >= Pixels::ZERO {
+                left = other;
+            } else if kept.get() {
+                list = nested.over();
+                wants = list.layout_as_root(any(), window, cx);
+            } else {
                 return;
             }
-            list = nested.over();
-            wants = list.layout_as_root(any(), window, cx);
         }
         let at = point(
-            inside(row.right(), wants.width, room.width),
+            inside(left, wants.width, room.width),
             inside(row.top(), wants.height, room.height),
         );
         window.defer_draw(list, at, 3, None);
@@ -666,7 +713,7 @@ mod tests {
         VisualTestContext, Window, div, point, px, size,
     };
 
-    use super::{CascadeEntry, cascade};
+    use super::{CascadeEntry, cascade, cascade_shown};
     use crate::registry::{Element, RegistryScope, SharedRegistry};
 
     /// "One" and "Two" each open a list of long names.
@@ -675,13 +722,36 @@ mod tests {
         open: Vec<usize>,
         /// How many names each list has.
         names: usize,
+        /// The menu's left.
+        x: f32,
+        /// The app opened `open` itself.
+        shown: bool,
+        picked: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl SideHost {
+        fn new(registry: &SharedRegistry, names: usize, x: f32) -> Self {
+            SideHost {
+                registry: registry.clone(),
+                open: vec![],
+                names,
+                x,
+                shown: false,
+                picked: Rc::default(),
+            }
+        }
     }
 
     impl Render for SideHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let mut scope = RegistryScope::root(&self.registry);
             let list = |of: &str| {
-                let name = |n| CascadeEntry::item(format!("{of}, name {n}"), |_, _| {});
+                let name = |n| {
+                    let (title, picked) = (format!("{of}, name {n}"), self.picked.clone());
+                    CascadeEntry::item(title.clone(), move |_, _| {
+                        picked.borrow_mut().push(title.clone())
+                    })
+                };
                 CascadeEntry::submenu(of, (0..self.names).map(name).collect())
             };
             let entries = vec![
@@ -691,7 +761,8 @@ mod tests {
                 CascadeEntry::item("End", |_, _| {}),
             ];
             let me = cx.entity();
-            let menu = cascade(
+            let draw = if self.shown { cascade_shown } else { cascade };
+            let menu = draw(
                 "side-cascade",
                 entries,
                 &self.open,
@@ -699,6 +770,7 @@ mod tests {
                 Rc::new(move |path, _, cx| {
                     me.update(cx, |h, cx| {
                         h.open = path;
+                        h.shown = false;
                         cx.notify();
                     })
                 }),
@@ -707,6 +779,7 @@ mod tests {
             );
             div()
                 .size_full()
+                .pl(px(self.x))
                 .child(div().relative().w(px(80.)).h(px(20.)).children(menu))
         }
     }
@@ -718,12 +791,8 @@ mod tests {
     fn a_submenu_without_room_waits_for_a_click(cx: &mut TestAppContext) {
         for (width, names) in [(600., 3), (300., 3), (300., 40)] {
             let registry = SharedRegistry::default();
-            let shared = registry.clone();
-            let (_, cx) = cx.add_window_view(move |_, _| SideHost {
-                registry: shared,
-                open: vec![],
-                names,
-            });
+            let host = SideHost::new(&registry, names, 0.);
+            let (_, cx) = cx.add_window_view(move |_, _| host);
             cx.simulate_resize(size(px(width), px(240.)));
             cx.run_until_parked();
             let room = width > 500.;
@@ -765,6 +834,105 @@ mod tests {
             let last = item(&registry, &last).bounds;
             assert!(last.bottom() <= px(240.), "{last:?}");
         }
+    }
+
+    fn texts(registry: &SharedRegistry) -> Vec<String> {
+        let all = registry.borrow();
+        let texts = all.elements().iter().filter(|e| e.role == "text");
+        texts.map(|e| e.label.clone()).collect()
+    }
+
+    /// The `count`th click of a multiple click at `at`.
+    fn press(at: gpui::Point<Pixels>, count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+        });
+        cx.run_until_parked();
+    }
+
+    /// With room at the menu's left only, a submenu opens there under the
+    /// pointer, level with its row and with no heading.
+    #[gpui::test]
+    fn a_submenu_opens_to_the_left_where_only_that_has_room(cx: &mut TestAppContext) {
+        let registry = SharedRegistry::default();
+        let host = SideHost::new(&registry, 3, 300.);
+        let (_, cx) = cx.add_window_view(move |_, _| host);
+        cx.simulate_resize(size(px(400.), px(240.)));
+        cx.run_until_parked();
+        for label in ["One", "Two", "One"] {
+            let row = item(&registry, label).bounds;
+            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(items(&registry).len(), 7, "{label}");
+            assert!(texts(&registry).is_empty(), "{label}");
+            let first = item(&registry, &format!("{label}, name 0")).bounds;
+            assert!(first.left() >= px(0.), "{first:?}");
+            let gap = row.left() - first.right();
+            assert!(gap >= px(0.) && gap < px(6.), "{first:?} {row:?}");
+            assert!((first.top() - row.top()).abs() < px(12.), "{first:?}");
+        }
+        let (row, first) = (item(&registry, "One"), item(&registry, "One, name 0"));
+        // The pointer goes straight to it and it stays.
+        let at = point(row.bounds.left() + px(1.), first.bounds.center().y);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_mouse_move(first.bounds.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(item(&registry, "One, name 0").bounds, first.bounds);
+    }
+
+    /// A path the app opened itself shows with no click, under its heading,
+    /// until the pointer opens another.
+    #[gpui::test]
+    fn a_path_the_app_opened_shows_without_room(cx: &mut TestAppContext) {
+        let registry = SharedRegistry::default();
+        let mut host = SideHost::new(&registry, 1, 0.);
+        (host.open, host.shown) = (vec![2], true);
+        let (_, cx) = cx.add_window_view(move |_, _| host);
+        cx.simulate_resize(size(px(200.), px(240.)));
+        cx.run_until_parked();
+        assert_eq!(items(&registry).len(), 5);
+        assert_eq!(texts(&registry), ["Two"]);
+        // One stands above Two's list.
+        let one = item(&registry, "One").bounds.center();
+        cx.simulate_mouse_move(one, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(texts(&registry).is_empty(), "One waits for its click");
+        assert_eq!(items(&registry).len(), 4);
+    }
+
+    /// The second click of a double click on a submenu's row picks nothing
+    /// in the list that the first opened under the pointer, and a click
+    /// after it does.
+    #[gpui::test]
+    fn a_double_click_picks_nothing_in_the_list_it_opens(cx: &mut TestAppContext) {
+        let registry = SharedRegistry::default();
+        // So low that the list moves up, over its row.
+        let host = SideHost::new(&registry, 8, 0.);
+        let picked = host.picked.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| host);
+        cx.simulate_resize(size(px(200.), px(240.)));
+        cx.run_until_parked();
+        let at = item(&registry, "Two").bounds.center();
+        press(at, 1, cx);
+        let under = items(&registry).into_iter().skip(4);
+        let under = under.filter(|e| e.bounds.contains(&at)).count();
+        assert_eq!(under, 1, "a name is under the pointer");
+        press(at, 2, cx);
+        press(at, 3, cx);
+        assert!(picked.borrow().is_empty(), "{picked:?}");
+        assert_eq!(items(&registry).len(), 12, "the list stays");
+        press(at, 1, cx);
+        assert_eq!(picked.borrow().len(), 1);
     }
 
     /// A window showing one cascading menu open along `open`.

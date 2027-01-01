@@ -903,6 +903,53 @@ fn the_way_down_to_delete_opens_nothing(cx: &mut TestAppContext) {
     }
 }
 
+/// A double click on Rename or Delete opens its list and picks nothing in
+/// it, also where the list has to open under the pointer.
+#[gpui::test]
+fn a_double_click_on_delete_picks_no_preset(cx: &mut TestAppContext) {
+    for count in [3, 100] {
+        for label in ["Rename", "Delete"] {
+            let yours: Vec<String> = (0..count).map(|i| format!("Slow glass pad {i}")).collect();
+            let names: Vec<&str> = yours.iter().map(String::as_str).collect();
+            let mut s = setup(cx, with_editor(&names, 200, 100));
+            let mut w = open(&mut s, Subject::Plugin(10));
+            w.cx.simulate_resize(gpui::size(px(300.), px(240.)));
+            w.click("button", "Preset");
+            let menu = menu_rows(&mut w).len();
+            let x = w.element("menuitem", label).bounds.center().x;
+            w.cx.simulate_event(gpui::ScrollEvent {
+                position: point(x, px(80.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-90000.))),
+                ..Default::default()
+            });
+            let at = w.element("menuitem", label).bounds.center();
+            w.cx.simulate_mouse_move(at, None, Modifiers::none());
+            for click_count in [1, 2] {
+                w.cx.simulate_event(gpui::MouseDownEvent {
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    button: gpui::MouseButton::Left,
+                    click_count,
+                    first_mouse: false,
+                });
+                w.cx.simulate_event(gpui::MouseUpEvent {
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    button: gpui::MouseButton::Left,
+                    click_count,
+                });
+                w.cx.run_until_parked();
+            }
+            let asked = s
+                .app
+                .read_with(&s.cx, |a, _| a.plugin_windows().preset_asks().to_vec());
+            assert!(asked.is_empty(), "{label} of {count}: {asked:?}");
+            let rows = menu_rows(&mut w).len();
+            assert_eq!(rows, menu + count, "{label} of {count}: its list shows");
+        }
+    }
+}
+
 /// How many boxes the window paints more once the pointer has rested at
 /// `at`: a help tip's.
 fn tip_at(w: &mut Win, at: gpui::Point<gpui::Pixels>) -> Option<gpui::Size<gpui::Pixels>> {
