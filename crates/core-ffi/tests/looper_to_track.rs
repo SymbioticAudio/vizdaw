@@ -20,9 +20,11 @@ use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
-use core_model::command::{Command, LaneCmd, MixerCmd, NewMedia, SequenceCmd, SettingsCmd};
+use core_model::command::{
+    Command, LaneCmd, MixerCmd, NewMedia, RegionCmd, SequenceCmd, SettingsCmd,
+};
 use core_model::document::Document;
-use core_model::event::{EventBody, Fade, LoopCount};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::{LaneId, MediaId, PluginInstanceId, SeqId, StepRowId, StripId};
 use core_model::looper::{LoopStopAt, LoopUnit, loop_sets};
@@ -839,6 +841,51 @@ fn a_pattern_plays_on_beside_it() {
     let was = a.b.doc().lane(seq, beat).unwrap().clone();
     let doc = sounds_as_the_looper(a, slot, 3.0 * BEAT as f64, false, "pattern");
     assert_eq!(doc.lane(seq, beat).unwrap(), &was);
+}
+
+/// So does a trimmed region on a locked track, with what its edge cuts and
+/// hides.
+#[test]
+fn a_trimmed_region_plays_on_beside_it() {
+    let _g = serial();
+    let mut a = Song::new();
+    let slot = a.looper(a.strip);
+    a.plain(slot, SLOT_ONE, Long::Beats(3));
+    let synth = a.b.dest("Synth", BUILTIN_SYNTH_REF, 0).unwrap();
+    let seq = a.seq;
+    let keys = a.b.lane(seq, "Cut", Some(synth)).unwrap();
+    let note = |tick, length| EventSpec::new(Tick(tick), EventBody::note(60, 40_000, Tick(length)));
+    a.b.run(Command::Region(RegionCmd::Insert {
+        seq,
+        lane: keys,
+        tick: Tick(0),
+        length: Tick(4 * Q),
+        name: None,
+        events: vec![note(0, 3 * Q), note(3 * Q, Q)],
+    }))
+    .unwrap();
+    let all = |doc: &Document| {
+        let l = doc.lane(seq, keys).unwrap();
+        l.active().unwrap().events.clone()
+    };
+    let is_region = |e: &&core_model::event::Event| matches!(e.body, EventBody::MidiRegion { .. });
+    let region = all(a.b.doc()).values().find(is_region).unwrap().id;
+    a.b.run(Command::Region(RegionCmd::Trim {
+        region,
+        start: Tick(0),
+        length: Tick(2 * Q),
+    }))
+    .unwrap();
+    a.b.run(Command::Lane(LaneCmd::SetLocked {
+        seq,
+        lanes: vec![keys],
+        locked: true,
+    }))
+    .unwrap();
+    assert_eq!(all(a.b.doc()).len(), 3);
+    let was = a.b.doc().lane(seq, keys).unwrap().clone();
+    let doc = sounds_as_the_looper(a, slot, 3.0 * BEAT as f64, false, "trimmed");
+    assert_eq!(doc.lane(seq, keys).unwrap(), &was);
 }
 
 /// A loop keeps its speed at another tempo, where a tick is no whole number of

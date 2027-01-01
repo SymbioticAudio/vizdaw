@@ -1265,3 +1265,72 @@ fn an_edit_in_a_used_sequence_keeps_its_hidden_notes() {
         }
     }
 }
+
+/// The track's lock on or off.
+fn set_lock(h: &mut History, seq: SeqId, lane: LaneId, locked: bool) {
+    let lanes = vec![lane];
+    run(h, Command::Lane(LaneCmd::SetLocked { seq, lanes, locked }));
+}
+
+/// The same with the used sequence's track locked: the copy made for the
+/// use keeps what its trim hid, takes the edit and is locked as well.
+#[test]
+fn an_edit_in_a_locked_used_sequence_keeps_its_hidden_notes() {
+    let (doc, seq, lane, riff, rl) = riff(&[1, 2]);
+    let doc = changed(&doc, |h| set_lock(h, riff, rl, true));
+    let want = [(BAR, 72, 2 * Q + E), (BAR + Q, 74, 2 * Q)];
+    let there = changed(&doc, |h| {
+        let l = h.doc().lane(seq, lane).unwrap();
+        let events = vec![l.active().unwrap().events.values().next().unwrap().id];
+        run(h, Command::Event(EventCmd::Delete { events }));
+        put(h, seq, &r("Loop", BAR, BAR, &want, ONCE));
+    });
+    let (after, _) = merge(&doc, seq, &there, &doc);
+    assert_eq!(plays(&after, seq, "Loop"), plays(&there, seq, "Loop"));
+    assert_eq!(after.sequence(riff).unwrap(), doc.sequence(riff).unwrap());
+    let others = after.sequences().values();
+    let copies: Vec<_> = others.filter(|s| s.id != seq && s.id != riff).collect();
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0].lanes[0];
+    assert!(copy.locked);
+    let stored = keys(&after, copies[0].id, copy.id);
+    assert_eq!(stored.iter().filter(|k| **k == 31).count(), 1);
+}
+
+/// A trimmed region on a locked track keeps its length and all it hides,
+/// whatever theirs made of it; one on another track grows with theirs'
+/// longer note, and plays as theirs.
+#[test]
+fn a_trimmed_region_on_a_locked_track_stays() {
+    let x = r("Loop", 0, 2 * Q, &[(0, 72, E), (Q, 73, 3 * Q)], ONCE);
+    let y = R {
+        lane: "Keys",
+        ..x.clone()
+    };
+    let (doc, seq, ids) = song(&[x, y], 4);
+    let doc = changed(&doc, |h| {
+        for (id, name) in ids.iter().zip(["Loop", "Keys"]) {
+            run(h, trim(*id, 0, BAR));
+            let lane = lane_id(h.doc(), seq, name);
+            let events = vec![note((3 * Q, 31, E))];
+            run(h, Command::Event(EventCmd::Insert { seq, lane, events }));
+            run(h, trim(*id, 0, 2 * Q));
+        }
+    });
+    let there = changed(&doc, |h| {
+        for (id, name) in ids.iter().zip(["Loop", "Keys"]) {
+            run(h, Command::Event(EventCmd::Delete { events: vec![*id] }));
+            let longer = [(0, 72, 3 * Q), (Q, 73, Q)];
+            put(h, seq, &r(name, 0, BAR, &longer, ONCE));
+        }
+    });
+    let lane = lane_id(&doc, seq, "Loop");
+    let ours = changed(&doc, |h| set_lock(h, seq, lane, true));
+    let (after, _) = merge(&doc, seq, &there, &ours);
+    assert_eq!(
+        after.lane(seq, lane).unwrap(),
+        ours.lane(seq, lane).unwrap()
+    );
+    assert_eq!(plays(&after, seq, "Loop"), plays(&doc, seq, "Loop"));
+    assert_eq!(plays(&after, seq, "Keys"), plays(&there, seq, "Keys"));
+}
