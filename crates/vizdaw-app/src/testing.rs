@@ -6166,7 +6166,6 @@ pub fn note_row(id: u64, tick: i64, pitch: u8) -> EventRow {
     }
 }
 
-/// A new bus strip named `name`, before master; its ID.
 /// The loop that `looper.set_output` names goes where it says.
 fn set_loop_output(
     loopers: &mut HashMap<u64, (LooperRow, LooperLive)>,
@@ -6190,6 +6189,7 @@ fn set_loop_output(
     }
 }
 
+/// A new bus strip named `name`, before master; its ID.
 fn add_bus_strip(m: &mut MixerSnapshot, name: &str) -> u64 {
     let id = m.strips.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     let at = m

@@ -251,35 +251,31 @@ pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
 }
 
 /// A loop's output is what feeds a bus, as a strip's is: one that is set to a
-/// bus of the composer's, or taken away from it, makes the looper's strip's
-/// item ask, whoever's looper it is.
+/// bus of the composer's, or taken away from it (as when its looper is
+/// removed), makes the looper's strip's item ask, whoever's looper it is.
 // Every rule has the one signature, [`Rule`].
 #[allow(clippy::ptr_arg)]
 pub fn loop_output_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
-    use core_model::mixer::Output;
-    let composers = |o: Option<Output>| match o {
-        Some(Output::Bus(b)) => {
-            let bus = step.before.mixer().strip(b);
-            bus.is_ok_and(|s| !s.co_producer)
-        }
-        _ => false,
-    };
-    for (strip, slot) in step.after.mixer().slots() {
-        let was = step.before.plugin_slot(slot.id);
-        let was = was.and_then(|p| p.looper.as_deref());
-        let loops = slot.looper.iter().flat_map(|set| &set.loops);
-        let into = loops.enumerate().any(|(i, now)| {
-            let was = was.and_then(|w| w.loops.get(i)).and_then(|l| l.output);
-            was != now.output && (composers(was) || composers(now.output))
+    use core_model::mixer::StripKind;
+    use core_model::mixer_rules::{EdgeKind, routing_edges};
+    use std::collections::BTreeSet;
+    let strip = |id| step.before.mixer().strip(id);
+    let into = |doc: &Document| -> BTreeSet<_> {
+        let mut edges = routing_edges(doc.mixer());
+        edges.retain(|(_, to, kind)| {
+            let composers =
+                |to| strip(to).is_ok_and(|s| s.kind == StripKind::Bus && !s.co_producer);
+            matches!(kind, EdgeKind::Loop(..)) && composers(*to)
         });
-        let Ok(strip) = step.before.mixer().strip(strip) else {
+        edges.into_iter().collect()
+    };
+    for (from, _, _) in into(step.before).symmetric_difference(&into(step.after)) {
+        let Ok(from) = strip(*from) else {
             continue;
         };
-        if into {
-            let thing = format!("Strip {}", diff::shown_name(&strip.name));
-            for r in rows.iter_mut().filter(|r| r.thing == thing) {
-                r.composers_work = true;
-            }
+        let thing = format!("Strip {}", diff::shown_name(&from.name));
+        for r in rows.iter_mut().filter(|r| r.thing == thing) {
+            r.composers_work = true;
         }
     }
 }
@@ -379,21 +375,23 @@ enum Cut {
     Rerouted(core_model::mixer::Output),
 }
 
-/// The strips that feed strip `bus` in `doc`, by output or send, directly
-/// or through other buses, in display order; never `bus` itself.
+/// The strips that feed strip `bus` in `doc`, by output, send or a loop's
+/// output, directly or through other buses, in display order; never `bus`
+/// itself. A sidechain is not heard through the strip it goes to.
 fn feeders(
     doc: &core_model::document::Document,
     bus: core_model::ids::StripId,
 ) -> Vec<core_model::ids::StripId> {
-    use core_model::mixer::Output;
+    use core_model::mixer_rules::{EdgeKind, routing_edges};
     let m = doc.mixer();
+    let mut edges = routing_edges(m);
+    edges.retain(|(_, _, kind)| !matches!(kind, EdgeKind::Sidechain(_)));
     let mut reached = std::collections::BTreeSet::from([bus]);
     let mut todo = vec![bus];
     while let Some(t) = todo.pop() {
-        for s in m.strips().values() {
-            let feeds = s.output == Output::Bus(t) || s.sends.iter().any(|x| x.target == t);
-            if feeds && reached.insert(s.id) {
-                todo.push(s.id);
+        for (from, to, _) in &edges {
+            if *to == t && reached.insert(*from) {
+                todo.push(*from);
             }
         }
     }
@@ -888,6 +886,24 @@ mod tests {
         let alone = run(&with, cmds[0].clone());
         assert_eq!(
             ruled(&with, &alone, &cmds, bus_cut_rule),
+            vec![row(thing, "muted", false)]
+        );
+        // A sidechain is not heard through the strip it is on.
+        let add = Command::Mixer(MixerCmd::AddInsert {
+            strip: verb,
+            index: None,
+            plugin: core_host::builtin::looper::looper_ref(),
+        });
+        let listens = acting(&with, add);
+        let slot = listens.mixer().strip(verb).unwrap().inserts[0].id;
+        let source = Some(drums);
+        let listens = run(
+            &listens,
+            Command::Mixer(MixerCmd::SetSidechain { slot, source }),
+        );
+        let muted = run(&listens, cmds[0].clone());
+        assert_eq!(
+            ruled(&listens, &muted, &cmds, bus_cut_rule),
             vec![row(thing, "muted", false)]
         );
     }

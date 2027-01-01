@@ -17,7 +17,7 @@ use vizdaw_app::surface_relay::{RelayStep, SurfaceCommand};
 use vizdaw_app::testing::JobScript;
 use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::looper::{LoopOutputChoice, LoopOutputRow, LooperRow, LooperView, ToTrackReport};
-use vizdaw_ffi::snapshot::PluginFormatTag;
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::surfaces::SurfaceEventRow;
 use vizdaw_ffi::{JobKindRow, VizError};
 
@@ -625,4 +625,56 @@ fn a_new_bus_for_a_loop_reaches_the_core() {
     assert_eq!(made.name, "Echo");
     let row = f.looper(10).unwrap().0;
     assert_eq!(row.loops[1].output, LoopOutputRow::Bus(made.id));
+}
+
+/// The app's own session: the bus is for the loop that is named.
+#[test]
+fn a_new_bus_is_for_the_loop_named() {
+    use vizdaw_app::DocSession;
+    vizdaw_ffi::host::force_offline();
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let s: &dyn DocSession = session.as_ref();
+    s.add_bus("Loops").unwrap();
+    let on = s.mixer().unwrap().buses[0].id;
+    let plugin = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: core_model::looper::LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    s.add_insert(on, None, plugin).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let strip = strips.iter().find(|x| x.id == on).unwrap();
+    let slot = strip.inserts.last().unwrap().id;
+    let snap = s.new_bus_for_loop(slot, 1, "Echo").unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("New Bus"));
+    let buses = s.mixer().unwrap().buses;
+    let echo = buses.iter().find(|b| b.name == "Echo").unwrap().id;
+    let outputs = s.looper(slot).unwrap().0.loops.map(|l| l.output);
+    assert_eq!(outputs, [LoopOutputRow::Channel, LoopOutputRow::Bus(echo)]);
+    session.close().unwrap();
+}
+
+#[test]
+fn next_output_waits_for_an_open_drag() {
+    let (f, mut m) = song(&[10]);
+    may_go(&f, 10, &[(LoopOutputRow::Master, "Master", true)]);
+    const NEXT: &str = "looper.next_output";
+    let drag = || Err("Finish the drag first.".to_owned());
+    // A drag in the editor.
+    assert!(m.begin_gesture("Move Block", vec![(3, 31)]));
+    assert_eq!(key(NEXT, &f, &mut m), drag());
+    assert!(looped(&f).iter().all(|c| !c.contains("set_output")));
+    assert!(m.cancel_gesture());
+    // A level's, whose end the core was too busy to take.
+    looper::run(&level(-1., true), &mut m);
+    let busy = || VizError::Busy {
+        message: "busy".into(),
+    };
+    f.fail_next("end_edit", busy());
+    assert_eq!(key(NEXT, &f, &mut m), drag());
+    assert!(looped(&f).iter().all(|c| !c.contains("set_output")));
+    let set = "looper.set_output slot=10 loop=1 to=master".to_owned();
+    assert!(key(NEXT, &f, &mut m).unwrap().contains(&set));
 }

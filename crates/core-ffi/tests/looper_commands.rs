@@ -486,12 +486,14 @@ fn wait(s: &Session, slot: u64, id: LoopId, want: LoopState) {
     }
 }
 
-/// Presses loop `id`'s button, again while the core is busy.
+/// Presses loop `id`'s button, again while the looper or the loop loads.
 fn press(s: &Session, slot: u64, id: LoopId) {
     let until = std::time::Instant::now() + common::wait_limit();
     while let Err(e) = s.looper_press(slot, Press::Loop(id), 0) {
-        let busy = matches!(e, VizError::Busy { .. });
+        let passes = ["The looper is not ready yet.", "The loop is still loading."];
+        let busy = matches!(&e, VizError::Busy { message } if passes.contains(&&**message));
         assert!(busy && std::time::Instant::now() < until, "{e:?}");
+        eprintln!("{id:?} pressed: {e:?}");
         s.idle().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -590,8 +592,11 @@ fn an_output_that_feeds_back_says_why() {
 fn new_bus_for_a_loop_is_one_step() {
     let _g = serial();
     let (s, fx) = fixture();
-    vizdaw_ffi::set_new_channel_eq(true);
     let slot = fx.own_looper;
+    // The setting as it is now counts, not as it was at the last edit.
+    vizdaw_ffi::set_new_channel_eq(false);
+    bus(&s, "Plain");
+    vizdaw_ffi::set_new_channel_eq(true);
     let label = undo_label(&s);
     let snap = s.new_bus_for_loop(slot, 1, " Echo ".into()).unwrap();
     assert_eq!(snap.undo_label.as_deref(), Some("New Bus"));
@@ -674,5 +679,24 @@ fn co_producer_asks_for_a_loops_output() {
     s.looper_change("looper.set_output", &to_args(own, 1, "bus", Some(hall)))
         .unwrap();
     assert!(preview(own, "channel", None).1);
+    // Nor does the looper leave with it unasked.
+    for (id, more) in [
+        ("mixer.remove_insert", vec![]),
+        (
+            "mixer.replace_insert",
+            vec![text("plugin", "builtin:channel-eq")],
+        ),
+    ] {
+        let mut args = vec![int("slot", own)];
+        args.extend(more);
+        let plan = vec![PlannedRow {
+            id: id.into(),
+            args,
+        }];
+        let p = s.co_producer_preview(plan).unwrap();
+        let on_strip = p.items.iter().find(|i| i.thing.starts_with("Strip "));
+        assert!(on_strip.unwrap().composers_work, "{id}: {:?}", p.items);
+        s.co_producer_forget(p.token);
+    }
     s.close().unwrap();
 }
