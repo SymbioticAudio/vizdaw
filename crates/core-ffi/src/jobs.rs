@@ -447,9 +447,17 @@ impl Jobs {
     /// becomes a failure row at once). While the song `records`, work that
     /// changes the song waits here, and its job still counts as running. So
     /// does a Bounce in Place while there is something that it waits for.
-    pub fn finished(&mut self, records: bool, in_place: Option<&str>) -> Vec<Finished> {
+    /// `not_ready`: a job that had not finished when the song was asked about
+    /// it. It is left alone until the next time.
+    pub fn finished(
+        &mut self,
+        records: bool,
+        in_place: Option<&str>,
+        not_ready: Option<u64>,
+    ) -> Vec<Finished> {
         let mut out = Vec::new();
-        for (id, j) in self.list.iter_mut() {
+        let list = self.list.iter_mut();
+        for (id, j) in list.filter(|(id, _)| Some(**id) != not_ready) {
             let why = in_place.filter(|_| j.kind == JobKindRow::BounceInPlace);
             let hold = records || why.is_some();
             if j.thread.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -574,5 +582,25 @@ pub fn row(
         report: None,
         written: Vec::new(),
         merge: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It may have finished since the song was asked what it waits for.
+    #[test]
+    fn a_bounce_that_was_not_ready_is_left_for_the_next_time() {
+        let mut jobs = Jobs::default();
+        let kind = JobKindRow::BounceInPlace;
+        let id = jobs.spawn(kind, false, |_, _| Work::Cancelled).unwrap();
+        while !jobs.ready(id) {
+            std::thread::yield_now();
+        }
+        assert!(jobs.finished(false, None, Some(id)).is_empty());
+        assert!(jobs.ready(id) && jobs.busy());
+        let taken = jobs.finished(false, None, None);
+        assert_eq!(taken.iter().map(|f| f.id).collect::<Vec<_>>(), [id]);
     }
 }

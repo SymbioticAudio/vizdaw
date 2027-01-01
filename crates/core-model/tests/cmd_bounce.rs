@@ -1481,6 +1481,159 @@ fn a_use_that_the_audio_does_not_follow_is_named() {
     assert_eq!(bounce(&mut s), words);
 }
 
+/// The first track of `seq`.
+fn first_lane(s: &Song, seq: SeqId) -> LaneId {
+    s.doc().sequence(seq).unwrap().lanes[0].id
+}
+
+/// The warnings of a bounce of all of `lane`, which is taken back.
+fn told(s: &mut Song, lane: LaneId, strip: StripId) -> Vec<String> {
+    let t = s.whole(lane, strip);
+    let b = s.bounce(vec![t]);
+    s.h.undo().unwrap();
+    b.warnings
+}
+
+#[test]
+fn automation_of_a_using_sequence_is_named() {
+    use AutomationTarget as T;
+    let mut s = Song::new();
+    let (pad, strip) = s.own("Pad");
+    let (_, other) = s.own("Other");
+    let send = AuxSend::new(s.bus("Room"));
+    s.mixer(MixerCmd::AddSend { strip, send });
+    let insert = s.plug(strip, plugin("gain", "Gain"));
+    let dest = s.dest(strip);
+    let DestKind::PluginInstrument { slot } = &s.doc().instruments().get(&dest).unwrap().kind
+    else {
+        panic!("a plug-in");
+    };
+    let instrument = slot.id;
+    let all = uses(&mut s, "All", SONG, 0, None);
+    let lane = first_lane(&s, all);
+    // The song's own moves are copied or in the file, and another channel's
+    // do not matter.
+    s.insert(pad, vec![point(0, T::StripFader(strip), 0.5)]);
+    s.insert_in(all, lane, vec![point(0, T::StripFader(other), 0.5)]);
+    assert_eq!(told(&mut s, pad, strip), NONE);
+    let words = ["All has automation of its own for Pad's channel. Pad (bounced) does not follow."];
+    for target in [
+        T::StripFader(strip),
+        T::StripPan(strip),
+        T::StripMute(strip),
+        T::StripSolo(strip),
+        T::SendLevel(strip, SendIndex(0)),
+        T::PluginParam(insert, ParamId(0)),
+        T::PluginParam(instrument, ParamId(0)),
+    ] {
+        s.insert_in(all, lane, vec![point(0, target, 0.5)]);
+        assert_eq!(told(&mut s, pad, strip), words, "{target:?}");
+        s.h.undo().unwrap();
+    }
+    assert_eq!(told(&mut s, pad, strip), NONE);
+}
+
+/// An instrument's outputs have faders of their own, and share its settings.
+#[test]
+fn automation_of_one_output_names_its_track_only() {
+    let (mut s, kick, strip, _) = ducked();
+    let dest = s.dest(strip);
+    s.mixer(MixerCmd::AddInstrumentOutput {
+        dest,
+        index: 2,
+        name: "Kick Out 2".into(),
+    });
+    let two = StripKind::InstrumentOutput(dest, 2);
+    let two = s.doc().mixer().find_kind(two).unwrap();
+    let DestKind::PluginInstrument { slot } = &s.doc().instruments().get(&dest).unwrap().kind
+    else {
+        panic!("a plug-in");
+    };
+    let knob = AutomationTarget::PluginParam(slot.id, ParamId(0));
+    let all = uses(&mut s, "All", SONG, 0, None);
+    let lane = first_lane(&s, all);
+    let has = "All has automation of its own for Kick's channel.";
+    for (target, names) in [
+        (
+            AutomationTarget::StripFader(two),
+            "Kick Out 2 (bounced) does not follow.",
+        ),
+        (
+            knob,
+            "Kick (bounced) and Kick Out 2 (bounced) do not follow.",
+        ),
+    ] {
+        s.insert_in(all, lane, vec![point(0, target, 0.5)]);
+        let tracks = vec![s.whole(kick, strip), s.whole(kick, two)];
+        let b = s.bounce(tracks);
+        assert!(
+            b.warnings.contains(&format!("{has} {names}")),
+            "{:?}",
+            b.warnings
+        );
+        s.h.undo().unwrap();
+        s.h.undo().unwrap();
+    }
+}
+
+#[test]
+fn a_key_from_a_using_sequence_is_named() {
+    let (mut s, _, kick, slot) = ducked();
+    let bass = s.doc().sequence(SONG).unwrap().lanes[1].id;
+    let strip = lane_strip(s.doc(), bass).unwrap();
+    let all = uses(&mut s, "All", SONG, 0, None);
+    let (lane, dest) = (first_lane(&s, all), s.dest(kick));
+    assert_eq!(told(&mut s, bass, strip), NONE);
+    s.run(Command::Lane(LaneCmd::SetDest {
+        seq: all,
+        lane,
+        dest: Some(dest),
+    }));
+    assert_eq!(told(&mut s, bass, strip), NONE);
+    s.insert_in(all, lane, vec![note(1, 1)]);
+    let key =
+        ["All has a sidechain key of its own for Bass's channel. Bass (bounced) does not follow."];
+    assert_eq!(told(&mut s, bass, strip), key);
+    let fader = point(0, AutomationTarget::StripFader(strip), 0.5);
+    s.insert_in(all, lane, vec![fader]);
+    let both = [
+        "All has automation and a sidechain key of its own for Bass's channel. \
+         Bass (bounced) does not follow.",
+    ];
+    assert_eq!(told(&mut s, bass, strip), both);
+    s.h.undo().unwrap();
+    // A plug-in that is bypassed hears nothing.
+    let bypass = true;
+    s.mixer(MixerCmd::SetBypass { slot, bypass });
+    assert_eq!(told(&mut s, bass, strip), NONE);
+}
+
+#[test]
+fn several_using_sequences_make_one_line() {
+    let mut s = Song::new();
+    let (pad, a) = s.own("Pad");
+    let (bass, b) = s.own("Bass");
+    let fader = |strip| point(0, AutomationTarget::StripFader(strip), 0.5);
+    for name in ["All", "Live", "Plain"] {
+        let seq = uses(&mut s, name, SONG, 0, None);
+        if name != "Plain" {
+            let lane = first_lane(&s, seq);
+            s.insert_in(seq, lane, vec![fader(a), fader(b)]);
+        }
+    }
+    let words = [
+        "All and Live have automation of their own for Pad's channel. \
+         Pad (bounced) does not follow.",
+    ];
+    assert_eq!(told(&mut s, pad, a), words);
+    let tracks = vec![s.whole(pad, a), s.whole(bass, b)];
+    let words = [
+        "All and Live have automation of their own for the channels of Pad and Bass. \
+         Pad (bounced) and Bass (bounced) do not follow.",
+    ];
+    assert_eq!(s.bounce(tracks).warnings, words);
+}
+
 #[test]
 fn drums_and_audio_need_no_transpose() {
     let mut s = Song::new();

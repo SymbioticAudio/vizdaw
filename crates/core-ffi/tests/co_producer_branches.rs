@@ -1014,3 +1014,19 @@ fn a_bounce_that_lands_after_its_request_is_its_own_step() {
     assert_eq!(undo_label(s), Some(label));
     in_place::done(d.x);
 }
+
+#[test]
+fn a_bounce_that_another_sequence_does_not_follow_is_told() {
+    let _g = bounce_serial();
+    let song = in_place::Song::played().used_with_a_fader();
+    let pad = song.pad;
+    let x = song.open();
+    assert_eq!(
+        words(&preview(&x.s, bounce_track(x.seq.0, pad))),
+        [
+            pair("Track Pad", PAD_BOUNCED),
+            pair("Bounce in Place", in_place::OWN_FADER),
+        ]
+    );
+    in_place::done(x);
+}

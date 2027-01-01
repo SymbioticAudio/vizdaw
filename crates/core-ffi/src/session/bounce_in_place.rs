@@ -18,13 +18,15 @@ use crate::bounce_in_place::{
 };
 use crate::jobs::{JobKindRow, JobRow, JobStateRow, row};
 use core_host::SlotState;
+use core_model::arc_map::ArcMap;
 use core_model::automation::AutomationTarget;
 use core_model::command::Command;
 use core_model::document::Document;
-use core_model::ids::{PluginInstanceId, StripId};
+use core_model::ids::{PluginInstanceId, SeqId, StripId};
 use core_model::mixer::ParamId;
 use core_model::query::bounced::Part;
 use core_model::selection::ViewFilter;
+use core_model::sequence::Sequence;
 #[cfg(feature = "test-hooks")]
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +85,8 @@ pub(super) struct InPlace {
     reported: BTreeSet<PluginInstanceId>,
     /// The plug-ins whose window was open at some time since.
     pub(super) windows: BTreeSet<u64>,
+    /// The plug-ins that the song automates, and the sequences that say so.
+    moved: Option<(ArcMap<SeqId, Sequence>, BTreeSet<PluginInstanceId>)>,
 }
 
 impl InPlace {
@@ -265,6 +269,7 @@ impl Session {
             unsaved,
             reported: BTreeSet::new(),
             windows: inner.windows.iter().copied().collect(),
+            moved: None,
         });
         Ok(id)
     }
@@ -428,15 +433,15 @@ impl Inner {
     /// What a finished Bounce in Place waits for before it can land.
     /// `playing`: the song plays.
     pub(super) fn in_place_wait(&self, playing: bool) -> Option<String> {
-        let run = self.in_place.as_ref().filter(|_| self.in_place_ready())?;
-        run.waits_for(&self.unlanded(), playing)
+        let run = self.in_place.as_ref()?;
+        let ready = self.in_place_not_ready().is_none();
+        ready.then(|| run.waits_for(&self.unlanded(), playing))?
     }
 
-    /// A Bounce in Place is finished and not in the song yet.
-    pub(super) fn in_place_ready(&self) -> bool {
-        self.in_place
-            .as_ref()
-            .is_some_and(|run| self.jobs.ready(run.job))
+    /// The Bounce in Place that still renders.
+    pub(super) fn in_place_not_ready(&self) -> Option<u64> {
+        let run = self.in_place.as_ref()?;
+        (!self.jobs.ready(run.job)).then_some(run.job)
     }
 
     /// The plug-ins `dirty` said that their settings changed. Some say so
@@ -451,8 +456,14 @@ impl Inner {
         if dirty.is_empty() {
             return;
         }
-        let moved = core_model::automation::automated_targets(doc);
-        let moved: BTreeSet<_> = moved.iter().map(|(slot, _)| *slot).collect();
+        // Some report at every tick while the song plays.
+        let moved = run.moved.take();
+        let moved = moved.filter(|(of, _)| of.ptr_eq(doc.sequences()));
+        let (_, moved) = run.moved.insert(moved.unwrap_or_else(|| {
+            let moved = core_model::automation::automated_targets(doc);
+            let moved = moved.iter().map(|(slot, _)| *slot).collect();
+            (doc.sequences().clone(), moved)
+        }));
         let counts = |id: &PluginInstanceId| run.windows.contains(&id.0) || !moved.contains(id);
         let new: Vec<_> = dirty.iter().copied().filter(counts).collect();
         run.reported.extend(new);

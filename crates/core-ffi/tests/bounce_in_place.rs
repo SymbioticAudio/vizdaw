@@ -1981,3 +1981,15 @@ fn an_audio_import_is_waited_for() {
     assert_eq!(d.made(d.start(&[vox]).unwrap()).len(), 1);
     done(d.x);
 }
+
+#[test]
+fn automation_of_a_sequence_that_uses_the_song_is_said() {
+    let _g = serial();
+    let s = Song::played().used_with_a_fader();
+    let pad = s.pad;
+    let d = s.saved(&[]);
+    let (said, _) = d.land(&[pad], &[]);
+    let bounced = "Bounced Pad to “Pad (bounced)”. Pad is muted. Undo brings it back.";
+    assert_eq!(said, [bounced, OWN_FADER]);
+    done(d.x);
+}
