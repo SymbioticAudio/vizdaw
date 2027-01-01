@@ -539,3 +539,13 @@ fn regions_of_a_locked_track_are_refused() {
     }
     done(x);
 }
+
+#[test]
+fn automation_of_a_sequence_that_uses_the_song_is_told() {
+    let _g = serial();
+    let s = Song::played().used_with_a_fader();
+    let pad = s.pad;
+    let x = s.open();
+    assert_eq!(x.tracks(&[pad]).notes, [OWN_FADER]);
+    done(x);
+}

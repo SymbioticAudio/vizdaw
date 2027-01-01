@@ -7008,13 +7008,21 @@ impl Session {
             // Whether a bounce is still what the song plays is asked of the
             // plug-ins.
             || inner.in_place.is_some() && plugins::is_busy();
+        // Asked once: a bounce that finishes from here on waits for the next
+        // time, when all below is asked of it too.
+        let not_ready = inner.in_place_not_ready();
         let wait = inner.in_place_wait(host::transport_playing(self.id));
         // What a plug-in said, and a hand did in its window, since the last
         // `idle`: it may be that the bounce is no longer what the song plays.
-        if !records && wait.is_none() && inner.in_place_ready() && self.pump(inner) {
+        if !records
+            && wait.is_none()
+            && inner.in_place.is_some()
+            && not_ready.is_none()
+            && self.pump(inner)
+        {
             inner.news.doc_changed = true;
         }
-        for f in inner.jobs.finished(records, wait.as_deref()) {
+        for f in inner.jobs.finished(records, wait.as_deref(), not_ready) {
             let (id, kind, work, co_producer) = (f.id, f.kind, f.work, f.co_producer);
             if f.dropped {
                 let root = inner.root(self.id);

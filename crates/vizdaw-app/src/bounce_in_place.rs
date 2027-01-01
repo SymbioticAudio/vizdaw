@@ -367,8 +367,14 @@ impl DocumentModel {
     /// What is told when bounce `job` has landed.
     pub(crate) fn bounce_landed(&self, job: u64, made: InPlaceReportRow) -> String {
         let last = self.in_place.last.as_ref().filter(|s| s.job == job);
-        let notes = last.map(|s| s.notes.clone()).unwrap_or_default();
-        [made.sentences, notes].concat().join(" ")
+        let mut told = made.sentences;
+        for note in last.iter().flat_map(|s| &s.notes) {
+            // The bounce may say the same of what it made.
+            if !told.contains(note) {
+                told.push(note.clone());
+            }
+        }
+        told.join(" ")
     }
 
     /// The tracks that bounce `job` made, to be selected once the document is

@@ -116,6 +116,36 @@ pub fn loop_outputs(m: &Mixer, strip: StripId) -> Vec<(Output, bool)> {
         .collect()
 }
 
+/// The strips `from`, and every strip whose sound or key reaches one of them.
+/// A send that is off and a plug-in that is bypassed carry nothing.
+pub fn upstream(m: &Mixer, from: impl IntoIterator<Item = StripId>) -> BTreeSet<StripId> {
+    let mut into: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
+    for (a, b, kind) in routing_edges(m) {
+        let live = match kind {
+            EdgeKind::Output => true,
+            EdgeKind::Send(i) => m
+                .strip(a)
+                .is_ok_and(|s| s.sends.get(i).is_some_and(|x| x.enabled)),
+            EdgeKind::Sidechain(id) => m
+                .strip(b)
+                .is_ok_and(|s| s.chain().any(|p| p.id == id && !p.bypass)),
+            // It brings that loop and nothing else of its channel.
+            EdgeKind::Loop(..) => false,
+        };
+        if live {
+            into.entry(b).or_default().push(a);
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut open: Vec<StripId> = from.into_iter().collect();
+    while let Some(s) = open.pop() {
+        if found.insert(s) {
+            open.extend(into.get(&s).into_iter().flatten());
+        }
+    }
+    found
+}
+
 /// A routing cycle, if any: the path's first strip is repeated at the end.
 pub fn find_routing_cycle(m: &Mixer) -> Option<Vec<StripId>> {
     let mut adj: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();

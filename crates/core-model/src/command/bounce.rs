@@ -8,7 +8,7 @@ use super::event::insert_specs;
 use super::media::{NewMedia, add_file};
 use super::new_audio_track::add_audio_track;
 use crate::automation::{AutomationMode, AutomationTarget, strip_of, switch_on};
-use crate::document::{Document, MediaOrigin};
+use crate::document::{Document, MediaOrigin, SlotOwner};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::groups::{MAX_MEMBERS, group_of, vca_label, vca_soloed, vcas_of};
@@ -18,7 +18,7 @@ use crate::lock::refuse_locked;
 use crate::looper::LoopRow;
 use crate::marks::SUFFIX;
 use crate::mixer::{Strip, StripKind};
-use crate::mixer_rules::{EdgeKind, routing_edges};
+use crate::mixer_rules::{EdgeKind, routing_edges, upstream};
 use crate::query::bounced::{
     Part, acts_on_playback, audible_copy, in_part, plays_by_itself, plays_on_between_regions, taken,
 };
@@ -1132,8 +1132,9 @@ struct Source<'a> {
 
 /// Names the sequences that use this one in a way audio does not follow as
 /// notes did: transposed, at another tempo, without the MIDI effects, for
-/// less than the audio lasts, or again from bar 1. The mutes and solos of
-/// both sequences do not count: they can be taken off.
+/// less than the audio lasts, or again from bar 1; and those with something of
+/// their own for a source's channel ([`other_uses_own`]). The mutes and solos
+/// of both sequences do not count: they can be taken off.
 fn name_other_uses(
     d: &Document,
     b: &Before<'_>,
@@ -1311,7 +1312,108 @@ fn name_other_uses(
             ));
         }
     }
+    let taken: Vec<_> = tracks.iter().map(|t| (t.part.lane, t.from)).collect();
+    r.warnings.extend(other_uses_own(b.doc, b.seq, &taken)?);
     Ok(())
+}
+
+/// What a bounce of `taken`, each a source track of `seq` and a channel it is
+/// taken from, does not follow in the sequences that use `seq`: automation that
+/// they have themselves for the source's channel, and what they play themselves
+/// into the sidechain of a plug-in there. `doc` is the song before the bounce.
+/// Sequences with the same say share a line.
+pub fn other_uses_own(
+    doc: &Document,
+    seq: SeqId,
+    taken: &[(LaneId, StripId)],
+) -> Result<Vec<String>> {
+    let m = doc.mixer();
+    let mut keys = Vec::new();
+    for (_, from) in taken {
+        let chain = m.strip(*from)?.chain().filter(|p| !p.bypass);
+        let heard = upstream(m, chain.filter_map(|p| p.sidechain)).into_iter();
+        // The notes for an instrument's extra output go to its main one.
+        keys.push(heard.map(|s| main_strip(doc, s)).collect::<BTreeSet<_>>());
+    }
+    // Which of automation and a key, for which of `taken`, in which sequences.
+    let mut found: Vec<([bool; 2], Vec<usize>, Vec<String>)> = Vec::new();
+    for user in sequences_with(doc, seq)? {
+        let flat = all_events(&all_heard(&all_heard(doc, user)?, seq)?, user)?;
+        let own = flat
+            .iter()
+            .filter(|ev| ev.path.iter().all(|p| p.seq != seq));
+        let mut moved = BTreeSet::new();
+        let mut played = BTreeSet::new();
+        for ev in own {
+            match ev.body {
+                EventBody::Automation { target, .. } => {
+                    moved.insert(target);
+                }
+                EventBody::Note { .. } | EventBody::AudioRegion { .. } => {
+                    played.extend(strip_for(doc, ev.dest, ev.audio_out));
+                }
+                _ => {}
+            }
+        }
+        let mut has: BTreeMap<[bool; 2], Vec<usize>> = BTreeMap::new();
+        for (i, ((_, from), keys)) in taken.iter().zip(&keys).enumerate() {
+            let is = [
+                moved.iter().any(|t| acts_on(doc, *t, *from)),
+                !keys.is_disjoint(&played),
+            ];
+            if is != [false; 2] {
+                has.entry(is).or_default().push(i);
+            }
+        }
+        let name = &doc.sequence(user)?.name;
+        for (is, of) in has {
+            match found.iter_mut().find(|f| f.0 == is && f.1 == of) {
+                Some((.., users)) => users.push(name.clone()),
+                None => found.push((is, of, vec![name.clone()])),
+            }
+        }
+    }
+    let names = bounced_names(doc, seq, taken);
+    let say = |(is, of, users): ([bool; 2], Vec<usize>, Vec<String>)| {
+        let what = match (is, users.len()) {
+            ([true, false], 1) => "has automation of its own",
+            ([true, false], _) => "have automation of their own",
+            ([false, _], 1) => "has a sidechain key of its own",
+            ([false, _], _) => "have sidechain keys of their own",
+            (_, 1) => "has automation and a sidechain key of its own",
+            _ => "have automation and sidechain keys of their own",
+        };
+        let mut tracks: Vec<String> = Vec::new();
+        for (lane, _) in of.iter().filter_map(|i| taken.get(*i)) {
+            let name = track_name(doc, seq, *lane);
+            if !tracks.contains(&name) {
+                tracks.push(name);
+            }
+        }
+        let channels = match tracks.as_slice() {
+            [one] => format!("{one}'s channel"),
+            all => format!("the channels of {}", listed(all)),
+        };
+        let new: Vec<String> = of.iter().filter_map(|i| names.get(*i).cloned()).collect();
+        let does = if new.len() == 1 { "does" } else { "do" };
+        format!(
+            "{} {what} for {channels}. {} {does} not follow.",
+            listed(&users),
+            listed(&new)
+        )
+    };
+    Ok(found.into_iter().map(say).collect())
+}
+
+/// Whether automation of `target` changes what is heard from `strip`: its
+/// fader, pan, mute, solo, sends or plug-ins, or the instrument it is an
+/// output of.
+fn acts_on(doc: &Document, target: AutomationTarget, strip: StripId) -> bool {
+    let on = strip_of(doc, target);
+    on == Some(strip)
+        || on == Some(main_strip(doc, strip))
+            && matches!(target, AutomationTarget::PluginParam(p, _)
+                if matches!(doc.find_slot(p), Some(SlotOwner::Instrument(_))))
 }
 
 /// `d` with the new regions that start before bar 1 of `seq` starting there,

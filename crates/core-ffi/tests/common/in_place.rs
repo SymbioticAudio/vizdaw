@@ -4,11 +4,12 @@
 
 use core_engine::fixtures::{Builder, Q};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
+use core_model::automation::AutomationTarget;
 use core_model::command::{
-    Command, EventCmd, LaneCmd, LooperCmd, MixerCmd, NewLoop, NewMedia, RegionCmd,
+    Command, EventCmd, LaneCmd, LooperCmd, MixerCmd, NewLoop, NewMedia, RegionCmd, SequenceCmd,
 };
 use core_model::document::{Document, DocumentRepr};
-use core_model::event::{EventBody, EventSpec, Fade};
+use core_model::event::{EventBody, EventSpec, Fade, LoopCount};
 use core_model::format::BitDepth;
 use core_model::ids::{DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use core_model::input_fx::{Arp, InputFx, InputFxKind};
@@ -491,4 +492,31 @@ pub fn two() -> (Disk, LaneId, LaneId) {
     let vox = s.b.lane(s.seq, "Vox", None).unwrap();
     s.audio(vox, "vox", 0);
     (s.saved(&[("vox", &[0.5; 48_000])]), pad, vox)
+}
+
+/// What is told of a bounce of "Pad" in [`Song::used_with_a_fader`].
+pub const OWN_FADER: &str =
+    "All has automation of its own for Pad's channel. Pad (bounced) does not follow.";
+
+impl Song {
+    /// "All" uses the song, and moves the fader of "Pad" itself.
+    pub fn used_with_a_fader(mut self) -> Song {
+        let name = "All".into();
+        self.run(Command::Sequence(SequenceCmd::New { name }));
+        let all = self.b.doc().sequences().values().next_back().unwrap();
+        let (seq, lane) = (all.id, all.lanes[0].id);
+        let body = EventBody::Reference {
+            seq: self.seq,
+            length: None,
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        };
+        let fader = EventBody::automation(AutomationTarget::StripFader(self.strip), 0.5);
+        let events = vec![
+            EventSpec::new(Tick::ZERO, body),
+            EventSpec::new(Tick::ZERO, fader),
+        ];
+        self.run(Command::Event(EventCmd::Insert { seq, lane, events }));
+        self
+    }
 }

@@ -18,7 +18,7 @@ use crate::media::OfflineReasonRow;
 use core_engine::bounce::window;
 use core_engine::schedule::{PlayOnly, TempoTable};
 use core_model::automation::AutomationTarget;
-use core_model::command::bounce::{bounced_names, solo_notes};
+use core_model::command::bounce::{bounced_names, other_uses_own, solo_notes};
 use core_model::command::looper::LooperCmd;
 use core_model::command::{Command, apply};
 use core_model::diff::shown_name;
@@ -29,7 +29,7 @@ use core_model::ids::{DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId,
 use core_model::lock::refuse_locked;
 use core_model::looper::{LoopRow, LoopSet};
 use core_model::mixer::{AuxSend, Mixer, Output, PluginSlot, Strip, StripKind};
-use core_model::mixer_rules::{EdgeKind, routing_edges};
+use core_model::mixer_rules::upstream;
 use core_model::query::bounced::{
     Part, Taken, audible_copy, in_part, loose_notes_overlap, part_plays_on,
     plays_on_between_regions, strip_of_event, taken, with_overlaps,
@@ -192,37 +192,6 @@ fn loop_reaches(strip: StripId, p: &PluginSlot, on: &BTreeSet<StripId>) -> bool 
         && p.looper
             .as_deref()
             .is_some_and(|x| x.loops.iter().any(goes))
-}
-
-/// The strips `from`, and every strip whose sound or key reaches one of them.
-/// A send that is off and a plug-in that is bypassed carry nothing.
-fn upstream(m: &Mixer, from: impl IntoIterator<Item = StripId>) -> BTreeSet<StripId> {
-    let mut into: BTreeMap<StripId, Vec<StripId>> = BTreeMap::new();
-    for (a, b, kind) in routing_edges(m) {
-        let live = match kind {
-            EdgeKind::Output => true,
-            EdgeKind::Send(i) => m
-                .strip(a)
-                .is_ok_and(|s| s.sends.get(i).is_some_and(|x| x.enabled)),
-            EdgeKind::Sidechain(id) => m
-                .strip(b)
-                .is_ok_and(|s| s.chain().any(|p| p.id == id && !p.bypass)),
-            // It brings that loop and nothing else of its channel: see
-            // [`Heard::loopers`].
-            EdgeKind::Loop(..) => false,
-        };
-        if live {
-            into.entry(b).or_default().push(a);
-        }
-    }
-    let mut found = BTreeSet::new();
-    let mut open: Vec<StripId> = from.into_iter().collect();
-    while let Some(s) = open.pop() {
-        if found.insert(s) {
-            open.extend(into.get(&s).into_iter().flatten());
-        }
-    }
-    found
 }
 
 /// The plug-ins of `strips` that listen to another channel, and that channel.
@@ -875,7 +844,7 @@ pub(crate) fn check(
         refusal: None,
         question: question(doc, seq, &ready.parts, gone),
         will: will(doc, seq, &ready.parts),
-        notes: notes(doc, seq, &ready),
+        notes: notes(doc, seq, &ready)?,
     })
 }
 
@@ -927,15 +896,19 @@ fn question(doc: &Document, seq: SeqId, parts: &[Heard], gone: &Gone<'_>) -> Opt
     ))
 }
 
-/// A line for each source. How many of an instrument's outputs sound is known
-/// only when they are rendered.
-fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
-    let channels = |h: &Heard| -> Vec<(LaneId, StripId)> {
+/// Each source track with each channel it is taken from, in order.
+fn taken_from(parts: &[Heard]) -> Vec<(LaneId, StripId)> {
+    let of = |h: &Heard| -> Vec<(LaneId, StripId)> {
         let channels = h.taken.channels.iter();
         channels.map(|c| (h.part.lane, c.strip)).collect()
     };
-    let wanted: Vec<_> = parts.iter().flat_map(channels).collect();
-    let mut names = bounced_names(doc, seq, &wanted).into_iter();
+    parts.iter().flat_map(of).collect()
+}
+
+/// A line for each source. How many of an instrument's outputs sound is known
+/// only when they are rendered.
+fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
+    let mut names = bounced_names(doc, seq, &taken_from(parts)).into_iter();
     let line = |h: &Heard| {
         let count = h.taken.channels.len();
         let new: Vec<String> = names.by_ref().take(count).collect();
@@ -961,7 +934,7 @@ fn will(doc: &Document, seq: SeqId, parts: &[Heard]) -> Vec<ChangeItemRow> {
     parts.iter().map(line).collect()
 }
 
-fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
+fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Result<Vec<String>, ModelError> {
     let m = doc.mixer();
     let mut out = Vec::new();
     match ready.parts.iter().map(|h| h.added).sum() {
@@ -998,11 +971,7 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
             }
         }
     }
-    let taken = |h: &Heard| -> Vec<(LaneId, StripId)> {
-        let channels = h.taken.channels.iter();
-        channels.map(|c| (h.part.lane, c.strip)).collect()
-    };
-    let taken: Vec<_> = ready.parts.iter().flat_map(taken).collect();
+    let taken = taken_from(&ready.parts);
     let names = bounced_names(doc, seq, &taken);
     let new: Vec<_> = taken.iter().map(|(_, s)| *s).zip(names).collect();
     out.extend(solo_notes(doc, seq, &new));
@@ -1011,7 +980,8 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
         let are = if have == "has" { "is" } else { "are" };
         format!("{what} {have} nothing to play and {are} left out.")
     }));
-    once(out)
+    out.extend(other_uses_own(doc, seq, &taken)?);
+    Ok(once(out))
 }
 
 #[cfg(test)]

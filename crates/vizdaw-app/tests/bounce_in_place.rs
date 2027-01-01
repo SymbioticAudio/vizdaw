@@ -373,6 +373,21 @@ fn what_the_check_remarks_is_told() {
     assert_eq!(m.status(), Some(format!("{SAID} {note}").as_str()));
 }
 
+/// What the bounce itself says at the end too is not said twice.
+#[test]
+fn a_remark_that_the_bounce_repeats_is_told_once() {
+    let (f, mut m) = song();
+    f.set_in_place_check(InPlaceCheckRow {
+        notes: vec![SAID.into()],
+        ..Default::default()
+    });
+    lands(&f);
+    select(&mut m, &[GROOVE], &[]);
+    commands::perform_from_menu(TRACK, &mut m).unwrap();
+    land(&f, &mut m);
+    assert_eq!(m.status(), Some(SAID));
+}
+
 /// A finished bounce can wait for automation that is being written.
 #[test]
 fn what_it_waits_for_is_shown() {

@@ -63,7 +63,7 @@ An effect elsewhere in the song may listen to the track you bounce, such as a co
 - One bounce runs at a time.
 - While Normalize or the import of a MIDI or audio file is still at work, a bounce does not start, as it would miss the change. VizDAW says so: try again when it is done.
 
-If you write automation on the track while its bounce gets ready, the bounce waits, and its line says so. Stop the song to add it. If the song is stopped already, let go of the control. **Save As…** has to wait until the bounce is added; **Save** does not.
+If you write automation on the track while its bounce gets ready, the bounce waits, and its line says so. Stop the song to add it. If the song is stopped already, let go of the control. **Save As…**, and the first save of a new song, have to wait until the bounce is added; **Save** does not.
 
 ## Locked and hidden tracks
 
@@ -74,6 +74,9 @@ If you write automation on the track while its bounce gets ready, the bounce wai
 
 - **Plug-ins with random behaviour will not bounce identically.** A plug-in that drifts, humanizes or picks samples by chance plays a little differently each time, and the bounce keeps one of those times.
 - **A MIDI effect in Random mode goes on from region to region.** A region bounced by itself gets other random notes than in the song, and once it is muted, so do the regions after it. Bounce the whole track to keep them together.
+- **If the track was soloed, the new one is too.** To hear the rest of the song again, switch Solo off on both.
+- **An effect that makes a sound by itself, such as hiss, goes on in the old channel.** So does an instrument that sounds without notes. Mute that channel or bypass the plug-in.
+- **If another sequence uses this one,** it plays the new track too. The new track does not follow automation that the other sequence has of its own for the old channel, nor a sidechain key that it plays itself. VizDAW says which sequence and which track; copy the automation by hand if you need it.
 - **It does not save processor power by itself.** The original's plug-ins stay loaded while it is muted.
 - When a bounce is added where the song plays at that moment, there can be a short gap.
 - If a track sounds from the very first moment of the song, the first 1.5 milliseconds of its bounce are faded in, as with any audio file placed at bar 1.
