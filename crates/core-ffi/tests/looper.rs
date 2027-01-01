@@ -3300,19 +3300,36 @@ impl ReadOnly {
     fn new(package: &Path) -> ReadOnly {
         let dir = package.join("Media/Loops");
         std::fs::create_dir_all(&dir).unwrap();
-        ReadOnly::set(&dir, 0o555);
+        ReadOnly::set(&dir, true);
         ReadOnly(dir)
     }
 
-    fn set(dir: &Path, mode: u32) {
+    #[cfg(unix)]
+    fn set(dir: &Path, locked: bool) {
         use std::os::unix::fs::PermissionsExt;
+        let mode = if locked { 0o555 } else { 0o755 };
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A folder's read-only mark stops nothing on Windows: everyone (the SID)
+    /// is denied new files and folders in it.
+    #[cfg(windows)]
+    fn set(dir: &Path, locked: bool) {
+        let mut icacls = std::process::Command::new("icacls");
+        icacls.arg(dir);
+        if locked {
+            icacls.args(["/deny", "*S-1-1-0:(WD,AD)"]);
+        } else {
+            icacls.args(["/remove:d", "*S-1-1-0"]);
+        }
+        let out = icacls.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
 }
 
 impl Drop for ReadOnly {
     fn drop(&mut self) {
-        ReadOnly::set(&self.0, 0o755);
+        ReadOnly::set(&self.0, false);
     }
 }
 
