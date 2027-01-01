@@ -7,17 +7,18 @@ use super::audio::{self, AudioCmd};
 use super::event::insert_specs;
 use super::media::{NewMedia, add_file};
 use super::new_audio_track::add_audio_track;
-use crate::automation::{AutomationMode, AutomationTarget, strip_of};
+use crate::automation::{AutomationMode, AutomationTarget, strip_of, switch_on};
 use crate::document::{Document, MediaOrigin};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
-use crate::groups::{MAX_MEMBERS, group_of, vca_label, vcas_of};
+use crate::groups::{MAX_MEMBERS, group_of, vca_label, vca_soloed, vcas_of};
 use crate::ids::{AnyId, DestId, EventId, LaneId, PluginInstanceId, SeqId, StripId};
 use crate::lane::Lane;
 use crate::lock::refuse_locked;
 use crate::looper::LoopRow;
 use crate::marks::SUFFIX;
 use crate::mixer::{Strip, StripKind};
+use crate::mixer_rules::{EdgeKind, routing_edges};
 use crate::query::bounced::{
     Part, acts_on_playback, audible_copy, in_part, plays_by_itself, plays_on_between_regions, taken,
 };
@@ -311,7 +312,101 @@ fn in_place(d: &mut Document, seq: SeqId, tracks: &[BouncedTrack], r: &mut Repor
     switch_sidechains(d, &b, tracks, &made, r)?;
     name_lost_controllers(&b, r);
     keep_song_end(d, &b, &made, &names, r)?;
-    name_other_uses(d, &b, tracks, &made, &names, r)
+    name_other_uses(d, &b, tracks, &made, &names, r)?;
+    let new: Vec<_> = tracks.iter().map(|t| t.from).zip(names).collect();
+    r.warnings.extend(solo_notes(&before, seq, &new));
+    Ok(())
+}
+
+/// Names the new tracks, each with the channel it is taken from, that a solo
+/// silences though the old channel sounds: a soloed channel that only a loop
+/// goes to does not get the new track, which has no loops.
+pub fn solo_notes(doc: &Document, seq: SeqId, new: &[(StripId, String)]) -> Vec<String> {
+    let m = doc.mixer();
+    let edges = routing_edges(m);
+    // All that `from` feeds, with its own loops or without.
+    let feeds = |from: StripId, loops: bool| {
+        let mut found = BTreeSet::new();
+        let mut open = vec![from];
+        while let Some(s) = open.pop() {
+            for (a, b, kind) in &edges {
+                let way = match kind {
+                    EdgeKind::Sidechain(_) => false,
+                    EdgeKind::Loop(..) => loops || *a != from,
+                    EdgeKind::Output | EdgeKind::Send(_) => true,
+                };
+                if way && *a == s && found.insert(*b) {
+                    open.push(*b);
+                }
+            }
+        }
+        found
+    };
+    let mut drawn: Option<BTreeMap<StripId, bool>> = None;
+    let mut out = Vec::new();
+    for (from, name) in new {
+        let without = feeds(*from, false);
+        let with = feeds(*from, true);
+        let only: Vec<StripId> = with.difference(&without).copied().collect();
+        if only.is_empty() {
+            continue;
+        }
+        let drawn = drawn.get_or_insert_with(|| drawn_solos(doc, seq));
+        let by_hand = |s: &StripId| {
+            !drawn.contains_key(s) && (m.strip(*s).is_ok_and(|x| x.solo) || vca_soloed(m, *s))
+        };
+        // Then the new track sounds all the same.
+        if by_hand(from) || without.iter().any(by_hand) {
+            continue;
+        }
+        for bus in only {
+            let moves = drawn.get(&bus) == Some(&true);
+            if !moves && !by_hand(&bus) {
+                continue;
+            }
+            let loops = edges.iter().filter_map(|(a, b, kind)| match kind {
+                EdgeKind::Loop(_, i)
+                    if a == from && (*b == bus || feeds(*b, true).contains(&bus)) =>
+                {
+                    Some(format!("Loop {}", i + 1))
+                }
+                _ => None,
+            });
+            let loops: BTreeSet<String> = loops.collect();
+            let go = if loops.len() == 1 { "goes" } else { "go" };
+            let loops = listed(&loops.into_iter().collect::<Vec<_>>());
+            let (bus, of) = (strip_name(doc, bus), strip_name(doc, *from));
+            let silent = if moves {
+                format!("Automation solos {bus}. {name} is silent while it does")
+            } else {
+                format!("{bus} is soloed. {name} is silent until the solo is off")
+            };
+            out.push(format!("{silent}, as only {loops} of {of} {go} there."));
+        }
+    }
+    out
+}
+
+/// The channels whose solo `seq` moves as it plays, each with whether it is
+/// ever on.
+fn drawn_solos(doc: &Document, seq: SeqId) -> BTreeMap<StripId, bool> {
+    let mut out = BTreeMap::new();
+    let flat = flatten(doc, seq, None, &ViewFilter::default());
+    for ev in flat.into_iter().flatten() {
+        if let EventBody::Automation {
+            target: AutomationTarget::StripSolo(s),
+            value,
+            ..
+        } = ev.body
+            && doc
+                .mixer()
+                .strip(s)
+                .is_ok_and(|x| x.automation != AutomationMode::Off)
+        {
+            *out.entry(s).or_insert(false) |= switch_on(value);
+        }
+    }
+    out
 }
 
 /// Where each new track is inserted, in order: below its source, after those
@@ -872,6 +967,20 @@ fn name_lost_controllers(b: &Before<'_>, r: &mut Report) {
     }
 }
 
+/// Whether one of the new regions goes on past the old end of the song.
+pub(super) fn passes_end(d: &Document, seq: SeqId, made: &[Made], end: Tick) -> Result<bool> {
+    let s = d.sequence(seq)?;
+    for m in made {
+        let e = d.event(m.region)?.0;
+        if let EventBody::AudioRegion { media, length, .. } = e.body
+            && audio_end(d, s, e.tick, media, length) > end
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Ends the new regions at the old end of the song, if a longer song would
 /// change what other tracks play.
 pub(super) fn keep_song_end(
@@ -927,6 +1036,17 @@ pub(super) fn keep_song_end(
     Ok(())
 }
 
+/// Whether a looper plays loops to the end of `seq`. A bounced track's goes on
+/// too, and a muted channel can be unmuted.
+fn loops_play(d: &Document, seq: SeqId) -> bool {
+    let mut slots = d.mixer().slots().filter(|(_, p)| !p.bypass);
+    slots.any(|(_, p)| {
+        p.looper
+            .as_deref()
+            .is_some_and(|x| x.with_song && x.seq == seq && (x.starts(0) || x.starts(1)))
+    })
+}
+
 /// Whether what is not bounced plays otherwise in `d` than before, where the
 /// song ended at `end`. A muted track counts: it can be unmuted.
 fn longer_song_is_heard(d: &Document, b: &Before<'_>, made: &[Made], end: Tick) -> Result<bool> {
@@ -948,7 +1068,7 @@ fn longer_song_is_heard(d: &Document, b: &Before<'_>, made: &[Made], end: Tick) 
         let mut lanes = d.sequence(b.seq)?.lanes.iter();
         let plays_on =
             lanes.any(|l| !new(l.id) && !b.is_whole(l.id) && plays_on_between_regions(l));
-        if follows || plays_on {
+        if follows || plays_on || loops_play(d, b.seq) {
             return Ok(true);
         }
     }

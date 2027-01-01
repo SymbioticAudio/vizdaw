@@ -18,7 +18,7 @@ use crate::media::OfflineReasonRow;
 use core_engine::bounce::window;
 use core_engine::schedule::{PlayOnly, TempoTable};
 use core_model::automation::AutomationTarget;
-use core_model::command::bounce::bounced_names;
+use core_model::command::bounce::{bounced_names, solo_notes};
 use core_model::command::looper::LooperCmd;
 use core_model::command::{Command, apply};
 use core_model::diff::shown_name;
@@ -998,6 +998,14 @@ fn notes(doc: &Document, seq: SeqId, ready: &Ready) -> Vec<String> {
             }
         }
     }
+    let taken = |h: &Heard| -> Vec<(LaneId, StripId)> {
+        let channels = h.taken.channels.iter();
+        channels.map(|c| (h.part.lane, c.strip)).collect()
+    };
+    let taken: Vec<_> = ready.parts.iter().flat_map(taken).collect();
+    let names = bounced_names(doc, seq, &taken);
+    let new: Vec<_> = taken.iter().map(|(_, s)| *s).zip(names).collect();
+    out.extend(solo_notes(doc, seq, &new));
     out.extend(ready.silent.iter().map(|s| {
         let (what, have) = nothing_to_play(std::slice::from_ref(s));
         let are = if have == "has" { "is" } else { "are" };

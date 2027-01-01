@@ -4,7 +4,7 @@
 
 use super::Report;
 use super::audio::{self, AudioCmd};
-use super::bounce::{Before, Made, keep_song_end};
+use super::bounce::{Before, Made, keep_song_end, passes_end};
 use super::media::{NewMedia, add_file};
 use super::new_audio_track::{add_audio_track, index_below};
 use crate::document::{Document, MediaOrigin, SlotOwner};
@@ -449,7 +449,8 @@ pub(crate) fn apply(d: &mut Document, cmd: &LooperCmd, r: &mut Report) -> Result
             }
             // One that starts there is meant to make the song longer.
             let end = seq_length(&before, *seq)?;
-            if tracks.iter().flat_map(|t| &t.copies).all(|c| c.tick < end) {
+            let inside = tracks.iter().flat_map(|t| &t.copies).all(|c| c.tick < end);
+            if inside && passes_end(d, *seq, &made, end)? {
                 let before = Before::new(&before, *seq, &[])?;
                 keep_song_end(d, &before, &made, &names, r)?;
             }

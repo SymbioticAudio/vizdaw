@@ -14,12 +14,14 @@ use core_engine::fixtures::Q;
 use core_host::builtin::builtin_ref;
 use core_host::builtin::looper::looper_ref;
 use core_media::caf::{CafWriter, WriteMode};
+use core_model::automation::AutomationTarget;
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
 use core_model::command::{Command, MixerCmd, NewMedia};
 use core_model::event::{EventBody, EventSpec};
 use core_model::ids::{LaneId, PluginInstanceId, StripId};
 use core_model::looper::{LoopStopAt, LoopUnit};
-use core_model::mixer::{Output, ParamId, StripKind};
+use core_model::mixer::{AuxSend, Output, ParamId, StripKind};
+use core_model::query::seq_length;
 use core_model::time::Tick;
 use in_place::*;
 use std::path::Path;
@@ -226,10 +228,13 @@ fn loudest(x: &[[f32; 2]]) -> f32 {
     x.as_flattened().iter().fold(0.0, |m, s| m.max(s.abs()))
 }
 
-/// How far the two are apart at most, over the song.
+/// How far the two are apart at most, to the end of the longer one: what
+/// rings on after the song is in it, and a song that got longer.
 fn apart(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
-    let (a, b) = (a[..SONG].as_flattened(), b[..SONG].as_flattened());
-    a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
+    let (a, b) = (a.as_flattened(), b.as_flattened());
+    let at = |x: &[f32], i: usize| x.get(i).copied().unwrap_or(0.0);
+    let all = 0..a.len().max(b.len());
+    all.fold(0.0, |m, i| m.max((at(a, i) - at(b, i)).abs()))
 }
 
 /// The same to within 1e-6: the channels are added in another order.
@@ -437,4 +442,129 @@ fn a_plug_in_that_listens_to_the_bounced_channel() {
     let named = "Bass: Compressor still listens to Synth. Check its sidechain.";
     assert!(said.iter().any(|s| s == named), "{said:?}");
     done(d.x);
+}
+
+/// The tail of the bounce would make the song longer, and the loops play to
+/// its end.
+#[test]
+fn a_tail_does_not_make_the_loops_play_longer() {
+    let _g = serial();
+    for case in [
+        "routed",
+        "on its channel",
+        "on another track",
+        "hidden and locked",
+    ] {
+        let mut x = Loops::new();
+        let (pad, strip) = (x.s.pad, x.s.strip);
+        let to = outputs(&mut x);
+        x.s.notes(pad, vec![note(15, 1)]);
+        let echo = plugin("vizdaw.test.echo", "Test Echo");
+        let slot = x.s.b.insert(strip, echo).unwrap();
+        let params = vec![(ParamId(GAIN), 1.0)];
+        x.mix(MixerCmd::SetPluginParams { slot, params });
+        let other = x.track("Other");
+        match case {
+            "routed" => x.looper(strip, &[to[1]]),
+            "on its channel" => x.looper(strip, &[to[0]]),
+            _ => x.looper(other.strip, &[to[0]]),
+        };
+        let d = x.saved();
+        if case == "hidden and locked" {
+            let (seq, lanes) = (d.x.seq.0, vec![other.lane.0]);
+            let (hidden, locked) = (true, true);
+            let hide = LaneEdit::SetHidden {
+                seq,
+                lanes: lanes.clone(),
+                hidden,
+            };
+            for edit in [hide, LaneEdit::SetLocked { seq, lanes, locked }] {
+                d.x.s.edit(EditCommand::Lane { edit }, None).unwrap();
+            }
+        }
+        let end = |d: &Disk| seq_length(&d.song(), d.x.seq).unwrap();
+        let (was, before) = (end(&d), d.sound());
+        let (_, said) = d.in_place(&[pad]);
+        assert_eq!(end(&d), was, "{case}");
+        let cut = "Pad (bounced) ends where the song ended, so that other tracks play as before.";
+        assert!(said.iter().any(|s| s == cut), "{case}: {said:?}");
+        // The cut region has a ramp at its end, as every region.
+        let (after, song) = (d.sound(), SONG - EDGE as usize);
+        let off = apart(&after[..song], &before[..song]);
+        assert!(off <= 1e-6, "{case}: {off:e} off");
+        let (now, was) = (&after[song..SONG], &before[song..SONG]);
+        assert!(apart(now, was) < 0.3, "{case}: no more than the ramp");
+        done(d.x);
+    }
+}
+
+/// The new track has no loops, so it does not go to the bus of one: a solo of
+/// that bus silences it.
+#[test]
+fn a_soloed_bus_that_only_a_loop_goes_to() {
+    let _g = serial();
+    type Edit = fn(&mut Loops, StripId);
+    fn solo(x: &mut Loops, strip: StripId) {
+        x.mix(MixerCmd::SetSolo { strip, solo: true });
+    }
+    fn draw(x: &mut Loops, strip: StripId, value: f64) {
+        let pad = x.s.pad;
+        let body = EventBody::automation(AutomationTarget::StripSolo(strip), value);
+        x.s.notes(pad, vec![EventSpec::new(Tick(4 * Q), body)]);
+    }
+    let by_hand = "Echo is soloed. Pad (bounced) is silent until the solo is off, \
+                   as only Loop 1 of Synth goes there.";
+    let drawn = "Automation solos Echo. Pad (bounced) is silent while it does, \
+                 as only Loop 1 of Synth goes there.";
+    let cases: [(&str, Edit, Option<&str>); 6] = [
+        ("by hand", solo, Some(by_hand)),
+        ("drawn", |x, echo| draw(x, echo, 1.0), Some(drawn)),
+        ("drawn and never on", |x, echo| draw(x, echo, 0.0), None),
+        ("no solo", |_, _| {}, None),
+        (
+            "a send goes there too",
+            |x, echo| {
+                let (strip, send) = (x.s.strip, AuxSend::new(echo));
+                x.mix(MixerCmd::AddSend { strip, send });
+                solo(x, echo);
+            },
+            None,
+        ),
+        (
+            "the track's channel is soloed too",
+            |x, echo| {
+                let strip = x.s.strip;
+                solo(x, strip);
+                solo(x, echo);
+            },
+            None,
+        ),
+    ];
+    for (what, edit, want) in cases {
+        let mut x = Loops::new();
+        let (pad, strip) = (x.s.pad, x.s.strip);
+        let to = outputs(&mut x);
+        x.looper(strip, &[to[1], None]);
+        let Some(Output::Bus(echo)) = to[1] else {
+            panic!("no bus");
+        };
+        edit(&mut x, echo);
+        let d = x.saved();
+        let told = |all: &[String]| {
+            let of = all.iter().find(|s| s.contains("solo"));
+            of.cloned()
+        };
+        let want = want.map(String::from);
+        assert_eq!(told(&d.x.tracks(&[pad]).notes), want, "{what}");
+        let before = d.sound();
+        let (_, said) = d.in_place(&[pad]);
+        assert_eq!(told(&said), want, "{what}");
+        let after = d.sound();
+        if want.is_some() {
+            assert!(apart(&after, &before) > 0.05, "{what}: it is silent");
+        } else {
+            near(&after, &before, what);
+        }
+        done(d.x);
+    }
 }

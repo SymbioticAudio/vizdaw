@@ -1341,12 +1341,107 @@ fn an_output_may_be_set_on_an_empty_loop_and_while_it_has_layers() {
     assert_eq!(s.layers(0).len(), 2);
 }
 
+impl Song {
+    /// Loop `i` stops, which is no step.
+    fn stop(&mut self, i: usize) {
+        let set = self.loops().unwrap();
+        let mut at = set.loops.each_ref().map(|l| LoopPlace {
+            on: l.on,
+            offset_beats: l.offset_beats,
+        });
+        at[i].on = false;
+        self.h.capture_loops(self.slot, at).unwrap();
+    }
+
+    /// What To Track makes, on two tracks, of a file of 1,000 frames at these
+    /// places: the lengths, the song's end and what is said. Undone again.
+    fn put(&mut self, ticks: &[i64]) -> (Vec<u64>, Tick, Vec<String>) {
+        let copies: Vec<_> = ticks.iter().map(|t| (*t, 0, 1_000)).collect();
+        let r = self.run(Command::Looper(LooperCmd::ToTrack {
+            slot: self.slot,
+            loop_: 0,
+            seq: SeqId(0),
+            tracks: vec![track("One", &copies), track("Two", &copies)],
+        }));
+        let doc = self.h.doc();
+        let lengths = (r.created.iter()).filter_map(|id| match id {
+            AnyId::Event(e) => match doc.event(*e).unwrap().0.body {
+                EventBody::AudioRegion { length, .. } => Some(length),
+                _ => None,
+            },
+            _ => None,
+        });
+        let (lengths, end) = (lengths.collect(), seq_length(doc, SeqId(0)).unwrap());
+        self.h.undo().unwrap();
+        (lengths, end, r.warnings)
+    }
+}
+
+/// A looper that plays with the song plays to its end.
+#[test]
+fn to_track_keeps_the_end_that_loops_play_to() {
+    let song = || {
+        let mut s = Song::new();
+        let seq = SeqId(0);
+        let lane = s.h.doc().sequence(seq).unwrap().lanes[0].id;
+        let note = EventBody::note(60, 100, Tick(4 * PPQ));
+        let events = vec![EventSpec::new(Tick(0), note)];
+        s.run(Command::Event(EventCmd::Insert { seq, lane, events }));
+        s
+    };
+    let cut = |s: &mut Song, what: &str| {
+        let end = seq_length(s.h.doc(), SeqId(0)).unwrap();
+        let (lengths, now, said) = s.put(&[end.0 - PPQ / 100]);
+        let is = now == end;
+        assert_eq!(is, lengths[0] < 1_000, "{what}");
+        let says = "One and Two end where the song ended, so that other tracks play as before.";
+        let want: &[&str] = if is { &[says] } else { &[] };
+        assert_eq!(said, want, "{what}");
+        is
+    };
+    let options = |s: &mut Song, take_turns, with_song| {
+        let slot = s.slot;
+        s.run(Command::Looper(LooperCmd::SetOptions {
+            slot,
+            take_turns,
+            stop_at: LoopStopAt::LoopEnd,
+            with_song,
+        }));
+    };
+    let mut s = song();
+    s.add(0, 0);
+    s.add(1, 0);
+    assert!(cut(&mut s, "both play"));
+    s.stop(0);
+    assert!(cut(&mut s, "Loop 2 plays"));
+    options(&mut s, true, true);
+    assert!(cut(&mut s, "it is its turn"));
+    let (strip, slot) = (s.strip, s.slot);
+    s.run(Command::Mixer(MixerCmd::SetMute { strip, mute: true }));
+    assert!(cut(&mut s, "it can be unmuted"));
+    options(&mut s, true, false);
+    assert!(!cut(&mut s, "not with the song"));
+    options(&mut s, true, true);
+    s.run(Command::Mixer(MixerCmd::SetBypass { slot, bypass: true }));
+    assert!(!cut(&mut s, "bypassed"));
+    s.run(Command::Mixer(MixerCmd::SetBypass {
+        slot,
+        bypass: false,
+    }));
+    s.stop(1);
+    assert!(!cut(&mut s, "none plays"));
+    // Loops of another sequence do not play with this one.
+    let mut s = song();
+    s.add(0, 1);
+    assert!(!cut(&mut s, "another sequence's"));
+}
+
 /// A copy near the song's end does not make a longer song of it when that
 /// would change what plays to its end.
 #[test]
 fn to_track_keeps_the_end_that_another_sequence_follows() {
     let mut s = Song::new();
-    let (slot, seq) = (s.slot, SeqId(0));
+    let seq = SeqId(0);
     s.add(0, 0);
     let first = |s: &Song, seq| s.h.doc().sequence(seq).unwrap().lanes[0].id;
     let insert = |s: &mut Song, seq, body| {
@@ -1355,31 +1450,11 @@ fn to_track_keeps_the_end_that_another_sequence_follows() {
     };
     insert(&mut s, seq, EventBody::note(60, 100, Tick(4 * PPQ)));
     let end = seq_length(s.h.doc(), seq).unwrap();
-    // What is made of a file of 1,000 frames at these places: the lengths, the
-    // song's end and what is said.
+    // As the session does before it: this loop does not play on.
+    s.stop(0);
     let put = |s: &mut Song, ticks: &[i64]| {
-        let copies: Vec<_> = ticks.iter().map(|t| (*t, 0, 1_000)).collect();
-        let tracks = vec![track("One", &copies), track("Two", &copies)];
-        let loop_ = 0;
-        let r = s.run(Command::Looper(LooperCmd::ToTrack {
-            slot,
-            loop_,
-            seq,
-            tracks,
-        }));
-        let doc = s.h.doc();
-        let lengths: Vec<u64> = (r.created.iter())
-            .filter_map(|id| match id {
-                AnyId::Event(e) => match doc.event(*e).unwrap().0.body {
-                    EventBody::AudioRegion { length, .. } => Some(length),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        let now = seq_length(doc, seq).unwrap();
-        s.h.undo().unwrap();
-        (lengths, now > end, r.warnings)
+        let (lengths, now, said) = s.put(ticks);
+        (lengths, now > end, said)
     };
     // A beat is 24,000 frames.
     let near = end.0 - PPQ / 100;

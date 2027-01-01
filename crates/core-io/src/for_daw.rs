@@ -238,9 +238,9 @@ impl Plays {
     }
 
     /// Ruling 4's strips, in mixer order: those the tracks play into,
-    /// plus every bus a strip they play through sends or plays a loop to and no such strip
-    /// outputs to (a bus the tracks' strips output to is heard in the
-    /// stems' mix and is not a stem of its own).
+    /// plus every bus that a strip they play through sends to, or plays a
+    /// loop to, and that no such strip outputs to (a bus the tracks' strips
+    /// output to is heard in the stems' mix and is not a stem of its own).
     fn defaults(&self, doc: &Document, seq: SeqId) -> Vec<StripId> {
         let m = doc.mixer();
         let reached = self.reached(doc, seq);
@@ -292,8 +292,8 @@ fn sequence(doc: &Document, seq: SeqId) -> Result<&Sequence, IoError> {
 /// The strips exported when the user chooses none (Ruling 4), in mixer
 /// order: the strips this sequence's tracks play into (the instrument
 /// strips of their destinations, the audio path strips of their regions),
-/// plus every bus some strip they play through sends or plays a loop to and no strip
-/// outputs to. Refuses an unknown sequence.
+/// plus every bus that some strip they play through sends to, or plays a loop
+/// to, and that no strip outputs to. Refuses an unknown sequence.
 pub fn default_strips(doc: &Document, seq: SeqId) -> Result<Vec<StripId>, IoError> {
     let s = sequence(doc, seq)?;
     Ok(plays(doc, s)?.defaults(doc, seq))

@@ -59,7 +59,7 @@ An effect elsewhere in the song may listen to the track you bounce, such as a co
 
 - **A plug-in or an audio file is missing:** VizDAW says which, and asks. **Bounce** goes on without it; **Cancel** starts nothing.
 - **An external instrument** makes its sound outside VizDAW, so it cannot be bounced. Record it with **Track Synth…** in the track header's menu. See [MIDI Devices and Setup](midi-devices.md).
-- **The looper's loops** are left out: they play on from the old channel. Use the looper's **To Track** for them. A loop that goes to a bus an effect of the track listens to is still heard by that effect, and is in what it does.
+- **The looper's loops** are left out: they play on from the old channel. Use the looper's **To Track** for them. A loop that goes to a bus an effect of the track listens to is still heard by that effect, and is in what it does. If a soloed bus gets nothing of the track but a loop, the new track is silent until the solo is off; VizDAW says so.
 - One bounce runs at a time.
 - While Normalize or the import of a MIDI or audio file is still at work, a bounce does not start, as it would miss the change. VizDAW says so: try again when it is done.
 
