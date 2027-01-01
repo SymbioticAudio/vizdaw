@@ -11,16 +11,20 @@ mod in_place;
 use core_engine::fixtures::Q;
 use core_host::builtin::builtin_ref;
 use core_model::automation::AutomationTarget;
-use core_model::event::EventBody;
-use core_model::ids::{LaneId, PluginInstanceId};
+use core_model::event::{EventBody, LoopCount};
+use core_model::ids::{LaneId, PluginInstanceId, StepRowId};
 use core_model::mixer::{ParamId, PluginFormat, PluginRef};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
+use core_model::time::Tick;
 use in_place::*;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 use test_plugins::{Vst3Edit, Vst3Mode, Vst3Probe};
 use vizdaw_ffi::automation::{AutomationModeRow, GesturePhaseRow};
+use vizdaw_ffi::pattern::PatternEdit;
 use vizdaw_ffi::recovery::set_support_dir;
 use vizdaw_ffi::{
-    AutomationTargetRow, JobRow, JobStateRow, PresetFrom, PresetWork, Session, VizError,
+    AutomationTargetRow, EditCommand, JobRow, JobStateRow, PresetFrom, PresetWork, Session,
+    VizError,
 };
 
 const CHANGED: &str = "Pad changed while it was being bounced, so nothing was added.";
@@ -348,5 +352,72 @@ impl Disk {
         let doc = core_model::file::from_json(&self.x.s.debug_document_json()).unwrap();
         let lanes = &doc.sequence(self.x.seq).unwrap().lanes;
         lanes.iter().map(|l| (l.name.clone(), l.mute)).collect()
+    }
+}
+
+/// A pattern under the same rule: a preset saved or loaded for what plays is
+/// no change, and a step changed beside it is.
+#[test]
+fn a_step_changed_beside_a_preset_makes_it_stale() {
+    for (loads, step) in [(false, false), (false, true), (true, false), (true, true)] {
+        let _w = world();
+        let mut s = Song::played();
+        let (seq, pad, strip) = (s.seq, s.pad, s.strip);
+        let gain = s.gain(strip, 1.0);
+        let row = StepRow {
+            id: StepRowId(1),
+            name: "Kick".into(),
+            note: 60,
+            dest: None,
+            mute: false,
+            size: StepSize::Sixteenth,
+            hit_len: 50,
+            steps: vec![
+                Step {
+                    velocity: 40_000,
+                    repeats: 1,
+                };
+                2
+            ],
+        };
+        let body = EventBody::MidiRegion {
+            length: Tick(4 * Q),
+            name: Some("Beat".into()),
+            loop_count: LoopCount::Count(2),
+            fill_cap: None,
+            pattern: Some(Arc::new(StepPattern {
+                phase: Tick(0),
+                swing: 50,
+                rows: vec![row],
+            })),
+        };
+        let beat = s.b.event(seq, pad, 16 * Q, body).unwrap();
+        let d = s.saved(&[]);
+        save(&d.x.s, gain, "Whole");
+        let tracks = d.lanes_now().len();
+        let row = meanwhile(&d, pad, |s| {
+            if loads {
+                load(s, gain, "Whole");
+            } else {
+                save(s, gain, "Again");
+            }
+            if step {
+                let edit = PatternEdit::SetSwing {
+                    region: beat.0,
+                    swing: 70,
+                };
+                s.edit(EditCommand::Pattern { edit }, None).unwrap();
+            }
+        });
+        let what = format!("loads {loads}, step {step}: {row:?}");
+        if step {
+            assert_eq!(row.state, JobStateRow::Failed, "{what}");
+            assert_eq!(row.message.as_deref(), Some(CHANGED), "{what}");
+        } else {
+            assert_eq!(row.state, JobStateRow::Done, "{what}");
+        }
+        let added = usize::from(!step);
+        assert_eq!(d.lanes_now().len(), tracks + added, "{what}");
+        done(d.x);
     }
 }

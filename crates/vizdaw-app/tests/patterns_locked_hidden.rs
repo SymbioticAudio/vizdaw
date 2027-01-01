@@ -1,19 +1,22 @@
 //! Patterns on locked and hidden tracks: no way in changes a pattern of a
 //! locked track, a press or a command says so once, and a hidden track's
-//! pattern is left out by everything but an editor open on it.
+//! pattern is left out by everything but an editor open on it. And a preset
+//! loaded beside an open Step Editor.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use core_control::pattern;
 use core_control::registry::ArgValue;
+use core_control::{ErrorCode, pattern};
 use vizdaw_app::clipboard::{self, EditPane};
 use vizdaw_app::commands::{self, run};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
-use vizdaw_app::{DocSession, DocumentModel};
+use vizdaw_app::{DocSession, DocumentModel, presets};
 use vizdaw_ffi::Session;
 use vizdaw_ffi::edit::{EditCommand, LaneEdit, RegionEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::SelectionRow;
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow, SlotStatus};
 use vizdaw_ffi::step::StepInputRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
@@ -471,4 +474,55 @@ fn an_open_step_editor_keeps_working_when_its_track_hides() {
     assert_ne!(s.events(1), before[1]);
     s.hide(1, false);
     assert!(s.d.step_showing_in(PANE));
+}
+
+/// A load is refused during a drag in the Step Editor, and neither a load
+/// nor its undo moves what the editor shows and has selected.
+#[test]
+fn a_step_editor_stays_as_it_is_beside_a_preset() {
+    let mut s = song();
+    let strip = s.s.mixer().unwrap().strips[0].id;
+    let compressor = PluginRefRow {
+        format: PluginFormatTag::Builtin,
+        id: "compressor".into(),
+        name: "Compressor".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    s.s.add_insert(strip, None, compressor).unwrap();
+    let slot = s.s.mixer().unwrap().strips[0].inserts[0].id;
+    let until = Instant::now() + Duration::from_secs(20);
+    let live = |s: &Session| {
+        let slots = s.plugin_slots().unwrap();
+        slots
+            .iter()
+            .any(|r| r.id == slot && r.status == SlotStatus::Live)
+    };
+    while !live(&s.s) {
+        assert!(Instant::now() < until, "the effect never ran");
+        s.s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let snap = s.s.snapshot().unwrap();
+    s.d.apply(snap);
+    s.open(1);
+    let shown = |s: &Song| format!("{:?}", s.d.step_view(PANE));
+    let before = s.song();
+    let load = |s: &Song| {
+        let args = [int("slot", slot), text("preset", "Drum Smash")];
+        presets::begin(presets::LOAD, &args, &s.d)
+    };
+
+    s.d.begin_step_stroke(PANE, s.row(1, 0), 4);
+    assert_eq!(load(&s).unwrap_err().code, ErrorCode::Unavailable);
+    s.d.cancel_gesture();
+    assert_eq!(s.song(), before);
+
+    let view = shown(&s);
+    let work = load(&s).unwrap();
+    presets::finish(presets::LOAD, work.run(), &mut s.d).unwrap();
+    assert_eq!(s.d.status(), Some("Load Preset"));
+    assert_eq!(shown(&s), view);
+    s.d.undo();
+    assert_eq!((shown(&s), s.song()), (view, before));
 }
