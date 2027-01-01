@@ -4690,7 +4690,7 @@ fn double_click_slot(app: &mut App, w: &Value, slot: u64, name: &str) -> Value {
 
 /// README 11, 12 and 18 on the CLAP `timer` kind (a headless embedded
 /// editor, 300×200): a double-click on its slot opens "‹strip› — ‹plug-in›"
-/// with the editor under the 37-pt header; the header's Bypass toggles the
+/// with the editor under the 37-pt header, 240 high, the least there is; the header's Bypass toggles the
 /// slot; ⌘W closes the window and leaves the plug-in; saved with the
 /// window open, closed and reopened, the window is back; removing the slot
 /// closes it.
@@ -4706,7 +4706,7 @@ fn gpui_plugin_window_opens_bypasses_and_reopens_with_the_project() {
 
     // 11: the double-click opens the window, the editor under the header.
     let mixer = double_click_slot(&mut app, &w, slot, "Test Timer");
-    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
     assert_eq!(
         row["doc"],
         app.call("state.get", json!({"target": "windows"}))["windows"]
@@ -4753,13 +4753,13 @@ fn gpui_plugin_window_opens_bypasses_and_reopens_with_the_project() {
 
     // 18: saved with the window open, closed and reopened: it is back.
     double_click_slot(&mut app, &w, slot, "Test Timer");
-    wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
     app.call("command.run", json!({"id": "file.save", "window": w}));
     app.call("command.run", json!({"id": "file.close", "window": w}));
     wait_for_no_plugin_window(&mut app);
     let opened = app.call("app.open", json!({"path": song}));
     let w = opened["window"].clone();
-    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
 
     // Removing the slot closes its window.
     let mixer = {
@@ -4804,13 +4804,12 @@ fn gpui_plugin_window_without_an_editor_lists_parameters() {
     let (mut app, demo) = start_demo(home.path());
     let (w, slot, _) = open_with_insert(&mut app, home.path(), &demo, &gain, "Gain");
     double_click_slot(&mut app, &w, slot, "Test Gain");
-    // The list's size: 400 wide, min(420, 30 n + 30) for its 3
-    // parameters, plus the header (360 × 120 while it loads and lists
-    // none).
+    // The list's size: 400 wide; its 3 parameters and the header need
+    // less than the least height, 240.
     let row = wait_for_plugin_window(
         &mut app,
         "Built-in Synth \u{2014} Test Gain",
-        Some((400.0, 30.0 * 3.0 + 30.0 + 37.0)),
+        Some((400.0, 240.0)),
     );
     let pw = row["number"].clone();
     for name in ["Gain", "Latency", "Wiggle"] {
@@ -6361,7 +6360,8 @@ fn gpui_x11_vst3_view_embeds_under_the_plugin_window() {
         &[test_plugins::vst3_bundle()],
         test_plugins::VST3_VIEW_ID,
         &[("VIZDAW_TEST_VST3_VIEW_FLAGS", &flags)],
-        Some((f64::from(w), f64::from(h) + 37.0)),
+        // No window is lower than 240.
+        Some((f64::from(w), (f64::from(h) + 37.0).max(240.0))),
     );
 }
 
@@ -9861,24 +9861,7 @@ fn gpui_references_open_back_make_and_flatten() {
         .expect("a Groove sequence");
     let sequences = doc["sequences"].as_array().unwrap().len();
 
-    // 1. A double-click on Groove's reference opens Groove.
-    let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
-    app.call(
-        "ui.click",
-        json!({"window": w, "element": groove, "count": 2}),
-    );
-    wait_for_state(&mut app, &w, "document", |d| {
-        d["selected_seq"] == groove_seq
-    });
-
-    // 2. Back is Song; a second Back has no parent.
-    run_in(&mut app, &w, "sequence.back", json!({}));
-    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == song);
-    let e = app.call_err("command.run", json!({"id": "sequence.back", "window": w}));
-    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
-    assert_eq!(e.message, "There is no parent sequence to go back to.");
-
-    // 3. Make Reference with nothing selected.
+    // 1. Make Reference with nothing selected.
     let e = app.call_err(
         "command.run",
         json!({"id": "sequence.make_reference", "window": w}),
@@ -9888,6 +9871,23 @@ fn gpui_references_open_back_make_and_flatten() {
         e.message,
         "Select a time range in the ruler (or a block) first."
     );
+
+    // 2. A double-click on Groove's reference selects it and opens Groove.
+    let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": groove, "count": 2}),
+    );
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["selected_seq"] == groove_seq
+    });
+
+    // 3. Back is Song; a second Back has no parent.
+    run_in(&mut app, &w, "sequence.back", json!({}));
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == song);
+    let e = app.call_err("command.run", json!({"id": "sequence.back", "window": w}));
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert_eq!(e.message, "There is no parent sequence to go back to.");
 
     // 4. The block menu makes a reference of Chords' block.
     let chords = wait_in_tree(&mut app, &w, "the Chords block", |n| block_on(n, "Chords"));
