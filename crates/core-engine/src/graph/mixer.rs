@@ -1,6 +1,8 @@
 //! The mixer → graph translation (spec §6; Plan Rulings 1, 4, 5, 25).
 
-use crate::graph::controls::{FeedSpec, SendSpec, StripControlSpec, VcaControlSpec};
+use crate::graph::controls::{
+    FeedKind, FeedSpec, SendSpec, StripControlSpec, VcaControlSpec, loop_gain,
+};
 use crate::graph::dsp::strip_gains;
 use crate::graph::spec::{GraphSpec, InputSpec, InsertSpec, NodeSpec, StripSpec, Tap};
 use crate::schedule::TargetIdx;
@@ -179,22 +181,22 @@ pub fn mixer_spec(
     let muted = |s: &Strip| s.mute || vca_muted(m, s.id) || !on.contains(&s.id);
     // What each strip feeds, for automation (Plan 4d Ruling 11).
     let mut feeds: BTreeMap<StripId, Vec<FeedSpec>> = BTreeMap::new();
+    let target = |o: Output| match o {
+        Output::Master => m.master(),
+        Output::Bus(b) => b,
+    };
     for s in m.strips().values() {
         let Some(from) = node(s.id) else {
             continue;
         };
         let pass = if muted(s) { 0.0 } else { 1.0 };
         if s.id != m.master() {
-            let target = match s.output {
-                Output::Master => m.master(),
-                Output::Bus(b) => b,
-            };
-            if let Some(to) = node(target) {
+            if let Some(to) = node(target(s.output)) {
                 if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
                     feeds.entry(s.id).or_default().push(FeedSpec {
                         to,
                         input: t.inputs.len(),
-                        send: None,
+                        kind: FeedKind::Output,
                     });
                     t.inputs.push(InputSpec {
                         from,
@@ -215,7 +217,7 @@ pub fn mixer_spec(
                     feeds.entry(s.id).or_default().push(FeedSpec {
                         to,
                         input: t.inputs.len(),
-                        send: Some(SendSpec {
+                        kind: FeedKind::Send(SendSpec {
                             index: u16::try_from(i).unwrap_or(u16::MAX),
                             level_db: x.level_db,
                             enabled: x.enabled,
@@ -225,6 +227,35 @@ pub fn mixer_spec(
                         from,
                         tap: if x.pre_fader { Tap::Pre } else { Tap::Post },
                         gain: pass * level,
+                    });
+                }
+            }
+        }
+    }
+    // The loops with an output of their own, after everything else: without
+    // one, the edges and their order are what they are without loopers.
+    for s in m.strips().values() {
+        let Some(from) = node(s.id) else {
+            continue;
+        };
+        let pass = if muted(s) { 0.0 } else { 1.0 };
+        // In the order in which the inserts are added below.
+        for (insert, slot) in (0u16..).zip(s.chain()) {
+            let loops = slot.looper.iter().flat_map(|set| &set.loops);
+            for (port, row) in (0u16..).zip(loops) {
+                let Some(to) = row.output.and_then(|o| node(target(o))) else {
+                    continue;
+                };
+                if let Some(t) = to.checked_sub(base).and_then(|k| strips.get_mut(k)) {
+                    feeds.entry(s.id).or_default().push(FeedSpec {
+                        to,
+                        input: t.inputs.len(),
+                        kind: FeedKind::Loop,
+                    });
+                    t.inputs.push(InputSpec {
+                        from,
+                        tap: Tap::Insert { insert, port },
+                        gain: pass * loop_gain(),
                     });
                 }
             }

@@ -1,6 +1,7 @@
-//! An output for each loop: what must not change (loop outputs, Task 2).
+//! An output for each loop: what must not change (loop outputs, Task 2), and
+//! what a loop with an output of its own sounds like (Task 4).
 //!
-//! The song here has loops on their own channel only. What the main output
+//! The first song has loops on their own channel only. What the main output
 //! gives, to the last bit, was written down from the engine as it was before
 //! loops had outputs, on Linux and on macOS.
 //!
@@ -9,6 +10,7 @@
 
 mod common;
 
+use core_dsp::looper::LoopId;
 use core_engine::backend::AudioBackend;
 use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::{Builder, Q};
@@ -16,23 +18,42 @@ use core_engine::graph::{EffectNode, InsertFactory, TestInserts};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::transport::PlayState;
 use core_host::PluginHost;
-use core_host::builtin::looper::{LayerSound, looper_ref};
+use core_host::builtin::looper::{LayerSound, LoopStore, looper_ref};
 use core_host::shelf::ShelfFactory;
 use core_media::caf::{CafWriter, WriteMode};
 use core_media::loops::read_layer;
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::automation::AutomationTarget;
 use core_model::command::looper::{LoopChange, LooperCmd, NewLoop};
-use core_model::command::{Command, MixerCmd, NewMedia, SettingsCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, NewMedia, RoutingCmd, SettingsCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, Fade};
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{PluginInstanceId, SeqId, StripId};
+use core_model::ids::{AnyId, PluginInstanceId, SeqId, StripId};
 use core_model::looper::{LoopUnit, loop_sets};
-use core_model::mixer::{AuxSend, Output, PluginSlot, StripKind};
+use core_model::mixer::{AuxSend, GAIN_FLOOR_DB, Output, PluginRef, PluginSlot, StripKind};
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
+use vizdaw_ffi::{
+    BitDepthRow, BounceRangeRow, BounceRequestRow, BounceSettingsRow, BounceSourceRow,
+    ContainerRow, JobStateRow, Session, set_bounce_settings,
+};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    force_offline();
+    set_fake_input(None);
+    reset_host();
+    set_bounce_settings(BounceSettingsRow {
+        tail_cap_ms: 10_000,
+    });
+    g
+}
 
 const SR: u32 = 48_000;
 /// A beat at 120 BPM and [`SR`].
@@ -112,12 +133,34 @@ fn layer(
     (beats, offset): (Option<u32>, f64),
     frames: f64,
 ) {
-    let seed = slot.0 * 2 + u64::from(loop_);
-    let path = format!("Media/Loops/{seed}.caf");
-    let sound = noise(seed);
+    let sound = noise(slot.0 * 2 + u64::from(loop_));
     let count = frames.round() as usize;
     let samples: Vec<_> = (0..count).map(|i| [sound(i), -0.5 * sound(i)]).collect();
-    let content_hash = write(pkg, &path, &samples);
+    layer_of(
+        b,
+        pkg,
+        (slot, seq),
+        loop_,
+        (beats, offset),
+        frames,
+        &samples,
+    );
+}
+
+/// Puts a layer of `samples` on a loop.
+fn layer_of(
+    b: &mut Builder,
+    pkg: &Path,
+    (slot, seq): (PluginInstanceId, SeqId),
+    loop_: u8,
+    (beats, offset): (Option<u32>, f64),
+    frames: f64,
+    samples: &[[f32; 2]],
+) {
+    let seed = slot.0 * 2 + u64::from(loop_);
+    let path = format!("Media/Loops/{seed}.caf");
+    let count = samples.len();
+    let content_hash = write(pkg, &path, samples);
     let unit = match beats {
         Some(_) => LoopUnit::Beats,
         None => LoopUnit::Free,
@@ -151,10 +194,8 @@ fn layer(
     .unwrap();
 }
 
-/// A track with a file, a looper with two uneven loops, one reversed and one
-/// at half speed, two later effects, a send, and a mute that is automated.
-/// The send feeds a bus with a looper of its own.
-fn song(late: Late) -> Song {
+/// A song of one track that plays `sound`, its channel, and where it is.
+fn one_track(sound: &[[f32; 2]]) -> (Builder, SeqId, StripId, PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("P.vizdaw");
     let mut b = Builder::new();
@@ -167,13 +208,12 @@ fn song(late: Late) -> Song {
     }))
     .unwrap();
     let (seq, lane) = b.sequence("Song", "Keys", None).unwrap();
-    let m = b.media("Media/keys.caf", SONG as u64, 2).unwrap();
+    let count = sound.len() as u64;
+    let m = b.media("Media/keys.caf", count, 2).unwrap();
     let none = Fade::default();
-    b.region(seq, lane, 0, m, 0, SONG as u64, 0.0, none, none)
+    b.region(seq, lane, 0, m, 0, count, 0.0, none, none)
         .unwrap();
-    let keys = noise(99);
-    let keys: Vec<_> = (0..SONG).map(|i| [keys(i) * 0.5, keys(i + 7)]).collect();
-    write(&pkg, "Media/keys.caf", &keys);
+    write(&pkg, "Media/keys.caf", sound);
     let strip = {
         let mixer = b.doc().mixer();
         let track = |s: &&StripId| {
@@ -182,6 +222,20 @@ fn song(late: Late) -> Song {
         };
         *mixer.order().iter().find(track).unwrap()
     };
+    (b, seq, strip, pkg, dir)
+}
+
+/// What the track plays.
+fn keys() -> Vec<[f32; 2]> {
+    let keys = noise(99);
+    (0..SONG).map(|i| [keys(i) * 0.5, keys(i + 7)]).collect()
+}
+
+/// A track with a file, a looper with two uneven loops, one reversed and one
+/// at half speed, two later effects, a send, and a mute that is automated.
+/// The send feeds a bus with a looper of its own.
+fn song(late: Late) -> Song {
+    let (mut b, seq, strip, pkg, dir) = one_track(&keys());
     let delay = |b: &mut Builder, on: StripId, here: Late| {
         if here == late {
             let plugin = TestInserts::plugin("latency=480");
@@ -234,11 +288,64 @@ fn song(late: Late) -> Song {
     }
 }
 
+/// An engine that has a song, and plays it.
+struct Stage<'a> {
+    song: &'a Song,
+    engine: Engine,
+    out: OfflineBackend,
+    stores: Vec<(PluginInstanceId, Arc<LoopStore>)>,
+    heard: Vec<[f32; 2]>,
+    until: Instant,
+    _host: PluginHost,
+}
+
+impl Stage<'_> {
+    /// Plays blocks of `sizes` in turn until so many frames were given.
+    fn play(&mut self, sizes: &mut dyn Iterator<Item = &u32>, frames: usize) {
+        while self.heard.len() < frames {
+            self.engine.streamer().service();
+            let n = *sizes.next().unwrap();
+            self.out.block(n);
+            if !self.heard.is_empty() || self.engine.state() != PlayState::Stopped {
+                let (l, r) = self.out.output(n);
+                self.heard.extend(l.iter().zip(r).map(|(l, r)| [*l, *r]));
+            }
+            assert!(Instant::now() < self.until, "it does not play");
+        }
+    }
+
+    /// The loopers get what `doc` says of them.
+    fn show(&self, doc: &Document) {
+        for (slot, store) in &self.stores {
+            let (_, set) = loop_sets(doc).find(|(s, _)| s == slot).unwrap();
+            store.show(set, &|m| {
+                let path = self.song.pkg.join(&doc.media().get(&m)?.path);
+                Some(LayerSound::new(&read_layer(&path).ok()?))
+            });
+        }
+    }
+}
+
 impl Song {
     /// What the main output gives from bar 1, in blocks of `sizes` in turn.
     fn play(&self, sizes: &[u32]) -> Vec<[f32; 2]> {
+        self.play_for(sizes, HEARD)
+    }
+
+    /// The same for so many frames.
+    fn play_for(&self, sizes: &[u32], frames: usize) -> Vec<[f32; 2]> {
+        let mut stage = self.stage(*sizes.iter().max().unwrap());
+        let late = stage.engine.latency_frames() as usize;
+        stage.play(&mut sizes.iter().cycle(), late + frames);
+        let mut heard = stage.heard;
+        heard.drain(..late);
+        heard.truncate(frames);
+        heard
+    }
+
+    /// An engine for blocks of up to `max` that has just been told to play.
+    fn stage(&self, max: u32) -> Stage<'_> {
         let rate = f64::from(SR);
-        let max = *sizes.iter().max().unwrap();
         let mut host = PluginHost::new(rate, max).unwrap();
         host.sync(&self.doc);
         host.wait_ready(Duration::from_secs(30));
@@ -258,43 +365,29 @@ impl Song {
         engine.locate_tick(Tick(0)).unwrap();
         let mut out = OfflineBackend::new(rate, max);
         out.start(renderer).unwrap();
-        let mut stores = Vec::new();
-        for (slot, set) in loop_sets(&self.doc) {
-            let store = host.looper(slot).unwrap();
-            store.show(set, &|m| {
-                let path = self.pkg.join(&self.doc.media().get(&m)?.path);
-                Some(LayerSound::new(&read_layer(&path).ok()?))
-            });
-            stores.push(store);
-        }
+        let slots = loop_sets(&self.doc).map(|(slot, _)| slot);
+        let mut stage = Stage {
+            song: self,
+            engine,
+            out,
+            stores: slots.map(|s| (s, host.looper(s).unwrap())).collect(),
+            heard: Vec::new(),
+            until: Instant::now() + common::wait_limit(),
+            _host: host,
+        };
+        stage.show(&self.doc);
         // Stopped, until they are ready.
-        let until = Instant::now() + common::wait_limit();
         for _ in 0..4 {
-            while stores.iter().any(|s| s.view().loading != [false; 2]) {
-                assert!(Instant::now() < until, "the loops are not ready");
-                stores.iter().for_each(|s| drop(s.events()));
-                out.block(max);
+            while (stage.stores.iter()).any(|(_, s)| s.view().loading != [false; 2]) {
+                assert!(Instant::now() < stage.until, "the loops are not ready");
+                stage.stores.iter().for_each(|(_, s)| drop(s.events()));
+                stage.out.block(max);
                 std::thread::yield_now();
             }
-            out.block(max);
+            stage.out.block(max);
         }
-        engine.play().unwrap();
-        let late = engine.latency_frames() as usize;
-        let mut heard = Vec::new();
-        let mut sizes = sizes.iter().cycle();
-        while heard.len() < late + HEARD {
-            engine.streamer().service();
-            let n = *sizes.next().unwrap();
-            out.block(n);
-            if !heard.is_empty() || engine.state() != PlayState::Stopped {
-                let (l, r) = out.output(n);
-                heard.extend(l.iter().zip(r).map(|(l, r)| [*l, *r]));
-            }
-            assert!(Instant::now() < until, "it does not play");
-        }
-        heard.drain(..late);
-        heard.truncate(HEARD);
-        heard
+        stage.engine.play().unwrap();
+        stage
     }
 
     /// The same song with its loopers bypassed.
@@ -306,6 +399,10 @@ impl Song {
         self.doc = b.finish();
         self
     }
+}
+
+fn loudest(a: &[[f32; 2]]) -> f32 {
+    a.as_flattened().iter().fold(0.0, |m, x| m.max(x.abs()))
 }
 
 /// FNV-1a over the bits of every sample, in order.
@@ -359,6 +456,7 @@ const MACOS: Hashes = LINUX;
 /// there was another output, to the last bit.
 #[test]
 fn loops_on_their_channel_render_as_before() {
+    let _g = serial();
     let want = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         LINUX
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -372,7 +470,6 @@ fn loops_on_their_channel_render_as_before() {
         song(Late::Nowhere).play(&[480]),
         song(Late::Nowhere).without_loops().play(&[480]),
     );
-    let loudest = |a: &[[f32; 2]]| a.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
     for beat in 0..HEARD / BEAT {
         let at = beat * BEAT..(beat + 1) * BEAT;
         let off = all[at.clone()].iter().zip(&dry[at]);
@@ -392,4 +489,513 @@ fn loops_on_their_channel_render_as_before() {
             .join("\n")
     };
     assert_eq!(show(got), show(want), "got (left), written down (right)");
+}
+
+// ---- A loop with an output of its own ----
+
+/// What the tests below hear: five beats.
+const FIVE: usize = 5 * BEAT;
+
+/// A region comes in over 5 ms at the start of the song; a loop does not.
+const FADE: usize = 240;
+
+/// Where plug-ins are that delay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Delays {
+    before: bool,
+    after: bool,
+    on_bus: bool,
+}
+
+const NONE: Delays = Delays {
+    before: false,
+    after: false,
+    on_bus: false,
+};
+
+/// All eight combinations.
+fn delays() -> impl Iterator<Item = Delays> {
+    (0..8).map(|i| Delays {
+        before: i & 1 != 0,
+        after: i & 2 != 0,
+        on_bus: i & 4 != 0,
+    })
+}
+
+/// A track with a looper on its channel, and a bus that nothing goes to.
+struct Channel {
+    b: Builder,
+    seq: SeqId,
+    strip: StripId,
+    slot: PluginInstanceId,
+    bus: StripId,
+    pkg: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+impl Channel {
+    /// The track plays `sound`. `late` is the plug-in that delays.
+    fn with(d: Delays, late: &PluginRef, sound: &[[f32; 2]]) -> Channel {
+        let (mut b, seq, strip, pkg, dir) = one_track(sound);
+        if d.before {
+            b.insert(strip, late.clone()).unwrap();
+        }
+        let slot = b.insert(strip, looper_ref()).unwrap();
+        if d.after {
+            b.insert(strip, late.clone()).unwrap();
+        }
+        let bus = b.bus("Echo").unwrap();
+        if d.on_bus {
+            b.insert(bus, late.clone()).unwrap();
+        }
+        Channel {
+            b,
+            seq,
+            strip,
+            slot,
+            bus,
+            pkg,
+            dir,
+        }
+    }
+
+    /// With delays of 480 frames.
+    fn new(d: Delays, sound: &[[f32; 2]]) -> Channel {
+        Channel::with(d, &TestInserts::plugin("latency=480"), sound)
+    }
+
+    /// Loop `loop_` is `samples`, so many beats from the song's start.
+    fn put(&mut self, loop_: u8, beats: u32, samples: &[[f32; 2]]) {
+        let at = (self.slot, self.seq);
+        let frames = samples.len() as f64;
+        let (b, pkg) = (&mut self.b, &self.pkg);
+        layer_of(b, pkg, at, loop_, (Some(beats), 0.0), frames, samples);
+    }
+
+    fn route(&mut self, loop_: u8, output: Option<Output>) {
+        let (slot, change) = (self.slot, LoopChange::Output(output));
+        let cmd = LooperCmd::Set {
+            slot,
+            loop_,
+            change,
+        };
+        self.b.run(Command::Looper(cmd)).unwrap();
+    }
+
+    fn output(&mut self, strip: StripId, output: Output) {
+        let cmd = MixerCmd::SetOutput { strip, output };
+        self.b.mixer(cmd).unwrap();
+    }
+
+    fn gain(&mut self, strip: StripId, gain_db: f64) {
+        self.b.mixer(MixerCmd::SetGain { strip, gain_db }).unwrap();
+    }
+
+    /// Another track, which plays `samples` once into `bus`, on a channel at
+    /// 0 dB and centred.
+    fn track(&mut self, samples: &[[f32; 2]], bus: StripId) {
+        let (b, seq) = (&mut self.b, self.seq);
+        let lane = b.lane(seq, "Loop", None).unwrap();
+        let add = RoutingCmd::AddOutput {
+            name: "Loop".into(),
+            reference: "audio:1-2".into(),
+        };
+        let made = b.run(Command::Routing(add)).unwrap();
+        let path = made.created.iter().find_map(|i| match i {
+            AnyId::Output(o) => Some(*o),
+            _ => None,
+        });
+        b.run(Command::Lane(LaneCmd::SetOutput {
+            seq,
+            lane,
+            output: path,
+        }))
+        .unwrap();
+        let count = samples.len() as u64;
+        let m = b.media("Media/loop.caf", count, 2).unwrap();
+        let none = Fade::default();
+        b.region(seq, lane, 0, m, 0, count, 0.0, none, none)
+            .unwrap();
+        write(&self.pkg, "Media/loop.caf", samples);
+        let strip = b.strip_of(StripKind::AudioPath(path.unwrap())).unwrap();
+        assert_ne!(strip, self.strip);
+        self.output(strip, Output::Bus(bus));
+    }
+
+    fn done(self) -> Song {
+        Song {
+            doc: self.b.finish(),
+            seq: self.seq,
+            pkg: self.pkg,
+            _dir: self.dir,
+        }
+    }
+}
+
+/// `beats` beats of noise, its sides unlike.
+fn sound(seed: u64, beats: usize) -> Vec<[f32; 2]> {
+    let sound = noise(seed);
+    let both = |i| [sound(i), -0.5 * sound(i)];
+    (0..beats * BEAT).map(both).collect()
+}
+
+fn silence() -> Vec<[f32; 2]> {
+    vec![[0.0; 2]; SONG]
+}
+
+/// No sample is off by more than 1e-6, and there is something to hear in
+/// every beat.
+#[track_caller]
+fn near(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    for (i, beat) in want.chunks(BEAT).enumerate() {
+        assert!(loudest(beat) > 0.02, "{what}: beat {i} is silent");
+    }
+    let off = |i: &usize| {
+        let (g, w) = (got[*i], want[*i]);
+        !((g[0] - w[0]).abs() <= 1e-6 && (g[1] - w[1]).abs() <= 1e-6)
+    };
+    let wrong: Vec<_> = (0..got.len()).filter(off).collect();
+    if let Some(i) = wrong.first() {
+        let n = wrong.len();
+        panic!(
+            "{what}: {n} frames differ, the first is {i}: {:?} and not {:?}",
+            got[*i], want[*i]
+        );
+    }
+}
+
+/// One click at the start of each of two loops, Loop 1's on the left and
+/// Loop 2's on the right: wherever Loop 1 goes, both land on the same frame,
+/// and where they do when neither is routed.
+#[test]
+fn a_routed_loop_is_heard_in_time() {
+    let _g = serial();
+    for d in delays() {
+        let song = |routed: bool| {
+            let mut c = Channel::new(d, &silence());
+            for (loop_, click) in [(0, [0.5, 0.0]), (1, [0.0, 0.5])] {
+                let mut samples = vec![[0.0; 2]; 2 * BEAT];
+                samples[0] = click;
+                c.put(loop_, 2, &samples);
+            }
+            if routed {
+                c.route(0, Some(Output::Bus(c.bus)));
+            }
+            c.done()
+        };
+        let clicks = |heard: &[[f32; 2]]| {
+            [0, 1].map(|side| {
+                let loud = |i: &usize| heard[*i][side].abs() > 1e-3;
+                (0..heard.len()).filter(loud).collect::<Vec<_>>()
+            })
+        };
+        let (channel, bus) = (song(false), song(true));
+        for sizes in BLOCKS {
+            let what = format!("{d:?} {sizes:?}");
+            let want = clicks(&channel.play_for(sizes, FIVE));
+            assert_eq!(want[0], [0, 2 * BEAT, 4 * BEAT], "{what}: not routed");
+            assert_eq!(want[0], want[1], "{what}: not routed");
+            let heard = bus.play_for(sizes, FIVE);
+            assert_eq!(clicks(&heard), want, "{what}");
+            // Loop 1 went through the bus: its pan is one more centre.
+            let centre = std::f32::consts::FRAC_1_SQRT_2;
+            for (side, level) in [(0, 0.5 * centre * centre), (1, 0.5 * centre)] {
+                for &i in &want[side] {
+                    let off = (heard[i][side] - level).abs();
+                    assert!(off < 1e-6, "{what}: {:?} at {i}", heard[i]);
+                }
+            }
+        }
+    }
+}
+
+/// A routed loop sounds as its file does on a track of its own that goes to
+/// the same bus, at 0 dB and centred. Its channel plays beside it, with its
+/// fader and its pan elsewhere.
+#[test]
+fn a_routed_loop_enters_as_a_centred_channel() {
+    let _g = serial();
+    let samples = sound(5, 8);
+    for d in delays() {
+        let song = |routed: bool| {
+            let mut c = Channel::new(d, &keys());
+            let (strip, bus) = (c.strip, c.bus);
+            c.gain(strip, -9.0);
+            c.b.mixer(MixerCmd::SetPan { strip, pan: 0.7 }).unwrap();
+            if routed {
+                c.put(0, 8, &samples);
+                c.route(0, Some(Output::Bus(bus)));
+            } else {
+                c.track(&samples, bus);
+            }
+            c.done()
+        };
+        let (routed, track) = (song(true), song(false));
+        for sizes in BLOCKS {
+            let what = format!("{d:?} {sizes:?}");
+            let (got, want) = (routed.play_for(sizes, FIVE), track.play_for(sizes, FIVE));
+            near(&got[FADE..], &want[FADE..], &what);
+        }
+    }
+}
+
+/// The mix a session bounces: its first `frames`.
+fn bounce(song: &Song, frames: usize) -> Vec<[f32; 2]> {
+    core_model::file::save(&song.doc, &song.pkg).unwrap();
+    let s = Session::open(song.pkg.display().to_string()).unwrap();
+    let path = song.pkg.with_file_name("mix.wav");
+    let id = s
+        .bounce(BounceRequestRow {
+            seq: song.seq.0,
+            source: BounceSourceRow::Mix,
+            range: BounceRangeRow::Song,
+            container: ContainerRow::Wav,
+            depth: BitDepthRow::Float32,
+            rate: SR,
+            dither: false,
+            path: Some(path.display().to_string()),
+            add_to_project: false,
+            replace: true,
+            loudness: None,
+        })
+        .unwrap();
+    let until = Instant::now() + common::wait_limit();
+    let job = loop {
+        s.idle().unwrap();
+        let job = s.job(id).unwrap();
+        if job.state != JobStateRow::Running {
+            break job;
+        }
+        assert!(Instant::now() < until, "the bounce does not end");
+        std::thread::yield_now();
+    };
+    assert_eq!(job.state, JobStateRow::Done, "{job:?}");
+    assert_eq!(job.problems, Vec::<String>::new());
+    s.close().unwrap();
+    let wav = std::fs::read(&path).unwrap();
+    let mut at = 12;
+    while &wav[at..at + 4] != b"data" {
+        let n = u32::from_le_bytes(wav[at + 4..at + 8].try_into().unwrap()) as usize;
+        at += 8 + n + (n & 1);
+    }
+    let f = |c: &[u8]| f32::from_le_bytes(c.try_into().unwrap());
+    let all = wav[at + 8..].chunks_exact(8);
+    all.take(frames).map(|c| [f(&c[..4]), f(&c[4..])]).collect()
+}
+
+/// A bounce of routed loops is Play from the start, to the last bit. The
+/// plug-in that delays is the app's limiter: a session has no others.
+#[test]
+fn a_bounce_has_routed_loops_as_play_does() {
+    let _g = serial();
+    let limiter = core_host::builtin::builtin_ref("limiter").unwrap();
+    for d in delays() {
+        let song = |routed: bool| {
+            let mut c = Channel::with(d, &limiter, &keys());
+            c.put(0, 3, &sound(5, 3));
+            c.put(1, 2, &sound(6, 2));
+            if routed {
+                c.route(0, Some(Output::Bus(c.bus)));
+                c.route(1, Some(Output::Master));
+            }
+            c.gain(c.strip, GAIN_FLOOR_DB);
+            c.done()
+        };
+        let routed = song(true);
+        let got = bounce(&routed, FIVE);
+        for (i, beat) in got.chunks(BEAT).enumerate() {
+            assert!(loudest(beat) > 0.02, "{d:?}: beat {i} is silent");
+        }
+        // The fader is down, so all of it is what the outputs give.
+        assert_eq!(loudest(&bounce(&song(false), FIVE)), 0.0, "{d:?}");
+        for sizes in BLOCKS {
+            let want = routed.play_for(sizes, FIVE);
+            let first = (0..FIVE).find(|&i| got[i] != want[i]);
+            assert_eq!((got.len(), first), (want.len(), None), "{d:?} {sizes:?}");
+        }
+    }
+}
+
+/// A looper on a bus: its loop goes to another bus, past the fader of the
+/// first, and comes in time.
+#[test]
+fn a_looper_on_a_bus_routes_too() {
+    let _g = serial();
+    let samples = sound(5, 8);
+    let late = || TestInserts::plugin("latency=480");
+    let song = |routed: bool| {
+        let mut c = Channel::new(NONE, &keys());
+        let (slot, strip, echo) = (c.slot, c.strip, c.bus);
+        c.output(strip, Output::Bus(echo));
+        c.b.insert(echo, late()).unwrap();
+        c.b.mixer(MixerCmd::MoveInsert {
+            slot,
+            strip: echo,
+            index: 1,
+        })
+        .unwrap();
+        c.b.insert(echo, late()).unwrap();
+        c.gain(echo, GAIN_FLOOR_DB);
+        let far = c.b.bus("Far").unwrap();
+        c.b.insert(far, late()).unwrap();
+        if routed {
+            c.put(0, 8, &samples);
+            c.route(0, Some(Output::Bus(far)));
+        } else {
+            c.track(&samples, far);
+        }
+        c.done()
+    };
+    let (routed, track) = (song(true), song(false));
+    for sizes in BLOCKS {
+        let (got, want) = (routed.play_for(sizes, FIVE), track.play_for(sizes, FIVE));
+        near(&got[FADE..], &want[FADE..], &format!("{sizes:?}"));
+    }
+}
+
+/// With its loops routed away, a channel is to the last bit what it is
+/// without any.
+#[test]
+fn the_dry_sound_stays() {
+    let _g = serial();
+    let tone = |i: usize| (i as f32 * 0.057).sin() * 0.3;
+    let tone: Vec<_> = (0..SONG).map(|i| [tone(i), tone(i + 11)]).collect();
+    let all = Delays {
+        before: true,
+        after: true,
+        on_bus: true,
+    };
+    for d in [NONE, all] {
+        let song = |loops: bool, mute: bool| {
+            let mut c = Channel::new(d, &tone);
+            let (strip, bus) = (c.strip, c.bus);
+            c.gain(strip, -4.5);
+            c.b.mixer(MixerCmd::SetPan { strip, pan: -0.3 }).unwrap();
+            if loops {
+                c.put(0, 3, &sound(5, 3));
+                c.put(1, 2, &sound(6, 2));
+                c.route(0, Some(Output::Bus(bus)));
+                c.route(1, Some(Output::Bus(bus)));
+            }
+            // What they are heard through.
+            c.b.mixer(MixerCmd::SetMute { strip: bus, mute }).unwrap();
+            c.done()
+        };
+        let (dry, away, heard) = (song(false, true), song(true, true), song(true, false));
+        for sizes in BLOCKS {
+            let bits = |s: &Song| {
+                let heard = s.play_for(sizes, FIVE);
+                assert!(loudest(&heard) > 0.05);
+                hash(&heard)
+            };
+            let want = bits(&dry);
+            assert_eq!(bits(&away), want, "{d:?} {sizes:?}");
+            assert_ne!(bits(&heard), want, "{d:?} {sizes:?}: no loop plays");
+        }
+    }
+}
+
+/// The channel's fader does not touch a routed loop. Its mute silences it,
+/// automated too, and it comes back at the level it had.
+#[test]
+fn a_channels_mute_silences_a_routed_loop() {
+    let _g = serial();
+    let song = |mute: bool, gain_db: f64| {
+        let mut c = Channel::new(NONE, &silence());
+        c.put(0, 8, &sound(5, 8));
+        c.route(0, Some(Output::Bus(c.bus)));
+        c.gain(c.strip, gain_db);
+        let auto = c.b.lane(c.seq, "Auto", None).unwrap();
+        for (tick, on) in [(0, false), (2 * Q, mute), (3 * Q, false)] {
+            let on = if on { 1.0 } else { 0.0 };
+            let body = EventBody::automation(AutomationTarget::StripMute(c.strip), on);
+            c.b.event(c.seq, auto, tick, body).unwrap();
+        }
+        c.done().play_for(&[480], FIVE)
+    };
+    let open = song(false, 0.0);
+    assert!(open.chunks(BEAT).all(|b| loudest(b) > 0.02));
+    assert!(song(false, GAIN_FLOOR_DB) == open, "the fader");
+    let muted = song(true, 0.0);
+    // A mute falls on the start of a part of a block.
+    let (off, on) = (2 * BEAT, 3 * BEAT);
+    assert!(muted[..off - 480] == open[..off - 480], "before");
+    assert_eq!(loudest(&muted[off + 480..on - 480]), 0.0, "muted");
+    assert!(muted[on + 480..] == open[on + 480..], "after");
+}
+
+/// Changing nothing but an output starts, stops and loads nothing: the store
+/// asks for no audio and gives the looper no message, and the loop goes on
+/// where it is. To Master it even sounds the same.
+#[test]
+fn changing_only_the_output_leaves_playback_alone() {
+    let _g = serial();
+    let song = {
+        let mut c = Channel::new(NONE, &keys());
+        c.put(0, 3, &sound(5, 3));
+        c.put(1, 2, &sound(6, 2));
+        c.done()
+    };
+    let slot = loop_sets(&song.doc).next().unwrap().0;
+    let doc = |output| {
+        let mut b = Builder::from_doc(song.doc.clone());
+        let change = LoopChange::Output(output);
+        b.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_: 0,
+            change,
+        }))
+        .unwrap();
+        b.finish()
+    };
+    let want = song.play_for(&[480], FIVE);
+
+    let mut stage = song.stage(480);
+    let store = Arc::clone(&stage.stores[0].1);
+    let mut sizes = [480].iter().cycle();
+    // Twice: `is_behind` is true if the first gave the looper a message for
+    // the loop's layers that is still on its way.
+    let show = |set: &core_model::looper::LoopSet| {
+        for _ in 0..2 {
+            store.show(set, &|m| panic!("it asks for {m:?}"));
+        }
+        [LoopId::One, LoopId::Two].map(|l| store.is_behind(l))
+    };
+    drop(store.events());
+    // At whole ticks: a load anywhere else can move the song a frame, with
+    // or without a looper.
+    for (at, output) in [
+        (14 * BEAT / 10, Some(Output::Master)),
+        (34 * BEAT / 10, None),
+    ] {
+        stage.play(&mut sizes, at);
+        assert_eq!(stage.heard.len(), at);
+        let doc = doc(output);
+        stage.engine.load(&doc, song.seq).unwrap();
+        let before = store.view();
+        let (_, set) = loop_sets(&doc).next().unwrap();
+        assert_eq!(set.loops[0].output, output);
+        assert_eq!(show(set), [false; 2], "{output:?}");
+        stage.play(&mut sizes, at + 10 * 480);
+        let after = store.view();
+        for (a, b) in before.loops.iter().zip(&after.loops) {
+            assert_eq!((a.state, a.on, a.layers), (b.state, b.on, b.layers));
+        }
+        assert_eq!(after.loading, [false; 2]);
+        assert_eq!(store.events().len(), 0, "{output:?}");
+    }
+    stage.play(&mut sizes, FIVE);
+    near(&stage.heard[..FIVE], &want, "to Master and back");
+
+    // The check above can fail: an edit that changes the layers is seen.
+    let mut b = Builder::from_doc(song.doc.clone());
+    b.run(Command::Looper(LooperCmd::Clear {
+        slot,
+        loops: [true, false],
+    }))
+    .unwrap();
+    let doc = b.finish();
+    let (_, set) = loop_sets(&doc).next().unwrap();
+    assert_eq!(show(set), [true, false]);
 }
